@@ -265,6 +265,12 @@ final class _AppShellState extends State<AppShell> {
     widget.sessionManager.addListener(_onSessionManagerChanged);
     widget.workspaceService.addListener(_onSkillsTriggerChanged);
     widget.settingsService.addListener(_onSettingsChanged);
+    widget.browserService?.registerDockedHost(_handleDockedBrowserRequest);
+  }
+
+  void _handleDockedBrowserRequest(String? url) {
+    if (!mounted) return;
+    _openContextTab(ContextPanelTab.browser);
   }
 
   @override
@@ -423,6 +429,7 @@ final class _AppShellState extends State<AppShell> {
     widget.sessionManager.removeListener(_onSessionManagerChanged);
     widget.workspaceService.removeListener(_onSkillsTriggerChanged);
     widget.settingsService.removeListener(_onSettingsChanged);
+    widget.browserService?.registerDockedHost(null);
     _floatingQuickPromptSyncTimer?.cancel();
     _detachFloatingQuickPromptSession();
     _quickPromptProcessHost.dispose();
@@ -556,6 +563,14 @@ final class _AppShellState extends State<AppShell> {
         shortcut: DefaultShortcuts.openUsage,
         execute: () => _openContextTab(ContextPanelTab.usage),
       ),
+      if (widget.browserService != null)
+        AppCommand(
+          id: 'view.open_browser',
+          title: 'Open Built-in Browser',
+          category: l10n.cmdCatView,
+          searchAliases: 'open browser web webview docked pane',
+          execute: () => _openContextTab(ContextPanelTab.browser),
+        ),
       AppCommand(
         id: 'view.open_log',
         title: l10n.cmdOpenLog,
@@ -2252,9 +2267,13 @@ final class _AppShellState extends State<AppShell> {
                           onOpenFileLink: _openFileLink,
                           onOpenImageLightbox: _openSingleImageLightbox,
                           settings: settings,
+                          settingsService: widget.settingsService,
+                          browserService: widget.browserService,
                           commandRegistry: widget.commandRegistry,
                           onOpenAllUsage: () =>
                               _openSettings(initialTab: SettingsTab.usage),
+                          onOpenBrowserSettings: () =>
+                              _openSettings(initialTab: SettingsTab.browser),
                           width: contextPanelWidth,
                           isResizing: _draggingContextPanelWidth != null,
                           elevatedOverlay: floatPanels,

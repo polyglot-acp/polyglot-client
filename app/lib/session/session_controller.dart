@@ -66,6 +66,7 @@ final class SessionController extends ChangeNotifier {
     this.planMcpServer,
     this.browserMcpServer,
     this.shouldAttachBrowserMcp,
+    this.extraBrowserMcpConfigs,
     this.computerUseMcpServer,
     this.shouldAttachComputerUseMcp,
     this.shouldPersistQueue,
@@ -107,6 +108,7 @@ final class SessionController extends ChangeNotifier {
     this.planMcpServer,
     this.browserMcpServer,
     this.shouldAttachBrowserMcp,
+    this.extraBrowserMcpConfigs,
     this.computerUseMcpServer,
     this.shouldAttachComputerUseMcp,
     this.shouldPersistQueue,
@@ -143,6 +145,7 @@ final class SessionController extends ChangeNotifier {
   final PolyglotPlanMcpServer? planMcpServer;
   final PolyglotBrowserMcpServer? browserMcpServer;
   final bool Function()? shouldAttachBrowserMcp;
+  final Future<List<Map<String, Object?>>> Function()? extraBrowserMcpConfigs;
   final PolyglotComputerUseMcpServer? computerUseMcpServer;
   final bool Function()? shouldAttachComputerUseMcp;
   final bool Function()? shouldPersistQueue;
@@ -507,15 +510,24 @@ final class SessionController extends ChangeNotifier {
         }
       }
       final browserMcp = browserMcpServer;
-      if (browserMcp != null &&
-          canAttachHttpMcp &&
-          (shouldAttachBrowserMcp?.call() ?? false)) {
+      final attachBrowser = shouldAttachBrowserMcp?.call() ?? false;
+      if (browserMcp != null && canAttachHttpMcp && attachBrowser) {
         try {
           await browserMcp.ensureStarted();
           final cfg = browserMcp.mcpServerConfig();
           if (cfg != null) sessionMcpServers.add(cfg);
         } catch (error) {
           debugPrint('PolyglotBrowserMcpServer setup skipped: $error');
+        }
+      }
+      if (attachBrowser && extraBrowserMcpConfigs != null) {
+        try {
+          final extra = await extraBrowserMcpConfigs!();
+          if (extra.isNotEmpty) {
+            sessionMcpServers.addAll(extra);
+          }
+        } catch (error) {
+          debugPrint('Third-party Browser MCP setup skipped: $error');
         }
       }
       final cuMcp = computerUseMcpServer;
@@ -2534,6 +2546,7 @@ final class SessionManager extends ChangeNotifier {
     this.planMcpServer,
     this.browserMcpServer,
     this.shouldAttachBrowserMcp,
+    this.extraBrowserMcpConfigs,
     this.computerUseMcpServer,
     this.shouldAttachComputerUseMcp,
     this.shouldPersistQueue,
@@ -2564,6 +2577,7 @@ final class SessionManager extends ChangeNotifier {
   final PolyglotPlanMcpServer? planMcpServer;
   final PolyglotBrowserMcpServer? browserMcpServer;
   final bool Function()? shouldAttachBrowserMcp;
+  final Future<List<Map<String, Object?>>> Function()? extraBrowserMcpConfigs;
   final PolyglotComputerUseMcpServer? computerUseMcpServer;
   final bool Function()? shouldAttachComputerUseMcp;
   final bool Function()? shouldPersistQueue;
@@ -2630,6 +2644,7 @@ final class SessionManager extends ChangeNotifier {
         planMcpServer: planMcpServer,
         browserMcpServer: browserMcpServer,
         shouldAttachBrowserMcp: shouldAttachBrowserMcp,
+        extraBrowserMcpConfigs: extraBrowserMcpConfigs,
         computerUseMcpServer: computerUseMcpServer,
         shouldAttachComputerUseMcp: shouldAttachComputerUseMcp,
         shouldPersistQueue: shouldPersistQueue,
@@ -2678,6 +2693,7 @@ final class SessionManager extends ChangeNotifier {
       planMcpServer: planMcpServer,
       browserMcpServer: browserMcpServer,
       shouldAttachBrowserMcp: shouldAttachBrowserMcp,
+      extraBrowserMcpConfigs: extraBrowserMcpConfigs,
       computerUseMcpServer: computerUseMcpServer,
       shouldAttachComputerUseMcp: shouldAttachComputerUseMcp,
       shouldPersistQueue: shouldPersistQueue,

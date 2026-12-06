@@ -1,0 +1,1532 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../infra/managed_cdp_browser.dart';
+import '../../../infra/platform_browser.dart';
+import '../../../services/app_settings.dart';
+import '../../../services/built_in_browser_service.dart';
+import '../../design/polyglot_icons.dart';
+import '../../design/polyglot_theme.dart';
+import '../../design/primitives.dart';
+
+/// Unified cross-platform multi-tab side-panel Browser hosted inside
+/// `ContextPanel` (`M4-J`).
+///
+/// Backed by [ManagedCdpBrowserEngine] (Windows, macOS, and Linux):
+/// - Real multi-tab strip (`+` new tab, close `×`, middle-click close, and
+///   live sync with tabs created by `@playwright/mcp`, `chrome-devtools-mcp`,
+///   `browser_tabs`, or `target="_blank"` links)
+/// - Live interactive CDP viewport (`Page.startScreencast` + mouse, wheel,
+///   keyboard, clipboard, and OS IME forwarding), paused automatically when
+///   hidden for 0% background CPU/GPU
+/// - Recessed URL bar with live autocomplete from consented Edge/Chrome
+///   Bookmarks & History
+/// - **Pop out** button to open the current page in a standalone native window
+///   (`desktop_webview_window`) whenever desired
+final class DockedBrowserTab extends StatefulWidget {
+  const DockedBrowserTab({
+    super.key,
+    required this.browserService,
+    required this.settingsService,
+    this.onOpenSettings,
+    this.isVisible = true,
+  });
+
+  final BuiltInBrowserService browserService;
+  final SettingsService settingsService;
+  final VoidCallback? onOpenSettings;
+
+  /// Whether the Browser tab is currently visible on screen. When `false`,
+  /// CDP screencast streaming pauses cleanly for 0% idle overhead.
+  final bool isVisible;
+
+  @override
+  State<DockedBrowserTab> createState() => _DockedBrowserTabState();
+}
+
+final class _DockedBrowserTabState extends State<DockedBrowserTab> {
+  static const List<(String label, String url)> _quickSites = [
+    ('GitHub', 'https://github.com'),
+    ('Linear', 'https://linear.app'),
+    ('Figma', 'https://www.figma.com'),
+    ('Notion', 'https://www.notion.so'),
+    ('YouTube', 'https://www.youtube.com'),
+    ('arXiv', 'https://arxiv.org'),
+  ];
+
+  final TextEditingController _urlController = TextEditingController();
+  final FocusNode _urlFocusNode = FocusNode(debugLabel: 'docked-browser-url');
+  final ScrollController _tabStripScroll = ScrollController();
+
+  bool _showSuggestions = false;
+  bool _startingEngine = false;
+  String? _lastSyncedUrl;
+
+  ManagedCdpBrowserEngine get _engine => widget.browserService.cdpEngine;
+
+  static bool _isHttpUrl(String? url) =>
+      url != null && (url.startsWith('http://') || url.startsWith('https://'));
+
+  @override
+  void initState() {
+    super.initState();
+    _urlFocusNode.addListener(_onUrlFocusChanged);
+    _engine.addListener(_onEngineChanged);
+    _engine.setViewportVisible(widget.isVisible);
+
+    final pending = widget.browserService.consumePendingDockedUrl();
+    if (pending != null && pending.isNotEmpty) {
+      _urlController.text = pending;
+      _lastSyncedUrl = pending;
+      unawaited(_navigateActiveTab(pending));
+    } else {
+      _syncUrlFieldFromEngine();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant DockedBrowserTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isVisible != widget.isVisible) {
+      _engine.setViewportVisible(widget.isVisible);
+    }
+    if (oldWidget.browserService != widget.browserService) {
+      oldWidget.browserService.cdpEngine.removeListener(_onEngineChanged);
+      _engine.addListener(_onEngineChanged);
+      _engine.setViewportVisible(widget.isVisible);
+      _syncUrlFieldFromEngine();
+    }
+  }
+
+  @override
+  void dispose() {
+    _engine.setViewportVisible(false);
+    _engine.removeListener(_onEngineChanged);
+    _urlFocusNode.removeListener(_onUrlFocusChanged);
+    _urlFocusNode.dispose();
+    _urlController.dispose();
+    _tabStripScroll.dispose();
+    super.dispose();
+  }
+
+  void _onEngineChanged() {
+    if (!mounted) return;
+    _syncUrlFieldFromEngine();
+  }
+
+  void _syncUrlFieldFromEngine() {
+    final url = _engine.currentUrl;
+    final display = _isHttpUrl(url) ? url! : '';
+    if (!_urlFocusNode.hasFocus && _lastSyncedUrl != display) {
+      _lastSyncedUrl = display;
+      _urlController.text = display;
+    }
+  }
+
+  void _onUrlFocusChanged() {
+    if (!mounted) return;
+    if (_urlFocusNode.hasFocus) {
+      _urlController.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: _urlController.text.length,
+      );
+      setState(() => _showSuggestions = true);
+    } else {
+      Future<void>.delayed(const Duration(milliseconds: 140), () {
+        if (mounted && !_urlFocusNode.hasFocus && _showSuggestions) {
+          setState(() => _showSuggestions = false);
+        }
+      });
+    }
+  }
+
+  String _normalizeUrlInput(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed;
+    }
+    if (trimmed.contains(' ') || !trimmed.contains('.')) {
+      final q = Uri.encodeQueryComponent(trimmed);
+      return 'https://www.google.com/search?q=$q';
+    }
+    return 'https://$trimmed';
+  }
+
+  Future<bool> _ensureEngineStarted() async {
+    if (_engine.isRunning) return true;
+    if (mounted) setState(() => _startingEngine = true);
+    try {
+      final settings = widget.settingsService.settings;
+      final external = settings.cdpAttachEnabled
+          ? settings.cdpEndpointUrl
+          : null;
+      final endpoint = await _engine.ensureRunning(
+        externalEndpointUrl: external,
+      );
+      if (endpoint != null) {
+        _engine.setViewportVisible(widget.isVisible);
+      }
+      return endpoint != null;
+    } finally {
+      if (mounted) setState(() => _startingEngine = false);
+    }
+  }
+
+  Future<void> _navigateActiveTab(String rawUrl) async {
+    final normalized = _normalizeUrlInput(rawUrl);
+    if (normalized.isEmpty) return;
+    final uri = Uri.tryParse(normalized);
+    if (uri != null && widget.browserService.isDomainBlocked(uri)) {
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        _showSuggestions = false;
+        _lastSyncedUrl = normalized;
+        _urlController.text = normalized;
+      });
+    }
+    final ready = await _ensureEngineStarted();
+    if (!ready) return;
+    await _engine.navigate(normalized);
+  }
+
+  Future<void> _openNewTab({String url = 'about:blank'}) async {
+    final ready = await _ensureEngineStarted();
+    if (!ready) return;
+    await _engine.newTab(url: url);
+    if (url == 'about:blank' && mounted) {
+      _urlController.clear();
+      _lastSyncedUrl = '';
+      _urlFocusNode.requestFocus();
+    }
+  }
+
+  Future<void> _closeTab(BrowserTabInfo tab) async {
+    if (!_engine.isRunning) return;
+    if (_engine.tabs.length <= 1) {
+      // Closing the last tab returns cleanly to a fresh New Tab start page.
+      await _engine.navigate('about:blank');
+      if (mounted) {
+        _urlController.clear();
+        _lastSyncedUrl = '';
+      }
+      return;
+    }
+    await _engine.closeTab(tab.id);
+  }
+
+  Future<void> _popOutCurrentPage() async {
+    final current = _engine.currentUrl;
+    final target = _isHttpUrl(current) ? current! : 'https://github.com';
+    await widget.browserService.openUrl(
+      target,
+      brightness: Theme.of(context).brightness,
+      popOut: true,
+    );
+  }
+
+  List<Map<String, Object?>> _autocompleteEntries() {
+    final query = _urlController.text.trim();
+    final active = _engine.currentUrl ?? '';
+    return widget.browserService.searchImportedEntries(
+      query == active ? '' : query,
+      limit: 6,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        widget.browserService,
+        widget.settingsService,
+        _engine,
+      ]),
+      builder: (context, _) {
+        final settings = widget.settingsService.settings;
+        final domains = widget.browserService.authenticatedDomains;
+        final activeTab = _engine.activeTab;
+        final currentUrl = activeTab?.url;
+        final hasLivePage = _isHttpUrl(currentUrl);
+        final isLoading = _startingEngine || _engine.isLoading;
+        final tabs = _engine.tabs.isNotEmpty
+            ? _engine.tabs
+            : const <BrowserTabInfo>[
+                BrowserTabInfo(
+                  id: 'placeholder-new-tab',
+                  title: 'New Tab',
+                  url: 'about:blank',
+                  isActive: true,
+                ),
+              ];
+        final suggestions = _showSuggestions
+            ? _autocompleteEntries()
+            : const <Map<String, Object?>>[];
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // 1. Multi-tab strip
+            if (settings.builtInBrowserEnabled)
+              _buildTabStrip(colors: colors, tabs: tabs),
+
+            // 2. Compact navigation & URL toolbar
+            Container(
+              padding: const EdgeInsets.fromLTRB(8, 6, 8, 7),
+              color: colors.bgSubtle,
+              child: Row(
+                children: [
+                  PolyglotIconButton(
+                    icon: Icons.arrow_back_rounded,
+                    tooltip: 'Back',
+                    size: 14,
+                    padding: const EdgeInsets.all(5),
+                    onPressed: _engine.canGoBack
+                        ? () => unawaited(_engine.goBack())
+                        : null,
+                  ),
+                  PolyglotIconButton(
+                    icon: Icons.arrow_forward_rounded,
+                    tooltip: 'Forward',
+                    size: 14,
+                    padding: const EdgeInsets.all(5),
+                    onPressed: _engine.canGoForward
+                        ? () => unawaited(_engine.goForward())
+                        : null,
+                  ),
+                  PolyglotIconButton(
+                    icon: isLoading
+                        ? PolyglotIcons.close
+                        : Icons.refresh_rounded,
+                    tooltip: isLoading ? 'Stop loading' : 'Reload',
+                    size: 14,
+                    padding: const EdgeInsets.all(5),
+                    onPressed: _engine.isRunning && hasLivePage
+                        ? () => unawaited(
+                            isLoading
+                                ? _engine.stopLoading()
+                                : _engine.reload(),
+                          )
+                        : null,
+                  ),
+                  const SizedBox(width: 5),
+                  // Recessed URL input
+                  Expanded(
+                    child: Container(
+                      height: 28,
+                      padding: const EdgeInsets.symmetric(horizontal: 9),
+                      decoration: BoxDecoration(
+                        color: colors.bgCanvas,
+                        borderRadius: BorderRadius.circular(7),
+                        border: Border.all(
+                          color: _urlFocusNode.hasFocus
+                              ? colors.accentPrimary.withValues(alpha: 0.75)
+                              : colors.borderSubtle.withValues(alpha: 0.8),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            (currentUrl ?? '').startsWith('https://')
+                                ? Icons.lock_outline_rounded
+                                : Icons.public_rounded,
+                            size: 12.5,
+                            color: (currentUrl ?? '').startsWith('https://')
+                                ? colors.statusOk
+                                : colors.textMuted,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: TextField(
+                              controller: _urlController,
+                              focusNode: _urlFocusNode,
+                              onChanged: (_) => setState(() {}),
+                              onSubmitted: (value) {
+                                _urlFocusNode.unfocus();
+                                unawaited(_navigateActiveTab(value));
+                              },
+                              style: PolyglotTypography.mono(
+                                colors.textPrimary,
+                                size: 11.5,
+                              ),
+                              decoration: InputDecoration(
+                                isDense: true,
+                                border: InputBorder.none,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  vertical: 6,
+                                ),
+                                hintText: 'Enter URL or search…',
+                                hintStyle: PolyglotTypography.mono(
+                                  colors.textMuted,
+                                  size: 11.5,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  if (domains.isNotEmpty)
+                    Tooltip(
+                      message:
+                          'Signed-in sites (${domains.length}): ${domains.take(5).join(', ')} — click to refresh logins',
+                      child: PolyglotChip(
+                        onTap: () => unawaited(
+                          widget.browserService.syncCookiesFromActiveWindow(),
+                        ),
+                        borderRadius: 6,
+                        backgroundColor: colors.statusOk.withValues(
+                          alpha: 0.13,
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6.5,
+                          vertical: 4,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            StatusDot(
+                              color: colors.statusOk,
+                              size: 5,
+                              glow: false,
+                            ),
+                            const SizedBox(width: 4.5),
+                            Text(
+                              '${domains.length}',
+                              style: PolyglotTypography.monoBadge(
+                                colors.statusOk,
+                                size: 10,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  PolyglotIconButton(
+                    icon: Icons.picture_in_picture_alt_rounded,
+                    tooltip: 'Pop out into standalone window',
+                    size: 14,
+                    padding: const EdgeInsets.all(5),
+                    onPressed: () => unawaited(_popOutCurrentPage()),
+                  ),
+                  if (hasLivePage)
+                    PolyglotIconButton(
+                      icon: Icons.open_in_new_rounded,
+                      tooltip: 'Open in system browser',
+                      size: 13.5,
+                      padding: const EdgeInsets.all(5),
+                      onPressed: () =>
+                          unawaited(PlatformBrowser.openUrl(currentUrl!)),
+                    ),
+                ],
+              ),
+            ),
+
+            // Slim loading progress hairline
+            if (isLoading && _engine.loadProgress < 1.0)
+              LinearProgressIndicator(
+                value: _startingEngine ? null : _engine.loadProgress,
+                minHeight: 2,
+                backgroundColor: colors.borderSubtle.withValues(alpha: 0.25),
+                valueColor: AlwaysStoppedAnimation<Color>(colors.accentPrimary),
+              )
+            else
+              Divider(
+                height: 1,
+                thickness: 1,
+                color: colors.borderSubtle.withValues(alpha: 0.4),
+              ),
+
+            // 3. Viewport + Start Page + URL autocomplete overlay
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (!settings.builtInBrowserEnabled)
+                    _buildDisabledState(colors)
+                  else if (_engine.lastError != null && !_engine.isRunning)
+                    _buildEngineErrorState(colors, _engine.lastError!)
+                  else if (!hasLivePage && !_startingEngine)
+                    _buildStartPage(colors)
+                  else
+                    _LiveCdpViewport(
+                      engine: _engine,
+                      isStarting: _startingEngine,
+                      currentUrl: currentUrl,
+                      onPopOut: () => unawaited(_popOutCurrentPage()),
+                    ),
+
+                  // Consented Bookmarks & History autocomplete overlay
+                  if (suggestions.isNotEmpty)
+                    Positioned(
+                      left: 10,
+                      right: 10,
+                      top: 6,
+                      child: Material(
+                        color: Colors.transparent,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: colors.bgElevated,
+                            borderRadius: BorderRadius.circular(9),
+                            border: Border.all(color: colors.borderStrong),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              for (var i = 0; i < suggestions.length; i++) ...[
+                                if (i > 0)
+                                  Divider(
+                                    height: 1,
+                                    thickness: 1,
+                                    color: colors.borderSubtle.withValues(
+                                      alpha: 0.4,
+                                    ),
+                                  ),
+                                _AutocompleteRow(
+                                  entry: suggestions[i],
+                                  onTap: () {
+                                    final targetUrl =
+                                        (suggestions[i]['url'] as String?) ??
+                                        '';
+                                    _urlFocusNode.unfocus();
+                                    if (targetUrl.isNotEmpty) {
+                                      unawaited(_navigateActiveTab(targetUrl));
+                                    }
+                                  },
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildTabStrip({
+    required PolyglotColors colors,
+    required List<BrowserTabInfo> tabs,
+  }) {
+    return Container(
+      height: 32,
+      padding: const EdgeInsets.fromLTRB(8, 5, 6, 0),
+      decoration: BoxDecoration(
+        color: colors.bgCanvas,
+        border: Border(
+          bottom: BorderSide(color: colors.borderSubtle.withValues(alpha: 0.35)),
+        ),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: ListView.separated(
+              controller: _tabStripScroll,
+              scrollDirection: Axis.horizontal,
+              itemCount: tabs.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 4),
+              itemBuilder: (context, index) {
+                final tab = tabs[index];
+                final isPlaceholder = tab.id == 'placeholder-new-tab';
+                return _BrowserTabChip(
+                  tab: tab,
+                  canClose:
+                      !isPlaceholder &&
+                      (_engine.tabs.length > 1 || _isHttpUrl(tab.url)),
+                  onSelect: () {
+                    if (!isPlaceholder) {
+                      unawaited(_engine.selectTab(tab.id));
+                    }
+                  },
+                  onClose: () => unawaited(_closeTab(tab)),
+                );
+              },
+            ),
+          ),
+          const SizedBox(width: 4),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 3),
+            child: PolyglotIconButton(
+              icon: Icons.add_rounded,
+              tooltip: 'New tab',
+              size: 14,
+              padding: const EdgeInsets.all(4),
+              onPressed: () => unawaited(_openNewTab()),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEngineErrorState(PolyglotColors colors, String error) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.public_off_rounded, size: 28, color: colors.textMuted),
+            const SizedBox(height: 10),
+            Text(
+              'Side-panel browser unavailable',
+              style: PolyglotTypography.uiLabel(
+                colors.textPrimary,
+                size: 13,
+                weight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              error,
+              textAlign: TextAlign.center,
+              style: PolyglotTypography.uiLabel(
+                colors.textMuted,
+                size: 11.5,
+                weight: FontWeight.w400,
+              ).copyWith(height: 1.4),
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: [
+                PolyglotChip(
+                  onTap: () => unawaited(_popOutCurrentPage()),
+                  borderRadius: 7,
+                  backgroundColor: colors.accentPrimary,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  child: Text(
+                    'Pop out window ↗',
+                    style: PolyglotTypography.uiLabel(
+                      colors.accentOnPrimary,
+                      size: 11.5,
+                      weight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                if (widget.onOpenSettings != null)
+                  PolyglotChip(
+                    onTap: widget.onOpenSettings,
+                    borderRadius: 7,
+                    backgroundColor: colors.bgElevated,
+                    borderColor: colors.borderSubtle,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    child: Text(
+                      'Browser Settings',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textSecondary,
+                        size: 11.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStartPage(PolyglotColors colors) {
+    final bookmarks = widget.browserService.importedBookmarks;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: colors.bgElevated,
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(
+                color: colors.borderSubtle.withValues(alpha: 0.45),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      Icons.public_rounded,
+                      size: 16,
+                      color: colors.accentPrimary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Polyglot Docked Browser',
+                        style: PolyglotTypography.uiLabel(
+                          colors.textPrimary,
+                          size: 13,
+                          weight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    if (widget.onOpenSettings != null)
+                      PolyglotChip(
+                        onTap: widget.onOpenSettings,
+                        borderRadius: 6,
+                        backgroundColor: colors.bgCanvas,
+                        borderColor: colors.borderSubtle,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        child: Text(
+                          'Settings',
+                          style: PolyglotTypography.uiLabel(
+                            colors.textSecondary,
+                            size: 11,
+                            weight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Sign in once here so private link previews load automatically and your AI assistants can read or interact with live pages across tabs.',
+                  style: PolyglotTypography.uiLabel(
+                    colors.textMuted,
+                    size: 11.5,
+                    weight: FontWeight.w400,
+                  ).copyWith(height: 1.4),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final site in _quickSites)
+                      PolyglotChip(
+                        onTap: () => unawaited(_navigateActiveTab(site.$2)),
+                        borderRadius: 6.5,
+                        backgroundColor: colors.bgCanvas,
+                        borderColor: colors.borderSubtle.withValues(alpha: 0.8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 5,
+                        ),
+                        child: Text(
+                          site.$1,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textPrimary,
+                            size: 11.5,
+                            weight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          if (bookmarks.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Text(
+              'IMPORTED BOOKMARKS (${bookmarks.length})',
+              style: PolyglotTypography.monoBadge(
+                colors.textMuted,
+                size: 10,
+                weight: FontWeight.w600,
+              ).copyWith(letterSpacing: 0.8),
+            ),
+            const SizedBox(height: 6),
+            Container(
+              decoration: BoxDecoration(
+                color: colors.bgElevated,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: colors.borderSubtle.withValues(alpha: 0.45),
+                ),
+              ),
+              child: Column(
+                children: [
+                  for (var i = 0; i < bookmarks.take(8).length; i++) ...[
+                    if (i > 0)
+                      Divider(
+                        height: 1,
+                        thickness: 1,
+                        color: colors.borderSubtle.withValues(alpha: 0.35),
+                      ),
+                    _AutocompleteRow(
+                      entry: <String, Object?>{
+                        'kind': 'bookmark',
+                        'title': bookmarks[i].title,
+                        'url': bookmarks[i].url,
+                      },
+                      onTap: () => unawaited(_navigateActiveTab(bookmarks[i].url)),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDisabledState(PolyglotColors colors) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.web_asset_off_rounded, size: 28, color: colors.textMuted),
+            const SizedBox(height: 10),
+            Text(
+              'Built-in Browser is disabled',
+              style: PolyglotTypography.uiLabel(
+                colors.textPrimary,
+                size: 13,
+                weight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              'Enable Polyglot Desktop Browser in Settings → Browser to browse and sign in right inside the side panel.',
+              textAlign: TextAlign.center,
+              style: PolyglotTypography.uiLabel(
+                colors.textMuted,
+                size: 11.5,
+                weight: FontWeight.w400,
+              ).copyWith(height: 1.4),
+            ),
+            if (widget.onOpenSettings != null) ...[
+              const SizedBox(height: 12),
+              PolyglotChip(
+                onTap: widget.onOpenSettings,
+                borderRadius: 7,
+                backgroundColor: colors.accentPrimary,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
+                child: Text(
+                  'Open Browser Settings',
+                  style: PolyglotTypography.uiLabel(
+                    colors.accentOnPrimary,
+                    size: 11.5,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Interactive single tab pill inside the multi-tab strip.
+final class _BrowserTabChip extends StatefulWidget {
+  const _BrowserTabChip({
+    required this.tab,
+    required this.canClose,
+    required this.onSelect,
+    required this.onClose,
+  });
+
+  final BrowserTabInfo tab;
+  final bool canClose;
+  final VoidCallback onSelect;
+  final VoidCallback onClose;
+
+  @override
+  State<_BrowserTabChip> createState() => _BrowserTabChipState();
+}
+
+final class _BrowserTabChipState extends State<_BrowserTabChip> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final active = widget.tab.isActive;
+    final bg = active
+        ? colors.bgSubtle
+        : _hovered
+        ? colors.bgHover
+        : Colors.transparent;
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Listener(
+        onPointerDown: (ev) {
+          if (ev.buttons == kMiddleMouseButton && widget.canClose) {
+            widget.onClose();
+          }
+        },
+        child: GestureDetector(
+          onTap: widget.onSelect,
+          child: Container(
+            constraints: const BoxConstraints(minWidth: 84, maxWidth: 168),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(7),
+              ),
+              border: active
+                  ? Border(
+                      top: BorderSide(
+                        color: colors.borderSubtle.withValues(alpha: 0.7),
+                      ),
+                      left: BorderSide(
+                        color: colors.borderSubtle.withValues(alpha: 0.7),
+                      ),
+                      right: BorderSide(
+                        color: colors.borderSubtle.withValues(alpha: 0.7),
+                      ),
+                    )
+                  : null,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.tab.isLoading)
+                  SizedBox(
+                    width: 10,
+                    height: 10,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.5,
+                      color: colors.accentPrimary,
+                    ),
+                  )
+                else
+                  Icon(
+                    widget.tab.url.startsWith('https://')
+                        ? Icons.public_rounded
+                        : Icons.tab_rounded,
+                    size: 11.5,
+                    color: active ? colors.accentPrimary : colors.textMuted,
+                  ),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    widget.tab.title.isEmpty ? 'New Tab' : widget.tab.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      active ? colors.textPrimary : colors.textSecondary,
+                      size: 11,
+                      weight: active ? FontWeight.w500 : FontWeight.w400,
+                    ),
+                  ),
+                ),
+                if (widget.canClose && (active || _hovered)) ...[
+                  const SizedBox(width: 4),
+                  GestureDetector(
+                    onTap: widget.onClose,
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: Padding(
+                        padding: const EdgeInsets.all(1),
+                        child: Icon(
+                          PolyglotIcons.close,
+                          size: 11,
+                          color: colors.textMuted,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Interactive live CDP viewport rendering `Page.startScreencast` frames and
+/// forwarding mouse, wheel, keyboard, clipboard, and OS IME input cleanly.
+final class _LiveCdpViewport extends StatefulWidget {
+  const _LiveCdpViewport({
+    required this.engine,
+    required this.isStarting,
+    required this.currentUrl,
+    required this.onPopOut,
+  });
+
+  final ManagedCdpBrowserEngine engine;
+  final bool isStarting;
+  final String? currentUrl;
+  final VoidCallback onPopOut;
+
+  @override
+  State<_LiveCdpViewport> createState() => _LiveCdpViewportState();
+}
+
+final class _LiveCdpViewportState extends State<_LiveCdpViewport>
+    with TextInputClient {
+  final FocusNode _focusNode = FocusNode(debugLabel: 'cdp-browser-viewport');
+  TextInputConnection? _textInputConnection;
+  TextEditingValue _imeValue = TextEditingValue.empty;
+
+  DateTime? _lastClickTime;
+  Offset? _lastClickPos;
+  int _clickStreak = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _focusNode.addListener(_onFocusChanged);
+  }
+
+  @override
+  void dispose() {
+    _closeTextInput();
+    _focusNode.removeListener(_onFocusChanged);
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  void _onFocusChanged() {
+    if (_focusNode.hasFocus) {
+      _openTextInput();
+    } else {
+      _closeTextInput();
+    }
+  }
+
+  void _openTextInput() {
+    if (_textInputConnection != null && _textInputConnection!.attached) return;
+    _imeValue = TextEditingValue.empty;
+    final conn = TextInput.attach(
+      this,
+      const TextInputConfiguration(
+        inputType: TextInputType.text,
+        inputAction: TextInputAction.newline,
+        autocorrect: false,
+        enableSuggestions: false,
+      ),
+    );
+    conn.setEditingState(_imeValue);
+    conn.show();
+    _textInputConnection = conn;
+  }
+
+  void _closeTextInput() {
+    _textInputConnection?.close();
+    _textInputConnection = null;
+    _imeValue = TextEditingValue.empty;
+  }
+
+  // --- TextInputClient (native ASCII + CJK IME commit forwarding) ---
+
+  @override
+  TextEditingValue? get currentTextEditingValue => _imeValue;
+
+  @override
+  AutofillScope? get currentAutofillScope => null;
+
+  @override
+  void updateEditingValue(TextEditingValue value) {
+    // Only commit once IME composition finishes so intermediate pinyin/kana
+    // syllables are not prematurely inserted.
+    if (value.composing.isCollapsed && value.text.isNotEmpty) {
+      final committed = value.text;
+      _imeValue = TextEditingValue.empty;
+      _textInputConnection?.setEditingState(_imeValue);
+      unawaited(widget.engine.insertText(committed));
+    } else {
+      _imeValue = value;
+    }
+  }
+
+  @override
+  void performAction(TextInputAction action) {
+    if (action == TextInputAction.newline || action == TextInputAction.done) {
+      unawaited(_sendSpecialKey('Enter', 'Enter', 13));
+    }
+  }
+
+  @override
+  void updateFloatingCursor(RawFloatingCursorPoint point) {}
+
+  @override
+  void showAutocorrectionPromptRect(int start, int end) {}
+
+  @override
+  void performPrivateCommand(String action, Map<String, dynamic> data) {}
+
+  @override
+  void connectionClosed() {
+    _textInputConnection = null;
+  }
+
+  // --- Coordinate & Modifier helpers ---
+
+  Offset? _mapLocalToViewport(
+    Offset local,
+    Size widgetSize,
+    BrowserViewportFrame? frame,
+  ) {
+    if (widgetSize.width <= 0 || widgetSize.height <= 0) return null;
+    final devW = frame?.deviceWidth ?? widgetSize.width;
+    final devH = frame?.deviceHeight ?? widgetSize.height;
+    if (devW <= 0 || devH <= 0) return null;
+
+    // Match BoxFit.contain letterboxing math.
+    final scale = (widgetSize.width / devW) < (widgetSize.height / devH)
+        ? (widgetSize.width / devW)
+        : (widgetSize.height / devH);
+    final renderedW = devW * scale;
+    final renderedH = devH * scale;
+    final offsetX = (widgetSize.width - renderedW) / 2.0;
+    final offsetY = (widgetSize.height - renderedH) / 2.0;
+
+    final x = ((local.dx - offsetX) / scale).clamp(0.0, devW);
+    final y = ((local.dy - offsetY) / scale).clamp(0.0, devH);
+    return Offset(x, y);
+  }
+
+  int _currentModifiers() {
+    final kb = HardwareKeyboard.instance;
+    var mods = 0;
+    if (kb.isAltPressed) mods |= 1;
+    if (kb.isControlPressed) mods |= 2;
+    if (kb.isMetaPressed) mods |= 4;
+    if (kb.isShiftPressed) mods |= 8;
+    return mods;
+  }
+
+  static String _mouseButtonName(int buttons) {
+    if ((buttons & kSecondaryMouseButton) != 0) return 'right';
+    if ((buttons & kMiddleMouseButton) != 0) return 'middle';
+    if ((buttons & kPrimaryMouseButton) != 0) return 'left';
+    return 'none';
+  }
+
+  Future<void> _sendSpecialKey(
+    String key,
+    String code,
+    int vk, {
+    int modifiers = 0,
+    List<String>? commands,
+  }) async {
+    await widget.engine.dispatchKeyEvent(
+      type: 'rawKeyDown',
+      key: key,
+      code: code,
+      windowsVirtualKeyCode: vk,
+      modifiers: modifiers,
+      commands: commands,
+    );
+    await widget.engine.dispatchKeyEvent(
+      type: 'keyUp',
+      key: key,
+      code: code,
+      windowsVirtualKeyCode: vk,
+      modifiers: modifiers,
+    );
+  }
+
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+
+    final kb = HardwareKeyboard.instance;
+    final primaryMod = Platform.isMacOS
+        ? kb.isMetaPressed
+        : kb.isControlPressed;
+    final mods = _currentModifiers();
+    final logical = event.logicalKey;
+
+    // Clipboard & browser shortcuts
+    if (primaryMod) {
+      if (logical == LogicalKeyboardKey.keyV) {
+        unawaited(() async {
+          final data = await Clipboard.getData(Clipboard.kTextPlain);
+          final text = data?.text;
+          if (text != null && text.isNotEmpty) {
+            await widget.engine.insertText(text);
+          }
+        }());
+        return KeyEventResult.handled;
+      }
+      if (logical == LogicalKeyboardKey.keyC ||
+          logical == LogicalKeyboardKey.keyX) {
+        final cut = logical == LogicalKeyboardKey.keyX;
+        unawaited(() async {
+          final selected = await widget.engine.evaluateJavaScript(
+            'window.getSelection ? window.getSelection().toString() : ""',
+          );
+          if (selected is String && selected.isNotEmpty) {
+            await Clipboard.setData(ClipboardData(text: selected));
+          }
+          if (cut) {
+            await _sendSpecialKey('Backspace', 'Backspace', 8);
+          }
+        }());
+        return KeyEventResult.handled;
+      }
+      if (logical == LogicalKeyboardKey.keyA) {
+        unawaited(
+          _sendSpecialKey(
+            'a',
+            'KeyA',
+            65,
+            modifiers: mods,
+            commands: const ['selectAll'],
+          ),
+        );
+        return KeyEventResult.handled;
+      }
+      if (logical == LogicalKeyboardKey.keyR) {
+        unawaited(widget.engine.reload());
+        return KeyEventResult.handled;
+      }
+    }
+
+    if (kb.isAltPressed && logical == LogicalKeyboardKey.arrowLeft) {
+      unawaited(widget.engine.goBack());
+      return KeyEventResult.handled;
+    }
+    if (kb.isAltPressed && logical == LogicalKeyboardKey.arrowRight) {
+      unawaited(widget.engine.goForward());
+      return KeyEventResult.handled;
+    }
+
+    // Special / editing / navigation keys
+    final special = <(String key, String code, int vk)? Function()>[
+      () => switch (logical) {
+        LogicalKeyboardKey.enter ||
+        LogicalKeyboardKey.numpadEnter => ('Enter', 'Enter', 13),
+        LogicalKeyboardKey.backspace => ('Backspace', 'Backspace', 8),
+        LogicalKeyboardKey.delete => ('Delete', 'Delete', 46),
+        LogicalKeyboardKey.tab => ('Tab', 'Tab', 9),
+        LogicalKeyboardKey.escape => ('Escape', 'Escape', 27),
+        LogicalKeyboardKey.arrowUp => ('ArrowUp', 'ArrowUp', 38),
+        LogicalKeyboardKey.arrowDown => ('ArrowDown', 'ArrowDown', 40),
+        LogicalKeyboardKey.arrowLeft => ('ArrowLeft', 'ArrowLeft', 37),
+        LogicalKeyboardKey.arrowRight => ('ArrowRight', 'ArrowRight', 39),
+        LogicalKeyboardKey.home => ('Home', 'Home', 36),
+        LogicalKeyboardKey.end => ('End', 'End', 35),
+        LogicalKeyboardKey.pageUp => ('PageUp', 'PageUp', 33),
+        LogicalKeyboardKey.pageDown => ('PageDown', 'PageDown', 34),
+        LogicalKeyboardKey.space => (' ', 'Space', 32),
+        _ => null,
+      },
+    ].first();
+
+    if (special != null) {
+      if (logical == LogicalKeyboardKey.space) {
+        unawaited(widget.engine.insertText(' '));
+      } else {
+        unawaited(
+          _sendSpecialKey(special.$1, special.$2, special.$3, modifiers: mods),
+        );
+      }
+      return KeyEventResult.handled;
+    }
+
+    // Let TextInputClient handle regular printable characters & OS IME cleanly
+    // when attached; fallback to event.character if TextInput is unavailable.
+    if (_textInputConnection == null || !_textInputConnection!.attached) {
+      final ch = event.character;
+      if (ch != null && ch.isNotEmpty && ch.codeUnitAt(0) >= 32) {
+        unawaited(widget.engine.insertText(ch));
+        return KeyEventResult.handled;
+      }
+    }
+
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final size = constraints.biggest;
+        if (size.width >= 100 && size.height >= 100) {
+          widget.engine.setViewportSize(
+            size.width.round(),
+            size.height.round(),
+            deviceScaleFactor: dpr.clamp(1.0, 2.0),
+          );
+        }
+
+        return Focus(
+          focusNode: _focusNode,
+          onKeyEvent: _handleKeyEvent,
+          child: ValueListenableBuilder<BrowserViewportFrame?>(
+            valueListenable: widget.engine.frameNotifier,
+            builder: (context, frame, _) {
+              if (frame == null) {
+                return ColoredBox(
+                  color: colors.bgCanvas,
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: colors.accentPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          widget.isStarting
+                              ? 'Starting side-panel browser…'
+                              : (widget.currentUrl ?? 'Loading page…'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.mono(
+                            colors.textMuted,
+                            size: 11,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }
+
+              return MouseRegion(
+                cursor: SystemMouseCursors.basic,
+                child: Listener(
+                  behavior: HitTestBehavior.opaque,
+                  onPointerHover: (ev) {
+                    final mapped = _mapLocalToViewport(
+                      ev.localPosition,
+                      size,
+                      frame,
+                    );
+                    if (mapped != null) {
+                      unawaited(
+                        widget.engine.dispatchMouseEvent(
+                          type: 'mouseMoved',
+                          x: mapped.dx,
+                          y: mapped.dy,
+                          modifiers: _currentModifiers(),
+                        ),
+                      );
+                    }
+                  },
+                  onPointerDown: (ev) {
+                    _focusNode.requestFocus();
+                    final mapped = _mapLocalToViewport(
+                      ev.localPosition,
+                      size,
+                      frame,
+                    );
+                    if (mapped == null) return;
+                    final now = DateTime.now();
+                    if (_lastClickTime != null &&
+                        _lastClickPos != null &&
+                        now.difference(_lastClickTime!) <
+                            const Duration(milliseconds: 420) &&
+                        (ev.localPosition - _lastClickPos!).distance < 8) {
+                      _clickStreak = (_clickStreak % 3) + 1;
+                    } else {
+                      _clickStreak = 1;
+                    }
+                    _lastClickTime = now;
+                    _lastClickPos = ev.localPosition;
+
+                    unawaited(
+                      widget.engine.dispatchMouseEvent(
+                        type: 'mousePressed',
+                        x: mapped.dx,
+                        y: mapped.dy,
+                        button: _mouseButtonName(ev.buttons),
+                        buttons: ev.buttons,
+                        clickCount: _clickStreak,
+                        modifiers: _currentModifiers(),
+                      ),
+                    );
+                  },
+                  onPointerMove: (ev) {
+                    final mapped = _mapLocalToViewport(
+                      ev.localPosition,
+                      size,
+                      frame,
+                    );
+                    if (mapped == null) return;
+                    unawaited(
+                      widget.engine.dispatchMouseEvent(
+                        type: 'mouseMoved',
+                        x: mapped.dx,
+                        y: mapped.dy,
+                        button: _mouseButtonName(ev.buttons),
+                        buttons: ev.buttons,
+                        modifiers: _currentModifiers(),
+                      ),
+                    );
+                  },
+                  onPointerUp: (ev) {
+                    final mapped = _mapLocalToViewport(
+                      ev.localPosition,
+                      size,
+                      frame,
+                    );
+                    if (mapped == null) return;
+                    unawaited(
+                      widget.engine.dispatchMouseEvent(
+                        type: 'mouseReleased',
+                        x: mapped.dx,
+                        y: mapped.dy,
+                        button: 'left',
+                        buttons: 0,
+                        clickCount: _clickStreak > 0 ? _clickStreak : 1,
+                        modifiers: _currentModifiers(),
+                      ),
+                    );
+                  },
+                  onPointerSignal: (ev) {
+                    if (ev is PointerScrollEvent) {
+                      final mapped = _mapLocalToViewport(
+                        ev.localPosition,
+                        size,
+                        frame,
+                      );
+                      if (mapped == null) return;
+                      unawaited(
+                        widget.engine.dispatchMouseEvent(
+                          type: 'mouseWheel',
+                          x: mapped.dx,
+                          y: mapped.dy,
+                          deltaX: ev.scrollDelta.dx,
+                          deltaY: ev.scrollDelta.dy,
+                          modifiers: _currentModifiers(),
+                        ),
+                      );
+                    }
+                  },
+                  child: ColoredBox(
+                    color: colors.bgCanvas,
+                    child: SizedBox.expand(
+                      child: Image.memory(
+                        frame.bytes,
+                        gaplessPlayback: true,
+                        fit: BoxFit.contain,
+                        filterQuality: FilterQuality.medium,
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        );
+      },
+    );
+  }
+}
+
+final class _AutocompleteRow extends StatefulWidget {
+  const _AutocompleteRow({required this.entry, required this.onTap});
+
+  final Map<String, Object?> entry;
+  final VoidCallback onTap;
+
+  @override
+  State<_AutocompleteRow> createState() => _AutocompleteRowState();
+}
+
+final class _AutocompleteRowState extends State<_AutocompleteRow> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final kind = (widget.entry['kind'] as String?) ?? 'bookmark';
+    final title = (widget.entry['title'] as String?) ?? '';
+    final url = (widget.entry['url'] as String?) ?? '';
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: Container(
+          color: _hovered ? colors.bgHover : Colors.transparent,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          child: Row(
+            children: [
+              Icon(
+                kind == 'history'
+                    ? Icons.history_rounded
+                    : Icons.bookmark_outline_rounded,
+                size: 13,
+                color: kind == 'history'
+                    ? colors.textMuted
+                    : colors.accentPrimary,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title.isEmpty ? url : title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 11.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                    Text(
+                      url,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.mono(
+                        colors.textMuted,
+                        size: 10,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -137,6 +137,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _browserService = BuiltInBrowserService(
       settingsService: _settingsService,
       paths: _paths,
+      processRunner: _processRunner,
     );
     _webChipLiveService = WebChipLiveService(
       browserService: _browserService,
@@ -168,6 +169,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       shouldAttachBrowserMcp: () =>
           _settingsService.settings.builtInBrowserEnabled &&
           _settingsService.settings.browserMcpEnabled,
+      extraBrowserMcpConfigs: _browserService.buildThirdPartyMcpConfigs,
       computerUseMcpServer: _computerUseMcpServer,
       shouldAttachComputerUseMcp: () =>
           _settingsService.settings.computerUseEnabled &&

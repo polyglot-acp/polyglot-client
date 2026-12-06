@@ -193,7 +193,8 @@ final class CdpBrowserBridge {
   }
 
   /// Queries scoped cookies from an active, user-consented localhost CDP browser
-  /// using `Storage.getCookies` (browser-level) or `Network.getCookies` (page-level).
+  /// using `Storage.getCookies` (browser-wide across all tabs) or
+  /// `Network.getCookies` (URL-scoped page target).
   Future<List<BrowserSessionCookie>> fetchCookies(
     String endpointUrl, {
     Uri? targetUri,
@@ -202,23 +203,92 @@ final class CdpBrowserBridge {
     final probeResult = await probe(endpointUrl, timeout: timeout);
     if (!probeResult.connected) return const [];
 
-    final pageWs = probeResult.pages
-        .map((p) => p.webSocketDebuggerUrl)
-        .whereType<String>()
-        .firstOrNull;
-    final wsUrl = pageWs ?? probeResult.webSocketDebuggerUrl;
-    if (wsUrl == null || wsUrl.isEmpty) return const [];
+    // Prefer an http(s) page target over `about:blank` / `chrome://newtab` when
+    // falling back to page-level CDP commands.
+    final pageTargetsWithWs = probeResult.pages
+        .where((p) => (p.webSocketDebuggerUrl ?? '').isNotEmpty)
+        .toList(growable: false);
+    final preferredPageWs =
+        pageTargetsWithWs
+            .where(
+              (p) =>
+                  p.url.startsWith('http://') || p.url.startsWith('https://'),
+            )
+            .map((p) => p.webSocketDebuggerUrl!)
+            .firstOrNull ??
+        pageTargetsWithWs.map((p) => p.webSocketDebuggerUrl!).firstOrNull;
+    final browserWs = probeResult.webSocketDebuggerUrl;
 
+    if (targetUri != null && preferredPageWs != null) {
+      final scoped = await _queryCookiesOverWebSocket(
+        wsUrl: preferredPageWs,
+        method: 'Network.getCookies',
+        params: <String, Object?>{
+          'urls': <String>[targetUri.toString()],
+        },
+        timeout: timeout,
+      );
+      if (scoped.isNotEmpty) return scoped;
+    }
+
+    // Browser-level `Storage.getCookies` returns cookies across all tabs/origins
+    // in the user's browser profile, even when tab 0 is `about:blank` or newtab.
+    if (browserWs != null && browserWs.isNotEmpty) {
+      final all = await _queryCookiesOverWebSocket(
+        wsUrl: browserWs,
+        method: 'Storage.getCookies',
+        params: const <String, Object?>{},
+        timeout: timeout,
+      );
+      if (all.isNotEmpty) {
+        return targetUri == null
+            ? all
+            : List<BrowserSessionCookie>.unmodifiable(
+                all.where((c) => c.matchesUri(targetUri)),
+              );
+      }
+    }
+
+    if (preferredPageWs != null) {
+      final pageAll = await _queryCookiesOverWebSocket(
+        wsUrl: preferredPageWs,
+        method: 'Storage.getCookies',
+        params: const <String, Object?>{},
+        timeout: timeout,
+      );
+      if (pageAll.isNotEmpty) {
+        return targetUri == null
+            ? pageAll
+            : List<BrowserSessionCookie>.unmodifiable(
+                pageAll.where((c) => c.matchesUri(targetUri)),
+              );
+      }
+      final legacy = await _queryCookiesOverWebSocket(
+        wsUrl: preferredPageWs,
+        method: 'Network.getCookies',
+        params: targetUri != null
+            ? <String, Object?>{
+                'urls': <String>[targetUri.toString()],
+              }
+            : const <String, Object?>{},
+        timeout: timeout,
+      );
+      return legacy;
+    }
+
+    return const [];
+  }
+
+  Future<List<BrowserSessionCookie>> _queryCookiesOverWebSocket({
+    required String wsUrl,
+    required String method,
+    required Map<String, Object?> params,
+    required Duration timeout,
+  }) async {
     WebSocket? socket;
     try {
       socket = await WebSocket.connect(wsUrl).timeout(timeout);
       final completer = Completer<Map<String, Object?>>();
-      final method = pageWs != null ? 'Network.getCookies' : 'Storage.getCookies';
-      final params = pageWs != null && targetUri != null
-          ? <String, Object?>{
-              'urls': <String>[targetUri.toString()],
-            }
-          : const <String, Object?>{};
 
       final sub = socket.listen(
         (dynamic raw) {

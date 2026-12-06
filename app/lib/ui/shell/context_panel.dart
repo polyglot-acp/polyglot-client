@@ -9,6 +9,7 @@ import '../../infra/desktop_window.dart';
 import '../../infra/log_buffer.dart';
 import '../../l10n/l10n.dart';
 import '../../services/app_settings.dart';
+import '../../services/built_in_browser_service.dart';
 import '../../services/command_registry.dart';
 import '../../session/session_controller.dart';
 import '../../session/transcript_models.dart';
@@ -16,6 +17,7 @@ import '../design/aerospace_icons.dart';
 import '../design/polyglot_icons.dart';
 import '../design/polyglot_theme.dart';
 import '../design/primitives.dart';
+import '../features/browser/docked_browser_tab.dart';
 import '../features/changes/changes_tab.dart';
 import '../features/log/log_tab.dart';
 import '../features/plan/plan_tab.dart';
@@ -24,7 +26,7 @@ import '../features/review/review_tab.dart';
 import '../features/usage/usage_widgets.dart';
 
 /// Views hosted inside the collapsible right Context Panel.
-enum ContextPanelTab { review, plan, changes, usage, log }
+enum ContextPanelTab { review, plan, changes, browser, usage, log }
 
 /// Collapsible right Context Panel frame with a **progressive-exposure**
 /// single-focus header: displays only the active view dropdown on the left
@@ -48,8 +50,11 @@ final class ContextPanel extends StatefulWidget {
     this.onOpenFileLink,
     this.onOpenImageLightbox,
     this.settings,
+    this.settingsService,
+    this.browserService,
     this.commandRegistry,
     this.onOpenAllUsage,
+    this.onOpenBrowserSettings,
     this.showLogTab = false,
     this.width = expandedWidth,
     this.isResizing = false,
@@ -76,8 +81,11 @@ final class ContextPanel extends StatefulWidget {
   final void Function(String pathOrUrl, {Uint8List? bytes, String? displayName})?
   onOpenImageLightbox;
   final AppSettings? settings;
+  final SettingsService? settingsService;
+  final BuiltInBrowserService? browserService;
   final CommandRegistry? commandRegistry;
   final VoidCallback? onOpenAllUsage;
+  final VoidCallback? onOpenBrowserSettings;
 
   /// Controlled by `Settings → Developer diagnostics` (OFF by default).
   final bool showLogTab;
@@ -92,11 +100,14 @@ final class ContextPanel extends StatefulWidget {
 final class _ContextPanelState extends State<ContextPanel> {
   final GlobalKey _focusSwitcherKey = GlobalKey();
   late bool _everOpened;
+  late bool _everOpenedBrowser;
 
   @override
   void initState() {
     super.initState();
     _everOpened = widget.isOpen;
+    _everOpenedBrowser =
+        widget.isOpen && widget.activeTab == ContextPanelTab.browser;
     _maybeRefreshActiveQuota();
     _maybeRefreshTouchedFileStatuses();
   }
@@ -106,6 +117,11 @@ final class _ContextPanelState extends State<ContextPanel> {
     super.didUpdateWidget(oldWidget);
     if (widget.isOpen && !_everOpened) {
       _everOpened = true;
+    }
+    if (widget.isOpen &&
+        widget.activeTab == ContextPanelTab.browser &&
+        !_everOpenedBrowser) {
+      _everOpenedBrowser = true;
     }
     final openedUsage =
         widget.isOpen &&
@@ -262,6 +278,11 @@ final class _ContextPanelState extends State<ContextPanel> {
     final usageShortcut =
         widget.commandRegistry?.effectiveShortcut('view.open_usage')?.platformLabel ??
         '${mod}4';
+    final browserShortcut =
+        widget.commandRegistry
+            ?.effectiveShortcut('view.open_browser')
+            ?.platformLabel ??
+        '${mod}5';
     final logShortcut =
         widget.commandRegistry?.effectiveShortcut('view.open_log')?.platformLabel ??
         (isMac ? '⌘⇧L' : 'Ctrl+Shift+L');
@@ -350,6 +371,24 @@ final class _ContextPanelState extends State<ContextPanel> {
                           dialogContext,
                         ).pop(ContextPanelTab.changes),
                       ),
+                      if (widget.browserService != null &&
+                          widget.settingsService != null)
+                        _SwitcherRow(
+                          tab: ContextPanelTab.browser,
+                          label: 'Browser',
+                          badge:
+                              widget
+                                  .browserService!
+                                  .authenticatedDomains
+                                  .isNotEmpty
+                              ? '${widget.browserService!.authenticatedDomains.length}'
+                              : null,
+                          shortcut: browserShortcut,
+                          selected: widget.activeTab == ContextPanelTab.browser,
+                          onTap: () => Navigator.of(
+                            dialogContext,
+                          ).pop(ContextPanelTab.browser),
+                        ),
                       _SwitcherRow(
                         tab: ContextPanelTab.usage,
                         label: l10n.tabUsage,
@@ -515,6 +554,13 @@ final class _ContextPanelState extends State<ContextPanel> {
         l10n.tabChanges,
         changes.isNotEmpty ? '${changes.length}' : null,
       ),
+      ContextPanelTab.browser => (
+        'Browser',
+        widget.browserService != null &&
+                widget.browserService!.authenticatedDomains.isNotEmpty
+            ? '${widget.browserService!.authenticatedDomains.length}'
+            : null,
+      ),
       ContextPanelTab.usage => (l10n.tabUsage, usageBadge),
       ContextPanelTab.log => (l10n.tabLog, null),
     };
@@ -618,6 +664,28 @@ final class _ContextPanelState extends State<ContextPanel> {
                         : null,
                     onTap: () => widget.onSelectTab(ContextPanelTab.changes),
                   ),
+                if (effectiveTab != ContextPanelTab.browser &&
+                    widget.browserService != null &&
+                    widget.settingsService != null)
+                  _QuickJumpButton(
+                    key: const ValueKey<String>('qj-browser'),
+                    tooltip: 'Built-in Browser',
+                    compact: compact,
+                    icon: Icon(
+                      Icons.public_rounded,
+                      size: 13.5,
+                      color: colors.textMuted,
+                    ),
+                    trailing:
+                        widget.browserService!.authenticatedDomains.isNotEmpty
+                        ? StatusDot(
+                            color: colors.statusOk,
+                            size: 5,
+                            glow: false,
+                          )
+                        : null,
+                    onTap: () => widget.onSelectTab(ContextPanelTab.browser),
+                  ),
                 if (effectiveTab != ContextPanelTab.usage)
                   _QuickJumpButton(
                     key: const ValueKey<String>('qj-usage'),
@@ -707,7 +775,8 @@ final class _ContextPanelState extends State<ContextPanel> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              if (effectiveTab != ContextPanelTab.review)
+              if (effectiveTab != ContextPanelTab.review &&
+                  effectiveTab != ContextPanelTab.browser)
                 switch (effectiveTab) {
                   ContextPanelTab.plan => PlanTab(
                     entries: plan,
@@ -738,8 +807,27 @@ final class _ContextPanelState extends State<ContextPanel> {
                     showHeader: false,
                     buildDiagnosticsBundle: widget.buildDiagnosticsBundle,
                   ),
-                  ContextPanelTab.review => const SizedBox.shrink(),
+                  ContextPanelTab.review ||
+                  ContextPanelTab.browser => const SizedBox.shrink(),
                 },
+              if (_everOpenedBrowser &&
+                  widget.browserService != null &&
+                  widget.settingsService != null)
+                Offstage(
+                  key: const ValueKey<String>('context-browser-pane'),
+                  offstage: effectiveTab != ContextPanelTab.browser,
+                  child: ExcludeFocus(
+                    excluding: effectiveTab != ContextPanelTab.browser,
+                    child: DockedBrowserTab(
+                      browserService: widget.browserService!,
+                      settingsService: widget.settingsService!,
+                      onOpenSettings: widget.onOpenBrowserSettings,
+                      isVisible:
+                          widget.isOpen &&
+                          effectiveTab == ContextPanelTab.browser,
+                    ),
+                  ),
+                ),
               Offstage(
                 key: const ValueKey<String>('context-review-pane'),
                 offstage: effectiveTab != ContextPanelTab.review,
@@ -772,6 +860,11 @@ Widget _tabIcon(ContextPanelTab tab, Color color, double size) => switch (tab) {
   ContextPanelTab.plan => PlanRouteIcon(color: color, size: size),
   ContextPanelTab.changes => Icon(
     PolyglotIcons.changes,
+    size: size,
+    color: color,
+  ),
+  ContextPanelTab.browser => Icon(
+    Icons.public_rounded,
     size: size,
     color: color,
   ),
