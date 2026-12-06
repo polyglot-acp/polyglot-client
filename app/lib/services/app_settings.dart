@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../infra/cu_backend_presets.dart';
 import '../infra/json_store.dart';
 import 'command_registry.dart';
 
@@ -325,6 +326,9 @@ final class AppSettings {
     this.browserBlockedDomains = const [],
     this.computerUseEnabled = false,
     this.computerUseTier = ComputerUseTier.standard,
+    this.computerUseBackend = ComputerUseBackendId.auto,
+    this.computerUseCustomCommand = '',
+    this.computerUseCustomArgs = '',
     this.computerUseRequireApproval = true,
     this.computerUsePauseOnMouseMove = true,
     this.computerUseMcpEnabled = false,
@@ -590,6 +594,17 @@ final class AppSettings {
             ? json['computerUseTier']! as String
             : null,
       ),
+      computerUseBackend: ComputerUseBackendId.fromWire(
+        json['computerUseBackend'] is String
+            ? json['computerUseBackend']! as String
+            : null,
+      ),
+      computerUseCustomCommand: json['computerUseCustomCommand'] is String
+          ? (json['computerUseCustomCommand']! as String).trim()
+          : '',
+      computerUseCustomArgs: json['computerUseCustomArgs'] is String
+          ? (json['computerUseCustomArgs']! as String).trim()
+          : '',
       computerUseRequireApproval: json['computerUseRequireApproval'] is bool
           ? json['computerUseRequireApproval']! as bool
           : true,
@@ -766,6 +781,16 @@ final class AppSettings {
   /// Selected Windows/macOS execution tier (`standard` vs `elevated`).
   final ComputerUseTier computerUseTier;
 
+  /// Selected Computer Use automation backend (`auto`, `terminator`,
+  /// `peekaboo`, `cua`, `builtin`, or `custom`).
+  final ComputerUseBackendId computerUseBackend;
+
+  /// Executable path/command when [computerUseBackend] is [ComputerUseBackendId.custom].
+  final String computerUseCustomCommand;
+
+  /// Whitespace-separated CLI arguments when [computerUseBackend] is [ComputerUseBackendId.custom].
+  final String computerUseCustomArgs;
+
   /// Whether Computer Use actions require explicit user approval before running.
   final bool computerUseRequireApproval;
 
@@ -857,6 +882,9 @@ final class AppSettings {
     List<String>? browserBlockedDomains,
     bool? computerUseEnabled,
     ComputerUseTier? computerUseTier,
+    ComputerUseBackendId? computerUseBackend,
+    String? computerUseCustomCommand,
+    String? computerUseCustomArgs,
     bool? computerUseRequireApproval,
     bool? computerUsePauseOnMouseMove,
     bool? computerUseMcpEnabled,
@@ -943,6 +971,10 @@ final class AppSettings {
         browserBlockedDomains ?? this.browserBlockedDomains,
     computerUseEnabled: computerUseEnabled ?? this.computerUseEnabled,
     computerUseTier: computerUseTier ?? this.computerUseTier,
+    computerUseBackend: computerUseBackend ?? this.computerUseBackend,
+    computerUseCustomCommand:
+        computerUseCustomCommand ?? this.computerUseCustomCommand,
+    computerUseCustomArgs: computerUseCustomArgs ?? this.computerUseCustomArgs,
     computerUseRequireApproval:
         computerUseRequireApproval ?? this.computerUseRequireApproval,
     computerUsePauseOnMouseMove:
@@ -1013,6 +1045,9 @@ final class AppSettings {
     'browserBlockedDomains': browserBlockedDomains,
     'computerUseEnabled': computerUseEnabled,
     'computerUseTier': computerUseTier.wireValue,
+    'computerUseBackend': computerUseBackend.wireValue,
+    'computerUseCustomCommand': computerUseCustomCommand,
+    'computerUseCustomArgs': computerUseCustomArgs,
     'computerUseRequireApproval': computerUseRequireApproval,
     'computerUsePauseOnMouseMove': computerUsePauseOnMouseMove,
     'computerUseMcpEnabled': computerUseMcpEnabled,
@@ -1380,6 +1415,17 @@ final class SettingsService extends ChangeNotifier {
 
   Future<void> setComputerUseTier(ComputerUseTier tier) =>
       update((current) => current.copyWith(computerUseTier: tier));
+
+  Future<void> setComputerUseBackend(ComputerUseBackendId backend) =>
+      update((current) => current.copyWith(computerUseBackend: backend));
+
+  Future<void> setComputerUseCustomCommand(String command) => update(
+    (current) => current.copyWith(computerUseCustomCommand: command.trim()),
+  );
+
+  Future<void> setComputerUseCustomArgs(String args) => update(
+    (current) => current.copyWith(computerUseCustomArgs: args.trim()),
+  );
 
   Future<void> setComputerUseRequireApproval(bool required) => update(
     (current) => current.copyWith(computerUseRequireApproval: required),

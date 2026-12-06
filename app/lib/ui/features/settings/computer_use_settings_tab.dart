@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../infra/computer_use_engine.dart';
+import '../../../infra/cu_backend_presets.dart';
 import '../../../services/app_settings.dart';
 import '../../../services/computer_use_service.dart';
 import '../../design/polyglot_icons.dart';
@@ -30,6 +31,8 @@ final class ComputerUseSettingsTab extends StatefulWidget {
 
 final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
   final TextEditingController _blockedAppController = TextEditingController();
+  late final TextEditingController _customCmdController;
+  late final TextEditingController _customArgsController;
   bool _showWindowsScriptPreview = false;
   String? _notice;
   SettingsTone _noticeTone = SettingsTone.accent;
@@ -37,16 +40,57 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
   @override
   void initState() {
     super.initState();
+    final s = widget.settingsService.settings;
+    _customCmdController = TextEditingController(
+      text: s.computerUseCustomCommand,
+    );
+    _customArgsController = TextEditingController(
+      text: s.computerUseCustomArgs,
+    );
     if (widget.computerUseService.readiness == null &&
         !widget.computerUseService.isChecking) {
       unawaited(widget.computerUseService.refreshReadiness());
+    } else if (widget.computerUseService.detectedBackends.isEmpty &&
+        !widget.computerUseService.isDetectingBackends) {
+      unawaited(widget.computerUseService.refreshBackends());
     }
   }
 
   @override
   void dispose() {
     _blockedAppController.dispose();
+    _customCmdController.dispose();
+    _customArgsController.dispose();
     super.dispose();
+  }
+
+  Future<void> _copyBackendInstall(ComputerUseBackendPreset preset) async {
+    final isMac =
+        widget.computerUseService.readiness?.platformLabel
+            .toLowerCase()
+            .contains('mac') ??
+        Platform.isMacOS;
+    final cmd = preset.installCommandFor(isMac ? 'macos' : 'windows');
+    await Clipboard.setData(ClipboardData(text: cmd));
+    if (!mounted) return;
+    setState(() {
+      _noticeTone = SettingsTone.accent;
+      _notice = 'Copied ${preset.name} install command: $cmd';
+    });
+  }
+
+  Future<void> _saveCustomBackend() async {
+    await widget.settingsService.setComputerUseCustomCommand(
+      _customCmdController.text,
+    );
+    await widget.settingsService.setComputerUseCustomArgs(
+      _customArgsController.text,
+    );
+    if (!mounted) return;
+    setState(() {
+      _noticeTone = SettingsTone.success;
+      _notice = 'Saved custom Computer Use stdio MCP command.';
+    });
   }
 
   Future<void> _handleCheckAction(ComputerUseCheckItem item) async {
@@ -212,7 +256,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                   SettingsToggleRow(
                     title: 'Expose Computer Use MCP tools to ACP agents',
                     subtitle:
-                        'Attaches local cu_click, cu_drag, cu_type, cu_ui_tree, and cu_screenshot tools only while Computer Use is turned on.',
+                        'Attaches local cu_click, cu_drag, cu_type, cu_hotkey, cu_scroll, cu_focus_window, cu_ui_tree, cu_screenshot, and cu_backend_call tools only while Computer Use is turned on.',
                     value: settings.computerUseMcpEnabled,
                     onChanged: (v) => unawaited(
                       widget.settingsService.setComputerUseMcpEnabled(v),
@@ -224,7 +268,129 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
 
             const SizedBox(height: 16),
 
-            // 2. Active Safety Guardrails & Emergency Kill-Switch
+            // 2. Pluggable Automation Backend (Terminator / Peekaboo / CUA)
+            SettingsSectionCard(
+              eyebrow: 'AUTOMATION BACKENDS · LAZY STDIO MCP PROXY',
+              title: 'Execution Engine & Presets',
+              description:
+                  'Proxy Terminator (Windows UIA), Peekaboo (macOS AX + ScreenCaptureKit), or CUA (Background & Sandboxes) through Polyglot\'s safety gateway with 0% idle overhead.',
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SettingsStatusBadge(
+                    label: cu.isExternalBackendConnected
+                        ? '${cu.effectiveBackendLabel.toUpperCase()} · LIVE'
+                        : cu.effectiveBackendLabel.toUpperCase(),
+                    tone: cu.isExternalBackendConnected
+                        ? SettingsTone.success
+                        : SettingsTone.accent,
+                    showDot: true,
+                  ),
+                  const SizedBox(width: 6),
+                  if (cu.isExternalBackendConnected) ...[
+                    SettingsButton(
+                      label: 'Disconnect',
+                      icon: Icons.link_off_rounded,
+                      variant: SettingsButtonVariant.secondary,
+                      compact: true,
+                      onTap: () => unawaited(cu.disconnectExternalBackend()),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  SettingsButton(
+                    label: cu.isDetectingBackends ? 'Scanning…' : 'Detect',
+                    icon: Icons.refresh_rounded,
+                    variant: SettingsButtonVariant.secondary,
+                    compact: true,
+                    loading: cu.isDetectingBackends,
+                    onTap: cu.isDetectingBackends
+                        ? null
+                        : () => unawaited(cu.refreshBackends()),
+                  ),
+                ],
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final id in ComputerUseBackendId.values)
+                        SettingsFilterChip(
+                          label: id.label,
+                          selected: settings.computerUseBackend == id,
+                          onTap: () => unawaited(
+                            widget.settingsService.setComputerUseBackend(id),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SettingsCardDivider(),
+                  for (var i = 0; i < ComputerUseBackendRegistry.presets.length; i++)
+                    _buildBackendPresetRow(
+                      context,
+                      colors,
+                      ComputerUseBackendRegistry.presets[i],
+                      cu.detectedBackends
+                          .where(
+                            (d) =>
+                                d.preset.id ==
+                                ComputerUseBackendRegistry.presets[i].id,
+                          )
+                          .firstOrNull,
+                      isWindowsPlatform: isWindowsPlatform,
+                      isLast: i == ComputerUseBackendRegistry.presets.length - 1,
+                    ),
+                  if (settings.computerUseBackend ==
+                      ComputerUseBackendId.custom) ...[
+                    const SettingsCardDivider(),
+                    Text(
+                      'Custom stdio MCP Server',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 12,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 2,
+                          child: SettingsTextField(
+                            controller: _customCmdController,
+                            hintText: 'Executable (e.g. npx, uvx, WindowsMCP.NET.exe)',
+                            leadingIcon: Icons.terminal_rounded,
+                            onSubmitted: (_) => unawaited(_saveCustomBackend()),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          flex: 3,
+                          child: SettingsTextField(
+                            controller: _customArgsController,
+                            hintText: 'Arguments (e.g. -y windows-mcp)',
+                            onSubmitted: (_) => unawaited(_saveCustomBackend()),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        SettingsButton(
+                          label: 'Save',
+                          icon: Icons.check_rounded,
+                          variant: SettingsButtonVariant.primary,
+                          onTap: () => unawaited(_saveCustomBackend()),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            // 3. Active Safety Guardrails & Emergency Kill-Switch
             SettingsSectionCard(
               eyebrow: 'SAFETY GUARDRAILS',
               title: 'Instant Stop & User Override',
@@ -288,6 +454,16 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                           highlight: true,
                         ),
                       ],
+                    ),
+                  ),
+                  const SettingsCardDivider(),
+                  SettingsToggleRow(
+                    title: 'Require approval for desktop input actions',
+                    subtitle:
+                        'Enforces explicit confirmation for clicks, drags, typing, hotkeys, scrolling, and native backend tool calls.',
+                    value: settings.computerUseRequireApproval,
+                    onChanged: (v) => unawaited(
+                      widget.settingsService.setComputerUseRequireApproval(v),
                     ),
                   ),
                   const SettingsCardDivider(),
@@ -580,6 +756,99 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
           ],
         );
       },
+    );
+  }
+
+  Widget _buildBackendPresetRow(
+    BuildContext context,
+    PolyglotColors colors,
+    ComputerUseBackendPreset preset,
+    ComputerUseBackendDetection? detection, {
+    required bool isWindowsPlatform,
+    required bool isLast,
+  }) {
+    final status = detection?.status;
+    final (String badgeLabel, SettingsTone badgeTone) = switch (status) {
+      ComputerUseBackendStatus.installed => ('INSTALLED', SettingsTone.success),
+      ComputerUseBackendStatus.runnableViaNpx => (
+        'NPX READY',
+        SettingsTone.accent,
+      ),
+      ComputerUseBackendStatus.unsupportedPlatform => (
+        'OTHER OS',
+        SettingsTone.neutral,
+      ),
+      ComputerUseBackendStatus.notInstalled || null => (
+        'NOT INSTALLED',
+        SettingsTone.warning,
+      ),
+    };
+    final platformKey = isWindowsPlatform ? 'windows' : 'macos';
+    final supportedHere = preset.supportsPlatform(platformKey);
+
+    return Container(
+      margin: EdgeInsets.only(bottom: isLast ? 0 : 7),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+      decoration: BoxDecoration(
+        color: colors.bgCanvas,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: colors.borderSubtle.withValues(alpha: 0.7)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      preset.name,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 12,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                    SettingsStatusBadge(
+                      label: preset.roleLabel.toUpperCase(),
+                      tone: SettingsTone.neutral,
+                    ),
+                    SettingsStatusBadge(
+                      label: badgeLabel,
+                      tone: badgeTone,
+                      showDot: status == ComputerUseBackendStatus.installed,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  detection?.detail ?? preset.tagline,
+                  style: PolyglotTypography.uiLabel(
+                    colors.textMuted,
+                    size: 11,
+                    weight: FontWeight.w400,
+                  ).copyWith(height: 1.35),
+                ),
+              ],
+            ),
+          ),
+          if (supportedHere) ...[
+            const SizedBox(width: 10),
+            SettingsButton(
+              label: 'Copy Install',
+              icon: PolyglotIcons.copy,
+              variant: SettingsButtonVariant.secondary,
+              compact: true,
+              onTap: () => unawaited(_copyBackendInstall(preset)),
+            ),
+          ],
+        ],
+      ),
     );
   }
 

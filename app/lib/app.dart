@@ -142,6 +142,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _computerUseService = ComputerUseService(
       settingsService: _settingsService,
       paths: _paths,
+      processRunner: _processRunner,
     );
     _computerUseMcpServer = PolyglotComputerUseMcpServer(
       delegate: _computerUseService,

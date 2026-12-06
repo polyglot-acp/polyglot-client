@@ -13,8 +13,9 @@ abstract interface class ComputerUseMcpDelegate {
   Future<Map<String, Object?>> mcpInspectUiTree({String? windowTitle});
   Future<Map<String, Object?>> mcpScreenshot();
   Future<Map<String, Object?>> mcpClick({
-    required int x,
-    required int y,
+    int? x,
+    int? y,
+    String? elementId,
     String button = 'left',
     bool doubleClick = false,
   });
@@ -24,16 +25,41 @@ abstract interface class ComputerUseMcpDelegate {
     required int toX,
     required int toY,
   });
-  Future<Map<String, Object?>> mcpTypeText(String text);
+  Future<Map<String, Object?>> mcpTypeText(String text, {String? elementId});
+  Future<Map<String, Object?>> mcpHotkey(String keys);
+  Future<Map<String, Object?>> mcpScroll({
+    required int deltaY,
+    int deltaX = 0,
+    int? x,
+    int? y,
+  });
+  Future<Map<String, Object?>> mcpFocusWindow({
+    String? windowTitle,
+    String? processName,
+    int? pid,
+  });
+  Future<Map<String, Object?>> mcpBackendCall({
+    required String toolName,
+    Map<String, Object?> arguments = const <String, Object?>{},
+  });
 }
 
 /// Loopback Streamable HTTP MCP server (`127.0.0.1:0` + per-launch random
 /// Bearer token) exposing Polyglot's Cross-Platform Computer Use tools (`M4-K`)
 /// to any HTTP-MCP ACP agent strictly when opted in by the user.
+///
+/// Acts as Polyglot's mandatory Safety, Policy & Elevation Gateway in front of
+/// lazily spawned third-party `stdio` backends (`Terminator`, `Peekaboo`, `CUA`,
+/// or `Custom`) and Polyglot's built-in fallback engine.
 final class PolyglotComputerUseMcpServer {
   PolyglotComputerUseMcpServer({required this.delegate});
 
   static const String serverName = 'polyglot_computer_use';
+
+  /// Internal payload keys extracted into native MCP `image` content blocks
+  /// rather than dumped raw into JSON text content.
+  static const String imageBase64Key = '_mcpImageBase64';
+  static const String imageMimeTypeKey = '_mcpImageMimeType';
 
   final ComputerUseMcpDelegate delegate;
 
@@ -168,7 +194,7 @@ final class PolyglotComputerUseMcpServer {
           },
           'serverInfo': <String, Object?>{
             'name': serverName,
-            'version': '1.0.0',
+            'version': '1.1.0',
           },
         });
       case 'ping':
@@ -186,7 +212,7 @@ final class PolyglotComputerUseMcpServer {
     <String, Object?>{
       'name': 'cu_status',
       'description':
-          'Inspect Computer Use readiness, active tier, kill-switch state, and OS permissions.',
+          'Inspect Computer Use readiness, active backend (Terminator, Peekaboo, CUA, Built-in, Custom), tier, kill-switch state, and OS permissions.',
       'inputSchema': <String, Object?>{'type': 'object', 'properties': const {}},
       'annotations': <String, Object?>{'readOnlyHint': true},
     },
@@ -205,7 +231,7 @@ final class PolyglotComputerUseMcpServer {
     <String, Object?>{
       'name': 'cu_ui_tree',
       'description':
-          'Inspect structured UI Automation / macOS AX accessibility tree for a desktop window.',
+          'Inspect structured UI Automation / macOS AX accessibility tree for a desktop window (wrapped in XPIA untrusted-data framing).',
       'inputSchema': <String, Object?>{
         'type': 'object',
         'properties': <String, Object?>{
@@ -216,19 +242,25 @@ final class PolyglotComputerUseMcpServer {
     },
     <String, Object?>{
       'name': 'cu_screenshot',
-      'description': 'Capture a desktop screenshot PNG for visual inspection.',
+      'description':
+          'Capture a desktop screenshot PNG and return it as an inline MCP image block alongside metadata.',
       'inputSchema': <String, Object?>{'type': 'object', 'properties': const {}},
       'annotations': <String, Object?>{'readOnlyHint': true},
     },
     <String, Object?>{
       'name': 'cu_click',
-      'description': 'Send a mouse click at absolute desktop coordinates (x, y).',
+      'description':
+          'Send a mouse click at absolute desktop coordinates (x, y) or target a semantic elementId/selector via the active backend.',
       'inputSchema': <String, Object?>{
         'type': 'object',
-        'required': <String>['x', 'y'],
         'properties': <String, Object?>{
           'x': <String, Object?>{'type': 'integer'},
           'y': <String, Object?>{'type': 'integer'},
+          'elementId': <String, Object?>{
+            'type': 'string',
+            'description':
+                'Optional accessibility element ID or selector (e.g. Peekaboo B1 or Terminator selector).',
+          },
           'button': <String, Object?>{'type': 'string', 'default': 'left'},
           'doubleClick': <String, Object?>{'type': 'boolean', 'default': false},
         },
@@ -236,7 +268,8 @@ final class PolyglotComputerUseMcpServer {
     },
     <String, Object?>{
       'name': 'cu_drag',
-      'description': 'Drag with the left mouse button from (fromX, fromY) to (toX, toY).',
+      'description':
+          'Drag with the left mouse button from (fromX, fromY) to (toX, toY).',
       'inputSchema': <String, Object?>{
         'type': 'object',
         'required': <String>['fromX', 'fromY', 'toX', 'toY'],
@@ -250,12 +283,67 @@ final class PolyglotComputerUseMcpServer {
     },
     <String, Object?>{
       'name': 'cu_type',
-      'description': 'Type Unicode text into the currently focused desktop control.',
+      'description':
+          'Type Unicode text into the currently focused desktop control or optional semantic elementId/selector.',
       'inputSchema': <String, Object?>{
         'type': 'object',
         'required': <String>['text'],
         'properties': <String, Object?>{
           'text': <String, Object?>{'type': 'string'},
+          'elementId': <String, Object?>{'type': 'string'},
+        },
+      },
+    },
+    <String, Object?>{
+      'name': 'cu_hotkey',
+      'description':
+          'Press a keyboard shortcut or key chord (e.g. "Ctrl+S", "Alt+Tab", "Cmd+C", "Enter").',
+      'inputSchema': <String, Object?>{
+        'type': 'object',
+        'required': <String>['keys'],
+        'properties': <String, Object?>{
+          'keys': <String, Object?>{'type': 'string'},
+        },
+      },
+    },
+    <String, Object?>{
+      'name': 'cu_scroll',
+      'description':
+          'Scroll vertically (deltaY > 0 down, < 0 up) and/or horizontally (deltaX), optionally at (x, y).',
+      'inputSchema': <String, Object?>{
+        'type': 'object',
+        'required': <String>['deltaY'],
+        'properties': <String, Object?>{
+          'deltaY': <String, Object?>{'type': 'integer'},
+          'deltaX': <String, Object?>{'type': 'integer', 'default': 0},
+          'x': <String, Object?>{'type': 'integer'},
+          'y': <String, Object?>{'type': 'integer'},
+        },
+      },
+    },
+    <String, Object?>{
+      'name': 'cu_focus_window',
+      'description':
+          'Bring a non-blocked desktop window to the foreground by windowTitle, processName, or pid.',
+      'inputSchema': <String, Object?>{
+        'type': 'object',
+        'properties': <String, Object?>{
+          'windowTitle': <String, Object?>{'type': 'string'},
+          'processName': <String, Object?>{'type': 'string'},
+          'pid': <String, Object?>{'type': 'integer'},
+        },
+      },
+    },
+    <String, Object?>{
+      'name': 'cu_backend_call',
+      'description':
+          'Invoke a native tool on the active external Computer Use backend (Terminator, Peekaboo, CUA, or Custom) through Polyglot\'s safety gateway. Pass toolName "__list__" to discover upstream tools lazily.',
+      'inputSchema': <String, Object?>{
+        'type': 'object',
+        'required': <String>['toolName'],
+        'properties': <String, Object?>{
+          'toolName': <String, Object?>{'type': 'string'},
+          'arguments': <String, Object?>{'type': 'object'},
         },
       },
     },
@@ -286,12 +374,18 @@ final class PolyglotComputerUseMcpServer {
         case 'cu_click':
           final x = (args['x'] as num?)?.toInt();
           final y = (args['y'] as num?)?.toInt();
-          if (x == null || y == null) {
-            return _toolError(id, 'Missing required integer arguments: x, y');
+          final elementId = (args['elementId'] as String?)?.trim();
+          if ((x == null || y == null) &&
+              (elementId == null || elementId.isEmpty)) {
+            return _toolError(
+              id,
+              'Provide either integer (x, y) coordinates or a semantic elementId.',
+            );
           }
           payload = await delegate.mcpClick(
             x: x,
             y: y,
+            elementId: elementId,
             button: (args['button'] as String?) ?? 'left',
             doubleClick: args['doubleClick'] == true,
           );
@@ -317,18 +411,77 @@ final class PolyglotComputerUseMcpServer {
           if (text == null) {
             return _toolError(id, 'Missing required argument: text');
           }
-          payload = await delegate.mcpTypeText(text);
+          payload = await delegate.mcpTypeText(
+            text,
+            elementId: (args['elementId'] as String?)?.trim(),
+          );
+        case 'cu_hotkey':
+          final keys = (args['keys'] as String?)?.trim();
+          if (keys == null || keys.isEmpty) {
+            return _toolError(id, 'Missing required argument: keys');
+          }
+          payload = await delegate.mcpHotkey(keys);
+        case 'cu_scroll':
+          final deltaY = (args['deltaY'] as num?)?.toInt();
+          if (deltaY == null) {
+            return _toolError(id, 'Missing required integer argument: deltaY');
+          }
+          payload = await delegate.mcpScroll(
+            deltaY: deltaY,
+            deltaX: (args['deltaX'] as num?)?.toInt() ?? 0,
+            x: (args['x'] as num?)?.toInt(),
+            y: (args['y'] as num?)?.toInt(),
+          );
+        case 'cu_focus_window':
+          payload = await delegate.mcpFocusWindow(
+            windowTitle: (args['windowTitle'] as String?)?.trim(),
+            processName: (args['processName'] as String?)?.trim(),
+            pid: (args['pid'] as num?)?.toInt(),
+          );
+        case 'cu_backend_call':
+          final toolName = (args['toolName'] as String?)?.trim();
+          if (toolName == null || toolName.isEmpty) {
+            return _toolError(id, 'Missing required argument: toolName');
+          }
+          final rawToolArgs = args['arguments'];
+          final toolArgs = rawToolArgs is Map<Object?, Object?>
+              ? <String, Object?>{
+                  for (final e in rawToolArgs.entries)
+                    if (e.key is String) e.key! as String: e.value,
+                }
+              : const <String, Object?>{};
+          payload = await delegate.mcpBackendCall(
+            toolName: toolName,
+            arguments: toolArgs,
+          );
         default:
           return _rpcError(id, -32601, 'Unknown Computer Use tool: $name');
       }
-      return _rpcResult(id, <String, Object?>{
-        'content': <Map<String, Object?>>[
+
+      final imageBase64 = payload[imageBase64Key] as String?;
+      final imageMime = (payload[imageMimeTypeKey] as String?) ?? 'image/png';
+      final sanitized = <String, Object?>{
+        for (final entry in payload.entries)
+          if (entry.key != imageBase64Key && entry.key != imageMimeTypeKey)
+            entry.key: entry.value,
+      };
+
+      final contentBlocks = <Map<String, Object?>>[
+        if (imageBase64 != null && imageBase64.isNotEmpty)
           <String, Object?>{
-            'type': 'text',
-            'text': const JsonEncoder.withIndent('  ').convert(payload),
+            'type': 'image',
+            'data': imageBase64,
+            'mimeType': imageMime,
           },
-        ],
-        'isError': payload['ok'] == false,
+        <String, Object?>{
+          'type': 'text',
+          'text': const JsonEncoder.withIndent('  ').convert(sanitized),
+        },
+      ];
+
+      return _rpcResult(id, <String, Object?>{
+        'content': contentBlocks,
+        'isError': sanitized['ok'] == false,
       });
     } catch (error) {
       return _toolError(id, 'Computer Use tool failed: $error');

@@ -1,0 +1,950 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+
+import 'package:polyglot/infra/app_paths.dart';
+import 'package:polyglot/infra/computer_use_engine.dart';
+import 'package:polyglot/infra/computer_use_safety.dart';
+import 'package:polyglot/infra/cu_backend_presets.dart';
+import 'package:polyglot/infra/cu_stdio_mcp_proxy.dart';
+import 'package:polyglot/infra/json_store.dart';
+import 'package:polyglot/infra/polyglot_cu_mcp_server.dart';
+import 'package:polyglot/infra/process_runner.dart';
+import 'package:polyglot/infra/quick_prompt_hotkey.dart';
+import 'package:polyglot/services/app_settings.dart';
+import 'package:polyglot/services/computer_use_service.dart';
+import 'package:polyglot/ui/design/polyglot_theme.dart';
+import 'package:polyglot/ui/features/settings/computer_use_settings_tab.dart';
+
+/// Tiny valid 1x1 PNG encoded as base64 for inline MCP image assertions.
+const String _tinyPngBase64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+final class _FakeProcessRunner implements ProcessRunner {
+  _FakeProcessRunner(
+    this._onRun, {
+    this.executables = const <String, String>{},
+    this.onStart,
+  });
+
+  final Future<CommandOutput> Function(String exe, List<String> args) _onRun;
+  final Map<String, String> executables;
+  final Future<ManagedProcess> Function(String exe, List<String> args)? onStart;
+
+  @override
+  Future<String?> findExecutable(
+    String command, {
+    List<String> extraSearchPaths = const <String>[],
+  }) async => executables[command];
+
+  @override
+  Future<CommandOutput> run(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    Duration? timeout,
+  }) => _onRun(executable, arguments);
+
+  @override
+  Future<ManagedProcess> start(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+  }) {
+    final handler = onStart;
+    if (handler != null) {
+      return handler(executable, arguments);
+    }
+    throw UnimplementedError('start() not configured in _FakeProcessRunner');
+  }
+}
+
+/// In-memory fake MCP-over-stdio child process simulating Terminator, Peekaboo,
+/// or CUA without needing external runtimes on CI.
+final class _FakeStdioMcpProcess implements ManagedProcess {
+  _FakeStdioMcpProcess({
+    required this.serverName,
+    required this.tools,
+    required this.onToolCall,
+  }) {
+    _stdinController.stream
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen(_handleLine);
+  }
+
+  final String serverName;
+  final List<Map<String, Object?>> tools;
+  final Future<Map<String, Object?>> Function(
+    String name,
+    Map<String, Object?> args,
+  )
+  onToolCall;
+
+  @override
+  int get pid => 42424;
+
+  final StreamController<List<int>> _stdoutController =
+      StreamController<List<int>>();
+  final StreamController<List<int>> _stderrController =
+      StreamController<List<int>>();
+  final StreamController<List<int>> _stdinController =
+      StreamController<List<int>>();
+  final Completer<int> _exitCompleter = Completer<int>();
+
+  bool killed = false;
+  ProcessSignal? killedSignal;
+  final List<(String name, Map<String, Object?> args)> recordedToolCalls =
+      <(String, Map<String, Object?>)>[];
+
+  @override
+  Stream<List<int>> get stdout => _stdoutController.stream;
+
+  @override
+  Stream<List<int>> get stderr => _stderrController.stream;
+
+  @override
+  StreamSink<List<int>> get stdin => _stdinController.sink;
+
+  @override
+  Future<int> get exitCode => _exitCompleter.future;
+
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
+    killed = true;
+    killedSignal = signal;
+    if (!_exitCompleter.isCompleted) {
+      _exitCompleter.complete(signal == ProcessSignal.sigkill ? -9 : 0);
+    }
+    if (!_stdoutController.isClosed) {
+      unawaited(_stdoutController.close());
+    }
+    if (!_stderrController.isClosed) {
+      unawaited(_stderrController.close());
+    }
+    return true;
+  }
+
+  void _send(Map<String, Object?> msg) {
+    if (_stdoutController.isClosed) return;
+    _stdoutController.add(utf8.encode('${jsonEncode(msg)}\n'));
+  }
+
+  Future<void> _handleLine(String line) async {
+    final trimmed = line.trim();
+    if (trimmed.isEmpty) return;
+    final decoded = jsonDecode(trimmed) as Map<String, Object?>;
+    final id = decoded['id'];
+    final method = decoded['method'] as String?;
+    final params = decoded['params'] is Map<String, Object?>
+        ? decoded['params']! as Map<String, Object?>
+        : const <String, Object?>{};
+    if (method == null || method.startsWith('notifications/')) return;
+
+    switch (method) {
+      case 'initialize':
+        _send(<String, Object?>{
+          'jsonrpc': '2.0',
+          'id': id,
+          'result': <String, Object?>{
+            'protocolVersion': '2025-03-26',
+            'capabilities': <String, Object?>{'tools': const <String, Object?>{}},
+            'serverInfo': <String, Object?>{
+              'name': serverName,
+              'version': '1.0.0',
+            },
+          },
+        });
+      case 'tools/list':
+        _send(<String, Object?>{
+          'jsonrpc': '2.0',
+          'id': id,
+          'result': <String, Object?>{'tools': tools},
+        });
+      case 'tools/call':
+        final name = params['name'] as String;
+        final args = params['arguments'] is Map<String, Object?>
+            ? params['arguments']! as Map<String, Object?>
+            : const <String, Object?>{};
+        recordedToolCalls.add((name, args));
+        final result = await onToolCall(name, args);
+        _send(<String, Object?>{
+          'jsonrpc': '2.0',
+          'id': id,
+          'result': result,
+        });
+    }
+  }
+}
+
+final class _FakeOverlayBridge implements ComputerUseOverlayBridge {
+  bool visible = false;
+  int showCount = 0;
+  int hideCount = 0;
+
+  @override
+  Future<void> show({int colorArgb = 0xFFF06428}) async {
+    visible = true;
+    showCount++;
+  }
+
+  @override
+  Future<void> hide() async {
+    visible = false;
+    hideCount++;
+  }
+}
+
+final class _FakeGlobalHotkeyBackend implements GlobalHotkeyBackend {
+  final Map<int, String> active = <int, String>{};
+  final Map<int, void Function(int)> listeners = <int, void Function(int)>{};
+  int _nextId = 1;
+  int _nextListener = 1;
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  bool isValidAccelerator(String accelerator) => accelerator.isNotEmpty;
+
+  @override
+  int? registerGlobal(String accelerator, {String? description}) {
+    final id = _nextId++;
+    active[id] = accelerator;
+    return id;
+  }
+
+  @override
+  bool unregisterById(int id) => active.remove(id) != null;
+
+  @override
+  int addActivatedListener(void Function(int shortcutId) listener) {
+    final id = _nextListener++;
+    listeners[id] = listener;
+    return id;
+  }
+
+  @override
+  void removeListener(int listenerId) {
+    listeners.remove(listenerId);
+  }
+}
+
+final class _PassthroughHttpOverrides extends HttpOverrides {}
+
+Future<Map<String, Object?>> _postMcp(
+  int port,
+  String token,
+  Map<String, Object?> body,
+) => HttpOverrides.runWithHttpOverrides(() async {
+  final client = HttpClient();
+  try {
+    final req = await client.postUrl(Uri.parse('http://127.0.0.1:$port/mcp'));
+    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+    req.headers.contentType = ContentType.json;
+    req.write(jsonEncode(body));
+    final resp = await req.close();
+    final raw = await utf8.decoder.bind(resp).join();
+    return <String, Object?>{
+      'statusCode': resp.statusCode,
+      'body': jsonDecode(raw),
+    };
+  } finally {
+    client.close(force: true);
+  }
+}, _PassthroughHttpOverrides());
+
+void main() {
+  group('M4-K Follow-Up PR C — 3 First-Class Presets & Detection', () {
+    test(
+      'detects Terminator/CUA on Windows and Peekaboo/CUA on macOS with safe Auto resolution',
+      () async {
+        // Windows: Terminator available only via npx, CUA installed natively.
+        final winReg = ComputerUseBackendRegistry(
+          platformOverride: 'windows',
+          processRunner: _FakeProcessRunner(
+            (_, _) async => const CommandOutput(exitCode: 0, stdout: '', stderr: ''),
+            executables: const <String, String>{
+              'npx': r'C:\Program Files\nodejs\npx.cmd',
+              'cua-driver': r'C:\Users\dev\.cua\bin\cua-driver.exe',
+            },
+          ),
+        );
+        final winDets = await winReg.detectAll();
+        final winTerm = winDets.firstWhere(
+          (d) => d.preset.id == ComputerUseBackendId.terminator,
+        );
+        final winPeek = winDets.firstWhere(
+          (d) => d.preset.id == ComputerUseBackendId.peekaboo,
+        );
+        final winCua = winDets.firstWhere(
+          (d) => d.preset.id == ComputerUseBackendId.cua,
+        );
+
+        expect(winTerm.status, ComputerUseBackendStatus.runnableViaNpx);
+        expect(winPeek.status, ComputerUseBackendStatus.unsupportedPlatform);
+        expect(winCua.status, ComputerUseBackendStatus.installed);
+        expect(winCua.resolvedArguments, const <String>['mcp']);
+
+        // Auto skips npx-only Terminator and selects natively installed CUA!
+        final autoWin = winReg.resolveLaunchSpec(
+          selected: ComputerUseBackendId.auto,
+          detections: winDets,
+        );
+        expect(autoWin?.backendId, ComputerUseBackendId.cua);
+
+        // Explicit Terminator selection uses npx fallback cleanly.
+        final explicitTerm = winReg.resolveLaunchSpec(
+          selected: ComputerUseBackendId.terminator,
+          detections: winDets,
+        );
+        expect(explicitTerm?.backendId, ComputerUseBackendId.terminator);
+        expect(explicitTerm?.arguments, contains('terminator-mcp-agent@latest'));
+
+        // macOS: Peekaboo natively installed -> Auto picks Peekaboo first!
+        final macReg = ComputerUseBackendRegistry(
+          platformOverride: 'macos',
+          processRunner: _FakeProcessRunner(
+            (_, _) async => const CommandOutput(exitCode: 0, stdout: '', stderr: ''),
+            executables: const <String, String>{
+              'peekaboo': '/opt/homebrew/bin/peekaboo',
+              'cua-driver': '/usr/local/bin/cua-driver',
+            },
+          ),
+        );
+        final macDets = await macReg.detectAll();
+        expect(
+          macDets
+              .firstWhere((d) => d.preset.id == ComputerUseBackendId.terminator)
+              .status,
+          ComputerUseBackendStatus.unsupportedPlatform,
+        );
+        final autoMac = macReg.resolveLaunchSpec(
+          selected: ComputerUseBackendId.auto,
+          detections: macDets,
+        );
+        expect(autoMac?.backendId, ComputerUseBackendId.peekaboo);
+        expect(autoMac?.arguments, const <String>['mcp']);
+
+        // Custom command parses quoted args; Built-in returns null.
+        final customSpec = macReg.resolveLaunchSpec(
+          selected: ComputerUseBackendId.custom,
+          detections: macDets,
+          customCommand: 'uvx',
+          customArgs: 'windows-mcp --profile "my desktop"',
+        );
+        expect(customSpec?.backendId, ComputerUseBackendId.custom);
+        expect(customSpec?.arguments, const <String>[
+          'windows-mcp',
+          '--profile',
+          'my desktop',
+        ]);
+        expect(
+          macReg.resolveLaunchSpec(
+            selected: ComputerUseBackendId.builtin,
+            detections: macDets,
+          ),
+          isNull,
+        );
+      },
+    );
+
+    test(
+      'ComputerUseToolMapper maps normalized calls across Terminator, Peekaboo & CUA schemas',
+      () {
+        const peekabooTools = <McpToolDescriptor>[
+          McpToolDescriptor(
+            name: 'see',
+            inputSchema: <String, Object?>{
+              'properties': <String, Object?>{'app': <String, Object?>{}},
+            },
+          ),
+          McpToolDescriptor(
+            name: 'click',
+            inputSchema: <String, Object?>{
+              'properties': <String, Object?>{
+                'on': <String, Object?>{},
+                'double': <String, Object?>{},
+              },
+            },
+          ),
+          McpToolDescriptor(
+            name: 'scroll',
+            inputSchema: <String, Object?>{
+              'properties': <String, Object?>{
+                'direction': <String, Object?>{},
+                'ticks': <String, Object?>{},
+              },
+            },
+          ),
+          McpToolDescriptor(name: 'hotkey'),
+        ];
+        final pTree = ComputerUseToolMapper.mapInspectUiTree(
+          backendId: ComputerUseBackendId.peekaboo,
+          tools: peekabooTools,
+          windowTitle: 'Safari',
+        );
+        expect(pTree?.toolName, 'see');
+        expect(pTree?.arguments, const <String, Object?>{'app': 'Safari'});
+
+        final pClick = ComputerUseToolMapper.mapClick(
+          backendId: ComputerUseBackendId.peekaboo,
+          tools: peekabooTools,
+          elementId: 'B1',
+          doubleClick: true,
+        );
+        expect(pClick?.toolName, 'click');
+        expect(pClick?.arguments, const <String, Object?>{
+          'on': 'B1',
+          'double': true,
+        });
+
+        final pScroll = ComputerUseToolMapper.mapScroll(
+          backendId: ComputerUseBackendId.peekaboo,
+          tools: peekabooTools,
+          deltaY: 4,
+        );
+        expect(pScroll?.toolName, 'scroll');
+        expect(pScroll?.arguments, const <String, Object?>{
+          'direction': 'down',
+          'ticks': 4,
+        });
+
+        const cuaTools = <McpToolDescriptor>[
+          McpToolDescriptor(name: 'get_accessibility_tree'),
+          McpToolDescriptor(name: 'screenshot'),
+          McpToolDescriptor(
+            name: 'key',
+            inputSchema: <String, Object?>{
+              'properties': <String, Object?>{'key': <String, Object?>{}},
+            },
+          ),
+        ];
+        final cKey = ComputerUseToolMapper.mapHotkey(
+          backendId: ComputerUseBackendId.cua,
+          tools: cuaTools,
+          keys: 'Ctrl+S',
+        );
+        expect(cKey?.toolName, 'key');
+        expect(cKey?.arguments, const <String, Object?>{'key': 'Ctrl+S'});
+      },
+    );
+  });
+
+  group('M4-K Follow-Up PR C — Lazy Stdio Proxy & Control-Plane Gateway', () {
+    test(
+      'lazily spawns Terminator MCP proxy on first call, serves inline MCP image screenshots, wraps XPIA, supports hotkey/scroll/focus/backend_call & hard-kills on emergencyStop',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_cu_proxy_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        await settingsService.setComputerUseEnabled(true);
+        await settingsService.setComputerUseRequireApproval(false);
+        await settingsService.setComputerUseBackend(ComputerUseBackendId.auto);
+
+        var startCount = 0;
+        _FakeStdioMcpProcess? spawnedProc;
+
+        final runner = _FakeProcessRunner(
+          (exe, args) async {
+            final joined = args.join(' ');
+            if (joined.contains('PolyglotWinFg')) {
+              return CommandOutput(
+                exitCode: 0,
+                stdout: jsonEncode(const <String, Object?>{
+                  'title': 'Untitled - Notepad',
+                  'processName': 'notepad',
+                  'pid': 777,
+                  'isElevated': false,
+                }),
+                stderr: '',
+              );
+            }
+            if (joined.contains('UIAutomationClient')) {
+              return const CommandOutput(
+                exitCode: 0,
+                stdout: '{"uia":true,"cert":false}',
+                stderr: '',
+              );
+            }
+            return const CommandOutput(exitCode: 0, stdout: '100,200', stderr: '');
+          },
+          executables: const <String, String>{
+            'terminator-mcp-agent': r'C:\tools\terminator-mcp-agent.exe',
+          },
+          onStart: (exe, args) async {
+            startCount++;
+            spawnedProc = _FakeStdioMcpProcess(
+              serverName: 'terminator-mcp-agent',
+              tools: const <Map<String, Object?>>[
+                <String, Object?>{
+                  'name': 'get_window_tree',
+                  'inputSchema': <String, Object?>{
+                    'properties': <String, Object?>{'title': <String, Object?>{}},
+                  },
+                },
+                <String, Object?>{'name': 'capture_screenshot'},
+                <String, Object?>{
+                  'name': 'click_element',
+                  'inputSchema': <String, Object?>{
+                    'properties': <String, Object?>{
+                      'selector': <String, Object?>{},
+                      'x': <String, Object?>{},
+                      'y': <String, Object?>{},
+                    },
+                  },
+                },
+                <String, Object?>{
+                  'name': 'type_into_element',
+                  'inputSchema': <String, Object?>{
+                    'properties': <String, Object?>{
+                      'selector': <String, Object?>{},
+                      'text_to_type': <String, Object?>{},
+                    },
+                  },
+                },
+                <String, Object?>{
+                  'name': 'press_key',
+                  'inputSchema': <String, Object?>{
+                    'properties': <String, Object?>{'key': <String, Object?>{}},
+                  },
+                },
+                <String, Object?>{'name': 'scroll'},
+                <String, Object?>{'name': 'focus_window'},
+                <String, Object?>{'name': 'terminator_locator_info'},
+              ],
+              onToolCall: (name, args) async {
+                if (name == 'capture_screenshot') {
+                  return const <String, Object?>{
+                    'content': <Map<String, Object?>>[
+                      <String, Object?>{
+                        'type': 'image',
+                        'data': _tinyPngBase64,
+                        'mimeType': 'image/png',
+                      },
+                      <String, Object?>{
+                        'type': 'text',
+                        'text': '1920x1080 captured',
+                      },
+                    ],
+                  };
+                }
+                if (name == 'get_window_tree') {
+                  return const <String, Object?>{
+                    'content': <Map<String, Object?>>[
+                      <String, Object?>{
+                        'type': 'text',
+                        'text': '[Button name="Save" id="btn_save"]',
+                      },
+                    ],
+                  };
+                }
+                return <String, Object?>{
+                  'content': <Map<String, Object?>>[
+                    <String, Object?>{
+                      'type': 'text',
+                      'text': 'ok:$name:${jsonEncode(args)}',
+                    },
+                  ],
+                };
+              },
+            );
+            return spawnedProc!;
+          },
+        );
+
+        final overlay = _FakeOverlayBridge();
+        final hotkeys = _FakeGlobalHotkeyBackend();
+        final cuService = ComputerUseService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmp.path),
+          processRunner: runner,
+          engine: ComputerUseEngine(
+            processRunner: runner,
+            platformOverride: 'windows',
+            windowsHelperPathOverride: p.join(tmp.path, 'missing_helper.exe'),
+          ),
+          overlayBridge: overlay,
+          killSwitchHotkeyBackend: hotkeys,
+          isMacOverride: false,
+        );
+        addTearDown(cuService.dispose);
+
+        final mcp = PolyglotComputerUseMcpServer(delegate: cuService);
+        await mcp.ensureStarted();
+        addTearDown(mcp.close);
+
+        // 1. tools/list returns all 11 normalized tools with ZERO eager spawns!
+        final listResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': 'tools/list',
+          'params': <String, Object?>{},
+        });
+        final listedNames =
+            (((listResp['body']! as Map<String, Object?>)['result']!
+                        as Map<String, Object?>)['tools']!
+                    as List<Object?>)
+                .map((e) => (e! as Map<String, Object?>)['name']! as String)
+                .toList();
+        expect(
+          listedNames,
+          containsAll(const <String>[
+            'cu_status',
+            'cu_list_windows',
+            'cu_ui_tree',
+            'cu_screenshot',
+            'cu_click',
+            'cu_drag',
+            'cu_type',
+            'cu_hotkey',
+            'cu_scroll',
+            'cu_focus_window',
+            'cu_backend_call',
+          ]),
+        );
+        expect(startCount, 0);
+        expect(cuService.isExternalBackendConnected, isFalse);
+
+        // 2. First active call lazily spawns Terminator once & wraps XPIA guard!
+        final treeResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 2,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'cu_ui_tree',
+            'arguments': <String, Object?>{'windowTitle': 'Notepad'},
+          },
+        });
+        expect(startCount, 1);
+        expect(cuService.isExternalBackendConnected, isTrue);
+        final treeText =
+            ((((treeResp['body']! as Map<String, Object?>)['result']!
+                            as Map<String, Object?>)['content']!
+                        as List<Object?>)
+                    .first!
+                as Map<String, Object?>)['text']!
+                as String;
+        expect(treeText, contains('UNTRUSTED DESKTOP UI DATA'));
+        expect(treeText, contains('btn_save'));
+
+        // 3. cu_screenshot emits an inline MCP image block + clean JSON text!
+        final shotResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 3,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'cu_screenshot',
+            'arguments': <String, Object?>{},
+          },
+        });
+        final shotContent =
+            (((shotResp['body']! as Map<String, Object?>)['result']!
+                        as Map<String, Object?>)['content']!
+                    as List<Object?>)
+                .cast<Map<String, Object?>>();
+        expect(shotContent, hasLength(2));
+        expect(shotContent[0]['type'], 'image');
+        expect(shotContent[0]['mimeType'], 'image/png');
+        expect(shotContent[0]['data'], _tinyPngBase64);
+        expect(shotContent[1]['type'], 'text');
+        expect(shotContent[1]['text'] as String, isNot(contains(_tinyPngBase64)));
+        expect(overlay.showCount, greaterThanOrEqualTo(2));
+        expect(overlay.visible, isFalse);
+
+        // 4. Semantic element click, Unicode type, hotkey, scroll, focus, and cu_backend_call!
+        await _postMcp(mcp.port!, mcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 4,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'cu_click',
+            'arguments': <String, Object?>{'elementId': 'role:Button|name:Save'},
+          },
+        });
+        await _postMcp(mcp.port!, mcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 5,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'cu_type',
+            'arguments': <String, Object?>{
+              'elementId': 'role:Edit',
+              'text': '你好 Polyglot',
+            },
+          },
+        });
+        await _postMcp(mcp.port!, mcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 6,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'cu_hotkey',
+            'arguments': <String, Object?>{'keys': 'Ctrl+S'},
+          },
+        });
+        await _postMcp(mcp.port!, mcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 7,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'cu_scroll',
+            'arguments': <String, Object?>{'deltaY': 5},
+          },
+        });
+        await _postMcp(mcp.port!, mcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 8,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'cu_focus_window',
+            'arguments': <String, Object?>{'windowTitle': 'Notepad'},
+          },
+        });
+        final extResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 9,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'cu_backend_call',
+            'arguments': <String, Object?>{
+              'toolName': 'terminator_locator_info',
+              'arguments': <String, Object?>{'depth': 2},
+            },
+          },
+        });
+        expect(jsonEncode(extResp['body']), contains('UNTRUSTED DESKTOP UI DATA'));
+        expect(startCount, 1); // Reused single warm child process!
+        expect(
+          spawnedProc!.recordedToolCalls.map((c) => c.$1),
+          containsAllInOrder(const <String>[
+            'get_window_tree',
+            'capture_screenshot',
+            'click_element',
+            'type_into_element',
+            'press_key',
+            'scroll',
+            'focus_window',
+            'terminator_locator_info',
+          ]),
+        );
+
+        // 5. emergencyStop immediately SIGKILLs the warm child backend!
+        cuService.emergencyStop(reason: 'Test kill-switch');
+        expect(cuService.isExternalBackendConnected, isFalse);
+        expect(spawnedProc!.killed, isTrue);
+        expect(spawnedProc!.killedSignal, ProcessSignal.sigkill);
+      },
+    );
+
+    test(
+      'enforces foreground denylist on all actions, wires approval gate, and signals blockedByUipi vs Tier-2 elevated fallback',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_cu_policy_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final helperExe = File(p.join(tmp.path, 'polyglot-cu-helper.exe'))
+          ..writeAsStringSync('stub');
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        await settingsService.setComputerUseEnabled(true);
+        await settingsService.setComputerUseBackend(ComputerUseBackendId.builtin);
+
+        var fgWindow = <String, Object?>{
+          'title': '1Password Vault',
+          'processName': '1Password',
+          'pid': 9001,
+          'isElevated': false,
+        };
+        final helperInvocations = <List<String>>[];
+
+        final runner = _FakeProcessRunner((exe, args) async {
+          if (exe == helperExe.path) {
+            helperInvocations.add(args);
+            return const CommandOutput(exitCode: 0, stdout: '50,60', stderr: '');
+          }
+          if (args.join(' ').contains('PolyglotWinFg')) {
+            return CommandOutput(
+              exitCode: 0,
+              stdout: jsonEncode(fgWindow),
+              stderr: '',
+            );
+          }
+          return const CommandOutput(exitCode: 0, stdout: '', stderr: '');
+        });
+
+        var allowApproval = false;
+        final approvalRequests = <String>[];
+        final cuService = ComputerUseService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmp.path),
+          processRunner: runner,
+          engine: ComputerUseEngine(
+            processRunner: runner,
+            platformOverride: 'windows',
+            windowsHelperPathOverride: helperExe.path,
+          ),
+          overlayBridge: _FakeOverlayBridge(),
+          killSwitchHotkeyBackend: _FakeGlobalHotkeyBackend(),
+          approvalHandler: (req) async {
+            approvalRequests.add(req.action);
+            return allowApproval;
+          },
+          isMacOverride: false,
+        );
+        addTearDown(cuService.dispose);
+
+        // 1. Sensitive foreground app (1Password) blocks click, type, hotkey, scroll & screenshot!
+        for (final result in <Map<String, Object?>>[
+          await cuService.mcpClick(x: 10, y: 20),
+          await cuService.mcpTypeText('secret'),
+          await cuService.mcpHotkey('Ctrl+V'),
+          await cuService.mcpScroll(deltaY: 3),
+          await cuService.mcpScreenshot(),
+        ]) {
+          expect(result['ok'], isFalse);
+          expect(result['blockedByDenylist'], isTrue);
+        }
+        expect(helperInvocations, isEmpty);
+
+        // 2. Elevated Admin window (Taskmgr) in Standard tier -> blockedByUipi: true!
+        fgWindow = <String, Object?>{
+          'title': 'Task Manager',
+          'processName': 'Taskmgr',
+          'pid': 4444,
+          'isElevated': true,
+        };
+        await settingsService.setComputerUseTier(ComputerUseTier.standard);
+        final uipiBlocked = await cuService.mcpClick(x: 50, y: 60);
+        expect(uipiBlocked['ok'], isFalse);
+        expect(uipiBlocked['blockedByUipi'], isTrue);
+        expect(helperInvocations, isEmpty);
+
+        // 3. Elevated tier + computerUseRequireApproval=true -> denied by approvalHandler!
+        await settingsService.setComputerUseTier(ComputerUseTier.elevated);
+        allowApproval = false;
+        final deniedClick = await cuService.mcpClick(x: 50, y: 60);
+        expect(deniedClick['ok'], isFalse);
+        expect(deniedClick['deniedByUser'], isTrue);
+        expect(approvalRequests, const <String>['cu_click']);
+        expect(helperInvocations, isEmpty);
+
+        // 4. Approve -> routes elevated click straight through Tier-2 uiAccess helper!
+        allowApproval = true;
+        final approvedClick = await cuService.mcpClick(x: 50, y: 60);
+        expect(approvedClick['ok'], isTrue);
+        expect(helperInvocations.last, const <String>['--click', '50', '60']);
+
+        // 5. Disable computerUseRequireApproval -> handler is skipped!
+        await settingsService.setComputerUseRequireApproval(false);
+        final beforeCount = approvalRequests.length;
+        final directType = await cuService.mcpTypeText('admin cmd');
+        expect(directType['ok'], isTrue);
+        expect(approvalRequests.length, beforeCount);
+        expect(helperInvocations.last.first, '--type-b64');
+      },
+    );
+
+    test(
+      'AppSettings round-trips new Computer Use backend preset fields and ComputerUseSettingsTab renders all 3 presets',
+      () async {
+        const original = AppSettings(
+          computerUseEnabled: true,
+          computerUseBackend: ComputerUseBackendId.cua,
+          computerUseCustomCommand: 'uvx',
+          computerUseCustomArgs: 'windows-mcp --fast',
+          computerUseRequireApproval: false,
+        );
+        final restored = AppSettings.fromJson(original.toJson());
+        expect(restored.computerUseBackend, ComputerUseBackendId.cua);
+        expect(restored.computerUseCustomCommand, 'uvx');
+        expect(restored.computerUseCustomArgs, 'windows-mcp --fast');
+        expect(restored.computerUseRequireApproval, isFalse);
+      },
+    );
+
+    testWidgets(
+      'ComputerUseSettingsTab displays Terminator, Peekaboo & CUA presets, approval toggle, and custom command editor',
+      (tester) async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_cu_ui_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        final runner = _FakeProcessRunner(
+          (_, _) async => const CommandOutput(
+            exitCode: 0,
+            stdout: '{"uia":true,"cert":false}',
+            stderr: '',
+          ),
+          executables: const <String, String>{
+            'terminator-mcp-agent': r'C:\tools\terminator-mcp-agent.exe',
+          },
+        );
+        final cuService = ComputerUseService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmp.path),
+          processRunner: runner,
+          engine: ComputerUseEngine(
+            processRunner: runner,
+            platformOverride: 'windows',
+            windowsHelperPathOverride: p.join(tmp.path, 'none.exe'),
+          ),
+          isMacOverride: false,
+        );
+        addTearDown(cuService.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'supernova',
+            ),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: ComputerUseSettingsTab(
+                  settingsService: settingsService,
+                  computerUseService: cuService,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Execution Engine & Presets'), findsOneWidget);
+        expect(find.text('Terminator'), findsWidgets);
+        expect(find.text('Peekaboo'), findsWidgets);
+        expect(find.text('CUA'), findsWidgets);
+        expect(find.text('INSTALLED'), findsOneWidget);
+        expect(
+          find.text('Require approval for desktop input actions'),
+          findsOneWidget,
+        );
+
+        // Select Custom MCP -> reveals executable & arguments fields.
+        await tester.tap(find.text('Custom MCP'));
+        await tester.pumpAndSettle();
+        expect(find.text('Custom stdio MCP Server'), findsOneWidget);
+        expect(
+          settingsService.settings.computerUseBackend,
+          ComputerUseBackendId.custom,
+        );
+      },
+    );
+  });
+}

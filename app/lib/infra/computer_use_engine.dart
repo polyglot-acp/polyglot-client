@@ -123,6 +123,9 @@ final class ComputerUseEngine {
           ? 'windows'
           : (Platform.isMacOS ? 'macos' : 'linux'));
 
+  String get platform => _platform;
+  ProcessRunner get processRunner => _runner;
+
   String get windowsHelperInstallDir {
     final pf = Platform.environment['PROGRAMFILES'] ?? r'C:\Program Files';
     return p.join(pf, 'Polyglot');
@@ -140,10 +143,12 @@ final class ComputerUseEngine {
   /// Reads the current virtual-screen cursor position (`{x, y}`), returning
   /// `null` on unsupported platforms or errors. Called on-demand right before
   /// pointer actions to detect physical user mouse takeover (0% idle CPU).
-  Future<({int x, int y})?> getCursorPosition() async {
+  Future<({int x, int y})?> getCursorPosition({
+    bool useElevatedHelper = true,
+  }) async {
     if (_platform == 'windows') {
       final CommandOutput out;
-      if (hasElevatedWindowsHelper) {
+      if (useElevatedHelper && hasElevatedWindowsHelper) {
         out = await _runner.run(
           windowsHelperExePath,
           const <String>['--cursor'],
@@ -184,6 +189,96 @@ final class ComputerUseEngine {
       final y = int.tryParse(parts[1].trim());
       return (x != null && y != null) ? (x: x, y: y) : null;
     }
+    return null;
+  }
+
+  /// Inspects the currently focused foreground window so Polyglot's gateway
+  /// can enforce the sensitive-app denylist and detect UIPI-elevated targets
+  /// before executing any input or capture action.
+  Future<DesktopWindowInfo?> getForegroundWindow() async {
+    if (_platform == 'windows') {
+      final out = await _runner.run(
+        'powershell.exe',
+        const <String>[
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          r'''
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class PolyglotWinFg {
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+            [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+          }
+"@
+          $hwnd = [PolyglotWinFg]::GetForegroundWindow()
+          if ($hwnd -eq [IntPtr]::Zero) { exit 1 }
+          $sb = New-Object System.Text.StringBuilder 512
+          [void][PolyglotWinFg]::GetWindowText($hwnd, $sb, $sb.Capacity)
+          [uint32]$procId = 0
+          [void][PolyglotWinFg]::GetWindowThreadProcessId($hwnd, [ref]$procId)
+          $procName = ''
+          $elev = $false
+          try {
+            $proc = Get-Process -Id $procId -ErrorAction Stop
+            $procName = $proc.ProcessName
+            try { $null = $proc.Handle } catch { $elev = $true }
+          } catch {}
+          @{ title = $sb.ToString(); processName = $procName; pid = [int]$procId; isElevated = $elev } | ConvertTo-Json -Compress
+          ''',
+        ],
+        timeout: const Duration(seconds: 4),
+      );
+      if (!out.succeeded) return null;
+      final trimmed = out.stdout.trim();
+      if (!trimmed.startsWith('{')) return null;
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is Map<String, Object?>) {
+          return DesktopWindowInfo(
+            title: (decoded['title'] as String?) ?? '',
+            processName: (decoded['processName'] as String?) ?? '',
+            pid: (decoded['pid'] as num?)?.toInt() ?? 0,
+            isElevated: decoded['isElevated'] == true,
+          );
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    if (_platform == 'macos') {
+      final out = await _runner.run(
+        '/usr/bin/osascript',
+        const <String>[
+          '-e',
+          'tell application "System Events" to set p to first application process whose frontmost is true\n'
+              'set pn to name of p\n'
+              'set pidVal to unix id of p\n'
+              'set wt to ""\n'
+              'try\n'
+              '  set wt to name of front window of p\n'
+              'end try\n'
+              'return pn & "|" & pidVal & "|" & wt',
+        ],
+        timeout: const Duration(seconds: 4),
+      );
+      if (!out.succeeded) return null;
+      final parts = out.stdout.trim().split('|');
+      if (parts.isEmpty || parts[0].trim().isEmpty) return null;
+      final procName = parts[0].trim();
+      final pid = parts.length > 1 ? (int.tryParse(parts[1].trim()) ?? 0) : 0;
+      final title = parts.length > 2 ? parts.sublist(2).join('|').trim() : '';
+      return DesktopWindowInfo(
+        title: title.isEmpty ? procName : title,
+        processName: procName,
+        pid: pid,
+      );
+    }
+
     return null;
   }
 
@@ -405,11 +500,47 @@ final class ComputerUseEngine {
           '-NonInteractive',
           '-Command',
           '''
-          \$procs = Get-Process | Where-Object { \$_.MainWindowHandle -ne 0 -and \$_.MainWindowTitle -ne '' } | Select-Object -First $limit
-          \$items = foreach (\$p in \$procs) {
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Collections.Generic;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class PolyglotWinEnum {
+            public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+            [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam);
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
+            [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+            public static List<Tuple<int, string>> List(int maxItems) {
+              var res = new List<Tuple<int, string>>();
+              EnumWindows((h, l) => {
+                if (res.Count >= maxItems) return false;
+                if (!IsWindowVisible(h)) return true;
+                var sb = new StringBuilder(512);
+                GetWindowText(h, sb, sb.Capacity);
+                string title = sb.ToString().Trim();
+                if (title.Length == 0) return true;
+                uint pid;
+                GetWindowThreadProcessId(h, out pid);
+                res.Add(Tuple.Create((int)pid, title));
+                return true;
+              }, IntPtr.Zero);
+              return res;
+            }
+          }
+"@
+          \$raw = [PolyglotWinEnum]::List($limit)
+          \$items = foreach (\$entry in \$raw) {
+            \$pidVal = \$entry.Item1
+            \$procName = ''
             \$elev = \$false
-            try { \$null = \$p.Handle } catch { \$elev = \$true }
-            [PSCustomObject]@{ title = \$p.MainWindowTitle; processName = \$p.ProcessName; pid = \$p.Id; isElevated = \$elev }
+            try {
+              \$p = Get-Process -Id \$pidVal -ErrorAction Stop
+              \$procName = \$p.ProcessName
+              try { \$null = \$p.Handle } catch { \$elev = \$true }
+            } catch { \$elev = \$true }
+            [PSCustomObject]@{ title = \$entry.Item2; processName = \$procName; pid = \$pidVal; isElevated = \$elev }
           }
           @(\$items) | ConvertTo-Json -Compress
           ''',
@@ -478,6 +609,7 @@ final class ComputerUseEngine {
           '-NonInteractive',
           '-Command',
           '''
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           Add-Type -AssemblyName UIAutomationClient
           \$root = [System.Windows.Automation.AutomationElement]::RootElement
           \$cond = [System.Windows.Automation.Condition]::TrueCondition
@@ -627,16 +759,18 @@ final class ComputerUseEngine {
   }
 
   /// Sends a mouse click at absolute virtual screen coordinates ([x], [y]).
-  /// Dispatches automatically to the signed Tier-2 `uiAccess="true"` helper
-  /// (`polyglot-cu-helper.exe`) on Windows when installed.
+  /// Dispatches to the signed Tier-2 `uiAccess="true"` helper
+  /// (`polyglot-cu-helper.exe`) on Windows when [useElevatedHelper] is true
+  /// and the helper is installed.
   Future<ComputerUseActionResult> clickAt(
     int x,
     int y, {
     String button = 'left',
     bool doubleClick = false,
+    bool useElevatedHelper = true,
   }) async {
     if (_platform == 'windows') {
-      if (hasElevatedWindowsHelper) {
+      if (useElevatedHelper && hasElevatedWindowsHelper) {
         final args = <String>[
           '--click',
           '$x',
@@ -724,15 +858,17 @@ final class ComputerUseEngine {
   }
 
   /// Performs a smooth left-button drag from ([fromX], [fromY]) to ([toX], [toY]).
-  /// Dispatches to the signed Tier-2 `uiAccess` helper on Windows when installed.
+  /// Dispatches to the signed Tier-2 `uiAccess` helper on Windows when
+  /// [useElevatedHelper] is true and the helper is installed.
   Future<ComputerUseActionResult> drag({
     required int fromX,
     required int fromY,
     required int toX,
     required int toY,
+    bool useElevatedHelper = true,
   }) async {
     if (_platform == 'windows') {
-      if (hasElevatedWindowsHelper) {
+      if (useElevatedHelper && hasElevatedWindowsHelper) {
         final out = await _runner.run(
           windowsHelperExePath,
           <String>['--drag', '$fromX', '$fromY', '$toX', '$toY'],
@@ -809,11 +945,16 @@ final class ComputerUseEngine {
   }
 
   /// Sends Unicode text into the currently focused desktop control.
-  /// Uses `KEYEVENTF_UNICODE` via the signed `uiAccess` helper when installed.
-  Future<ComputerUseActionResult> typeText(String text) async {
+  /// Uses `KEYEVENTF_UNICODE` via the signed `uiAccess` helper when
+  /// [useElevatedHelper] is true and installed, or Win32 `SendInput`
+  /// (`KEYEVENTF_UNICODE`) directly on Tier-1 Windows.
+  Future<ComputerUseActionResult> typeText(
+    String text, {
+    bool useElevatedHelper = true,
+  }) async {
     if (_platform == 'windows') {
       final b64 = base64Encode(utf8.encode(text));
-      if (hasElevatedWindowsHelper) {
+      if (useElevatedHelper && hasElevatedWindowsHelper) {
         final out = await _runner.run(
           windowsHelperExePath,
           <String>['--type-b64', b64],
@@ -833,10 +974,44 @@ final class ComputerUseEngine {
           '-NonInteractive',
           '-Command',
           '''
-          Add-Type -AssemblyName System.Windows.Forms
-          \$txt = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('$b64'))
-          \$escaped = [System.Text.RegularExpressions.Regex]::Replace(\$txt, '([+^%~(){}\\[\\]])', '{\$1}')
-          [System.Windows.Forms.SendKeys]::SendWait(\$escaped)
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Collections.Generic;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class PolyglotWinUnicodeType {
+            const uint INPUT_KEYBOARD = 1;
+            const uint KEYEVENTF_KEYUP = 0x0002;
+            const uint KEYEVENTF_UNICODE = 0x0004;
+            const ushort VK_RETURN = 0x0D;
+            const ushort VK_TAB = 0x09;
+            [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public UIntPtr dwExtraInfo; }
+            [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public UIntPtr dwExtraInfo; }
+            [StructLayout(LayoutKind.Sequential)] struct HARDWAREINPUT { public uint uMsg; public ushort wParamL, wParamH; }
+            [StructLayout(LayoutKind.Explicit)] struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; [FieldOffset(0)] public HARDWAREINPUT hi; }
+            [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public INPUTUNION U; }
+            [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] p, int cb);
+            public static void TypeB64(string b64) {
+              string s = Encoding.UTF8.GetString(Convert.FromBase64String(b64));
+              var list = new List<INPUT>(s.Length * 2);
+              foreach (char ch in s) {
+                if (ch == '\\r') continue;
+                if (ch == '\\n' || ch == '\\t') {
+                  ushort vk = ch == '\\n' ? VK_RETURN : VK_TAB;
+                  var d = new INPUT { type = INPUT_KEYBOARD }; d.U.ki = new KEYBDINPUT { wVk = vk };
+                  var u = new INPUT { type = INPUT_KEYBOARD }; u.U.ki = new KEYBDINPUT { wVk = vk, dwFlags = KEYEVENTF_KEYUP };
+                  list.Add(d); list.Add(u);
+                } else {
+                  var d = new INPUT { type = INPUT_KEYBOARD }; d.U.ki = new KEYBDINPUT { wScan = ch, dwFlags = KEYEVENTF_UNICODE };
+                  var u = new INPUT { type = INPUT_KEYBOARD }; u.U.ki = new KEYBDINPUT { wScan = ch, dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP };
+                  list.Add(d); list.Add(u);
+                }
+              }
+              if (list.Count > 0) SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+            }
+          }
+"@
+          [PolyglotWinUnicodeType]::TypeB64('$b64')
           ''',
         ],
         timeout: const Duration(seconds: 6),
@@ -870,6 +1045,431 @@ final class ComputerUseEngine {
       summary: 'Text input unsupported on this platform.',
       error: 'Unsupported platform',
     );
+  }
+
+  /// Sends a keyboard shortcut / key chord (e.g. `Ctrl+S`, `Alt+Tab`, `Enter`,
+  /// `Cmd+Shift+P`) via native OS keyboard events.
+  Future<ComputerUseActionResult> pressHotkey(String keys) async {
+    final trimmed = keys.trim();
+    if (trimmed.isEmpty) {
+      return const ComputerUseActionResult(
+        ok: false,
+        summary: 'Hotkey expression is empty.',
+        error: 'Missing keys expression',
+      );
+    }
+
+    final tokens = trimmed
+        .split('+')
+        .map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .toList(growable: false);
+    if (tokens.isEmpty) {
+      return const ComputerUseActionResult(
+        ok: false,
+        summary: 'Hotkey expression is empty.',
+        error: 'Missing keys expression',
+      );
+    }
+
+    if (_platform == 'windows') {
+      final vks = <int>[];
+      for (final token in tokens) {
+        final vk = _winVirtualKey(token);
+        if (vk == null) {
+          return ComputerUseActionResult(
+            ok: false,
+            summary: 'Unsupported hotkey token "$token".',
+            error: 'Unsupported hotkey token: $token',
+          );
+        }
+        vks.add(vk);
+      }
+      final vkCsv = vks.join(',');
+      final out = await _runner.run(
+        'powershell.exe',
+        <String>[
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          '''
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Collections.Generic;
+          using System.Runtime.InteropServices;
+          public static class PolyglotWinHotkey {
+            const uint INPUT_KEYBOARD = 1;
+            const uint KEYEVENTF_KEYUP = 0x0002;
+            [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public UIntPtr dwExtraInfo; }
+            [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public UIntPtr dwExtraInfo; }
+            [StructLayout(LayoutKind.Sequential)] struct HARDWAREINPUT { public uint uMsg; public ushort wParamL, wParamH; }
+            [StructLayout(LayoutKind.Explicit)] struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; [FieldOffset(0)] public HARDWAREINPUT hi; }
+            [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public INPUTUNION U; }
+            [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] p, int cb);
+            public static void Press(ushort[] keys) {
+              var list = new List<INPUT>(keys.Length * 2);
+              for (int i = 0; i < keys.Length; i++) {
+                var d = new INPUT { type = INPUT_KEYBOARD }; d.U.ki = new KEYBDINPUT { wVk = keys[i] }; list.Add(d);
+              }
+              for (int i = keys.Length - 1; i >= 0; i--) {
+                var u = new INPUT { type = INPUT_KEYBOARD }; u.U.ki = new KEYBDINPUT { wVk = keys[i], dwFlags = KEYEVENTF_KEYUP }; list.Add(u);
+              }
+              if (list.Count > 0) SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+            }
+          }
+"@
+          [PolyglotWinHotkey]::Press([uint16[]]@($vkCsv))
+          ''',
+        ],
+        timeout: const Duration(seconds: 6),
+      );
+      return ComputerUseActionResult(
+        ok: out.succeeded,
+        summary: 'Pressed hotkey "$trimmed"',
+        error: out.succeeded ? null : out.stderr.trim(),
+      );
+    }
+
+    if (_platform == 'macos') {
+      final modifiers = <String>[];
+      String? primaryKey;
+      for (final token in tokens) {
+        switch (token.toLowerCase()) {
+          case 'cmd':
+          case 'command':
+          case 'meta':
+          case 'super':
+            modifiers.add('.maskCommand');
+          case 'ctrl':
+          case 'control':
+            modifiers.add('.maskControl');
+          case 'alt':
+          case 'option':
+          case 'opt':
+            modifiers.add('.maskAlternate');
+          case 'shift':
+            modifiers.add('.maskShift');
+          default:
+            primaryKey = token;
+        }
+      }
+      final keyCode = primaryKey != null ? _macKeyCode(primaryKey) : null;
+      if (keyCode == null) {
+        return ComputerUseActionResult(
+          ok: false,
+          summary: 'Unsupported macOS hotkey "$trimmed".',
+          error: 'Unsupported key: ${primaryKey ?? trimmed}',
+        );
+      }
+      final flagsExpr = modifiers.isEmpty
+          ? 'CGEventFlags()'
+          : 'CGEventFlags([${modifiers.join(', ')}])';
+      final out = await _runner.run(
+        '/usr/bin/swift',
+        <String>[
+          '-e',
+          'import CoreGraphics; '
+              'let src = CGEventSource(stateID: .hidSystemState); '
+              'let d = CGEvent(keyboardEventSource: src, virtualKey: $keyCode, keyDown: true); '
+              'd?.flags = $flagsExpr; d?.post(tap: .cghidEventTap); '
+              'let u = CGEvent(keyboardEventSource: src, virtualKey: $keyCode, keyDown: false); '
+              'u?.flags = $flagsExpr; u?.post(tap: .cghidEventTap)',
+        ],
+        timeout: const Duration(seconds: 6),
+      );
+      return ComputerUseActionResult(
+        ok: out.succeeded,
+        summary: 'Pressed hotkey "$trimmed"',
+        error: out.succeeded ? null : out.stderr.trim(),
+      );
+    }
+
+    return const ComputerUseActionResult(
+      ok: false,
+      summary: 'Hotkey input unsupported on this platform.',
+      error: 'Unsupported platform',
+    );
+  }
+
+  /// Sends vertical ([deltaY], positive = down, negative = up) and/or
+  /// horizontal ([deltaX], positive = right, negative = left) wheel scrolling,
+  /// optionally positioning the cursor at ([x], [y]) first.
+  Future<ComputerUseActionResult> scroll({
+    required int deltaY,
+    int deltaX = 0,
+    int? x,
+    int? y,
+  }) async {
+    if (_platform == 'windows') {
+      final moveLine = (x != null && y != null)
+          ? '[PolyglotWinScroll]::SetCursorPos($x, $y) | Out-Null'
+          : '';
+      // Win32 WHEEL_DELTA is +120 for scroll up, -120 for scroll down.
+      final wheelY = -deltaY * 120;
+      final wheelX = deltaX * 120;
+      final out = await _runner.run(
+        'powershell.exe',
+        <String>[
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          '''
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class PolyglotWinScroll {
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, int d, UIntPtr e);
+          }
+"@
+          $moveLine
+          if ($wheelY -ne 0) { [PolyglotWinScroll]::mouse_event(0x0800, 0, 0, $wheelY, [UIntPtr]::Zero) }
+          if ($wheelX -ne 0) { [PolyglotWinScroll]::mouse_event(0x1000, 0, 0, $wheelX, [UIntPtr]::Zero) }
+          ''',
+        ],
+        timeout: const Duration(seconds: 6),
+      );
+      return ComputerUseActionResult(
+        ok: out.succeeded,
+        summary: 'Scrolled (deltaX: $deltaX, deltaY: $deltaY)',
+        error: out.succeeded ? null : out.stderr.trim(),
+      );
+    }
+
+    if (_platform == 'macos') {
+      final moveExpr = (x != null && y != null)
+          ? 'CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: $x, y: $y), mouseButton: .left)?.post(tap: .cghidEventTap); '
+          : '';
+      final out = await _runner.run(
+        '/usr/bin/swift',
+        <String>[
+          '-e',
+          'import CoreGraphics; $moveExpr'
+              'CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: ${-deltaY}, wheel2: ${-deltaX}, wheel3: 0)?.post(tap: .cghidEventTap)',
+        ],
+        timeout: const Duration(seconds: 6),
+      );
+      return ComputerUseActionResult(
+        ok: out.succeeded,
+        summary: 'Scrolled (deltaX: $deltaX, deltaY: $deltaY)',
+        error: out.succeeded ? null : out.stderr.trim(),
+      );
+    }
+
+    return const ComputerUseActionResult(
+      ok: false,
+      summary: 'Scroll unsupported on this platform.',
+      error: 'Unsupported platform',
+    );
+  }
+
+  /// Brings a visible desktop window matching [pid], [processName], or
+  /// [windowTitleContains] to the foreground.
+  Future<ComputerUseActionResult> focusWindow({
+    String? windowTitleContains,
+    String? processName,
+    int? pid,
+  }) async {
+    final titleNeedle = (windowTitleContains ?? '').trim();
+    final procNeedle = (processName ?? '').trim();
+    if (titleNeedle.isEmpty && procNeedle.isEmpty && pid == null) {
+      return const ComputerUseActionResult(
+        ok: false,
+        summary: 'Specify windowTitle, processName, or pid to focus a window.',
+        error: 'Missing target window selector',
+      );
+    }
+
+    if (_platform == 'windows') {
+      final safeTitle = titleNeedle.replaceAll("'", "''");
+      final safeProc = procNeedle.replaceAll("'", "''");
+      final targetPid = pid ?? 0;
+      final out = await _runner.run(
+        'powershell.exe',
+        <String>[
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          '''
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class PolyglotWinFocus {
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+            [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+            [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+          }
+"@
+          \$procs = Get-Process | Where-Object { \$_.MainWindowHandle -ne 0 }
+          \$match = \$null
+          foreach (\$p in \$procs) {
+            if ($targetPid -gt 0 -and \$p.Id -eq $targetPid) { \$match = \$p; break }
+            if ('$safeProc' -ne '' -and \$p.ProcessName.ToLower().Contains('$safeProc'.ToLower())) { \$match = \$p; break }
+            if ('$safeTitle' -ne '' -and \$p.MainWindowTitle.ToLower().Contains('$safeTitle'.ToLower())) { \$match = \$p; break }
+          }
+          if (\$null -eq \$match) {
+            @{ ok = \$false; error = 'No matching window found' } | ConvertTo-Json -Compress
+            exit 0
+          }
+          \$h = \$match.MainWindowHandle
+          if ([PolyglotWinFocus]::IsIconic(\$h)) { [void][PolyglotWinFocus]::ShowWindow(\$h, 9) }
+          \$focused = [PolyglotWinFocus]::SetForegroundWindow(\$h)
+          \$elev = \$false
+          try { \$null = \$match.Handle } catch { \$elev = \$true }
+          @{ ok = \$focused; title = \$match.MainWindowTitle; processName = \$match.ProcessName; pid = \$match.Id; isElevated = \$elev } | ConvertTo-Json -Compress
+          ''',
+        ],
+        timeout: const Duration(seconds: 6),
+      );
+      if (!out.succeeded) {
+        return ComputerUseActionResult(
+          ok: false,
+          summary: 'Focus window failed.',
+          error: out.stderr.trim().isNotEmpty ? out.stderr.trim() : out.stdout,
+        );
+      }
+      try {
+        final decoded = jsonDecode(out.stdout.trim());
+        if (decoded is Map<String, Object?>) {
+          final ok = decoded['ok'] == true;
+          return ComputerUseActionResult(
+            ok: ok,
+            summary: ok
+                ? 'Focused window "${decoded['title'] ?? decoded['processName']}"'
+                : 'Could not focus target window.',
+            data: decoded,
+            error: ok ? null : ((decoded['error'] as String?) ?? 'Focus rejected'),
+          );
+        }
+      } catch (_) {}
+      return ComputerUseActionResult(
+        ok: false,
+        summary: 'Unexpected focus response.',
+        error: out.stdout.trim(),
+      );
+    }
+
+    if (_platform == 'macos') {
+      final needle = (procNeedle.isNotEmpty ? procNeedle : titleNeedle)
+          .replaceAll(r'\', r'\\')
+          .replaceAll('"', r'\"');
+      final out = await _runner.run(
+        '/usr/bin/osascript',
+        <String>[
+          '-e',
+          'tell application "System Events" to set frontmost of first application process whose name contains "$needle" to true',
+        ],
+        timeout: const Duration(seconds: 6),
+      );
+      return ComputerUseActionResult(
+        ok: out.succeeded,
+        summary: out.succeeded
+            ? 'Focused macOS app matching "$needle"'
+            : 'Could not focus macOS app matching "$needle".',
+        error: out.succeeded ? null : out.stderr.trim(),
+      );
+    }
+
+    return const ComputerUseActionResult(
+      ok: false,
+      summary: 'Focus window unsupported on this platform.',
+      error: 'Unsupported platform',
+    );
+  }
+
+  static int? _winVirtualKey(String token) {
+    final lower = token.trim().toLowerCase();
+    if (lower.length == 1) {
+      final code = lower.codeUnitAt(0);
+      if (code >= 0x61 && code <= 0x7A) return code - 0x20; // A-Z
+      if (code >= 0x30 && code <= 0x39) return code; // 0-9
+    }
+    return switch (lower) {
+      'ctrl' || 'control' => 0x11,
+      'alt' || 'option' || 'opt' => 0x12,
+      'shift' => 0x10,
+      'win' || 'meta' || 'cmd' || 'command' || 'super' => 0x5B,
+      'enter' || 'return' => 0x0D,
+      'esc' || 'escape' => 0x1B,
+      'tab' => 0x09,
+      'space' => 0x20,
+      'backspace' || 'back' => 0x08,
+      'delete' || 'del' => 0x2E,
+      'home' => 0x24,
+      'end' => 0x23,
+      'pageup' || 'pgup' => 0x21,
+      'pagedown' || 'pgdn' => 0x22,
+      'left' => 0x25,
+      'up' => 0x26,
+      'right' => 0x27,
+      'down' => 0x28,
+      'f1' => 0x70,
+      'f2' => 0x71,
+      'f3' => 0x72,
+      'f4' => 0x73,
+      'f5' => 0x74,
+      'f6' => 0x75,
+      'f7' => 0x76,
+      'f8' => 0x77,
+      'f9' => 0x78,
+      'f10' => 0x79,
+      'f11' => 0x7A,
+      'f12' => 0x7B,
+      _ => null,
+    };
+  }
+
+  static int? _macKeyCode(String token) {
+    final lower = token.trim().toLowerCase();
+    return switch (lower) {
+      'a' => 0,
+      's' => 1,
+      'd' => 2,
+      'f' => 3,
+      'h' => 4,
+      'g' => 5,
+      'z' => 6,
+      'x' => 7,
+      'c' => 8,
+      'v' => 9,
+      'b' => 11,
+      'q' => 12,
+      'w' => 13,
+      'e' => 14,
+      'r' => 15,
+      'y' => 16,
+      't' => 17,
+      '1' => 18,
+      '2' => 19,
+      '3' => 20,
+      '4' => 21,
+      '6' => 22,
+      '5' => 23,
+      '9' => 25,
+      '7' => 26,
+      '8' => 28,
+      '0' => 29,
+      'o' => 31,
+      'u' => 32,
+      'i' => 34,
+      'p' => 35,
+      'return' || 'enter' => 36,
+      'l' => 37,
+      'j' => 38,
+      'k' => 40,
+      'n' => 45,
+      'm' => 46,
+      'tab' => 48,
+      'space' => 49,
+      'backspace' || 'delete' => 51,
+      'esc' || 'escape' => 53,
+      'left' => 123,
+      'right' => 124,
+      'down' => 125,
+      'up' => 126,
+      _ => null,
+    };
   }
 
   /// Opens the relevant OS permission settings pane (macOS System Settings

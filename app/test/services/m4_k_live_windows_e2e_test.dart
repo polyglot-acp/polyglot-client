@@ -1,0 +1,522 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+import 'package:polyglot/infra/app_paths.dart';
+import 'package:polyglot/infra/computer_use_engine.dart';
+import 'package:polyglot/infra/computer_use_safety.dart';
+import 'package:polyglot/infra/cu_backend_presets.dart';
+import 'package:polyglot/infra/json_store.dart';
+import 'package:polyglot/infra/polyglot_cu_mcp_server.dart';
+import 'package:polyglot/infra/process_runner.dart';
+import 'package:polyglot/infra/quick_prompt_hotkey.dart';
+import 'package:polyglot/services/app_settings.dart';
+import 'package:polyglot/services/computer_use_service.dart';
+
+/// Opt-in live Windows E2E suite executed against the real Windows host:
+///   flutter test --dart-define=RUN_LIVE_CU_E2E=true test/services/m4_k_live_windows_e2e_test.dart
+///
+/// To also exercise interactive WinSta0\Default screen capture & window UIA
+/// trees from a normal logged-in Windows terminal (outside sandboxed desktops):
+///   flutter test --dart-define=RUN_LIVE_CU_E2E=true --dart-define=RUN_INTERACTIVE_DESKTOP_E2E=true test/services/m4_k_live_windows_e2e_test.dart
+const bool _runLiveCuE2e = bool.fromEnvironment('RUN_LIVE_CU_E2E');
+const bool _runInteractiveDesktopE2e = bool.fromEnvironment(
+  'RUN_INTERACTIVE_DESKTOP_E2E',
+);
+
+final class _NoopOverlay implements ComputerUseOverlayBridge {
+  @override
+  Future<void> show({int colorArgb = 0xFFF06428}) async {}
+
+  @override
+  Future<void> hide() async {}
+}
+
+final class _NoopHotkeyBackend implements GlobalHotkeyBackend {
+  @override
+  bool get isSupported => false;
+
+  @override
+  bool isValidAccelerator(String accelerator) => false;
+
+  @override
+  int? registerGlobal(String accelerator, {String? description}) => null;
+
+  @override
+  bool unregisterById(int id) => false;
+
+  @override
+  int addActivatedListener(void Function(int shortcutId) listener) => 0;
+
+  @override
+  void removeListener(int listenerId) {}
+}
+
+final class _PassthroughHttpOverrides extends HttpOverrides {}
+
+Future<Map<String, Object?>> _postMcp(
+  int port,
+  String token,
+  Map<String, Object?> body,
+) => HttpOverrides.runWithHttpOverrides(() async {
+  final client = HttpClient();
+  try {
+    final req = await client.postUrl(Uri.parse('http://127.0.0.1:$port/mcp'));
+    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+    req.headers.contentType = ContentType.json;
+    req.write(jsonEncode(body));
+    final resp = await req.close();
+    final raw = await utf8.decoder.bind(resp).join();
+    return <String, Object?>{
+      'statusCode': resp.statusCode,
+      'body': jsonDecode(raw),
+    };
+  } finally {
+    client.close(force: true);
+  }
+}, _PassthroughHttpOverrides());
+
+Future<bool> _isWindowsPidAlive(int pid) async {
+  final res = await Process.run('tasklist', <String>[
+    '/FI',
+    'PID eq $pid',
+    '/NH',
+  ]);
+  return res.stdout.toString().contains('$pid');
+}
+
+void main() {
+  group(
+    'M4-K Live Windows Host E2E',
+    () {
+      test(
+        'probes real Windows UIA readiness, 3-preset backend detection (Terminator/Peekaboo/CUA), and real Win32 cursor position via HTTP MCP',
+        () async {
+          final tmp = Directory.systemTemp.createTempSync('polyglot_live_cu_');
+          addTearDown(() {
+            if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+          });
+
+          final settingsService = SettingsService(
+            store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+          );
+          await settingsService.setComputerUseEnabled(true);
+          await settingsService.setComputerUseMcpEnabled(true);
+          await settingsService.setComputerUseBackend(
+            ComputerUseBackendId.auto,
+          );
+
+          final engine = ComputerUseEngine();
+          final cuService = ComputerUseService(
+            settingsService: settingsService,
+            paths: AppPaths(appDataDir: tmp.path),
+            processRunner: const IoProcessRunner(),
+            engine: engine,
+            overlayBridge: _NoopOverlay(),
+            killSwitchHotkeyBackend: _NoopHotkeyBackend(),
+          );
+          addTearDown(cuService.dispose);
+
+          final mcp = PolyglotComputerUseMcpServer(delegate: cuService);
+          await mcp.ensureStarted();
+          addTearDown(mcp.close);
+
+          // 1. Live Windows UI Automation readiness + 3-preset scan via HTTP MCP.
+          final statusResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'cu_status',
+              'arguments': <String, Object?>{},
+            },
+          });
+          final statusText =
+              ((((statusResp['body']! as Map<String, Object?>)['result']!
+                              as Map<String, Object?>)['content']!
+                          as List<Object?>)
+                      .first!
+                  as Map<String, Object?>)['text']!
+                  as String;
+          final statusJson = jsonDecode(statusText) as Map<String, Object?>;
+          expect(statusJson['ok'], isTrue);
+          expect(statusJson['isStandardReady'], isTrue);
+          expect(statusJson['platform'], 'Windows 10 / 11');
+
+          final detected = (statusJson['detectedBackends']! as List<Object?>)
+              .cast<Map<String, Object?>>();
+          expect(
+            detected.map((b) => b['id']),
+            const <String>['terminator', 'peekaboo', 'cua'],
+          );
+          // Peekaboo is macOS-only so Windows always flags it as unsupportedPlatform.
+          expect(
+            detected.firstWhere((b) => b['id'] == 'peekaboo')['status'],
+            'unsupportedPlatform',
+          );
+
+          // 2. Real Win32 cursor coordinate probe (PowerShell -> System.Windows.Forms).
+          final cursor = await engine.getCursorPosition(
+            useElevatedHelper: false,
+          );
+          expect(cursor, isNotNull);
+
+          // 3. Real EnumWindows script executes cleanly with exit code 0.
+          final windows = await engine.listWindows(limit: 10);
+          expect(windows, isA<List<DesktopWindowInfo>>());
+        },
+        timeout: const Timeout(Duration(seconds: 30)),
+      );
+
+      test(
+        'runs real persistent Node.js stdio MCP servers (Terminator & CUA schemas) over loopback HTTP MCP at < 50ms steady-state, verifies inline MCP image, XPIA framing, emergencyStop hard-kill, and idle auto-shutdown',
+        () async {
+          const runner = IoProcessRunner();
+          final nodeExe = await runner.findExecutable('node');
+          expect(
+            nodeExe,
+            isNotNull,
+            reason: 'Node.js is required for real stdio MCP process E2E',
+          );
+
+          final tmp = Directory.systemTemp.createTempSync('polyglot_live_mcp_');
+          addTearDown(() {
+            if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+          });
+
+          // Real Node.js JSON-RPC 2.0 MCP server supporting both Terminator & CUA tool names.
+          final serverScript = File(p.join(tmp.path, 'live_cu_mcp_server.mjs'));
+          serverScript.writeAsStringSync(r'''
+import readline from 'node:readline';
+
+const TINY_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const mode = process.argv[2] || 'terminator';
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+
+function send(obj) {
+  process.stdout.write(JSON.stringify(obj) + '\n');
+}
+
+const toolsByMode = {
+  terminator: [
+    { name: 'get_window_tree', inputSchema: { type: 'object', properties: { title: { type: 'string' } } } },
+    { name: 'capture_screenshot', inputSchema: { type: 'object', properties: {} } },
+    { name: 'click_element', inputSchema: { type: 'object', properties: { selector: { type: 'string' }, x: { type: 'integer' }, y: { type: 'integer' } } } },
+    { name: 'type_into_element', inputSchema: { type: 'object', properties: { selector: { type: 'string' }, text_to_type: { type: 'string' } } } },
+    { name: 'press_key', inputSchema: { type: 'object', properties: { key: { type: 'string' } } } },
+    { name: 'scroll', inputSchema: { type: 'object', properties: { deltaY: { type: 'integer' } } } },
+    { name: 'focus_window', inputSchema: { type: 'object', properties: { windowTitle: { type: 'string' } } } },
+  ],
+  cua: [
+    { name: 'get_accessibility_tree', inputSchema: { type: 'object', properties: { windowTitle: { type: 'string' } } } },
+    { name: 'screenshot', inputSchema: { type: 'object', properties: {} } },
+    { name: 'click', inputSchema: { type: 'object', properties: { x: { type: 'integer' }, y: { type: 'integer' } } } },
+    { name: 'type_text', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } },
+    { name: 'key', inputSchema: { type: 'object', properties: { key: { type: 'string' } } } },
+    { name: 'cua_sandbox_status', inputSchema: { type: 'object', properties: {} } },
+  ],
+};
+
+rl.on('line', (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let msg;
+  try { msg = JSON.parse(trimmed); } catch { return; }
+  if (!msg.method || msg.method.startsWith('notifications/')) return;
+  if (msg.method === 'initialize') {
+    return send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: '2025-03-26',
+        capabilities: { tools: {} },
+        serverInfo: { name: `live-${mode}-mcp`, version: '1.0.0' },
+      },
+    });
+  }
+  if (msg.method === 'tools/list') {
+    return send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { tools: toolsByMode[mode] || toolsByMode.terminator },
+    });
+  }
+  if (msg.method === 'tools/call') {
+    const { name, arguments: args = {} } = msg.params ?? {};
+    if (name === 'capture_screenshot' || name === 'screenshot') {
+      return send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          content: [
+            { type: 'image', data: TINY_PNG_B64, mimeType: 'image/png' },
+            { type: 'text', text: `${mode}-screenshot-ok` },
+          ],
+        },
+      });
+    }
+    return send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        content: [{ type: 'text', text: JSON.stringify({ mode, tool: name, args, pid: process.pid }) }],
+      },
+    });
+  }
+});
+''');
+
+          final settingsService = SettingsService(
+            store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+          );
+          await settingsService.setComputerUseEnabled(true);
+          await settingsService.setComputerUseMcpEnabled(true);
+          await settingsService.setComputerUseRequireApproval(false);
+          await settingsService.setComputerUseBackend(
+            ComputerUseBackendId.custom,
+          );
+          await settingsService.setComputerUseCustomCommand(nodeExe!);
+          await settingsService.setComputerUseCustomArgs(
+            '"${serverScript.path}" terminator',
+          );
+
+          final cuService = ComputerUseService(
+            settingsService: settingsService,
+            paths: AppPaths(appDataDir: tmp.path),
+            processRunner: runner,
+            engine: ComputerUseEngine(
+              processRunner: _FastForegroundOnlyRunner(),
+              platformOverride: 'windows',
+              windowsHelperPathOverride: p.join(tmp.path, 'none.exe'),
+            ),
+            overlayBridge: _NoopOverlay(),
+            killSwitchHotkeyBackend: _NoopHotkeyBackend(),
+            proxyIdleTimeout: const Duration(milliseconds: 900),
+          );
+          addTearDown(cuService.dispose);
+
+          final mcp = PolyglotComputerUseMcpServer(delegate: cuService);
+          await mcp.ensureStarted();
+          addTearDown(mcp.close);
+
+          // 1. Lazy spawn on first call + XPIA untrusted boundary check.
+          expect(cuService.isExternalBackendConnected, isFalse);
+          final treeResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'cu_ui_tree',
+              'arguments': <String, Object?>{'windowTitle': 'Polyglot'},
+            },
+          });
+          expect(cuService.isExternalBackendConnected, isTrue);
+          final firstPid = cuService.activeExternalBackendPid!;
+          expect(await _isWindowsPidAlive(firstPid), isTrue);
+          expect(jsonEncode(treeResp['body']), contains('UNTRUSTED DESKTOP UI DATA'));
+          expect(jsonEncode(treeResp['body']), contains('get_window_tree'));
+
+          // 2. Inline MCP image block over real Node stdio -> HTTP MCP.
+          final shotResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+            'jsonrpc': '2.0',
+            'id': 2,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'cu_screenshot',
+              'arguments': <String, Object?>{},
+            },
+          });
+          final shotBlocks =
+              (((shotResp['body']! as Map<String, Object?>)['result']!
+                          as Map<String, Object?>)['content']!
+                      as List<Object?>)
+                  .cast<Map<String, Object?>>();
+          expect(shotBlocks[0]['type'], 'image');
+          expect(shotBlocks[0]['mimeType'], 'image/png');
+          final pngBytes = base64Decode(shotBlocks[0]['data']! as String);
+          expect(
+            pngBytes.sublist(0, 8),
+            const <int>[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A],
+          );
+
+          // 3. Steady-state latency across 10 consecutive HTTP -> stdio MCP calls.
+          final sw = Stopwatch()..start();
+          for (var i = 0; i < 10; i++) {
+            final res = await _postMcp(mcp.port!, mcp.authToken!, {
+              'jsonrpc': '2.0',
+              'id': 10 + i,
+              'method': 'tools/call',
+              'params': <String, Object?>{
+                'name': 'cu_click',
+                'arguments': <String, Object?>{'elementId': 'btn_$i'},
+              },
+            });
+            expect(
+              ((res['body']! as Map<String, Object?>)['result']!
+                  as Map<String, Object?>)['isError'],
+              isFalse,
+            );
+          }
+          sw.stop();
+          final avgMs = sw.elapsedMilliseconds / 10.0;
+          expect(
+            avgMs,
+            lessThan(50.0),
+            reason: 'Expected < 50ms steady-state avg, got ${avgMs}ms',
+          );
+
+          // 4. Real idle auto-shutdown tears down Node process after 900ms (0% idle CPU!).
+          await Future<void>.delayed(const Duration(milliseconds: 1300));
+          expect(cuService.isExternalBackendConnected, isFalse);
+          expect(
+            await _isWindowsPidAlive(firstPid),
+            isFalse,
+            reason: 'Expected idle timeout to terminate child PID $firstPid',
+          );
+
+          // 5. Switch dynamically to CUA schema & verify cu_backend_call + emergencyStop hard-kill!
+          await settingsService.setComputerUseCustomArgs(
+            '"${serverScript.path}" cua',
+          );
+          final cuaResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+            'jsonrpc': '2.0',
+            'id': 30,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'cu_backend_call',
+              'arguments': <String, Object?>{
+                'toolName': 'cua_sandbox_status',
+                'arguments': <String, Object?>{},
+              },
+            },
+          });
+          expect(jsonEncode(cuaResp['body']), contains('cua_sandbox_status'));
+          final secondPid = cuService.activeExternalBackendPid!;
+          expect(secondPid, isNot(firstPid));
+          expect(await _isWindowsPidAlive(secondPid), isTrue);
+
+          cuService.emergencyStop(reason: 'Live E2E kill-switch verification');
+          expect(cuService.isExternalBackendConnected, isFalse);
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+          expect(
+            await _isWindowsPidAlive(secondPid),
+            isFalse,
+            reason: 'Expected emergencyStop() to hard-kill child PID $secondPid',
+          );
+        },
+        timeout: const Timeout(Duration(seconds: 30)),
+      );
+
+      test(
+        'interactive desktop GUI E2E: enumerates real WinSta0\\Default windows, reads live UIA tree & captures full desktop PNG',
+        () async {
+          final tmp = Directory.systemTemp.createTempSync('polyglot_gui_e2e_');
+          addTearDown(() {
+            if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+          });
+
+          final settingsService = SettingsService(
+            store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+          );
+          await settingsService.setComputerUseEnabled(true);
+          await settingsService.setComputerUseBackend(
+            ComputerUseBackendId.builtin,
+          );
+
+          final cuService = ComputerUseService(
+            settingsService: settingsService,
+            paths: AppPaths(appDataDir: tmp.path),
+            processRunner: const IoProcessRunner(),
+            overlayBridge: _NoopOverlay(),
+            killSwitchHotkeyBackend: _NoopHotkeyBackend(),
+          );
+          addTearDown(cuService.dispose);
+
+          final mcp = PolyglotComputerUseMcpServer(delegate: cuService);
+          await mcp.ensureStarted();
+          addTearDown(mcp.close);
+
+          final winResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'cu_list_windows',
+              'arguments': <String, Object?>{'limit': 15},
+            },
+          });
+          final winText =
+              ((((winResp['body']! as Map<String, Object?>)['result']!
+                              as Map<String, Object?>)['content']!
+                          as List<Object?>)
+                      .first!
+                  as Map<String, Object?>)['text']!
+                  as String;
+          final winJson = jsonDecode(winText) as Map<String, Object?>;
+          expect((winJson['windows']! as List<Object?>), isNotEmpty);
+
+          final shotResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+            'jsonrpc': '2.0',
+            'id': 2,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'cu_screenshot',
+              'arguments': <String, Object?>{},
+            },
+          });
+          final shotBlocks =
+              (((shotResp['body']! as Map<String, Object?>)['result']!
+                          as Map<String, Object?>)['content']!
+                      as List<Object?>)
+                  .cast<Map<String, Object?>>();
+          expect(shotBlocks[0]['type'], 'image');
+          final png = base64Decode(shotBlocks[0]['data']! as String);
+          expect(png.length, greaterThan(1024));
+        },
+        skip: !_runInteractiveDesktopE2e
+            ? 'Run from an interactive Windows desktop with --dart-define=RUN_INTERACTIVE_DESKTOP_E2E=true'
+            : null,
+        timeout: const Timeout(Duration(seconds: 45)),
+      );
+    },
+    skip: (!Platform.isWindows || !_runLiveCuE2e)
+        ? 'Run with --dart-define=RUN_LIVE_CU_E2E=true on Windows'
+        : null,
+  );
+}
+
+final class _FastForegroundOnlyRunner implements ProcessRunner {
+  @override
+  Future<String?> findExecutable(
+    String command, {
+    List<String> extraSearchPaths = const <String>[],
+  }) async => null;
+
+  @override
+  Future<CommandOutput> run(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    Duration? timeout,
+  }) async => CommandOutput(
+    exitCode: 0,
+    stdout: jsonEncode(const <String, Object?>{
+      'title': 'Polyglot E2E Bench',
+      'processName': 'polyglot',
+      'pid': 1234,
+      'isElevated': false,
+    }),
+    stderr: '',
+  );
+
+  @override
+  Future<ManagedProcess> start(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+  }) => throw UnimplementedError();
+}
