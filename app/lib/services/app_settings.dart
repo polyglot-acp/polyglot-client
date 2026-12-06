@@ -124,6 +124,45 @@ enum WebChipIconPreference {
   };
 }
 
+/// Supported desktop browsers for consented profile/bookmarks/history import
+/// and CDP session attachment (M4-J).
+enum BrowserImportSource {
+  none('none', 'None'),
+  edge('edge', 'Microsoft Edge'),
+  chrome('chrome', 'Google Chrome');
+
+  const BrowserImportSource(this.wireValue, this.label);
+
+  final String wireValue;
+  final String label;
+
+  static BrowserImportSource fromWire(String? value) => switch (value) {
+    'edge' => BrowserImportSource.edge,
+    'chrome' => BrowserImportSource.chrome,
+    _ => BrowserImportSource.none,
+  };
+}
+
+/// Execution privilege tier for Cross-Platform Computer Use (M4-K).
+enum ComputerUseTier {
+  /// Standard user-space UIA/AX + capture + input (instant, zero UAC on Windows).
+  standard('standard', 'Standard (User Apps)'),
+
+  /// Elevated desktop parity (`uiAccess="true"` signed helper under
+  /// `%ProgramFiles%\Polyglot` on Windows; full TCC + stable signing on macOS).
+  elevated('elevated', 'Elevated (Admin Parity)');
+
+  const ComputerUseTier(this.wireValue, this.label);
+
+  final String wireValue;
+  final String label;
+
+  static ComputerUseTier fromWire(String? value) => switch (value) {
+    'elevated' => ComputerUseTier.elevated,
+    _ => ComputerUseTier.standard,
+  };
+}
+
 /// User-authored custom website chip preset rule persisted in `settings.json`
 /// and registered into `WebChipPresetRegistry` as a first-class plugin.
 @immutable
@@ -272,6 +311,24 @@ final class AppSettings {
     this.webChipIconPreference = WebChipIconPreference.liveFaviconFirst,
     this.disabledWebChipPlugins = const [],
     this.customWebChipRules = const [],
+    this.interactiveWebChipsEnabled = true,
+    this.webChipLiveFetchEnabled = true,
+    this.webChipUseLocalGhCli = true,
+    this.builtInBrowserEnabled = true,
+    this.openWebLinksInBuiltInBrowser = false,
+    this.browserImportConsentGranted = false,
+    this.preferredBrowserImportSource = BrowserImportSource.edge,
+    this.preferredBrowserProfileDir,
+    this.cdpAttachEnabled = false,
+    this.cdpEndpointUrl = defaultCdpEndpointUrl,
+    this.browserMcpEnabled = true,
+    this.browserBlockedDomains = const [],
+    this.computerUseEnabled = false,
+    this.computerUseTier = ComputerUseTier.standard,
+    this.computerUseRequireApproval = true,
+    this.computerUsePauseOnMouseMove = true,
+    this.computerUseMcpEnabled = false,
+    this.computerUseBlockedApps = defaultComputerUseBlockedApps,
   });
 
   static const String defaultAccentColorId = 'supernova';
@@ -279,6 +336,14 @@ final class AppSettings {
   static const String defaultAgentIdFallback = 'agy';
   static const double defaultSidebarWidth = 236;
   static const double defaultContextPanelWidth = 420;
+  static const String defaultCdpEndpointUrl = 'http://127.0.0.1:9222';
+  static const List<String> defaultComputerUseBlockedApps = <String>[
+    '1Password',
+    'Bitwarden',
+    'KeePass',
+    'Keychain Access',
+    'Credential Manager',
+  ];
 
   factory AppSettings.fromJson(Map<String, Object?> json) {
     final execPaths = <String, String>{};
@@ -471,6 +536,76 @@ final class AppSettings {
                 .where((r) => r.hostPattern.isNotEmpty)
                 .toList(growable: false)
           : const [],
+      interactiveWebChipsEnabled: json['interactiveWebChipsEnabled'] is bool
+          ? json['interactiveWebChipsEnabled']! as bool
+          : true,
+      webChipLiveFetchEnabled: json['webChipLiveFetchEnabled'] is bool
+          ? json['webChipLiveFetchEnabled']! as bool
+          : true,
+      webChipUseLocalGhCli: json['webChipUseLocalGhCli'] is bool
+          ? json['webChipUseLocalGhCli']! as bool
+          : true,
+      builtInBrowserEnabled: json['builtInBrowserEnabled'] is bool
+          ? json['builtInBrowserEnabled']! as bool
+          : true,
+      openWebLinksInBuiltInBrowser: json['openWebLinksInBuiltInBrowser'] is bool
+          ? json['openWebLinksInBuiltInBrowser']! as bool
+          : false,
+      browserImportConsentGranted: json['browserImportConsentGranted'] is bool
+          ? json['browserImportConsentGranted']! as bool
+          : false,
+      preferredBrowserImportSource: BrowserImportSource.fromWire(
+        json['preferredBrowserImportSource'] is String
+            ? json['preferredBrowserImportSource']! as String
+            : 'edge',
+      ),
+      preferredBrowserProfileDir:
+          json['preferredBrowserProfileDir'] is String &&
+              (json['preferredBrowserProfileDir']! as String).trim().isNotEmpty
+          ? (json['preferredBrowserProfileDir']! as String).trim()
+          : null,
+      cdpAttachEnabled: json['cdpAttachEnabled'] is bool
+          ? json['cdpAttachEnabled']! as bool
+          : false,
+      cdpEndpointUrl:
+          json['cdpEndpointUrl'] is String &&
+              (json['cdpEndpointUrl']! as String).trim().isNotEmpty
+          ? (json['cdpEndpointUrl']! as String).trim()
+          : defaultCdpEndpointUrl,
+      browserMcpEnabled: json['browserMcpEnabled'] is bool
+          ? json['browserMcpEnabled']! as bool
+          : true,
+      browserBlockedDomains: json['browserBlockedDomains'] is List<Object?>
+          ? (json['browserBlockedDomains']! as List<Object?>)
+                .whereType<String>()
+                .map((s) => s.trim().toLowerCase())
+                .where((s) => s.isNotEmpty)
+                .toList(growable: false)
+          : const [],
+      computerUseEnabled: json['computerUseEnabled'] is bool
+          ? json['computerUseEnabled']! as bool
+          : false,
+      computerUseTier: ComputerUseTier.fromWire(
+        json['computerUseTier'] is String
+            ? json['computerUseTier']! as String
+            : null,
+      ),
+      computerUseRequireApproval: json['computerUseRequireApproval'] is bool
+          ? json['computerUseRequireApproval']! as bool
+          : true,
+      computerUsePauseOnMouseMove: json['computerUsePauseOnMouseMove'] is bool
+          ? json['computerUsePauseOnMouseMove']! as bool
+          : true,
+      computerUseMcpEnabled: json['computerUseMcpEnabled'] is bool
+          ? json['computerUseMcpEnabled']! as bool
+          : false,
+      computerUseBlockedApps: json['computerUseBlockedApps'] is List<Object?>
+          ? (json['computerUseBlockedApps']! as List<Object?>)
+                .whereType<String>()
+                .map((s) => s.trim())
+                .where((s) => s.isNotEmpty)
+                .toList(growable: false)
+          : defaultComputerUseBlockedApps,
     );
   }
 
@@ -583,6 +718,66 @@ final class AppSettings {
   /// User-defined custom website chip preset rules registered alongside built-ins.
   final List<WebChipCustomRuleConfig> customWebChipRules;
 
+  /// Whether clicking a website chip opens the interactive rich preview popover
+  /// card instead of jumping directly to the browser (M4-I Phase 2).
+  final bool interactiveWebChipsEnabled;
+
+  /// Whether interactive website chips may lazily fetch live basic metadata
+  /// using built-in browser cookies/sessions and safe APIs (M4-I Phase 2).
+  final bool webChipLiveFetchEnabled;
+
+  /// Whether GitHub interactive chips may use an authenticated local `gh` CLI
+  /// session when available for richer PR/Issue metadata (M4-I Phase 2).
+  final bool webChipUseLocalGhCli;
+
+  /// Master enable switch for Polyglot's built-in desktop browser (M4-J).
+  final bool builtInBrowserEnabled;
+
+  /// Whether direct web-link opens target Polyglot's built-in browser instead
+  /// of the system external browser.
+  final bool openWebLinksInBuiltInBrowser;
+
+  /// Explicit user consent to read local Edge/Chrome profile metadata,
+  /// bookmarks, and read-only history snapshots (M4-J).
+  final bool browserImportConsentGranted;
+
+  /// Preferred browser (`edge` or `chrome`) for consented profile import.
+  final BrowserImportSource preferredBrowserImportSource;
+
+  /// Selected profile folder name inside Edge/Chrome (e.g. `Default`, `Profile 1`).
+  final String? preferredBrowserProfileDir;
+
+  /// Whether to attach to a user-consented localhost Chrome/Edge CDP endpoint
+  /// for live session/auth reuse (e.g. `chrome://inspect/#remote-debugging`).
+  final bool cdpAttachEnabled;
+
+  /// Localhost CDP base URL (e.g. `http://127.0.0.1:9222`).
+  final String cdpEndpointUrl;
+
+  /// Whether to expose `PolyglotBrowserMcpServer` to MCP-capable ACP agents.
+  final bool browserMcpEnabled;
+
+  /// Domains blocked from agent-driven browser navigation/reading.
+  final List<String> browserBlockedDomains;
+
+  /// Master opt-in switch for Cross-Platform Computer Use (M4-K).
+  final bool computerUseEnabled;
+
+  /// Selected Windows/macOS execution tier (`standard` vs `elevated`).
+  final ComputerUseTier computerUseTier;
+
+  /// Whether Computer Use actions require explicit user approval before running.
+  final bool computerUseRequireApproval;
+
+  /// Automatically pause Computer Use when physical mouse movement is detected.
+  final bool computerUsePauseOnMouseMove;
+
+  /// Whether to expose `PolyglotComputerUseMcpServer` to MCP-capable ACP agents.
+  final bool computerUseMcpEnabled;
+
+  /// Sensitive application names blocked from Computer Use inspection/input.
+  final List<String> computerUseBlockedApps;
+
   /// Active command template resolved from [externalEditorPreset] and custom override.
   String get effectiveExternalEditorCommand {
     if (externalEditorPreset == ExternalEditorPreset.custom) {
@@ -647,6 +842,25 @@ final class AppSettings {
     WebChipIconPreference? webChipIconPreference,
     List<String>? disabledWebChipPlugins,
     List<WebChipCustomRuleConfig>? customWebChipRules,
+    bool? interactiveWebChipsEnabled,
+    bool? webChipLiveFetchEnabled,
+    bool? webChipUseLocalGhCli,
+    bool? builtInBrowserEnabled,
+    bool? openWebLinksInBuiltInBrowser,
+    bool? browserImportConsentGranted,
+    BrowserImportSource? preferredBrowserImportSource,
+    String? preferredBrowserProfileDir,
+    bool clearPreferredBrowserProfileDir = false,
+    bool? cdpAttachEnabled,
+    String? cdpEndpointUrl,
+    bool? browserMcpEnabled,
+    List<String>? browserBlockedDomains,
+    bool? computerUseEnabled,
+    ComputerUseTier? computerUseTier,
+    bool? computerUseRequireApproval,
+    bool? computerUsePauseOnMouseMove,
+    bool? computerUseMcpEnabled,
+    List<String>? computerUseBlockedApps,
   }) => AppSettings(
     agentExecutablePaths: agentExecutablePaths ?? this.agentExecutablePaths,
     defaultWorkspace: clearDefaultWorkspace
@@ -706,6 +920,37 @@ final class AppSettings {
     disabledWebChipPlugins:
         disabledWebChipPlugins ?? this.disabledWebChipPlugins,
     customWebChipRules: customWebChipRules ?? this.customWebChipRules,
+    interactiveWebChipsEnabled:
+        interactiveWebChipsEnabled ?? this.interactiveWebChipsEnabled,
+    webChipLiveFetchEnabled:
+        webChipLiveFetchEnabled ?? this.webChipLiveFetchEnabled,
+    webChipUseLocalGhCli: webChipUseLocalGhCli ?? this.webChipUseLocalGhCli,
+    builtInBrowserEnabled:
+        builtInBrowserEnabled ?? this.builtInBrowserEnabled,
+    openWebLinksInBuiltInBrowser:
+        openWebLinksInBuiltInBrowser ?? this.openWebLinksInBuiltInBrowser,
+    browserImportConsentGranted:
+        browserImportConsentGranted ?? this.browserImportConsentGranted,
+    preferredBrowserImportSource:
+        preferredBrowserImportSource ?? this.preferredBrowserImportSource,
+    preferredBrowserProfileDir: clearPreferredBrowserProfileDir
+        ? null
+        : (preferredBrowserProfileDir ?? this.preferredBrowserProfileDir),
+    cdpAttachEnabled: cdpAttachEnabled ?? this.cdpAttachEnabled,
+    cdpEndpointUrl: cdpEndpointUrl ?? this.cdpEndpointUrl,
+    browserMcpEnabled: browserMcpEnabled ?? this.browserMcpEnabled,
+    browserBlockedDomains:
+        browserBlockedDomains ?? this.browserBlockedDomains,
+    computerUseEnabled: computerUseEnabled ?? this.computerUseEnabled,
+    computerUseTier: computerUseTier ?? this.computerUseTier,
+    computerUseRequireApproval:
+        computerUseRequireApproval ?? this.computerUseRequireApproval,
+    computerUsePauseOnMouseMove:
+        computerUsePauseOnMouseMove ?? this.computerUsePauseOnMouseMove,
+    computerUseMcpEnabled:
+        computerUseMcpEnabled ?? this.computerUseMcpEnabled,
+    computerUseBlockedApps:
+        computerUseBlockedApps ?? this.computerUseBlockedApps,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -754,6 +999,24 @@ final class AppSettings {
     'customWebChipRules': customWebChipRules
         .map((r) => r.toJson())
         .toList(growable: false),
+    'interactiveWebChipsEnabled': interactiveWebChipsEnabled,
+    'webChipLiveFetchEnabled': webChipLiveFetchEnabled,
+    'webChipUseLocalGhCli': webChipUseLocalGhCli,
+    'builtInBrowserEnabled': builtInBrowserEnabled,
+    'openWebLinksInBuiltInBrowser': openWebLinksInBuiltInBrowser,
+    'browserImportConsentGranted': browserImportConsentGranted,
+    'preferredBrowserImportSource': preferredBrowserImportSource.wireValue,
+    'preferredBrowserProfileDir': ?preferredBrowserProfileDir,
+    'cdpAttachEnabled': cdpAttachEnabled,
+    'cdpEndpointUrl': cdpEndpointUrl,
+    'browserMcpEnabled': browserMcpEnabled,
+    'browserBlockedDomains': browserBlockedDomains,
+    'computerUseEnabled': computerUseEnabled,
+    'computerUseTier': computerUseTier.wireValue,
+    'computerUseRequireApproval': computerUseRequireApproval,
+    'computerUsePauseOnMouseMove': computerUsePauseOnMouseMove,
+    'computerUseMcpEnabled': computerUseMcpEnabled,
+    'computerUseBlockedApps': computerUseBlockedApps,
   };
 }
 
@@ -1053,6 +1316,86 @@ final class SettingsService extends ChangeNotifier {
     (current) => current.copyWith(
       customWebChipRules: List<WebChipCustomRuleConfig>.unmodifiable(
         current.customWebChipRules.where((r) => r.id != ruleId),
+      ),
+    ),
+  );
+
+  Future<void> setInteractiveWebChipsEnabled(bool enabled) => update(
+    (current) => current.copyWith(interactiveWebChipsEnabled: enabled),
+  );
+
+  Future<void> setWebChipLiveFetchEnabled(bool enabled) => update(
+    (current) => current.copyWith(webChipLiveFetchEnabled: enabled),
+  );
+
+  Future<void> setWebChipUseLocalGhCli(bool enabled) =>
+      update((current) => current.copyWith(webChipUseLocalGhCli: enabled));
+
+  Future<void> setBuiltInBrowserEnabled(bool enabled) =>
+      update((current) => current.copyWith(builtInBrowserEnabled: enabled));
+
+  Future<void> setOpenWebLinksInBuiltInBrowser(bool enabled) => update(
+    (current) => current.copyWith(openWebLinksInBuiltInBrowser: enabled),
+  );
+
+  Future<void> setBrowserImportConsentGranted(bool granted) => update(
+    (current) => current.copyWith(browserImportConsentGranted: granted),
+  );
+
+  Future<void> setPreferredBrowserProfile({
+    required BrowserImportSource source,
+    String? profileDir,
+  }) => update(
+    (current) => current.copyWith(
+      preferredBrowserImportSource: source,
+      preferredBrowserProfileDir: profileDir,
+      clearPreferredBrowserProfileDir: profileDir == null,
+    ),
+  );
+
+  Future<void> setCdpAttachEnabled(bool enabled) =>
+      update((current) => current.copyWith(cdpAttachEnabled: enabled));
+
+  Future<void> setCdpEndpointUrl(String url) => update(
+    (current) => current.copyWith(
+      cdpEndpointUrl: url.trim().isEmpty
+          ? AppSettings.defaultCdpEndpointUrl
+          : url.trim(),
+    ),
+  );
+
+  Future<void> setBrowserMcpEnabled(bool enabled) =>
+      update((current) => current.copyWith(browserMcpEnabled: enabled));
+
+  Future<void> setBrowserBlockedDomains(List<String> domains) => update(
+    (current) => current.copyWith(
+      browserBlockedDomains: List<String>.unmodifiable(
+        domains.map((d) => d.trim().toLowerCase()).where((d) => d.isNotEmpty),
+      ),
+    ),
+  );
+
+  Future<void> setComputerUseEnabled(bool enabled) =>
+      update((current) => current.copyWith(computerUseEnabled: enabled));
+
+  Future<void> setComputerUseTier(ComputerUseTier tier) =>
+      update((current) => current.copyWith(computerUseTier: tier));
+
+  Future<void> setComputerUseRequireApproval(bool required) => update(
+    (current) => current.copyWith(computerUseRequireApproval: required),
+  );
+
+  Future<void> setComputerUsePauseOnMouseMove(bool enabled) => update(
+    (current) => current.copyWith(computerUsePauseOnMouseMove: enabled),
+  );
+
+  Future<void> setComputerUseMcpEnabled(bool enabled) =>
+      update((current) => current.copyWith(computerUseMcpEnabled: enabled));
+
+  Future<void> setComputerUseBlockedApps(List<String> apps) => update(
+    (current) => current.copyWith(
+      computerUseBlockedApps: List<String>.unmodifiable(
+        apps.map((a) => a.trim()).where((a) => a.isNotEmpty),
       ),
     ),
   );

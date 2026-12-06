@@ -30,6 +30,18 @@ final class AppPaths {
   /// the app installation folder).
   String get scratchWorkspaceDirPath => p.join(appDataDir, 'scratch_workspace');
 
+  /// Persistent user data directory for Polyglot's built-in desktop browser
+  /// (`WebView2` on Windows / cookies & cache on macOS).
+  String get browserProfileDirPath => p.join(appDataDir, 'browser_profile');
+
+  /// Dedicated persistent user-data folder when launching Edge/Chrome with
+  /// remote debugging (`--user-data-dir`) for consented CDP auth attachment.
+  String get cdpBrowserProfileDirPath => p.join(appDataDir, 'cdp_browser_profile');
+
+  /// Directory storing locally generated Computer Use helper setup scripts &
+  /// diagnostic exports.
+  String get computerUseDirPath => p.join(appDataDir, 'computer_use');
+
   /// Ensures [appDataDir] exists on disk.
   Future<Directory> ensureAppDataDir() =>
       Directory(appDataDir).create(recursive: true);

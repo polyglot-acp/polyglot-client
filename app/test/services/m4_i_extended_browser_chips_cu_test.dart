@@ -1,0 +1,817 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:polyglot/infra/app_paths.dart';
+import 'package:polyglot/infra/cdp_browser_bridge.dart';
+import 'package:polyglot/infra/chromium_profile_importer.dart';
+import 'package:polyglot/infra/computer_use_engine.dart';
+import 'package:polyglot/infra/json_store.dart';
+import 'package:polyglot/infra/polyglot_browser_mcp_server.dart';
+import 'package:polyglot/infra/polyglot_cu_mcp_server.dart';
+import 'package:polyglot/infra/process_runner.dart';
+import 'package:polyglot/services/app_settings.dart';
+import 'package:polyglot/services/built_in_browser_service.dart';
+import 'package:polyglot/services/computer_use_service.dart';
+import 'package:polyglot/services/web_chip_live_service.dart';
+import 'package:polyglot/ui/design/polyglot_theme.dart';
+import 'package:polyglot/ui/design/web_chip_presets.dart';
+import 'package:polyglot/ui/features/settings/browser_settings_tab.dart';
+import 'package:polyglot/ui/features/settings/computer_use_settings_tab.dart';
+import 'package:polyglot/ui/features/transcript/markdown_view.dart';
+import 'package:polyglot/ui/features/transcript/web_chip_interactive_card.dart';
+import 'package:sqlite3/sqlite3.dart';
+
+final class _FakeProcessRunner implements ProcessRunner {
+  _FakeProcessRunner(this.onRun, {this.executables = const {}});
+
+  final Future<CommandOutput> Function(String exe, List<String> args) onRun;
+  final Map<String, String?> executables;
+
+  @override
+  Future<String?> findExecutable(
+    String command, {
+    List<String> extraSearchPaths = const [],
+  }) async => executables[command];
+
+  @override
+  Future<CommandOutput> run(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    Duration? timeout,
+  }) => onRun(executable, arguments);
+
+  @override
+  Future<ManagedProcess> start(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+  }) => throw UnimplementedError();
+}
+
+final class _FakeBrowserBackend implements BuiltInBrowserBackend {
+  final List<String> openedUrls = [];
+  bool cleared = false;
+
+  @override
+  Future<void> clearAll({required String userDataFolder}) async {
+    cleared = true;
+  }
+
+  @override
+  Future<bool> isAvailable() async => true;
+
+  @override
+  Future<BuiltInBrowserWindowHandle> openWindow({
+    required String url,
+    required String userDataFolder,
+    String title = 'Polyglot Browser',
+    Brightness? brightness,
+  }) async {
+    openedUrls.add(url);
+    return _FakeWindowHandle(url);
+  }
+}
+
+final class _FakeWindowHandle implements BuiltInBrowserWindowHandle {
+  _FakeWindowHandle(this._url);
+
+  String _url;
+  bool _closed = false;
+
+  @override
+  void addNavigationListener(VoidCallback listener) {}
+
+  @override
+  Future<void> close() async => _closed = true;
+
+  @override
+  String? get currentTitle => 'Mock Page';
+
+  @override
+  String? get currentUrl => _url;
+
+  @override
+  Future<Object?> evaluateJavaScript(String script) async =>
+      jsonEncode(<String, Object?>{
+        'title': 'Mock Page',
+        'url': _url,
+        'text': 'Mock body text',
+      });
+
+  @override
+  Future<List<BrowserSessionCookie>> getAllCookies() async => const [
+    BrowserSessionCookie(
+      name: 'user_session',
+      value: 'secret-token-value',
+      domain: '.github.com',
+      path: '/',
+      secure: true,
+      httpOnly: true,
+    ),
+  ];
+
+  @override
+  bool get isClosed => _closed;
+
+  @override
+  Future<void> navigate(String url) async => _url = url;
+
+  @override
+  Future<void> get onClose => Future<void>.value();
+
+  @override
+  Future<void> openDevTools() async {}
+
+  @override
+  void removeNavigationListener(VoidCallback listener) {}
+}
+
+final class _PassthroughHttpOverrides extends HttpOverrides {}
+
+Future<Map<String, Object?>> _postMcp(
+  int port,
+  String token,
+  Map<String, Object?> payload,
+) => HttpOverrides.runWithHttpOverrides(() async {
+  final client = HttpClient();
+  try {
+    final req = await client.postUrl(Uri.parse('http://127.0.0.1:$port/mcp'));
+    req.headers.contentType = ContentType.json;
+    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+    req.write(jsonEncode(payload));
+    final resp = await req.close();
+    final body = await utf8.decodeStream(resp);
+    return <String, Object?>{
+      'status': resp.statusCode,
+      'body': body.isNotEmpty && body.startsWith('{') ? jsonDecode(body) : body,
+    };
+  } finally {
+    client.close(force: true);
+  }
+}, _PassthroughHttpOverrides());
+
+void main() {
+  group('M4-J — ChromiumProfileImporter & BuiltInBrowserService', () {
+    test(
+      'discovers Edge/Chrome profiles, detects ABE v20, enforces consent & imports Bookmarks + History snapshot',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_m4j_test_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+
+        final edgeRoot = p.join(tmp.path, 'EdgeUserData');
+        final defaultProfile = p.join(edgeRoot, 'Default');
+        Directory(p.join(defaultProfile, 'Network')).createSync(recursive: true);
+
+        // Local State with ABE v20 key & profile metadata
+        File(p.join(edgeRoot, 'Local State')).writeAsStringSync(
+          jsonEncode(<String, Object?>{
+            'os_crypt': <String, Object?>{
+              'app_bound_encrypted_key': 'QVBQQk9VTkRfVjIwX0tFWQ==',
+            },
+            'profile': <String, Object?>{
+              'info_cache': <String, Object?>{
+                'Default': <String, Object?>{
+                  'name': 'Work Profile',
+                  'user_name': 'chen@example.com',
+                },
+              },
+            },
+          }),
+        );
+
+        // Bookmarks JSON
+        File(p.join(defaultProfile, 'Bookmarks')).writeAsStringSync(
+          jsonEncode(<String, Object?>{
+            'roots': <String, Object?>{
+              'bookmark_bar': <String, Object?>{
+                'name': 'Favorites Bar',
+                'type': 'folder',
+                'children': <Object?>[
+                  <String, Object?>{
+                    'type': 'url',
+                    'name': 'Polyglot Repo',
+                    'url': 'https://github.com/eicc27/polyglot',
+                  },
+                  <String, Object?>{
+                    'type': 'folder',
+                    'name': 'Design',
+                    'children': <Object?>[
+                      <String, Object?>{
+                        'type': 'url',
+                        'name': 'M4 Spec',
+                        'url': 'https://www.figma.com/design/abc/Polyglot',
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          }),
+        );
+
+        // Real Chromium SQLite History database with WebKit 1601 microseconds
+        final histDb = sqlite3.open(p.join(defaultProfile, 'History'));
+        histDb.execute('''
+          CREATE TABLE urls (
+            id INTEGER PRIMARY KEY,
+            url TEXT,
+            title TEXT,
+            visit_count INTEGER,
+            last_visit_time INTEGER
+          );
+        ''');
+        const webkitTs = 13414700000000000;
+        histDb.execute(
+          'INSERT INTO urls (url, title, visit_count, last_visit_time) VALUES (?, ?, ?, ?)',
+          <Object?>[
+            'https://github.com/eicc27/polyglot/pull/5',
+            'M4-I Prompt Queue PR #5',
+            7,
+            webkitTs,
+          ],
+        );
+        histDb.close();
+
+        File(p.join(defaultProfile, 'Network', 'Cookies'))
+            .writeAsStringSync('encrypted-v20-stub');
+
+        final importer = ChromiumProfileImporter(
+          customUserDataDirs: <ChromiumBrowserKind, String>{
+            ChromiumBrowserKind.edge: edgeRoot,
+            ChromiumBrowserKind.chrome: p.join(tmp.path, 'MissingChrome'),
+          },
+          customExecutablePaths: const <ChromiumBrowserKind, String?>{
+            ChromiumBrowserKind.edge: '/mock/msedge',
+            ChromiumBrowserKind.chrome: null,
+          },
+        );
+
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        final browserService = BuiltInBrowserService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmp.path),
+          backend: _FakeBrowserBackend(),
+          profileImporter: importer,
+        );
+
+        final installs = await browserService.discoverBrowserInstallations();
+        expect(installs, hasLength(1));
+        expect(installs.first.browser, ChromiumBrowserKind.edge);
+        expect(installs.first.appBoundEncryptionDetected, isTrue);
+        expect(installs.first.profiles, hasLength(1));
+        final profile = installs.first.profiles.first;
+        expect(profile.displayName, 'Work Profile');
+        expect(profile.userEmail, 'chen@example.com');
+        expect(profile.hasBookmarks, isTrue);
+        expect(profile.hasHistory, isTrue);
+
+        // Consent gate blocks import until explicitly granted.
+        final denied = await browserService.importFromProfile(profile);
+        expect(denied, isNull);
+
+        await settingsService.setBrowserImportConsentGranted(true);
+        final imported = await browserService.importFromProfile(profile);
+        expect(imported, isNotNull);
+        expect(imported!.bookmarks, hasLength(2));
+        expect(imported.history, hasLength(1));
+        expect(imported.history.first.title, 'M4-I Prompt Queue PR #5');
+        expect(imported.warnings.first, contains('App-Bound Encryption'));
+
+        // Revoking consent clears imported bookmarks & history.
+        await browserService.revokeConsentAndClearImports();
+        expect(browserService.importedBookmarks, isEmpty);
+        expect(browserService.importedHistory, isEmpty);
+      },
+    );
+
+    test(
+      'BuiltInBrowserService enforces scoped cookies & serves loopback PolyglotBrowserMcpServer without leaking cookie values',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_bmcp_test_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        await settingsService.setBrowserBlockedDomains(['blocked.example.com']);
+
+        final fakeBackend = _FakeBrowserBackend();
+        final browserService = BuiltInBrowserService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmp.path),
+          backend: fakeBackend,
+        );
+        browserService.mergeCookies(const [
+          BrowserSessionCookie(
+            name: 'gh_sess',
+            value: 'super-secret-cookie-val',
+            domain: '.github.com',
+            path: '/',
+            secure: true,
+          ),
+        ]);
+
+        expect(
+          browserService.cookieHeaderForUri(
+            Uri.parse('https://github.com/eicc27/polyglot'),
+          ),
+          'gh_sess=super-secret-cookie-val',
+        );
+        // Secure cookie must NOT be sent over plain HTTP or unrelated host.
+        expect(
+          browserService.cookieHeaderForUri(
+            Uri.parse('http://github.com/eicc27/polyglot'),
+          ),
+          isNull,
+        );
+        expect(
+          browserService.cookieHeaderForUri(Uri.parse('https://example.com')),
+          isNull,
+        );
+        // Blocked domain check.
+        expect(
+          await browserService.openUrl('https://sub.blocked.example.com/secret'),
+          isFalse,
+        );
+
+        final mcpServer = PolyglotBrowserMcpServer(delegate: browserService);
+        await mcpServer.ensureStarted();
+        addTearDown(mcpServer.close);
+
+        // Unauthorized call rejected with 401.
+        final unauth = await _postMcp(mcpServer.port!, 'wrong-token', const {
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': 'tools/list',
+        });
+        expect(unauth['status'], 401);
+
+        // Authorized browser_status returns domain name ONLY, never cookie value.
+        final statusResp = await _postMcp(
+          mcpServer.port!,
+          mcpServer.authToken!,
+          const {
+            'jsonrpc': '2.0',
+            'id': 2,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'browser_status',
+              'arguments': <String, Object?>{},
+            },
+          },
+        );
+        expect(statusResp['status'], 200);
+        final serialized = jsonEncode(statusResp['body']);
+        expect(serialized, contains('github.com'));
+        expect(serialized, isNot(contains('super-secret-cookie-val')));
+      },
+    );
+  });
+
+  group('M4-I Phase 2 — Interactive Live Website Chips & Popover Card', () {
+    test(
+      'enriches GitHub PR via authenticated gh CLI, detects login walls, and invalidates cache when browser cookies update',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_live_chip_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        var fetchCalls = 0;
+        final browserService = BuiltInBrowserService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmp.path),
+          backend: _FakeBrowserBackend(),
+          httpFetcher: (uri, headers) async {
+            fetchCalls++;
+            if (headers['Cookie']?.contains('linear_auth=ok') == true) {
+              return BrowserFetchResult(
+                requestedUri: uri,
+                finalUri: uri,
+                statusCode: 200,
+                body:
+                    '<html><head><title>ENG-412 Prompt Queue Design</title>'
+                    '<meta property="og:description" content="Interactive queue card spec" />'
+                    '</head><body>Authenticated Linear issue</body></html>',
+                usedAuthCookies: true,
+                authSourceLabel: 'Built-in Browser',
+              );
+            }
+            return BrowserFetchResult(
+              requestedUri: uri,
+              finalUri: Uri.parse('https://linear.app/login'),
+              statusCode: 401,
+              body: 'Sign in to continue',
+              usedAuthCookies: false,
+              looksLikeLoginWall: true,
+            );
+          },
+        );
+
+        final fakeRunner = _FakeProcessRunner(
+          (exe, args) async => CommandOutput(
+            exitCode: 0,
+            stdout: jsonEncode(<String, Object?>{
+              'title': 'Phase 1 — Prompt Queue & Pluggable Website Chips',
+              'state': 'closed',
+              'merged': true,
+              'additions': 740,
+              'deletions': 32,
+              'changed_files': 18,
+              'comments': 4,
+              'user': <String, Object?>{'login': 'eicc27'},
+              'body': 'Adds non-blocking FIFO queue and 26 web chip presets.',
+            }),
+            stderr: '',
+          ),
+          executables: const {'gh': '/usr/bin/gh'},
+        );
+
+        final liveService = WebChipLiveService(
+          browserService: browserService,
+          settingsService: settingsService,
+          processRunner: fakeRunner,
+        );
+        addTearDown(liveService.dispose);
+
+        // 1. GitHub PR enriched via local gh CLI.
+        final prInfo = await liveService.resolveLiveInfo(
+          'https://github.com/eicc27/polyglot/pull/5',
+        );
+        expect(prInfo.title, contains('Prompt Queue'));
+        expect(prInfo.statusLabel, 'Merged');
+        expect(prInfo.authenticated, isTrue);
+        expect(prInfo.authSourceLabel, 'Local gh CLI');
+        expect(prInfo.metrics.any((m) => m.value == '+740 / -32'), isTrue);
+
+        // 2. Linear URL unauthenticated first -> requiresSignIn == true.
+        final beforeLogin = await liveService.resolveLiveInfo(
+          'https://linear.app/polyglot/issue/ENG-412/prompt-queue-design',
+        );
+        expect(beforeLogin.requiresSignIn, isTrue);
+        expect(fetchCalls, 1);
+
+        // 3. User signs in via Built-in Browser -> cache auto-invalidates and next fetch succeeds!
+        browserService.mergeCookies(const [
+          BrowserSessionCookie(
+            name: 'linear_auth',
+            value: 'ok',
+            domain: '.linear.app',
+            secure: true,
+          ),
+        ]);
+        final afterLogin = await liveService.resolveLiveInfo(
+          'https://linear.app/polyglot/issue/ENG-412/prompt-queue-design',
+        );
+        expect(afterLogin.requiresSignIn, isFalse);
+        expect(afterLogin.authenticated, isTrue);
+        expect(afterLogin.title, 'ENG-412 Prompt Queue Design');
+        expect(afterLogin.excerpt, contains('Interactive queue card spec'));
+        expect(fetchCalls, 2);
+      },
+    );
+
+    testWidgets(
+      'tapping a Markdown website chip opens interactive popover card with live info and Ask Agent action',
+      (tester) async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_chip_ui_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        final browserService = BuiltInBrowserService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmp.path),
+          backend: _FakeBrowserBackend(),
+          httpFetcher: (uri, headers) async => BrowserFetchResult(
+            requestedUri: uri,
+            finalUri: uri,
+            statusCode: 200,
+            body: jsonEncode(<String, Object?>{
+              'latest': <String, Object?>{
+                'version': '0.4.3',
+                'pubspec': <String, Object?>{
+                  'description': 'Native desktop webview windows for Flutter',
+                  'environment': <String, Object?>{'sdk': '>=3.5.0 <4.0.0'},
+                },
+              },
+            }),
+            usedAuthCookies: false,
+          ),
+        );
+        final liveService = WebChipLiveService(
+          browserService: browserService,
+          settingsService: settingsService,
+        );
+        addTearDown(liveService.dispose);
+
+        String? insertedText;
+        final registry = WebChipPresetRegistry();
+        await tester.pumpWidget(
+          WebChipRegistryScope(
+            registry: registry,
+            child: WebChipLiveScope(
+              liveService: liveService,
+              browserService: browserService,
+              settingsService: settingsService,
+              onInsertIntoComposer: (t) => insertedText = t,
+              child: MaterialApp(
+                theme: buildPolyglotTheme(
+                  brightness: Brightness.light,
+                  accentId: 'supernova',
+                ),
+                home: const Scaffold(
+                  body: Padding(
+                    padding: EdgeInsets.all(24),
+                    child: PolyglotMarkdownView(
+                      data:
+                          'Inspect https://pub.dev/packages/desktop_webview_window for details.',
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('desktop_webview_window'));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const ValueKey<String>('web-chip-interactive-card')), findsOneWidget);
+        expect(find.text('v0.4.3'), findsOneWidget);
+        expect(find.text('Built-in Browser'), findsOneWidget);
+        expect(find.text('Ask Agent'), findsOneWidget);
+
+        await tester.tap(find.text('Ask Agent'));
+        await tester.pumpAndSettle();
+        expect(
+          insertedText,
+          contains('https://pub.dev/packages/desktop_webview_window'),
+        );
+      },
+    );
+  });
+
+  group('M4-K — Cross-Platform Computer Use Engine, Safety & MCP', () {
+    test(
+      'evaluates Windows Tier 1/2 readiness, macOS TCC/signing readiness, blocks sensitive apps & enforces kill-switch',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_cu_test_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+
+        // Windows readiness check (Tier 1 instant ready, Tier 2 optional upgrade).
+        final winRunner = _FakeProcessRunner((exe, args) async {
+          final joined = args.join(' ');
+          if (joined.contains('UIAutomationClient')) {
+            return const CommandOutput(
+              exitCode: 0,
+              stdout: '{"uia":true,"cert":false}',
+              stderr: '',
+            );
+          }
+          return CommandOutput(
+            exitCode: 0,
+            stdout: jsonEncode(<Map<String, Object?>>[
+              <String, Object?>{
+                'title': 'Polyglot',
+                'processName': 'polyglot',
+                'pid': 1001,
+                'isElevated': false,
+              },
+              <String, Object?>{
+                'title': '1Password Vault',
+                'processName': '1Password',
+                'pid': 1002,
+                'isElevated': false,
+              },
+            ]),
+            stderr: '',
+          );
+        });
+
+        final winEngine = ComputerUseEngine(
+          processRunner: winRunner,
+          platformOverride: 'windows',
+          windowsHelperPathOverride: p.join(tmp.path, 'missing_helper.exe'),
+        );
+        final cuService = ComputerUseService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmp.path),
+          engine: winEngine,
+        );
+
+        final winReport = await cuService.refreshReadiness();
+        expect(winReport.platformLabel, contains('Windows'));
+        expect(winReport.isStandardReady, isTrue);
+        expect(winReport.isElevatedReady, isFalse);
+
+        // macOS readiness check (detects missing TCC + ad-hoc signing).
+        final macRunner = _FakeProcessRunner((exe, args) async {
+          if (exe.contains('swift')) {
+            return const CommandOutput(
+              exitCode: 0,
+              stdout: 'false,true',
+              stderr: '',
+            );
+          }
+          return const CommandOutput(
+            exitCode: 0,
+            stdout: '',
+            stderr: 'Signature=adhoc',
+          );
+        });
+        final macReport = await ComputerUseEngine(
+          processRunner: macRunner,
+          platformOverride: 'macos',
+        ).checkReadiness();
+        expect(macReport.isStandardReady, isFalse);
+        expect(
+          macReport.checks
+              .firstWhere((c) => c.id == 'mac_signing')
+              .status,
+          ComputerUseCheckStatus.optionalUpgrade,
+        );
+
+        // Self-test filters blocked sensitive apps (1Password removed!).
+        final visible = await cuService.runSelfTestListWindows();
+        expect(visible, hasLength(1));
+        expect(visible.first.processName, 'polyglot');
+
+        // MCP server enforces opt-in, sensitive app denylist, and kill-switch!
+        final cuMcp = PolyglotComputerUseMcpServer(delegate: cuService);
+        await cuMcp.ensureStarted();
+        addTearDown(cuMcp.close);
+
+        // Disabled by default -> returns error.
+        final disabledCall = await _postMcp(cuMcp.port!, cuMcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'cu_list_windows',
+            'arguments': <String, Object?>{},
+          },
+        });
+        expect(jsonEncode(disabledCall['body']), contains('disabled'));
+
+        // Enable Computer Use -> list windows succeeds and filters 1Password.
+        await settingsService.setComputerUseEnabled(true);
+        final enabledCall = await _postMcp(cuMcp.port!, cuMcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 2,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'cu_list_windows',
+            'arguments': <String, Object?>{},
+          },
+        });
+        final enabledBody = jsonEncode(enabledCall['body']);
+        expect(enabledBody, contains('Polyglot'));
+        expect(enabledBody, isNot(contains('1Password')));
+
+        // Emergency kill-switch immediately halts further actions!
+        cuService.emergencyStop();
+        final haltedCall = await _postMcp(cuMcp.port!, cuMcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 3,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'cu_click',
+            'arguments': <String, Object?>{'x': 10, 'y': 20},
+          },
+        });
+        expect(jsonEncode(haltedCall['body']), contains('kill-switch'));
+      },
+    );
+
+    test('AppSettings round-trips all M4-I Ph2 / M4-J / M4-K fields in JSON', () {
+      const original = AppSettings(
+        interactiveWebChipsEnabled: false,
+        webChipLiveFetchEnabled: false,
+        webChipUseLocalGhCli: false,
+        builtInBrowserEnabled: false,
+        openWebLinksInBuiltInBrowser: true,
+        browserImportConsentGranted: true,
+        preferredBrowserImportSource: BrowserImportSource.chrome,
+        preferredBrowserProfileDir: 'Profile 1',
+        cdpAttachEnabled: true,
+        cdpEndpointUrl: 'http://127.0.0.1:9333',
+        browserMcpEnabled: false,
+        browserBlockedDomains: ['bank.example.com'],
+        computerUseEnabled: true,
+        computerUseTier: ComputerUseTier.elevated,
+        computerUseRequireApproval: false,
+        computerUsePauseOnMouseMove: false,
+        computerUseMcpEnabled: true,
+        computerUseBlockedApps: ['1Password', 'Vault'],
+      );
+      final restored = AppSettings.fromJson(original.toJson());
+      expect(restored.interactiveWebChipsEnabled, isFalse);
+      expect(restored.webChipLiveFetchEnabled, isFalse);
+      expect(restored.webChipUseLocalGhCli, isFalse);
+      expect(restored.builtInBrowserEnabled, isFalse);
+      expect(restored.openWebLinksInBuiltInBrowser, isTrue);
+      expect(restored.browserImportConsentGranted, isTrue);
+      expect(restored.preferredBrowserImportSource, BrowserImportSource.chrome);
+      expect(restored.preferredBrowserProfileDir, 'Profile 1');
+      expect(restored.cdpAttachEnabled, isTrue);
+      expect(restored.cdpEndpointUrl, 'http://127.0.0.1:9333');
+      expect(restored.browserMcpEnabled, isFalse);
+      expect(restored.browserBlockedDomains, ['bank.example.com']);
+      expect(restored.computerUseEnabled, isTrue);
+      expect(restored.computerUseTier, ComputerUseTier.elevated);
+      expect(restored.computerUseRequireApproval, isFalse);
+      expect(restored.computerUsePauseOnMouseMove, isFalse);
+      expect(restored.computerUseMcpEnabled, isTrue);
+      expect(restored.computerUseBlockedApps, ['1Password', 'Vault']);
+    });
+
+    testWidgets('BrowserSettingsTab and ComputerUseSettingsTab render & interact cleanly', (
+      tester,
+    ) async {
+      final tmp = Directory.systemTemp.createTempSync('polyglot_tabs_ui_');
+      addTearDown(() {
+        if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+      });
+      final settingsService = SettingsService(
+        store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+      );
+      final browserService = BuiltInBrowserService(
+        settingsService: settingsService,
+        paths: AppPaths(appDataDir: tmp.path),
+        backend: _FakeBrowserBackend(),
+        profileImporter: ChromiumProfileImporter(
+          customUserDataDirs: const {},
+          customExecutablePaths: const {},
+        ),
+      );
+      final cuService = ComputerUseService(
+        settingsService: settingsService,
+        paths: AppPaths(appDataDir: tmp.path),
+        engine: ComputerUseEngine(
+          platformOverride: 'windows',
+          windowsHelperPathOverride: p.join(tmp.path, 'none.exe'),
+          processRunner: _FakeProcessRunner(
+            (_, _) async => const CommandOutput(
+              exitCode: 0,
+              stdout: '{"uia":true,"cert":false}',
+              stderr: '',
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildPolyglotTheme(
+            brightness: Brightness.dark,
+            accentId: 'supernova',
+          ),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: Column(
+                children: [
+                  BrowserSettingsTab(
+                    settingsService: settingsService,
+                    browserService: browserService,
+                  ),
+                  ComputerUseSettingsTab(
+                    settingsService: settingsService,
+                    computerUseService: cuService,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Polyglot Built-in Browser'), findsOneWidget);
+      expect(find.text('Cross-Platform Computer Use'), findsOneWidget);
+      expect(find.text('Windows UI Automation (UIA)'), findsOneWidget);
+      expect(find.text('Emergency Kill-Switch'), findsOneWidget);
+    });
+  });
+}

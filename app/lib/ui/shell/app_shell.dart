@@ -25,8 +25,11 @@ import '../../infra/quick_prompt_ipc.dart';
 import '../../infra/window_drop_bridge.dart';
 import '../../l10n/l10n.dart';
 import '../../services/app_settings.dart';
+import '../../services/built_in_browser_service.dart';
 import '../../services/command_registry.dart';
+import '../../services/computer_use_service.dart';
 import '../../services/skills_registry.dart';
+import '../../services/web_chip_live_service.dart';
 import '../../services/workspace_service.dart';
 import '../../session/agent_state_event.dart';
 import '../../session/session_controller.dart';
@@ -49,6 +52,7 @@ import '../features/settings/settings_dialog.dart';
 import '../features/settings/shortcuts_settings_tab.dart';
 import '../features/transcript/transcript_export_dialog.dart';
 import '../features/transcript/transcript_view.dart';
+import '../features/transcript/web_chip_interactive_card.dart';
 import 'context_panel.dart';
 import 'sidebar_panel.dart';
 import 'title_bar.dart';
@@ -66,6 +70,9 @@ final class AppShell extends StatefulWidget {
     required this.agentRegistry,
     required this.logBuffer,
     this.skillsRegistry,
+    this.browserService,
+    this.webChipLiveService,
+    this.computerUseService,
     this.autoDetectOnInit = true,
     this.globalHotkeyBackend,
   });
@@ -77,6 +84,9 @@ final class AppShell extends StatefulWidget {
   final AgentRegistry agentRegistry;
   final LogBuffer logBuffer;
   final SkillsRegistry? skillsRegistry;
+  final BuiltInBrowserService? browserService;
+  final WebChipLiveService? webChipLiveService;
+  final ComputerUseService? computerUseService;
   final bool autoDetectOnInit;
   final GlobalHotkeyBackend? globalHotkeyBackend;
 
@@ -713,6 +723,41 @@ final class _AppShellState extends State<AppShell> {
         opensModal: true,
         execute: () => _openSettings(initialTab: SettingsTab.webChips),
       ),
+      if (widget.browserService != null) ...[
+        AppCommand(
+          id: 'settings.browser',
+          title: 'Browser: Built-in browser, Edge/Chrome import & CDP auth',
+          category: 'Plugins',
+          opensModal: true,
+          execute: () => _openSettings(initialTab: SettingsTab.browser),
+        ),
+        AppCommand(
+          id: 'browser.open',
+          title: 'Open Polyglot Built-in Browser',
+          category: 'Plugins',
+          execute: () => unawaited(
+            widget.browserService!.openUrl(
+              'https://github.com',
+              brightness: Theme.of(context).brightness,
+            ),
+          ),
+        ),
+      ],
+      if (widget.computerUseService != null) ...[
+        AppCommand(
+          id: 'settings.computer_use',
+          title: 'Computer Use: Guided OS permissions & elevated access wizard',
+          category: 'Plugins',
+          opensModal: true,
+          execute: () => _openSettings(initialTab: SettingsTab.computerUse),
+        ),
+        AppCommand(
+          id: 'computer_use.emergency_stop',
+          title: 'Computer Use: Trigger Emergency Kill-Switch',
+          category: 'Safety',
+          execute: () => widget.computerUseService!.emergencyStop(),
+        ),
+      ],
       AppCommand(
         id: 'queue.resume',
         title: 'Resume paused prompt queue',
@@ -1815,6 +1860,8 @@ final class _AppShellState extends State<AppShell> {
         agentRegistry: widget.agentRegistry,
         skillsRegistry: _skillsRegistry,
         commandRegistry: widget.commandRegistry,
+        browserService: widget.browserService,
+        computerUseService: widget.computerUseService,
         quickPromptHealth: _quickPromptHealth,
         onOpenQuickPrompt: _toggleQuickPromptMode,
         onPreviewSkill: (skill) => _openFileLink(
@@ -2404,11 +2451,30 @@ final class _AppShellState extends State<AppShell> {
       },
     );
 
-    if (!DesktopWindow.isSupported) return shellContent;
+    final wrappedShell =
+        (widget.browserService != null && widget.webChipLiveService != null)
+        ? WebChipLiveScope(
+            liveService: widget.webChipLiveService!,
+            browserService: widget.browserService!,
+            settingsService: widget.settingsService,
+            onInsertIntoComposer: (snippet) {
+              final cur = _composerController.text;
+              final next = cur.isEmpty ? snippet : '$cur\n$snippet';
+              _composerController.value = TextEditingValue(
+                text: next,
+                selection: TextSelection.collapsed(offset: next.length),
+              );
+              _activeComposerFocusNode.requestFocus();
+            },
+            child: shellContent,
+          )
+        : shellContent;
+
+    if (!DesktopWindow.isSupported) return wrappedShell;
     return DragToResizeArea(
       resizeEdgeSize: 4,
       enableResizeEdges: _isMaximized ? const [] : null,
-      child: shellContent,
+      child: wrappedShell,
     );
   }
 

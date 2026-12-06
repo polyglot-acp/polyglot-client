@@ -54,6 +54,7 @@ dependencies:
   mermaid_flutter: ^0.8.0
   flutter_widget_from_html_core: ^0.17.4
   photo_zoom: ^1.2.4
+  desktop_webview_window: ^0.4.3
 dev_dependencies:
   flutter_test:
     sdk: flutter
