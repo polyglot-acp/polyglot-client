@@ -4,6 +4,7 @@ import 'app.dart';
 import 'infra/app_paths.dart';
 import 'infra/desktop_window.dart';
 import 'infra/json_store.dart';
+import 'infra/quick_prompt_ipc.dart';
 import 'services/app_settings.dart';
 import 'ui/features/quick_prompt/quick_prompt_panel_app.dart';
 
@@ -21,10 +22,19 @@ Future<void> main() async {
 }
 
 /// Entrypoint for the dedicated frameless, transparent floating Quick-Prompt
-/// secondary desktop window (hosted by `windows/runner/quick_prompt_window.cpp`
-/// and `macos/Runner/MainFlutterWindow.swift`).
+/// desktop window:
+/// - Windows: runs inside an isolated child process (`--quick-prompt-panel`)
+///   communicating with the main process over authenticated loopback TCP IPC.
+/// - macOS: runs inside a lazily created borderless floating `NSPanel` hosted
+///   by `MainFlutterWindow.swift`.
 @pragma('vm:entry-point')
-void quickPromptMain() {
+void quickPromptMain(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const QuickPromptPanelApp());
+  final childArgs = QuickPromptChildArgs.parse(args);
+  runApp(
+    QuickPromptPanelApp(
+      ipcPort: childArgs?.port,
+      ipcToken: childArgs?.token,
+    ),
+  );
 }

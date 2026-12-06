@@ -21,6 +21,7 @@ import '../../infra/log_buffer.dart';
 import '../../infra/polyglot_db.dart';
 import '../../infra/quick_prompt_bridge.dart';
 import '../../infra/quick_prompt_hotkey.dart';
+import '../../infra/quick_prompt_ipc.dart';
 import '../../infra/window_drop_bridge.dart';
 import '../../l10n/l10n.dart';
 import '../../services/app_settings.dart';
@@ -126,12 +127,12 @@ final class _AppShellState extends State<AppShell> {
   double _quickPromptInitialHeight = QuickPromptWindow.compactHeight;
   QuickPromptWindowSnapshot? _quickPromptWindowSnapshot;
   late final QuickPromptHostBridge _quickPromptHostBridge;
+  late final QuickPromptProcessHost _quickPromptProcessHost;
   bool _nativeQuickPromptSupported = false;
   bool _floatingQuickPromptVisible = false;
   String? _floatingQuickPromptTargetSessionId;
   String _floatingQuickPromptAgentId = 'antigravity';
   SessionController? _floatingQuickPromptTrackedSession;
-  Timer? _quickPromptPrewarmTimer;
   Timer? _floatingQuickPromptSyncTimer;
   late final WindowDropBridge _dropBridge;
   late final QuickPromptHotkeyController _quickPromptHotkey;
@@ -212,6 +213,14 @@ final class _AppShellState extends State<AppShell> {
       onSelectTarget: _handleFloatingQuickPromptSelectTarget,
       onSelectAgent: _handleFloatingQuickPromptSelectAgent,
     );
+    _quickPromptProcessHost = QuickPromptProcessHost(
+      getMainWindowHandle: _quickPromptHostBridge.getMainWindowHandle,
+      onSubmit: (req) => unawaited(_handleFloatingQuickPromptSubmit(req)),
+      onExpandToMain: _handleFloatingQuickPromptExpand,
+      onDismissed: _handleFloatingQuickPromptDismissed,
+      onSelectTarget: _handleFloatingQuickPromptSelectTarget,
+      onSelectAgent: _handleFloatingQuickPromptSelectAgent,
+    );
     _quickPromptHotkey = QuickPromptHotkeyController(
       onTriggered: _toggleQuickPromptMode,
       backend: widget.globalHotkeyBackend,
@@ -283,11 +292,6 @@ final class _AppShellState extends State<AppShell> {
     widget.commandRegistry.setCustomShortcuts(s.customShortcuts);
     if (widget.autoDetectOnInit || widget.globalHotkeyBackend != null) {
       _syncGlobalQuickPromptHotkey();
-    }
-    if (_nativeQuickPromptSupported &&
-        s.quickPromptEnabled &&
-        _quickPromptPrewarmTimer == null) {
-      unawaited(_quickPromptHostBridge.prewarm());
     }
     _scheduleFloatingQuickPromptSync();
     _onSkillsTriggerChanged();
@@ -409,9 +413,9 @@ final class _AppShellState extends State<AppShell> {
     widget.sessionManager.removeListener(_onSessionManagerChanged);
     widget.workspaceService.removeListener(_onSkillsTriggerChanged);
     widget.settingsService.removeListener(_onSettingsChanged);
-    _quickPromptPrewarmTimer?.cancel();
     _floatingQuickPromptSyncTimer?.cancel();
     _detachFloatingQuickPromptSession();
+    _quickPromptProcessHost.dispose();
     _quickPromptHostBridge.dispose();
     _quickPromptHotkey.dispose();
     _dropBridge.dispose();
@@ -770,19 +774,22 @@ final class _AppShellState extends State<AppShell> {
     ]);
   }
 
+  bool get _usesChildProcessQuickPrompt =>
+      widget.autoDetectOnInit && _quickPromptProcessHost.isSupported;
+
+  bool get _hasDedicatedFloatingQuickPrompt =>
+      _usesChildProcessQuickPrompt || _nativeQuickPromptSupported;
+
   Future<void> _initNativeQuickPromptHost() async {
+    // Strictly lazy: check capability only (never prewarm a second Flutter
+    // engine at startup so launch stays < 1 s with ~0% idle RAM/CPU).
+    if (_usesChildProcessQuickPrompt) {
+      _nativeQuickPromptSupported = false;
+      return;
+    }
     final supported = await _quickPromptHostBridge.isSupported();
     if (!mounted) return;
     _nativeQuickPromptSupported = supported;
-    if (supported && widget.settingsService.settings.quickPromptEnabled) {
-      _quickPromptPrewarmTimer?.cancel();
-      _quickPromptPrewarmTimer = Timer(const Duration(milliseconds: 900), () {
-        if (!mounted || !widget.settingsService.settings.quickPromptEnabled) {
-          return;
-        }
-        unawaited(_quickPromptHostBridge.prewarm());
-      });
-    }
   }
 
   SessionController? _findSessionById(String? id) {
@@ -800,6 +807,7 @@ final class _AppShellState extends State<AppShell> {
     );
     _floatingQuickPromptTrackedSession = controller;
     if (controller != null) {
+      controller.ensureEntriesLoaded();
       controller.addListener(_scheduleFloatingQuickPromptSync);
     }
   }
@@ -871,9 +879,18 @@ final class _AppShellState extends State<AppShell> {
     );
   }
 
+  void _pushFloatingQuickPromptStateNow() {
+    final payload = _buildFloatingQuickPromptState();
+    if (_usesChildProcessQuickPrompt) {
+      unawaited(_quickPromptProcessHost.pushState(payload));
+    } else if (_nativeQuickPromptSupported) {
+      unawaited(_quickPromptHostBridge.pushState(payload));
+    }
+  }
+
   void _scheduleFloatingQuickPromptSync() {
     if (!mounted ||
-        !_nativeQuickPromptSupported ||
+        !_hasDedicatedFloatingQuickPrompt ||
         !_floatingQuickPromptVisible) {
       return;
     }
@@ -883,9 +900,7 @@ final class _AppShellState extends State<AppShell> {
       () {
         _floatingQuickPromptSyncTimer = null;
         if (!mounted || !_floatingQuickPromptVisible) return;
-        unawaited(
-          _quickPromptHostBridge.pushState(_buildFloatingQuickPromptState()),
-        );
+        _pushFloatingQuickPromptStateNow();
       },
     );
   }
@@ -896,7 +911,11 @@ final class _AppShellState extends State<AppShell> {
       _floatingQuickPromptVisible = false;
       _floatingQuickPromptSyncTimer?.cancel();
       _detachFloatingQuickPromptSession();
-      await _quickPromptHostBridge.hide();
+      if (_usesChildProcessQuickPrompt) {
+        await _quickPromptProcessHost.hide();
+      } else {
+        await _quickPromptHostBridge.hide();
+      }
       return;
     }
 
@@ -912,13 +931,21 @@ final class _AppShellState extends State<AppShell> {
     _attachFloatingQuickPromptSession(targetController);
     final payload = _buildFloatingQuickPromptState();
     _floatingQuickPromptVisible = true;
-    final shown = await _quickPromptHostBridge.show(
-      state: payload,
-      height: payload.preferredHeight,
-    );
+    final shown = _usesChildProcessQuickPrompt
+        ? await _quickPromptProcessHost.show(
+            state: payload,
+            height: payload.preferredHeight,
+          )
+        : await _quickPromptHostBridge.show(
+            state: payload,
+            height: payload.preferredHeight,
+          );
     if (!shown && mounted) {
       _floatingQuickPromptVisible = false;
       _detachFloatingQuickPromptSession();
+      // Graceful fallback to single-engine Quick-Prompt mode if the floating
+      // process/panel failed to launch on this host.
+      _enterFallbackQuickPromptMode();
     }
   }
 
@@ -962,9 +989,7 @@ final class _AppShellState extends State<AppShell> {
       _attachFloatingQuickPromptSession(controller);
     }
     if (_floatingQuickPromptVisible) {
-      unawaited(
-        _quickPromptHostBridge.pushState(_buildFloatingQuickPromptState()),
-      );
+      _pushFloatingQuickPromptStateNow();
     }
   }
 
@@ -973,6 +998,9 @@ final class _AppShellState extends State<AppShell> {
     _floatingQuickPromptVisible = false;
     _floatingQuickPromptSyncTimer?.cancel();
     _detachFloatingQuickPromptSession();
+    if (_usesChildProcessQuickPrompt) {
+      unawaited(_quickPromptHostBridge.focusMainWindow());
+    }
     if (sessionId != null && sessionId.isNotEmpty) {
       widget.sessionManager.selectSession(sessionId);
     }
@@ -997,9 +1025,7 @@ final class _AppShellState extends State<AppShell> {
     _floatingQuickPromptTargetSessionId = sessionId;
     _attachFloatingQuickPromptSession(_findSessionById(sessionId));
     if (_floatingQuickPromptVisible) {
-      unawaited(
-        _quickPromptHostBridge.pushState(_buildFloatingQuickPromptState()),
-      );
+      _pushFloatingQuickPromptStateNow();
     }
   }
 
@@ -1007,24 +1033,12 @@ final class _AppShellState extends State<AppShell> {
     if (!mounted) return;
     _floatingQuickPromptAgentId = agentId;
     if (_floatingQuickPromptVisible) {
-      unawaited(
-        _quickPromptHostBridge.pushState(_buildFloatingQuickPromptState()),
-      );
+      _pushFloatingQuickPromptStateNow();
     }
   }
 
-  void _toggleQuickPromptMode() {
+  void _enterFallbackQuickPromptMode() {
     if (!mounted) return;
-    // Prefer the dedicated, frameless, transparent floating OS window on
-    // Windows & macOS so the main Polyglot workbench stays untouched.
-    if (_nativeQuickPromptSupported) {
-      unawaited(_toggleFloatingQuickPrompt());
-      return;
-    }
-    if (_quickPromptMode) {
-      _exitQuickPromptMode(expandToMain: false);
-      return;
-    }
     final settings = widget.settingsService.settings;
     final initialTarget =
         settings.quickPromptTargetMode == QuickPromptTargetMode.newGeneral
@@ -1032,6 +1046,7 @@ final class _AppShellState extends State<AppShell> {
         : (widget.sessionManager.activeSessionId ??
               widget.sessionManager.sessions.firstOrNull?.state.id);
     final initialSession = _findSessionById(initialTarget);
+    initialSession?.ensureEntriesLoaded();
     final initialHeight = QuickPromptWindow.preferredHeightFor(
       initialSession?.state,
     );
@@ -1051,6 +1066,21 @@ final class _AppShellState extends State<AppShell> {
         height: initialHeight,
       );
     }
+  }
+
+  void _toggleQuickPromptMode() {
+    if (!mounted) return;
+    // Prefer the dedicated floating window (isolated child process on Windows,
+    // lazy borderless NSPanel on macOS) so the main workbench stays untouched.
+    if (_hasDedicatedFloatingQuickPrompt) {
+      unawaited(_toggleFloatingQuickPrompt());
+      return;
+    }
+    if (_quickPromptMode) {
+      _exitQuickPromptMode(expandToMain: false);
+      return;
+    }
+    _enterFallbackQuickPromptMode();
   }
 
   void _exitQuickPromptMode({

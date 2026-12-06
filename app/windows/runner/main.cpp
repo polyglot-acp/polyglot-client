@@ -3,8 +3,40 @@
 #include <flutter_windows.h>
 #include <windows.h>
 
+#include <algorithm>
+#include <cstdint>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
 #include "flutter_window.h"
+#include "quick_prompt_window.h"
 #include "utils.h"
+
+namespace {
+
+bool HasFlag(const std::vector<std::string>& args, const char* flag) {
+  return std::find(args.begin(), args.end(), flag) != args.end();
+}
+
+HWND ParseParentHwnd(const std::vector<std::string>& args) {
+  constexpr const char* kPrefix = "--qp-parent-hwnd=";
+  const size_t prefix_len = std::char_traits<char>::length(kPrefix);
+  for (const auto& arg : args) {
+    if (arg.rfind(kPrefix, 0) == 0) {
+      const std::string raw = arg.substr(prefix_len);
+      if (!raw.empty()) {
+        const long long parsed = std::strtoll(raw.c_str(), nullptr, 10);
+        if (parsed != 0) {
+          return reinterpret_cast<HWND>(static_cast<intptr_t>(parsed));
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
+}  // namespace
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
@@ -18,11 +50,32 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
-  flutter::DartProject project(L"data");
-
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
 
+  // Isolated child-process mode for the dedicated frameless floating
+  // Quick-Prompt window (strictly one FlutterDesktopEngine per OS process).
+  if (HasFlag(command_line_arguments, "--quick-prompt-panel")) {
+    HWND parent_hwnd = ParseParentHwnd(command_line_arguments);
+    QuickPromptWindow quick_prompt(parent_hwnd,
+                                   std::move(command_line_arguments));
+    if (!quick_prompt.Create()) {
+      ::CoUninitialize();
+      return EXIT_FAILURE;
+    }
+
+    ::MSG msg;
+    while (::GetMessage(&msg, nullptr, 0, 0)) {
+      ::TranslateMessage(&msg);
+      ::DispatchMessage(&msg);
+    }
+
+    quick_prompt.Destroy();
+    ::CoUninitialize();
+    return EXIT_SUCCESS;
+  }
+
+  flutter::DartProject project(L"data");
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project);

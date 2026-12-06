@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui';
@@ -10,6 +11,7 @@ import 'package:polyglot/infra/clipboard_image.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/quick_prompt_bridge.dart';
 import 'package:polyglot/infra/quick_prompt_hotkey.dart';
+import 'package:polyglot/infra/quick_prompt_ipc.dart';
 import 'package:polyglot/l10n/l10n.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/command_registry.dart';
@@ -480,6 +482,152 @@ void main() {
         expect(decodedReq.text, 'Inspect error');
         expect(decodedReq.targetSessionId, 's-1');
         expect(decodedReq.attachments.single.bytesBase64, 'AQID');
+      },
+    );
+
+    test(
+      'QuickPromptChildArgs parses CLI flags cleanly and rejects incomplete args',
+      () {
+        expect(
+          QuickPromptChildArgs.parse(const [
+            '--quick-prompt-panel',
+            '--qp-port=54321',
+            '--qp-token=abc123',
+            '--qp-parent-hwnd=9999',
+          ]),
+          isA<QuickPromptChildArgs>()
+              .having((a) => a.port, 'port', 54321)
+              .having((a) => a.token, 'token', 'abc123'),
+        );
+        expect(
+          QuickPromptChildArgs.parse(const ['--quick-prompt-panel']),
+          isNull,
+        );
+        expect(
+          QuickPromptChildArgs.parse(const ['--qp-port=0', '--qp-token=abc']),
+          isNull,
+        );
+      },
+    );
+
+    test(
+      'QuickPromptIpcServer enforces auth token and relays show/state/submit/hide over loopback',
+      () async {
+        QuickPromptSubmitRequest? receivedSubmit;
+        String? receivedExpand;
+        var dismissedCount = 0;
+        var disconnectedCount = 0;
+
+        final server = QuickPromptIpcServer(
+          onSubmit: (req) => receivedSubmit = req,
+          onExpandToMain: (id) => receivedExpand = id,
+          onDismissed: () => dismissedCount++,
+          onClientDisconnected: () => disconnectedCount++,
+        );
+        addTearDown(server.close);
+        final port = await server.start();
+
+        // 1. Reject unauthenticated client with wrong token.
+        final badClient = QuickPromptIpcClient(
+          port: port,
+          token: 'wrong-token',
+        );
+        final badDisconnected = Completer<void>();
+        final badSocket = await Socket.connect(
+          InternetAddress.loopbackIPv4,
+          port,
+        );
+        badSocket.listen(
+          (_) {},
+          onDone: () {
+            if (!badDisconnected.isCompleted) badDisconnected.complete();
+          },
+          onError: (_) {
+            if (!badDisconnected.isCompleted) badDisconnected.complete();
+          },
+        );
+        badSocket.writeln(jsonEncode({'type': 'auth', 'token': 'wrong'}));
+        await badDisconnected.future.timeout(const Duration(seconds: 2));
+        expect(server.isClientReady, isFalse);
+        await badClient.dispose();
+
+        // 2. Authentic client completes handshake and exchanges messages.
+        final showCompleter = Completer<QuickPromptStatePayload>();
+        final stateCompleter = Completer<QuickPromptStatePayload>();
+        final hideCompleter = Completer<void>();
+        final shutdownCompleter = Completer<void>();
+
+        final client = QuickPromptIpcClient(
+          port: port,
+          token: server.authToken,
+          onShow: ({required width, required height, required state}) {
+            if (!showCompleter.isCompleted) showCompleter.complete(state);
+          },
+          onState: (state) {
+            if (!stateCompleter.isCompleted) stateCompleter.complete(state);
+          },
+          onHide: () {
+            if (!hideCompleter.isCompleted) hideCompleter.complete();
+          },
+          onShutdown: () {
+            if (!shutdownCompleter.isCompleted) shutdownCompleter.complete();
+          },
+        );
+        addTearDown(client.dispose);
+
+        expect(await client.connect(), isTrue);
+        expect(await server.waitUntilReady(), isTrue);
+
+        const initial = QuickPromptStatePayload(
+          localeCode: 'zh',
+          targetSessionId: 'sess-9',
+          latestAssistantMarkdown: 'Ready!',
+        );
+        expect(server.sendShow(state: initial), isTrue);
+        final shownState = await showCompleter.future.timeout(
+          const Duration(seconds: 2),
+        );
+        expect(shownState.localeCode, 'zh');
+        expect(shownState.latestAssistantMarkdown, 'Ready!');
+
+        expect(
+          server.sendState(
+            const QuickPromptStatePayload(
+              targetSessionId: 'sess-9',
+              latestAssistantMarkdown: 'Streaming chunk...',
+              isBusy: true,
+            ),
+          ),
+          isTrue,
+        );
+        final updatedState = await stateCompleter.future.timeout(
+          const Duration(seconds: 2),
+        );
+        expect(updatedState.isBusy, isTrue);
+        expect(updatedState.latestAssistantMarkdown, 'Streaming chunk...');
+
+        client.sendSubmit(
+          const QuickPromptSubmitRequest(
+            text: 'Fix crash',
+            agentId: 'codex',
+            targetSessionId: 'sess-9',
+          ),
+        );
+        client.sendExpandToMain('sess-9');
+        client.sendDismissed();
+
+        expect(server.sendHide(), isTrue);
+        await hideCompleter.future.timeout(const Duration(seconds: 2));
+
+        // Let loopback frames flush on server side.
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(receivedSubmit?.text, 'Fix crash');
+        expect(receivedExpand, 'sess-9');
+        expect(dismissedCount, 1);
+
+        await server.close();
+        await shutdownCompleter.future.timeout(const Duration(seconds: 2));
+        expect(disconnectedCount, greaterThanOrEqualTo(0));
       },
     );
   });

@@ -7,7 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <vector>
+#include <utility>
 
 namespace {
 
@@ -26,8 +26,8 @@ constexpr const wchar_t kQuickPromptClassName[] =
 #define DWMWA_SYSTEMBACKDROP_TYPE 38
 #endif
 
-constexpr DWORD kDwmCornerRound = 2;             // DWMWCP_ROUND
-constexpr DWORD kDwmBackdropTransientWindow = 3; // DWMSBT_TRANSIENTWINDOW
+constexpr DWORD kDwmCornerRound = 2;              // DWMWCP_ROUND
+constexpr DWORD kDwmBackdropTransientWindow = 3;  // DWMSBT_TRANSIENTWINDOW
 
 bool g_quick_prompt_class_registered = false;
 
@@ -105,69 +105,26 @@ int ReadIntArg(const flutter::EncodableMap& args,
   return fallback;
 }
 
-std::string ReadStringArg(const flutter::EncodableMap& args, const char* key) {
-  const auto it = args.find(flutter::EncodableValue(key));
-  if (it == args.end()) return {};
-  if (const auto* s = std::get_if<std::string>(&it->second)) {
-    return *s;
-  }
-  return {};
-}
-
 }  // namespace
 
-QuickPromptWindow::QuickPromptWindow(HWND main_hwnd,
-                                     flutter::BinaryMessenger* main_messenger)
-    : main_hwnd_(main_hwnd), main_messenger_(main_messenger) {}
+QuickPromptWindow::QuickPromptWindow(
+    HWND parent_hwnd,
+    std::vector<std::string> dart_entrypoint_args)
+    : parent_hwnd_(parent_hwnd),
+      dart_entrypoint_args_(std::move(dart_entrypoint_args)) {}
 
 QuickPromptWindow::~QuickPromptWindow() {
   Destroy();
 }
 
-void QuickPromptWindow::RegisterMainChannel() {
-  if (!main_messenger_ || main_channel_) return;
-  main_channel_ =
-      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
-          main_messenger_, "polyglot/quick_prompt_host",
-          &flutter::StandardMethodCodec::GetInstance());
-  main_channel_->SetMethodCallHandler(
-      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
-             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
-                 result) {
-        HandleMainMethodCall(call, std::move(result));
-      });
-}
-
-void QuickPromptWindow::Destroy() {
-  if (main_channel_) {
-    main_channel_->SetMethodCallHandler(nullptr);
-    main_channel_.reset();
-  }
-  if (panel_channel_) {
-    panel_channel_->SetMethodCallHandler(nullptr);
-    panel_channel_.reset();
-  }
-  child_hwnd_ = nullptr;
-  flutter_controller_.reset();
-  if (hwnd_) {
-    HWND to_destroy = hwnd_;
-    hwnd_ = nullptr;
-    SetWindowLongPtrW(to_destroy, GWLP_USERDATA, 0);
-    DestroyWindow(to_destroy);
-  }
-  is_visible_ = false;
-  panel_ready_ = false;
-  pending_show_ = false;
-}
-
-bool QuickPromptWindow::EnsureCreated(int logical_width, int logical_height) {
+bool QuickPromptWindow::Create() {
   if (hwnd_ && flutter_controller_) {
     return true;
   }
 
   EnsureQuickPromptWindowClass(&QuickPromptWindow::WndProc);
-  logical_width_ = std::clamp(logical_width, 520, 920);
-  logical_height_ = std::clamp(logical_height, 164, 560);
+  logical_width_ = 660;
+  logical_height_ = 250;
 
   POINT cursor{};
   GetCursorPos(&cursor);
@@ -188,8 +145,14 @@ bool QuickPromptWindow::EnsureCreated(int logical_width, int logical_height) {
   DragAcceptFiles(hwnd_, TRUE);
   PositionOnCursorMonitor(logical_width_, logical_height_);
 
+  if (parent_hwnd_ != nullptr) {
+    // Watchdog ensures this child process can never outlive the parent window.
+    SetTimer(hwnd_, kTimerParentWatchdog, 2000, nullptr);
+  }
+
   flutter::DartProject project(L"data");
   project.set_dart_entrypoint("quickPromptMain");
+  project.set_dart_entrypoint_arguments(dart_entrypoint_args_);
 
   RECT client{};
   GetClientRect(hwnd_, &client);
@@ -205,20 +168,37 @@ bool QuickPromptWindow::EnsureCreated(int logical_width, int logical_height) {
   MoveWindow(child_hwnd_, client.left, client.top, client.right - client.left,
              client.bottom - client.top, TRUE);
 
-  panel_channel_ =
+  window_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
           flutter_controller_->engine()->messenger(),
-          "polyglot/quick_prompt_panel",
+          "polyglot/quick_prompt_panel_window",
           &flutter::StandardMethodCodec::GetInstance());
-  panel_channel_->SetMethodCallHandler(
+  window_channel_->SetMethodCallHandler(
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                  result) {
-        HandlePanelMethodCall(call, std::move(result));
+        HandleWindowMethodCall(call, std::move(result));
       });
 
   flutter_controller_->ForceRedraw();
   return true;
+}
+
+void QuickPromptWindow::Destroy() {
+  if (window_channel_) {
+    window_channel_->SetMethodCallHandler(nullptr);
+    window_channel_.reset();
+  }
+  child_hwnd_ = nullptr;
+  flutter_controller_.reset();
+  if (hwnd_) {
+    HWND to_destroy = hwnd_;
+    hwnd_ = nullptr;
+    KillTimer(to_destroy, kTimerParentWatchdog);
+    SetWindowLongPtrW(to_destroy, GWLP_USERDATA, 0);
+    DestroyWindow(to_destroy);
+  }
+  is_visible_ = false;
 }
 
 void QuickPromptWindow::ApplyDwmStyling() {
@@ -229,8 +209,6 @@ void QuickPromptWindow::ApplyDwmStyling() {
   DWORD corner_pref = kDwmCornerRound;
   DwmSetWindowAttribute(hwnd_, DWMWA_WINDOW_CORNER_PREFERENCE, &corner_pref,
                         sizeof(corner_pref));
-  // Extend DWM composition into the full frameless client area for native
-  // Windows 11 drop shadow + Acrylic/translucent backdrop behind Flutter.
   MARGINS margins = {-1, -1, -1, -1};
   DwmExtendFrameIntoClientArea(hwnd_, &margins);
   DWORD backdrop = kDwmBackdropTransientWindow;
@@ -256,19 +234,19 @@ void QuickPromptWindow::PositionOnCursorMonitor(int logical_width,
   const int work_w = mi.rcWork.right - mi.rcWork.left;
   const int work_h = mi.rcWork.bottom - mi.rcWork.top;
 
-  // Anchor slightly above vertical center using the expanded height (470dp)
-  // so compact -> expanded growth opens smoothly downward without shifting up.
+  // Anchor slightly above vertical center using expanded height (470dp) so
+  // compact -> expanded growth extends cleanly downward without jumping.
   const int anchor_h = std::min(
       work_h,
       std::max(phys_h, static_cast<int>(std::lround(470.0 * scale))));
   const int x = mi.rcWork.left + std::max(0, (work_w - phys_w) / 2);
   const int max_y_offset = std::max(0, work_h - phys_h);
-  const int desired_y_offset = static_cast<int>(
-      std::lround((work_h - anchor_h) * 0.34));
+  const int desired_y_offset =
+      static_cast<int>(std::lround((work_h - anchor_h) * 0.34));
   const int min_top_margin =
       std::min(max_y_offset, static_cast<int>(std::lround(24.0 * scale)));
-  const int y = mi.rcWork.top +
-                std::clamp(desired_y_offset, min_top_margin, max_y_offset);
+  const int y =
+      mi.rcWork.top + std::clamp(desired_y_offset, min_top_margin, max_y_offset);
 
   SetWindowPos(hwnd_, HWND_TOPMOST, x, y, phys_w, phys_h,
                SWP_NOACTIVATE | SWP_NOOWNERZORDER);
@@ -276,7 +254,6 @@ void QuickPromptWindow::PositionOnCursorMonitor(int logical_width,
 
 void QuickPromptWindow::ShowNow(int logical_width, int logical_height) {
   if (!hwnd_) return;
-  pending_show_ = false;
   logical_width_ = std::clamp(logical_width, 520, 920);
   logical_height_ = std::clamp(logical_height, 164, 560);
 
@@ -295,15 +272,9 @@ void QuickPromptWindow::ShowNow(int logical_width, int logical_height) {
     flutter_controller_->ForceRedraw();
   }
   is_visible_ = true;
-
-  if (panel_channel_ && panel_ready_) {
-    panel_channel_->InvokeMethod("onShown",
-                                 std::make_unique<flutter::EncodableValue>());
-  }
 }
 
-void QuickPromptWindow::HideNow(bool restore_previous_focus) {
-  pending_show_ = false;
+void QuickPromptWindow::HideNow(bool restore_previous_focus, bool notify_dart) {
   if (!hwnd_) return;
   const bool was_visible = is_visible_;
   is_visible_ = false;
@@ -314,9 +285,9 @@ void QuickPromptWindow::HideNow(bool restore_previous_focus) {
       IsWindowVisible(previous_foreground_hwnd_)) {
     SetForegroundWindow(previous_foreground_hwnd_);
   }
-  if (was_visible && main_channel_) {
-    main_channel_->InvokeMethod("onDismissed",
-                                std::make_unique<flutter::EncodableValue>());
+  if (notify_dart && was_visible && window_channel_) {
+    window_channel_->InvokeMethod(
+        "onHiddenByUser", std::make_unique<flutter::EncodableValue>());
   }
 }
 
@@ -344,23 +315,20 @@ void QuickPromptWindow::ResizeNow(int logical_width, int logical_height) {
                SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
 
-void QuickPromptWindow::FocusMainWindow() {
-  HideNow(/*restore_previous_focus=*/false);
-  if (!main_hwnd_ || !IsWindow(main_hwnd_)) return;
-  if (IsIconic(main_hwnd_)) {
-    ShowWindow(main_hwnd_, SW_RESTORE);
-  } else if (!IsWindowVisible(main_hwnd_)) {
-    ShowWindow(main_hwnd_, SW_SHOW);
+void QuickPromptWindow::FocusParentWindow() {
+  HideNow(/*restore_previous_focus=*/false, /*notify_dart=*/false);
+  if (!parent_hwnd_ || !IsWindow(parent_hwnd_)) return;
+  DWORD parent_pid = 0;
+  GetWindowThreadProcessId(parent_hwnd_, &parent_pid);
+  if (parent_pid != 0) {
+    AllowSetForegroundWindow(parent_pid);
   }
-  ForceForegroundWindow(main_hwnd_);
-}
-
-void QuickPromptWindow::PushStateToPanel(const std::string& state_json) {
-  latest_state_json_ = state_json;
-  if (panel_channel_ && panel_ready_) {
-    panel_channel_->InvokeMethod(
-        "onState", std::make_unique<flutter::EncodableValue>(state_json));
+  if (IsIconic(parent_hwnd_)) {
+    ShowWindow(parent_hwnd_, SW_RESTORE);
+  } else if (!IsWindowVisible(parent_hwnd_)) {
+    ShowWindow(parent_hwnd_, SW_SHOW);
   }
+  ForceForegroundWindow(parent_hwnd_);
 }
 
 void QuickPromptWindow::HandleDroppedFiles(HDROP drop_handle) {
@@ -378,58 +346,29 @@ void QuickPromptWindow::HandleDroppedFiles(HDROP drop_handle) {
   }
   DragFinish(drop_handle);
 
-  if (!paths.empty() && panel_channel_ && panel_ready_) {
-    panel_channel_->InvokeMethod(
+  if (!paths.empty() && window_channel_) {
+    window_channel_->InvokeMethod(
         "onDroppedFiles",
         std::make_unique<flutter::EncodableValue>(std::move(paths)));
   }
 }
 
-void QuickPromptWindow::HandleMainMethodCall(
+void QuickPromptWindow::HandleWindowMethodCall(
     const flutter::MethodCall<flutter::EncodableValue>& call,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
   const auto& method = call.method_name();
 
-  if (method == "isSupported") {
-    result->Success(flutter::EncodableValue(true));
-    return;
-  }
-
-  if (method == "isVisible") {
-    result->Success(flutter::EncodableValue(is_visible_));
-    return;
-  }
-
-  if (method == "prewarm") {
-    const bool ok = EnsureCreated(logical_width_, logical_height_);
-    result->Success(flutter::EncodableValue(ok));
-    return;
-  }
-
   if (method == "show") {
-    int width = 660;
-    int height = 250;
-    std::string state_json;
+    int width = logical_width_;
+    int height = logical_height_;
     if (const auto* args =
             std::get_if<flutter::EncodableMap>(call.arguments())) {
-      width = ReadIntArg(*args, "width", 660);
-      height = ReadIntArg(*args, "height", 250);
-      state_json = ReadStringArg(*args, "stateJson");
+      width = ReadIntArg(*args, "width", logical_width_);
+      height = ReadIntArg(*args, "height", logical_height_);
     }
-    if (!EnsureCreated(width, height)) {
-      result->Success(flutter::EncodableValue(false));
-      return;
-    }
-    if (!state_json.empty()) {
-      PushStateToPanel(state_json);
-    }
-    logical_width_ = std::clamp(width, 520, 920);
-    logical_height_ = std::clamp(height, 164, 560);
-    if (panel_ready_) {
-      PostMessageW(hwnd_, kMsgAsyncShow, static_cast<WPARAM>(logical_width_),
-                   static_cast<LPARAM>(logical_height_));
-    } else {
-      pending_show_ = true;
+    if (hwnd_) {
+      PostMessageW(hwnd_, kMsgAsyncShow, static_cast<WPARAM>(width),
+                   static_cast<LPARAM>(height));
     }
     result->Success(flutter::EncodableValue(true));
     return;
@@ -443,72 +382,15 @@ void QuickPromptWindow::HandleMainMethodCall(
     return;
   }
 
-  if (method == "pushState") {
+  if (method == "resize") {
+    int width = logical_width_;
+    int height = logical_height_;
     if (const auto* args =
             std::get_if<flutter::EncodableMap>(call.arguments())) {
-      const std::string state_json = ReadStringArg(*args, "stateJson");
-      if (!state_json.empty()) {
-        PushStateToPanel(state_json);
-      }
+      width = ReadIntArg(*args, "width", logical_width_);
+      height = ReadIntArg(*args, "height", logical_height_);
     }
-    result->Success();
-    return;
-  }
-
-  if (method == "resize") {
     if (hwnd_) {
-      int width = logical_width_;
-      int height = logical_height_;
-      if (const auto* args =
-              std::get_if<flutter::EncodableMap>(call.arguments())) {
-        width = ReadIntArg(*args, "width", logical_width_);
-        height = ReadIntArg(*args, "height", logical_height_);
-      }
-      PostMessageW(hwnd_, kMsgAsyncResize, static_cast<WPARAM>(width),
-                   static_cast<LPARAM>(height));
-    }
-    result->Success();
-    return;
-  }
-
-  if (method == "focusMainWindow") {
-    FocusMainWindow();
-    result->Success();
-    return;
-  }
-
-  result->NotImplemented();
-}
-
-void QuickPromptWindow::HandlePanelMethodCall(
-    const flutter::MethodCall<flutter::EncodableValue>& call,
-    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
-  const auto& method = call.method_name();
-
-  if (method == "ready") {
-    panel_ready_ = true;
-    if (!latest_state_json_.empty() && panel_channel_) {
-      panel_channel_->InvokeMethod(
-          "onState",
-          std::make_unique<flutter::EncodableValue>(latest_state_json_));
-    }
-    if (pending_show_ && hwnd_) {
-      PostMessageW(hwnd_, kMsgAsyncShow, static_cast<WPARAM>(logical_width_),
-                   static_cast<LPARAM>(logical_height_));
-    }
-    result->Success(flutter::EncodableValue(true));
-    return;
-  }
-
-  if (method == "resize") {
-    if (hwnd_) {
-      int width = logical_width_;
-      int height = logical_height_;
-      if (const auto* args =
-              std::get_if<flutter::EncodableMap>(call.arguments())) {
-        width = ReadIntArg(*args, "width", logical_width_);
-        height = ReadIntArg(*args, "height", logical_height_);
-      }
       // Always post asynchronously so SetWindowPos never re-enters Flutter's
       // SchedulerBinding.handleDrawFrame().
       PostMessageW(hwnd_, kMsgAsyncResize, static_cast<WPARAM>(width),
@@ -526,59 +408,14 @@ void QuickPromptWindow::HandlePanelMethodCall(
     return;
   }
 
-  if (method == "dismiss") {
-    if (hwnd_) {
-      PostMessageW(hwnd_, kMsgAsyncHide, 1, 0);
-    }
+  if (method == "focusMainWindow") {
+    FocusParentWindow();
     result->Success();
     return;
   }
 
-  if (method == "expandToMain") {
-    FocusMainWindow();
-    if (main_channel_) {
-      main_channel_->InvokeMethod(
-          "onExpandToMain",
-          call.arguments()
-              ? std::make_unique<flutter::EncodableValue>(*call.arguments())
-              : std::make_unique<flutter::EncodableValue>());
-    }
-    result->Success();
-    return;
-  }
-
-  if (method == "submit") {
-    if (main_channel_) {
-      main_channel_->InvokeMethod(
-          "onSubmit",
-          call.arguments()
-              ? std::make_unique<flutter::EncodableValue>(*call.arguments())
-              : std::make_unique<flutter::EncodableValue>());
-    }
-    result->Success();
-    return;
-  }
-
-  if (method == "selectTarget") {
-    if (main_channel_) {
-      main_channel_->InvokeMethod(
-          "onSelectTarget",
-          call.arguments()
-              ? std::make_unique<flutter::EncodableValue>(*call.arguments())
-              : std::make_unique<flutter::EncodableValue>());
-    }
-    result->Success();
-    return;
-  }
-
-  if (method == "selectAgent") {
-    if (main_channel_) {
-      main_channel_->InvokeMethod(
-          "onSelectAgent",
-          call.arguments()
-              ? std::make_unique<flutter::EncodableValue>(*call.arguments())
-              : std::make_unique<flutter::EncodableValue>());
-    }
+  if (method == "exitApp") {
+    PostQuitMessage(0);
     result->Success();
     return;
   }
@@ -626,12 +463,19 @@ LRESULT QuickPromptWindow::MessageHandler(HWND hwnd,
       return 0;
 
     case kMsgAsyncHide:
-      HideNow(wparam != 0);
+      HideNow(wparam != 0, /*notify_dart=*/false);
       return 0;
 
     case kMsgAsyncStartDrag:
       ReleaseCapture();
       SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+      return 0;
+
+    case WM_TIMER:
+      if (wparam == kTimerParentWatchdog && parent_hwnd_ != nullptr &&
+          !IsWindow(parent_hwnd_)) {
+        PostQuitMessage(0);
+      }
       return 0;
 
     case WM_ERASEBKGND:
@@ -668,8 +512,8 @@ LRESULT QuickPromptWindow::MessageHandler(HWND hwnd,
       return 0;
 
     case WM_CLOSE:
-      // Never destroy on Alt+F4/close; hide so the next summon is instant.
-      HideNow(/*restore_previous_focus=*/true);
+      // Hide instead of terminating so the next Alt+Space stays instant.
+      HideNow(/*restore_previous_focus=*/true, /*notify_dart=*/true);
       return 0;
 
     case WM_FONTCHANGE:

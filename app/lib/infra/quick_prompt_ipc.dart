@@ -1,0 +1,556 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+
+import 'quick_prompt_bridge.dart';
+
+/// Parses `--qp-port=<int>` and `--qp-token=<hex>` from child-process CLI args.
+final class QuickPromptChildArgs {
+  const QuickPromptChildArgs({required this.port, required this.token});
+
+  final int port;
+  final String token;
+
+  static QuickPromptChildArgs? parse(List<String> args) {
+    int? port;
+    String? token;
+    for (final raw in args) {
+      if (raw.startsWith('--qp-port=')) {
+        port = int.tryParse(raw.substring('--qp-port='.length).trim());
+      } else if (raw.startsWith('--qp-token=')) {
+        token = raw.substring('--qp-token='.length).trim();
+      }
+    }
+    if (port == null || port <= 0 || token == null || token.isEmpty) {
+      return null;
+    }
+    return QuickPromptChildArgs(port: port, token: token);
+  }
+}
+
+bool _constantTimeEquals(String a, String b) {
+  final aBytes = utf8.encode(a);
+  final bBytes = utf8.encode(b);
+  if (aBytes.length != bBytes.length) return false;
+  var diff = 0;
+  for (var i = 0; i < aBytes.length; i++) {
+    diff |= aBytes[i] ^ bBytes[i];
+  }
+  return diff == 0;
+}
+
+String _generateAuthToken() {
+  final rng = Random.secure();
+  final buf = StringBuffer();
+  for (var i = 0; i < 32; i++) {
+    buf.write(rng.nextInt(256).toRadixString(16).padLeft(2, '0'));
+  }
+  return buf.toString();
+}
+
+/// Authenticated loopback TCP server owned by the main Polyglot process to
+/// communicate with an isolated Windows child Quick-Prompt process
+/// (`polyglot.exe --quick-prompt-panel`).
+final class QuickPromptIpcServer {
+  QuickPromptIpcServer({
+    this.onSubmit,
+    this.onExpandToMain,
+    this.onDismissed,
+    this.onSelectTarget,
+    this.onSelectAgent,
+    this.onClientDisconnected,
+  }) : authToken = _generateAuthToken();
+
+  final String authToken;
+  final void Function(QuickPromptSubmitRequest request)? onSubmit;
+  final void Function(String? sessionId)? onExpandToMain;
+  final VoidCallback? onDismissed;
+  final void Function(String? sessionId)? onSelectTarget;
+  final void Function(String agentId)? onSelectAgent;
+  final VoidCallback? onClientDisconnected;
+
+  ServerSocket? _server;
+  Socket? _client;
+  StreamSubscription<String>? _clientSub;
+  Completer<bool>? _readyCompleter;
+  bool _isReady = false;
+  bool _closed = false;
+
+  int? get port => _server?.port;
+  bool get isRunning => _server != null && !_closed;
+  bool get isClientReady => _isReady && _client != null;
+
+  Future<int> start() async {
+    if (_server != null) return _server!.port;
+    _closed = false;
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    _server = server;
+    server.listen(_handleConnection, onError: (_) {});
+    return server.port;
+  }
+
+  /// Waits for the child process to authenticate and report `ready`.
+  Future<bool> waitUntilReady({
+    Duration timeout = const Duration(seconds: 6),
+  }) async {
+    if (isClientReady) return true;
+    final completer = _readyCompleter ??= Completer<bool>();
+    try {
+      return await completer.future.timeout(timeout, onTimeout: () => false);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _handleConnection(Socket socket) {
+    if (_closed) {
+      socket.destroy();
+      return;
+    }
+    var authenticated = false;
+    StreamSubscription<String>? sub;
+    sub = utf8.decoder
+        .bind(socket)
+        .transform(const LineSplitter())
+        .listen(
+          (line) {
+            if (line.trim().isEmpty) return;
+            Map<Object?, Object?> decoded;
+            try {
+              final raw = jsonDecode(line);
+              if (raw is! Map<Object?, Object?>) {
+                socket.destroy();
+                return;
+              }
+              decoded = raw;
+            } catch (_) {
+              socket.destroy();
+              return;
+            }
+
+            final type = decoded['type'] as String?;
+            if (!authenticated) {
+              final token = decoded['token'] as String?;
+              if (type != 'auth' ||
+                  token == null ||
+                  !_constantTimeEquals(token, authToken)) {
+                socket.destroy();
+                return;
+              }
+              authenticated = true;
+              // Replace any stale previous client cleanly.
+              if (_client != null && !identical(_client, socket)) {
+                unawaited(_clientSub?.cancel());
+                _client?.destroy();
+              }
+              _client = socket;
+              _clientSub = sub;
+              return;
+            }
+
+            _handleAuthenticatedMessage(type, decoded);
+          },
+          onError: (_) => _onSocketClosed(socket),
+          onDone: () => _onSocketClosed(socket),
+          cancelOnError: true,
+        );
+  }
+
+  void _handleAuthenticatedMessage(
+    String? type,
+    Map<Object?, Object?> message,
+  ) {
+    switch (type) {
+      case 'ready':
+        _isReady = true;
+        if (_readyCompleter != null && !_readyCompleter!.isCompleted) {
+          _readyCompleter!.complete(true);
+        }
+      case 'submit':
+        final payload = message['payload'];
+        if (payload is Map<Object?, Object?>) {
+          onSubmit?.call(QuickPromptSubmitRequest.fromJson(payload));
+        }
+      case 'expandToMain':
+        final raw = message['sessionId'] as String?;
+        onExpandToMain?.call((raw != null && raw.isNotEmpty) ? raw : null);
+      case 'dismissed':
+        onDismissed?.call();
+      case 'selectTarget':
+        final raw = message['sessionId'] as String?;
+        onSelectTarget?.call((raw != null && raw.isNotEmpty) ? raw : null);
+      case 'selectAgent':
+        final agentId = message['agentId'] as String?;
+        if (agentId != null && agentId.isNotEmpty) {
+          onSelectAgent?.call(agentId);
+        }
+    }
+  }
+
+  void _onSocketClosed(Socket socket) {
+    if (!identical(_client, socket)) return;
+    _client = null;
+    _clientSub = null;
+    _isReady = false;
+    if (_readyCompleter != null && !_readyCompleter!.isCompleted) {
+      _readyCompleter!.complete(false);
+    }
+    _readyCompleter = null;
+    onClientDisconnected?.call();
+  }
+
+  bool _send(Map<String, Object?> frame) {
+    final client = _client;
+    if (client == null || _closed) return false;
+    try {
+      client.writeln(jsonEncode(frame));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool sendShow({
+    required QuickPromptStatePayload state,
+    double width = 660,
+    double? height,
+  }) => _send(<String, Object?>{
+    'type': 'show',
+    'width': width,
+    'height': height ?? state.preferredHeight,
+    'state': state.toJson(),
+  });
+
+  bool sendHide() => _send(const <String, Object?>{'type': 'hide'});
+
+  bool sendState(QuickPromptStatePayload state) =>
+      _send(<String, Object?>{'type': 'state', 'state': state.toJson()});
+
+  bool sendShutdown() => _send(const <String, Object?>{'type': 'shutdown'});
+
+  Future<void> close() async {
+    if (_closed) return;
+    sendShutdown();
+    _closed = true;
+    _isReady = false;
+    if (_readyCompleter != null && !_readyCompleter!.isCompleted) {
+      _readyCompleter!.complete(false);
+    }
+    _readyCompleter = null;
+    final client = _client;
+    _client = null;
+    if (client != null) {
+      try {
+        await client.flush().timeout(const Duration(milliseconds: 150));
+      } catch (_) {}
+      await _clientSub?.cancel();
+      _clientSub = null;
+      try {
+        await client.close();
+      } catch (_) {
+        client.destroy();
+      }
+    } else {
+      await _clientSub?.cancel();
+      _clientSub = null;
+    }
+    final server = _server;
+    _server = null;
+    await server?.close();
+  }
+}
+
+/// Client side of the authenticated loopback IPC channel run inside the
+/// isolated child Quick-Prompt process (`polyglot.exe --quick-prompt-panel`).
+final class QuickPromptIpcClient {
+  QuickPromptIpcClient({
+    required this.port,
+    required this.token,
+    this.onShow,
+    this.onHide,
+    this.onState,
+    this.onShutdown,
+    this.onDisconnected,
+  });
+
+  final int port;
+  final String token;
+  final void Function({
+    required double width,
+    required double height,
+    required QuickPromptStatePayload state,
+  })?
+  onShow;
+  final VoidCallback? onHide;
+  final void Function(QuickPromptStatePayload state)? onState;
+  final VoidCallback? onShutdown;
+  final VoidCallback? onDisconnected;
+
+  Socket? _socket;
+  StreamSubscription<String>? _sub;
+  bool _closed = false;
+
+  Future<bool> connect({
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    if (_closed) return false;
+    try {
+      final socket = await Socket.connect(
+        InternetAddress.loopbackIPv4,
+        port,
+        timeout: timeout,
+      );
+      _socket = socket;
+      _sub = utf8.decoder
+          .bind(socket)
+          .transform(const LineSplitter())
+          .listen(
+            _handleLine,
+            onError: (_) => _handleDisconnect(),
+            onDone: _handleDisconnect,
+            cancelOnError: true,
+          );
+      _send(<String, Object?>{'type': 'auth', 'token': token});
+      _send(const <String, Object?>{'type': 'ready'});
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _handleLine(String line) {
+    if (line.trim().isEmpty) return;
+    Map<Object?, Object?> decoded;
+    try {
+      final raw = jsonDecode(line);
+      if (raw is! Map<Object?, Object?>) return;
+      decoded = raw;
+    } catch (_) {
+      return;
+    }
+    switch (decoded['type'] as String?) {
+      case 'show':
+        final rawState = decoded['state'];
+        if (rawState is Map<Object?, Object?>) {
+          final state = QuickPromptStatePayload.fromJson(rawState);
+          final w = (decoded['width'] is num)
+              ? (decoded['width']! as num).toDouble()
+              : 660.0;
+          final h = (decoded['height'] is num)
+              ? (decoded['height']! as num).toDouble()
+              : state.preferredHeight;
+          onShow?.call(width: w, height: h, state: state);
+        }
+      case 'hide':
+        onHide?.call();
+      case 'state':
+        final rawState = decoded['state'];
+        if (rawState is Map<Object?, Object?>) {
+          onState?.call(QuickPromptStatePayload.fromJson(rawState));
+        }
+      case 'shutdown':
+        onShutdown?.call();
+    }
+  }
+
+  void _handleDisconnect() {
+    if (_closed) return;
+    _closed = true;
+    _socket = null;
+    _sub = null;
+    onDisconnected?.call();
+  }
+
+  void _send(Map<String, Object?> frame) {
+    final socket = _socket;
+    if (socket == null || _closed) return;
+    try {
+      socket.writeln(jsonEncode(frame));
+    } catch (_) {}
+  }
+
+  void sendSubmit(QuickPromptSubmitRequest request) =>
+      _send(<String, Object?>{'type': 'submit', 'payload': request.toJson()});
+
+  void sendExpandToMain(String? sessionId) =>
+      _send(<String, Object?>{'type': 'expandToMain', 'sessionId': sessionId});
+
+  void sendDismissed() => _send(const <String, Object?>{'type': 'dismissed'});
+
+  void sendSelectTarget(String? sessionId) =>
+      _send(<String, Object?>{'type': 'selectTarget', 'sessionId': sessionId});
+
+  void sendSelectAgent(String agentId) =>
+      _send(<String, Object?>{'type': 'selectAgent', 'agentId': agentId});
+
+  Future<void> dispose() async {
+    _closed = true;
+    await _sub?.cancel();
+    _sub = null;
+    _socket?.destroy();
+    _socket = null;
+  }
+}
+
+/// Manages a lazily spawned isolated child `polyglot.exe --quick-prompt-panel`
+/// process on Windows so the main process never initializes a second
+/// `FlutterDesktopEngine` / Impeller OpenGL ES context.
+final class QuickPromptProcessHost {
+  QuickPromptProcessHost({
+    this.getMainWindowHandle,
+    this.onSubmit,
+    this.onExpandToMain,
+    this.onDismissed,
+    this.onSelectTarget,
+    this.onSelectAgent,
+    this.executablePath,
+  });
+
+  final Future<int?> Function()? getMainWindowHandle;
+  final void Function(QuickPromptSubmitRequest request)? onSubmit;
+  final void Function(String? sessionId)? onExpandToMain;
+  final VoidCallback? onDismissed;
+  final void Function(String? sessionId)? onSelectTarget;
+  final void Function(String agentId)? onSelectAgent;
+  final String? executablePath;
+
+  QuickPromptIpcServer? _server;
+  Process? _child;
+  Future<bool>? _spawningFuture;
+  bool _disposed = false;
+
+  bool get isSupported =>
+      !kIsWeb &&
+      Platform.isWindows &&
+      !Platform.environment.containsKey('FLUTTER_TEST');
+
+  Future<bool> _ensureChildReady() async {
+    if (_disposed || !isSupported) return false;
+    if (_server != null && _server!.isClientReady && _child != null) {
+      return true;
+    }
+    if (_spawningFuture != null) {
+      return _spawningFuture!;
+    }
+    final future = _spawnAndConnect();
+    _spawningFuture = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_spawningFuture, future)) {
+        _spawningFuture = null;
+      }
+    }
+  }
+
+  Future<bool> _spawnAndConnect() async {
+    try {
+      final exe = executablePath ?? Platform.resolvedExecutable;
+      if (exe.isEmpty || !File(exe).existsSync()) {
+        return false;
+      }
+
+      var server = _server;
+      if (server == null || !server.isRunning) {
+        server = QuickPromptIpcServer(
+          onSubmit: onSubmit,
+          onExpandToMain: onExpandToMain,
+          onDismissed: onDismissed,
+          onSelectTarget: onSelectTarget,
+          onSelectAgent: onSelectAgent,
+          onClientDisconnected: () {
+            onDismissed?.call();
+          },
+        );
+        await server.start();
+        _server = server;
+      }
+
+      final port = server.port;
+      if (port == null || port <= 0) return false;
+
+      final mainHwnd = await getMainWindowHandle?.call();
+      final args = <String>[
+        '--quick-prompt-panel',
+        '--qp-port=$port',
+        '--qp-token=${server.authToken}',
+        if (mainHwnd != null && mainHwnd != 0) '--qp-parent-hwnd=$mainHwnd',
+      ];
+
+      final child = await Process.start(
+        exe,
+        args,
+        workingDirectory: p.dirname(exe),
+      );
+      _child = child;
+      // Drain child pipes so stdout/stderr buffers never stall the child.
+      unawaited(child.stdout.drain<void>().catchError((_) {}));
+      unawaited(child.stderr.drain<void>().catchError((_) {}));
+      unawaited(
+        child.exitCode.then((_) {
+          if (identical(_child, child)) {
+            _child = null;
+          }
+        }),
+      );
+
+      final ready = await server.waitUntilReady(
+        timeout: const Duration(seconds: 6),
+      );
+      if (!ready && identical(_child, child)) {
+        child.kill();
+        _child = null;
+      }
+      return ready;
+    } catch (error) {
+      debugPrint('QuickPromptProcessHost spawn failed: $error');
+      return false;
+    }
+  }
+
+  Future<bool> show({
+    required QuickPromptStatePayload state,
+    double width = 660,
+    double? height,
+  }) async {
+    final ready = await _ensureChildReady();
+    if (!ready || _disposed) return false;
+    return _server?.sendShow(
+          state: state,
+          width: width,
+          height: height ?? state.preferredHeight,
+        ) ??
+        false;
+  }
+
+  Future<void> hide() async {
+    _server?.sendHide();
+  }
+
+  Future<void> pushState(QuickPromptStatePayload state) async {
+    if (_server?.isClientReady == true) {
+      _server!.sendState(state);
+    }
+  }
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    final server = _server;
+    _server = null;
+    if (server != null) {
+      unawaited(server.close());
+    }
+    final child = _child;
+    _child = null;
+    if (child != null) {
+      try {
+        child.kill();
+      } catch (_) {}
+    }
+  }
+}

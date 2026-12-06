@@ -105,6 +105,8 @@ final class QuickPromptHostController {
       return false
     }
     let vc = FlutterViewController(engine: engine, nibName: nil, bundle: nil)
+    // Required for Impeller Metal clear-alpha transparency behind rounded corners.
+    vc.backgroundColor = .clear
     vc.view.wantsLayer = true
     vc.view.layer?.isOpaque = false
     vc.view.layer?.backgroundColor = NSColor.clear.cgColor
@@ -112,7 +114,7 @@ final class QuickPromptHostController {
     let initialFrame = computeSpotlightFrame(width: clampedW, height: clampedH)
     let floatingPanel = QuickPromptPanel(
       contentRect: initialFrame,
-      styleMask: [.borderless],
+      styleMask: [.borderless, .nonactivatingPanel],
       backing: .buffered,
       defer: false
     )
@@ -187,7 +189,8 @@ final class QuickPromptHostController {
       height: logicalHeight
     )
     floatingPanel.setFrame(targetFrame, display: true)
-    NSApp.activate(ignoringOtherApps: true)
+    // Make the non-activating panel key without calling NSApp.activate so the
+    // main Polyglot workbench window is never yanked over other apps/Spaces.
     floatingPanel.makeKeyAndOrderFront(nil)
     isVisible = true
     if panelReady {

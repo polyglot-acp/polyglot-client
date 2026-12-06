@@ -2,11 +2,12 @@
 #define RUNNER_FLUTTER_WINDOW_H_
 
 #include <flutter/dart_project.h>
+#include <flutter/encodable_value.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
 
 #include <memory>
 
-#include "quick_prompt_window.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -24,14 +25,18 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  void RegisterHostChannel();
+
   // The project to run.
   flutter::DartProject project_;
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
 
-  // Dedicated frameless transparent floating Quick-Prompt window.
-  std::unique_ptr<QuickPromptWindow> quick_prompt_window_;
+  // Lightweight host channel exposing main HWND and window focus helpers to
+  // the isolated child-process Quick-Prompt coordinator (no second engine here).
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      quick_prompt_host_channel_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

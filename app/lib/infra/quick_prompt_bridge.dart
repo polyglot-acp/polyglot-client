@@ -352,6 +352,14 @@ final class QuickPromptHostBridge {
     }
   }
 
+  Future<int?> getMainWindowHandle() async {
+    try {
+      return await _channel.invokeMethod<int>('getMainWindowHandle');
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<bool> prewarm() async {
     try {
       return (await _channel.invokeMethod<bool>('prewarm')) ?? false;
@@ -518,6 +526,90 @@ final class QuickPromptPanelBridge {
       await _channel.invokeMethod<void>('selectAgent', <String, Object?>{
         'agentId': agentId,
       });
+    } catch (_) {}
+  }
+
+  void dispose() {
+    _channel.setMethodCallHandler(null);
+  }
+}
+
+/// Native window channel hosted inside the isolated Windows child process
+/// (`polyglot/quick_prompt_panel_window`) for purely local Win32 operations.
+final class QuickPromptPanelWindowBridge {
+  QuickPromptPanelWindowBridge({
+    this.onDroppedFiles,
+    this.onHiddenByUser,
+    MethodChannel? channel,
+  }) : _channel =
+           channel ??
+           const MethodChannel('polyglot/quick_prompt_panel_window') {
+    _channel.setMethodCallHandler(_handleIncoming);
+  }
+
+  final MethodChannel _channel;
+  final void Function(List<String> paths)? onDroppedFiles;
+  final VoidCallback? onHiddenByUser;
+
+  Future<Object?> _handleIncoming(MethodCall call) async {
+    switch (call.method) {
+      case 'onDroppedFiles':
+        final raw = call.arguments;
+        if (raw is List<Object?>) {
+          final paths = raw
+              .whereType<String>()
+              .map((s) => s.trim())
+              .where((s) => s.isNotEmpty)
+              .toList(growable: false);
+          if (paths.isNotEmpty) {
+            onDroppedFiles?.call(paths);
+          }
+        }
+      case 'onHiddenByUser':
+        onHiddenByUser?.call();
+    }
+    return null;
+  }
+
+  Future<void> show({double width = 660, required double height}) async {
+    try {
+      await _channel.invokeMethod<void>('show', <String, Object?>{
+        'width': width,
+        'height': height,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> hide() async {
+    try {
+      await _channel.invokeMethod<void>('hide');
+    } catch (_) {}
+  }
+
+  Future<void> resize({double width = 660, required double height}) async {
+    try {
+      await _channel.invokeMethod<void>('resize', <String, Object?>{
+        'width': width,
+        'height': height,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> startDrag() async {
+    try {
+      await _channel.invokeMethod<void>('startDrag');
+    } catch (_) {}
+  }
+
+  Future<void> focusMainWindow() async {
+    try {
+      await _channel.invokeMethod<void>('focusMainWindow');
+    } catch (_) {}
+  }
+
+  Future<void> exitApp() async {
+    try {
+      await _channel.invokeMethod<void>('exitApp');
     } catch (_) {}
   }
 

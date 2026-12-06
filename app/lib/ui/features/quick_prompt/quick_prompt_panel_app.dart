@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../infra/clipboard_image.dart';
 import '../../../infra/quick_prompt_bridge.dart';
+import '../../../infra/quick_prompt_ipc.dart';
 import '../../../l10n/l10n.dart';
 import '../../../services/command_registry.dart';
 import '../../design/glow_layer.dart';
@@ -21,21 +22,34 @@ import '../transcript/markdown_view.dart';
 /// Standalone root widget for the dedicated, frameless, transparent floating
 /// Quick-Prompt OS window launched via `@pragma('vm:entry-point') quickPromptMain`.
 ///
-/// Runs as a feather-light thin UI isolate synchronized in-process with the
-/// main Polyglot isolate (which retains sole ownership of `SessionManager`,
-/// ACP subprocesses, and SQLite).
+/// Supports two transports:
+/// - **Windows isolated child process (`ipcPort` + `ipcToken`)**: talks to the
+///   main Polyglot process over authenticated loopback TCP IPC while using
+///   [QuickPromptPanelWindowBridge] for purely local Win32 window controls.
+/// - **macOS in-process floating `NSPanel`**: talks directly to
+///   `MainFlutterWindow.swift` over [QuickPromptPanelBridge].
 final class QuickPromptPanelApp extends StatefulWidget {
-  const QuickPromptPanelApp({super.key, this.bridge});
+  const QuickPromptPanelApp({
+    super.key,
+    this.bridge,
+    this.ipcPort,
+    this.ipcToken,
+  });
 
   final QuickPromptPanelBridge? bridge;
+  final int? ipcPort;
+  final String? ipcToken;
 
   @override
   State<QuickPromptPanelApp> createState() => _QuickPromptPanelAppState();
 }
 
 final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
-  late final QuickPromptPanelBridge _bridge;
-  late final bool _ownsBridge;
+  QuickPromptPanelBridge? _inProcessBridge;
+  bool _ownsInProcessBridge = false;
+
+  QuickPromptIpcClient? _ipcClient;
+  QuickPromptPanelWindowBridge? _windowBridge;
 
   final TextEditingController _inputController = TextEditingController();
   final FocusNode _inputFocusNode = FocusNode(
@@ -49,37 +63,144 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
   bool _hasSubmittedSinceShown = false;
   double _lastReportedHeight = QuickPromptStatePayload.compactHeight;
 
+  bool get _isChildIpcMode => _ipcClient != null;
+
   @override
   void initState() {
     super.initState();
-    if (widget.bridge != null) {
-      _bridge = widget.bridge!;
-      _ownsBridge = false;
+    _inputController.addListener(_onInputChanged);
+
+    final port = widget.ipcPort;
+    final token = widget.ipcToken;
+    if (port != null && token != null && token.isNotEmpty) {
+      _windowBridge = QuickPromptPanelWindowBridge(
+        onDroppedFiles: (paths) => unawaited(_attachLocalPaths(paths)),
+        onHiddenByUser: () => _ipcClient?.sendDismissed(),
+      );
+      _ipcClient = QuickPromptIpcClient(
+        port: port,
+        token: token,
+        onShow: ({required width, required height, required state}) {
+          if (!mounted) return;
+          _hasSubmittedSinceShown = false;
+          _lastReportedHeight = height;
+          setState(() => _state = state);
+          unawaited(_windowBridge?.show(width: width, height: height));
+          _handleShown();
+        },
+        onHide: () {
+          unawaited(_windowBridge?.hide());
+        },
+        onState: _handleRemoteState,
+        onShutdown: _exitChildProcess,
+        onDisconnected: _exitChildProcess,
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_connectChildIpc());
+      });
+    } else if (widget.bridge != null) {
+      _inProcessBridge = widget.bridge!;
+      _ownsInProcessBridge = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_inProcessBridge?.notifyReady());
+      });
     } else {
-      _bridge = QuickPromptPanelBridge(
+      _inProcessBridge = QuickPromptPanelBridge(
         onState: _handleRemoteState,
         onShown: _handleShown,
         onDroppedFiles: (paths) => unawaited(_attachLocalPaths(paths)),
       );
-      _ownsBridge = true;
+      _ownsInProcessBridge = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_inProcessBridge?.notifyReady());
+      });
     }
-    _inputController.addListener(_onInputChanged);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_bridge.notifyReady());
-    });
+  }
+
+  Future<void> _connectChildIpc() async {
+    final connected = await _ipcClient?.connect() ?? false;
+    if (!connected) {
+      _exitChildProcess();
+    }
+  }
+
+  void _exitChildProcess() {
+    unawaited(_windowBridge?.exitApp());
+    // Fallback hard exit in case the Win32 message loop is already tearing down.
+    Timer(const Duration(milliseconds: 250), () => exit(0));
   }
 
   @override
   void dispose() {
-    if (_ownsBridge) {
-      _bridge.dispose();
+    if (_ownsInProcessBridge) {
+      _inProcessBridge?.dispose();
     }
+    _windowBridge?.dispose();
+    unawaited(_ipcClient?.dispose());
     _inputController
       ..removeListener(_onInputChanged)
       ..dispose();
     _inputFocusNode.dispose();
     _responseScrollController.dispose();
     super.dispose();
+  }
+
+  void _sendResize(double height) {
+    if (_isChildIpcMode) {
+      unawaited(_windowBridge?.resize(height: height));
+    } else {
+      unawaited(_inProcessBridge?.resize(height: height));
+    }
+  }
+
+  Future<void> _sendSubmit(QuickPromptSubmitRequest req) async {
+    if (_isChildIpcMode) {
+      _ipcClient?.sendSubmit(req);
+    } else {
+      await _inProcessBridge?.submit(req);
+    }
+  }
+
+  void _sendDismiss() {
+    if (_isChildIpcMode) {
+      unawaited(_windowBridge?.hide());
+      _ipcClient?.sendDismissed();
+    } else {
+      unawaited(_inProcessBridge?.dismiss());
+    }
+  }
+
+  void _sendExpandToMain(String? sessionId) {
+    if (_isChildIpcMode) {
+      unawaited(_windowBridge?.focusMainWindow());
+      _ipcClient?.sendExpandToMain(sessionId);
+    } else {
+      unawaited(_inProcessBridge?.expandToMain(sessionId));
+    }
+  }
+
+  void _sendStartDrag() {
+    if (_isChildIpcMode) {
+      unawaited(_windowBridge?.startDrag());
+    } else {
+      unawaited(_inProcessBridge?.startDrag());
+    }
+  }
+
+  Future<void> _sendSelectTarget(String? sessionId) async {
+    if (_isChildIpcMode) {
+      _ipcClient?.sendSelectTarget(sessionId);
+    } else {
+      await _inProcessBridge?.selectTarget(sessionId);
+    }
+  }
+
+  Future<void> _sendSelectAgent(String agentId) async {
+    if (_isChildIpcMode) {
+      _ipcClient?.sendSelectAgent(agentId);
+    } else {
+      await _inProcessBridge?.selectAgent(agentId);
+    }
   }
 
   void _onInputChanged() {
@@ -123,7 +244,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
     if ((desired - _lastReportedHeight).abs() < 10) return;
     _lastReportedHeight = desired;
     // Native runner handles resize asynchronously via PostMessage / main.async.
-    unawaited(_bridge.resize(height: desired));
+    _sendResize(desired);
   }
 
   Future<void> _attachLocalPaths(List<String> paths) async {
@@ -187,7 +308,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
     });
     _syncPreferredWindowHeight(_state);
 
-    await _bridge.submit(
+    await _sendSubmit(
       QuickPromptSubmitRequest(
         text: text,
         agentId: _state.selectedAgentId,
@@ -210,7 +331,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
     }
 
     if (event.logicalKey == LogicalKeyboardKey.escape) {
-      unawaited(_bridge.dismiss());
+      _sendDismiss();
       return KeyEventResult.handled;
     }
 
@@ -235,7 +356,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
         event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter;
     if (isEnter && primaryDown && !altDown) {
-      unawaited(_bridge.expandToMain(_state.targetSessionId));
+      _sendExpandToMain(_state.targetSessionId);
       return KeyEventResult.handled;
     }
     if (isEnter && !shiftDown && !primaryDown && !altDown) {
@@ -419,7 +540,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
 
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
-      onPanStart: (_) => unawaited(_bridge.startDrag()),
+      onPanStart: (_) => _sendStartDrag(),
       child: Container(
         height: 40,
         padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -459,9 +580,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
                   '${l10n.quickPromptExpandMain} (${DefaultShortcuts.expandQuickPrompt.platformLabel})',
               child: _HeaderIconButton(
                 icon: Icons.open_in_full_rounded,
-                onTap: () => unawaited(
-                  _bridge.expandToMain(_state.targetSessionId),
-                ),
+                onTap: () => _sendExpandToMain(_state.targetSessionId),
               ),
             ),
             const SizedBox(width: 2),
@@ -469,7 +588,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
               message: l10n.commonClose,
               child: _HeaderIconButton(
                 icon: PolyglotIcons.close,
-                onTap: () => unawaited(_bridge.dismiss()),
+                onTap: _sendDismiss,
               ),
             ),
           ],
@@ -550,7 +669,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
     setState(() {
       _hasSubmittedSinceShown = false;
     });
-    await _bridge.selectTarget(nextId);
+    await _sendSelectTarget(nextId);
   }
 
   Future<void> _showAgentMenu(BuildContext context) async {
@@ -583,7 +702,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
       ],
     );
     if (!mounted || picked == null) return;
-    await _bridge.selectAgent(picked);
+    await _sendSelectAgent(picked);
   }
 
   Widget _buildResponseViewport(PolyglotColors colors, AppLocalizations l10n) {
@@ -631,9 +750,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
                       horizontal: 10,
                       vertical: 5,
                     ),
-                    onTap: () => unawaited(
-                      _bridge.expandToMain(_state.targetSessionId),
-                    ),
+                    onTap: () => _sendExpandToMain(_state.targetSessionId),
                     child: Text(
                       l10n.quickPromptExpandMain,
                       style: PolyglotTypography.uiLabel(
