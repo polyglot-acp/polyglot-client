@@ -67,6 +67,11 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late final CommandRegistry _commandRegistry;
   late final SkillsRegistry _skillsRegistry;
   late final WebChipPresetRegistry _webChipRegistry;
+  late ThemePreference _themePreference;
+  late LocalePreference _localePreference;
+  late String _accentColorId;
+  late ThemeData _lightTheme;
+  late ThemeData _darkTheme;
 
   void _syncWebChipRegistry() {
     _webChipRegistry.syncFromSettings(_settingsService.settings);
@@ -173,10 +178,50 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _commandRegistry = CommandRegistry();
     _commandRegistry.setCustomShortcuts(_settingsService.settings.customShortcuts);
     _settingsService.addListener(_syncCustomShortcuts);
+
+    final initialSettings = _settingsService.settings;
+    _themePreference = initialSettings.themePreference;
+    _localePreference = initialSettings.localePreference;
+    _accentColorId = initialSettings.accentColorId;
+    _lightTheme = buildPolyglotTheme(
+      brightness: Brightness.light,
+      accentId: _accentColorId,
+    );
+    _darkTheme = buildPolyglotTheme(
+      brightness: Brightness.dark,
+      accentId: _accentColorId,
+    );
+    _settingsService.addListener(_onAppAppearanceSettingsChanged);
   }
 
   void _syncCustomShortcuts() {
     _commandRegistry.setCustomShortcuts(_settingsService.settings.customShortcuts);
+  }
+
+  void _onAppAppearanceSettingsChanged() {
+    final s = _settingsService.settings;
+    final accentChanged = s.accentColorId != _accentColorId;
+    if (s.themePreference == _themePreference &&
+        s.localePreference == _localePreference &&
+        !accentChanged) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _themePreference = s.themePreference;
+      _localePreference = s.localePreference;
+      if (accentChanged) {
+        _accentColorId = s.accentColorId;
+        _lightTheme = buildPolyglotTheme(
+          brightness: Brightness.light,
+          accentId: _accentColorId,
+        );
+        _darkTheme = buildPolyglotTheme(
+          brightness: Brightness.dark,
+          accentId: _accentColorId,
+        );
+      }
+    });
   }
 
   @override
@@ -197,6 +242,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _workspaceService.dispose();
     _logBuffer.dispose();
     _settingsService.removeListener(_syncCustomShortcuts);
+    _settingsService.removeListener(_onAppAppearanceSettingsChanged);
     _commandRegistry.dispose();
     _skillsRegistry.dispose();
     if (_ownsSettingsService) {
@@ -209,59 +255,49 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: _settingsService,
-    builder: (context, _) {
-      final settings = _settingsService.settings;
-      final themeMode = switch (settings.themePreference) {
-        ThemePreference.system => ThemeMode.system,
-        ThemePreference.light => ThemeMode.light,
-        ThemePreference.dark => ThemeMode.dark,
-      };
-      final explicitLocale = switch (settings.localePreference) {
-        LocalePreference.system => null,
-        LocalePreference.en => const Locale('en'),
-        LocalePreference.zhHans => const Locale('zh'),
-      };
-      return WebChipRegistryScope(
-        registry: _webChipRegistry,
-        child: MaterialApp(
-          title: 'Polyglot',
-          debugShowCheckedModeBanner: false,
-          themeAnimationDuration: Duration.zero,
-          themeMode: themeMode,
-          locale: explicitLocale,
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          localeResolutionCallback: (deviceLocale, supported) {
-            if (deviceLocale != null &&
-                deviceLocale.languageCode.toLowerCase() == 'zh') {
-              return const Locale('zh');
-            }
-            return const Locale('en');
-          },
-          theme: buildPolyglotTheme(
-            brightness: Brightness.light,
-            accentId: settings.accentColorId,
-          ),
-          darkTheme: buildPolyglotTheme(
-            brightness: Brightness.dark,
-            accentId: settings.accentColorId,
-          ),
-          home: AppShell(
-            settingsService: _settingsService,
-            workspaceService: _workspaceService,
-            sessionManager: _sessionManager,
-            commandRegistry: _commandRegistry,
-            agentRegistry: _agentRegistry,
-            logBuffer: _logBuffer,
-            skillsRegistry: _skillsRegistry,
-            browserService: _browserService,
-            webChipLiveService: _webChipLiveService,
-            computerUseService: _computerUseService,
-          ),
+  Widget build(BuildContext context) {
+    final themeMode = switch (_themePreference) {
+      ThemePreference.system => ThemeMode.system,
+      ThemePreference.light => ThemeMode.light,
+      ThemePreference.dark => ThemeMode.dark,
+    };
+    final explicitLocale = switch (_localePreference) {
+      LocalePreference.system => null,
+      LocalePreference.en => const Locale('en'),
+      LocalePreference.zhHans => const Locale('zh'),
+    };
+    return WebChipRegistryScope(
+      registry: _webChipRegistry,
+      child: MaterialApp(
+        title: 'Polyglot',
+        debugShowCheckedModeBanner: false,
+        themeAnimationDuration: Duration.zero,
+        themeMode: themeMode,
+        locale: explicitLocale,
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        localeResolutionCallback: (deviceLocale, supported) {
+          if (deviceLocale != null &&
+              deviceLocale.languageCode.toLowerCase() == 'zh') {
+            return const Locale('zh');
+          }
+          return const Locale('en');
+        },
+        theme: _lightTheme,
+        darkTheme: _darkTheme,
+        home: AppShell(
+          settingsService: _settingsService,
+          workspaceService: _workspaceService,
+          sessionManager: _sessionManager,
+          commandRegistry: _commandRegistry,
+          agentRegistry: _agentRegistry,
+          logBuffer: _logBuffer,
+          skillsRegistry: _skillsRegistry,
+          browserService: _browserService,
+          webChipLiveService: _webChipLiveService,
+          computerUseService: _computerUseService,
         ),
-      );
-    },
-  );
+      ),
+    );
+  }
 }

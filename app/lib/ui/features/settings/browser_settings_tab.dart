@@ -32,10 +32,15 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
   late final TextEditingController _cdpUrlController;
   String? _statusNotice;
   SettingsTone _statusTone = SettingsTone.accent;
+  late Listenable _mergedListenable;
 
   @override
   void initState() {
     super.initState();
+    _mergedListenable = Listenable.merge([
+      widget.settingsService,
+      widget.browserService,
+    ]);
     _launchUrlController = TextEditingController(text: 'https://github.com');
     _cdpUrlController = TextEditingController(
       text: widget.settingsService.settings.cdpEndpointUrl,
@@ -50,6 +55,18 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
         unawaited(widget.browserService.discoverBrowserInstallations());
       }
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant BrowserSettingsTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.settingsService != widget.settingsService ||
+        oldWidget.browserService != widget.browserService) {
+      _mergedListenable = Listenable.merge([
+        widget.settingsService,
+        widget.browserService,
+      ]);
+    }
   }
 
   @override
@@ -121,7 +138,7 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
     final browser = widget.browserService;
 
     return ListenableBuilder(
-      listenable: Listenable.merge([widget.settingsService, browser]),
+      listenable: _mergedListenable,
       builder: (context, _) {
         final settings = widget.settingsService.settings;
         final domains = browser.authenticatedDomains;

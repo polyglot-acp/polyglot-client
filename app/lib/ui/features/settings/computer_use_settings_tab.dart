@@ -42,10 +42,15 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
   bool _showWindowsScriptPreview = false;
   String? _notice;
   SettingsTone _noticeTone = SettingsTone.accent;
+  late Listenable _mergedListenable;
 
   @override
   void initState() {
     super.initState();
+    _mergedListenable = Listenable.merge([
+      widget.settingsService,
+      widget.computerUseService,
+    ]);
     final s = widget.settingsService.settings;
     _customCmdController = TextEditingController(
       text: s.computerUseCustomCommand,
@@ -72,6 +77,18 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
         unawaited(widget.computerUseService.refreshBackends());
       }
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant ComputerUseSettingsTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.settingsService != widget.settingsService ||
+        oldWidget.computerUseService != widget.computerUseService) {
+      _mergedListenable = Listenable.merge([
+        widget.settingsService,
+        widget.computerUseService,
+      ]);
+    }
   }
 
   @override
@@ -237,7 +254,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
     final cu = widget.computerUseService;
 
     return ListenableBuilder(
-      listenable: Listenable.merge([widget.settingsService, cu]),
+      listenable: _mergedListenable,
       builder: (context, _) {
         final settings = widget.settingsService.settings;
         final report = cu.readiness;

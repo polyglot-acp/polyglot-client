@@ -125,13 +125,9 @@ final class SettingsDialog extends StatefulWidget {
           curve: PolyglotMotion.easeOut,
           reverseCurve: Curves.easeInCubic,
         );
-        return FadeTransition(
-          opacity: curved,
-          child: ScaleTransition(
-            scale: Tween<double>(begin: 0.97, end: 1.0).animate(curved),
-            child: child,
-          ),
-        );
+        // Use opacity-only transition (no fractional ScaleTransition) so
+        // Impeller text glyph atlases stay pixel-aligned on Windows.
+        return FadeTransition(opacity: curved, child: child);
       },
     );
   }
@@ -149,6 +145,8 @@ final class _SettingsDialogState extends State<SettingsDialog> {
 
   final Map<String, TextEditingController> _execControllers = {};
   final Map<String, FocusNode> _execFocusNodes = {};
+  Listenable? _mergedListenable;
+  WebChipPresetRegistry? _webChipRegistry;
 
   @override
   void initState() {
@@ -174,6 +172,39 @@ final class _SettingsDialogState extends State<SettingsDialog> {
         );
       });
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final registry = WebChipRegistryScope.read(context);
+    if (!identical(registry, _webChipRegistry) || _mergedListenable == null) {
+      _webChipRegistry = registry;
+      _rebuildMergedListenable();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant SettingsDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.settingsService != widget.settingsService ||
+        oldWidget.agentRegistry != widget.agentRegistry ||
+        oldWidget.skillsRegistry != widget.skillsRegistry ||
+        oldWidget.browserService != widget.browserService ||
+        oldWidget.computerUseService != widget.computerUseService) {
+      _rebuildMergedListenable();
+    }
+  }
+
+  void _rebuildMergedListenable() {
+    _mergedListenable = Listenable.merge([
+      widget.settingsService,
+      widget.agentRegistry,
+      ?_webChipRegistry,
+      ?widget.skillsRegistry,
+      ?widget.browserService,
+      ?widget.computerUseService,
+    ]);
   }
 
   void _ensureExecControllers() {
@@ -312,14 +343,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
           ),
           clipBehavior: Clip.antiAlias,
           child: ListenableBuilder(
-            listenable: Listenable.merge([
-              widget.settingsService,
-              widget.agentRegistry,
-              WebChipRegistryScope.read(context),
-              if (widget.skillsRegistry != null) widget.skillsRegistry!,
-              if (widget.browserService != null) widget.browserService!,
-              if (widget.computerUseService != null) widget.computerUseService!,
-            ]),
+            listenable: _mergedListenable ?? widget.settingsService,
             builder: (context, _) {
               _ensureExecControllers();
               final settings = widget.settingsService.settings;
@@ -423,9 +447,12 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                 _NavRailItem(
                                   icon: Icons.link_rounded,
                                   label: 'Web Chips',
-                                  badgeCount: WebChipRegistryScope.of(
-                                    context,
-                                  ).activePluginCount,
+                                  badgeCount:
+                                      (_webChipRegistry ??
+                                              WebChipRegistryScope.read(
+                                                context,
+                                              ))
+                                          .activePluginCount,
                                   selected: _activeTab == SettingsTab.webChips,
                                   onTap: () => setState(
                                     () => _activeTab = SettingsTab.webChips,
@@ -524,9 +551,16 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                           color: colors.borderSubtle.withValues(alpha: 0.55),
                         ),
                         Expanded(
-                          child: SingleChildScrollView(
-                            padding: const EdgeInsets.fromLTRB(22, 18, 22, 24),
-                            child: switch (_activeTab) {
+                          child: RepaintBoundary(
+                            child: SingleChildScrollView(
+                              key: PageStorageKey<SettingsTab>(_activeTab),
+                              padding: const EdgeInsets.fromLTRB(
+                                22,
+                                18,
+                                22,
+                                24,
+                              ),
+                              child: switch (_activeTab) {
                               SettingsTab.appearance => _buildAppearanceTab(
                                 colors,
                                 settings,
@@ -582,11 +616,12 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                       )
                                     : const SizedBox.shrink(),
                               SettingsTab.usage => _buildUsageTab(colors),
-                              SettingsTab.workspace => _buildWorkspaceTab(
-                                colors,
-                                settings,
-                              ),
-                            },
+                                SettingsTab.workspace => _buildWorkspaceTab(
+                                  colors,
+                                  settings,
+                                ),
+                              },
+                            ),
                           ),
                         ),
                       ],
@@ -1987,6 +2022,10 @@ final class _NavRailItemState extends State<_NavRailItem> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final isDark = context.isDark;
+    final hoverWash = colors.textPrimary.withValues(
+      alpha: isDark ? 0.055 : 0.045,
+    );
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
@@ -1994,18 +2033,22 @@ final class _NavRailItemState extends State<_NavRailItem> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: PolyglotMotion.fast(context),
+        child: Container(
           height: 32,
           margin: const EdgeInsets.only(bottom: 2),
           padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
             color: widget.selected
                 ? colors.bgElevated
-                : _hovered
-                ? colors.bgHover.withValues(alpha: 0.75)
-                : Colors.transparent,
+                : (_hovered ? hoverWash : Colors.transparent),
             borderRadius: BorderRadius.circular(7),
+            border: widget.selected
+                ? Border.all(
+                    color: colors.accentPrimary.withValues(
+                      alpha: isDark ? 0.34 : 0.28,
+                    ),
+                  )
+                : Border.all(color: Colors.transparent),
           ),
           child: Row(
             children: [
