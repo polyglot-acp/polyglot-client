@@ -163,7 +163,7 @@ flowchart LR
 
 ---
 
-### M4-I — Prompt Queuing, Instant Send & Website Chips *(Phase 1 Completed in PR `#5`; Phase 2 Planned)*
+### M4-I — Prompt Queuing, Instant Send & Website Chips *(Phase 1 Merged in PR `#5`; Phase 2 Implemented in Extended M4-I PR)*
 **Split:** `60% Frontend` · `40% Session / ACP`
 
 | Scope | Layer | Target Files |
@@ -172,7 +172,7 @@ flowchart LR
 | **Phase 1 (Done in PR `#5`) — Safe auto-drain & opt-in persistence:** dequeue automatically only on clean `StopReason.endTurn`; pause queue on `cancelled` / error / pending approval or question with 1-click `Resume queue`, plus opt-in SQLite queue persistence (`queued_prompts_json`, restored paused) | Session + Infra | `app/lib/session/session_controller.dart`, `app/lib/session/session_reducer.dart`, `app/lib/infra/polyglot_db.dart` |
 | **Phase 1 (Done in PR `#5`) — Instant Prompt Sending (`Ctrl+Enter` / ⚡ Steer & Send):** pluggable `SessionCapabilities.steer` + `AcpClient.steerPrompt` + `AgentAdapter.supportsNativeSteer`/`tryNativeSteer` hook, with universal ACP fallback (`session/cancel` → bounded settle guard with turn-generation protection → immediate `session/prompt` preserving partial transcript/tool context) | ACP + Agents + Session + Frontend | `packages/acp/lib/src/protocol_types.dart`, `packages/acp/lib/src/acp_client.dart`, `app/lib/agents/agent_adapter.dart`, `app/lib/session/session_controller.dart`, `app/lib/ui/features/composer/composer_bar.dart` |
 | **Phase 1 (Done in PR `#5`) — Pluggable Static Website Chip Hub (`WebChipPresetRegistry`):** plugin-like `WebChipPresetPlugin` registry (`register`/`unregister`, priority ordering, per-plugin toggles, user custom URL pattern rule plugins) layered over `WebsiteFavicon` with bundled crisp brand SVGs (`WebChipBrandIcons`), 26 built-in presets, plus `Settings → Web Chips` live preview & custom rule UI | Frontend + Services | `app/lib/ui/design/web_chip_presets.dart`, `app/lib/ui/design/web_chip_brand_icons.dart`, `app/lib/ui/features/settings/web_chips_settings_tab.dart`, `app/lib/ui/features/transcript/markdown_view.dart`, `app/lib/ui/features/transcript/tool_call_row.dart`, `app/lib/services/app_settings.dart` |
-| **Phase 2 (Planned, depends on `M4-J`) — Interactive Live Website Chips & Rich Cards:** extend `WebChipPresetPlugin` with optional `WebChipLiveDataProvider` + `WebChipAction` contracts; lazy hover/click popover cards rendering live authenticated metadata (PR checks/state, Linear/Jira status, Figma thumbnails, Notion excerpts) and gated quick actions backed by `M4-J` browser cookies/sessions or opt-in CLI/API connectors with TTL caching | Services + Frontend | `app/lib/ui/design/web_chip_presets.dart`, `app/lib/services/web_chip_live_service.dart` *(new)*, `app/lib/ui/features/transcript/web_chip_popover.dart` *(new)* |
+| **Phase 2 (Implemented — Extended M4-I PR) — Interactive Live Website Chips & Rich Cards:** pluggable `WebChipLiveService` + `WebChipLiveEnricherPlugin` (`GitHubLiveChipEnricher`, `PubDevLiveChipEnricher`, `NpmLiveChipEnricher`, `ArxivLiveChipEnricher`, `AuthenticatedWebPageEnricher`) + anchored `WebChipInteractiveCard` popover (live status pills, metrics, auth provenance, 1-click Built-in Browser sign-in, `Copy URL`/`Copy MD`, `Ask Agent`) | Services + Frontend | `app/lib/services/web_chip_live_service.dart`, `app/lib/ui/features/transcript/web_chip_interactive_card.dart`, `app/lib/ui/features/transcript/markdown_view.dart`, `app/lib/ui/features/transcript/tool_call_row.dart` |
 
 **Resolved Phase-1 customization architecture:**
 - Busy-state submit keybinding defaults to `Enter` = Queue / `Ctrl+Enter` (`⌘+Enter`) = Interrupt & Send and is swappable in `Settings → Workspace`.
@@ -181,7 +181,7 @@ flowchart LR
 
 ---
 
-### M4-J — Built-in Browser & Consented Edge/Chrome Integration *(Planned — Feasibility Evaluated)*
+### M4-J — Built-in Browser & Consented Edge/Chrome Integration *(Implemented — Extended M4-I PR)*
 **Split:** `45% Frontend` · `55% Infra / Platform / MCP`  
 **Deep-Dive Spec:** [m4-browser-interactive-chips-and-computer-use.md](m4-browser-interactive-chips-and-computer-use.md)
 
@@ -194,7 +194,7 @@ flowchart LR
 
 ---
 
-### M4-K — Cross-Platform Computer Use & Guided OS Permissions *(Planned — Feasibility Evaluated)*
+### M4-K — Cross-Platform Computer Use & Guided OS Permissions *(Implemented — Extended M4-I PR)*
 **Split:** `35% Frontend / Onboarding` · `65% Native Sidecars (Win/macOS) / MCP`  
 **Deep-Dive Spec:** [m4-browser-interactive-chips-and-computer-use.md](m4-browser-interactive-chips-and-computer-use.md)
 

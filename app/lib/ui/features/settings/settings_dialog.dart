@@ -10,7 +10,9 @@ import '../../../agents/agent_registry.dart';
 import '../../../infra/polyglot_db.dart';
 import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
+import '../../../services/built_in_browser_service.dart';
 import '../../../services/command_registry.dart';
+import '../../../services/computer_use_service.dart';
 import '../../../services/skills_registry.dart';
 import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
@@ -19,6 +21,8 @@ import '../../design/provider_icon.dart';
 import '../../design/web_chip_presets.dart';
 import '../usage/usage_widgets.dart';
 import 'agent_auth_dialog.dart';
+import 'browser_settings_tab.dart';
+import 'computer_use_settings_tab.dart';
 import 'custom_agent_dialog.dart';
 import 'shortcuts_settings_tab.dart';
 import 'skills_hub_tab.dart';
@@ -31,6 +35,8 @@ enum SettingsTab {
   skills,
   shortcuts,
   webChips,
+  browser,
+  computerUse,
   usage,
   workspace,
 }
@@ -48,6 +54,8 @@ final class SettingsDialog extends StatefulWidget {
     required this.agentRegistry,
     this.skillsRegistry,
     this.commandRegistry,
+    this.browserService,
+    this.computerUseService,
     this.quickPromptHealth = QuickPromptHotkeyHealth.disabled,
     this.onOpenQuickPrompt,
     this.onPreviewSkill,
@@ -61,6 +69,8 @@ final class SettingsDialog extends StatefulWidget {
   final AgentRegistry agentRegistry;
   final SkillsRegistry? skillsRegistry;
   final CommandRegistry? commandRegistry;
+  final BuiltInBrowserService? browserService;
+  final ComputerUseService? computerUseService;
   final QuickPromptHotkeyHealth quickPromptHealth;
   final VoidCallback? onOpenQuickPrompt;
   final ValueChanged<PolyglotSkill>? onPreviewSkill;
@@ -75,6 +85,8 @@ final class SettingsDialog extends StatefulWidget {
     required AgentRegistry agentRegistry,
     SkillsRegistry? skillsRegistry,
     CommandRegistry? commandRegistry,
+    BuiltInBrowserService? browserService,
+    ComputerUseService? computerUseService,
     QuickPromptHotkeyHealth quickPromptHealth =
         QuickPromptHotkeyHealth.disabled,
     VoidCallback? onOpenQuickPrompt,
@@ -96,6 +108,8 @@ final class SettingsDialog extends StatefulWidget {
         agentRegistry: agentRegistry,
         skillsRegistry: skillsRegistry,
         commandRegistry: commandRegistry,
+        browserService: browserService,
+        computerUseService: computerUseService,
         quickPromptHealth: quickPromptHealth,
         onOpenQuickPrompt: onOpenQuickPrompt,
         onPreviewSkill: onPreviewSkill,
@@ -280,7 +294,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
       shadowColor: Colors.transparent,
       insetPadding: const EdgeInsets.all(24),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 660, maxHeight: 680),
+        constraints: const BoxConstraints(maxWidth: 740, maxHeight: 700),
         child: Container(
           decoration: BoxDecoration(
             color: colors.bgCanvas,
@@ -383,6 +397,35 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                               () => _activeTab = SettingsTab.webChips,
                             ),
                           ),
+                          if (widget.browserService != null) ...[
+                            const SizedBox(width: 6),
+                            _TabButton(
+                              label: 'Browser',
+                              badgeCount: widget
+                                  .browserService!
+                                  .authenticatedDomains
+                                  .isNotEmpty
+                                  ? widget
+                                        .browserService!
+                                        .authenticatedDomains
+                                        .length
+                                  : null,
+                              selected: _activeTab == SettingsTab.browser,
+                              onTap: () => setState(
+                                () => _activeTab = SettingsTab.browser,
+                              ),
+                            ),
+                          ],
+                          if (widget.computerUseService != null) ...[
+                            const SizedBox(width: 6),
+                            _TabButton(
+                              label: 'Computer Use',
+                              selected: _activeTab == SettingsTab.computerUse,
+                              onTap: () => setState(
+                                () => _activeTab = SettingsTab.computerUse,
+                              ),
+                            ),
+                          ],
                           const SizedBox(width: 6),
                           _TabButton(
                             label: l10n.settingsTabUsage,
@@ -446,6 +489,20 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                         SettingsTab.webChips => WebChipsSettingsTab(
                           settingsService: widget.settingsService,
                         ),
+                        SettingsTab.browser => widget.browserService != null
+                            ? BrowserSettingsTab(
+                                settingsService: widget.settingsService,
+                                browserService: widget.browserService!,
+                              )
+                            : const SizedBox.shrink(),
+                        SettingsTab.computerUse =>
+                          widget.computerUseService != null
+                              ? ComputerUseSettingsTab(
+                                  settingsService: widget.settingsService,
+                                  computerUseService:
+                                      widget.computerUseService!,
+                                )
+                              : const SizedBox.shrink(),
                         SettingsTab.usage => _buildUsageTab(colors),
                         SettingsTab.workspace => _buildWorkspaceTab(
                           colors,

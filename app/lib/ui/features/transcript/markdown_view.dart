@@ -21,6 +21,7 @@ import '../markdown/markdown_html_block.dart';
 import '../markdown/markdown_mermaid_card.dart';
 import '../markdown/markdown_perf_cache.dart';
 import '../markdown/markdown_theme.dart';
+import 'web_chip_interactive_card.dart';
 
 /// Unified Aerospace Markdown renderer shared across Agent Output, User
 /// Prompts, Markdown Preview Plugin, and Composer Preview.
@@ -1207,7 +1208,18 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
             onExit: (_) => setState(() => _hovered = false),
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: widget.onTap,
+              onTap: () {
+                if (WebChipLiveScope.maybeOf(context) != null) {
+                  handleWebsiteChipTap(
+                    context,
+                    url: widget.url,
+                    descriptor: widget.descriptor,
+                    iconPreference: widget.iconPreference,
+                  );
+                } else {
+                  widget.onTap();
+                }
+              },
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 310),
                 child: Stack(
@@ -1362,7 +1374,18 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
             onExit: (_) => setState(() => _hovered = false),
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: widget.onTap,
+              onTap: () {
+                if (WebChipLiveScope.maybeOf(context) != null) {
+                  handleWebsiteChipTap(
+                    context,
+                    url: widget.url,
+                    descriptor: widget.descriptor,
+                    iconPreference: widget.iconPreference,
+                  );
+                } else {
+                  widget.onTap();
+                }
+              },
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 196),
                 child: Stack(

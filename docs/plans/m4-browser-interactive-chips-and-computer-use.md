@@ -1,6 +1,6 @@
 # M4 Expansion Blueprint & Feasibility Evaluation: Interactive Chips, Built-in Browser & Cross-Platform Computer Use
 
-> **Status:** Feasibility Evaluated & Planned (follows **M4-I Phase 1** merged in PR `#5`)  
+> **Status:** Implemented in Extended M4-I PR (`feat/m4-i-extended-interactive-browser-cu`)  
 > **Scope:** `M4-I Phase 2` (Interactive Live Website Chips), `M4-J` (Built-in Browser & Consented Edge/Chrome Integration), and `M4-K` (Cross-Platform Computer Use with Guided OS Permissions on Windows & macOS)  
 > **Design Constraints:** Strictly adheres to [ADR 0002](../adr/0002-acp-only.md) (ACP + loopback MCP tool exposure; zero proprietary agent hacks), [ADR 0003](../adr/0003-layering-and-state.md) (strict downward layering), and Principle 5 (*Plugins are add-ons — core never depends on a plugin*).
 

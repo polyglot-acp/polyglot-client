@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../infra/desktop_window.dart';
-import '../../../infra/platform_browser.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
@@ -16,6 +15,7 @@ import '../../design/web_chip_brand_icons.dart';
 import '../../design/web_chip_presets.dart';
 import '../review/diff_view.dart';
 import 'ansi_text.dart';
+import 'web_chip_interactive_card.dart';
 
 /// Collapsible one-line tool summary row that expands into a calm, border-diet
 /// thread-rail view (unified terminal surface, borderless inline diffs with
@@ -690,7 +690,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                     children: [
                       for (final url in details.sources) ...[
                         Builder(
-                          builder: (_) {
+                          builder: (chipCtx) {
                             final descriptor = chipRegistry.resolveUrl(url);
                             final sourceLabel =
                                 descriptor?.label ?? _shortSourceLabel(url);
@@ -706,8 +706,12 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                                   opaque: true,
                                   child: GestureDetector(
                                     behavior: HitTestBehavior.opaque,
-                                    onTap: () => unawaited(
-                                      PlatformBrowser.openUrl(url),
+                                    onTap: () => handleWebsiteChipTap(
+                                      chipCtx,
+                                      url: url,
+                                      descriptor: descriptor,
+                                      iconPreference:
+                                          chipRegistry.iconPreference,
                                     ),
                                     child: Container(
                                       constraints: const BoxConstraints(

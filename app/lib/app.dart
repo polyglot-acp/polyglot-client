@@ -8,14 +8,19 @@ import 'agents/agent_registry.dart';
 import 'infra/app_paths.dart';
 import 'infra/json_store.dart';
 import 'infra/log_buffer.dart';
+import 'infra/polyglot_browser_mcp_server.dart';
+import 'infra/polyglot_cu_mcp_server.dart';
 import 'infra/polyglot_db.dart';
 import 'infra/polyglot_plan_mcp_server.dart';
 import 'infra/process_runner.dart';
 import 'infra/rolling_log_sink.dart';
 import 'l10n/l10n.dart';
 import 'services/app_settings.dart';
+import 'services/built_in_browser_service.dart';
 import 'services/command_registry.dart';
+import 'services/computer_use_service.dart';
 import 'services/skills_registry.dart';
+import 'services/web_chip_live_service.dart';
 import 'services/workspace_service.dart';
 import 'session/agent_state_event.dart';
 import 'session/session_controller.dart';
@@ -53,6 +58,11 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late final AgentRegistry _agentRegistry;
   late final AgentStateEventBus _eventBus;
   late final PolyglotPlanMcpServer _planMcpServer;
+  late final BuiltInBrowserService _browserService;
+  late final WebChipLiveService _webChipLiveService;
+  late final PolyglotBrowserMcpServer _browserMcpServer;
+  late final ComputerUseService _computerUseService;
+  late final PolyglotComputerUseMcpServer _computerUseMcpServer;
   late final SessionManager _sessionManager;
   late final CommandRegistry _commandRegistry;
   late final SkillsRegistry _skillsRegistry;
@@ -119,6 +129,23 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     );
     _eventBus = AgentStateEventBus();
     _planMcpServer = PolyglotPlanMcpServer();
+    _browserService = BuiltInBrowserService(
+      settingsService: _settingsService,
+      paths: _paths,
+    );
+    _webChipLiveService = WebChipLiveService(
+      browserService: _browserService,
+      settingsService: _settingsService,
+      processRunner: _processRunner,
+    );
+    _browserMcpServer = PolyglotBrowserMcpServer(delegate: _browserService);
+    _computerUseService = ComputerUseService(
+      settingsService: _settingsService,
+      paths: _paths,
+    );
+    _computerUseMcpServer = PolyglotComputerUseMcpServer(
+      delegate: _computerUseService,
+    );
     _skillsRegistry = SkillsRegistry();
     _webChipRegistry = WebChipPresetRegistry();
     _syncWebChipRegistry();
@@ -130,6 +157,14 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       database: _database,
       agentRegistry: _agentRegistry,
       planMcpServer: _planMcpServer,
+      browserMcpServer: _browserMcpServer,
+      shouldAttachBrowserMcp: () =>
+          _settingsService.settings.builtInBrowserEnabled &&
+          _settingsService.settings.browserMcpEnabled,
+      computerUseMcpServer: _computerUseMcpServer,
+      shouldAttachComputerUseMcp: () =>
+          _settingsService.settings.computerUseEnabled &&
+          _settingsService.settings.computerUseMcpEnabled,
       shouldPersistQueue: () => _settingsService.settings.persistPromptQueue,
       defaultSkillsRegistry: _skillsRegistry,
     );
@@ -149,6 +184,12 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     unawaited(_sessionManager.closeAll());
     _sessionManager.dispose();
     unawaited(_planMcpServer.close());
+    unawaited(_browserMcpServer.close());
+    unawaited(_computerUseMcpServer.close());
+    unawaited(_browserService.closeWindow());
+    _webChipLiveService.dispose();
+    _browserService.dispose();
+    _computerUseService.dispose();
     unawaited(_eventBus.dispose());
     _agentRegistry.dispose();
     _workspaceService.dispose();
@@ -213,6 +254,9 @@ final class _PolyglotAppState extends State<PolyglotApp> {
             agentRegistry: _agentRegistry,
             logBuffer: _logBuffer,
             skillsRegistry: _skillsRegistry,
+            browserService: _browserService,
+            webChipLiveService: _webChipLiveService,
+            computerUseService: _computerUseService,
           ),
         ),
       );

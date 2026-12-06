@@ -190,6 +190,78 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                   ),
                 ],
               ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Interactive chip popover cards',
+                          style: PolyglotTypography.uiLabel(
+                            colors.textPrimary,
+                            size: 12.5,
+                            weight: FontWeight.w500,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Click any website chip to preview live basic info & quick actions (Ctrl/⌘+Click opens directly)',
+                          style: PolyglotTypography.uiLabel(
+                            colors.textMuted,
+                            size: 11,
+                            weight: FontWeight.w400,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  _CompactToggle(
+                    value: settings.interactiveWebChipsEnabled,
+                    onChanged: (v) => unawaited(
+                      widget.settingsService.setInteractiveWebChipsEnabled(v),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Live authenticated metadata fetch',
+                          style: PolyglotTypography.uiLabel(
+                            colors.textPrimary,
+                            size: 12.5,
+                            weight: FontWeight.w500,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Reuse Polyglot Built-in Browser cookies/sessions (and optional local gh CLI) for live PR/issue/page cards',
+                          style: PolyglotTypography.uiLabel(
+                            colors.textMuted,
+                            size: 11,
+                            weight: FontWeight.w400,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  _CompactToggle(
+                    value: settings.webChipLiveFetchEnabled,
+                    onChanged: (v) => unawaited(
+                      widget.settingsService.setWebChipLiveFetchEnabled(v),
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
         ),

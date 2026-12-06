@@ -13,6 +13,8 @@ import '../agents/composer_attachment.dart';
 import '../infra/app_paths.dart';
 import '../infra/log_buffer.dart';
 import '../infra/platform_browser.dart';
+import '../infra/polyglot_browser_mcp_server.dart';
+import '../infra/polyglot_cu_mcp_server.dart';
 import '../infra/polyglot_db.dart';
 import '../infra/polyglot_plan_mcp_server.dart';
 import '../infra/process_runner.dart';
@@ -62,6 +64,10 @@ final class SessionController extends ChangeNotifier {
     this.onLiveCapabilities,
     this.database,
     this.planMcpServer,
+    this.browserMcpServer,
+    this.shouldAttachBrowserMcp,
+    this.computerUseMcpServer,
+    this.shouldAttachComputerUseMcp,
     this.shouldPersistQueue,
     this.defaultSkillsRegistry,
     AgentCapabilityProfile? cachedCapabilities,
@@ -96,6 +102,10 @@ final class SessionController extends ChangeNotifier {
     this.onLiveCapabilities,
     this.database,
     this.planMcpServer,
+    this.browserMcpServer,
+    this.shouldAttachBrowserMcp,
+    this.computerUseMcpServer,
+    this.shouldAttachComputerUseMcp,
     this.shouldPersistQueue,
     this.defaultSkillsRegistry,
     DateTime Function()? clock,
@@ -128,6 +138,10 @@ final class SessionController extends ChangeNotifier {
   final LiveCapabilitiesCallback? onLiveCapabilities;
   final PolyglotDatabase? database;
   final PolyglotPlanMcpServer? planMcpServer;
+  final PolyglotBrowserMcpServer? browserMcpServer;
+  final bool Function()? shouldAttachBrowserMcp;
+  final PolyglotComputerUseMcpServer? computerUseMcpServer;
+  final bool Function()? shouldAttachComputerUseMcp;
   final bool Function()? shouldPersistQueue;
   final SkillsRegistry? defaultSkillsRegistry;
   final AgentStateEventBus _eventBus;
@@ -468,7 +482,7 @@ final class SessionController extends ChangeNotifier {
       // systemPrompt whenever the agent advertises HTTP MCP support (e.g. Codex
       // or Custom ACP servers) so every provider can stream live Plan steps.
       final caps = conn.capabilities;
-      var sessionMcpServers = const <Map<String, Object?>>[];
+      final sessionMcpServers = <Map<String, Object?>>[];
       Object? sessionSystemPrompt;
       final mcp = planMcpServer;
       if (mcp != null && caps.mcpCapabilities.http) {
@@ -477,13 +491,37 @@ final class SessionController extends ChangeNotifier {
           mcp.registerSession(_state.id, applyExternalPlan);
           final cfg = mcp.mcpServerConfigForSession(_state.id);
           if (cfg != null) {
-            sessionMcpServers = <Map<String, Object?>>[cfg];
+            sessionMcpServers.add(cfg);
             if (caps.sessionCapabilities.systemPrompt) {
               sessionSystemPrompt = PolyglotPlanMcpServer.systemPromptAppend;
             }
           }
         } catch (error) {
           debugPrint('PolyglotPlanMcpServer setup skipped: $error');
+        }
+      }
+      final browserMcp = browserMcpServer;
+      if (browserMcp != null &&
+          caps.mcpCapabilities.http &&
+          (shouldAttachBrowserMcp?.call() ?? false)) {
+        try {
+          await browserMcp.ensureStarted();
+          final cfg = browserMcp.mcpServerConfig();
+          if (cfg != null) sessionMcpServers.add(cfg);
+        } catch (error) {
+          debugPrint('PolyglotBrowserMcpServer setup skipped: $error');
+        }
+      }
+      final cuMcp = computerUseMcpServer;
+      if (cuMcp != null &&
+          caps.mcpCapabilities.http &&
+          (shouldAttachComputerUseMcp?.call() ?? false)) {
+        try {
+          await cuMcp.ensureStarted();
+          final cfg = cuMcp.mcpServerConfig();
+          if (cfg != null) sessionMcpServers.add(cfg);
+        } catch (error) {
+          debugPrint('PolyglotComputerUseMcpServer setup skipped: $error');
         }
       }
 
@@ -2399,6 +2437,10 @@ final class SessionManager extends ChangeNotifier {
     this.database,
     this.agentRegistry,
     this.planMcpServer,
+    this.browserMcpServer,
+    this.shouldAttachBrowserMcp,
+    this.computerUseMcpServer,
+    this.shouldAttachComputerUseMcp,
     this.shouldPersistQueue,
     this.defaultSkillsRegistry,
     AgentConnectionFactory? connectionFactory,
@@ -2425,6 +2467,10 @@ final class SessionManager extends ChangeNotifier {
   final PolyglotDatabase? database;
   final AgentRegistry? agentRegistry;
   final PolyglotPlanMcpServer? planMcpServer;
+  final PolyglotBrowserMcpServer? browserMcpServer;
+  final bool Function()? shouldAttachBrowserMcp;
+  final PolyglotComputerUseMcpServer? computerUseMcpServer;
+  final bool Function()? shouldAttachComputerUseMcp;
   final bool Function()? shouldPersistQueue;
   final SkillsRegistry? defaultSkillsRegistry;
   final AgentConnectionFactory _connectionFactory;
@@ -2487,6 +2533,10 @@ final class SessionManager extends ChangeNotifier {
         onLiveCapabilities: agentRegistry?.recordLiveCapabilities,
         database: db,
         planMcpServer: planMcpServer,
+        browserMcpServer: browserMcpServer,
+        shouldAttachBrowserMcp: shouldAttachBrowserMcp,
+        computerUseMcpServer: computerUseMcpServer,
+        shouldAttachComputerUseMcp: shouldAttachComputerUseMcp,
         shouldPersistQueue: shouldPersistQueue,
         defaultSkillsRegistry: defaultSkillsRegistry,
         clock: _clock,
@@ -2531,6 +2581,10 @@ final class SessionManager extends ChangeNotifier {
       onLiveCapabilities: agentRegistry?.recordLiveCapabilities,
       database: database,
       planMcpServer: planMcpServer,
+      browserMcpServer: browserMcpServer,
+      shouldAttachBrowserMcp: shouldAttachBrowserMcp,
+      computerUseMcpServer: computerUseMcpServer,
+      shouldAttachComputerUseMcp: shouldAttachComputerUseMcp,
       shouldPersistQueue: shouldPersistQueue,
       defaultSkillsRegistry: defaultSkillsRegistry,
       clock: _clock,
