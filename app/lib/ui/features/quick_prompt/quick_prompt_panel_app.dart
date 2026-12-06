@@ -34,11 +34,19 @@ final class QuickPromptPanelApp extends StatefulWidget {
     this.bridge,
     this.ipcPort,
     this.ipcToken,
+    this.initialState,
+    this.initialDraftText,
   });
 
   final QuickPromptPanelBridge? bridge;
   final int? ipcPort;
   final String? ipcToken;
+
+  /// Optional initial snapshot used by golden/widget previews without IPC.
+  final QuickPromptStatePayload? initialState;
+
+  /// Optional prefilled composer text for preview or test harnesses.
+  final String? initialDraftText;
 
   @override
   State<QuickPromptPanelApp> createState() => _QuickPromptPanelAppState();
@@ -56,8 +64,10 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
     debugLabel: 'floating-quick-prompt-input',
   );
   final ScrollController _responseScrollController = ScrollController();
+  final GlobalKey _targetChipKey = GlobalKey();
+  final GlobalKey _agentChipKey = GlobalKey();
 
-  QuickPromptStatePayload _state = const QuickPromptStatePayload();
+  late QuickPromptStatePayload _state;
   final List<ComposerAttachment> _attachments = <ComposerAttachment>[];
   int _attCounter = 0;
   bool _hasSubmittedSinceShown = false;
@@ -68,6 +78,12 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
   @override
   void initState() {
     super.initState();
+    _state = widget.initialState ?? const QuickPromptStatePayload();
+    if (widget.initialDraftText != null &&
+        widget.initialDraftText!.isNotEmpty) {
+      _inputController.text = widget.initialDraftText!;
+    }
+    _lastReportedHeight = _state.preferredHeight;
     _inputController.addListener(_onInputChanged);
 
     final port = widget.ipcPort;
@@ -240,7 +256,9 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
     final desired =
         (_hasSubmittedSinceShown || payload.hasResponsePane)
         ? QuickPromptStatePayload.expandedHeight
-        : QuickPromptStatePayload.compactHeight;
+        : (_attachments.isNotEmpty
+              ? QuickPromptStatePayload.compactWithAttachmentsHeight
+              : QuickPromptStatePayload.compactHeight);
     if ((desired - _lastReportedHeight).abs() < 10) return;
     _lastReportedHeight = desired;
     // Native runner handles resize asynchronously via PostMessage / main.async.
@@ -267,6 +285,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
         if (!dup) _attachments.add(att);
       }
     });
+    _syncPreferredWindowHeight(_state);
   }
 
   Future<void> _pasteClipboardAttachments() async {
@@ -279,6 +298,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
     );
     if (!mounted || added.isEmpty) return;
     setState(() => _attachments.addAll(added));
+    _syncPreferredWindowHeight(_state);
   }
 
   Future<void> _submit() async {
@@ -408,12 +428,37 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
         !_state.isBusy &&
         (_inputController.text.trim().isNotEmpty || _attachments.isNotEmpty);
 
-    // Match Windows 11 DWM rounded corner radius (8dp) and macOS panel (12dp).
-    final radius = BorderRadius.circular(Platform.isWindows ? 8 : 12);
-    // Translucent surface lets Windows 11 DWM Acrylic / macOS clear backdrop
-    // shine subtly through while preserving crisp text contrast everywhere.
+    // Match Windows 11 DWM rounded corner radius and macOS floating NSPanel.
+    final radius = BorderRadius.circular(Platform.isWindows ? 10 : 12);
     final surfaceColor = colors.bgCanvas.withValues(
-      alpha: _state.isDark ? 0.92 : 0.95,
+      alpha: _state.isDark ? 0.96 : 0.98,
+    );
+    final dividerColor = colors.borderSubtle.withValues(alpha: 0.48);
+
+    Widget buildComposerField({required bool expanded}) => Focus(
+      onKeyEvent: _handleKeyEvent,
+      child: TextField(
+        controller: _inputController,
+        focusNode: _inputFocusNode,
+        minLines: 1,
+        maxLines: expanded ? 3 : 4,
+        keyboardType: TextInputType.multiline,
+        textInputAction: TextInputAction.newline,
+        style: PolyglotTypography.body(
+          colors.textPrimary,
+          size: expanded ? 13.5 : 14.5,
+        ).copyWith(height: 1.45),
+        decoration: InputDecoration(
+          isDense: true,
+          border: InputBorder.none,
+          contentPadding: EdgeInsets.zero,
+          hintText: l10n.quickPromptPlaceholder,
+          hintStyle: PolyglotTypography.body(
+            colors.textMuted,
+            size: expanded ? 13.5 : 14.5,
+          ).copyWith(height: 1.45),
+        ),
+      ),
     );
 
     return Scaffold(
@@ -425,100 +470,100 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
             color: surfaceColor,
             borderRadius: radius,
             border: Border.all(
-              color: colors.borderStrong.withValues(alpha: 0.78),
+              color: colors.borderStrong.withValues(
+                alpha: _state.isDark ? 0.82 : 0.92,
+              ),
             ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _buildHeaderBar(context, colors, l10n),
-              Divider(
-                height: 1,
-                thickness: 1,
-                color: colors.borderSubtle.withValues(alpha: 0.55),
-              ),
+              Divider(height: 1, thickness: 1, color: dividerColor),
               if (showResponsePane) ...[
                 Expanded(child: _buildResponseViewport(colors, l10n)),
-                Divider(
-                  height: 1,
-                  thickness: 1,
-                  color: colors.borderSubtle.withValues(alpha: 0.5),
+                Divider(height: 1, thickness: 1, color: dividerColor),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (_attachments.isNotEmpty) ...[
+                        ComposerAttachmentStrip(
+                          attachments: _attachments,
+                          onRemove: (id) {
+                            setState(
+                              () => _attachments.removeWhere((a) => a.id == id),
+                            );
+                            _syncPreferredWindowHeight(_state);
+                          },
+                        ),
+                        const SizedBox(height: 6),
+                      ],
+                      buildComposerField(expanded: true),
+                    ],
+                  ),
                 ),
               ] else
-                const Spacer(),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (_attachments.isNotEmpty)
-                      ComposerAttachmentStrip(
-                        attachments: _attachments,
-                        onRemove: (id) => setState(
-                          () => _attachments.removeWhere((a) => a.id == id),
-                        ),
-                      ),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Expanded(
-                          child: Focus(
-                            onKeyEvent: _handleKeyEvent,
-                            child: TextField(
-                              controller: _inputController,
-                              focusNode: _inputFocusNode,
-                              minLines: showResponsePane ? 1 : 2,
-                              maxLines: 5,
-                              keyboardType: TextInputType.multiline,
-                              textInputAction: TextInputAction.newline,
-                              style: PolyglotTypography.body(
-                                colors.textPrimary,
-                                size: 14,
-                              ),
-                              decoration: InputDecoration(
-                                isDense: true,
-                                border: InputBorder.none,
-                                contentPadding: const EdgeInsets.symmetric(
-                                  vertical: 6,
+                        if (_attachments.isNotEmpty) ...[
+                          ComposerAttachmentStrip(
+                            attachments: _attachments,
+                            onRemove: (id) {
+                              setState(
+                                () => _attachments.removeWhere(
+                                  (a) => a.id == id,
                                 ),
-                                hintText: l10n.quickPromptPlaceholder,
-                                hintStyle: PolyglotTypography.body(
-                                  colors.textMuted,
-                                  size: 14,
-                                ),
-                              ),
-                            ),
+                              );
+                              _syncPreferredWindowHeight(_state);
+                            },
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        _FloatingSendButton(
-                          enabled: canSend,
-                          isBusy: _state.isBusy,
-                          label: l10n.commonSend,
-                          onTap: _submit,
-                        ),
+                          const SizedBox(height: 8),
+                        ],
+                        Expanded(child: buildComposerField(expanded: false)),
                       ],
                     ),
-                    const SizedBox(height: 6),
-                    Text(
-                      l10n.quickPromptFooterHint(
-                        DefaultShortcuts.expandQuickPrompt.platformLabel,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.uiLabel(
-                        colors.textMuted,
-                        size: 11,
-                        weight: FontWeight.w400,
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
+              Divider(height: 1, thickness: 1, color: dividerColor),
+              _buildFooterBar(colors, l10n, canSend: canSend),
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildFooterBar(
+    PolyglotColors colors,
+    AppLocalizations l10n, {
+    required bool canSend,
+  }) {
+    final hint = l10n.quickPromptFooterHint(
+      DefaultShortcuts.expandQuickPrompt.platformLabel,
+    );
+    return Container(
+      height: 42,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      color: colors.bgElevated.withValues(alpha: _state.isDark ? 0.72 : 0.85),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(child: _QuickPromptFooterHints(hintText: hint)),
+          const SizedBox(width: 10),
+          _FloatingSendButton(
+            enabled: canSend,
+            isBusy: _state.isBusy,
+            label: _state.isBusy ? l10n.quickPromptWorking : l10n.commonSend,
+            onTap: _submit,
+          ),
+        ],
       ),
     );
   }
@@ -544,37 +589,52 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
       child: Container(
         height: 40,
         padding: const EdgeInsets.symmetric(horizontal: 12),
-        color: colors.bgSubtle.withValues(alpha: 0.72),
+        color: colors.bgElevated.withValues(alpha: _state.isDark ? 0.82 : 0.92),
         child: Row(
           children: [
-            Icon(Icons.bolt_rounded, size: 15, color: colors.accentPrimary),
-            const SizedBox(width: 6),
-            Text(
-              l10n.quickPromptTitle,
-              style: PolyglotTypography.uiLabel(
-                colors.textPrimary,
-                size: 12.5,
-                weight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(width: 10),
-            Flexible(
-              child: _TargetSelectorChip(
-                label: targetLabel,
-                isActiveSession: target != null,
-                onTap: () => _showTargetMenu(context, l10n),
+            Tooltip(
+              message: l10n.quickPromptTitle,
+              child: Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: colors.bgAccentSubtle,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  Icons.bolt_rounded,
+                  size: 13.5,
+                  color: colors.accentPrimary,
+                ),
               ),
             ),
             const SizedBox(width: 8),
-            _AgentBadgeChip(
-              agentId: activeAgent.id,
-              name: activeAgent.name,
-              interactive: target == null && _state.agents.length > 1,
-              onTap: target == null && _state.agents.length > 1
-                  ? () => _showAgentMenu(context)
-                  : null,
+            Expanded(
+              child: Row(
+                children: [
+                  Flexible(
+                    child: _TargetSelectorChip(
+                      key: _targetChipKey,
+                      label: targetLabel,
+                      isActiveSession: target != null,
+                      onTap: () => _showTargetMenu(context, l10n),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  _AgentBadgeChip(
+                    key: _agentChipKey,
+                    agentId: activeAgent.id,
+                    name: activeAgent.name,
+                    interactive: target == null && _state.agents.length > 1,
+                    onTap: target == null && _state.agents.length > 1
+                        ? () => _showAgentMenu(context)
+                        : null,
+                  ),
+                ],
+              ),
             ),
-            const Spacer(),
+            const SizedBox(width: 8),
             Tooltip(
               message:
                   '${l10n.quickPromptExpandMain} (${DefaultShortcuts.expandQuickPrompt.platformLabel})',
@@ -583,9 +643,9 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
                 onTap: () => _sendExpandToMain(_state.targetSessionId),
               ),
             ),
-            const SizedBox(width: 2),
+            const SizedBox(width: 3),
             Tooltip(
-              message: l10n.commonClose,
+              message: l10n.quickPromptDismissTooltip,
               child: _HeaderIconButton(
                 icon: PolyglotIcons.close,
                 onTap: _sendDismiss,
@@ -594,6 +654,27 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
           ],
         ),
       ),
+    );
+  }
+
+  RelativeRect _menuPositionForKey(
+    BuildContext context,
+    GlobalKey key, {
+    required RelativeRect fallback,
+  }) {
+    final box = key.currentContext?.findRenderObject() as RenderBox?;
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (box == null || overlay == null) return fallback;
+    final topLeft = box.localToGlobal(
+      Offset(0, box.size.height + 4),
+      ancestor: overlay,
+    );
+    return RelativeRect.fromLTRB(
+      topLeft.dx,
+      topLeft.dy,
+      overlay.size.width - topLeft.dx - box.size.width,
+      overlay.size.height - topLeft.dy,
     );
   }
 
@@ -606,7 +687,11 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
     final selected = await showMenu<String>(
       context: context,
       color: colors.bgElevated,
-      position: const RelativeRect.fromLTRB(92, 42, 200, 0),
+      position: _menuPositionForKey(
+        context,
+        _targetChipKey,
+        fallback: const RelativeRect.fromLTRB(42, 42, 200, 0),
+      ),
       items: <PopupMenuEntry<String>>[
         PopupMenuItem<String>(
           value: newGeneralSentinel,
@@ -677,7 +762,11 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
     final picked = await showMenu<String>(
       context: context,
       color: colors.bgElevated,
-      position: const RelativeRect.fromLTRB(260, 42, 40, 0),
+      position: _menuPositionForKey(
+        context,
+        _agentChipKey,
+        fallback: const RelativeRect.fromLTRB(200, 42, 40, 0),
+      ),
       items: [
         for (final agent in _state.agents)
           PopupMenuItem<String>(
@@ -805,6 +894,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
 
 final class _TargetSelectorChip extends StatefulWidget {
   const _TargetSelectorChip({
+    super.key,
     required this.label,
     required this.isActiveSession,
     required this.onTap,
@@ -829,14 +919,20 @@ final class _TargetSelectorChipState extends State<_TargetSelectorChip> {
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: Container(
-          height: 24,
-          padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: AnimatedContainer(
+          duration: PolyglotMotion.fast(context),
+          height: 26,
+          padding: const EdgeInsets.symmetric(horizontal: 8.5),
           decoration: BoxDecoration(
-            color: _hovered ? colors.bgHover : colors.bgElevated,
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: colors.borderSubtle),
+            color: _hovered ? colors.bgHover : colors.bgCanvas,
+            borderRadius: BorderRadius.circular(6.5),
+            border: Border.all(
+              color: _hovered
+                  ? colors.borderStrong
+                  : colors.borderSubtle.withValues(alpha: 0.78),
+            ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -858,15 +954,16 @@ final class _TargetSelectorChipState extends State<_TargetSelectorChip> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: PolyglotTypography.uiLabel(
-                    colors.textSecondary,
+                    _hovered ? colors.textPrimary : colors.textSecondary,
                     size: 11.5,
+                    weight: FontWeight.w500,
                   ),
                 ),
               ),
               const SizedBox(width: 4),
               Icon(
                 PolyglotIcons.chevronDown,
-                size: 13,
+                size: 12.5,
                 color: colors.textMuted,
               ),
             ],
@@ -879,6 +976,7 @@ final class _TargetSelectorChipState extends State<_TargetSelectorChip> {
 
 final class _AgentBadgeChip extends StatefulWidget {
   const _AgentBadgeChip({
+    super.key,
     required this.agentId,
     required this.name,
     required this.interactive,
@@ -911,33 +1009,40 @@ final class _AgentBadgeChipState extends State<_AgentBadgeChip> {
         if (_hovered) setState(() => _hovered = false);
       },
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: Container(
-          height: 24,
-          padding: const EdgeInsets.symmetric(horizontal: 7),
+        child: AnimatedContainer(
+          duration: PolyglotMotion.fast(context),
+          height: 26,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
           decoration: BoxDecoration(
-            color: _hovered ? colors.bgHover : colors.bgElevated,
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: colors.borderSubtle),
+            color: _hovered ? colors.bgHover : colors.bgCanvas,
+            borderRadius: BorderRadius.circular(6.5),
+            border: Border.all(
+              color: _hovered
+                  ? colors.borderStrong
+                  : colors.borderSubtle.withValues(alpha: 0.78),
+            ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               ProviderIcon.forAgentId(
                 widget.agentId,
-                size: 12,
+                size: 12.5,
                 branded: true,
               ),
-              const SizedBox(width: 5),
+              const SizedBox(width: 5.5),
               Text(
                 widget.name,
                 style: PolyglotTypography.uiLabel(
-                  colors.textSecondary,
+                  _hovered ? colors.textPrimary : colors.textSecondary,
                   size: 11.5,
+                  weight: FontWeight.w500,
                 ),
               ),
               if (widget.interactive) ...[
-                const SizedBox(width: 3),
+                const SizedBox(width: 3.5),
                 Icon(
                   PolyglotIcons.chevronDown,
                   size: 12,
@@ -973,8 +1078,10 @@ final class _HeaderIconButtonState extends State<_HeaderIconButton> {
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: Container(
+        child: AnimatedContainer(
+          duration: PolyglotMotion.fast(context),
           width: 26,
           height: 26,
           decoration: BoxDecoration(
@@ -985,10 +1092,88 @@ final class _HeaderIconButtonState extends State<_HeaderIconButton> {
           child: Icon(
             widget.icon,
             size: 14,
-            color: _hovered ? colors.textPrimary : colors.textSecondary,
+            color: _hovered ? colors.textPrimary : colors.textMuted,
           ),
         ),
       ),
+    );
+  }
+}
+
+final class _QuickPromptFooterHints extends StatelessWidget {
+  const _QuickPromptFooterHints({required this.hintText});
+
+  final String hintText;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final parts = hintText
+        .split(' · ')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList(growable: false);
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      physics: const NeverScrollableScrollPhysics(),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < parts.length; i++) ...[
+            if (i > 0) const SizedBox(width: 10),
+            _buildHintPair(colors, parts[i]),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHintPair(PolyglotColors colors, String segment) {
+    final idx = segment.indexOf(' ');
+    if (idx <= 0 || idx == segment.length - 1) {
+      return Text(
+        segment,
+        style: PolyglotTypography.uiLabel(
+          colors.textMuted,
+          size: 11,
+          weight: FontWeight.w400,
+        ),
+      );
+    }
+    final keyCap = segment.substring(0, idx);
+    final action = segment.substring(idx + 1);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+          decoration: BoxDecoration(
+            color: colors.bgCanvas,
+            borderRadius: BorderRadius.circular(4),
+            border: Border.all(
+              color: colors.borderSubtle.withValues(alpha: 0.85),
+            ),
+          ),
+          child: Text(
+            keyCap,
+            style: PolyglotTypography.monoBadge(
+              colors.textSecondary,
+              size: 9.5,
+              weight: FontWeight.w500,
+            ),
+          ),
+        ),
+        const SizedBox(width: 4.5),
+        Text(
+          action,
+          style: PolyglotTypography.uiLabel(
+            colors.textMuted,
+            size: 11,
+            weight: FontWeight.w400,
+          ),
+        ),
+      ],
     );
   }
 }
@@ -1023,21 +1208,23 @@ final class _FloatingSendButtonState extends State<_FloatingSendButton> {
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: widget.enabled ? widget.onTap : null,
-        child: Container(
-          height: 30,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
+        child: AnimatedContainer(
+          duration: PolyglotMotion.fast(context),
+          height: 28,
+          padding: const EdgeInsets.symmetric(horizontal: 11),
           decoration: BoxDecoration(
             color: widget.enabled
                 ? (_hovered
                       ? colors.accentPrimary.withValues(alpha: 0.88)
                       : colors.accentPrimary)
-                : colors.bgElevated,
+                : colors.bgCanvas,
             borderRadius: BorderRadius.circular(7),
             border: Border.all(
               color: widget.enabled
                   ? colors.accentPrimary
-                  : colors.borderSubtle,
+                  : colors.borderSubtle.withValues(alpha: 0.8),
             ),
           ),
           child: Row(
@@ -1045,11 +1232,11 @@ final class _FloatingSendButtonState extends State<_FloatingSendButton> {
             children: [
               if (widget.isBusy)
                 SizedBox(
-                  width: 12,
-                  height: 12,
+                  width: 11.5,
+                  height: 11.5,
                   child: CircularProgressIndicator(
                     strokeWidth: 1.6,
-                    color: colors.textMuted,
+                    color: colors.accentPrimary,
                   ),
                 )
               else
@@ -1065,7 +1252,7 @@ final class _FloatingSendButtonState extends State<_FloatingSendButton> {
                 widget.label,
                 style: PolyglotTypography.uiLabel(
                   widget.enabled ? colors.accentOnPrimary : colors.textMuted,
-                  size: 12,
+                  size: 11.5,
                   weight: FontWeight.w600,
                 ),
               ),

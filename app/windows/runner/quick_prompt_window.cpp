@@ -123,8 +123,8 @@ bool QuickPromptWindow::Create() {
   }
 
   EnsureQuickPromptWindowClass(&QuickPromptWindow::WndProc);
-  logical_width_ = 660;
-  logical_height_ = 250;
+  logical_width_ = 640;
+  logical_height_ = 168;
 
   POINT cursor{};
   GetCursorPos(&cursor);

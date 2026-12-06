@@ -59,8 +59,8 @@ final class QuickPromptHostController {
   private var panelReady = false
   private var pendingShow = false
   private var isVisible = false
-  private var logicalWidth: CGFloat = 660
-  private var logicalHeight: CGFloat = 250
+  private var logicalWidth: CGFloat = 640
+  private var logicalHeight: CGFloat = 168
   private var latestStateJson: String = ""
 
   init(mainWindow: NSWindow, mainMessenger: FlutterBinaryMessenger) {
@@ -250,8 +250,8 @@ final class QuickPromptHostController {
       result(ensureCreated(width: logicalWidth, height: logicalHeight))
     case "show":
       let args = call.arguments as? [String: Any] ?? [:]
-      let w = CGFloat((args["width"] as? NSNumber)?.doubleValue ?? 660)
-      let h = CGFloat((args["height"] as? NSNumber)?.doubleValue ?? 250)
+      let w = CGFloat((args["width"] as? NSNumber)?.doubleValue ?? 640)
+      let h = CGFloat((args["height"] as? NSNumber)?.doubleValue ?? 168)
       let stateJson = args["stateJson"] as? String ?? ""
       guard ensureCreated(width: w, height: h) else {
         result(false)

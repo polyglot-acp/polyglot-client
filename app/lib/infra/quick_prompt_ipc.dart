@@ -216,7 +216,7 @@ final class QuickPromptIpcServer {
 
   bool sendShow({
     required QuickPromptStatePayload state,
-    double width = 660,
+    double width = QuickPromptStatePayload.defaultWidth,
     double? height,
   }) => _send(<String, Object?>{
     'type': 'show',
@@ -339,7 +339,7 @@ final class QuickPromptIpcClient {
           final state = QuickPromptStatePayload.fromJson(rawState);
           final w = (decoded['width'] is num)
               ? (decoded['width']! as num).toDouble()
-              : 660.0;
+              : QuickPromptStatePayload.defaultWidth;
           final h = (decoded['height'] is num)
               ? (decoded['height']! as num).toDouble()
               : state.preferredHeight;
@@ -514,7 +514,7 @@ final class QuickPromptProcessHost {
 
   Future<bool> show({
     required QuickPromptStatePayload state,
-    double width = 660,
+    double width = QuickPromptStatePayload.defaultWidth,
     double? height,
   }) async {
     final ready = await _ensureChildReady();

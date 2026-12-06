@@ -10,6 +10,7 @@ import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
 import '../../design/shortcut_key_bridge.dart';
+import 'settings_primitives.dart';
 
 /// Registration health reported by the global Quick-Prompt hotkey controller.
 enum QuickPromptHotkeyHealth { active, disabled, unsupported, conflict }
@@ -234,8 +235,10 @@ final class _ShortcutsSettingsTabState extends State<ShortcutsSettingsTab> {
                   ),
                   const Spacer(),
                   if (hasAnyCustom)
-                    _SmallQuietButton(
+                    SettingsButton(
                       label: l10n.shortcutsResetAll,
+                      variant: SettingsButtonVariant.quiet,
+                      compact: true,
                       onTap: () {
                         setState(() {
                           _recordingTargetId = null;
@@ -249,60 +252,13 @@ final class _ShortcutsSettingsTabState extends State<ShortcutsSettingsTab> {
                 ],
               ),
               const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 7,
-                ),
-                decoration: BoxDecoration(
-                  color: colors.bgElevated,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      PolyglotIcons.search,
-                      size: 14,
-                      color: colors.textMuted,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextField(
-                        controller: _searchController,
-                        onTap: _stopRecording,
-                        onChanged: (_) => setState(() {}),
-                        style: PolyglotTypography.uiLabel(
-                          colors.textPrimary,
-                          size: 12.5,
-                          weight: FontWeight.w400,
-                        ),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          border: InputBorder.none,
-                          contentPadding: EdgeInsets.zero,
-                          hintText: l10n.shortcutsSearchHint,
-                          hintStyle: PolyglotTypography.uiLabel(
-                            colors.textMuted,
-                            size: 12.5,
-                            weight: FontWeight.w400,
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (_searchController.text.isNotEmpty)
-                      GestureDetector(
-                        onTap: () {
-                          _searchController.clear();
-                          setState(() {});
-                        },
-                        child: Icon(
-                          PolyglotIcons.close,
-                          size: 13.5,
-                          color: colors.textMuted,
-                        ),
-                      ),
-                  ],
-                ),
+              SettingsTextField(
+                controller: _searchController,
+                leadingIcon: PolyglotIcons.search,
+                hintText: l10n.shortcutsSearchHint,
+                showClear: true,
+                onTap: _stopRecording,
+                onChanged: (_) => setState(() {}),
               ),
               if (_recordingTargetId != null) ...[
                 const SizedBox(height: 8),
@@ -465,8 +421,10 @@ final class _ShortcutsSettingsTabState extends State<ShortcutsSettingsTab> {
               ),
               if (widget.onOpenQuickPrompt != null) ...[
                 const SizedBox(width: 8),
-                _SmallQuietButton(
+                SettingsButton(
                   label: l10n.shortcutsQuickPromptTestOpen,
+                  variant: SettingsButtonVariant.secondary,
+                  compact: true,
                   onTap: () {
                     Navigator.of(context).pop();
                     widget.onOpenQuickPrompt!();
@@ -503,7 +461,7 @@ final class _ShortcutsSettingsTabState extends State<ShortcutsSettingsTab> {
                 ),
               ),
               const SizedBox(width: 12),
-              _MiniToggle(
+              SettingsToggleSwitch(
                 value: settings.quickPromptEnabled,
                 onChanged: (next) => unawaited(
                   widget.settingsService.setQuickPromptEnabled(next),
@@ -557,10 +515,18 @@ final class _ShortcutsSettingsTabState extends State<ShortcutsSettingsTab> {
                   ),
                 ),
               ),
-              _QuickPromptTargetSegmented(
+              SettingsSegmentedControl<QuickPromptTargetMode>(
                 value: settings.quickPromptTargetMode,
-                recentLabel: l10n.shortcutsQuickPromptTargetRecent,
-                generalLabel: l10n.shortcutsQuickPromptTargetGeneral,
+                items: [
+                  (
+                    QuickPromptTargetMode.recentSession,
+                    l10n.shortcutsQuickPromptTargetRecent,
+                  ),
+                  (
+                    QuickPromptTargetMode.newGeneral,
+                    l10n.shortcutsQuickPromptTargetGeneral,
+                  ),
+                ],
                 onChanged: (mode) => unawaited(
                   widget.settingsService.setQuickPromptTargetMode(mode),
                 ),
@@ -629,14 +595,17 @@ final class _ConflictWarningBanner extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          _SmallQuietButton(
+          SettingsButton(
             label: l10n.commonCancel,
+            variant: SettingsButtonVariant.quiet,
+            compact: true,
             onTap: onCancel,
           ),
           const SizedBox(width: 6),
-          _SmallQuietButton(
+          SettingsButton(
             label: l10n.shortcutsConflictReassign,
-            accent: true,
+            variant: SettingsButtonVariant.primary,
+            compact: true,
             onTap: onReassign,
           ),
         ],
@@ -800,171 +769,4 @@ final class _ShortcutKeyPillState extends State<_ShortcutKeyPill> {
       ),
     );
   }
-}
-
-final class _SmallQuietButton extends StatefulWidget {
-  const _SmallQuietButton({
-    required this.label,
-    required this.onTap,
-    this.accent = false,
-  });
-
-  final String label;
-  final VoidCallback onTap;
-  final bool accent;
-
-  @override
-  State<_SmallQuietButton> createState() => _SmallQuietButtonState();
-}
-
-final class _SmallQuietButtonState extends State<_SmallQuietButton> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
-          decoration: BoxDecoration(
-            color: widget.accent
-                ? colors.accentPrimary
-                : (_hovered ? colors.bgHover : colors.bgSubtle),
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: Text(
-            widget.label,
-            style: PolyglotTypography.uiLabel(
-              widget.accent ? colors.accentOnPrimary : colors.textSecondary,
-              size: 11,
-              weight: FontWeight.w500,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-final class _MiniToggle extends StatelessWidget {
-  const _MiniToggle({required this.value, required this.onChanged});
-
-  final bool value;
-  final ValueChanged<bool> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => onChanged(!value),
-        child: AnimatedContainer(
-          duration: PolyglotMotion.fast(context),
-          width: 36,
-          height: 20,
-          padding: const EdgeInsets.all(2),
-          decoration: BoxDecoration(
-            color: value ? colors.accentPrimary : colors.bgHover,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: AnimatedAlign(
-            duration: PolyglotMotion.fast(context),
-            curve: PolyglotMotion.easeOut,
-            alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-            child: Container(
-              width: 16,
-              height: 16,
-              decoration: BoxDecoration(
-                color: value ? colors.accentOnPrimary : colors.textMuted,
-                shape: BoxShape.circle,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-final class _QuickPromptTargetSegmented extends StatelessWidget {
-  const _QuickPromptTargetSegmented({
-    required this.value,
-    required this.recentLabel,
-    required this.generalLabel,
-    required this.onChanged,
-  });
-
-  final QuickPromptTargetMode value;
-  final String recentLabel;
-  final String generalLabel;
-  final ValueChanged<QuickPromptTargetMode> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return Container(
-      padding: const EdgeInsets.all(2),
-      decoration: BoxDecoration(
-        color: colors.bgSubtle,
-        borderRadius: BorderRadius.circular(7),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _buildOption(
-            context,
-            colors,
-            label: recentLabel,
-            selected: value == QuickPromptTargetMode.recentSession,
-            onTap: () => onChanged(QuickPromptTargetMode.recentSession),
-          ),
-          _buildOption(
-            context,
-            colors,
-            label: generalLabel,
-            selected: value == QuickPromptTargetMode.newGeneral,
-            onTap: () => onChanged(QuickPromptTargetMode.newGeneral),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildOption(
-    BuildContext context,
-    PolyglotColors colors, {
-    required String label,
-    required bool selected,
-    required VoidCallback onTap,
-  }) => MouseRegion(
-    cursor: SystemMouseCursors.click,
-    child: GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: PolyglotMotion.fast(context),
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
-        decoration: BoxDecoration(
-          color: selected ? colors.bgElevated : Colors.transparent,
-          borderRadius: BorderRadius.circular(5),
-        ),
-        child: Text(
-          label,
-          style: PolyglotTypography.uiLabel(
-            selected ? colors.textPrimary : colors.textMuted,
-            size: 11.5,
-            weight: selected ? FontWeight.w500 : FontWeight.w400,
-          ),
-        ),
-      ),
-    ),
-  );
 }

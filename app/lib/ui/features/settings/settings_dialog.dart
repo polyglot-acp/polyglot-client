@@ -24,6 +24,7 @@ import 'agent_auth_dialog.dart';
 import 'browser_settings_tab.dart';
 import 'computer_use_settings_tab.dart';
 import 'custom_agent_dialog.dart';
+import 'settings_primitives.dart';
 import 'shortcuts_settings_tab.dart';
 import 'skills_hub_tab.dart';
 import 'web_chips_settings_tab.dart';
@@ -294,7 +295,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
       shadowColor: Colors.transparent,
       insetPadding: const EdgeInsets.all(24),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 740, maxHeight: 700),
+        constraints: const BoxConstraints(maxWidth: 820, maxHeight: 680),
         child: Container(
           decoration: BoxDecoration(
             color: colors.bgCanvas,
@@ -316,199 +317,279 @@ final class _SettingsDialogState extends State<SettingsDialog> {
               widget.agentRegistry,
               WebChipRegistryScope.read(context),
               if (widget.skillsRegistry != null) widget.skillsRegistry!,
+              if (widget.browserService != null) widget.browserService!,
+              if (widget.computerUseService != null) widget.computerUseService!,
             ]),
             builder: (context, _) {
               _ensureExecControllers();
               final settings = widget.settingsService.settings;
-              return Column(
-                mainAxisSize: MainAxisSize.min,
+              final (activeTitle, activeSubtitle) = _activeSectionMeta(l10n);
+
+              return Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // Header
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 18, 18, 12),
-                    child: Row(
+                  // Left navigation rail — all tabs visible at once
+                  Container(
+                    width: 188,
+                    color: colors.bgSubtle,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Text(
-                          l10n.settingsTitle,
-                          style: PolyglotTypography.displayTitle(
-                            colors.textPrimary,
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 18, 12, 10),
+                          child: Text(
+                            l10n.settingsTitle,
+                            style: PolyglotTypography.displayTitle(
+                              colors.textPrimary,
+                            ),
                           ),
                         ),
-                        const Spacer(),
-                        _CloseIconButton(
-                          onTap: () => Navigator.of(context).pop(),
+                        Expanded(
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.fromLTRB(10, 4, 10, 16),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                const _NavGroupLabel('GENERAL'),
+                                _NavRailItem(
+                                  icon: Icons.palette_outlined,
+                                  label: l10n.settingsTabAppearance,
+                                  selected:
+                                      _activeTab == SettingsTab.appearance,
+                                  onTap: () => setState(
+                                    () => _activeTab = SettingsTab.appearance,
+                                  ),
+                                ),
+                                if (widget.commandRegistry != null)
+                                  _NavRailItem(
+                                    icon: Icons.keyboard_outlined,
+                                    label: l10n.settingsTabShortcuts,
+                                    selected:
+                                        _activeTab == SettingsTab.shortcuts,
+                                    onTap: () => setState(
+                                      () => _activeTab = SettingsTab.shortcuts,
+                                    ),
+                                  ),
+                                _NavRailItem(
+                                  icon: Icons.folder_outlined,
+                                  label: l10n.settingsTabWorkspace,
+                                  selected:
+                                      _activeTab == SettingsTab.workspace,
+                                  onTap: () => setState(
+                                    () => _activeTab = SettingsTab.workspace,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                const _NavGroupLabel('AGENTS & TOOLS'),
+                                _NavRailItem(
+                                  icon: Icons.smart_toy_outlined,
+                                  label: l10n.settingsTabAgents,
+                                  badgeCount:
+                                      widget.agentRegistry.adapters.length,
+                                  selected: _activeTab == SettingsTab.agents,
+                                  onTap: () => setState(
+                                    () => _activeTab = SettingsTab.agents,
+                                  ),
+                                ),
+                                if (widget.skillsRegistry != null)
+                                  _NavRailItem(
+                                    icon: Icons.auto_awesome_outlined,
+                                    label: l10n.settingsTabSkills,
+                                    badgeCount:
+                                        widget.skillsRegistry!.skills.length,
+                                    selected: _activeTab == SettingsTab.skills,
+                                    onTap: () => setState(
+                                      () => _activeTab = SettingsTab.skills,
+                                    ),
+                                  ),
+                                _NavRailItem(
+                                  icon: Icons.data_usage_rounded,
+                                  label: l10n.settingsTabUsage,
+                                  selected: _activeTab == SettingsTab.usage,
+                                  onTap: () {
+                                    setState(
+                                      () => _activeTab = SettingsTab.usage,
+                                    );
+                                    unawaited(
+                                      widget.agentRegistry.refreshAllQuotas(
+                                        workingDirectory:
+                                            widget.workingDirectory,
+                                      ),
+                                    );
+                                  },
+                                ),
+                                const SizedBox(height: 12),
+                                const _NavGroupLabel('INTEGRATIONS'),
+                                _NavRailItem(
+                                  icon: Icons.link_rounded,
+                                  label: 'Web Chips',
+                                  badgeCount: WebChipRegistryScope.of(
+                                    context,
+                                  ).activePluginCount,
+                                  selected: _activeTab == SettingsTab.webChips,
+                                  onTap: () => setState(
+                                    () => _activeTab = SettingsTab.webChips,
+                                  ),
+                                ),
+                                if (widget.browserService != null)
+                                  _NavRailItem(
+                                    icon: Icons.public_rounded,
+                                    label: 'Browser',
+                                    badgeCount:
+                                        widget
+                                            .browserService!
+                                            .authenticatedDomains
+                                            .isNotEmpty
+                                        ? widget
+                                              .browserService!
+                                              .authenticatedDomains
+                                              .length
+                                        : null,
+                                    selected: _activeTab == SettingsTab.browser,
+                                    onTap: () => setState(
+                                      () => _activeTab = SettingsTab.browser,
+                                    ),
+                                  ),
+                                if (widget.computerUseService != null)
+                                  _NavRailItem(
+                                    icon: Icons.desktop_windows_outlined,
+                                    label: 'Computer Use',
+                                    selected:
+                                        _activeTab == SettingsTab.computerUse,
+                                    onTap: () => setState(
+                                      () =>
+                                          _activeTab = SettingsTab.computerUse,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
                         ),
                       ],
                     ),
                   ),
-                  // Tab bar (calm tonal pill tabs, no heavy chrome)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 14),
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          _TabButton(
-                            label: l10n.settingsTabAppearance,
-                            selected: _activeTab == SettingsTab.appearance,
-                            onTap: () => setState(
-                              () => _activeTab = SettingsTab.appearance,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          _TabButton(
-                            label: l10n.settingsTabAgents,
-                            badgeCount: widget.agentRegistry.adapters.length,
-                            selected: _activeTab == SettingsTab.agents,
-                            onTap: () => setState(
-                              () => _activeTab = SettingsTab.agents,
-                            ),
-                          ),
-                          if (widget.skillsRegistry != null) ...[
-                            const SizedBox(width: 6),
-                            _TabButton(
-                              label: l10n.settingsTabSkills,
-                              badgeCount: widget.skillsRegistry!.skills.length,
-                              selected: _activeTab == SettingsTab.skills,
-                              onTap: () => setState(
-                                () => _activeTab = SettingsTab.skills,
-                              ),
-                            ),
-                          ],
-                          if (widget.commandRegistry != null) ...[
-                            const SizedBox(width: 6),
-                            _TabButton(
-                              label: l10n.settingsTabShortcuts,
-                              selected: _activeTab == SettingsTab.shortcuts,
-                              onTap: () => setState(
-                                () => _activeTab = SettingsTab.shortcuts,
-                              ),
-                            ),
-                          ],
-                          const SizedBox(width: 6),
-                          _TabButton(
-                            label: 'Web Chips',
-                            badgeCount: WebChipRegistryScope.of(
-                              context,
-                            ).activePluginCount,
-                            selected: _activeTab == SettingsTab.webChips,
-                            onTap: () => setState(
-                              () => _activeTab = SettingsTab.webChips,
-                            ),
-                          ),
-                          if (widget.browserService != null) ...[
-                            const SizedBox(width: 6),
-                            _TabButton(
-                              label: 'Browser',
-                              badgeCount: widget
-                                  .browserService!
-                                  .authenticatedDomains
-                                  .isNotEmpty
-                                  ? widget
-                                        .browserService!
-                                        .authenticatedDomains
-                                        .length
-                                  : null,
-                              selected: _activeTab == SettingsTab.browser,
-                              onTap: () => setState(
-                                () => _activeTab = SettingsTab.browser,
-                              ),
-                            ),
-                          ],
-                          if (widget.computerUseService != null) ...[
-                            const SizedBox(width: 6),
-                            _TabButton(
-                              label: 'Computer Use',
-                              selected: _activeTab == SettingsTab.computerUse,
-                              onTap: () => setState(
-                                () => _activeTab = SettingsTab.computerUse,
-                              ),
-                            ),
-                          ],
-                          const SizedBox(width: 6),
-                          _TabButton(
-                            label: l10n.settingsTabUsage,
-                            selected: _activeTab == SettingsTab.usage,
-                            onTap: () {
-                              setState(() => _activeTab = SettingsTab.usage);
-                              unawaited(
-                                widget.agentRegistry.refreshAllQuotas(
-                                  workingDirectory: widget.workingDirectory,
+                  VerticalDivider(
+                    width: 1,
+                    thickness: 1,
+                    color: colors.borderSubtle.withValues(alpha: 0.65),
+                  ),
+                  // Active section pane
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(22, 14, 14, 13),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      activeTitle,
+                                      style: PolyglotTypography.uiLabel(
+                                        colors.textPrimary,
+                                        size: 14.5,
+                                        weight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      activeSubtitle,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: PolyglotTypography.uiLabel(
+                                        colors.textMuted,
+                                        size: 11.5,
+                                        weight: FontWeight.w400,
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              );
+                              ),
+                              const SizedBox(width: 10),
+                              SettingsIconButton(
+                                icon: PolyglotIcons.close,
+                                tooltip: l10n.commonClose,
+                                onTap: () => Navigator.of(context).pop(),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Divider(
+                          height: 1,
+                          thickness: 1,
+                          color: colors.borderSubtle.withValues(alpha: 0.55),
+                        ),
+                        Expanded(
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.fromLTRB(22, 18, 22, 24),
+                            child: switch (_activeTab) {
+                              SettingsTab.appearance => _buildAppearanceTab(
+                                colors,
+                                settings,
+                              ),
+                              SettingsTab.agents => _buildAgentsTab(
+                                colors,
+                                settings,
+                              ),
+                              SettingsTab.skills =>
+                                widget.skillsRegistry != null
+                                    ? SkillsHubTab(
+                                        skillsRegistry: widget.skillsRegistry!,
+                                        settingsService: widget.settingsService,
+                                        workingDirectory:
+                                            widget.workingDirectory,
+                                        onPreviewSkill:
+                                            widget.onPreviewSkill != null
+                                            ? (skill) {
+                                                Navigator.of(context).pop();
+                                                widget.onPreviewSkill!(skill);
+                                              }
+                                            : null,
+                                      )
+                                    : const SizedBox.shrink(),
+                              SettingsTab.shortcuts =>
+                                widget.commandRegistry != null
+                                    ? ShortcutsSettingsTab(
+                                        settingsService: widget.settingsService,
+                                        commandRegistry:
+                                            widget.commandRegistry!,
+                                        quickPromptHealth:
+                                            widget.quickPromptHealth,
+                                        onOpenQuickPrompt:
+                                            widget.onOpenQuickPrompt,
+                                      )
+                                    : const SizedBox.shrink(),
+                              SettingsTab.webChips => WebChipsSettingsTab(
+                                settingsService: widget.settingsService,
+                              ),
+                              SettingsTab.browser =>
+                                widget.browserService != null
+                                    ? BrowserSettingsTab(
+                                        settingsService: widget.settingsService,
+                                        browserService: widget.browserService!,
+                                      )
+                                    : const SizedBox.shrink(),
+                              SettingsTab.computerUse =>
+                                widget.computerUseService != null
+                                    ? ComputerUseSettingsTab(
+                                        settingsService: widget.settingsService,
+                                        computerUseService:
+                                            widget.computerUseService!,
+                                      )
+                                    : const SizedBox.shrink(),
+                              SettingsTab.usage => _buildUsageTab(colors),
+                              SettingsTab.workspace => _buildWorkspaceTab(
+                                colors,
+                                settings,
+                              ),
                             },
                           ),
-                          const SizedBox(width: 6),
-                          _TabButton(
-                            label: l10n.settingsTabWorkspace,
-                            selected: _activeTab == SettingsTab.workspace,
-                            onTap: () => setState(
-                              () => _activeTab = SettingsTab.workspace,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  Divider(
-                    height: 1,
-                    thickness: 1,
-                    color: colors.borderSubtle.withValues(alpha: 0.55),
-                  ),
-                  Flexible(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
-                      child: switch (_activeTab) {
-                        SettingsTab.appearance => _buildAppearanceTab(
-                          colors,
-                          settings,
                         ),
-                        SettingsTab.agents => _buildAgentsTab(colors, settings),
-                        SettingsTab.skills => widget.skillsRegistry != null
-                            ? SkillsHubTab(
-                                skillsRegistry: widget.skillsRegistry!,
-                                settingsService: widget.settingsService,
-                                workingDirectory: widget.workingDirectory,
-                                onPreviewSkill: widget.onPreviewSkill != null
-                                    ? (skill) {
-                                        Navigator.of(context).pop();
-                                        widget.onPreviewSkill!(skill);
-                                      }
-                                    : null,
-                              )
-                            : const SizedBox.shrink(),
-                        SettingsTab.shortcuts => widget.commandRegistry != null
-                            ? ShortcutsSettingsTab(
-                                settingsService: widget.settingsService,
-                                commandRegistry: widget.commandRegistry!,
-                                quickPromptHealth: widget.quickPromptHealth,
-                                onOpenQuickPrompt: widget.onOpenQuickPrompt,
-                              )
-                            : const SizedBox.shrink(),
-                        SettingsTab.webChips => WebChipsSettingsTab(
-                          settingsService: widget.settingsService,
-                        ),
-                        SettingsTab.browser => widget.browserService != null
-                            ? BrowserSettingsTab(
-                                settingsService: widget.settingsService,
-                                browserService: widget.browserService!,
-                              )
-                            : const SizedBox.shrink(),
-                        SettingsTab.computerUse =>
-                          widget.computerUseService != null
-                              ? ComputerUseSettingsTab(
-                                  settingsService: widget.settingsService,
-                                  computerUseService:
-                                      widget.computerUseService!,
-                                )
-                              : const SizedBox.shrink(),
-                        SettingsTab.usage => _buildUsageTab(colors),
-                        SettingsTab.workspace => _buildWorkspaceTab(
-                          colors,
-                          settings,
-                        ),
-                      },
+                      ],
                     ),
                   ),
                 ],
@@ -519,6 +600,46 @@ final class _SettingsDialogState extends State<SettingsDialog> {
       ),
     );
   }
+
+  (String title, String subtitle) _activeSectionMeta(AppLocalizations l10n) =>
+      switch (_activeTab) {
+        SettingsTab.appearance => (
+          l10n.settingsTabAppearance,
+          'Theme, accent color, language, subtle glow effects, and file icons',
+        ),
+        SettingsTab.agents => (
+          l10n.settingsTabAgents,
+          'Built-in ACP providers, custom agent servers, and diagnostics',
+        ),
+        SettingsTab.skills => (
+          l10n.settingsTabSkills,
+          'Centralized cross-provider slash skills and federated discovery',
+        ),
+        SettingsTab.shortcuts => (
+          l10n.settingsTabShortcuts,
+          'Global Quick-Prompt hotkey and customizable in-app keybindings',
+        ),
+        SettingsTab.webChips => (
+          'Web Chips',
+          'Inline progressive-disclosure site cards, icons, and custom URL rules',
+        ),
+        SettingsTab.browser => (
+          'Browser',
+          'Built-in desktop browser logins, Edge/Chrome imports, and CDP reuse',
+        ),
+        SettingsTab.computerUse => (
+          'Computer Use',
+          'Desktop automation tier, safety kill-switch, permissions, and denylist',
+        ),
+        SettingsTab.usage => (
+          l10n.settingsTabUsage,
+          'Live subscription rate-limit windows across connected providers',
+        ),
+        SettingsTab.workspace => (
+          l10n.settingsTabWorkspace,
+          'Default workspace path, file previews, prompt queue, and binaries',
+        ),
+      };
 
   Widget _buildAgentsTab(PolyglotColors colors, AppSettings settings) {
     final adapters = widget.agentRegistry.adapters;
@@ -617,7 +738,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
               ),
             ),
             const SizedBox(width: 16),
-            _TonalToggleSwitch(
+            SettingsToggleSwitch(
               value: devDiag,
               onChanged: (next) => unawaited(
                 widget.settingsService.setDeveloperDiagnosticsEnabled(next),
@@ -662,8 +783,9 @@ final class _SettingsDialogState extends State<SettingsDialog> {
         const SizedBox(height: 10),
         Row(
           children: [
-            _SegmentedChoice<ThemePreference>(
+            SettingsSegmentedControl<ThemePreference>(
               value: settings.themePreference,
+              onElevatedSurface: false,
               items: [
                 (ThemePreference.system, l10n.settingsThemeSystem),
                 (ThemePreference.light, l10n.settingsThemeLight),
@@ -721,7 +843,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                 ),
               ),
               const SizedBox(width: 12),
-              _SegmentedChoice<LocalePreference>(
+              SettingsSegmentedControl<LocalePreference>(
                 value: settings.localePreference,
                 items: [
                   (LocalePreference.system, l10n.settingsLanguageSystem),
@@ -766,7 +888,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                       ),
                     ),
                     const SizedBox(height: 10),
-                    _SegmentedChoice<bool>(
+                    SettingsSegmentedControl<bool>(
                       value: settings.glowEffectsEnabled,
                       items: [(true, l10n.commonOn), (false, l10n.commonOff)],
                       onChanged: (enabled) => unawaited(
@@ -806,7 +928,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                       ),
                     ),
                     const SizedBox(height: 10),
-                    _SegmentedChoice<String>(
+                    SettingsSegmentedControl<String>(
                       value: settings.fileIconThemeId,
                       items: [
                         for (final pack in FileIconPackDescriptor.all)
@@ -994,18 +1116,17 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                 ),
               ),
               const SizedBox(width: 12),
-              _SettingsSegmented(
-                leftLabel: 'Queues prompt',
-                rightLabel: 'Interrupts & sends',
-                leftSelected: enterQueues,
-                onSelectLeft: () => unawaited(
+              SettingsSegmentedControl<bool>(
+                value: enterQueues,
+                items: const [
+                  (true, 'Queues prompt'),
+                  (false, 'Interrupts & sends'),
+                ],
+                onChanged: (next) => unawaited(
                   widget.settingsService.setBusySubmitBehavior(
-                    BusySubmitBehavior.enterQueuesCtrlEnterSteers,
-                  ),
-                ),
-                onSelectRight: () => unawaited(
-                  widget.settingsService.setBusySubmitBehavior(
-                    BusySubmitBehavior.enterSteersCtrlEnterQueues,
+                    next
+                        ? BusySubmitBehavior.enterQueuesCtrlEnterSteers
+                        : BusySubmitBehavior.enterSteersCtrlEnterQueues,
                   ),
                 ),
               ),
@@ -1039,15 +1160,11 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                 ),
               ),
               const SizedBox(width: 12),
-              _SettingsSegmented(
-                leftLabel: 'Ephemeral',
-                rightLabel: 'Persist',
-                leftSelected: !settings.persistPromptQueue,
-                onSelectLeft: () => unawaited(
-                  widget.settingsService.setPersistPromptQueue(false),
-                ),
-                onSelectRight: () => unawaited(
-                  widget.settingsService.setPersistPromptQueue(true),
+              SettingsSegmentedControl<bool>(
+                value: !settings.persistPromptQueue,
+                items: const [(true, 'Ephemeral'), (false, 'Persist')],
+                onChanged: (ephemeral) => unawaited(
+                  widget.settingsService.setPersistPromptQueue(!ephemeral),
                 ),
               ),
             ],
@@ -1110,15 +1227,14 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                 ),
               ),
               const SizedBox(width: 12),
-              _SettingsSegmented(
-                leftLabel: l10n.settingsBuiltInPreview,
-                rightLabel: l10n.settingsExternalEditor,
-                leftSelected: settings.openFileLinksInPreview,
-                onSelectLeft: () => unawaited(
-                  widget.settingsService.setOpenFileLinksInPreview(true),
-                ),
-                onSelectRight: () => unawaited(
-                  widget.settingsService.setOpenFileLinksInPreview(false),
+              SettingsSegmentedControl<bool>(
+                value: settings.openFileLinksInPreview,
+                items: [
+                  (true, l10n.settingsBuiltInPreview),
+                  (false, l10n.settingsExternalEditor),
+                ],
+                onChanged: (inPreview) => unawaited(
+                  widget.settingsService.setOpenFileLinksInPreview(inPreview),
                 ),
               ),
             ],
@@ -1152,19 +1268,16 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                 ),
               ),
               const SizedBox(width: 12),
-              _SettingsSegmented(
-                leftLabel: l10n.settingsRendered,
-                rightLabel: l10n.settingsCodeAndDiff,
-                leftSelected:
+              SettingsSegmentedControl<bool>(
+                value:
                     settings.defaultMarkdownPreviewPluginId != 'code-editor',
-                onSelectLeft: () => unawaited(
+                items: [
+                  (true, l10n.settingsRendered),
+                  (false, l10n.settingsCodeAndDiff),
+                ],
+                onChanged: (rendered) => unawaited(
                   widget.settingsService.setDefaultMarkdownPreviewPluginId(
-                    'markdown',
-                  ),
-                ),
-                onSelectRight: () => unawaited(
-                  widget.settingsService.setDefaultMarkdownPreviewPluginId(
-                    'code-editor',
+                    rendered ? 'markdown' : 'code-editor',
                   ),
                 ),
               ),
@@ -1233,39 +1346,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                       ),
                     ),
                 ],
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 11,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: colors.bgCanvas,
-                    borderRadius: BorderRadius.circular(7),
-                    border: Border.all(
-                      color: colors.borderSubtle.withValues(alpha: 0.75),
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      Text(
-                        preset.label,
-                        style: PolyglotTypography.uiLabel(
-                          colors.textPrimary,
-                          size: 12,
-                          weight: FontWeight.w500,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Icon(
-                        PolyglotIcons.chevronDown,
-                        size: 13.5,
-                        color: colors.textMuted,
-                      ),
-                    ],
-                  ),
-                ),
+                child: _EditorDropdownTrigger(label: preset.label),
               ),
             ],
           ),
@@ -1377,10 +1458,8 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                 ),
               ),
               const SizedBox(width: 12),
-              Switch(
+              SettingsToggleSwitch(
                 value: settings.showImageThumbnails,
-                activeThumbColor: Colors.white,
-                activeTrackColor: colors.accentPrimary,
                 onChanged: (v) => unawaited(
                   widget.settingsService.setShowImageThumbnails(v),
                 ),
@@ -1864,24 +1943,45 @@ final class _CopyDiagnosticsButtonState extends State<_CopyDiagnosticsButton> {
   );
 }
 
-final class _TabButton extends StatefulWidget {
-  const _TabButton({
+final class _NavGroupLabel extends StatelessWidget {
+  const _NavGroupLabel(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(10, 4, 10, 5),
+    child: Text(
+      text,
+      style: PolyglotTypography.uiLabel(
+        context.colors.textMuted,
+        size: 9.5,
+        weight: FontWeight.w600,
+      ).copyWith(letterSpacing: 0.75),
+    ),
+  );
+}
+
+final class _NavRailItem extends StatefulWidget {
+  const _NavRailItem({
+    required this.icon,
     required this.label,
     required this.selected,
     required this.onTap,
     this.badgeCount,
   });
 
+  final IconData icon;
   final String label;
   final bool selected;
   final VoidCallback onTap;
   final int? badgeCount;
 
   @override
-  State<_TabButton> createState() => _TabButtonState();
+  State<_NavRailItem> createState() => _NavRailItemState();
 }
 
-final class _TabButtonState extends State<_TabButton> {
+final class _NavRailItemState extends State<_NavRailItem> {
   bool _hovered = false;
 
   @override
@@ -1896,38 +1996,124 @@ final class _TabButtonState extends State<_TabButton> {
         onTap: widget.onTap,
         child: AnimatedContainer(
           duration: PolyglotMotion.fast(context),
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+          height: 32,
+          margin: const EdgeInsets.only(bottom: 2),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
             color: widget.selected
                 ? colors.bgElevated
                 : _hovered
-                ? colors.bgSubtle.withValues(alpha: 0.7)
+                ? colors.bgHover.withValues(alpha: 0.75)
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(7),
           ),
           child: Row(
-            mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                widget.label,
-                style: PolyglotTypography.uiLabel(
-                  widget.selected ? colors.textPrimary : colors.textSecondary,
-                  size: 12.5,
-                  weight: widget.selected ? FontWeight.w500 : FontWeight.w400,
+              Icon(
+                widget.icon,
+                size: 14.5,
+                color: widget.selected
+                    ? colors.accentPrimary
+                    : (_hovered ? colors.textPrimary : colors.textMuted),
+              ),
+              const SizedBox(width: 8.5),
+              Expanded(
+                child: Text(
+                  widget.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    widget.selected
+                        ? colors.textPrimary
+                        : (_hovered
+                              ? colors.textPrimary
+                              : colors.textSecondary),
+                    size: 12.5,
+                    weight: widget.selected ? FontWeight.w600 : FontWeight.w400,
+                  ),
                 ),
               ),
               if (widget.badgeCount != null) ...[
                 const SizedBox(width: 6),
-                Text(
-                  '${widget.badgeCount}',
-                  style: PolyglotTypography.mono(
-                    colors.textMuted,
-                    size: 10.5,
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5.5,
+                    vertical: 1,
+                  ),
+                  decoration: BoxDecoration(
+                    color: widget.selected
+                        ? colors.bgAccentSubtle
+                        : colors.bgCanvas.withValues(alpha: 0.7),
+                    borderRadius: BorderRadius.circular(4.5),
+                  ),
+                  child: Text(
+                    '${widget.badgeCount}',
+                    style: PolyglotTypography.mono(
+                      widget.selected ? colors.accentPrimary : colors.textMuted,
+                      size: 10,
+                    ),
                   ),
                 ),
               ],
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _EditorDropdownTrigger extends StatefulWidget {
+  const _EditorDropdownTrigger({required this.label});
+
+  final String label;
+
+  @override
+  State<_EditorDropdownTrigger> createState() => _EditorDropdownTriggerState();
+}
+
+final class _EditorDropdownTriggerState extends State<_EditorDropdownTrigger> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: AnimatedContainer(
+        duration: PolyglotMotion.fast(context),
+        height: 30,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: _hovered ? colors.bgHover : colors.bgCanvas,
+          borderRadius: BorderRadius.circular(7),
+          border: Border.all(
+            color: _hovered
+                ? colors.borderStrong
+                : colors.borderSubtle.withValues(alpha: 0.8),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Text(
+              widget.label,
+              style: PolyglotTypography.uiLabel(
+                colors.textPrimary,
+                size: 12,
+                weight: FontWeight.w500,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Icon(
+              PolyglotIcons.chevronDown,
+              size: 13.5,
+              color: colors.textMuted,
+            ),
+          ],
         ),
       ),
     );
@@ -2061,91 +2247,6 @@ final class _QuietActionChipState extends State<_QuietActionChip> {
   }
 }
 
-final class _TonalToggleSwitch extends StatelessWidget {
-  const _TonalToggleSwitch({required this.value, required this.onChanged});
-
-  final bool value;
-  final ValueChanged<bool> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => onChanged(!value),
-        child: AnimatedContainer(
-          duration: PolyglotMotion.fast(context),
-          width: 36,
-          height: 20,
-          padding: const EdgeInsets.all(2.5),
-          decoration: BoxDecoration(
-            color: value ? colors.accentPrimary : colors.bgSubtle,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: AnimatedAlign(
-            duration: PolyglotMotion.fast(context),
-            curve: PolyglotMotion.easeOut,
-            alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-            child: Container(
-              width: 15,
-              height: 15,
-              decoration: BoxDecoration(
-                color: value ? Colors.white : colors.textMuted,
-                shape: BoxShape.circle,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-final class _CloseIconButton extends StatefulWidget {
-  const _CloseIconButton({required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  State<_CloseIconButton> createState() => _CloseIconButtonState();
-}
-
-final class _CloseIconButtonState extends State<_CloseIconButton> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: PolyglotMotion.fast(context),
-          width: 28,
-          height: 28,
-          decoration: BoxDecoration(
-            color: _hovered ? colors.bgElevated : Colors.transparent,
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: Center(
-            child: Icon(
-              PolyglotIcons.close,
-              size: 15,
-              color: _hovered ? colors.textPrimary : colors.textMuted,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 final class _DeleteIconButton extends StatefulWidget {
   const _DeleteIconButton({required this.onTap});
 
@@ -2189,131 +2290,6 @@ final class _DeleteIconButtonState extends State<_DeleteIconButton> {
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-final class _SegmentedChoice<T> extends StatelessWidget {
-  const _SegmentedChoice({
-    required this.value,
-    required this.items,
-    required this.onChanged,
-  });
-
-  final T value;
-  final List<(T, String)> items;
-  final ValueChanged<T> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return Container(
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: colors.bgSubtle,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final (itemValue, label) in items)
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => onChanged(itemValue),
-              child: MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: AnimatedContainer(
-                  duration: PolyglotMotion.fast(context),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 11,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: value == itemValue
-                        ? colors.bgCanvas
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    label,
-                    style: PolyglotTypography.uiLabel(
-                      value == itemValue
-                          ? colors.textPrimary
-                          : colors.textSecondary,
-                      size: 12,
-                      weight: value == itemValue
-                          ? FontWeight.w500
-                          : FontWeight.w400,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-final class _SettingsSegmented extends StatelessWidget {
-  const _SettingsSegmented({
-    required this.leftLabel,
-    required this.rightLabel,
-    required this.leftSelected,
-    required this.onSelectLeft,
-    required this.onSelectRight,
-  });
-
-  final String leftLabel;
-  final String rightLabel;
-  final bool leftSelected;
-  final VoidCallback onSelectLeft;
-  final VoidCallback onSelectRight;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return Container(
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: colors.bgCanvas,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final (label, selected, onTap) in [
-            (leftLabel, leftSelected, onSelectLeft),
-            (rightLabel, !leftSelected, onSelectRight),
-          ])
-            MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: onTap,
-                child: AnimatedContainer(
-                  duration: PolyglotMotion.fast(context),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: selected ? colors.bgElevated : Colors.transparent,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    label,
-                    style: PolyglotTypography.uiLabel(
-                      selected ? colors.textPrimary : colors.textSecondary,
-                      size: 11.5,
-                      weight: selected ? FontWeight.w500 : FontWeight.w400,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
       ),
     );
   }

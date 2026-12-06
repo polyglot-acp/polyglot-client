@@ -13,6 +13,7 @@ import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/polyglot_browser_mcp_server.dart';
 import 'package:polyglot/infra/polyglot_cu_mcp_server.dart';
 import 'package:polyglot/infra/process_runner.dart';
+import 'package:polyglot/infra/quick_prompt_bridge.dart';
 import 'package:polyglot/infra/quick_prompt_hotkey.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/built_in_browser_service.dart';
@@ -23,6 +24,7 @@ import 'package:polyglot/services/web_chip_live_service.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/design/web_chip_presets.dart';
 import 'package:polyglot/ui/design/web_chip_site_theme.dart';
+import 'package:polyglot/ui/features/quick_prompt/quick_prompt_panel_app.dart';
 import 'package:polyglot/ui/features/settings/browser_settings_tab.dart';
 import 'package:polyglot/ui/features/settings/computer_use_settings_tab.dart';
 import 'package:polyglot/ui/features/transcript/markdown_view.dart';
@@ -1350,10 +1352,42 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Polyglot Built-in Browser'), findsOneWidget);
+      expect(find.text('Polyglot Desktop Browser'), findsOneWidget);
       expect(find.text('Cross-Platform Computer Use'), findsOneWidget);
       expect(find.text('Windows UI Automation (UIA)'), findsOneWidget);
-      expect(find.text('Emergency Kill-Switch'), findsOneWidget);
+      expect(find.text('Emergency Stop'), findsOneWidget);
+      expect(find.byType(Switch), findsNothing);
+    });
+
+    testWidgets('QuickPromptPanelApp renders compact (168px) and expanded views cleanly', (
+      tester,
+    ) async {
+      expect(QuickPromptStatePayload.compactHeight, 168.0);
+      await tester.pumpWidget(
+        const SizedBox(
+          width: QuickPromptStatePayload.defaultWidth,
+          height: QuickPromptStatePayload.compactHeight,
+          child: QuickPromptPanelApp(
+            initialDraftText: 'Check PR #12 status',
+            initialState: QuickPromptStatePayload(
+              isDark: true,
+              accentId: 'supernova',
+              localeCode: 'en',
+              selectedAgentId: 'antigravity',
+              agents: [
+                QuickPromptAgentItem(id: 'antigravity', name: 'Antigravity'),
+                QuickPromptAgentItem(id: 'codex', name: 'Codex'),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Antigravity'), findsOneWidget);
+      expect(find.text('Send'), findsOneWidget);
+      expect(find.text('Enter'), findsOneWidget);
+      expect(find.text('Esc'), findsOneWidget);
     });
   });
 }

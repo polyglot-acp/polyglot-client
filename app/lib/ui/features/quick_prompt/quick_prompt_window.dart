@@ -31,7 +31,7 @@ import '../transcript/markdown_view.dart';
 /// OS drag-and-drop, and 1-key `Ctrl+Enter` / `⌘↵` expansion into the full
 /// Polyglot main window.
 final class QuickPromptWindow extends StatefulWidget {
-  static const double compactHeight = 250.0;
+  static const double compactHeight = 168.0;
   static const double expandedHeight = 470.0;
 
   /// Whether [state] already has live or historical content that warrants the
@@ -388,13 +388,41 @@ final class _QuickPromptWindowState extends State<QuickPromptWindow> {
         !isBusy &&
         (_inputController.text.trim().isNotEmpty || _attachments.isNotEmpty);
 
+    final dividerColor = colors.borderSubtle.withValues(alpha: 0.48);
+
+    Widget buildComposerField({required bool expanded}) => Focus(
+      onKeyEvent: _handleKeyEvent,
+      child: TextField(
+        controller: _inputController,
+        focusNode: _inputFocusNode,
+        minLines: 1,
+        maxLines: expanded ? 3 : 4,
+        keyboardType: TextInputType.multiline,
+        textInputAction: TextInputAction.newline,
+        style: PolyglotTypography.body(
+          colors.textPrimary,
+          size: expanded ? 13.5 : 14.5,
+        ).copyWith(height: 1.45),
+        decoration: InputDecoration(
+          isDense: true,
+          border: InputBorder.none,
+          contentPadding: EdgeInsets.zero,
+          hintText: l10n.quickPromptPlaceholder,
+          hintStyle: PolyglotTypography.body(
+            colors.textMuted,
+            size: expanded ? 13.5 : 14.5,
+          ).copyWith(height: 1.45),
+        ),
+      ),
+    );
+
     return Scaffold(
       backgroundColor: colors.bgCanvas,
       body: Container(
         decoration: BoxDecoration(
           color: colors.bgCanvas,
           border: Border.all(
-            color: colors.borderStrong.withValues(alpha: 0.75),
+            color: colors.borderStrong.withValues(alpha: 0.8),
           ),
         ),
         child: Column(
@@ -409,13 +437,9 @@ final class _QuickPromptWindowState extends State<QuickPromptWindow> {
               state: state,
               adapter: activeAdapter,
             ),
-            Divider(
-              height: 1,
-              thickness: 1,
-              color: colors.borderSubtle.withValues(alpha: 0.55),
-            ),
+            Divider(height: 1, thickness: 1, color: dividerColor),
 
-            // ── Inline live streaming response area ───────────────────────
+            // ── Inline live streaming response area or direct composer ───
             if (showResponsePane) ...[
               Expanded(
                 child: _buildResponseViewport(
@@ -426,146 +450,140 @@ final class _QuickPromptWindowState extends State<QuickPromptWindow> {
                   latestReply: latestReply,
                 ),
               ),
-              Divider(
-                height: 1,
-                thickness: 1,
-                color: colors.borderSubtle.withValues(alpha: 0.5),
+              Divider(height: 1, thickness: 1, color: dividerColor),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (_attachments.isNotEmpty) ...[
+                      ComposerAttachmentStrip(
+                        attachments: _attachments,
+                        onRemove: (id) => setState(
+                          () => _attachments.removeWhere((a) => a.id == id),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                    ],
+                    buildComposerField(expanded: true),
+                  ],
+                ),
               ),
             ] else
-              const Spacer(),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (_attachments.isNotEmpty) ...[
+                        ComposerAttachmentStrip(
+                          attachments: _attachments,
+                          onRemove: (id) => setState(
+                            () => _attachments.removeWhere((a) => a.id == id),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                      Expanded(child: buildComposerField(expanded: false)),
+                    ],
+                  ),
+                ),
+              ),
+            Divider(height: 1, thickness: 1, color: dividerColor),
 
-            // ── Prompt composer area ──────────────────────────────────────
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+            // ── Unified footer bar with keycaps & aligned action button ──
+            Container(
+              height: 42,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              color: colors.bgElevated.withValues(alpha: 0.78),
+              child: Row(
                 children: [
-                  if (_attachments.isNotEmpty)
-                    ComposerAttachmentStrip(
-                      attachments: _attachments,
-                      onRemove: (id) => setState(
-                        () => _attachments.removeWhere((a) => a.id == id),
+                  Expanded(
+                    child: Text(
+                      l10n.quickPromptFooterHint(
+                        DefaultShortcuts.expandQuickPrompt.platformLabel,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 11,
+                        weight: FontWeight.w400,
                       ),
                     ),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Expanded(
-                        child: Focus(
-                          onKeyEvent: _handleKeyEvent,
-                          child: TextField(
-                            controller: _inputController,
-                            focusNode: _inputFocusNode,
-                            minLines: showResponsePane ? 1 : 2,
-                            maxLines: 5,
-                            keyboardType: TextInputType.multiline,
-                            textInputAction: TextInputAction.newline,
-                            style: PolyglotTypography.body(
-                              colors.textPrimary,
-                              size: 14,
-                            ),
-                            decoration: InputDecoration(
-                              isDense: true,
-                              border: InputBorder.none,
-                              contentPadding: const EdgeInsets.symmetric(
-                                vertical: 4,
-                              ),
-                              hintText: l10n.quickPromptPlaceholder,
-                              hintStyle: PolyglotTypography.body(
-                                colors.textMuted,
-                                size: 14,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      if (isBusy)
-                        PolyglotChip(
-                          onTap: () => target?.cancelTurn(),
-                          backgroundColor: colors.statusDanger.withValues(
-                            alpha: context.isDark ? 0.18 : 0.12,
-                          ),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 6,
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                PolyglotIcons.stop,
-                                size: 13,
-                                color: colors.statusDanger,
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                l10n.commonStop,
-                                style: PolyglotTypography.uiLabel(
-                                  colors.statusDanger,
-                                  size: 11.5,
-                                  weight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        )
-                      else
-                        PolyglotChip(
-                          onTap: canSend ? () => unawaited(_submit()) : null,
-                          backgroundColor: canSend
-                              ? colors.accentPrimary
-                              : colors.bgHover,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 11,
-                            vertical: 6,
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                PolyglotIcons.send,
-                                size: 13,
-                                color: canSend
-                                    ? colors.accentOnPrimary
-                                    : colors.textMuted,
-                              ),
-                              const SizedBox(width: 5),
-                              Text(
-                                l10n.commonSend,
-                                style: PolyglotTypography.uiLabel(
-                                  canSend
-                                      ? colors.accentOnPrimary
-                                      : colors.textMuted,
-                                  size: 11.5,
-                                  weight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                    ],
                   ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          l10n.quickPromptFooterHint(
-                            DefaultShortcuts.expandQuickPrompt.platformLabel,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: PolyglotTypography.uiLabel(
-                            colors.textMuted,
-                            size: 10.5,
-                            weight: FontWeight.w400,
-                          ),
-                        ),
+                  const SizedBox(width: 10),
+                  if (isBusy)
+                    PolyglotChip(
+                      onTap: () => target?.cancelTurn(),
+                      borderRadius: 7,
+                      backgroundColor: colors.statusDanger.withValues(
+                        alpha: context.isDark ? 0.18 : 0.12,
                       ),
-                    ],
-                  ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            PolyglotIcons.stop,
+                            size: 13,
+                            color: colors.statusDanger,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            l10n.commonStop,
+                            style: PolyglotTypography.uiLabel(
+                              colors.statusDanger,
+                              size: 11.5,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    PolyglotChip(
+                      onTap: canSend ? () => unawaited(_submit()) : null,
+                      borderRadius: 7,
+                      backgroundColor: canSend
+                          ? colors.accentPrimary
+                          : colors.bgCanvas,
+                      borderColor: canSend
+                          ? colors.accentPrimary
+                          : colors.borderSubtle,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 5,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            PolyglotIcons.send,
+                            size: 13,
+                            color: canSend
+                                ? colors.accentOnPrimary
+                                : colors.textMuted,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            l10n.commonSend,
+                            style: PolyglotTypography.uiLabel(
+                              canSend
+                                  ? colors.accentOnPrimary
+                                  : colors.textMuted,
+                              size: 11.5,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -603,139 +621,152 @@ final class _QuickPromptWindowState extends State<QuickPromptWindow> {
               weight: FontWeight.w600,
             ),
           ),
-          const SizedBox(width: 10),
-          // Target session switcher pill
-          Flexible(
-            child: PopupMenuButton<String>(
-              tooltip: l10n.quickPromptSwitchTargetTooltip,
-              onSelected: (choice) {
-                setState(() {
-                  if (choice == '__new_general__') {
-                    _targetSessionId = null;
-                    _hasSubmittedInSession = false;
-                  } else {
-                    _targetSessionId = choice;
-                  }
-                });
-                _inputFocusNode.requestFocus();
-              },
-              itemBuilder: (context) {
-                final sessions = widget.sessionManager.sessions.take(6);
-                return <PopupMenuEntry<String>>[
-                  PopupMenuItem<String>(
-                    value: '__new_general__',
-                    child: Text(l10n.quickPromptTargetNewGeneral),
-                  ),
-                  if (sessions.isNotEmpty) const PopupMenuDivider(),
-                  for (final s in sessions)
-                    PopupMenuItem<String>(
-                      value: s.state.id,
-                      child: Text(
-                        s.state.title?.trim().isNotEmpty == true
-                            ? s.state.title!.trim()
-                            : l10n.newSession,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                ];
-              },
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 3.5,
-                ),
-                decoration: BoxDecoration(
-                  color: colors.bgElevated,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (state != null) ...[
-                      StatusDot(
-                        color: state.isBusy
-                            ? colors.accentPrimary
-                            : colors.statusOk,
-                        size: 5.5,
-                        pulsing: state.isBusy,
-                      ),
-                      const SizedBox(width: 6),
-                    ],
-                    Flexible(
-                      child: Text(
-                        targetLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: PolyglotTypography.uiLabel(
-                          colors.textSecondary,
-                          size: 11.5,
+          const SizedBox(width: 8),
+          Expanded(
+            child: Row(
+              children: [
+                // Target session switcher pill
+                Flexible(
+                  child: PopupMenuButton<String>(
+                    tooltip: l10n.quickPromptSwitchTargetTooltip,
+                    onSelected: (choice) {
+                      setState(() {
+                        if (choice == '__new_general__') {
+                          _targetSessionId = null;
+                          _hasSubmittedInSession = false;
+                        } else {
+                          _targetSessionId = choice;
+                        }
+                      });
+                      _inputFocusNode.requestFocus();
+                    },
+                    itemBuilder: (context) {
+                      final sessions = widget.sessionManager.sessions.take(6);
+                      return <PopupMenuEntry<String>>[
+                        PopupMenuItem<String>(
+                          value: '__new_general__',
+                          child: Text(l10n.quickPromptTargetNewGeneral),
+                        ),
+                        if (sessions.isNotEmpty) const PopupMenuDivider(),
+                        for (final s in sessions)
+                          PopupMenuItem<String>(
+                            value: s.state.id,
+                            child: Text(
+                              s.state.title?.trim().isNotEmpty == true
+                                  ? s.state.title!.trim()
+                                  : l10n.newSession,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ];
+                    },
+                    child: Container(
+                      height: 26,
+                      padding: const EdgeInsets.symmetric(horizontal: 8.5),
+                      decoration: BoxDecoration(
+                        color: colors.bgCanvas,
+                        borderRadius: BorderRadius.circular(6.5),
+                        border: Border.all(
+                          color: colors.borderSubtle.withValues(alpha: 0.78),
                         ),
                       ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          StatusDot(
+                            color: state != null
+                                ? (state.isBusy
+                                      ? colors.accentPrimary
+                                      : colors.statusOk)
+                                : colors.accentPrimary,
+                            size: 6,
+                            pulsing: state?.isBusy ?? false,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              targetLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: PolyglotTypography.uiLabel(
+                                colors.textSecondary,
+                                size: 11.5,
+                                weight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            size: 13.5,
+                            color: colors.textMuted,
+                          ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(width: 4),
-                    Icon(
-                      Icons.keyboard_arrow_down_rounded,
-                      size: 13.5,
-                      color: colors.textMuted,
-                    ),
-                  ],
+                  ),
                 ),
-              ),
+                const SizedBox(width: 6),
+                // Provider indicator (switchable when starting a new General thread)
+                PopupMenuButton<String>(
+                  enabled: target == null,
+                  onSelected: (agentId) {
+                    setState(() => _selectedAgentId = agentId);
+                    unawaited(widget.settingsService.setDefaultAgentId(agentId));
+                  },
+                  itemBuilder: (context) => [
+                    for (final item in widget.agentRegistry.adapters)
+                      PopupMenuItem<String>(
+                        value: item.id,
+                        child: Row(
+                          children: [
+                            ProviderIcon(
+                              kind: item.providerKind,
+                              size: 13,
+                              branded: true,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(item.name),
+                          ],
+                        ),
+                      ),
+                  ],
+                  child: Container(
+                    height: 26,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    decoration: BoxDecoration(
+                      color: colors.bgCanvas,
+                      borderRadius: BorderRadius.circular(6.5),
+                      border: Border.all(
+                        color: colors.borderSubtle.withValues(alpha: 0.78),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ProviderIcon(
+                          kind: adapter.providerKind,
+                          size: 12.5,
+                          branded: true,
+                        ),
+                        const SizedBox(width: 5.5),
+                        Text(
+                          adapter.name,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textSecondary,
+                            size: 11.5,
+                            weight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           const SizedBox(width: 8),
-          // Provider indicator (switchable when starting a new General thread)
-          PopupMenuButton<String>(
-            enabled: target == null,
-            onSelected: (agentId) {
-              setState(() => _selectedAgentId = agentId);
-              unawaited(widget.settingsService.setDefaultAgentId(agentId));
-            },
-            itemBuilder: (context) => [
-              for (final item in widget.agentRegistry.adapters)
-                PopupMenuItem<String>(
-                  value: item.id,
-                  child: Row(
-                    children: [
-                      ProviderIcon(
-                        kind: item.providerKind,
-                        size: 13,
-                        branded: true,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(item.name),
-                    ],
-                  ),
-                ),
-            ],
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3.5),
-              decoration: BoxDecoration(
-                color: colors.bgElevated,
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ProviderIcon(
-                    kind: adapter.providerKind,
-                    size: 12.5,
-                    branded: true,
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    adapter.name,
-                    style: PolyglotTypography.uiLabel(
-                      colors.textSecondary,
-                      size: 11,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(width: 6),
           PolyglotIconButton(
             icon: Icons.open_in_full_rounded,
             tooltip: l10n.quickPromptExpandMain,

@@ -748,7 +748,7 @@ final class _SkillCard extends StatelessWidget {
   }
 }
 
-final class _SourceTogglePill extends StatelessWidget {
+final class _SourceTogglePill extends StatefulWidget {
   const _SourceTogglePill({
     required this.label,
     required this.enabled,
@@ -760,37 +760,57 @@ final class _SourceTogglePill extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
+  State<_SourceTogglePill> createState() => _SourceTogglePillState();
+}
+
+final class _SourceTogglePillState extends State<_SourceTogglePill> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
     final colors = context.colors;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: PolyglotMotion.fast(context),
+          height: 26,
+          padding: const EdgeInsets.symmetric(horizontal: 9),
           decoration: BoxDecoration(
-            color: enabled ? colors.bgElevated : colors.bgCanvas.withValues(alpha: 0.5),
+            color: _hovered
+                ? colors.bgHover
+                : (widget.enabled
+                      ? colors.bgElevated
+                      : colors.bgCanvas.withValues(alpha: 0.5)),
             borderRadius: BorderRadius.circular(6),
             border: Border.all(
-              color: enabled
+              color: widget.enabled
                   ? colors.accentPrimary.withValues(alpha: 0.45)
-                  : colors.borderSubtle.withValues(alpha: 0.6),
+                  : (_hovered
+                        ? colors.borderStrong
+                        : colors.borderSubtle.withValues(alpha: 0.65)),
             ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               StatusDot(
-                color: enabled ? colors.statusOk : colors.textMuted,
+                color: widget.enabled ? colors.statusOk : colors.textMuted,
                 size: 6,
               ),
               const SizedBox(width: 6),
               Text(
-                label,
+                widget.label,
                 style: PolyglotTypography.uiLabel(
-                  enabled ? colors.textPrimary : colors.textMuted,
-                  size: 11,
-                  weight: enabled ? FontWeight.w500 : FontWeight.w400,
+                  widget.enabled || _hovered
+                      ? colors.textPrimary
+                      : colors.textMuted,
+                  size: 11.5,
+                  weight: widget.enabled ? FontWeight.w500 : FontWeight.w400,
                 ),
               ),
             ],
@@ -801,7 +821,7 @@ final class _SourceTogglePill extends StatelessWidget {
   }
 }
 
-final class _ScopePill extends StatelessWidget {
+final class _ScopePill extends StatefulWidget {
   const _ScopePill({
     required this.label,
     required this.selected,
@@ -813,24 +833,46 @@ final class _ScopePill extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
+  State<_ScopePill> createState() => _ScopePillState();
+}
+
+final class _ScopePillState extends State<_ScopePill> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
     final colors = context.colors;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: PolyglotMotion.fast(context),
+          height: 26,
+          padding: const EdgeInsets.symmetric(horizontal: 9),
+          alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: selected ? colors.bgAccentSubtle : colors.bgCanvas,
-            borderRadius: BorderRadius.circular(5),
+            color: widget.selected
+                ? colors.bgAccentSubtle
+                : (_hovered ? colors.bgHover : colors.bgCanvas),
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(
+              color: widget.selected
+                  ? colors.accentPrimary.withValues(alpha: 0.45)
+                  : colors.borderSubtle.withValues(alpha: 0.65),
+            ),
           ),
           child: Text(
-            label,
+            widget.label,
             style: PolyglotTypography.uiLabel(
-              selected ? colors.accentPrimary : colors.textMuted,
-              size: 10.5,
-              weight: selected ? FontWeight.w600 : FontWeight.w500,
+              widget.selected
+                  ? colors.accentPrimary
+                  : (_hovered ? colors.textPrimary : colors.textMuted),
+              size: 11,
+              weight: widget.selected ? FontWeight.w600 : FontWeight.w500,
             ),
           ),
         ),
