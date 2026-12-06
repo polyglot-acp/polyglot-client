@@ -109,3 +109,9 @@ Markdown / ToolCall SOURCES Chip (e.g. GitHub PR #5, Linear ENG-412, Figma Frame
 2. **`M4-I` Phase 2 (Interactive Live Website Chips):** Builds directly on `M4-J`'s persistent session + opt-in CLI/API connectors (`GitHub`, `Linear`, `Figma`, `Jira`, `Notion`, `YouTube`, `arXiv`).
 3. **`M4-J` Phase 2 (Live Chrome `--autoConnect` / Edge CDP Attachment + Optional Companion MV3 Extension):** Adds zero-relogin reuse of active Edge/Chrome auth sessions.
 4. **`M4-K` (Cross-Platform Computer Use Sidecars + Guided Windows/macOS Elevated Access Wizard + Safety Kill-Switch):** Ships Tier 1 (instant user-space UIA/AX + capture + input) first, followed by Tier 2 guided elevated `uiAccess` (Windows) and persistent-signing TCC tooling (macOS).
+
+---
+
+## 4. Post-PR #7 Follow-Up Hardening
+
+For the exact disposition of intentional PR `#7` trade-offs vs. concrete follow-up PRs (Windows Tier-2 `uiAccess` dispatch, OS-global kill-switch & click-through border overlay, optional inline `ContextPanel` browser, zero-Rust persistent sidecars, and v1.1 MV3 Native Messaging), see [m4-jk-hardening-and-followups.md](m4-jk-hardening-and-followups.md).
