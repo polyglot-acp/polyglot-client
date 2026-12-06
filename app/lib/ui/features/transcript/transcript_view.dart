@@ -19,10 +19,12 @@ import '../../../session/goal_format.dart';
 import '../../../session/session_controller.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/file_icon_theme.dart';
+import '../../design/glow_layer.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
 import '../../design/provider_icon.dart';
+import '../../design/web_chip_presets.dart';
 import '../approval/approval_bar.dart';
 import '../composer/composer_bar.dart';
 import '../preview/image_lightbox_dialog.dart';
@@ -107,17 +109,38 @@ final class TranscriptView extends StatefulWidget {
 }
 
 final class _TranscriptViewState extends State<TranscriptView> {
+  /// Threads longer than this threshold mount with a bottom-anchored
+  /// `CustomScrollView(center: _centerKey, anchor: 1.0)` so opening a 10,000-
+  /// message session builds only the ~15 visible tail entries in O(1) instead
+  /// of linearly laying out all 10,000 variable-height entries to reach the
+  /// bottom. Shorter threads remain top-aligned (`anchor: 0.0`).
+  static const int _bottomAnchorThreshold = 40;
+
   final ScrollController _scrollController = ScrollController();
+  final GlobalKey _centerKey = GlobalKey(debugLabel: 'transcript-center');
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode(debugLabel: 'transcript-search');
   final Map<String, GlobalKey> _entryKeys = <String, GlobalKey>{};
-  final Set<String> _knownEntryIds = <String>{};
+  int _knownUpToIndex = 0;
+  final Set<String> _revealedDynamicIds = <String>{};
   List<InThreadMatch> _searchMatches = const [];
   int _activeMatchIndex = 0;
   int _lastEntryCount = 0;
+  bool _bottomAnchored = false;
+  int _anchorIndex = 0;
   bool _pinnedToBottom = true;
   bool _scrollScheduled = false;
   int _programmaticScrollCount = 0;
+
+  void _resetAnchorFor(int entryCount) {
+    if (entryCount > _bottomAnchorThreshold) {
+      _bottomAnchored = true;
+      _anchorIndex = entryCount;
+    } else {
+      _bottomAnchored = false;
+      _anchorIndex = 0;
+    }
+  }
 
   GlobalKey _keyForEntry(String entryId) => _entryKeys.putIfAbsent(
     entryId,
@@ -129,7 +152,8 @@ final class _TranscriptViewState extends State<TranscriptView> {
     super.initState();
     final entries = widget.controller.state.entries;
     _lastEntryCount = entries.length;
-    _knownEntryIds.addAll(entries.map((e) => e.id));
+    _knownUpToIndex = entries.length;
+    _resetAnchorFor(entries.length);
     widget.controller.addListener(_onSessionChanged);
     if (widget.isSearchOpen) {
       _applyIncomingSearchRequest(focusField: true);
@@ -147,10 +171,18 @@ final class _TranscriptViewState extends State<TranscriptView> {
       final entries = widget.controller.state.entries;
       _lastEntryCount = entries.length;
       _entryKeys.clear();
-      _knownEntryIds
-        ..clear()
-        ..addAll(entries.map((e) => e.id));
+      _knownUpToIndex = entries.length;
+      _revealedDynamicIds.clear();
+      _resetAnchorFor(entries.length);
       _pinnedToBottom = !widget.isSearchOpen;
+      if (_scrollController.hasClients) {
+        _programmaticScrollCount++;
+        try {
+          _scrollController.jumpTo(0.0);
+        } finally {
+          _programmaticScrollCount = math.max(0, _programmaticScrollCount - 1);
+        }
+      }
       if (widget.isSearchOpen) {
         _applyIncomingSearchRequest(focusField: true);
       } else if (entries.isNotEmpty) {
@@ -174,6 +206,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
     } else if (closedSearch) {
       _searchMatches = const [];
       _activeMatchIndex = 0;
+      _entryKeys.clear();
     }
   }
 
@@ -223,6 +256,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
     }
     _searchMatches = matches;
     _activeMatchIndex = nextIndex;
+    _entryKeys.clear();
     if (scrollToActive && matches.isNotEmpty) {
       _pinnedToBottom = false;
       final target = matches[nextIndex];
@@ -277,15 +311,30 @@ final class _TranscriptViewState extends State<TranscriptView> {
     if (!_scrollController.hasClients) return;
     final entries = widget.controller.state.entries;
     if (entries.isEmpty) return;
-    final maxExtent = _scrollController.position.maxScrollExtent;
-    final ratio = entries.length <= 1
-        ? 0.0
-        : (match.entryIndex / (entries.length - 1)).clamp(0.0, 1.0);
-    _programmaticScrollCount++;
-    try {
-      _scrollController.jumpTo(maxExtent * ratio);
-    } finally {
-      _programmaticScrollCount = math.max(0, _programmaticScrollCount - 1);
+    if (_bottomAnchored || entries.length > _bottomAnchorThreshold) {
+      // O(1) viewport re-anchor: places the matched entry at the anchor seam
+      // without linearly laying out thousands of intermediate entries.
+      setState(() {
+        _bottomAnchored = true;
+        _anchorIndex = (match.entryIndex + 1).clamp(1, entries.length);
+      });
+      _programmaticScrollCount++;
+      try {
+        _scrollController.jumpTo(0.0);
+      } finally {
+        _programmaticScrollCount = math.max(0, _programmaticScrollCount - 1);
+      }
+    } else {
+      final maxExtent = _scrollController.position.maxScrollExtent;
+      final ratio = entries.length <= 1
+          ? 0.0
+          : (match.entryIndex / (entries.length - 1)).clamp(0.0, 1.0);
+      _programmaticScrollCount++;
+      try {
+        _scrollController.jumpTo(maxExtent * ratio);
+      } finally {
+        _programmaticScrollCount = math.max(0, _programmaticScrollCount - 1);
+      }
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -396,11 +445,19 @@ final class _TranscriptViewState extends State<TranscriptView> {
     if (_lastEntryCount == 0 && count > 2) {
       // Bulk history hydration (e.g. restored session loaded asynchronously)
       // opens directly at the latest turn without replaying reveal animations.
-      _knownEntryIds.addAll(entries.map((e) => e.id));
+      _knownUpToIndex = count;
+      _revealedDynamicIds.clear();
+      _resetAnchorFor(count);
       _lastEntryCount = count;
       _pinnedToBottom = true;
       _scheduleJumpToBottom();
       return;
+    }
+    if (count < _knownUpToIndex) {
+      _knownUpToIndex = count;
+    }
+    if (_anchorIndex > count) {
+      _anchorIndex = count;
     }
 
     final hasNewEntry = count > _lastEntryCount;
@@ -448,6 +505,126 @@ final class _TranscriptViewState extends State<TranscriptView> {
             ? _searchMatches.map((m) => m.entryId).toSet()
             : const <String>{};
 
+        final effectiveAnchor = _bottomAnchored
+            ? _anchorIndex.clamp(0, entries.length)
+            : 0;
+        final totalItemCount =
+            entries.length +
+            (error != null ? 1 : 0) +
+            (state.isBusy ? 1 : 0);
+        final bottomItemCount = totalItemCount - effectiveAnchor;
+        final topPadding = widget.isSearchOpen ? 62.0 : 26.0;
+
+        Widget buildRow(BuildContext context, int index) {
+          Widget item;
+          Key revealKey;
+          var shouldReveal = true;
+          String? revealEntryId;
+          var isUserPrompt = false;
+          if (index < entries.length) {
+            final entry = entries[index];
+            isUserPrompt = entry is UserPromptEntry;
+            item = _buildEntry(
+              state,
+              entries,
+              index,
+              entry,
+              state.workspacePath,
+              isSessionBusy: state.isBusy,
+              activeGoal: state.activeGoal,
+            );
+            final isActiveMatch = activeMatchedEntryId == entry.id;
+            final isMatched = matchedEntryIds.contains(entry.id);
+            if (isMatched) {
+              item = AnimatedContainer(
+                duration: PolyglotMotion.fast(context),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                decoration: BoxDecoration(
+                  color: colors.accentPrimary.withValues(
+                    alpha: isActiveMatch ? 0.08 : 0.03,
+                  ),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: colors.accentPrimary.withValues(
+                      alpha: isActiveMatch ? 0.65 : 0.25,
+                    ),
+                  ),
+                ),
+                child: item,
+              );
+              // Only attach a GlobalKey to matched entries while in-thread
+              // search is active (0 GlobalKeys during normal 10k-row scrolling
+              // & streaming).
+              item = KeyedSubtree(key: _keyForEntry(entry.id), child: item);
+            }
+            revealKey = ValueKey<String>('entry-${entry.id}');
+            shouldReveal =
+                index >= _knownUpToIndex &&
+                !_revealedDynamicIds.contains(entry.id);
+            revealEntryId = entry.id;
+          } else if (state.isBusy && index == entries.length) {
+            item = _StreamingIndicator(
+              isConnecting: state.status == SessionStatus.connecting,
+              isGoalRun:
+                  _isActiveTurnGoalRun(entries) ||
+                  state.activeGoal?.status == GoalStatus.active,
+              activeGoal: state.activeGoal,
+              recoveryNotice: state.recoveryNotice,
+            );
+            revealKey = const ValueKey<String>('__streaming__');
+          } else {
+            item = _ErrorBanner(
+              error: error!,
+              loginCommand:
+                  widget.controller.profile.loginCommandHint ??
+                  widget.controller.profile.command,
+              showLogButton: widget.showLogButton,
+              onSignIn: widget.onAuthenticateAgent,
+              onRetry: widget.onRetryConnect,
+              onOpenLog: widget.onOpenLog,
+              onCopyDiagnostics: widget.onCopyDiagnostics,
+            );
+            revealKey = const ValueKey<String>('__error__');
+          }
+          final activeController = widget.controller;
+          final entryIdToMark = revealEntryId;
+          final rowChild = shouldReveal
+              ? _EntryReveal(
+                  key: revealKey,
+                  onDisposed: entryIdToMark != null
+                      ? () {
+                          if (widget.controller == activeController) {
+                            _revealedDynamicIds.add(entryIdToMark);
+                            if (_revealedDynamicIds.length > 128) {
+                              _knownUpToIndex = math.max(
+                                _knownUpToIndex,
+                                widget.controller.state.entries.length,
+                              );
+                              _revealedDynamicIds.clear();
+                            }
+                          }
+                        }
+                      : null,
+                  child: item,
+                )
+              : item;
+          return Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 740),
+              child: SizedBox(
+                width: double.infinity,
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    top: (index > 0 && isUserPrompt) ? 10 : 0,
+                    bottom: isUserPrompt ? 18 : 16,
+                  ),
+                  child: rowChild,
+                ),
+              ),
+            ),
+          );
+        }
+
         final body = Column(
           children: [
             Expanded(
@@ -459,134 +636,49 @@ final class _TranscriptViewState extends State<TranscriptView> {
                     child: NotificationListener<ScrollNotification>(
                       onNotification: _onScrollNotification,
                       child: SelectionArea(
-                        child: ListView.builder(
+                        child: CustomScrollView(
                           controller: _scrollController,
-                          padding: EdgeInsets.fromLTRB(
-                            32,
-                            widget.isSearchOpen ? 62 : 26,
-                            32,
-                            24,
+                          center: _bottomAnchored ? _centerKey : null,
+                          anchor: _bottomAnchored ? 1.0 : 0.0,
+                          scrollCacheExtent: const ScrollCacheExtent.pixels(
+                            600,
                           ),
-                          itemCount:
-                              entries.length +
-                              (error != null ? 1 : 0) +
-                              (state.isBusy ? 1 : 0),
-                          itemBuilder: (context, index) {
-                            Widget item;
-                            Key revealKey;
-                            var shouldReveal = true;
-                            String? revealEntryId;
-                            var isUserPrompt = false;
-                            if (index < entries.length) {
-                              final entry = entries[index];
-                              isUserPrompt = entry is UserPromptEntry;
-                              item = _buildEntry(
-                                entries,
-                                index,
-                                entry,
-                                state.workspacePath,
-                                isSessionBusy: state.isBusy,
-                                activeGoal: state.activeGoal,
-                              );
-                              final isActiveMatch =
-                                  activeMatchedEntryId == entry.id;
-                              final isMatched = matchedEntryIds.contains(
-                                entry.id,
-                              );
-                              if (isMatched) {
-                                item = AnimatedContainer(
-                                  duration: PolyglotMotion.fast(context),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 6,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: colors.accentPrimary.withValues(
-                                      alpha: isActiveMatch ? 0.08 : 0.03,
-                                    ),
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(
-                                      color: colors.accentPrimary.withValues(
-                                        alpha: isActiveMatch ? 0.65 : 0.25,
-                                      ),
-                                    ),
-                                  ),
-                                  child: item,
-                                );
-                              }
-                              item = KeyedSubtree(
-                                key: _keyForEntry(entry.id),
-                                child: item,
-                              );
-                              revealKey = ValueKey<String>('entry-${entry.id}');
-                              shouldReveal = !_knownEntryIds.contains(entry.id);
-                              revealEntryId = entry.id;
-                            } else if (state.isBusy &&
-                                index == entries.length) {
-                              item = _StreamingIndicator(
-                                isConnecting:
-                                    state.status == SessionStatus.connecting,
-                                isGoalRun:
-                                    _isActiveTurnGoalRun(entries) ||
-                                    state.activeGoal?.status ==
-                                        GoalStatus.active,
-                                activeGoal: state.activeGoal,
-                                recoveryNotice: state.recoveryNotice,
-                              );
-                              revealKey = const ValueKey<String>(
-                                '__streaming__',
-                              );
-                            } else {
-                              item = _ErrorBanner(
-                                error: error!,
-                                loginCommand:
-                                    widget
-                                        .controller
-                                        .profile
-                                        .loginCommandHint ??
-                                    widget.controller.profile.command,
-                                showLogButton: widget.showLogButton,
-                                onSignIn: widget.onAuthenticateAgent,
-                                onRetry: widget.onRetryConnect,
-                                onOpenLog: widget.onOpenLog,
-                                onCopyDiagnostics: widget.onCopyDiagnostics,
-                              );
-                              revealKey = const ValueKey<String>('__error__');
-                            }
-                            final activeController = widget.controller;
-                            final entryIdToMark = revealEntryId;
-                            final rowChild = shouldReveal
-                                ? _EntryReveal(
-                                    key: revealKey,
-                                    onDisposed: entryIdToMark != null
-                                        ? () {
-                                            if (widget.controller ==
-                                                activeController) {
-                                              _knownEntryIds.add(entryIdToMark);
-                                            }
-                                          }
-                                        : null,
-                                    child: item,
-                                  )
-                                : item;
-                            return Center(
-                              child: ConstrainedBox(
-                                constraints: const BoxConstraints(
-                                  maxWidth: 740,
+                          slivers: [
+                            if (_bottomAnchored && effectiveAnchor > 0)
+                              SliverPadding(
+                                padding: EdgeInsets.fromLTRB(
+                                  32,
+                                  topPadding,
+                                  32,
+                                  0,
                                 ),
-                                child: SizedBox(
-                                  width: double.infinity,
-                                  child: Padding(
-                                    padding: EdgeInsets.only(
-                                      top: (index > 0 && isUserPrompt) ? 10 : 0,
-                                      bottom: isUserPrompt ? 18 : 16,
-                                    ),
-                                    child: rowChild,
+                                sliver: SliverList.builder(
+                                  itemCount: effectiveAnchor,
+                                  itemBuilder: (context, revIdx) => buildRow(
+                                    context,
+                                    effectiveAnchor - 1 - revIdx,
                                   ),
                                 ),
                               ),
-                            );
-                          },
+                            SliverPadding(
+                              key: _bottomAnchored ? _centerKey : null,
+                              padding: EdgeInsets.fromLTRB(
+                                32,
+                                (_bottomAnchored && effectiveAnchor > 0)
+                                    ? 0
+                                    : topPadding,
+                                32,
+                                24,
+                              ),
+                              sliver: SliverList.builder(
+                                itemCount: bottomItemCount,
+                                itemBuilder: (context, offsetIdx) => buildRow(
+                                  context,
+                                  effectiveAnchor + offsetIdx,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -841,6 +933,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
   }
 
   Widget _buildEntry(
+    SessionSnapshot state,
     List<TranscriptEntry> entries,
     int index,
     TranscriptEntry entry,
@@ -863,6 +956,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       entry: thought,
     ),
     final AssistantMessageEntry message => _buildAssistantMessage(
+      state,
       entries,
       index,
       message,
@@ -891,6 +985,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
   /// Shows a quiet provider + model tag ONLY when this turn's model/provider
   /// differs from the previous assistant turn (zero noise on single-model threads).
   Widget _buildAssistantMessage(
+    SessionSnapshot state,
     List<TranscriptEntry> entries,
     int index,
     AssistantMessageEntry message,
@@ -918,20 +1013,10 @@ final class _TranscriptViewState extends State<TranscriptView> {
 
     // In a multi-provider / multi-model relay thread, also label the initial
     // assistant turn so every participating provider's contribution is clear
-    // (single-model threads remain completely headerless).
+    // (single-model threads remain completely headerless). Uses snapshot-level
+    // Expando memoization so index 0/1 never rescans 10k entries on scroll.
     final isFirstInMultiModelThread =
-        prevAgentId == null &&
-        entries.any(
-          (e) =>
-              e is ProviderHandoffEntry ||
-              (e is AssistantMessageEntry &&
-                  e.id != message.id &&
-                  e.agentId != null &&
-                  (e.agentId != message.agentId ||
-                      (e.modelId != null &&
-                          message.modelId != null &&
-                          e.modelId != message.modelId))),
-        );
+        prevAgentId == null && state.isMultiModelThread;
 
     var hasLaterAssistantInTurn = false;
     var hasNextTurn = false;
@@ -971,11 +1056,10 @@ final class _TranscriptViewState extends State<TranscriptView> {
                 _isActiveTurnGoalRun(entries)
             ? GoalOutcome.completed
             : null);
-    final md = PolyglotMarkdownView(
+    final md = _MemoizedMarkdownBody(
       key: ValueKey<String>(message.id),
       data: message.text,
       isStreaming: message.isStreaming,
-      selectable: false,
       workspacePath: workspacePath,
       onOpenFileLink: widget.onOpenFileLink,
       onOpenImage: (urlOrPath) => _openImageTarget(
@@ -990,7 +1074,11 @@ final class _TranscriptViewState extends State<TranscriptView> {
             usage: message.turnUsage,
             durationMs: message.turnDurationMs,
             modelLabel: showProviderHeader ? null : message.modelLabel,
-            copyText: _collectTurnAssistantText(entries, index),
+            hasCopyableText: message.text.trim().isNotEmpty,
+            buildCopyText: () => _collectTurnAssistantText(
+              widget.controller.state.entries,
+              index,
+            ),
           )
         : null;
     final body = (goalOutcome == null && footer == null)
@@ -1246,9 +1334,105 @@ String _formatTurnDuration(int ms) {
   return remMinutes == 0 ? '${hours}h' : '${hours}h ${remMinutes}m';
 }
 
+final class _MemoizedMarkdownBody extends StatefulWidget {
+  const _MemoizedMarkdownBody({
+    super.key,
+    required this.data,
+    required this.isStreaming,
+    required this.workspacePath,
+    this.onOpenFileLink,
+    this.onOpenImage,
+  });
+
+  final String data;
+  final bool isStreaming;
+  final String workspacePath;
+  final ValueChanged<FileLinkTarget>? onOpenFileLink;
+  final ValueChanged<String>? onOpenImage;
+
+  @override
+  State<_MemoizedMarkdownBody> createState() => _MemoizedMarkdownBodyState();
+}
+
+final class _MemoizedMarkdownBodyState extends State<_MemoizedMarkdownBody> {
+  Widget? _cachedChild;
+  String? _cachedData;
+  String? _cachedWorkspacePath;
+  bool? _cachedIsDark;
+  int? _cachedAccentArgb;
+  int? _cachedTextPrimaryArgb;
+  TextScaler? _cachedTextScaler;
+  bool? _cachedWindowFocused;
+  bool? _cachedGlowEnabled;
+  String? _cachedFileIconThemeId;
+  int? _cachedWebChipRevision;
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.isStreaming) {
+      _cachedChild = null;
+      return PolyglotMarkdownView(
+        data: widget.data,
+        isStreaming: true,
+        selectable: false,
+        workspacePath: widget.workspacePath,
+        onOpenFileLink: widget.onOpenFileLink,
+        onOpenImage: widget.onOpenImage,
+      );
+    }
+
+    final colors = context.colors;
+    final isDark = context.isDark;
+    final accentArgb = colors.accentPrimary.toARGB32();
+    final textPrimaryArgb = colors.textPrimary.toARGB32();
+    final textScaler = MediaQuery.textScalerOf(context);
+    final windowScope = PolyglotWindowScope.maybeOf(context);
+    final windowFocused = windowScope?.isWindowFocused ?? true;
+    final glowEnabled = windowScope?.glowEnabled ?? true;
+    final fileIconThemeId = windowScope?.fileIconThemeId ?? 'catppuccin';
+    final webChipRevision = WebChipRegistryScope.of(context).revision;
+
+    final existing = _cachedChild;
+    if (existing != null &&
+        _cachedData == widget.data &&
+        _cachedWorkspacePath == widget.workspacePath &&
+        _cachedIsDark == isDark &&
+        _cachedAccentArgb == accentArgb &&
+        _cachedTextPrimaryArgb == textPrimaryArgb &&
+        _cachedTextScaler == textScaler &&
+        _cachedWindowFocused == windowFocused &&
+        _cachedGlowEnabled == glowEnabled &&
+        _cachedFileIconThemeId == fileIconThemeId &&
+        _cachedWebChipRevision == webChipRevision) {
+      return existing;
+    }
+
+    _cachedData = widget.data;
+    _cachedWorkspacePath = widget.workspacePath;
+    _cachedIsDark = isDark;
+    _cachedAccentArgb = accentArgb;
+    _cachedTextPrimaryArgb = textPrimaryArgb;
+    _cachedTextScaler = textScaler;
+    _cachedWindowFocused = windowFocused;
+    _cachedGlowEnabled = glowEnabled;
+    _cachedFileIconThemeId = fileIconThemeId;
+    _cachedWebChipRevision = webChipRevision;
+
+    return _cachedChild = PolyglotMarkdownView(
+      data: widget.data,
+      isStreaming: false,
+      selectable: false,
+      workspacePath: widget.workspacePath,
+      onOpenFileLink: widget.onOpenFileLink,
+      onOpenImage: widget.onOpenImage,
+    );
+  }
+}
+
 final class _TurnStatsFooter extends StatefulWidget {
   const _TurnStatsFooter({
-    required this.copyText,
+    required this.hasCopyableText,
+    required this.buildCopyText,
     this.usage,
     this.durationMs,
     this.modelLabel,
@@ -1257,7 +1441,8 @@ final class _TurnStatsFooter extends StatefulWidget {
   final TokenUsage? usage;
   final int? durationMs;
   final String? modelLabel;
-  final String copyText;
+  final bool hasCopyableText;
+  final String Function() buildCopyText;
 
   @override
   State<_TurnStatsFooter> createState() => _TurnStatsFooterState();
@@ -1274,8 +1459,9 @@ final class _TurnStatsFooterState extends State<_TurnStatsFooter> {
   }
 
   Future<void> _copyTurnOutput() async {
-    if (widget.copyText.isEmpty) return;
-    await Clipboard.setData(ClipboardData(text: widget.copyText));
+    final text = widget.buildCopyText();
+    if (text.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
     _copiedResetTimer?.cancel();
     setState(() => _copied = true);
@@ -1380,7 +1566,7 @@ final class _TurnStatsFooterState extends State<_TurnStatsFooter> {
       );
     }
 
-    if (statWidgets.isEmpty && widget.copyText.isEmpty) {
+    if (statWidgets.isEmpty && !widget.hasCopyableText) {
       return const SizedBox.shrink();
     }
 
@@ -1411,7 +1597,7 @@ final class _TurnStatsFooterState extends State<_TurnStatsFooter> {
                         children: statWidgets,
                       ),
               ),
-              if (widget.copyText.isNotEmpty) ...[
+              if (widget.hasCopyableText) ...[
                 const SizedBox(width: 8),
                 PolyglotIconButton(
                   icon: _copied ? PolyglotIcons.check : PolyglotIcons.copy,

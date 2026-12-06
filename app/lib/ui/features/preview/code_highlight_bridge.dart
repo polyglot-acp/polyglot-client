@@ -8,6 +8,7 @@ import 'package:re_highlight/languages/all.dart';
 import 'package:re_highlight/re_highlight.dart';
 
 import '../../design/polyglot_theme.dart';
+import '../markdown/markdown_perf_cache.dart';
 
 /// Shared syntax-highlighting bridge powering `re_editor`, `diff_view`, and
 /// `PolyglotMarkdownView` code fences using one Aerospace color palette.
@@ -62,46 +63,58 @@ abstract final class PolyglotCodeHighlight {
   static Map<String, TextStyle> themeMap(
     PolyglotColors colors, {
     required bool isDark,
-  }) {
-    final kw = isDark ? const Color(0xFFE87A4E) : const Color(0xFFB84B21);
-    final str = isDark ? const Color(0xFF7FD1A7) : const Color(0xFF1F7A4D);
-    final numColor = isDark ? const Color(0xFFE5B567) : const Color(0xFF9A5B13);
-    final fnColor = isDark ? const Color(0xFF8AB4F8) : const Color(0xFF235CA8);
-    final typeColor = isDark
-        ? const Color(0xFF7CC8D9)
-        : const Color(0xFF196E82);
-    final commentColor = colors.textMuted;
+  }) => CodeHighlightSpanCache.shared.getOrBuildThemeMap(
+    isDark: isDark,
+    textPrimaryArgb: colors.textPrimary.toARGB32(),
+    textSecondaryArgb: colors.textSecondary.toARGB32(),
+    textMutedArgb: colors.textMuted.toARGB32(),
+    statusOkArgb: colors.statusOk.toARGB32(),
+    statusDangerArgb: colors.statusDanger.toARGB32(),
+    build: () {
+      final kw = isDark ? const Color(0xFFE87A4E) : const Color(0xFFB84B21);
+      final str = isDark ? const Color(0xFF7FD1A7) : const Color(0xFF1F7A4D);
+      final numColor = isDark
+          ? const Color(0xFFE5B567)
+          : const Color(0xFF9A5B13);
+      final fnColor = isDark
+          ? const Color(0xFF8AB4F8)
+          : const Color(0xFF235CA8);
+      final typeColor = isDark
+          ? const Color(0xFF7CC8D9)
+          : const Color(0xFF196E82);
+      final commentColor = colors.textMuted;
 
-    return <String, TextStyle>{
-      'root': TextStyle(color: colors.textPrimary),
-      'keyword': TextStyle(color: kw, fontWeight: FontWeight.w500),
-      'built_in': TextStyle(color: typeColor),
-      'type': TextStyle(color: typeColor),
-      'literal': TextStyle(color: numColor),
-      'number': TextStyle(color: numColor),
-      'string': TextStyle(color: str),
-      'regexp': TextStyle(color: str),
-      'symbol': TextStyle(color: numColor),
-      'class': TextStyle(color: typeColor, fontWeight: FontWeight.w500),
-      'title': TextStyle(color: fnColor),
-      'title.function': TextStyle(color: fnColor),
-      'title.class': TextStyle(color: typeColor, fontWeight: FontWeight.w500),
-      'params': TextStyle(color: colors.textSecondary),
-      'comment': TextStyle(color: commentColor, fontStyle: FontStyle.italic),
-      'doctag': TextStyle(color: commentColor, fontWeight: FontWeight.w500),
-      'meta': TextStyle(color: kw),
-      'attr': TextStyle(color: fnColor),
-      'attribute': TextStyle(color: fnColor),
-      'variable': TextStyle(color: colors.textPrimary),
-      'tag': TextStyle(color: kw),
-      'name': TextStyle(color: kw),
-      'section': TextStyle(color: fnColor, fontWeight: FontWeight.w600),
-      'addition': TextStyle(color: colors.statusOk),
-      'deletion': TextStyle(color: colors.statusDanger),
-      'punctuation': TextStyle(color: colors.textSecondary),
-      'operator': TextStyle(color: colors.textSecondary),
-    };
-  }
+      return <String, TextStyle>{
+        'root': TextStyle(color: colors.textPrimary),
+        'keyword': TextStyle(color: kw, fontWeight: FontWeight.w500),
+        'built_in': TextStyle(color: typeColor),
+        'type': TextStyle(color: typeColor),
+        'literal': TextStyle(color: numColor),
+        'number': TextStyle(color: numColor),
+        'string': TextStyle(color: str),
+        'regexp': TextStyle(color: str),
+        'symbol': TextStyle(color: numColor),
+        'class': TextStyle(color: typeColor, fontWeight: FontWeight.w500),
+        'title': TextStyle(color: fnColor),
+        'title.function': TextStyle(color: fnColor),
+        'title.class': TextStyle(color: typeColor, fontWeight: FontWeight.w500),
+        'params': TextStyle(color: colors.textSecondary),
+        'comment': TextStyle(color: commentColor, fontStyle: FontStyle.italic),
+        'doctag': TextStyle(color: commentColor, fontWeight: FontWeight.w500),
+        'meta': TextStyle(color: kw),
+        'attr': TextStyle(color: fnColor),
+        'attribute': TextStyle(color: fnColor),
+        'variable': TextStyle(color: colors.textPrimary),
+        'tag': TextStyle(color: kw),
+        'name': TextStyle(color: kw),
+        'section': TextStyle(color: fnColor, fontWeight: FontWeight.w600),
+        'addition': TextStyle(color: colors.statusOk),
+        'deletion': TextStyle(color: colors.statusDanger),
+        'punctuation': TextStyle(color: colors.textSecondary),
+        'operator': TextStyle(color: colors.textSecondary),
+      };
+    },
+  );
 
   /// Builds a [CodeHighlightTheme] for `re_editor`, or `null` when no grammar
   /// matches [languageHint] (avoiding an empty language map in `re_editor`'s
@@ -123,7 +136,7 @@ abstract final class PolyglotCodeHighlight {
   }
 
   /// Highlights a code snippet into an Aerospace [TextSpan] for Markdown code
-  /// blocks or read-only snippets.
+  /// blocks or read-only snippets (backed by [CodeHighlightSpanCache.shared]).
   static TextSpan highlightToTextSpan({
     required String code,
     required TextStyle baseStyle,
@@ -135,17 +148,31 @@ abstract final class PolyglotCodeHighlight {
     if (langId == null || code.isEmpty) {
       return TextSpan(text: code, style: baseStyle);
     }
-    try {
-      final result = _highlight.highlight(code: code, language: langId);
-      final renderer = TextSpanRenderer(
-        baseStyle,
-        themeMap(colors, isDark: isDark),
-      );
-      result.render(renderer);
-      return renderer.span ?? TextSpan(text: code, style: baseStyle);
-    } catch (_) {
-      return TextSpan(text: code, style: baseStyle);
-    }
+    return CodeHighlightSpanCache.shared.getOrHighlight(
+      code: code,
+      languageId: langId,
+      isDark: isDark,
+      textPrimaryArgb: colors.textPrimary.toARGB32(),
+      textSecondaryArgb: colors.textSecondary.toARGB32(),
+      textMutedArgb: colors.textMuted.toARGB32(),
+      statusOkArgb: colors.statusOk.toARGB32(),
+      statusDangerArgb: colors.statusDanger.toARGB32(),
+      fontSize: baseStyle.fontSize,
+      height: baseStyle.height,
+      compute: () {
+        try {
+          final result = _highlight.highlight(code: code, language: langId);
+          final renderer = TextSpanRenderer(
+            baseStyle,
+            themeMap(colors, isDark: isDark),
+          );
+          result.render(renderer);
+          return renderer.span ?? TextSpan(text: code, style: baseStyle);
+        } catch (_) {
+          return TextSpan(text: code, style: baseStyle);
+        }
+      },
+    );
   }
 
   /// Capture names indexed by [diffSyntaxSpansFor] and styled in [diffTheme].
@@ -252,13 +279,19 @@ abstract final class PolyglotCodeHighlight {
       };
 
   /// Creates a per-line [SyntaxSpans] callback for `diff_view`'s
-  /// `TextDiff.compute` backed by `re_highlight`.
+  /// `TextDiff.compute` backed by `re_highlight` with a bounded per-session
+  /// line cache so identical/repeated lines highlight once.
   static SyntaxSpans? diffSyntaxSpansFor(String? pathOrLang) {
     final langId = resolveLanguageId(pathOrLang);
     if (langId == null) return null;
 
+    final lineCache = LruCache<String, ({Uint32List? spans})>(maxEntries: 2048);
+
     return (PaneSide _, String line) {
       if (line.trim().isEmpty || line.length > 800) return null;
+      final cached = lineCache.get(line);
+      if (cached != null) return cached.spans;
+      Uint32List? computed;
       try {
         final result = _highlight.highlight(code: line, language: langId);
         final renderer = TextSpanRenderer(
@@ -267,39 +300,43 @@ abstract final class PolyglotCodeHighlight {
         );
         result.render(renderer);
         final root = renderer.span;
-        if (root == null) return null;
-        final packed = <int>[];
-        var offset = 0;
+        if (root != null) {
+          final packed = <int>[];
+          var offset = 0;
 
-        void walk(InlineSpan span, int inheritedCapture) {
-          if (span is! TextSpan) return;
-          final colorInt = span.style?.color?.toARGB32() ?? 0;
-          final capture = (colorInt >= 0xFF000001 && colorInt <= 0xFF000006)
-              ? (colorInt - 0xFF000001)
-              : inheritedCapture;
-          final text = span.text;
-          if (text != null && text.isNotEmpty) {
-            if (capture >= 0) {
-              packed.add(offset);
-              packed.add(text.length);
-              packed.add(capture);
+          void walk(InlineSpan span, int inheritedCapture) {
+            if (span is! TextSpan) return;
+            final colorInt = span.style?.color?.toARGB32() ?? 0;
+            final capture = (colorInt >= 0xFF000001 && colorInt <= 0xFF000006)
+                ? (colorInt - 0xFF000001)
+                : inheritedCapture;
+            final text = span.text;
+            if (text != null && text.isNotEmpty) {
+              if (capture >= 0) {
+                packed.add(offset);
+                packed.add(text.length);
+                packed.add(capture);
+              }
+              offset += text.length;
             }
-            offset += text.length;
+            final children = span.children;
+            if (children != null) {
+              for (final child in children) {
+                walk(child, capture);
+              }
+            }
           }
-          final children = span.children;
-          if (children != null) {
-            for (final child in children) {
-              walk(child, capture);
-            }
+
+          walk(root, -1);
+          if (packed.isNotEmpty) {
+            computed = Uint32List.fromList(packed);
           }
         }
-
-        walk(root, -1);
-        if (packed.isEmpty) return null;
-        return Uint32List.fromList(packed);
       } catch (_) {
-        return null;
+        computed = null;
       }
+      lineCache.put(line, (spans: computed));
+      return computed;
     };
   }
 }

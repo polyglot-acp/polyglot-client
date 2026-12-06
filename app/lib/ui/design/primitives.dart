@@ -228,20 +228,39 @@ final class _StatusDotState extends State<StatusDot>
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1100),
+      value: 1.0,
     );
-    if (widget.pulsing) {
-      _controller.repeat(reverse: true);
-    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncAnimation();
   }
 
   @override
   void didUpdateWidget(covariant StatusDot oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.pulsing && !_controller.isAnimating) {
-      _controller.repeat(reverse: true);
-    } else if (!widget.pulsing && _controller.isAnimating) {
-      _controller.stop();
-      _controller.value = 1.0;
+    if (oldWidget.pulsing != widget.pulsing) {
+      _syncAnimation();
+    }
+  }
+
+  void _syncAnimation() {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final windowFocused = PolyglotWindowScope.isFocusedOf(context);
+    final shouldPulse = widget.pulsing && !reduceMotion && windowFocused;
+    if (shouldPulse) {
+      if (!_controller.isAnimating) {
+        _controller.repeat(reverse: true);
+      }
+    } else {
+      if (_controller.isAnimating) {
+        _controller.stop();
+      }
+      if (_controller.value != 1.0) {
+        _controller.value = 1.0;
+      }
     }
   }
 
@@ -254,6 +273,7 @@ final class _StatusDotState extends State<StatusDot>
   @override
   Widget build(BuildContext context) {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final windowFocused = PolyglotWindowScope.isFocusedOf(context);
     final coreDot = Container(
       width: widget.size,
       height: widget.size,
@@ -268,7 +288,7 @@ final class _StatusDotState extends State<StatusDot>
       lightOpacity: 0.17,
       child: coreDot,
     );
-    if (!widget.pulsing || reduceMotion) {
+    if (!widget.pulsing || reduceMotion || !windowFocused) {
       return dotWithGlow;
     }
     return AnimatedBuilder(

@@ -12,6 +12,11 @@ import 'user_question.dart';
 /// High-level lifecycle status of a chat session.
 enum SessionStatus { idle, connecting, running, needsPermission, error }
 
+final RegExp _leadingDriveSlashRe = RegExp(r'^/[A-Za-z]:[/\\]');
+final RegExp _trailingSlashRe = RegExp(r'/$');
+final RegExp _lineBreakRe = RegExp(r'\r?\n');
+final RegExp _driveLetterRe = RegExp(r'^[A-Za-z]:/');
+
 /// Normalizes ACP file paths across platforms (strips leading `/C:/` drive
 /// prefixes emitted by some Windows agents and normalizes separators).
 String normalizeAcpPath(String raw) {
@@ -19,7 +24,7 @@ String normalizeAcpPath(String raw) {
   if (cleaned.startsWith('file://')) {
     cleaned = Uri.tryParse(cleaned)?.toFilePath() ?? cleaned;
   }
-  if (RegExp(r'^/[A-Za-z]:[/\\]').hasMatch(cleaned)) {
+  if (_leadingDriveSlashRe.hasMatch(cleaned)) {
     cleaned = cleaned.substring(1);
   }
   return cleaned.replaceAll('\\', '/');
@@ -35,7 +40,7 @@ String canonicalFileKey(String rawPath) {
 /// Computes a display path relative to [workspacePath] when possible.
 String displayRelativePath(String rawPath, String workspacePath) {
   final normPath = normalizeAcpPath(rawPath);
-  final normWs = normalizeAcpPath(workspacePath).replaceFirst(RegExp(r'/$'), '');
+  final normWs = normalizeAcpPath(workspacePath).replaceFirst(_trailingSlashRe, '');
   final comparePath = Platform.isWindows ? normPath.toLowerCase() : normPath;
   final compareWs = Platform.isWindows ? normWs.toLowerCase() : normWs;
   if (compareWs.isNotEmpty && comparePath.startsWith('$compareWs/')) {
@@ -690,6 +695,8 @@ final class SessionSnapshot {
     this.error,
     this.recoveryNotice,
     this.isColdRestored = false,
+    this.entriesLoaded = true,
+    this.persistedEntryCount = 0,
     this.pinned = false,
     this.parentSessionId,
     this.participatingAgentIds = const [],
@@ -729,6 +736,13 @@ final class SessionSnapshot {
   /// Transient calm status banner shown during automatic crash recovery.
   final String? recoveryNotice;
   final bool isColdRestored;
+
+  /// Whether [entries] have been hydrated from SQLite (`false` for cold
+  /// header-only summaries loaded at startup until first opened).
+  final bool entriesLoaded;
+
+  /// Persisted entry count reported by SQLite when [entriesLoaded] is `false`.
+  final int persistedEntryCount;
   final bool pinned;
   final String? parentSessionId;
   final List<String> participatingAgentIds;
@@ -801,25 +815,73 @@ final class SessionSnapshot {
     return opt.currentValue.toLowerCase().contains('plan');
   }
 
+  static final Expando<String> _displayTitleMemo = Expando<String>(
+    'SessionSnapshot.displayTitle',
+  );
+  static final Expando<List<SessionDiffEntry>> _allDiffsMemo =
+      Expando<List<SessionDiffEntry>>('SessionSnapshot.allDiffs');
+  static final Expando<List<SessionFileChange>> _touchedFilesMemo =
+      Expando<List<SessionFileChange>>('SessionSnapshot.touchedFiles');
+  static final Expando<List<SessionDiffEntry>> _consolidatedDiffsMemo =
+      Expando<List<SessionDiffEntry>>('SessionSnapshot.consolidatedDiffs');
+  static final Expando<bool> _isMultiModelThreadMemo = Expando<bool>(
+    'SessionSnapshot.isMultiModelThread',
+  );
+
+  /// Whether this session contains contributions from more than one provider
+  /// or model (memoized per snapshot so `TranscriptView` never rescans 10k
+  /// entries on scroll).
+  bool get isMultiModelThread {
+    final cached = _isMultiModelThreadMemo[this];
+    if (cached != null) return cached;
+    String? firstAgentId;
+    String? firstModelId;
+    var multi = false;
+    for (final entry in entries) {
+      if (entry is ProviderHandoffEntry) {
+        multi = true;
+        break;
+      }
+      if (entry is AssistantMessageEntry && entry.agentId != null) {
+        if (firstAgentId == null) {
+          firstAgentId = entry.agentId;
+          firstModelId = entry.modelId;
+        } else if (entry.agentId != firstAgentId ||
+            (entry.modelId != null &&
+                firstModelId != null &&
+                entry.modelId != firstModelId)) {
+          multi = true;
+          break;
+        }
+      }
+    }
+    return _isMultiModelThreadMemo[this] = multi;
+  }
+
   /// Clean display title for lists, search hits, and Markdown exports.
   String get displayTitle {
+    final cached = _displayTitleMemo[this];
+    if (cached != null) return cached;
     final trimmed = title?.trim();
-    if (trimmed != null && trimmed.isNotEmpty) return trimmed;
+    if (trimmed != null && trimmed.isNotEmpty) {
+      return _displayTitleMemo[this] = trimmed;
+    }
     for (final entry in entries) {
       if (entry is UserPromptEntry) {
         final firstLine = entry.text
             .trim()
-            .split(RegExp(r'\r?\n'))
+            .split(_lineBreakRe)
             .first
             .trim();
         if (firstLine.isNotEmpty) {
-          return firstLine.length <= 72
+          final computed = firstLine.length <= 72
               ? firstLine
               : '${firstLine.substring(0, 72)}…';
+          return _displayTitleMemo[this] = computed;
         }
       }
     }
-    return 'Untitled session';
+    return _displayTitleMemo[this] = 'Untitled session';
   }
 
   /// Active model value ID if known.
@@ -1052,6 +1114,8 @@ final class SessionSnapshot {
 
   /// All file diffs across tool calls and any pending permission request.
   List<SessionDiffEntry> get allDiffs {
+    final cached = _allDiffsMemo[this];
+    if (cached != null) return cached;
     final result = <SessionDiffEntry>[];
     final seenToolCalls = <String>{};
     for (final entry in entries) {
@@ -1105,17 +1169,17 @@ final class SessionSnapshot {
         }
       }
     }
-    return List<SessionDiffEntry>.unmodifiable(result);
+    return _allDiffsMemo[this] = List<SessionDiffEntry>.unmodifiable(result);
   }
 
   static bool _isAbsoluteAcpPath(String normPath) =>
-      normPath.startsWith('/') || RegExp(r'^[A-Za-z]:/').hasMatch(normPath);
+      normPath.startsWith('/') || _driveLetterRe.hasMatch(normPath);
 
   String _resolveToWorkspace(String rawPath) {
     final norm = normalizeAcpPath(rawPath);
     if (norm.isEmpty) return '';
     if (hasWorkspace && !_isAbsoluteAcpPath(norm)) {
-      final ws = normalizeAcpPath(workspacePath).replaceFirst(RegExp(r'/$'), '');
+      final ws = normalizeAcpPath(workspacePath).replaceFirst(_trailingSlashRe, '');
       if (ws.isNotEmpty) {
         final rel = norm.startsWith('./') ? norm.substring(2) : norm;
         return '$ws/$rel';
@@ -1145,6 +1209,8 @@ final class SessionSnapshot {
   /// `newText` across edits, with live deletion status from [deletedFilePaths]
   /// and `delete` tool calls.
   List<SessionDiffEntry> get consolidatedDiffs {
+    final cached = _consolidatedDiffsMemo[this];
+    if (cached != null) return cached;
     final touchedByKey = <String, SessionFileChange>{
       for (final file in touchedFiles)
         canonicalFileKey(_resolveToWorkspace(file.path)): file,
@@ -1267,7 +1333,9 @@ final class SessionSnapshot {
       );
     }
 
-    return List<SessionDiffEntry>.unmodifiable(result);
+    return _consolidatedDiffsMemo[this] = List<SessionDiffEntry>.unmodifiable(
+      result,
+    );
   }
 
   String? _findPriorRawContentForKey(String targetKey) {
@@ -1309,6 +1377,8 @@ final class SessionSnapshot {
 
   /// Deduplicated files modified or targeted by edit/delete tool calls in this session.
   List<SessionFileChange> get touchedFiles {
+    final cached = _touchedFilesMemo[this];
+    if (cached != null) return cached;
     final byKey = <String, _MutableFileChange>{};
     for (var entryIdx = 0; entryIdx < entries.length; entryIdx++) {
       final entry = entries[entryIdx];
@@ -1360,47 +1430,47 @@ final class SessionSnapshot {
         }
       }
     }
-    return byKey.entries
-        .map((mapEntry) {
-          final item = mapEntry.value;
-          final deletedOnDisk = _isPathDeleted(item.path);
-          final restoredAfterDelete =
-              item.deletedAtEntryIndex != null &&
-              item.latestEntryIndex > item.deletedAtEntryIndex!;
-          final deletedByTool =
-              item.kind == 'delete' &&
-              !restoredAfterDelete &&
-              item.status != ToolCallStatus.failed;
-          final isDeleted = deletedOnDisk || deletedByTool;
-          var added = 0;
-          var removed = 0;
-          if (item.hasDiff) {
-            if (isDeleted) {
-              final baseline =
-                  (item.firstOldText != null && item.firstOldText!.isNotEmpty)
-                  ? item.firstOldText!
-                  : item.latestNewText;
-              (_, removed) = countDiffLineDelta(baseline, '');
-            } else {
-              (added, removed) = countDiffLineDelta(
-                item.firstOldText,
-                item.latestNewText,
-              );
-            }
+    return _touchedFilesMemo[this] = List<SessionFileChange>.unmodifiable(
+      byKey.entries.map((mapEntry) {
+        final item = mapEntry.value;
+        final deletedOnDisk = _isPathDeleted(item.path);
+        final restoredAfterDelete =
+            item.deletedAtEntryIndex != null &&
+            item.latestEntryIndex > item.deletedAtEntryIndex!;
+        final deletedByTool =
+            item.kind == 'delete' &&
+            !restoredAfterDelete &&
+            item.status != ToolCallStatus.failed;
+        final isDeleted = deletedOnDisk || deletedByTool;
+        var added = 0;
+        var removed = 0;
+        if (item.hasDiff) {
+          if (isDeleted) {
+            final baseline =
+                (item.firstOldText != null && item.firstOldText!.isNotEmpty)
+                ? item.firstOldText!
+                : item.latestNewText;
+            (_, removed) = countDiffLineDelta(baseline, '');
+          } else {
+            (added, removed) = countDiffLineDelta(
+              item.firstOldText,
+              item.latestNewText,
+            );
           }
-          return SessionFileChange(
-            path: item.path,
-            displayPath: item.displayPath,
-            status: item.status,
-            kind: item.kind,
-            addedLines: added,
-            removedLines: removed,
-            hasDiff: item.hasDiff,
-            latestToolCallId: item.latestToolCallId,
-            isDeleted: isDeleted,
-          );
-        })
-        .toList(growable: false);
+        }
+        return SessionFileChange(
+          path: item.path,
+          displayPath: item.displayPath,
+          status: item.status,
+          kind: item.kind,
+          addedLines: added,
+          removedLines: removed,
+          hasDiff: item.hasDiff,
+          latestToolCallId: item.latestToolCallId,
+          isDeleted: isDeleted,
+        );
+      }),
+    );
   }
 
   SessionSnapshot copyWith({
@@ -1430,6 +1500,8 @@ final class SessionSnapshot {
     String? recoveryNotice,
     bool clearRecoveryNotice = false,
     bool? isColdRestored,
+    bool? entriesLoaded,
+    int? persistedEntryCount,
     bool? pinned,
     String? parentSessionId,
     List<String>? participatingAgentIds,
@@ -1440,48 +1512,79 @@ final class SessionSnapshot {
     PromptQueuePauseReason? queuePauseReason,
     DateTime? createdAt,
     DateTime? updatedAt,
-  }) => SessionSnapshot(
-    id: id,
-    agentProfileId: agentProfileId ?? this.agentProfileId,
-    workspacePath: workspacePath,
-    acpSessionId: clearAcpSessionId
-        ? null
-        : (acpSessionId ?? this.acpSessionId),
-    providerSessions: providerSessions ?? this.providerSessions,
-    title: title ?? this.title,
-    status: status ?? this.status,
-    activityState: activityState ?? this.activityState,
-    entries: entries ?? this.entries,
-    models: models ?? this.models,
-    modes: modes ?? this.modes,
-    configOptions: configOptions ?? this.configOptions,
-    availableCommands: availableCommands ?? this.availableCommands,
-    plan: plan ?? this.plan,
-    activeGoal: clearActiveGoal ? null : (activeGoal ?? this.activeGoal),
-    usage: usage ?? this.usage,
-    pendingPermission: clearPendingPermission
-        ? null
-        : (pendingPermission ?? this.pendingPermission),
-    pendingQuestion: clearPendingQuestion
-        ? null
-        : (pendingQuestion ?? this.pendingQuestion),
-    lastStopReason: lastStopReason ?? this.lastStopReason,
-    error: clearError ? null : (error ?? this.error),
-    recoveryNotice: clearRecoveryNotice
-        ? null
-        : (recoveryNotice ?? this.recoveryNotice),
-    isColdRestored: isColdRestored ?? this.isColdRestored,
-    pinned: pinned ?? this.pinned,
-    parentSessionId: parentSessionId ?? this.parentSessionId,
-    participatingAgentIds: participatingAgentIds ?? this.participatingAgentIds,
-    activeTierLabel: activeTierLabel ?? this.activeTierLabel,
-    deletedFilePaths: deletedFilePaths ?? this.deletedFilePaths,
-    queuedPrompts: queuedPrompts ?? this.queuedPrompts,
-    isQueuePaused: isQueuePaused ?? this.isQueuePaused,
-    queuePauseReason: queuePauseReason ?? this.queuePauseReason,
-    createdAt: createdAt ?? this.createdAt,
-    updatedAt: updatedAt ?? this.updatedAt,
-  );
+    bool preserveDiffCaches = false,
+  }) {
+    final next = SessionSnapshot(
+      id: id,
+      agentProfileId: agentProfileId ?? this.agentProfileId,
+      workspacePath: workspacePath,
+      acpSessionId: clearAcpSessionId
+          ? null
+          : (acpSessionId ?? this.acpSessionId),
+      providerSessions: providerSessions ?? this.providerSessions,
+      title: title ?? this.title,
+      status: status ?? this.status,
+      activityState: activityState ?? this.activityState,
+      entries: entries ?? this.entries,
+      models: models ?? this.models,
+      modes: modes ?? this.modes,
+      configOptions: configOptions ?? this.configOptions,
+      availableCommands: availableCommands ?? this.availableCommands,
+      plan: plan ?? this.plan,
+      activeGoal: clearActiveGoal ? null : (activeGoal ?? this.activeGoal),
+      usage: usage ?? this.usage,
+      pendingPermission: clearPendingPermission
+          ? null
+          : (pendingPermission ?? this.pendingPermission),
+      pendingQuestion: clearPendingQuestion
+          ? null
+          : (pendingQuestion ?? this.pendingQuestion),
+      lastStopReason: lastStopReason ?? this.lastStopReason,
+      error: clearError ? null : (error ?? this.error),
+      recoveryNotice: clearRecoveryNotice
+          ? null
+          : (recoveryNotice ?? this.recoveryNotice),
+      isColdRestored: isColdRestored ?? this.isColdRestored,
+      entriesLoaded: entriesLoaded ?? this.entriesLoaded,
+      persistedEntryCount: persistedEntryCount ?? this.persistedEntryCount,
+      pinned: pinned ?? this.pinned,
+      parentSessionId: parentSessionId ?? this.parentSessionId,
+      participatingAgentIds:
+          participatingAgentIds ?? this.participatingAgentIds,
+      activeTierLabel: activeTierLabel ?? this.activeTierLabel,
+      deletedFilePaths: deletedFilePaths ?? this.deletedFilePaths,
+      queuedPrompts: queuedPrompts ?? this.queuedPrompts,
+      isQueuePaused: isQueuePaused ?? this.isQueuePaused,
+      queuePauseReason: queuePauseReason ?? this.queuePauseReason,
+      createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+
+    final diffInputsUnchanged =
+        (entries == null || identical(entries, this.entries) || preserveDiffCaches) &&
+        !clearPendingPermission &&
+        pendingPermission == null &&
+        deletedFilePaths == null;
+    if (diffInputsUnchanged) {
+      final cachedAll = _allDiffsMemo[this];
+      if (cachedAll != null) _allDiffsMemo[next] = cachedAll;
+      final cachedTouched = _touchedFilesMemo[this];
+      if (cachedTouched != null) _touchedFilesMemo[next] = cachedTouched;
+      final cachedConsolidated = _consolidatedDiffsMemo[this];
+      if (cachedConsolidated != null) {
+        _consolidatedDiffsMemo[next] = cachedConsolidated;
+      }
+    }
+    if (title == null && (entries == null || preserveDiffCaches)) {
+      final cachedTitle = _displayTitleMemo[this];
+      if (cachedTitle != null) _displayTitleMemo[next] = cachedTitle;
+    }
+    if (entries == null || identical(entries, this.entries) || preserveDiffCaches) {
+      final cachedMulti = _isMultiModelThreadMemo[this];
+      if (cachedMulti != null) _isMultiModelThreadMemo[next] = cachedMulti;
+    }
+    return next;
+  }
 }
 
 final class _ConsolidatedDiffAcc {

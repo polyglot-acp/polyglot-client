@@ -13,7 +13,7 @@
 M4 turns Polyglot from a capable multi-provider workbench (`v0.3.0-pre.1`) into a **rock-solid, customizable daily driver** on Windows and macOS.
 
 - **Overall split:** ~**60% Frontend / UI** · ~**40% Backend / Infra / Native Platform** (after pulling Built-in File Previews and Rich Slash Commands into M4 alongside the original M4 roadmap items).
-- **Planned delivery order:** **B+C** *(Done in PR `#2`)* → **A+D** *(Done in PR `#3`)* → **E+F+G** *(Done in PR `#4`)* → **I Phase 1** *(Done in PR `#5`: Prompt Queue, Instant Send & Static Pluggable Website Chips)* → **H** *(10k-message Performance Budgets)* → **J** *(Built-in Browser & Consented Edge/Chrome Integration)* → **I Phase 2** *(Interactive Live Website Chips)* → **K** *(Cross-Platform Computer Use & Guided OS Permissions)*.
+- **Planned delivery order:** **B+C** *(Done in PR `#2`)* → **A+D** *(Done in PR `#3`)* → **E+F+G** *(Done in PR `#4`)* → **I Phase 1** *(Done in PR `#5`: Prompt Queue, Instant Send & Static Pluggable Website Chips)* → **H** *(Done in PR `#8`: 10k-message Performance Budgets & Benchmarks)* → **J** *(Built-in Browser & Consented Edge/Chrome Integration)* → **I Phase 2** *(Interactive Live Website Chips)* → **K** *(Cross-Platform Computer Use & Guided OS Permissions)*.
 
 ```mermaid
 flowchart LR
@@ -24,7 +24,7 @@ flowchart LR
     C --> F["M4-F Shortcut Rebinding (Done)"]
     D --> F
     F --> G["M4-G Quick-Prompt Window (Done)"]
-    B --> H["M4-H Performance Budgets"]
+    B --> H["M4-H Performance Budgets (Done)"]
     B --> I1["M4-I Ph1 Queue & Static Chips (Done)"]
     C --> I1
     B --> J["M4-J Built-in Browser (Edge/Chrome)"]
@@ -149,13 +149,17 @@ flowchart LR
 
 ---
 
-### M4-H — Performance Budgets & Benchmarks
-**Split:** `60% Frontend` · `40% Infra / Testing`
+### M4-H — Performance Budgets & Benchmarks *(Implemented in PR `#8`)*
+**Split:** `55% Frontend` · `45% Infra / Session / Testing`
 
 | Scope | Layer | Target Files |
 | :--- | :--- | :--- |
-| Cache parsed Markdown ASTs & highlighted code `TextSpan`s per immutable `AssistantMessageEntry` (only re-parse the active streaming tail) | Frontend | `app/lib/ui/features/transcript/markdown_view.dart` |
-| Measure & enforce 10k-message transcript scroll at 60 fps (`ListView.builder` item stability, `RepaintBoundary` per entry), startup < 1 s, idle CPU ≈ 0% | Frontend + Tests | `app/lib/ui/features/transcript/transcript_view.dart`, `app/test/perf/` *(new)* |
+| Bounded LRU `MarkdownDocumentCache` (`plusparse` ASTs rendered directly via `PlusparseRenderer.renderDocument`), `CodeHighlightSpanCache` (`re_highlight` spans + per-line diff syntax cache), `LocalImageProbeCache` (5 s TTL eliminating sync disk I/O in `build()`), `DataUriImageCache`, and precompiled regexes | Frontend | `app/lib/ui/features/markdown/markdown_perf_cache.dart` *(new)*, `app/lib/ui/features/transcript/markdown_view.dart`, `app/lib/ui/features/preview/code_highlight_bridge.dart` |
+| Cached plugin priority sort + 512-entry LRU (including negative misses) + monotonic `revision` in `WebChipPresetRegistry` | Frontend | `app/lib/ui/design/web_chip_presets.dart` |
+| Bottom-anchored `CustomScrollView(center, anchor: 1.0)` with O(1) search re-anchoring, `_MemoizedMarkdownBody` row caching, O(1) reveal watermark, search-only `GlobalKey`s, and lazy `_TurnStatsFooter` copy text for 10,000-message transcripts | Frontend | `app/lib/ui/features/transcript/transcript_view.dart` |
+| Lazy startup headers (`loadSessionHeaders` + on-demand `loadSessionEntries`), incremental `O(Δ)` `saveSession` + FTS5 delta sync + `PRAGMA synchronous = NORMAL`, leading+trailing 16 ms streaming chunk coalescing, 250 ms mid-turn persist debounce, single-copy `UnmodifiableListView` reducer helpers, and `Expando` snapshot memoization with `O(1)` carry-forward | Infra + Session | `app/lib/infra/polyglot_db.dart`, `app/lib/session/session_controller.dart`, `app/lib/session/session_reducer.dart`, `app/lib/session/transcript_models.dart`, `app/lib/ui/shell/app_shell.dart` |
+| ~0% idle CPU: focus + reduce-motion gated `StatusDot`, `TickerMode`-gated & listener-detached collapsed `SidebarPanel`/`ContextPanel` (with lazy first-open mount), and selective `_SessionTitleBarBridge` | Frontend | `app/lib/ui/design/primitives.dart`, `app/lib/ui/shell/sidebar_panel.dart`, `app/lib/ui/shell/context_panel.dart`, `app/lib/ui/shell/app_shell.dart` |
+| Automated M4-H performance budget & benchmark suite (`--dart-define=PERF_REPORT=true` telemetry) | Tests | `app/test/perf/m4_h_performance_budgets_test.dart` *(new)* |
 
 ---
 

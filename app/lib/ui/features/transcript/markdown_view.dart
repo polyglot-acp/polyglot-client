@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_svg/flutter_svg.dart';
@@ -20,6 +19,7 @@ import '../../design/web_chip_presets.dart';
 import '../markdown/markdown_code_card.dart';
 import '../markdown/markdown_html_block.dart';
 import '../markdown/markdown_mermaid_card.dart';
+import '../markdown/markdown_perf_cache.dart';
 import '../markdown/markdown_theme.dart';
 
 /// Unified Aerospace Markdown renderer shared across Agent Output, User
@@ -80,12 +80,6 @@ final class PolyglotMarkdownView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final sanitized = GoalPromptFormat.stripHtmlComments(
-      data,
-      hideTrailingPartialGoalMarker: isStreaming,
-    );
-    if (sanitized.trim().isEmpty) return const SizedBox.shrink();
-
     final colors = context.colors;
     final isDark = context.isDark;
     final bodyStyle =
@@ -96,30 +90,63 @@ final class PolyglotMarkdownView extends StatelessWidget {
       isDark: isDark,
     );
 
-    final segments = _splitRawHtmlSegments(sanitized);
+    final List<Widget> segmentChildren;
+    if (!isStreaming) {
+      final cached = MarkdownDocumentCache.shared.getOrParse(data);
+      if (cached.isEmpty) return const SizedBox.shrink();
+      segmentChildren = <Widget>[
+        for (var i = 0; i < cached.segments.length; i++) ...[
+          if (i > 0) const SizedBox(height: 8),
+          switch (cached.segments[i]) {
+            final CachedHtmlSegment htmlSeg => _buildHtmlSegment(
+              colors,
+              htmlSeg.html,
+              segmentIsStreaming: false,
+              precomputedDetails: htmlSeg.details,
+              precomputedIsSvg: htmlSeg.isSvg,
+              precomputedSvgIntrinsicSize: htmlSeg.svgIntrinsicSize,
+            ),
+            final CachedGptMarkdownSegment mdSeg => _buildCachedAstMarkdown(
+              context,
+              mdSeg.astSegments,
+              bodyStyle,
+            ),
+          },
+        ],
+      ];
+    } else {
+      final sanitized = GoalPromptFormat.stripHtmlComments(
+        data,
+        hideTrailingPartialGoalMarker: true,
+      );
+      if (sanitized.trim().isEmpty) return const SizedBox.shrink();
+      final segments = MarkdownPreprocessing.splitRawHtmlSegments(sanitized);
+      segmentChildren = <Widget>[
+        for (var i = 0; i < segments.length; i++) ...[
+          if (i > 0) const SizedBox(height: 8),
+          if (segments[i].isHtmlBlock)
+            _buildHtmlSegment(
+              colors,
+              segments[i].content,
+              segmentIsStreaming: i == segments.length - 1,
+            )
+          else
+            _buildGptMarkdown(
+              context,
+              segments[i].content,
+              bodyStyle,
+              segmentIsStreaming: i == segments.length - 1,
+            ),
+        ],
+      ];
+    }
+
     final content = GptMarkdownTheme(
       gptThemeData: mdTheme,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var i = 0; i < segments.length; i++) ...[
-            if (i > 0) const SizedBox(height: 8),
-            if (segments[i].isHtmlBlock)
-              _buildHtmlSegment(
-                colors,
-                segments[i].content,
-                segmentIsStreaming: isStreaming && i == segments.length - 1,
-              )
-            else
-              _buildGptMarkdown(
-                context,
-                segments[i].content,
-                bodyStyle,
-                segmentIsStreaming: isStreaming && i == segments.length - 1,
-              ),
-          ],
-        ],
+        children: segmentChildren,
       ),
     );
 
@@ -131,8 +158,15 @@ final class PolyglotMarkdownView extends StatelessWidget {
     PolyglotColors colors,
     String html, {
     required bool segmentIsStreaming,
+    DetailsBlockInfo? precomputedDetails,
+    bool? precomputedIsSvg,
+    Size? precomputedSvgIntrinsicSize,
   }) {
-    final details = _parseDetailsBlock(html);
+    final details =
+        precomputedDetails ??
+        (precomputedIsSvg == null
+            ? MarkdownPreprocessing.parseDetailsBlock(html)
+            : null);
     if (details != null) {
       return _MarkdownDetailsBlock(
         summary: details.summary,
@@ -147,7 +181,10 @@ final class PolyglotMarkdownView extends StatelessWidget {
     }
 
     final trimmed = html.trim();
-    if (_svgSegmentPattern.hasMatch(trimmed)) {
+    final isSvg =
+        precomputedIsSvg ??
+        MarkdownPreprocessing.svgSegmentPattern.hasMatch(trimmed);
+    if (isSvg) {
       if (segmentIsStreaming && !trimmed.toLowerCase().contains('</svg>')) {
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
@@ -157,7 +194,10 @@ final class PolyglotMarkdownView extends StatelessWidget {
           ),
         );
       }
-      final svgSize = _computeInlineSvgSize(trimmed);
+      final svgSize = MarkdownPreprocessing.computeInlineSvgSize(
+        trimmed,
+        precomputedIntrinsic: precomputedSvgIntrinsicSize,
+      );
       final svgWidget = SvgPicture.string(
         trimmed,
         width: svgSize.width,
@@ -210,6 +250,64 @@ final class PolyglotMarkdownView extends StatelessWidget {
     );
   }
 
+  /// Renders pre-parsed `plusparse` [MdDocument] AST slices without re-running
+  /// Markdown parsing when finalized rows recycle through `ListView.builder`.
+  Widget _buildCachedAstMarkdown(
+    BuildContext context,
+    List<MdDocument> astSegments,
+    TextStyle bodyStyle,
+  ) {
+    if (astSegments.isEmpty) return const SizedBox.shrink();
+    final colors = context.colors;
+    final config = GptMarkdownConfig(
+      textDirection: TextDirection.ltr,
+      style: bodyStyle,
+      onLinkTap: _handleLinkTap,
+      autolink: true,
+      html: true,
+      blocksRenderDirectly: true,
+      codeBuilder: (ctx, name, code, closed) =>
+          _buildCodeBlock(name, code, closed: closed, segmentIsStreaming: false),
+      inlineLinkBuilder: (details) =>
+          _buildInteractiveLinkSpan(context, colors, details),
+      imageBuilder: (ctx, imageUrl, width, height) => _buildInlineImage(
+        ctx,
+        colors,
+        imageUrl,
+        width: width,
+        height: height,
+      ),
+    );
+    return _CachedAstMarkdownView(astSegments: astSegments, config: config);
+  }
+
+  Widget _buildCodeBlock(
+    String name,
+    String code, {
+    required bool closed,
+    required bool segmentIsStreaming,
+  }) {
+    final lang = name.trim().toLowerCase();
+    if (MarkdownMermaidCard.handlesFenceLanguage(lang)) {
+      return MarkdownMermaidCard(
+        source: code,
+        isStreaming: segmentIsStreaming || !closed,
+      );
+    }
+    if (lang == 'html' && closed) {
+      return MarkdownHtmlBlock(
+        html: code,
+        initiallyRendered: false,
+        showCardChrome: true,
+        onTapUrl: (url) async {
+          _handleLinkTap(url, url);
+          return true;
+        },
+      );
+    }
+    return MarkdownCodeCard(language: name.trim(), code: code);
+  }
+
   Widget _buildGptMarkdown(
     BuildContext context,
     String markdown,
@@ -217,7 +315,9 @@ final class PolyglotMarkdownView extends StatelessWidget {
     required bool segmentIsStreaming,
   }) {
     final colors = context.colors;
-    final preparedMarkdown = _wrapBareLatexEnvironments(markdown);
+    final preparedMarkdown = MarkdownPreprocessing.wrapBareLatexEnvironments(
+      markdown,
+    );
     return GptMarkdown(
       preparedMarkdown,
       style: bodyStyle,
@@ -226,27 +326,12 @@ final class PolyglotMarkdownView extends StatelessWidget {
       html: true,
       autolink: true,
       onLinkTap: _handleLinkTap,
-      codeBuilder: (ctx, name, code, closed) {
-        final lang = name.trim().toLowerCase();
-        if (MarkdownMermaidCard.handlesFenceLanguage(lang)) {
-          return MarkdownMermaidCard(
-            source: code,
-            isStreaming: segmentIsStreaming || !closed,
-          );
-        }
-        if (lang == 'html' && closed) {
-          return MarkdownHtmlBlock(
-            html: code,
-            initiallyRendered: false,
-            showCardChrome: true,
-            onTapUrl: (url) async {
-              _handleLinkTap(url, url);
-              return true;
-            },
-          );
-        }
-        return MarkdownCodeCard(language: name.trim(), code: code);
-      },
+      codeBuilder: (ctx, name, code, closed) => _buildCodeBlock(
+        name,
+        code,
+        closed: closed,
+        segmentIsStreaming: segmentIsStreaming,
+      ),
       inlineLinkBuilder: (details) =>
           _buildInteractiveLinkSpan(context, colors, details),
       imageBuilder: (ctx, imageUrl, width, height) => _buildInlineImage(
@@ -349,13 +434,13 @@ final class PolyglotMarkdownView extends StatelessWidget {
         lowerUrl.startsWith('http://') || lowerUrl.startsWith('https://');
     if (isWebUrl) {
       final uri = Uri.tryParse(trimmedUrl);
-      final host = (uri?.host ?? '').replaceFirst(RegExp(r'^www\.'), '');
+      final host = (uri?.host ?? '').replaceFirst(_wwwPrefixRe, '');
       final rawLabel = details.label.trim();
       final isBareUrlLabel =
           details.isAutolink ||
           rawLabel.isEmpty ||
           rawLabel == trimmedUrl ||
-          rawLabel == trimmedUrl.replaceFirst(RegExp(r'^https?://'), '');
+          rawLabel == trimmedUrl.replaceFirst(_httpSchemeRe, '');
       if (isBareUrlLabel && host.isNotEmpty) {
         final registry = WebChipRegistryScope.of(context);
         final descriptor = uri != null ? registry.resolve(uri) : null;
@@ -455,165 +540,15 @@ final class PolyglotMarkdownView extends StatelessWidget {
     return built;
   }
 
+  static final RegExp _wwwPrefixRe = RegExp(r'^www\.');
+  static final RegExp _httpSchemeRe = RegExp(r'^https?://');
+  static final RegExp _whitespaceRe = RegExp(r'\s+');
+
   static String _shortWebUrlLabel(Uri uri, String host) {
     final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
     if (segments.isEmpty) return host;
     if (segments.length == 1) return '$host/${segments.first}';
     return '$host/…/${segments.last}';
-  }
-
-  static const Set<String> _displayLatexEnvironments = <String>{
-    'equation',
-    'equation*',
-    'align',
-    'align*',
-    'alignat',
-    'alignat*',
-    'gather',
-    'gather*',
-    'multline',
-    'multline*',
-    'flalign',
-    'flalign*',
-    'eqnarray',
-    'eqnarray*',
-    'xalignat',
-    'xalignat*',
-    'xxalignat',
-    'aligned',
-    'gathered',
-    'subequations',
-    'cases',
-    'pmatrix',
-    'bmatrix',
-    'vmatrix',
-    'Bmatrix',
-    'Vmatrix',
-    'matrix',
-    'CD',
-  };
-
-  static final RegExp _latexBeginLinePattern = RegExp(
-    r'^\s*\\begin\{([A-Za-z*]+)\}',
-  );
-
-  /// Wraps bare top-level LaTeX display environments (such as `\begin{align}...\end{align}`)
-  /// outside fenced code blocks and existing `$$`/`\[` math blocks in `$$ ... $$`
-  /// so `gpt_markdown` hands them directly to `val_latex` instead of treating
-  /// them as plain Markdown paragraphs.
-  static String _wrapBareLatexEnvironments(String input) {
-    if (!input.contains(r'\begin{')) return input;
-    final lines = input.split('\n');
-    final out = StringBuffer();
-    var inFence = false;
-    var inDollarBlock = false;
-    var inBracketBlock = false;
-    String? activeEnv;
-    var envDepth = 0;
-    final envBuffer = <String>[];
-
-    void emitLine(String line, {bool trailingNewline = true}) {
-      out.write(line);
-      if (trailingNewline) out.write('\n');
-    }
-
-    int envDelta(String line, String envName) {
-      final escaped = RegExp.escape(envName);
-      final opens = RegExp('\\\\begin\\{$escaped\\}').allMatches(line).length;
-      final closes = RegExp('\\\\end\\{$escaped\\}').allMatches(line).length;
-      return opens - closes;
-    }
-
-    for (var i = 0; i < lines.length; i++) {
-      final line = lines[i];
-      final trimmed = line.trim();
-      final isLast = i == lines.length - 1;
-
-      if (activeEnv == null) {
-        if (!inDollarBlock &&
-            !inBracketBlock &&
-            (trimmed.startsWith('```') || trimmed.startsWith('~~~'))) {
-          inFence = !inFence;
-          emitLine(line, trailingNewline: !isLast);
-          continue;
-        }
-        if (inFence) {
-          emitLine(line, trailingNewline: !isLast);
-          continue;
-        }
-        if (trimmed == r'$$') {
-          inDollarBlock = !inDollarBlock;
-          emitLine(line, trailingNewline: !isLast);
-          continue;
-        }
-        if (!inDollarBlock && trimmed.startsWith(r'$$')) {
-          if (trimmed.length > 2 && trimmed.endsWith(r'$$')) {
-            emitLine(line, trailingNewline: !isLast);
-            continue;
-          }
-          inDollarBlock = true;
-          emitLine(line, trailingNewline: !isLast);
-          continue;
-        }
-        if (inDollarBlock && trimmed.endsWith(r'$$')) {
-          inDollarBlock = false;
-          emitLine(line, trailingNewline: !isLast);
-          continue;
-        }
-        if (!inDollarBlock && trimmed == r'\[') {
-          inBracketBlock = true;
-          emitLine(line, trailingNewline: !isLast);
-          continue;
-        }
-        if (inBracketBlock && trimmed == r'\]') {
-          inBracketBlock = false;
-          emitLine(line, trailingNewline: !isLast);
-          continue;
-        }
-        if (!inDollarBlock && !inBracketBlock) {
-          final match = _latexBeginLinePattern.firstMatch(line);
-          final envName = match?.group(1);
-          if (envName != null && _displayLatexEnvironments.contains(envName)) {
-            final delta = envDelta(line, envName);
-            if (delta <= 0) {
-              // Single-line bare environment, e.g. `\begin{equation}x=1\end{equation}`
-              emitLine('\$\$\n$line\n\$\$', trailingNewline: !isLast);
-              continue;
-            }
-            activeEnv = envName;
-            envDepth = delta;
-            envBuffer
-              ..clear()
-              ..add(line);
-            continue;
-          }
-        }
-        emitLine(line, trailingNewline: !isLast);
-      } else {
-        envBuffer.add(line);
-        envDepth += envDelta(line, activeEnv);
-        if (envDepth <= 0) {
-          emitLine('\$\$');
-          for (final buffered in envBuffer) {
-            emitLine(buffered);
-          }
-          emitLine('\$\$', trailingNewline: !isLast);
-          envBuffer.clear();
-          activeEnv = null;
-          envDepth = 0;
-        }
-      }
-    }
-
-    // If an environment was not closed yet (e.g. mid-stream), flush raw lines
-    // untouched so partial LaTeX never breaks surrounding markdown.
-    if (envBuffer.isNotEmpty) {
-      for (var i = 0; i < envBuffer.length; i++) {
-        emitLine(envBuffer[i], trailingNewline: i < envBuffer.length - 1);
-      }
-    }
-
-    return out.toString();
   }
 
   static InlineSpan _withClickCursor(
@@ -754,10 +689,14 @@ final class PolyglotMarkdownView extends StatelessWidget {
     Widget imgWidget;
 
     if (isDataUri) {
-      final decoded = _decodeDataUriImage(trimmed);
+      final decoded = DataUriImageCache.shared.getOrDecode(
+        trimmed,
+        _decodeDataUriImage,
+      );
       if (decoded?.svgText != null) {
-        final svgSize = _computeInlineSvgSize(
+        final svgSize = MarkdownPreprocessing.computeInlineSvgSize(
           decoded!.svgText!,
+          precomputedIntrinsic: decoded.svgIntrinsicSize,
           requestedWidth: width,
           requestedHeight: height,
         );
@@ -810,27 +749,19 @@ final class PolyglotMarkdownView extends StatelessWidget {
         trimmed,
         workspacePath: workspacePath,
       );
-      final file = File(resolved);
-      if (!file.existsSync()) {
+      final probe = LocalImageProbeCache.shared.probe(resolved);
+      if (!probe.exists) {
         imgWidget = _brokenImageTile(colors, trimmed);
       } else if (resolved.toLowerCase().endsWith('.svg')) {
-        String? svgText;
-        try {
-          final text = file.readAsStringSync();
-          if (text.trim().isNotEmpty) {
-            svgText = text;
-          }
-        } catch (_) {
-          // Fall back to SvgPicture.file below.
-        }
-        if (svgText != null) {
-          final svgSize = _computeInlineSvgSize(
-            svgText,
+        if (probe.svgText != null) {
+          final svgSize = MarkdownPreprocessing.computeInlineSvgSize(
+            probe.svgText!,
+            precomputedIntrinsic: probe.svgIntrinsicSize,
             requestedWidth: width,
             requestedHeight: height,
           );
           imgWidget = SvgPicture.string(
-            svgText,
+            probe.svgText!,
             width: svgSize.width,
             height: svgSize.height,
             fit: BoxFit.contain,
@@ -842,7 +773,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
           final fallbackW = width ?? 240;
           final fallbackH = height ?? 140;
           imgWidget = SvgPicture.file(
-            file,
+            File(resolved),
             width: fallbackW,
             height: fallbackH,
             fit: BoxFit.contain,
@@ -853,7 +784,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
         }
       } else {
         imgWidget = Image.file(
-          file,
+          File(resolved),
           width: width,
           height: height,
           fit: BoxFit.contain,
@@ -894,44 +825,31 @@ final class PolyglotMarkdownView extends StatelessWidget {
     return header.length > 48 ? '${header.substring(0, 48)}…' : '$header…';
   }
 
-  static final RegExp _svgSegmentPattern = RegExp(
-    r'^<svg(?:\s|>|$)',
-    caseSensitive: false,
-  );
-
-  static final RegExp _svgOpenTagRe = RegExp(
-    r'<svg\b([^>]*)>',
-    caseSensitive: false,
-    dotAll: true,
-  );
-
-  static final RegExp _svgWidthAttrRe = RegExp(
-    r'''(?:^|\s)width\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'=<>`]+))''',
-    caseSensitive: false,
-  );
-
-  static final RegExp _svgHeightAttrRe = RegExp(
-    r'''(?:^|\s)height\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'=<>`]+))''',
-    caseSensitive: false,
-  );
-
-  static final RegExp _svgViewBoxAttrRe = RegExp(
-    r'''(?:^|\s)viewBox\s*=\s*(?:"([^"]+)"|'([^']+)')''',
-    caseSensitive: false,
-  );
-
-  static final RegExp _svgDimensionRe = RegExp(
-    r'^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*([a-z%]*)$',
-    caseSensitive: false,
-  );
-
   static final RegExp _strayPercentRe = RegExp(r'%(?![0-9A-Fa-f]{2})');
+  static final List<(RegExp, String)> _svgFallbackPercentReplacers = [
+    (RegExp(r'%3c', caseSensitive: false), '<'),
+    (RegExp(r'%3e', caseSensitive: false), '>'),
+    (RegExp(r'%20', caseSensitive: false), ' '),
+    (RegExp(r'%22', caseSensitive: false), '"'),
+    (RegExp(r'%27', caseSensitive: false), "'"),
+    (RegExp(r'%23', caseSensitive: false), '#'),
+    (RegExp(r'%2f', caseSensitive: false), '/'),
+    (RegExp(r'%3a', caseSensitive: false), ':'),
+    (RegExp(r'%3d', caseSensitive: false), '='),
+    (RegExp(r'%2c', caseSensitive: false), ','),
+    (RegExp(r'%3b', caseSensitive: false), ';'),
+    (RegExp(r'%2b', caseSensitive: false), '+'),
+    (RegExp(r'%26', caseSensitive: false), '&'),
+    (RegExp(r'%0a', caseSensitive: false), '\n'),
+    (RegExp(r'%0d', caseSensitive: false), '\r'),
+    (RegExp(r'%09', caseSensitive: false), '\t'),
+    (RegExp(r'%25', caseSensitive: false), '%'),
+  ];
 
   /// Decodes `data:image/svg+xml` (both `;base64` and `;utf8`/URL-encoded/raw)
   /// as well as raster `data:image/*;base64,...` URIs without invoking
   /// `UriData.parse`, which throws on unencoded spaces, `#`, or `"`.
-  static ({String mimeType, String? svgText, Uint8List? rasterBytes})?
-  _decodeDataUriImage(String uri) {
+  static DecodedDataUriImage? _decodeDataUriImage(String uri) {
     final trimmed = uri.trim();
     if (trimmed.length < 5 ||
         trimmed.substring(0, 5).toLowerCase() != 'data:') {
@@ -957,13 +875,17 @@ final class PolyglotMarkdownView extends StatelessWidget {
         svgText = _decodeSvgPayload(payload);
       }
       if (svgText == null || svgText.trim().isEmpty) return null;
-      return (mimeType: 'image/svg+xml', svgText: svgText, rasterBytes: null);
+      return DecodedDataUriImage(
+        mimeType: 'image/svg+xml',
+        svgText: svgText,
+        svgIntrinsicSize: MarkdownPreprocessing.parseSvgIntrinsicSize(svgText),
+      );
     }
 
     if (mimeType.startsWith('image/')) {
       final bytes = _decodeBase64Bytes(payload);
       if (bytes == null || bytes.isEmpty) return null;
-      return (mimeType: mimeType, svgText: null, rasterBytes: bytes);
+      return DecodedDataUriImage(mimeType: mimeType, rasterBytes: bytes);
     }
 
     return null;
@@ -971,7 +893,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
 
   static Uint8List? _decodeBase64Bytes(String payload) {
     final compact = payload
-        .replaceAll(RegExp(r'\s+'), '')
+        .replaceAll(_whitespaceRe, '')
         .replaceAll('-', '+')
         .replaceAll('_', '/');
     if (compact.isEmpty) return null;
@@ -980,7 +902,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
     } catch (_) {
       try {
         final unescaped = Uri.decodeComponent(compact)
-            .replaceAll(RegExp(r'\s+'), '')
+            .replaceAll(_whitespaceRe, '')
             .replaceAll('-', '+')
             .replaceAll('_', '/');
         return base64Decode(base64.normalize(unescaped));
@@ -998,137 +920,13 @@ final class PolyglotMarkdownView extends StatelessWidget {
         final safe = payload.replaceAll(_strayPercentRe, '%25');
         return Uri.decodeComponent(safe);
       } catch (_) {
-        return payload
-            .replaceAll(RegExp(r'%3c', caseSensitive: false), '<')
-            .replaceAll(RegExp(r'%3e', caseSensitive: false), '>')
-            .replaceAll(RegExp(r'%20', caseSensitive: false), ' ')
-            .replaceAll(RegExp(r'%22', caseSensitive: false), '"')
-            .replaceAll(RegExp(r'%27', caseSensitive: false), "'")
-            .replaceAll(RegExp(r'%23', caseSensitive: false), '#')
-            .replaceAll(RegExp(r'%2f', caseSensitive: false), '/')
-            .replaceAll(RegExp(r'%3a', caseSensitive: false), ':')
-            .replaceAll(RegExp(r'%3d', caseSensitive: false), '=')
-            .replaceAll(RegExp(r'%2c', caseSensitive: false), ',')
-            .replaceAll(RegExp(r'%3b', caseSensitive: false), ';')
-            .replaceAll(RegExp(r'%2b', caseSensitive: false), '+')
-            .replaceAll(RegExp(r'%26', caseSensitive: false), '&')
-            .replaceAll(RegExp(r'%0a', caseSensitive: false), '\n')
-            .replaceAll(RegExp(r'%0d', caseSensitive: false), '\r')
-            .replaceAll(RegExp(r'%09', caseSensitive: false), '\t')
-            .replaceAll(RegExp(r'%25', caseSensitive: false), '%');
+        var out = payload;
+        for (final (re, replacement) in _svgFallbackPercentReplacers) {
+          out = out.replaceAll(re, replacement);
+        }
+        return out;
       }
     }
-  }
-
-  /// Parses intrinsic width/height from `<svg width="..." height="..." viewBox="...">`,
-  /// ignoring `%` units so inline SVGs never collapse to `0×0` inside `GptMarkdown`.
-  static Size? _parseSvgIntrinsicSize(String svg) {
-    final openMatch = _svgOpenTagRe.firstMatch(svg);
-    if (openMatch == null) return null;
-    final attrs = openMatch.group(1) ?? '';
-
-    final wMatch = _svgWidthAttrRe.firstMatch(attrs);
-    final hMatch = _svgHeightAttrRe.firstMatch(attrs);
-    final attrW = _parseSvgLength(
-      wMatch?.group(1) ?? wMatch?.group(2) ?? wMatch?.group(3),
-    );
-    final attrH = _parseSvgLength(
-      hMatch?.group(1) ?? hMatch?.group(2) ?? hMatch?.group(3),
-    );
-
-    double? vbW;
-    double? vbH;
-    final vbMatch = _svgViewBoxAttrRe.firstMatch(attrs);
-    final vbRaw = (vbMatch?.group(1) ?? vbMatch?.group(2))?.trim();
-    if (vbRaw != null && vbRaw.isNotEmpty) {
-      final nums = vbRaw
-          .split(RegExp(r'[\s,]+'))
-          .map(double.tryParse)
-          .toList();
-      if (nums.length >= 4 &&
-          nums[2] != null &&
-          nums[3] != null &&
-          nums[2]! > 0 &&
-          nums[3]! > 0 &&
-          nums[2]!.isFinite &&
-          nums[3]!.isFinite) {
-        vbW = nums[2];
-        vbH = nums[3];
-      }
-    }
-
-    if (attrW != null && attrH != null) return Size(attrW, attrH);
-    if (attrW != null && vbW != null && vbH != null) {
-      return Size(attrW, attrW * (vbH / vbW));
-    }
-    if (attrH != null && vbW != null && vbH != null) {
-      return Size(attrH * (vbW / vbH), attrH);
-    }
-    if (vbW != null && vbH != null) return Size(vbW, vbH);
-    if (attrW != null) return Size(attrW, attrW);
-    if (attrH != null) return Size(attrH, attrH);
-    return null;
-  }
-
-  static double? _parseSvgLength(String? raw) {
-    if (raw == null) return null;
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty || trimmed.endsWith('%')) return null;
-    final m = _svgDimensionRe.firstMatch(trimmed);
-    if (m == null) return null;
-    final value = double.tryParse(m.group(1)!);
-    if (value == null || !value.isFinite || value <= 0) return null;
-    final unit = (m.group(2) ?? '').toLowerCase();
-    return switch (unit) {
-      '' || 'px' => value,
-      'pt' => value * (4.0 / 3.0),
-      'pc' => value * 16.0,
-      'in' => value * 96.0,
-      'cm' => value * (96.0 / 2.54),
-      'mm' => value * (96.0 / 25.4),
-      'em' || 'rem' => value * 16.0,
-      _ => null,
-    };
-  }
-
-  static Size _computeInlineSvgSize(
-    String svg, {
-    double? requestedWidth,
-    double? requestedHeight,
-    double maxWidth = 520,
-    double maxHeight = 280,
-  }) {
-    final intrinsic = _parseSvgIntrinsicSize(svg) ?? const Size(240, 140);
-    double w = intrinsic.width;
-    double h = intrinsic.height;
-
-    final reqW = requestedWidth != null &&
-            requestedWidth.isFinite &&
-            requestedWidth > 0
-        ? requestedWidth
-        : null;
-    final reqH = requestedHeight != null &&
-            requestedHeight.isFinite &&
-            requestedHeight > 0
-        ? requestedHeight
-        : null;
-    if (reqW != null && reqH != null) {
-      w = reqW;
-      h = reqH;
-    } else if (reqW != null) {
-      h = reqW * (h / w);
-      w = reqW;
-    } else if (reqH != null) {
-      w = reqH * (w / h);
-      h = reqH;
-    }
-
-    if (w > maxWidth || h > maxHeight) {
-      final scale = math.min(maxWidth / w, maxHeight / h);
-      w *= scale;
-      h *= scale;
-    }
-    return Size(w.clamp(1.0, maxWidth), h.clamp(1.0, maxHeight));
   }
 
   Widget _brokenImageTile(PolyglotColors colors, String label) => Container(
@@ -1154,168 +952,95 @@ final class PolyglotMarkdownView extends StatelessWidget {
       ],
     ),
   );
+}
 
-  static final RegExp _rawHtmlPrecheck = RegExp(
-    r'<(?:details|table|div|figure|iframe|svg)\b',
-    caseSensitive: false,
-  );
+/// Renders a pre-parsed `plusparse` [MdDocument] list using
+/// [PlusparseRenderer.renderDocument] with identical block unwrapping and
+/// vertical rhythm to `GptMarkdown`, skipping Markdown lexing/parsing on every
+/// scroll-back or theme change.
+final class _CachedAstMarkdownView extends StatelessWidget {
+  const _CachedAstMarkdownView({
+    required this.astSegments,
+    required this.config,
+  });
 
-  static final RegExp _rawHtmlOpenTag = RegExp(
-    r'^<(details|table|div|figure|iframe|svg)(?:\s|>|$)',
-    caseSensitive: false,
-  );
+  final List<MdDocument> astSegments;
+  final GptMarkdownConfig config;
 
-  static final RegExp _detailsOpenPattern = RegExp(
-    r'^<details(\s[^>]*)?>',
-    caseSensitive: false,
-  );
-
-  static final RegExp _detailsOpenAttrPattern = RegExp(
-    r'''(?:^|\s)open(?:\s*=\s*(?:"[^"]*"|'[^']*'|\S+))?(?=\s|$)''',
-    caseSensitive: false,
-  );
-
-  static final RegExp _detailsClosePattern = RegExp(
-    r'</details\s*>\s*$',
-    caseSensitive: false,
-  );
-
-  static final RegExp _summaryTagPattern = RegExp(
-    r'^\s*<summary(?:\s[^>]*)?>([\s\S]*?)</summary\s*>',
-    caseSensitive: false,
-  );
-
-  /// Extracts top-level standalone HTML container blocks (`<details>...</details>`,
-  /// `<table>...</table>`, `<div>...</div>`, `<figure>`, `<iframe>`, `<svg>`)
-  /// outside fenced code blocks so `<details>` renders with nested Markdown
-  /// support and other HTML blocks render cleanly via
-  /// `flutter_widget_from_html_core`.
-  static List<({bool isHtmlBlock, String content})> _splitRawHtmlSegments(
-    String input,
-  ) {
-    if (!_rawHtmlPrecheck.hasMatch(input)) {
-      return [(isHtmlBlock: false, content: input)];
+  static Widget? _unwrapBlock(List<InlineSpan> spans) {
+    if (spans.length != 1) return null;
+    InlineSpan span = spans.first;
+    if (span is RevealableSpan) {
+      final children = span.children;
+      if (children == null || children.length != 1) return null;
+      span = children.first;
     }
-
-    final lines = input.split('\n');
-    final segments = <({bool isHtmlBlock, String content})>[];
-    final buf = StringBuffer();
-    var inFence = false;
-    var inInnerFence = false;
-    String? openHtmlTag;
-    var htmlDepth = 0;
-
-    void flush({required bool isHtml}) {
-      final text = buf.toString();
-      if (text.trim().isNotEmpty) {
-        segments.add((isHtmlBlock: isHtml, content: text));
-      }
-      buf.clear();
+    if (span is TextSpan && span.text == null) {
+      final children = span.children;
+      if (children == null || children.length != 1) return null;
+      span = children.first;
     }
+    if (span is! BlockWidgetSpan) return null;
+    return span.bare ?? span.child;
+  }
 
-    for (var i = 0; i < lines.length; i++) {
-      final line = lines[i];
-      final trimmed = line.trim();
-      if (openHtmlTag == null &&
-          (trimmed.startsWith('```') || trimmed.startsWith('~~~'))) {
-        inFence = !inFence;
-      }
-
-      if (!inFence && openHtmlTag == null) {
-        final openMatch = _rawHtmlOpenTag.firstMatch(trimmed);
-        if (openMatch != null) {
-          flush(isHtml: false);
-          openHtmlTag = openMatch.group(1)!.toLowerCase();
-          inInnerFence = false;
-          htmlDepth = _tagDepthDelta(line, openHtmlTag);
-          buf.writeln(line);
-          if (htmlDepth <= 0) {
-            flush(isHtml: true);
-            openHtmlTag = null;
-          }
-          continue;
-        }
-      } else if (openHtmlTag != null) {
-        buf.writeln(line);
-        if (openHtmlTag == 'details' &&
-            (trimmed.startsWith('```') || trimmed.startsWith('~~~'))) {
-          inInnerFence = !inInnerFence;
-        } else if (!inInnerFence) {
-          htmlDepth += _tagDepthDelta(line, openHtmlTag);
-          if (htmlDepth <= 0) {
-            flush(isHtml: true);
-            openHtmlTag = null;
-            inInnerFence = false;
-          }
-        }
+  static List<Widget>? _unwrapBlocks(List<InlineSpan> spans) {
+    if (spans.length < 2) return null;
+    final widgets = <Widget>[];
+    for (final span in spans) {
+      final block = _unwrapBlock(<InlineSpan>[span]);
+      if (block != null) {
+        widgets.add(block);
         continue;
       }
-
-      buf.writeln(line);
-    }
-
-    flush(isHtml: openHtmlTag != null);
-    return segments.isEmpty
-        ? [(isHtmlBlock: false, content: input)]
-        : segments;
-  }
-
-  static int _tagDepthDelta(String line, String tag) {
-    final opens = RegExp(
-      '<$tag(?:\\s[^>]*)?(?<!/)>',
-      caseSensitive: false,
-    ).allMatches(line).length;
-    final unclosedLineOpen = RegExp(
-      '<$tag(?:\\s[^>]*)?\$',
-      caseSensitive: false,
-    ).hasMatch(line)
-        ? 1
-        : 0;
-    final closes = RegExp(
-      '</$tag\\s*>',
-      caseSensitive: false,
-    ).allMatches(line).length;
-    return opens + unclosedLineOpen - closes;
-  }
-
-  static ({bool initiallyOpen, String summary, String body})? _parseDetailsBlock(
-    String raw,
-  ) {
-    final trimmed = raw.trim();
-    final openMatch = _detailsOpenPattern.firstMatch(trimmed);
-    if (openMatch == null) return null;
-
-    final attrs = openMatch.group(1) ?? '';
-    final initiallyOpen = _detailsOpenAttrPattern.hasMatch(attrs);
-
-    var inner = trimmed.substring(openMatch.end);
-    final closeMatch = _detailsClosePattern.firstMatch(inner);
-    if (closeMatch != null) {
-      inner = inner.substring(0, closeMatch.start);
-    }
-
-    var summary = 'Details';
-    final summaryMatch = _summaryTagPattern.firstMatch(inner);
-    if (summaryMatch != null) {
-      final extracted = _decodeBasicEntities(
-        summaryMatch.group(1)!.replaceAll(RegExp(r'<[^>]+>'), ''),
-      ).trim();
-      if (extracted.isNotEmpty) {
-        summary = extracted;
+      if (span is TextSpan &&
+          span.toPlainText(includeSemanticsLabels: false).trim().isEmpty) {
+        continue;
       }
-      inner = inner.substring(summaryMatch.end);
+      return null;
     }
-
-    return (initiallyOpen: initiallyOpen, summary: summary, body: inner.trim());
+    return widgets.length < 2 ? null : widgets;
   }
 
-  static String _decodeBasicEntities(String text) => text
-      .replaceAll('&amp;', '&')
-      .replaceAll('&lt;', '<')
-      .replaceAll('&gt;', '>')
-      .replaceAll('&quot;', '"')
-      .replaceAll('&#39;', "'")
-      .replaceAll('&nbsp;', ' ');
+  Widget _buildSegmentWidget(List<InlineSpan> spans) {
+    final single = _unwrapBlock(spans);
+    if (single != null) return single;
+    final blocks = _unwrapBlocks(spans);
+    if (blocks != null) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: blocks,
+      );
+    }
+    return config.getRich(
+      TextSpan(children: spans, style: config.style?.copyWith()),
+      isRoot: true,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final gap = blockGap(context, config);
+    final children = <Widget>[];
+    for (final doc in astSegments) {
+      final spans = PlusparseRenderer.renderDocument(context, doc, config);
+      if (spans.isEmpty) continue;
+      children.add(_buildSegmentWidget(spans));
+    }
+    if (children.isEmpty) return const SizedBox.shrink();
+    return Directionality(
+      textDirection: config.textDirection,
+      child: ClipRRect(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          spacing: gap,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: children,
+        ),
+      ),
+    );
+  }
 }
 
 final class _MarkdownDetailsBlock extends StatefulWidget {

@@ -92,6 +92,16 @@ final class PolyglotDatabase {
   final String path;
   bool _closed = false;
   bool _fts5Available = false;
+  final Map<String, _PersistedSessionTrack> _persistedTracks =
+      <String, _PersistedSessionTrack>{};
+
+  /// Number of `transcript_entries` rows written by the most recent [saveSession]
+  /// call (used by performance benchmarks to verify incremental `O(Δ)` writes).
+  int lastSaveWrittenEntryCount = 0;
+
+  /// Number of `transcript_search_fts` rows written by the most recent
+  /// [saveSession] call.
+  int lastSaveWrittenFtsCount = 0;
 
   /// Whether SQLite FTS5 full-text search is active on this database.
   bool get isFts5Available => _fts5Available;
@@ -99,6 +109,7 @@ final class PolyglotDatabase {
   void _configureAndMigrate() {
     if (path != ':memory:') {
       _db.execute('PRAGMA journal_mode = WAL;');
+      _db.execute('PRAGMA synchronous = NORMAL;');
     }
     _db.execute('PRAGMA busy_timeout = 5000;');
     _db.execute('PRAGMA foreign_keys = ON;');
@@ -363,40 +374,10 @@ ON CONFLICT(id) DO UPDATE SET
         ],
       );
 
-      _db.execute(
-        'DELETE FROM transcript_entries WHERE session_id = ?;',
-        [snapshot.id],
-      );
+      var writtenEntries = 0;
+      var writtenFts = 0;
+      final track = _persistedTracks[snapshot.id];
 
-      final insertEntry = _db.prepare('''
-INSERT INTO transcript_entries (
-  id, session_id, seq, kind, agent_id, model_id, model_label, payload_json, timestamp_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
-''');
-      try {
-        for (var i = 0; i < snapshot.entries.length; i++) {
-          final entry = snapshot.entries[i];
-          final serialized = _serializeEntry(entry);
-          insertEntry.execute([
-            entry.id,
-            snapshot.id,
-            i,
-            serialized.kind,
-            serialized.agentId,
-            serialized.modelId,
-            serialized.modelLabel,
-            jsonEncode(serialized.payload),
-            entry.timestamp.millisecondsSinceEpoch,
-          ]);
-        }
-      } finally {
-        insertEntry.close();
-      }
-
-      _db.execute(
-        'DELETE FROM session_provider_sessions WHERE session_id = ?;',
-        [snapshot.id],
-      );
       final providerMap = Map<String, ProviderSessionAffinity>.of(
         snapshot.providerSessions,
       );
@@ -406,66 +387,458 @@ INSERT INTO transcript_entries (
           !providerMap.containsKey(snapshot.agentProfileId)) {
         providerMap[snapshot.agentProfileId] = ProviderSessionAffinity(
           acpSessionId: activeAcp,
-          syncedEntryCount: snapshot.entries.length,
+          syncedEntryCount: snapshot.entriesLoaded
+              ? snapshot.entries.length
+              : snapshot.persistedEntryCount,
         );
       }
-      if (providerMap.isNotEmpty) {
-        final insertAff = _db.prepare('''
+      final providerKey = _providerSessionsFingerprint(providerMap);
+
+      if (snapshot.entriesLoaded) {
+        final currEntries = snapshot.entries;
+        if (track == null) {
+          _db.execute(
+            'DELETE FROM transcript_entries WHERE session_id = ?;',
+            [snapshot.id],
+          );
+          if (currEntries.isNotEmpty) {
+            final insertEntry = _db.prepare('''
+INSERT OR REPLACE INTO transcript_entries (
+  id, session_id, seq, kind, agent_id, model_id, model_label, payload_json, timestamp_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+''');
+            try {
+              for (var i = 0; i < currEntries.length; i++) {
+                final entry = currEntries[i];
+                final serialized = _serializeEntry(entry);
+                insertEntry.execute([
+                  entry.id,
+                  snapshot.id,
+                  i,
+                  serialized.kind,
+                  serialized.agentId,
+                  serialized.modelId,
+                  serialized.modelLabel,
+                  jsonEncode(serialized.payload),
+                  entry.timestamp.millisecondsSinceEpoch,
+                ]);
+                writtenEntries++;
+              }
+            } finally {
+              insertEntry.close();
+            }
+          }
+
+          if (_fts5Available) {
+            _db.execute(
+              'DELETE FROM transcript_search_fts WHERE session_id = ?;',
+              [snapshot.id],
+            );
+            final insertFts = _db.prepare(
+              'INSERT INTO transcript_search_fts (session_id, entry_id, entry_kind, content) '
+              'VALUES (?, ?, ?, ?);',
+            );
+            try {
+              final title = snapshot.displayTitle.trim();
+              if (title.isNotEmpty) {
+                insertFts.execute([snapshot.id, '', 'title', title]);
+                writtenFts++;
+              }
+              for (final entry in currEntries) {
+                final ftsRow = _ftsRowForEntry(entry);
+                if (ftsRow != null) {
+                  insertFts.execute([
+                    snapshot.id,
+                    entry.id,
+                    ftsRow.kind,
+                    ftsRow.text,
+                  ]);
+                  writtenFts++;
+                }
+              }
+            } finally {
+              insertFts.close();
+            }
+          }
+        } else {
+          // Incremental O(Δ) sync: only write entries whose immutable object
+          // reference changed or were newly appended, and trim any shortened tail.
+          final prevEntries = track.entries;
+          final changedIndices = <int>[];
+          final removedFtsIds = <String>[];
+
+          final minLen = prevEntries.length < currEntries.length
+              ? prevEntries.length
+              : currEntries.length;
+          for (var i = 0; i < minLen; i++) {
+            final prev = prevEntries[i];
+            final curr = currEntries[i];
+            if (!identical(prev, curr)) {
+              changedIndices.add(i);
+              if (_ftsRowForEntry(prev) != null) {
+                removedFtsIds.add(prev.id);
+              }
+              if (prev.id != curr.id && _ftsRowForEntry(curr) != null) {
+                removedFtsIds.add(curr.id);
+              }
+            }
+          }
+          for (var i = minLen; i < currEntries.length; i++) {
+            changedIndices.add(i);
+          }
+          if (currEntries.length < prevEntries.length) {
+            _db.execute(
+              'DELETE FROM transcript_entries WHERE session_id = ? AND seq >= ?;',
+              [snapshot.id, currEntries.length],
+            );
+            for (var i = currEntries.length; i < prevEntries.length; i++) {
+              if (_ftsRowForEntry(prevEntries[i]) != null) {
+                removedFtsIds.add(prevEntries[i].id);
+              }
+            }
+          }
+
+          if (changedIndices.isNotEmpty) {
+            final upsertEntry = _db.prepare('''
+INSERT OR REPLACE INTO transcript_entries (
+  id, session_id, seq, kind, agent_id, model_id, model_label, payload_json, timestamp_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+''');
+            try {
+              for (final i in changedIndices) {
+                final entry = currEntries[i];
+                final serialized = _serializeEntry(entry);
+                upsertEntry.execute([
+                  entry.id,
+                  snapshot.id,
+                  i,
+                  serialized.kind,
+                  serialized.agentId,
+                  serialized.modelId,
+                  serialized.modelLabel,
+                  jsonEncode(serialized.payload),
+                  entry.timestamp.millisecondsSinceEpoch,
+                ]);
+                writtenEntries++;
+              }
+            } finally {
+              upsertEntry.close();
+            }
+          }
+
+          if (_fts5Available) {
+            final currTitle = snapshot.displayTitle.trim();
+            if (currTitle != track.title) {
+              _db.execute(
+                "DELETE FROM transcript_search_fts WHERE session_id = ? AND entry_kind = 'title';",
+                [snapshot.id],
+              );
+              if (currTitle.isNotEmpty) {
+                _db.execute(
+                  'INSERT INTO transcript_search_fts (session_id, entry_id, entry_kind, content) '
+                  'VALUES (?, ?, ?, ?);',
+                  [snapshot.id, '', 'title', currTitle],
+                );
+                writtenFts++;
+              }
+            }
+
+            if (removedFtsIds.isNotEmpty) {
+              final deleteFts = _db.prepare(
+                'DELETE FROM transcript_search_fts WHERE session_id = ? AND entry_id = ?;',
+              );
+              try {
+                for (final eid in removedFtsIds.toSet()) {
+                  deleteFts.execute([snapshot.id, eid]);
+                }
+              } finally {
+                deleteFts.close();
+              }
+            }
+
+            if (changedIndices.isNotEmpty) {
+              final ftsUpdates = <(String, String, String)>[];
+              for (final i in changedIndices) {
+                final entry = currEntries[i];
+                final ftsRow = _ftsRowForEntry(entry);
+                if (ftsRow != null) {
+                  ftsUpdates.add((entry.id, ftsRow.kind, ftsRow.text));
+                }
+              }
+              if (ftsUpdates.isNotEmpty) {
+                final insertFts = _db.prepare(
+                  'INSERT INTO transcript_search_fts (session_id, entry_id, entry_kind, content) '
+                  'VALUES (?, ?, ?, ?);',
+                );
+                try {
+                  for (final (eid, kind, text) in ftsUpdates) {
+                    insertFts.execute([snapshot.id, eid, kind, text]);
+                    writtenFts++;
+                  }
+                } finally {
+                  insertFts.close();
+                }
+              }
+            }
+          }
+        }
+      } else if (_fts5Available) {
+        final currTitle = snapshot.displayTitle.trim();
+        if (track == null || currTitle != track.title) {
+          _db.execute(
+            "DELETE FROM transcript_search_fts WHERE session_id = ? AND entry_kind = 'title';",
+            [snapshot.id],
+          );
+          if (currTitle.isNotEmpty) {
+            _db.execute(
+              'INSERT INTO transcript_search_fts (session_id, entry_id, entry_kind, content) '
+              'VALUES (?, ?, ?, ?);',
+              [snapshot.id, '', 'title', currTitle],
+            );
+            writtenFts++;
+          }
+        }
+      }
+
+      if (track == null || track.providerSessionsKey != providerKey) {
+        _db.execute(
+          'DELETE FROM session_provider_sessions WHERE session_id = ?;',
+          [snapshot.id],
+        );
+        if (providerMap.isNotEmpty) {
+          final insertAff = _db.prepare('''
 INSERT INTO session_provider_sessions (
   session_id, agent_id, acp_session_id, synced_entry_count
 ) VALUES (?, ?, ?, ?);
 ''');
-        try {
-          for (final entry in providerMap.entries) {
-            insertAff.execute([
-              snapshot.id,
-              entry.key,
-              entry.value.acpSessionId,
-              entry.value.syncedEntryCount,
-            ]);
-          }
-        } finally {
-          insertAff.close();
-        }
-      }
-
-      if (_fts5Available) {
-        _db.execute(
-          'DELETE FROM transcript_search_fts WHERE session_id = ?;',
-          [snapshot.id],
-        );
-        final insertFts = _db.prepare(
-          'INSERT INTO transcript_search_fts (session_id, entry_id, entry_kind, content) '
-          'VALUES (?, ?, ?, ?);',
-        );
-        try {
-          final title = snapshot.displayTitle.trim();
-          if (title.isNotEmpty) {
-            insertFts.execute([snapshot.id, '', 'title', title]);
-          }
-          for (final entry in snapshot.entries) {
-            if (entry is UserPromptEntry) {
-              final t = entry.text.trim();
-              if (t.isNotEmpty) {
-                insertFts.execute([snapshot.id, entry.id, 'user', t]);
-              }
-            } else if (entry is AssistantMessageEntry) {
-              final t = entry.text.trim();
-              if (t.isNotEmpty) {
-                insertFts.execute([snapshot.id, entry.id, 'assistant', t]);
-              }
+          try {
+            for (final entry in providerMap.entries) {
+              insertAff.execute([
+                snapshot.id,
+                entry.key,
+                entry.value.acpSessionId,
+                entry.value.syncedEntryCount,
+              ]);
             }
+          } finally {
+            insertAff.close();
           }
-        } finally {
-          insertFts.close();
         }
       }
 
       _db.execute('COMMIT;');
+      lastSaveWrittenEntryCount = writtenEntries;
+      lastSaveWrittenFtsCount = writtenFts;
+      if (snapshot.entriesLoaded) {
+        _persistedTracks[snapshot.id] = _PersistedSessionTrack(
+          entries: List<TranscriptEntry>.of(snapshot.entries, growable: false),
+          title: snapshot.displayTitle.trim(),
+          providerSessionsKey: providerKey,
+        );
+      } else if (track != null) {
+        track.title = snapshot.displayTitle.trim();
+        track.providerSessionsKey = providerKey;
+      }
     } catch (_) {
       _db.execute('ROLLBACK;');
       rethrow;
     }
+  }
+
+  static ({String kind, String text})? _ftsRowForEntry(TranscriptEntry entry) {
+    if (entry is UserPromptEntry) {
+      final t = entry.text.trim();
+      return t.isNotEmpty ? (kind: 'user', text: t) : null;
+    }
+    if (entry is AssistantMessageEntry) {
+      final t = entry.text.trim();
+      return t.isNotEmpty ? (kind: 'assistant', text: t) : null;
+    }
+    return null;
+  }
+
+  static int _providerSessionsFingerprint(
+    Map<String, ProviderSessionAffinity> map,
+  ) {
+    if (map.isEmpty) return 0;
+    final keys = map.keys.toList()..sort();
+    return Object.hashAll([
+      for (final k in keys)
+        Object.hash(k, map[k]!.acpSessionId, map[k]!.syncedEntryCount),
+    ]);
+  }
+
+  Map<String, Map<String, ProviderSessionAffinity>> _loadAllProviderSessions() {
+    final affRows = _db.select(
+      'SELECT session_id, agent_id, acp_session_id, synced_entry_count '
+      'FROM session_provider_sessions;',
+    );
+    final bySession = <String, Map<String, ProviderSessionAffinity>>{};
+    for (final ar in affRows) {
+      final sid = ar['session_id'] as String?;
+      final aid = ar['agent_id'] as String?;
+      final acpId = ar['acp_session_id'] as String?;
+      if (sid != null &&
+          sid.isNotEmpty &&
+          aid != null &&
+          aid.isNotEmpty &&
+          acpId != null &&
+          acpId.isNotEmpty) {
+        bySession.putIfAbsent(sid, () => <String, ProviderSessionAffinity>{})[aid] =
+            ProviderSessionAffinity(
+              acpSessionId: acpId,
+              syncedEntryCount: ar['synced_entry_count'] as int? ?? 0,
+            );
+      }
+    }
+    return bySession;
+  }
+
+  /// Fast startup loader: restores session headers (`title`, timestamps,
+  /// provider affinity, plan, usage, entry counts) in 2 queries WITHOUT decoding
+  /// historical `transcript_entries` JSON until a session is actually opened.
+  List<SessionSnapshot> loadSessionHeaders() {
+    if (_closed) return const [];
+    final rows = _db.select('''
+SELECT
+  s.*,
+  COALESCE(c.cnt, 0) AS entry_count
+FROM sessions s
+LEFT JOIN (
+  SELECT session_id, COUNT(*) AS cnt
+  FROM transcript_entries
+  GROUP BY session_id
+) c ON c.session_id = s.id
+ORDER BY s.pinned DESC, s.updated_at_ms DESC;
+''');
+    if (rows.isEmpty) return const [];
+
+    final affinitiesBySession = _loadAllProviderSessions();
+
+    // Only derive fallback titles for untitled sessions in one tiny query.
+    final untitledIds = <String>[];
+    for (final row in rows) {
+      final rawTitle = (row['title'] as String?)?.trim();
+      if (rawTitle == null || rawTitle.isEmpty) {
+        untitledIds.add(row['id'] as String);
+      }
+    }
+    final derivedTitles = <String, String>{};
+    if (untitledIds.isNotEmpty) {
+      const batchSize = 500;
+      for (var offset = 0; offset < untitledIds.length; offset += batchSize) {
+        final end = offset + batchSize > untitledIds.length
+            ? untitledIds.length
+            : offset + batchSize;
+        final batch = untitledIds.sublist(offset, end);
+        final placeholders = List<String>.filled(batch.length, '?').join(',');
+        final firstUserRows = _db.select(
+          '''
+SELECT te.session_id, te.payload_json
+FROM transcript_entries te
+INNER JOIN (
+  SELECT session_id, MIN(seq) AS min_seq
+  FROM transcript_entries
+  WHERE kind = 'user' AND session_id IN ($placeholders)
+  GROUP BY session_id
+) firsts ON te.session_id = firsts.session_id AND te.seq = firsts.min_seq;
+''',
+          batch,
+        );
+        for (final r in firstUserRows) {
+          final sid = r['session_id'] as String;
+          final text = _extractSearchableText(
+            'user',
+            r['payload_json'] as String,
+          );
+          if (text != null && text.isNotEmpty) {
+            final firstLine = text.split(RegExp(r'\r?\n')).first.trim();
+            if (firstLine.isNotEmpty) {
+              derivedTitles[sid] = firstLine.length <= 72
+                  ? firstLine
+                  : '${firstLine.substring(0, 72)}…';
+            }
+          }
+        }
+      }
+    }
+
+    final result = <SessionSnapshot>[];
+    for (final row in rows) {
+      final sessionId = row['id'] as String;
+      final entryCount = row['entry_count'] as int? ?? 0;
+      final snap = _buildSessionSnapshotFromRow(
+        row,
+        entries: const [],
+        entriesLoaded: entryCount == 0,
+        persistedEntryCount: entryCount,
+        affinities: affinitiesBySession[sessionId],
+        fallbackTitle: derivedTitles[sessionId],
+      );
+      result.add(snap);
+    }
+    return List<SessionSnapshot>.unmodifiable(result);
+  }
+
+  /// Loads and deserializes `transcript_entries` for a single [sessionId],
+  /// seeding incremental persistence tracking so future saves remain `O(Δ)`.
+  List<TranscriptEntry> loadSessionEntries(String sessionId) {
+    if (_closed) return const [];
+    final entryRows = _db.select(
+      'SELECT * FROM transcript_entries WHERE session_id = ? ORDER BY seq ASC;',
+      [sessionId],
+    );
+    final entries = <TranscriptEntry>[];
+    for (final er in entryRows) {
+      final parsed = _deserializeEntry(er);
+      if (parsed != null) entries.add(parsed);
+    }
+    final unmodifiable = List<TranscriptEntry>.unmodifiable(entries);
+
+    final metaRows = _db.select(
+      'SELECT title, active_agent_id, acp_session_id FROM sessions WHERE id = ?;',
+      [sessionId],
+    );
+    final affRows = _db.select(
+      'SELECT agent_id, acp_session_id, synced_entry_count '
+      'FROM session_provider_sessions WHERE session_id = ?;',
+      [sessionId],
+    );
+    final providerMap = <String, ProviderSessionAffinity>{};
+    for (final ar in affRows) {
+      final aid = ar['agent_id'] as String?;
+      final acpId = ar['acp_session_id'] as String?;
+      if (aid != null && aid.isNotEmpty && acpId != null && acpId.isNotEmpty) {
+        providerMap[aid] = ProviderSessionAffinity(
+          acpSessionId: acpId,
+          syncedEntryCount: ar['synced_entry_count'] as int? ?? 0,
+        );
+      }
+    }
+    String trackTitle = '';
+    if (metaRows.isNotEmpty) {
+      final rawTitle = (metaRows.first['title'] as String?)?.trim();
+      if (rawTitle != null && rawTitle.isNotEmpty) {
+        trackTitle = rawTitle;
+      } else {
+        for (final e in unmodifiable) {
+          if (e is UserPromptEntry) {
+            final line = e.text.trim().split(RegExp(r'\r?\n')).first.trim();
+            if (line.isNotEmpty) {
+              trackTitle = line.length <= 72 ? line : '${line.substring(0, 72)}…';
+              break;
+            }
+          }
+        }
+      }
+      if (trackTitle.isEmpty) trackTitle = 'Untitled session';
+    }
+    _persistedTracks[sessionId] = _PersistedSessionTrack(
+      entries: List<TranscriptEntry>.of(unmodifiable, growable: false),
+      title: trackTitle,
+      providerSessionsKey: _providerSessionsFingerprint(providerMap),
+    );
+    return unmodifiable;
   }
 
   /// Restores all saved sessions in cold state (`isColdRestored: true`, 0% CPU).
@@ -474,6 +847,9 @@ INSERT INTO session_provider_sessions (
     final rows = _db.select(
       'SELECT * FROM sessions ORDER BY pinned DESC, updated_at_ms DESC;',
     );
+    if (rows.isEmpty) return const [];
+
+    final affinitiesBySession = _loadAllProviderSessions();
     final result = <SessionSnapshot>[];
     for (final row in rows) {
       final sessionId = row['id'] as String;
@@ -486,92 +862,105 @@ INSERT INTO session_provider_sessions (
         final parsed = _deserializeEntry(er);
         if (parsed != null) entries.add(parsed);
       }
-
-      final participating = _decodeStringList(
-        row['participating_agents_json'] as String?,
+      final snap = _buildSessionSnapshotFromRow(
+        row,
+        entries: List<TranscriptEntry>.unmodifiable(entries),
+        entriesLoaded: true,
+        persistedEntryCount: entries.length,
+        affinities: affinitiesBySession[sessionId],
       );
-      final plan = _decodeList(
-        row['plan_json'] as String?,
-        (m) => PlanEntry.fromJson(m),
+      _persistedTracks[sessionId] = _PersistedSessionTrack(
+        entries: List<TranscriptEntry>.of(snap.entries, growable: false),
+        title: snap.displayTitle.trim(),
+        providerSessionsKey: _providerSessionsFingerprint(snap.providerSessions),
       );
-      final configOptions = _decodeList(
-        row['config_options_json'] as String?,
-        (m) => ConfigOption.fromJson(m),
-      );
-      final commands = _decodeList(
-        row['commands_json'] as String?,
-        (m) => AvailableCommand.fromJson(m),
-      );
-      final usage = _decodeUsage(row['usage_json'] as String?);
-      final activeGoal = _decodeGoal(row['active_goal_json'] as String?);
-      final queuedPrompts = _decodeList(
-        row['queued_prompts_json'] as String?,
-        (m) => QueuedPromptItem.fromJson(m),
-      );
-      final createdMs = row['created_at_ms'] as int? ?? 0;
-      final updatedMs = row['updated_at_ms'] as int? ?? createdMs;
-      final activeAgentId = row['active_agent_id'] as String;
-      final activeAcpSessionId = row['acp_session_id'] as String?;
-
-      final affRows = _db.select(
-        'SELECT agent_id, acp_session_id, synced_entry_count '
-        'FROM session_provider_sessions WHERE session_id = ?;',
-        [sessionId],
-      );
-      final providerSessions = <String, ProviderSessionAffinity>{};
-      for (final ar in affRows) {
-        final aid = ar['agent_id'] as String?;
-        final acpId = ar['acp_session_id'] as String?;
-        if (aid != null && aid.isNotEmpty && acpId != null && acpId.isNotEmpty) {
-          providerSessions[aid] = ProviderSessionAffinity(
-            acpSessionId: acpId,
-            syncedEntryCount: ar['synced_entry_count'] as int? ?? 0,
-          );
-        }
-      }
-      if (activeAcpSessionId != null &&
-          activeAcpSessionId.isNotEmpty &&
-          !providerSessions.containsKey(activeAgentId)) {
-        providerSessions[activeAgentId] = ProviderSessionAffinity(
-          acpSessionId: activeAcpSessionId,
-          syncedEntryCount: entries.length,
-        );
-      }
-
-      result.add(
-        SessionSnapshot(
-          id: sessionId,
-          agentProfileId: activeAgentId,
-          workspacePath: row['workspace_path'] as String,
-          acpSessionId: activeAcpSessionId,
-          providerSessions: Map<String, ProviderSessionAffinity>.unmodifiable(
-            providerSessions,
-          ),
-          title: row['title'] as String?,
-          status: SessionStatus.idle,
-          activityState: AgentActivityState.idle,
-          entries: List<TranscriptEntry>.unmodifiable(entries),
-          configOptions: List<ConfigOption>.unmodifiable(configOptions),
-          availableCommands: List<AvailableCommand>.unmodifiable(commands),
-          plan: List<PlanEntry>.unmodifiable(plan),
-          activeGoal: activeGoal,
-          usage: usage,
-          isColdRestored: true,
-          pinned: (row['pinned'] as int? ?? 0) != 0,
-          parentSessionId: row['parent_session_id'] as String?,
-          participatingAgentIds: List<String>.unmodifiable(participating),
-          activeTierLabel: row['active_tier_label'] as String?,
-          queuedPrompts: List<QueuedPromptItem>.unmodifiable(queuedPrompts),
-          isQueuePaused: queuedPrompts.isNotEmpty,
-          queuePauseReason: queuedPrompts.isNotEmpty
-              ? PromptQueuePauseReason.restored
-              : PromptQueuePauseReason.none,
-          createdAt: DateTime.fromMillisecondsSinceEpoch(createdMs),
-          updatedAt: DateTime.fromMillisecondsSinceEpoch(updatedMs),
-        ),
-      );
+      result.add(snap);
     }
     return List<SessionSnapshot>.unmodifiable(result);
+  }
+
+  SessionSnapshot _buildSessionSnapshotFromRow(
+    Row row, {
+    required List<TranscriptEntry> entries,
+    required bool entriesLoaded,
+    required int persistedEntryCount,
+    Map<String, ProviderSessionAffinity>? affinities,
+    String? fallbackTitle,
+  }) {
+    final sessionId = row['id'] as String;
+    final participating = _decodeStringList(
+      row['participating_agents_json'] as String?,
+    );
+    final plan = _decodeList(
+      row['plan_json'] as String?,
+      (m) => PlanEntry.fromJson(m),
+    );
+    final configOptions = _decodeList(
+      row['config_options_json'] as String?,
+      (m) => ConfigOption.fromJson(m),
+    );
+    final commands = _decodeList(
+      row['commands_json'] as String?,
+      (m) => AvailableCommand.fromJson(m),
+    );
+    final usage = _decodeUsage(row['usage_json'] as String?);
+    final activeGoal = _decodeGoal(row['active_goal_json'] as String?);
+    final queuedPrompts = _decodeList(
+      row['queued_prompts_json'] as String?,
+      (m) => QueuedPromptItem.fromJson(m),
+    );
+    final createdMs = row['created_at_ms'] as int? ?? 0;
+    final updatedMs = row['updated_at_ms'] as int? ?? createdMs;
+    final activeAgentId = row['active_agent_id'] as String;
+    final activeAcpSessionId = row['acp_session_id'] as String?;
+
+    final providerSessions = <String, ProviderSessionAffinity>{
+      ...?affinities,
+    };
+    if (activeAcpSessionId != null &&
+        activeAcpSessionId.isNotEmpty &&
+        !providerSessions.containsKey(activeAgentId)) {
+      providerSessions[activeAgentId] = ProviderSessionAffinity(
+        acpSessionId: activeAcpSessionId,
+        syncedEntryCount: persistedEntryCount,
+      );
+    }
+
+    final rawTitle = row['title'] as String?;
+    return SessionSnapshot(
+      id: sessionId,
+      agentProfileId: activeAgentId,
+      workspacePath: row['workspace_path'] as String,
+      acpSessionId: activeAcpSessionId,
+      providerSessions: Map<String, ProviderSessionAffinity>.unmodifiable(
+        providerSessions,
+      ),
+      title: (rawTitle != null && rawTitle.trim().isNotEmpty)
+          ? rawTitle
+          : fallbackTitle,
+      status: SessionStatus.idle,
+      activityState: AgentActivityState.idle,
+      entries: entries,
+      configOptions: List<ConfigOption>.unmodifiable(configOptions),
+      availableCommands: List<AvailableCommand>.unmodifiable(commands),
+      plan: List<PlanEntry>.unmodifiable(plan),
+      activeGoal: activeGoal,
+      usage: usage,
+      isColdRestored: true,
+      entriesLoaded: entriesLoaded,
+      persistedEntryCount: persistedEntryCount,
+      pinned: (row['pinned'] as int? ?? 0) != 0,
+      parentSessionId: row['parent_session_id'] as String?,
+      participatingAgentIds: List<String>.unmodifiable(participating),
+      activeTierLabel: row['active_tier_label'] as String?,
+      queuedPrompts: List<QueuedPromptItem>.unmodifiable(queuedPrompts),
+      isQueuePaused: queuedPrompts.isNotEmpty,
+      queuePauseReason: queuedPrompts.isNotEmpty
+          ? PromptQueuePauseReason.restored
+          : PromptQueuePauseReason.none,
+      createdAt: DateTime.fromMillisecondsSinceEpoch(createdMs),
+      updatedAt: DateTime.fromMillisecondsSinceEpoch(updatedMs),
+    );
   }
 
   /// Updates the pinned flag for [sessionId].
@@ -586,6 +975,7 @@ INSERT INTO session_provider_sessions (
   /// Permanently removes [sessionId] and its cascaded transcript entries.
   void deleteSession(String sessionId) {
     if (_closed) return;
+    _persistedTracks.remove(sessionId);
     _db.execute('DELETE FROM sessions WHERE id = ?;', [sessionId]);
     if (_fts5Available) {
       _db.execute(
@@ -1222,6 +1612,18 @@ ON CONFLICT(agent_id) DO UPDATE SET
     } catch (_) {}
     return const SessionUsage();
   }
+}
+
+final class _PersistedSessionTrack {
+  _PersistedSessionTrack({
+    required this.entries,
+    required this.title,
+    required this.providerSessionsKey,
+  });
+
+  List<TranscriptEntry> entries;
+  String title;
+  int providerSessionsKey;
 }
 
 final class _SerializedEntry {

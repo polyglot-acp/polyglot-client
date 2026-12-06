@@ -109,8 +109,11 @@ final class SessionController extends ChangeNotifier {
            _profile,
          ).normalizeConfigOptions(snapshot.configOptions),
        ),
-       _entryCounter = snapshot.entries.length {
-    if (_state.touchedFiles.isNotEmpty || _state.allDiffs.isNotEmpty) {
+       _entryCounter = snapshot.entriesLoaded
+           ? snapshot.entries.length
+           : snapshot.persistedEntryCount {
+    if (_state.entriesLoaded &&
+        (_state.touchedFiles.isNotEmpty || _state.allDiffs.isNotEmpty)) {
       unawaited(refreshTouchedFileStatuses());
     }
   }
@@ -151,6 +154,12 @@ final class SessionController extends ChangeNotifier {
   DateTime? _activeTurnStartedAt;
   DateTime? _autonomousTurnStartedAt;
   Timer? _autonomousTurnSettleTimer;
+  Timer? _chunkFlushTimer;
+  Timer? _persistDebounceTimer;
+  final StringBuffer _pendingChunkBuf = StringBuffer();
+  bool? _pendingChunkIsThought;
+  String? _pendingChunkMessageId;
+  String? _pendingChunkPhase;
   int _fileStatusRefreshSeq = 0;
   final Set<String> _suppressedPlanToolIds = <String>{};
   final Set<String> _suppressedQuestionToolIds = <String>{};
@@ -214,6 +223,7 @@ final class SessionController extends ChangeNotifier {
       return;
     }
     _handlingUnexpectedExit = true;
+    flushPendingChunks();
     _completeActiveTurnSettled();
     _cancelAutonomousTurnTimer();
     try {
@@ -310,12 +320,101 @@ final class SessionController extends ChangeNotifier {
     }
   }
 
+  /// Hydrates transcript entries from SQLite on demand when this controller
+  /// was cold-restored as a lightweight header summary at startup (`O(1)` no-op
+  /// once already loaded).
+  void ensureEntriesLoaded() {
+    if (_disposed || _state.entriesLoaded) return;
+    final loaded = database?.loadSessionEntries(_state.id) ?? const [];
+    _entryCounter = loaded.length;
+    _state = _state.copyWith(
+      entries: loaded,
+      entriesLoaded: true,
+      persistedEntryCount: loaded.length,
+    );
+    notifyListeners();
+    if (_state.touchedFiles.isNotEmpty || _state.allDiffs.isNotEmpty) {
+      unawaited(refreshTouchedFileStatuses());
+    }
+  }
+
+  /// Flushes any buffered frame-coalesced streaming chunks immediately into
+  /// [state] so turn completion, tool calls, or tests observe complete text.
+  void flushPendingChunks() {
+    _chunkFlushTimer?.cancel();
+    _chunkFlushTimer = null;
+    if (_pendingChunkBuf.isEmpty || _pendingChunkIsThought == null) {
+      _pendingChunkBuf.clear();
+      _pendingChunkIsThought = null;
+      _pendingChunkMessageId = null;
+      _pendingChunkPhase = null;
+      return;
+    }
+    final bufferedText = _pendingChunkBuf.toString();
+    final isThought = _pendingChunkIsThought!;
+    final messageId = _pendingChunkMessageId;
+    final phase = _pendingChunkPhase;
+    _pendingChunkBuf.clear();
+    _pendingChunkIsThought = null;
+    _pendingChunkMessageId = null;
+    _pendingChunkPhase = null;
+    if (_disposed) return;
+
+    final SessionUpdate synthetic = isThought
+        ? AgentThoughtChunkUpdate(content: TextContent(bufferedText))
+        : AgentMessageChunkUpdate(
+            content: TextContent(bufferedText),
+            messageId: messageId,
+            phase: phase,
+          );
+    final reduced = SessionReducer.reduceUpdate(
+      _state,
+      synthetic,
+      now: _clock(),
+      nextEntryId: _nextEntryId,
+    );
+    _applyReduceResult(reduced);
+    if (!_promptRpcInFlight) {
+      _trackAutonomousTurnUpdate(synthetic);
+    }
+  }
+
+  static const Duration _chunkCoalesceWindow = Duration(milliseconds: 16);
+  static const Duration _persistDebounceWindow = Duration(milliseconds: 250);
+
+  void _scheduleChunkCooldown() {
+    _chunkFlushTimer?.cancel();
+    _chunkFlushTimer = Timer(_chunkCoalesceWindow, () {
+      _chunkFlushTimer = null;
+      if (!_disposed && _pendingChunkBuf.isNotEmpty) {
+        flushPendingChunks();
+        // Keep trailing bursts paced at <= 60 fps.
+        _chunkFlushTimer = Timer(_chunkCoalesceWindow, () {
+          _chunkFlushTimer = null;
+          if (!_disposed && _pendingChunkBuf.isNotEmpty) {
+            flushPendingChunks();
+          }
+        });
+      }
+    });
+  }
+
+  void _schedulePersist() {
+    if (_disposed || database == null) return;
+    _persistDebounceTimer?.cancel();
+    _persistDebounceTimer = Timer(_persistDebounceWindow, () {
+      _persistDebounceTimer = null;
+      if (!_disposed) _persistNow();
+    });
+  }
+
   /// Launches the agent (if not yet connected) and attaches via 3-tier resume:
   /// 1. Native `session/resume` (if cold-restored & supported)
   /// 2. Native `session/load` (if cold-restored & supported, deduplicating replay)
   /// 3. Fresh `session/new` + SQLite handoff context fallback if prior turns exist
   Future<void> connect({bool manualRetry = false}) async {
     if (_disposed) return;
+    ensureEntriesLoaded();
     if (manualRetry) {
       _consecutiveAutoReconnects = 0;
     }
@@ -728,6 +827,81 @@ final class SessionController extends ChangeNotifier {
           )
         : update;
 
+    // Leading+trailing 16ms frame-rate coalescing for high-frequency token
+    // chunks: the first chunk applies immediately (0 ms TTFT), while rapid
+    // subsequent chunks within 16ms merge in a StringBuffer to cap rebuilds
+    // and list copies to <= 60 fps.
+    if (effectiveUpdate is AgentMessageChunkUpdate &&
+        effectiveUpdate.content is TextContent) {
+      final chunkText = (effectiveUpdate.content as TextContent).text;
+      if (chunkText.isEmpty) return;
+      if (_chunkFlushTimer != null) {
+        if (_pendingChunkBuf.isNotEmpty &&
+            (_pendingChunkIsThought != false ||
+                _pendingChunkMessageId != effectiveUpdate.messageId ||
+                _pendingChunkPhase != effectiveUpdate.phase)) {
+          flushPendingChunks();
+        }
+        _pendingChunkIsThought = false;
+        _pendingChunkMessageId = effectiveUpdate.messageId;
+        _pendingChunkPhase = effectiveUpdate.phase;
+        _pendingChunkBuf.write(chunkText);
+        if (_chunkFlushTimer == null) {
+          _scheduleChunkCooldown();
+        }
+        return;
+      }
+      final reduced = SessionReducer.reduceUpdate(
+        _state,
+        effectiveUpdate,
+        now: _clock(),
+        nextEntryId: _nextEntryId,
+      );
+      _applyReduceResult(reduced);
+      if (!_promptRpcInFlight) {
+        _trackAutonomousTurnUpdate(effectiveUpdate);
+      }
+      _scheduleChunkCooldown();
+      return;
+    }
+
+    if (effectiveUpdate is AgentThoughtChunkUpdate &&
+        effectiveUpdate.content is TextContent) {
+      final chunkText = (effectiveUpdate.content as TextContent).text;
+      if (chunkText.isEmpty) return;
+      if (_chunkFlushTimer != null) {
+        if (_pendingChunkBuf.isNotEmpty && _pendingChunkIsThought != true) {
+          flushPendingChunks();
+        }
+        _pendingChunkIsThought = true;
+        _pendingChunkMessageId = null;
+        _pendingChunkPhase = null;
+        _pendingChunkBuf.write(chunkText);
+        if (_chunkFlushTimer == null) {
+          _scheduleChunkCooldown();
+        }
+        return;
+      }
+      final reduced = SessionReducer.reduceUpdate(
+        _state,
+        effectiveUpdate,
+        now: _clock(),
+        nextEntryId: _nextEntryId,
+      );
+      _applyReduceResult(reduced);
+      if (!_promptRpcInFlight) {
+        _trackAutonomousTurnUpdate(effectiveUpdate);
+      }
+      _scheduleChunkCooldown();
+      return;
+    }
+
+    // Flush any pending text chunks before applying non-chunk updates so
+    // chronological ordering (text -> tool call -> usage -> completion) is exact.
+    if (_pendingChunkBuf.isNotEmpty) {
+      flushPendingChunks();
+    }
+
     final reduced = SessionReducer.reduceUpdate(
       _state,
       effectiveUpdate,
@@ -747,12 +921,13 @@ final class SessionController extends ChangeNotifier {
         configOptions: _state.configOptions,
       );
     }
-    if (update is PlanUpdate ||
+    if (update is TurnCompletedUpdate) {
+      _persistNow();
+    } else if (update is PlanUpdate ||
         update is SessionInfoUpdate ||
         update is ToolCallPatchUpdate ||
-        update is GoalUpdate ||
-        update is TurnCompletedUpdate) {
-      _persistNow();
+        update is GoalUpdate) {
+      _schedulePersist();
     }
     if (!_promptRpcInFlight) {
       _trackAutonomousTurnUpdate(update);
@@ -799,6 +974,8 @@ final class SessionController extends ChangeNotifier {
     final effectiveSkills = skillsRegistry ?? defaultSkillsRegistry;
     final trimmed = text.trim();
     if ((trimmed.isEmpty && attachments.isEmpty) || _disposed) return;
+
+    ensureEntriesLoaded();
 
     if (!_state.isConnected ||
         _connection == null ||
@@ -1012,6 +1189,7 @@ final class SessionController extends ChangeNotifier {
       if (_disposed || myGeneration != _turnGeneration) {
         return;
       }
+      flushPendingChunks();
       final finishedAt = _clock();
       final startedAt = _activeTurnStartedAt;
       _activeTurnStartedAt = null;
@@ -1506,6 +1684,7 @@ final class SessionController extends ChangeNotifier {
     AgentCapabilityProfile? cachedCapabilities,
   }) async {
     if (_disposed || _state.isBusy) return;
+    ensureEntriesLoaded();
     if (targetProfile.id == _profile.id) {
       if (targetModelId != null && targetModelId.isNotEmpty) {
         await selectModel(targetModelId);
@@ -1711,6 +1890,7 @@ final class SessionController extends ChangeNotifier {
     TokenUsage? usage,
     int? durationMs,
   }) {
+    flushPendingChunks();
     _autonomousTurnSettleTimer?.cancel();
     _autonomousTurnSettleTimer = null;
     final now = _clock();
@@ -1979,7 +2159,7 @@ final class SessionController extends ChangeNotifier {
   /// Pins or unpins this session in the sidebar & SQLite.
   void setPinned(bool pinned) {
     if (_state.pinned == pinned || _disposed) return;
-    _updateState(_state.copyWith(pinned: pinned));
+    _updateState(_state.copyWith(pinned: pinned), persist: false);
     database?.setSessionPinned(_state.id, pinned);
   }
 
@@ -2153,6 +2333,8 @@ final class SessionController extends ChangeNotifier {
   }
 
   void _persistNow() {
+    _persistDebounceTimer?.cancel();
+    _persistDebounceTimer = null;
     try {
       database?.saveSession(
         _state,
@@ -2166,7 +2348,15 @@ final class SessionController extends ChangeNotifier {
   /// Disconnects the agent process and cleans up subscriptions.
   Future<void> close() async {
     if (_disposed) return;
+    flushPendingChunks();
+    if (_persistDebounceTimer != null) {
+      _persistNow();
+    }
     _disposed = true;
+    _chunkFlushTimer?.cancel();
+    _chunkFlushTimer = null;
+    _persistDebounceTimer?.cancel();
+    _persistDebounceTimer = null;
     _activeTurnStartedAt = null;
     _completeActiveTurnSettled();
     _cancelAutonomousTurnTimer();
@@ -2262,13 +2452,20 @@ final class SessionManager extends ChangeNotifier {
   }
 
   /// Restores persisted sessions from SQLite into cold controllers (0% idle CPU).
+  ///
+  /// When [lazyLoadEntries] is `true`, only lightweight session headers are
+  /// loaded at startup (skipping JSON decoding of historical transcripts until
+  /// a session is opened via [selectSession] or [SessionController.connect]).
   void restoreFromDatabase({
     String? Function(String agentId)? executableOverrideFor,
     ValueChanged<PermissionRequest>? onPermissionRequested,
+    bool lazyLoadEntries = false,
   }) {
     final db = database;
     if (db == null) return;
-    final snapshots = db.loadAllSessions();
+    final snapshots = lazyLoadEntries
+        ? db.loadSessionHeaders()
+        : db.loadAllSessions();
     if (snapshots.isEmpty) return;
 
     for (final snap in snapshots) {
@@ -2361,6 +2558,7 @@ final class SessionManager extends ChangeNotifier {
     bool includeTerminalOutput = false,
     ValueChanged<PermissionRequest>? onPermissionRequested,
   }) async {
+    source.ensureEntriesLoaded();
     final srcState = source.state;
     final baseTitle = (srcState.title != null && srcState.title!.isNotEmpty)
         ? srcState.title!
@@ -2507,10 +2705,12 @@ final class SessionManager extends ChangeNotifier {
     if (_activeSessionId == sessionId) return;
     _activeSessionId = sessionId;
     final selected = activeSession;
-    if (selected != null &&
-        (selected.state.touchedFiles.isNotEmpty ||
-            selected.state.allDiffs.isNotEmpty)) {
-      unawaited(selected.refreshTouchedFileStatuses());
+    if (selected != null) {
+      selected.ensureEntriesLoaded();
+      if (selected.state.touchedFiles.isNotEmpty ||
+          selected.state.allDiffs.isNotEmpty) {
+        unawaited(selected.refreshTouchedFileStatuses());
+      }
     }
     notifyListeners();
   }

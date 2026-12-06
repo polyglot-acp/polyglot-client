@@ -62,6 +62,21 @@ final class SidebarPanel extends StatefulWidget {
 
 final class _SidebarPanelState extends State<SidebarPanel> {
   final TextEditingController _searchController = TextEditingController();
+  late bool _everOpened;
+
+  @override
+  void initState() {
+    super.initState();
+    _everOpened = widget.isOpen;
+  }
+
+  @override
+  void didUpdateWidget(covariant SidebarPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isOpen && !_everOpened) {
+      _everOpened = true;
+    }
+  }
 
   @override
   void dispose() {
@@ -96,25 +111,29 @@ final class _SidebarPanelState extends State<SidebarPanel> {
           alignment: Alignment.topRight,
           minWidth: widget.width,
           maxWidth: widget.width,
-          child: ExcludeFocus(
-            excluding: !widget.isOpen,
-            child: IgnorePointer(
-              ignoring: !widget.isOpen,
-              child: AnimatedOpacity(
-                opacity: widget.isOpen ? 1.0 : 0.0,
-                duration: PolyglotMotion.fast(context),
-                curve: PolyglotMotion.easeOut,
-                child: Container(
-                  width: widget.width,
-                  decoration: BoxDecoration(
-                    color: colors.bgSubtle,
-                    border: Border(
-                      right: BorderSide(
-                        color: colors.borderSubtle.withValues(alpha: 0.45),
+          child: TickerMode(
+            enabled: widget.isOpen,
+            child: ExcludeFocus(
+              excluding: !widget.isOpen,
+              child: IgnorePointer(
+                ignoring: !widget.isOpen,
+                child: AnimatedOpacity(
+                  opacity: widget.isOpen ? 1.0 : 0.0,
+                  duration: PolyglotMotion.fast(context),
+                  curve: PolyglotMotion.easeOut,
+                  child: Container(
+                    width: widget.width,
+                    decoration: BoxDecoration(
+                      color: colors.bgSubtle,
+                      border: Border(
+                        right: BorderSide(
+                          color: colors.borderSubtle.withValues(alpha: 0.45),
+                        ),
                       ),
                     ),
-                  ),
-                  child: Column(
+                    child: !_everOpened
+                        ? const SizedBox.shrink()
+                        : Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Padding(
@@ -273,7 +292,8 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                           ),
                         ),
                       ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -287,6 +307,7 @@ final class _SidebarPanelState extends State<SidebarPanel> {
   Widget _buildRow(SessionController controller) => _SidebarSessionRow(
     controller: controller,
     agentRegistry: widget.agentRegistry,
+    isPanelOpen: widget.isOpen,
     isSelected: controller.state.id == widget.sessionManager.activeSessionId,
     onTap: () => widget.onSelectSession(controller.state.id),
     onClose: () => widget.onCloseSession(controller.state.id),
@@ -580,6 +601,7 @@ final class _NewSessionButtonState extends State<_NewSessionButton> {
 final class _SidebarSessionRow extends StatefulWidget {
   const _SidebarSessionRow({
     required this.controller,
+    required this.isPanelOpen,
     required this.isSelected,
     required this.onTap,
     required this.onClose,
@@ -589,6 +611,7 @@ final class _SidebarSessionRow extends StatefulWidget {
 
   final SessionController controller;
   final AgentRegistry? agentRegistry;
+  final bool isPanelOpen;
   final bool isSelected;
   final VoidCallback onTap;
   final VoidCallback onClose;
@@ -600,42 +623,104 @@ final class _SidebarSessionRow extends StatefulWidget {
 
 final class _SidebarSessionRowState extends State<_SidebarSessionRow> {
   bool _hovered = false;
+  late Object _lastRenderSignature;
+
+  static Object _signatureFor(SessionSnapshot s) => Object.hash(
+    s.title,
+    s.displayTitle,
+    s.activityState,
+    s.status,
+    s.isColdRestored,
+    s.pinned,
+    s.pendingPermission != null,
+    s.agentProfileId,
+    s.currentModelLabel,
+    s.participatingAgentIds.length,
+    ((s.updatedAt ?? s.createdAt)?.millisecondsSinceEpoch ?? 0) ~/ 60000,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _lastRenderSignature = _signatureFor(widget.controller.state);
+    if (widget.isPanelOpen) {
+      widget.controller.addListener(_onControllerChanged);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _SidebarSessionRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      if (oldWidget.isPanelOpen) {
+        oldWidget.controller.removeListener(_onControllerChanged);
+      }
+      _lastRenderSignature = _signatureFor(widget.controller.state);
+      if (widget.isPanelOpen) {
+        widget.controller.addListener(_onControllerChanged);
+      }
+      return;
+    }
+    if (oldWidget.isPanelOpen != widget.isPanelOpen) {
+      if (widget.isPanelOpen) {
+        widget.controller.addListener(_onControllerChanged);
+        final nextSig = _signatureFor(widget.controller.state);
+        if (nextSig != _lastRenderSignature) {
+          _lastRenderSignature = nextSig;
+          setState(() {});
+        }
+      } else {
+        widget.controller.removeListener(_onControllerChanged);
+      }
+    }
+  }
+
+  void _onControllerChanged() {
+    if (!mounted) return;
+    final nextSig = _signatureFor(widget.controller.state);
+    if (nextSig == _lastRenderSignature) return;
+    _lastRenderSignature = nextSig;
+    setState(() {});
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
     final isDark = context.isDark;
     final radius = BorderRadius.circular(8);
-    return ListenableBuilder(
-      listenable: widget.controller,
-      builder: (context, _) {
-        final state = widget.controller.state;
-        final title = state.title ?? _fallbackTitle(state);
-        final participants = state.effectiveParticipatingAgentIds;
-        final dotColor = switch (state.activityState) {
-          AgentActivityState.thinking ||
-          AgentActivityState.talking ||
-          AgentActivityState.working => colors.accentPrimary,
-          AgentActivityState.needsPermission => colors.accentSecondary,
-          AgentActivityState.error => colors.statusDanger,
-          AgentActivityState.done => colors.statusOk,
-          AgentActivityState.idle => colors.textMuted,
-        };
+    final state = widget.controller.state;
+    final title = state.title ?? _fallbackTitle(state);
+    final participants = state.effectiveParticipatingAgentIds;
+    final dotColor = switch (state.activityState) {
+      AgentActivityState.thinking ||
+      AgentActivityState.talking ||
+      AgentActivityState.working => colors.accentPrimary,
+      AgentActivityState.needsPermission => colors.accentSecondary,
+      AgentActivityState.error => colors.statusDanger,
+      AgentActivityState.done => colors.statusOk,
+      AgentActivityState.idle => colors.textMuted,
+    };
 
-        final timeText = _formatRelativeTime(
-          state.updatedAt ?? state.createdAt,
-          isBusy: state.isBusy,
-          needsPermission: state.pendingPermission != null,
-        );
-        final hoverTip = _buildTooltip(state, participants);
-        final pinHoverBg = widget.isSelected
-            ? colors.bgHover
-            : colors.textPrimary.withValues(alpha: isDark ? 0.11 : 0.085);
-        final deleteHoverBg = colors.statusDanger.withValues(
-          alpha: isDark ? 0.22 : 0.14,
-        );
+    final timeText = _formatRelativeTime(
+      state.updatedAt ?? state.createdAt,
+      isBusy: state.isBusy,
+      needsPermission: state.pendingPermission != null,
+    );
+    final hoverTip = _buildTooltip(state, participants);
+    final pinHoverBg = widget.isSelected
+        ? colors.bgHover
+        : colors.textPrimary.withValues(alpha: isDark ? 0.11 : 0.085);
+    final deleteHoverBg = colors.statusDanger.withValues(
+      alpha: isDark ? 0.22 : 0.14,
+    );
 
-        return Padding(
+    return Padding(
           padding: const EdgeInsets.only(bottom: 2),
           child: MouseRegion(
             cursor: SystemMouseCursors.click,
@@ -816,8 +901,6 @@ final class _SidebarSessionRowState extends State<_SidebarSessionRow> {
             ),
           ),
         );
-      },
-    );
   }
 
   Future<void> _confirmAndDelete(String title) async {

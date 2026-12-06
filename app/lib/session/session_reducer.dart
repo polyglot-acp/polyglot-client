@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:acp/acp.dart';
@@ -952,6 +953,27 @@ abstract final class SessionReducer {
           ? SessionStatus.running
           : state.status;
 
+  static List<TranscriptEntry> _replaceLastEntry(
+    List<TranscriptEntry> existing,
+    TranscriptEntry replacement,
+  ) {
+    final copy = List<TranscriptEntry>.of(existing, growable: false);
+    copy[copy.length - 1] = replacement;
+    return UnmodifiableListView<TranscriptEntry>(copy);
+  }
+
+  static List<TranscriptEntry> _appendEntry(
+    List<TranscriptEntry> existing,
+    TranscriptEntry entry,
+  ) {
+    final len = existing.length;
+    final copy = List<TranscriptEntry>.filled(len + 1, entry, growable: false);
+    for (var i = 0; i < len; i++) {
+      copy[i] = existing[i];
+    }
+    return UnmodifiableListView<TranscriptEntry>(copy);
+  }
+
   static SessionReduceResult _applyThoughtChunk(
     SessionSnapshot state,
     AgentThoughtChunkUpdate chunk, {
@@ -962,41 +984,72 @@ abstract final class SessionReducer {
     if (text.isEmpty) return SessionReduceResult(state);
 
     final nextStatus = _statusForIncomingContent(state);
-    final entries = List<TranscriptEntry>.of(state.entries);
-    if (entries.isNotEmpty) {
-      final last = entries.last;
+    final existing = state.entries;
+    if (existing.isNotEmpty) {
+      final last = existing.last;
       if (last is ThoughtEntry && !last.isCompleted) {
-        entries[entries.length - 1] = last.copyWith(text: '${last.text}$text');
         return SessionReduceResult(
           state.copyWith(
             status: nextStatus,
             activityState: AgentActivityState.thinking,
-            entries: List<TranscriptEntry>.unmodifiable(entries),
+            entries: _replaceLastEntry(
+              existing,
+              last.copyWith(text: '${last.text}$text'),
+            ),
+            preserveDiffCaches: true,
           ),
           activityTransition: AgentActivityState.thinking,
         );
       }
       if (last is AssistantMessageEntry && last.isStreaming) {
-        entries[entries.length - 1] = last.copyWith(isStreaming: false);
+        final len = existing.length;
+        final nextEntry = ThoughtEntry(
+          id: nextEntryId(),
+          timestamp: now,
+          text: text,
+          startedAt: now,
+          agentId: state.agentProfileId,
+          modelId: state.currentModelId,
+          modelLabel: state.currentModelLabel,
+        );
+        final copy = List<TranscriptEntry>.filled(
+          len + 1,
+          nextEntry,
+          growable: false,
+        );
+        for (var i = 0; i < len - 1; i++) {
+          copy[i] = existing[i];
+        }
+        copy[len - 1] = last.copyWith(isStreaming: false);
+        return SessionReduceResult(
+          state.copyWith(
+            status: nextStatus,
+            activityState: AgentActivityState.thinking,
+            entries: UnmodifiableListView<TranscriptEntry>(copy),
+            preserveDiffCaches: true,
+          ),
+          activityTransition: AgentActivityState.thinking,
+        );
       }
     }
 
-    entries.add(
-      ThoughtEntry(
-        id: nextEntryId(),
-        timestamp: now,
-        text: text,
-        startedAt: now,
-        agentId: state.agentProfileId,
-        modelId: state.currentModelId,
-        modelLabel: state.currentModelLabel,
-      ),
-    );
     return SessionReduceResult(
       state.copyWith(
         status: nextStatus,
         activityState: AgentActivityState.thinking,
-        entries: List<TranscriptEntry>.unmodifiable(entries),
+        entries: _appendEntry(
+          existing,
+          ThoughtEntry(
+            id: nextEntryId(),
+            timestamp: now,
+            text: text,
+            startedAt: now,
+            agentId: state.agentProfileId,
+            modelId: state.currentModelId,
+            modelLabel: state.currentModelLabel,
+          ),
+        ),
+        preserveDiffCaches: true,
       ),
       activityTransition: AgentActivityState.thinking,
     );
@@ -1012,45 +1065,79 @@ abstract final class SessionReducer {
     if (text.isEmpty) return SessionReduceResult(state);
 
     final nextStatus = _statusForIncomingContent(state);
-    final entries = List<TranscriptEntry>.of(state.entries);
-    if (entries.isNotEmpty) {
-      final last = entries.last;
-      if (last is ThoughtEntry && !last.isCompleted) {
-        entries[entries.length - 1] = last.copyWith(completedAt: now);
-      } else if (last is AssistantMessageEntry &&
+    final existing = state.entries;
+    if (existing.isNotEmpty) {
+      final last = existing.last;
+      if (last is AssistantMessageEntry &&
           last.isStreaming &&
           (chunk.messageId == null || last.messageId == chunk.messageId)) {
-        entries[entries.length - 1] = last.copyWith(text: '${last.text}$text');
         return SessionReduceResult(
           state.copyWith(
             status: nextStatus,
             activityState: AgentActivityState.talking,
-            entries: List<TranscriptEntry>.unmodifiable(entries),
+            entries: _replaceLastEntry(
+              existing,
+              last.copyWith(text: '${last.text}$text'),
+            ),
+            preserveDiffCaches: true,
           ),
           activityTransition: AgentActivityState.talking,
         );
-      } else if (last is AssistantMessageEntry && last.isStreaming) {
-        entries[entries.length - 1] = last.copyWith(isStreaming: false);
+      }
+      if ((last is ThoughtEntry && !last.isCompleted) ||
+          (last is AssistantMessageEntry && last.isStreaming)) {
+        final len = existing.length;
+        final nextEntry = AssistantMessageEntry(
+          id: nextEntryId(),
+          timestamp: now,
+          text: text,
+          isStreaming: true,
+          messageId: chunk.messageId,
+          agentId: state.agentProfileId,
+          modelId: state.currentModelId,
+          modelLabel: state.currentModelLabel,
+        );
+        final copy = List<TranscriptEntry>.filled(
+          len + 1,
+          nextEntry,
+          growable: false,
+        );
+        for (var i = 0; i < len - 1; i++) {
+          copy[i] = existing[i];
+        }
+        copy[len - 1] = last is ThoughtEntry
+            ? last.copyWith(completedAt: now)
+            : (last as AssistantMessageEntry).copyWith(isStreaming: false);
+        return SessionReduceResult(
+          state.copyWith(
+            status: nextStatus,
+            activityState: AgentActivityState.talking,
+            entries: UnmodifiableListView<TranscriptEntry>(copy),
+            preserveDiffCaches: true,
+          ),
+          activityTransition: AgentActivityState.talking,
+        );
       }
     }
 
-    entries.add(
-      AssistantMessageEntry(
-        id: nextEntryId(),
-        timestamp: now,
-        text: text,
-        isStreaming: true,
-        messageId: chunk.messageId,
-        agentId: state.agentProfileId,
-        modelId: state.currentModelId,
-        modelLabel: state.currentModelLabel,
-      ),
-    );
     return SessionReduceResult(
       state.copyWith(
         status: nextStatus,
         activityState: AgentActivityState.talking,
-        entries: List<TranscriptEntry>.unmodifiable(entries),
+        entries: _appendEntry(
+          existing,
+          AssistantMessageEntry(
+            id: nextEntryId(),
+            timestamp: now,
+            text: text,
+            isStreaming: true,
+            messageId: chunk.messageId,
+            agentId: state.agentProfileId,
+            modelId: state.currentModelId,
+            modelLabel: state.currentModelLabel,
+          ),
+        ),
+        preserveDiffCaches: true,
       ),
       activityTransition: AgentActivityState.talking,
     );

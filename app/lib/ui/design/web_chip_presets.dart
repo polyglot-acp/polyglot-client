@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../services/app_settings.dart';
+import '../features/markdown/markdown_perf_cache.dart';
 
 /// Semantic category grouping website chip preset plugins in Settings & docs.
 enum WebChipCategory {
@@ -137,6 +138,27 @@ final class WebChipPresetRegistry extends ChangeNotifier {
   WebChipIconPreference _iconPreference =
       WebChipIconPreference.liveFaviconFirst;
 
+  int _revision = 0;
+  List<WebChipPresetPlugin>? _sortedPluginsCache;
+  List<WebChipPresetPlugin>? _enabledPluginsCache;
+  final LruCache<String, ({WebChipDescriptor? descriptor})> _resolveCache =
+      LruCache<String, ({WebChipDescriptor? descriptor})>(maxEntries: 512);
+
+  /// Monotonically incremented whenever registry plugins, toggles, or custom
+  /// rules change (used by memoized Markdown rows to detect updates in O(1)).
+  int get revision => _revision;
+
+  /// Cache observability counters for performance benchmarks.
+  int get resolveCacheHits => _resolveCache.hits;
+  int get resolveCacheMisses => _resolveCache.misses;
+
+  void _invalidateCaches() {
+    _sortedPluginsCache = null;
+    _enabledPluginsCache = null;
+    _resolveCache.clear();
+    _revision++;
+  }
+
   bool get presetsEnabled => _presetsEnabled;
   WebChipIconPreference get iconPreference => _iconPreference;
   Set<String> get disabledPluginIds =>
@@ -150,26 +172,34 @@ final class WebChipPresetRegistry extends ChangeNotifier {
       ]);
 
   /// All registered plugins (custom rules + extensions + built-ins), sorted by
-  /// descending priority.
+  /// descending priority (memoized until plugin registration/settings mutate).
   List<WebChipPresetPlugin> get allPlugins {
+    final cached = _sortedPluginsCache;
+    if (cached != null) return cached;
     final combined = <WebChipPresetPlugin>[
       ..._customRulePlugins,
       ..._externalPlugins,
       ..._builtInPlugins,
     ];
     combined.sort((a, b) => b.priority.compareTo(a.priority));
-    return List<WebChipPresetPlugin>.unmodifiable(combined);
+    return _sortedPluginsCache = List<WebChipPresetPlugin>.unmodifiable(
+      combined,
+    );
+  }
+
+  List<WebChipPresetPlugin> get _enabledSortedPlugins {
+    final cached = _enabledPluginsCache;
+    if (cached != null) return cached;
+    if (!_presetsEnabled) {
+      return _enabledPluginsCache = const <WebChipPresetPlugin>[];
+    }
+    return _enabledPluginsCache = List<WebChipPresetPlugin>.unmodifiable(
+      allPlugins.where((p) => isPluginEnabled(p.id)),
+    );
   }
 
   /// Count of currently active (enabled) plugins when [presetsEnabled] is true.
-  int get activePluginCount {
-    if (!_presetsEnabled) return 0;
-    var count = 0;
-    for (final plugin in allPlugins) {
-      if (isPluginEnabled(plugin.id)) count++;
-    }
-    return count;
-  }
+  int get activePluginCount => _enabledSortedPlugins.length;
 
   bool isPluginEnabled(String pluginId) {
     if (!_presetsEnabled) return false;
@@ -185,6 +215,7 @@ final class WebChipPresetRegistry extends ChangeNotifier {
     _externalPlugins.removeWhere((p) => p.id == plugin.id);
     _builtInPlugins.removeWhere((p) => p.id == plugin.id);
     _externalPlugins.add(plugin);
+    _invalidateCaches();
     notifyListeners();
   }
 
@@ -194,6 +225,7 @@ final class WebChipPresetRegistry extends ChangeNotifier {
     _externalPlugins.removeWhere((p) => p.id == pluginId);
     _builtInPlugins.removeWhere((p) => p.id == pluginId);
     if (_externalPlugins.length + _builtInPlugins.length != before) {
+      _invalidateCaches();
       notifyListeners();
     }
   }
@@ -226,6 +258,7 @@ final class WebChipPresetRegistry extends ChangeNotifier {
     );
 
     if (changedSimple || changedCustom) {
+      _invalidateCaches();
       notifyListeners();
     }
   }
@@ -243,24 +276,36 @@ final class WebChipPresetRegistry extends ChangeNotifier {
     _customRulePlugins
       ..clear()
       ..addAll(nextConfigs.map(CustomRuleWebChipPlugin.new));
+    _invalidateCaches();
     if (notify) notifyListeners();
     return true;
   }
 
   /// Resolves [uri] against all enabled plugins in priority order, returning
   /// the first matching [WebChipDescriptor] or `null` if unmatched.
+  ///
+  /// Backed by a bounded 512-entry LRU cache (including negative misses) so
+  /// scrolling over URL-heavy transcripts avoids re-running 26+ plugins.
   WebChipDescriptor? resolve(Uri uri) {
     if (!_presetsEnabled) return null;
     final scheme = uri.scheme.toLowerCase();
     if (scheme != 'http' && scheme != 'https') return null;
     if (uri.host.trim().isEmpty) return null;
 
-    for (final plugin in allPlugins) {
-      if (!isPluginEnabled(plugin.id)) continue;
-      final match = plugin.match(uri);
-      if (match != null) return match;
+    final cacheKey = uri.toString();
+    final cached = _resolveCache.get(cacheKey);
+    if (cached != null) return cached.descriptor;
+
+    WebChipDescriptor? matched;
+    for (final plugin in _enabledSortedPlugins) {
+      final candidate = plugin.match(uri);
+      if (candidate != null) {
+        matched = candidate;
+        break;
+      }
     }
-    return null;
+    _resolveCache.put(cacheKey, (descriptor: matched));
+    return matched;
   }
 
   /// Convenience helper parsing [rawUrl] before calling [resolve].

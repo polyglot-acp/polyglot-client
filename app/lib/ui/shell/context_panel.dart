@@ -91,10 +91,12 @@ final class ContextPanel extends StatefulWidget {
 
 final class _ContextPanelState extends State<ContextPanel> {
   final GlobalKey _focusSwitcherKey = GlobalKey();
+  late bool _everOpened;
 
   @override
   void initState() {
     super.initState();
+    _everOpened = widget.isOpen;
     _maybeRefreshActiveQuota();
     _maybeRefreshTouchedFileStatuses();
   }
@@ -102,6 +104,9 @@ final class _ContextPanelState extends State<ContextPanel> {
   @override
   void didUpdateWidget(covariant ContextPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.isOpen && !_everOpened) {
+      _everOpened = true;
+    }
     final openedUsage =
         widget.isOpen &&
         widget.activeTab == ContextPanelTab.usage &&
@@ -424,34 +429,38 @@ final class _ContextPanelState extends State<ContextPanel> {
           alignment: Alignment.topLeft,
           minWidth: widget.width,
           maxWidth: widget.width,
-          child: ExcludeFocus(
-            excluding: !widget.isOpen,
-            child: IgnorePointer(
-              ignoring: !widget.isOpen,
-              child: AnimatedOpacity(
-                opacity: widget.isOpen ? 1.0 : 0.0,
-                duration: PolyglotMotion.fast(context),
-                curve: PolyglotMotion.easeOut,
-                child: Container(
-                  width: widget.width,
-                  decoration: BoxDecoration(
-                    color: colors.bgSubtle,
-                    border: Border(
-                      left: BorderSide(
-                        color: colors.borderSubtle.withValues(alpha: 0.35),
+          child: TickerMode(
+            enabled: widget.isOpen,
+            child: ExcludeFocus(
+              excluding: !widget.isOpen,
+              child: IgnorePointer(
+                ignoring: !widget.isOpen,
+                child: AnimatedOpacity(
+                  opacity: widget.isOpen ? 1.0 : 0.0,
+                  duration: PolyglotMotion.fast(context),
+                  curve: PolyglotMotion.easeOut,
+                  child: Container(
+                    width: widget.width,
+                    decoration: BoxDecoration(
+                      color: colors.bgSubtle,
+                      border: Border(
+                        left: BorderSide(
+                          color: colors.borderSubtle.withValues(alpha: 0.35),
+                        ),
                       ),
                     ),
-                  ),
-                  child: widget.activeSession != null
-                      ? ListenableBuilder(
-                          listenable: widget.activeSession!,
-                          builder: (context, _) => _buildBody(
-                            context,
-                            colors,
-                            widget.activeSession!.state,
+                    child: !_everOpened
+                        ? const SizedBox.shrink()
+                        : _GatedListenableBuilder(
+                            enabled: widget.isOpen,
+                            listenable: widget.activeSession,
+                            builder: (context) => _buildBody(
+                              context,
+                              colors,
+                              widget.activeSession?.state,
+                            ),
                           ),
-                        )
-                      : _buildBody(context, colors, null),
+                  ),
                 ),
               ),
             ),
@@ -1095,4 +1104,63 @@ final class _SwitcherRowState extends State<_SwitcherRow> {
       ),
     );
   }
+}
+
+/// Subscribes to [listenable] strictly while [enabled] is true so a collapsed
+/// [ContextPanel] incurs zero listener callbacks or subtree rebuilds during
+/// high-frequency transcript streaming, while preserving mounted tab state.
+final class _GatedListenableBuilder extends StatefulWidget {
+  const _GatedListenableBuilder({
+    required this.enabled,
+    required this.listenable,
+    required this.builder,
+  });
+
+  final bool enabled;
+  final Listenable? listenable;
+  final WidgetBuilder builder;
+
+  @override
+  State<_GatedListenableBuilder> createState() =>
+      _GatedListenableBuilderState();
+}
+
+final class _GatedListenableBuilderState
+    extends State<_GatedListenableBuilder> {
+  @override
+  void initState() {
+    super.initState();
+    if (widget.enabled) {
+      widget.listenable?.addListener(_handleChange);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _GatedListenableBuilder oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.listenable != widget.listenable ||
+        oldWidget.enabled != widget.enabled) {
+      if (oldWidget.enabled) {
+        oldWidget.listenable?.removeListener(_handleChange);
+      }
+      if (widget.enabled) {
+        widget.listenable?.addListener(_handleChange);
+      }
+    }
+  }
+
+  void _handleChange() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    if (widget.enabled) {
+      widget.listenable?.removeListener(_handleChange);
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context);
 }
