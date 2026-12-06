@@ -2,10 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import 'package:polyglot/agents/agent_adapter.dart';
+import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/infra/app_paths.dart';
 import 'package:polyglot/infra/computer_use_engine.dart';
 import 'package:polyglot/infra/computer_use_safety.dart';
@@ -1066,6 +1069,42 @@ void main() {
         expect(
           settingsService.settings.computerUseBackend,
           ComputerUseBackendId.custom,
+        );
+      },
+    );
+
+    test(
+      'AntigravityAgentAdapter attaches HTTP MCP even when initialize omits mcpCapabilities',
+      () {
+        final agyAdapter = AgentAdapterFactory.forProfile(
+          const AgentProfile(
+            id: 'agy',
+            name: 'Antigravity',
+            command: 'agy',
+            args: <String>['acp'],
+            providerKind: AgentProviderKind.antigravity,
+          ),
+        );
+        final genericAdapter = AgentAdapterFactory.forProfile(
+          const AgentProfile(
+            id: 'custom_test',
+            name: 'Custom',
+            command: 'custom',
+            args: <String>[],
+          ),
+        );
+        expect(agyAdapter.supportsHttpMcp(const AgentCapabilities()), isTrue);
+        expect(
+          genericAdapter.supportsHttpMcp(const AgentCapabilities()),
+          isFalse,
+        );
+        expect(
+          genericAdapter.supportsHttpMcp(
+            const AgentCapabilities(
+              mcpCapabilities: McpCapabilities(http: true),
+            ),
+          ),
+          isTrue,
         );
       },
     );

@@ -797,6 +797,140 @@ rl.on('line', (line) => {
       );
 
       test(
+        'live Antigravity (agy acp) + PolyglotComputerUseMcpServer + REAL Terminator: agent discovers and invokes cu_status and get_applications_and_windows_list end-to-end',
+        () async {
+          final tmp = Directory.systemTemp.createTempSync('polyglot_agy_cu_');
+          addTearDown(() async {
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+            try {
+              if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+            } catch (_) {}
+          });
+
+          final settingsService = SettingsService(
+            store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+          );
+          await settingsService.setComputerUseEnabled(true);
+          await settingsService.setComputerUseRequireApproval(false);
+          if (_realTerminatorBin.isNotEmpty) {
+            await settingsService.setComputerUseBackend(
+              ComputerUseBackendId.custom,
+            );
+            await settingsService.setComputerUseCustomCommand(
+              _realTerminatorBin,
+            );
+          }
+
+          final cuService = ComputerUseService(
+            settingsService: settingsService,
+            paths: AppPaths(appDataDir: tmp.path),
+            processRunner: const IoProcessRunner(),
+            engine: ComputerUseEngine(
+              processRunner: _FastForegroundOnlyRunner(),
+              platformOverride: 'windows',
+              windowsHelperPathOverride: p.join(tmp.path, 'none.exe'),
+            ),
+            overlayBridge: _NoopOverlay(),
+            killSwitchHotkeyBackend: _NoopHotkeyBackend(),
+          );
+          addTearDown(cuService.dispose);
+
+          final mcp = PolyglotComputerUseMcpServer(delegate: cuService);
+          await mcp.ensureStarted();
+          addTearDown(mcp.close);
+          final cfg = mcp.mcpServerConfig()!;
+
+          final proc = await Process.start(
+            'agy',
+            const <String>['acp'],
+            workingDirectory: tmp.path,
+            runInShell: Platform.isWindows,
+          );
+          addTearDown(() async {
+            if (Platform.isWindows) {
+              await Process.run('taskkill', <String>[
+                '/PID',
+                '${proc.pid}',
+                '/T',
+                '/F',
+              ]);
+            }
+            proc.kill();
+          });
+
+          final acp = AcpClient.fromByteStreams(
+            incomingBytes: proc.stdout,
+            outgoingSink: proc.stdin,
+            onPermissionRequest: (req) async {
+              final opt = req.options.firstWhere(
+                (o) => o.kind == 'allow_once' || o.kind == 'allow_always',
+                orElse: () => req.options.first,
+              );
+              return PermissionSelected(opt.optionId);
+            },
+            onElicitationRequest: (_) async =>
+                const ElicitationResponse.cancel(),
+          );
+          addTearDown(() async {
+            await acp.close();
+          });
+
+          await acp
+              .initialize(
+                clientInfo: const ClientInfo(
+                  name: 'polyglot-agy-cu-e2e',
+                  version: '1.0.0',
+                ),
+                clientCapabilities: const ClientCapabilities(),
+              )
+              .timeout(const Duration(seconds: 25));
+
+          final created = await acp
+              .newSession(
+                cwd: tmp.path,
+                mcpServers: <Map<String, Object?>>[cfg],
+              )
+              .timeout(const Duration(seconds: 25));
+
+          final replyBuf = StringBuffer();
+          final sub = acp.updates.listen((ev) {
+            final u = ev.update;
+            if (u is AgentMessageChunkUpdate && u.content is TextContent) {
+              replyBuf.write((u.content as TextContent).text);
+            }
+          });
+          addTearDown(sub.cancel);
+
+          final promptRes = await acp
+              .prompt(
+                sessionId: created.sessionId,
+                prompt: const <ContentBlock>[
+                  TextContent(
+                    'Call cu_status and cu_backend_call with toolName="get_applications_and_windows_list" using polyglot_computer_use, then summarize in one sentence.',
+                  ),
+                ],
+              )
+              .timeout(const Duration(seconds: 90));
+
+          // ignore: avoid_print
+          print('AGY_STOP=${promptRes.stopReason.wireValue}');
+          // ignore: avoid_print
+          print('AGY_REPLY=${replyBuf.toString().trim()}');
+
+          expect(promptRes.stopReason, StopReason.endTurn);
+          expect(
+            cuService.auditLog.any((e) => e.action == 'cu_backend_call'),
+            isTrue,
+          );
+          expect(replyBuf.toString().trim(), isNotEmpty);
+        },
+        skip: !_runLiveAgentCuE2e
+            ? 'Run with --dart-define=RUN_LIVE_AGENT_CU_E2E=true to test live Antigravity ACP + Computer Use'
+            : null,
+        timeout: const Timeout(Duration(seconds: 120)),
+      );
+
+      test(
         'interactive desktop GUI E2E: enumerates real WinSta0\\Default windows, reads live UIA tree & captures full desktop PNG',
         () async {
           final tmp = Directory.systemTemp.createTempSync('polyglot_gui_e2e_');

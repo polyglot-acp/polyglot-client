@@ -219,6 +219,15 @@ abstract class AgentAdapter {
   /// windows (e.g., 5-hour and weekly subscription quotas).
   bool get supportsSubscriptionQuota => false;
 
+  /// Whether this provider accepts Streamable HTTP MCP servers (`type: 'http'`)
+  /// in `session/new` / `session/resume` / `session/load`.
+  ///
+  /// Defaults to the advertised ACP [AgentCapabilities.mcpCapabilities.http]
+  /// flag; providers like Antigravity (`agy acp`) that accept HTTP MCP servers
+  /// without advertising `mcpCapabilities` in `initialize` override this.
+  bool supportsHttpMcp(AgentCapabilities capabilities) =>
+      capabilities.mcpCapabilities.http;
+
   /// Capability probe for native mid-turn prompt steering without first
   /// cancelling the active turn.
   ///
@@ -417,6 +426,12 @@ final class AntigravityAgentAdapter extends AgentAdapter {
 
   @override
   bool get supportsSubscriptionQuota => true;
+
+  /// Antigravity (`agy acp`) connects to Streamable HTTP MCP servers passed in
+  /// `session/new` / `session/resume` / `session/load` with Bearer headers
+  /// even though its `initialize` payload omits `mcpCapabilities`.
+  @override
+  bool supportsHttpMcp(AgentCapabilities capabilities) => true;
 
   @override
   Future<AgentDetectionResult> detect(

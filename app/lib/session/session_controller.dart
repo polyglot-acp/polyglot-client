@@ -482,6 +482,9 @@ final class SessionController extends ChangeNotifier {
       // systemPrompt whenever the agent advertises HTTP MCP support (e.g. Codex
       // or Custom ACP servers) so every provider can stream live Plan steps.
       final caps = conn.capabilities;
+      final canAttachHttpMcp = AgentAdapterFactory.forProfile(
+        _profile,
+      ).supportsHttpMcp(caps);
       final sessionMcpServers = <Map<String, Object?>>[];
       Object? sessionSystemPrompt;
       final mcp = planMcpServer;
@@ -502,7 +505,7 @@ final class SessionController extends ChangeNotifier {
       }
       final browserMcp = browserMcpServer;
       if (browserMcp != null &&
-          caps.mcpCapabilities.http &&
+          canAttachHttpMcp &&
           (shouldAttachBrowserMcp?.call() ?? false)) {
         try {
           await browserMcp.ensureStarted();
@@ -514,7 +517,7 @@ final class SessionController extends ChangeNotifier {
       }
       final cuMcp = computerUseMcpServer;
       if (cuMcp != null &&
-          caps.mcpCapabilities.http &&
+          canAttachHttpMcp &&
           (shouldAttachComputerUseMcp?.call() ?? false)) {
         try {
           await cuMcp.ensureStarted();

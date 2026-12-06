@@ -256,7 +256,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                   SettingsToggleRow(
                     title: 'Expose Computer Use MCP tools to ACP agents',
                     subtitle:
-                        'Attaches local cu_click, cu_drag, cu_type, cu_hotkey, cu_scroll, cu_focus_window, cu_ui_tree, cu_screenshot, and cu_backend_call tools only while Computer Use is turned on.',
+                        'Attaches local cu_click, cu_drag, cu_type, cu_hotkey, cu_scroll, cu_focus_window, cu_ui_tree, cu_screenshot, and cu_backend_call tools to new or reconnected Antigravity, Codex, Grok, and HTTP-MCP sessions while Computer Use is turned on.',
                     value: settings.computerUseMcpEnabled,
                     onChanged: (v) => unawaited(
                       widget.settingsService.setComputerUseMcpEnabled(v),

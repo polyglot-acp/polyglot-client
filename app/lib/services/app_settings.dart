@@ -331,7 +331,7 @@ final class AppSettings {
     this.computerUseCustomArgs = '',
     this.computerUseRequireApproval = true,
     this.computerUsePauseOnMouseMove = true,
-    this.computerUseMcpEnabled = false,
+    this.computerUseMcpEnabled = true,
     this.computerUseBlockedApps = defaultComputerUseBlockedApps,
   });
 
@@ -613,7 +613,7 @@ final class AppSettings {
           : true,
       computerUseMcpEnabled: json['computerUseMcpEnabled'] is bool
           ? json['computerUseMcpEnabled']! as bool
-          : false,
+          : true,
       computerUseBlockedApps: json['computerUseBlockedApps'] is List<Object?>
           ? (json['computerUseBlockedApps']! as List<Object?>)
                 .whereType<String>()
