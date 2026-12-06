@@ -2,18 +2,18 @@
 
 A native, cross-platform desktop client for **ACP (Agent Client Protocol)** coding agents. Built in Flutter with a pure-Dart ACP protocol layer, WAL-mode SQLite persistence, and a calm Aerospace Flight-Manual UI.
 
-> **Status:** `v0.3.0-pre.1` (M3 Polyglot pre-release).
-> See [docs/ROADMAP.md](docs/ROADMAP.md), [docs/plans/m4-roadmap-map.md](docs/plans/m4-roadmap-map.md), and [CHANGELOG.md](CHANGELOG.md).
+> **Status:** `v1.0.0-rc.1` (**M4 Personal v1.0** release candidate — `M4-A` through `M4-K` complete).
+> See [docs/ROADMAP.md](docs/ROADMAP.md), [docs/plans/m4-roadmap-map.md](docs/plans/m4-roadmap-map.md), [docs/plans/m4-jk-hardening-and-followups.md](docs/plans/m4-jk-hardening-and-followups.md), and [CHANGELOG.md](CHANGELOG.md).
 
-## Highlights (`v0.3.0-pre.1`)
+## Highlights (`v1.0.0-rc.1`)
 
-- **Multi-provider ACP workbench:** First-class support for **Google Antigravity** (`agy acp`), **OpenAI Codex** (`@agentclientprotocol/codex-acp`), and any **Custom ACP** server.
-- **In-thread provider relay & session affinity:** Switch between Antigravity and Codex mid-conversation; Polyglot persists per-provider native ACP session IDs in SQLite, resumes each provider's original session on return (`session/resume` / `session/load`), and replays only delta updates from other providers (with automatic full-handoff fallback).
-- **1-click `Fork & Review`:** Branch a linked child review session onto another provider/model with an editable review brief and current diffs.
-- **Interactive approvals & questions:** Border-diet `ApprovalBar` above the composer (`session/request_permission`), plus interactive `QuestionPromptCard` for Antigravity `ask_question`, ACP `elicitation/create` (`form` / `url`), and Codex multi-select prompts (`Other` inline input + explicit `Decline` / `Cancel`).
-- **First-class `/goal` mode & slash commands:** Autonomous `/goal` composer pill with clean `Goal completed` / `Goal cancelled` status badges, hidden HTML comment stripping, argument hints, and keyboard-scrollable `/` and `@` workspace pickers.
-- **Live Plan, Review, Changes & Usage:** Right Context Panel (`Review | Plan | Changes | Usage | Log`), built-in local loopback `PolyglotPlanMcpServer` for Codex/ACP plan streaming, and zero-token 5-hour / weekly quota tracking in both Settings and the Context Panel.
-- **Local-first & zero idle overhead:** WAL-mode SQLite (`polyglot.db`) with cold-restored sessions (`0` background agent processes at launch) and folderless general-chat sessions.
+- **Multi-provider ACP workbench:** First-class support for **Google Antigravity** (`agy acp`), **OpenAI Codex** (`@agentclientprotocol/codex-acp`), **Grok Build**, and any **Custom ACP** server, with per-provider session affinity, delta handoffs, and 1-click `Fork & Review`.
+- **Preview Plugin Hub & Unified Rich Markdown:** Inline `Review` + `Preview` tab (`re_editor` + `re_highlight` + `diff_view`, `gpt_markdown` + `mermaid_flutter` + HTML, `photo_zoom` + `flutter_svg` Lightbox), offset-preserving live Markdown composer with Focused Mode (`Ctrl+Shift+E`), and external editor presets.
+- **Non-blocking Prompt Queue, Instant Send & Interactive Website Chips:** Keep composing while busy (`Enter` queues into a reorderable FIFO tray, `Ctrl+Enter` steers/interrupts), paired with 26 pluggable website presets, bundled frame-0 brand SVGs, and live interactive popover cards (`GitHub`, `pub.dev`, `npm`, `arXiv`, cookie-authenticated pages).
+- **Workflows, Centralized Skills Hub, Search & Export:** Grouped `/` slash picker (`/goal`, `/plan`, `/review`, `/export`, …), federated `~/.polyglot/skills/` Hub with 3-tier Compat Layer, SQLite FTS5 cross-session & `Ctrl+F`/`⌘F` in-thread search, and GFM Markdown transcript export.
+- **Floating Quick-Prompt, Unified Settings, Localization & Reliability:** Global OS hotkey (`Alt+Space` / `⌥Space`) launching a redesigned frameless translucent floating Quick-Prompt window (isolated child process on Windows, non-activating transparent `NSPanel` on macOS), unified left-rail Aerospace Settings, custom shortcut rebinding, drag-and-drop + clipboard image paste, `en` / `zh-Hans` localization with CJK IME guards, automatic 1-retry crash recovery, rolling disk logs, and redacted diagnostics bundles.
+- **Built-in Browser & Cross-Platform Computer Use (Opt-In Loopback MCP):** Native WebView2 / WKWebView desktop browser with consented Edge/Chrome profile, bookmarks & history import + CDP attachment (`PolyglotBrowserMcpServer`), plus hybrid accessibility/vision Computer Use (`PolyglotComputerUseMcpServer`) with Windows Tier-2 `uiAccess` `SendInput` auto-dispatch, guided Windows/macOS OS permission wizards, denylist, active-only OS-global kill-switch (`Ctrl+Alt+Shift+Esc` / `⌃⌥⇧Esc`), native click-through active border overlay, and physical mouse-takeover auto-pause.
+- **Verified M4-H Performance Budgets:** Bounded LRU Markdown AST & syntax-highlight caches, `O(1)` bottom-anchored 10,000-message transcripts, lazy cold SQLite headers (`< 10 ms`) + incremental `O(Δ)` saves, 16 ms streaming chunk coalescing, and verified `~0%` idle CPU.
 
 ## Architecture
 

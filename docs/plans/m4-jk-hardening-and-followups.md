@@ -13,8 +13,8 @@
 | **1** | **M4-J Browser Host** | Separate native popup window via `desktop_webview_window` (WebView2 on Windows, WKWebView on macOS) — zero `nuget.exe` CI dependency and zero merge contention on `context_panel.dart` | Inline docked `Browser` tab in Right `ContextPanel` (`flutter_inappwebview`) with persistent profile & `CookieManager` | Intentional CI & isolation trade-off | **Follow-Up PR B (`v1.0.x`)** |
 | **2** | **M4-J MV3 Companion Extension** | Starter scaffold under `extensions/polyglot-browser-bridge/`; live auth reuse works via Built-in Browser + `CdpBrowserBridge` | Registered OS Native Messaging host (`HKCU\...\NativeMessagingHosts` / `~/Library/.../NativeMessagingHosts`) + stdio-to-loopback bridge | Deferred (requires pinned extension ID & OS host installer) | **Deferred (`v1.1`)** |
 | **3** | **M4-K Execution Runtime** | Per-action OS runtime commands (PowerShell/`.NET` UI Automation + `SendInput` + `System.Drawing` on Windows; `osascript`/`swift`/`screencapture` on macOS) — zero extra CI toolchains, ~250–600 ms spawn latency | Persistent low-latency (`< 20 ms`) native accessibility + vision JSON-lines daemon | Intentional CI-scope trade-off | **Follow-Up PR C (`v1.0.x`)** |
-| **4** | **M4-K Windows Tier-2 `uiAccess` Helper** | `scripts/setup_windows_uiaccess.ps1` compiles a minimal C# `polyglot-cu-helper.exe` supporting `--version` and `--click` only; `ComputerUseEngine` does not yet route actions through it | Full elevated input parity (`--click`, `--right-click`, `--double-click`, `--drag`, `--type` via `KEYEVENTF_UNICODE`) auto-dispatched when Tier 2 is installed | **Genuine contract gap** (Settings installs helper that isn't dispatched yet) | **Follow-Up PR A (Immediate `v1.0`)** |
-| **5** | **M4-K Active Overlay & Global Kill-Switch** | In-app emergency stop button + Command Palette action (`computer_use.emergency_stop`) and app denylist; no always-on-top screen border or unfocused global abort hook | Click-through active screen border overlay (`WS_EX_LAYERED \| WS_EX_TRANSPARENT` / floating `NSWindow`) + OS-global kill-switch chord & physical mouse takeover pause | **Safety hardening gap** (Flutter only sees input when focused) | **Follow-Up PR A (Immediate `v1.0`)** |
+| **4** | **M4-K Windows Tier-2 `uiAccess` Helper** | `scripts/setup_windows_uiaccess.ps1` compiles a minimal C# `polyglot-cu-helper.exe` supporting `--version` and `--click` only; `ComputerUseEngine` does not yet route actions through it | Full elevated input parity (`--click`, `--right-click`, `--double-click`, `--drag`, `--type` via `KEYEVENTF_UNICODE`) auto-dispatched when Tier 2 is installed | **Genuine contract gap** (Settings installs helper that isn't dispatched yet) | **Completed in PR `#12` (`v1.0.0-rc.1`)** |
+| **5** | **M4-K Active Overlay & Global Kill-Switch** | In-app emergency stop button + Command Palette action (`computer_use.emergency_stop`) and app denylist; no always-on-top screen border or unfocused global abort hook | Click-through active screen border overlay (`WS_EX_LAYERED \| WS_EX_TRANSPARENT` / floating `NSWindow`) + OS-global kill-switch chord & physical mouse takeover pause | **Safety hardening gap** (Flutter only sees input when focused) | **Completed in PR `#12` (`v1.0.0-rc.1`)** |
 
 ---
 
@@ -22,18 +22,18 @@
 
 Never pile CMake/NuGet/toolchain changes or OS hooks onto a merged/rebased 12.7k-LOC baseline PR. Close each gap in clean, independently reviewable PRs ordered by user safety & contract integrity:
 
-### Follow-Up PR A — M4-K Safety & Elevation Completion *(Immediate v1.0 · Zero New CI Toolchains)*
-Closes **Items #4 and #5** with zero new external dependencies:
-1. **Complete Tier-2 Windows `uiAccess` helper & dispatch (`Item #4`):**
-   - Expand the embedded C# source in `scripts/setup_windows_uiaccess.ps1` to full Win32 `SendInput`: `--click`, `--right-click`, `--double-click`, `--drag <x1> <y1> <x2> <y2>`, and `--type <base64-utf8>` using `KEYEVENTF_UNICODE` (full CJK/Unicode fidelity).
-   - Update `ComputerUseEngine` to detect `%ProgramFiles%\Polyglot\polyglot-cu-helper.exe` and automatically route elevated-window (or all Tier-2) input calls through it, with clear fallback diagnostics when absent.
-2. **OS-Global Hardware Kill-Switch (`Item #5`):**
-   - Reuse the already-shipped `nativeapi.ShortcutManager` (proven in `QuickPromptHotkeyController`) to register a global abort chord (e.g. `Ctrl+Alt+Pause` on Windows / `⌘⌥Esc` on macOS) **strictly while `ComputerUseService.runState == active`**, unregistering immediately when idle (`~0%` idle overhead).
-   - Triggering the chord invokes `ComputerUseService.emergencyStop(...)` even while another application holds OS focus.
-3. **Click-Through Active Screen Border Overlay (`Item #5`):**
-   - Add a lightweight native border overlay (~60 lines) in the existing runners — **no second Flutter engine**, zero idle CPU:
-     - **Windows (`app/windows/runner/`):** frameless `WS_POPUP` with `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW` painting an Aerospace border around the controlled monitor/work area, toggled over a `MethodChannel`.
-     - **macOS (`app/macos/Runner/`):** borderless transparent `NSWindow` at `.screenSaver` / `.floating` level with `ignoresMouseEvents = true`, toggled over the same channel.
+### Follow-Up PR A — M4-K Safety & Elevation Completion *(Completed in PR `#12` / `48e508f` · Zero New CI Toolchains)*
+Closed **Items #4 and #5** with zero new external dependencies:
+1. **Complete Tier-2 Windows `uiAccess` helper & dispatch (`Item #4` — Shipped):**
+   - Expanded the embedded C# source in `scripts/setup_windows_uiaccess.ps1` (and `ComputerUseEngine.windowsElevatedSetupScriptSource`) to full Win32 `SendInput`: `--version`, `--cursor`, `--click <x> <y> [--right] [--double]`, `--drag <x1> <y1> <x2> <y2>`, and `--type-b64 <utf8-b64>` using `KEYEVENTF_UNICODE` (full CJK/Unicode fidelity).
+   - Updated `ComputerUseEngine` to detect `%ProgramFiles%\Polyglot\polyglot-cu-helper.exe` and automatically route `clickAt`, `drag`, `typeText`, and `getCursorPosition` through it, plus exposed `cu_drag` on `PolyglotComputerUseMcpServer`.
+2. **OS-Global Hardware Kill-Switch & Physical Takeover Pause (`Item #5` — Shipped):**
+   - Added `ComputerUseKillSwitchHotkey` (`app/lib/infra/computer_use_safety.dart`) reusing `nativeapi.ShortcutManager` to register `Ctrl+Alt+Shift+Esc` / `⌃⌥⇧Esc` **strictly while a Computer Use action runs**, unregistering immediately when idle (`~0%` idle overhead).
+   - Wired physical mouse-takeover auto-pause into `ComputerUseService` (cursor-delta check right before pointer actions when enabled in Settings).
+3. **Click-Through Active Screen Border Overlay (`Item #5` — Shipped):**
+   - Added lightweight native border overlays via `MethodChannel('polyglot/cu_overlay')` — **no second Flutter engine**, zero idle CPU:
+     - **Windows (`app/windows/runner/flutter_window.{h,cpp}`):** frameless `WS_POPUP` with `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` painting an active border around the work area.
+     - **macOS (`app/macos/Runner/MainFlutterWindow.swift`):** borderless transparent `NSWindow` with `ignoresMouseEvents = true`.
 
 ### Follow-Up PR B — M4-J Inline Docked Browser Tab *(Optional v1.0.x)*
 Closes **Item #1** cleanly now that M4-H (`context_panel.dart`) has stabilized on `main`:
