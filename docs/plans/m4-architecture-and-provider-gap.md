@@ -1,6 +1,6 @@
 # Polyglot M4 Architecture & Provider Capability Gap Spec
 
-> **Status:** Phase 1 & Phase 2 Implemented (PR `#2`); Phase 3 Planned (M4-I)  
+> **Status:** Phase 1 & Phase 2 Implemented (PR `#2`); Phase 3 (`M4-I` Phase 1) Completed (PR `#5`); Phase 4 (`M4-I` Phase 2, `M4-J`, `M4-K`) Planned in [m4-browser-interactive-chips-and-computer-use.md](m4-browser-interactive-chips-and-computer-use.md)  
 > **Figma Reference:** [M4-B & M4-C Visual Specs](https://www.figma.com/design/5rMMUrca0jIubdhIAQBF2Z?node-id=85-150)  
 > **Empirical Baselines Audited:** `agy 1.5.25`, `@agentclientprotocol/codex-acp 2.13.0`, `grok 1.0.104`
 
@@ -124,14 +124,17 @@ All target providers share the **`SKILL.md` (YAML frontmatter + Markdown instruc
 - Ship real cached `WebsiteFavicon` across web URL chips, inline domain badges, and search `SOURCES` cards, plus unified `Review` + `Preview`, Focused Composer Mode (`Write | Split | Preview`), multi-color token makeup bars, and per-turn token stats.
 - Verify: `flutter analyze`, full `flutter test`, 2× DPI QA visual checks, commit & push.
 
-### Phase 3 — Prompt Queuing, Instant Send & Built-in Website Chip Presets (M4-I) *(Planned — Build Later)*
-- **Prompt Queuing (`SessionController` + `ComposerBar` + `ComposerFocusDialog`):**
+### Phase 3 — Prompt Queuing, Instant Send & Pluggable Website Chip Hub (M4-I Phase 1) *(Completed in PR `#5`)*
+- **Prompt Queuing (`SessionController` + `PromptQueueTray` + `ComposerBar` + `ComposerFocusDialog`):**
   - Keep composer input, `@` mentions, attachments, and `/` commands unlocked while `isBusy == true`.
-  - Maintain an in-memory per-session FIFO queue (`QueuedPromptItem`: `id`, `text`, `attachments`, `workflowMode`) surfaced in a compact docked **Queued tray** above the composer (`Edit`, `Reorder`, `Send now`, `Remove`).
-  - Auto-drain next queued prompt strictly on clean `StopReason.endTurn`; pause auto-drain on `cancelled`, errors, or pending permission/question gates with a 1-click `Resume` trigger.
+  - Maintain a per-session FIFO queue (`QueuedPromptItem`: `id`, `text`, `attachments`, `workflowModeName`) surfaced in a compact docked **`PromptQueueTray`** above the composer (`Edit`, `Reorder`, `Send now`, `Remove`, `Pause`/`Resume`, `Clear`), with optional SQLite persistence (`Settings → Workspace`, restored safely paused).
+  - Auto-drain next queued prompt strictly on clean `StopReason.endTurn`; pause auto-drain on `cancelled`, errors, or pending permission/question gates with a 1-click `Resume queue` trigger.
 - **Instant Prompt Sending (`Steer / Interrupt`):**
-  - Audit live provider schemas (`agy`, `codex-acp`, `grok`) for any native mid-turn steer RPC and expose an optional `supportsNativeSteer` capability hook on `AgentAdapter`.
-  - Universal baseline across all ACP providers: **Cancel-and-Send** (`session/cancel` → await active turn settle with bounded timeout → immediate `session/prompt` keeping partial assistant text and completed tool calls in context), triggered explicitly via `Ctrl+Enter` or the ⚡ **Interrupt & Send** button so users never accidentally abort long turns when intending to queue.
-- **Built-in Website Chip Preset Registry (`WebChipPresetRegistry`):**
-  - Declarative pure-Dart URI matcher registry (`match(Uri) -> WebChipDescriptor?`) layered over `WebsiteFavicon` (unmatched URLs continue falling back to `WebsiteFavicon` + shortened path).
-  - Built-in presets covering: **Code Hosting** (GitHub PR/Issue/Commit/Blob+line range/Release/Gist, GitLab, Bitbucket, Codeberg, Hugging Face), **Package Registries & Docs** (pub.dev, npm, PyPI, crates.io, pkg.go.dev, MDN, Flutter/Dart API docs, RFC/IETF), **Research & Q&A** (arXiv, Stack Overflow/Stack Exchange, Wikipedia, Hacker News), **Social & Media** (X/Twitter `@handle · Post`, Reddit `r/sub`, YouTube + `@timestamp`), **Design & PM** (Figma Design/FigJam/Slides, Linear & Jira ticket pills, Notion UUID-stripped titles, Google Docs/Sheets/Slides), and **Major News** publishers.
+  - Expose pluggable `SessionCapabilities.steer`, `AcpClient.steerPrompt`, and `AgentAdapter.supportsNativeSteer`/`tryNativeSteer` hooks for native mid-turn steer RPCs.
+  - Universal baseline across all ACP providers: **Cancel-and-Send** (`session/cancel` → await active turn settle with bounded timeout & turn-generation guard → immediate `session/prompt` keeping partial assistant text and completed tool calls in context), triggered explicitly via `Ctrl+Enter` (`⌘+Enter`) or ⚡ **Send now / Steer** (swappable with `Enter` in `Settings → Workspace`).
+- **Pluggable Website Chip Preset Hub (`WebChipPresetRegistry` + `WebChipPresetPlugin`):**
+  - Extensible pure-Dart URI matcher plugin registry (`register`/`unregister`, priority resolution, per-plugin enable/disable toggles, and user-authored `WebChipCustomRuleConfig` plugins) layered over `WebsiteFavicon` with bundled frame-0 crisp brand SVGs (`WebChipBrandIcons`) and `Settings → Web Chips` live preview + custom rule management UI.
+  - 26 built-in presets covering: **Code Hosting** (GitHub PR/Issue/Commit/Blob+line range/Release/Gist, GitLab, Bitbucket, Codeberg, Hugging Face), **Package Registries & Docs** (pub.dev, npm, PyPI, crates.io, pkg.go.dev, MDN, Flutter/Dart API docs, RFC/IETF), **Research & Q&A** (arXiv, Stack Overflow/Stack Exchange, Wikipedia, Hacker News), **Social & Media** (X/Twitter `@handle · Post`, Reddit `r/sub`, YouTube + `@timestamp`), **Design & PM** (Figma Design/FigJam/Slides, Linear & Jira ticket pills, Notion UUID-stripped titles, Google Docs/Sheets/Slides), and **Major News** publishers.
+
+### Phase 4 — Interactive Website Chips, Built-in Browser & Computer Use (`M4-I` Ph2, `M4-J`, `M4-K`) *(Planned)*
+- Full architecture, Edge/Chrome App-Bound Encryption analysis, Windows UIPI vs. macOS TCC comparison, and delivery sequence are documented in [m4-browser-interactive-chips-and-computer-use.md](m4-browser-interactive-chips-and-computer-use.md).

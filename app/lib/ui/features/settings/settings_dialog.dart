@@ -16,14 +16,24 @@ import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/provider_icon.dart';
+import '../../design/web_chip_presets.dart';
 import '../usage/usage_widgets.dart';
 import 'agent_auth_dialog.dart';
 import 'custom_agent_dialog.dart';
 import 'shortcuts_settings_tab.dart';
 import 'skills_hub_tab.dart';
+import 'web_chips_settings_tab.dart';
 
 /// Top-level tabs inside the Settings dialog.
-enum SettingsTab { appearance, agents, skills, shortcuts, usage, workspace }
+enum SettingsTab {
+  appearance,
+  agents,
+  skills,
+  shortcuts,
+  webChips,
+  usage,
+  workspace,
+}
 
 /// Calm tonal tabbed M3 Settings dialog (`Appearance` | `Agents` | `Usage` | `Workspace`).
 ///
@@ -290,6 +300,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
             listenable: Listenable.merge([
               widget.settingsService,
               widget.agentRegistry,
+              WebChipRegistryScope.read(context),
               if (widget.skillsRegistry != null) widget.skillsRegistry!,
             ]),
             builder: (context, _) {
@@ -363,6 +374,17 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                           ],
                           const SizedBox(width: 6),
                           _TabButton(
+                            label: 'Web Chips',
+                            badgeCount: WebChipRegistryScope.of(
+                              context,
+                            ).activePluginCount,
+                            selected: _activeTab == SettingsTab.webChips,
+                            onTap: () => setState(
+                              () => _activeTab = SettingsTab.webChips,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          _TabButton(
                             label: l10n.settingsTabUsage,
                             selected: _activeTab == SettingsTab.usage,
                             onTap: () {
@@ -421,6 +443,9 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                 onOpenQuickPrompt: widget.onOpenQuickPrompt,
                               )
                             : const SizedBox.shrink(),
+                        SettingsTab.webChips => WebChipsSettingsTab(
+                          settingsService: widget.settingsService,
+                        ),
                         SettingsTab.usage => _buildUsageTab(colors),
                         SettingsTab.workspace => _buildWorkspaceTab(
                           colors,
@@ -841,6 +866,8 @@ final class _SettingsDialogState extends State<SettingsDialog> {
         const SizedBox(height: 22),
         _buildPreviewAndEditorSection(colors, settings),
         const SizedBox(height: 22),
+        _buildPromptQueueSection(colors, settings),
+        const SizedBox(height: 22),
         Text(
           l10n.settingsExecutableOverridesHeading,
           style: PolyglotTypography.uiLabel(
@@ -855,6 +882,121 @@ final class _SettingsDialogState extends State<SettingsDialog> {
           _buildAgentExecOverride(colors, builtIns[i]),
         ],
       ],
+    );
+  }
+
+  Widget _buildPromptQueueSection(
+    PolyglotColors colors,
+    AppSettings settings,
+  ) {
+    final enterQueues =
+        settings.busySubmitBehavior ==
+        BusySubmitBehavior.enterQueuesCtrlEnterSteers;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: colors.bgElevated,
+        borderRadius: BorderRadius.circular(11),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'PROMPT QUEUE & INSTANT SEND',
+            style: PolyglotTypography.uiLabel(
+              colors.textMuted,
+              size: 10.5,
+              weight: FontWeight.w600,
+            ).copyWith(letterSpacing: 0.7),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'While agent is busy, Enter key',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 12.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Ctrl/⌘+Enter automatically triggers the alternate action',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 11.5,
+                        weight: FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              _SettingsSegmented(
+                leftLabel: 'Queues prompt',
+                rightLabel: 'Interrupts & sends',
+                leftSelected: enterQueues,
+                onSelectLeft: () => unawaited(
+                  widget.settingsService.setBusySubmitBehavior(
+                    BusySubmitBehavior.enterQueuesCtrlEnterSteers,
+                  ),
+                ),
+                onSelectRight: () => unawaited(
+                  widget.settingsService.setBusySubmitBehavior(
+                    BusySubmitBehavior.enterSteersCtrlEnterQueues,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Persist queued prompts across restarts',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 12.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Off keeps queues strictly ephemeral in memory; On restores them paused from SQLite',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 11.5,
+                        weight: FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              _SettingsSegmented(
+                leftLabel: 'Ephemeral',
+                rightLabel: 'Persist',
+                leftSelected: !settings.persistPromptQueue,
+                onSelectLeft: () => unawaited(
+                  widget.settingsService.setPersistPromptQueue(false),
+                ),
+                onSelectRight: () => unawaited(
+                  widget.settingsService.setPersistPromptQueue(true),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 

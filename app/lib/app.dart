@@ -20,6 +20,7 @@ import 'services/workspace_service.dart';
 import 'session/agent_state_event.dart';
 import 'session/session_controller.dart';
 import 'ui/design/polyglot_theme.dart';
+import 'ui/design/web_chip_presets.dart';
 import 'ui/shell/app_shell.dart';
 
 /// Composition root creating all backend layers once and wiring the UI shell.
@@ -55,6 +56,12 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late final SessionManager _sessionManager;
   late final CommandRegistry _commandRegistry;
   late final SkillsRegistry _skillsRegistry;
+  late final WebChipPresetRegistry _webChipRegistry;
+
+  void _syncWebChipRegistry() {
+    _webChipRegistry.syncFromSettings(_settingsService.settings);
+    WebChipPresetRegistry.shared.syncFromSettings(_settingsService.settings);
+  }
 
   @override
   void initState() {
@@ -112,6 +119,10 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     );
     _eventBus = AgentStateEventBus();
     _planMcpServer = PolyglotPlanMcpServer();
+    _skillsRegistry = SkillsRegistry();
+    _webChipRegistry = WebChipPresetRegistry();
+    _syncWebChipRegistry();
+    _settingsService.addListener(_syncWebChipRegistry);
     _sessionManager = SessionManager(
       processRunner: _processRunner,
       eventBus: _eventBus,
@@ -119,11 +130,12 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       database: _database,
       agentRegistry: _agentRegistry,
       planMcpServer: _planMcpServer,
+      shouldPersistQueue: () => _settingsService.settings.persistPromptQueue,
+      defaultSkillsRegistry: _skillsRegistry,
     );
     _commandRegistry = CommandRegistry();
     _commandRegistry.setCustomShortcuts(_settingsService.settings.customShortcuts);
     _settingsService.addListener(_syncCustomShortcuts);
-    _skillsRegistry = SkillsRegistry();
   }
 
   void _syncCustomShortcuts() {
@@ -132,6 +144,8 @@ final class _PolyglotAppState extends State<PolyglotApp> {
 
   @override
   void dispose() {
+    _settingsService.removeListener(_syncWebChipRegistry);
+    _webChipRegistry.dispose();
     unawaited(_sessionManager.closeAll());
     _sessionManager.dispose();
     unawaited(_planMcpServer.close());
@@ -166,37 +180,40 @@ final class _PolyglotAppState extends State<PolyglotApp> {
         LocalePreference.en => const Locale('en'),
         LocalePreference.zhHans => const Locale('zh'),
       };
-      return MaterialApp(
-        title: 'Polyglot',
-        debugShowCheckedModeBanner: false,
-        themeAnimationDuration: Duration.zero,
-        themeMode: themeMode,
-        locale: explicitLocale,
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        localeResolutionCallback: (deviceLocale, supported) {
-          if (deviceLocale != null &&
-              deviceLocale.languageCode.toLowerCase() == 'zh') {
-            return const Locale('zh');
-          }
-          return const Locale('en');
-        },
-        theme: buildPolyglotTheme(
-          brightness: Brightness.light,
-          accentId: settings.accentColorId,
-        ),
-        darkTheme: buildPolyglotTheme(
-          brightness: Brightness.dark,
-          accentId: settings.accentColorId,
-        ),
-        home: AppShell(
-          settingsService: _settingsService,
-          workspaceService: _workspaceService,
-          sessionManager: _sessionManager,
-          commandRegistry: _commandRegistry,
-          agentRegistry: _agentRegistry,
-          logBuffer: _logBuffer,
-          skillsRegistry: _skillsRegistry,
+      return WebChipRegistryScope(
+        registry: _webChipRegistry,
+        child: MaterialApp(
+          title: 'Polyglot',
+          debugShowCheckedModeBanner: false,
+          themeAnimationDuration: Duration.zero,
+          themeMode: themeMode,
+          locale: explicitLocale,
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          localeResolutionCallback: (deviceLocale, supported) {
+            if (deviceLocale != null &&
+                deviceLocale.languageCode.toLowerCase() == 'zh') {
+              return const Locale('zh');
+            }
+            return const Locale('en');
+          },
+          theme: buildPolyglotTheme(
+            brightness: Brightness.light,
+            accentId: settings.accentColorId,
+          ),
+          darkTheme: buildPolyglotTheme(
+            brightness: Brightness.dark,
+            accentId: settings.accentColorId,
+          ),
+          home: AppShell(
+            settingsService: _settingsService,
+            workspaceService: _workspaceService,
+            sessionManager: _sessionManager,
+            commandRegistry: _commandRegistry,
+            agentRegistry: _agentRegistry,
+            logBuffer: _logBuffer,
+            skillsRegistry: _skillsRegistry,
+          ),
         ),
       );
     },

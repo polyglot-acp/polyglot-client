@@ -119,6 +119,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   usage_json TEXT NOT NULL DEFAULT '{}',
   active_tier_label TEXT,
   active_goal_json TEXT,
+  queued_prompts_json TEXT,
   created_at_ms INTEGER NOT NULL,
   updated_at_ms INTEGER NOT NULL
 );
@@ -173,14 +174,20 @@ CREATE TABLE IF NOT EXISTS session_provider_sessions (
 );
 ''');
 
-    // Idempotent schema migration for databases created prior to `active_goal_json`.
+    // Idempotent schema migrations for databases created prior to
+    // `active_goal_json` and `queued_prompts_json`.
     try {
       final cols = _db.select('PRAGMA table_info(sessions);');
       if (!cols.any((row) => row['name'] == 'active_goal_json')) {
         _db.execute('ALTER TABLE sessions ADD COLUMN active_goal_json TEXT;');
       }
+      if (!cols.any((row) => row['name'] == 'queued_prompts_json')) {
+        _db.execute(
+          'ALTER TABLE sessions ADD COLUMN queued_prompts_json TEXT;',
+        );
+      }
     } catch (_) {
-      // Column already exists.
+      // Columns already exist.
     }
 
     // M4-D: FTS5 full-text search virtual table indexing session titles and
@@ -272,7 +279,11 @@ CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search_fts USING fts5(
   }
 
   /// Persists [snapshot] and its transcript entries atomically.
-  void saveSession(SessionSnapshot snapshot) {
+  ///
+  /// When [persistQueue] is `true`, staged [SessionSnapshot.queuedPrompts] are
+  /// stored in `queued_prompts_json` so they restore cleanly (paused) across
+  /// restarts; otherwise queued prompts remain strictly ephemeral in memory.
+  void saveSession(SessionSnapshot snapshot, {bool persistQueue = false}) {
     if (_closed) return;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final createdMs = snapshot.createdAt?.millisecondsSinceEpoch ?? nowMs;
@@ -298,6 +309,11 @@ CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search_fts USING fts5(
             snapshot.activeGoal!.status != GoalStatus.idle
         ? jsonEncode(snapshot.activeGoal!.toJson())
         : null;
+    final queuedPromptsJson = persistQueue && snapshot.queuedPrompts.isNotEmpty
+        ? jsonEncode(
+            snapshot.queuedPrompts.map((q) => q.toJson()).toList(growable: false),
+          )
+        : null;
 
     _db.execute('BEGIN IMMEDIATE;');
     try {
@@ -307,8 +323,8 @@ INSERT INTO sessions (
   id, workspace_path, title, active_agent_id, acp_session_id, pinned,
   parent_session_id, participating_agents_json, plan_json, config_options_json,
   commands_json, usage_json, active_tier_label, active_goal_json,
-  created_at_ms, updated_at_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  queued_prompts_json, created_at_ms, updated_at_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
   workspace_path = excluded.workspace_path,
   title = excluded.title,
@@ -323,6 +339,7 @@ ON CONFLICT(id) DO UPDATE SET
   usage_json = excluded.usage_json,
   active_tier_label = excluded.active_tier_label,
   active_goal_json = excluded.active_goal_json,
+  queued_prompts_json = excluded.queued_prompts_json,
   updated_at_ms = excluded.updated_at_ms;
 ''',
         [
@@ -340,6 +357,7 @@ ON CONFLICT(id) DO UPDATE SET
           usageJson,
           snapshot.activeTierLabel,
           activeGoalJson,
+          queuedPromptsJson,
           createdMs,
           updatedMs,
         ],
@@ -486,6 +504,10 @@ INSERT INTO session_provider_sessions (
       );
       final usage = _decodeUsage(row['usage_json'] as String?);
       final activeGoal = _decodeGoal(row['active_goal_json'] as String?);
+      final queuedPrompts = _decodeList(
+        row['queued_prompts_json'] as String?,
+        (m) => QueuedPromptItem.fromJson(m),
+      );
       final createdMs = row['created_at_ms'] as int? ?? 0;
       final updatedMs = row['updated_at_ms'] as int? ?? createdMs;
       final activeAgentId = row['active_agent_id'] as String;
@@ -539,6 +561,11 @@ INSERT INTO session_provider_sessions (
           parentSessionId: row['parent_session_id'] as String?,
           participatingAgentIds: List<String>.unmodifiable(participating),
           activeTierLabel: row['active_tier_label'] as String?,
+          queuedPrompts: List<QueuedPromptItem>.unmodifiable(queuedPrompts),
+          isQueuePaused: queuedPrompts.isNotEmpty,
+          queuePauseReason: queuedPrompts.isNotEmpty
+              ? PromptQueuePauseReason.restored
+              : PromptQueuePauseReason.none,
           createdAt: DateTime.fromMillisecondsSinceEpoch(createdMs),
           updatedAt: DateTime.fromMillisecondsSinceEpoch(updatedMs),
         ),
@@ -889,6 +916,7 @@ ON CONFLICT(agent_id) DO UPDATE SET
           :final attachments,
           :final invokedSkillLabel,
           :final compatNotice,
+          :final isSteered,
         ) =>
           _SerializedEntry(
             kind: 'user',
@@ -900,6 +928,7 @@ ON CONFLICT(agent_id) DO UPDATE SET
                     .toList(growable: false),
               'invokedSkillLabel': ?invokedSkillLabel,
               'compatNotice': ?compatNotice,
+              if (isSteered) 'isSteered': true,
             },
           ),
         ThoughtEntry(
@@ -1024,6 +1053,7 @@ ON CONFLICT(agent_id) DO UPDATE SET
             : const [],
         invokedSkillLabel: payload['invokedSkillLabel'] as String?,
         compatNotice: payload['compatNotice'] as String?,
+        isSteered: payload['isSteered'] == true,
       ),
       'thought' => ThoughtEntry(
         id: id,

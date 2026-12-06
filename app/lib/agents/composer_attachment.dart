@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -199,5 +200,48 @@ final class ComposerAttachment {
       ];
     }
     return const <ComposerAttachment>[];
+  }
+
+  /// Serializes attachment metadata for optional SQLite prompt queue persistence.
+  /// Inline bytes are embedded only when no disk [path] exists and payload is <= 512 KB.
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'kind': kind.name,
+    'displayName': displayName,
+    'path': ?path,
+    'relativePath': ?relativePath,
+    'mimeType': ?mimeType,
+    'byteSize': ?byteSize,
+    if (path == null && bytes != null && bytes!.length <= 512 * 1024)
+      'bytesBase64': base64Encode(bytes!),
+  };
+
+  factory ComposerAttachment.fromJson(Map<String, Object?> json) {
+    final rawKind = json['kind'] as String?;
+    final kind = switch (rawKind) {
+      'folder' => ComposerAttachmentKind.folder,
+      'image' => ComposerAttachmentKind.image,
+      _ => ComposerAttachmentKind.file,
+    };
+    Uint8List? decodedBytes;
+    final b64 = json['bytesBase64'] as String?;
+    if (b64 != null && b64.isNotEmpty) {
+      try {
+        decodedBytes = base64Decode(b64);
+      } catch (_) {
+        decodedBytes = null;
+      }
+    }
+    final rawSize = json['byteSize'];
+    return ComposerAttachment(
+      id: (json['id'] as String?) ?? 'att-restored',
+      kind: kind,
+      displayName: (json['displayName'] as String?) ?? 'attachment',
+      path: json['path'] as String?,
+      relativePath: json['relativePath'] as String?,
+      mimeType: json['mimeType'] as String?,
+      bytes: decodedBytes,
+      byteSize: rawSize is num ? rawSize.toInt() : decodedBytes?.length,
+    );
   }
 }

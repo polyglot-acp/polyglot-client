@@ -2,7 +2,9 @@
 
 > **Purpose:** Break M4 down into independent, reviewable tracks with clear **Frontend vs. Backend/Platform** ownership, touched modules, dependencies, and **customization decisions** to resolve before building each track.
 >
-> **Deep-Dive Blueprint:** See [m4-architecture-and-provider-gap.md](m4-architecture-and-provider-gap.md) for the approved **Preview Plugin Hub**, researched package stack, unified Markdown/Composer engine, empirical provider capability gap matrix (`agy` vs `codex-acp` vs `grok`), and **Centralized Skills Hub**.
+> **Deep-Dive Blueprints:**
+> - [m4-architecture-and-provider-gap.md](m4-architecture-and-provider-gap.md) — **Preview Plugin Hub**, unified Markdown/Composer engine, provider capability gap matrix (`agy` vs `codex-acp` vs `grok`), **Centralized Skills Hub**, and **M4-I Phase 1**.
+> - [m4-browser-interactive-chips-and-computer-use.md](m4-browser-interactive-chips-and-computer-use.md) — Feasibility evaluation & architecture blueprint for **M4-I Phase 2 (Interactive Chips)**, **M4-J (Built-in Browser & Edge/Chrome Consent Integration)**, and **M4-K (Cross-Platform Computer Use & Guided OS Permissions)**.
 
 ---
 
@@ -11,20 +13,24 @@
 M4 turns Polyglot from a capable multi-provider workbench (`v0.3.0-pre.1`) into a **rock-solid, customizable daily driver** on Windows and macOS.
 
 - **Overall split:** ~**60% Frontend / UI** · ~**40% Backend / Infra / Native Platform** (after pulling Built-in File Previews and Rich Slash Commands into M4 alongside the original M4 roadmap items).
-- **Planned delivery order:** **B+C** *(Done in PR `#2`)* → **A+D** *(Done in PR `#3`: Reliability, Crash Recovery, Diagnostics + FTS5 Search & Export)* → **E+F+G+I** *(Localization/CJK, Shortcuts/Clipboard Paste, Quick-Prompt Window, Prompt Queue/Instant Send & Website Chips)* → **H** *(10k-message Performance Budgets & AST caching)*.
+- **Planned delivery order:** **B+C** *(Done in PR `#2`)* → **A+D** *(Done in PR `#3`)* → **E+F+G** *(Done in PR `#4`)* → **I Phase 1** *(Done in PR `#5`: Prompt Queue, Instant Send & Static Pluggable Website Chips)* → **H** *(10k-message Performance Budgets)* → **J** *(Built-in Browser & Consented Edge/Chrome Integration)* → **I Phase 2** *(Interactive Live Website Chips)* → **K** *(Cross-Platform Computer Use & Guided OS Permissions)*.
 
 ```mermaid
 flowchart LR
     A["M4-A Reliability & Diagnostics (Done)"] --> B["M4-B Built-in File Previews (Done)"]
     A --> C["M4-C Rich Slash Commands (Done)"]
     A --> D["M4-D Search & Export (Done)"]
-    B --> E["M4-E Localization & CJK"]
-    C --> F["M4-F Shortcut Rebinding & Palette"]
+    B --> E["M4-E Localization & CJK (Done)"]
+    C --> F["M4-F Shortcut Rebinding (Done)"]
     D --> F
-    F --> G["M4-G Quick-Prompt Window"]
+    F --> G["M4-G Quick-Prompt Window (Done)"]
     B --> H["M4-H Performance Budgets"]
-    B --> I["M4-I Prompt Queue & Website Chips"]
-    C --> I
+    B --> I1["M4-I Ph1 Queue & Static Chips (Done)"]
+    C --> I1
+    B --> J["M4-J Built-in Browser (Edge/Chrome)"]
+    I1 --> I2["M4-I Ph2 Interactive Live Chips"]
+    J --> I2
+    J --> K["M4-K Computer Use & Guided OS Perms"]
 ```
 
 ---
@@ -153,20 +159,46 @@ flowchart LR
 
 ---
 
-### M4-I — Prompt Queuing, Instant Send & Built-in Website Chips *(Planned — Build Later)*
+### M4-I — Prompt Queuing, Instant Send & Website Chips *(Phase 1 Completed in PR `#5`; Phase 2 Planned)*
 **Split:** `60% Frontend` · `40% Session / ACP`
 
 | Scope | Layer | Target Files |
 | :--- | :--- | :--- |
-| **Prompt Queuing (`Enter` while busy):** keep Composer & Focused Composer Mode fully editable during active turns (including `@` mentions, attachments, and `/` commands); enqueue into a per-session in-memory FIFO queue with a docked tray (`Queued (N)`) supporting edit, reorder, remove, and promote-to-send | Session + Frontend | `app/lib/session/session_controller.dart`, `app/lib/session/session_reducer.dart`, `app/lib/ui/features/composer/composer_bar.dart`, `app/lib/ui/features/composer/composer_focus_dialog.dart` |
-| **Safe auto-drain rules:** dequeue automatically only on clean `StopReason.endTurn`; pause queue on `cancelled` / error / pending approval or question so queued prompts never fire blindly into a broken turn, with a 1-click `Resume queue` action | Session | `app/lib/session/session_controller.dart` |
-| **Instant Prompt Sending (`Ctrl+Enter` / ⚡ Steer & Send):** probe provider capabilities for native mid-turn steer RPC (`supportsNativeSteer` adapter hook), with universal ACP fallback (`session/cancel` → await active turn settle with timeout guard → immediate `session/prompt` preserving partial transcript/tool context) | ACP + Session + Frontend | `packages/acp/lib/src/acp_client.dart`, `app/lib/agents/agent_adapter.dart`, `app/lib/session/session_controller.dart`, `app/lib/ui/features/composer/composer_bar.dart` |
-| **Built-in Website Chip Preset Registry (`WebChipPresetRegistry`):** pure local URI matcher registry layered on top of `WebsiteFavicon` for zero-latency semantic labels & badges — **Code Hosting** (GitHub PR/Issue/Commit/Blob+lines, GitLab, Bitbucket, Codeberg, Hugging Face), **Registries & Docs** (pub.dev, npm, PyPI, crates.io, pkg.go.dev, MDN, Flutter/Dart docs, RFC/IETF), **Research & Q&A** (arXiv, Stack Overflow/SE, Wikipedia, Hacker News), **Social & Media** (X/Twitter `@handle · Post`, Reddit `r/sub`, YouTube + `@timestamp`), **Design & PM** (Figma Design/FigJam/Slides, Linear/Jira ticket pills, Notion UUID-stripped titles, Google Docs/Sheets/Slides), and **Major News** slug cleanup | Frontend | `app/lib/ui/design/web_chip_presets.dart` *(new)*, `app/lib/ui/features/transcript/markdown_view.dart`, `app/lib/ui/features/transcript/tool_call_row.dart` |
+| **Phase 1 (Done in PR `#5`) — Prompt Queuing (`Enter` while busy):** keep Composer & Focused Composer Mode fully editable during active turns (including `@` mentions, attachments, and `/` commands); enqueue into a per-session FIFO queue with docked `PromptQueueTray` (`Queued (N)`) supporting edit, reorder, remove, and promote-to-send | Session + Frontend | `app/lib/session/session_controller.dart`, `app/lib/session/session_reducer.dart`, `app/lib/session/transcript_models.dart`, `app/lib/ui/features/composer/prompt_queue_tray.dart`, `app/lib/ui/features/composer/composer_bar.dart`, `app/lib/ui/features/composer/composer_focus_dialog.dart` |
+| **Phase 1 (Done in PR `#5`) — Safe auto-drain & opt-in persistence:** dequeue automatically only on clean `StopReason.endTurn`; pause queue on `cancelled` / error / pending approval or question with 1-click `Resume queue`, plus opt-in SQLite queue persistence (`queued_prompts_json`, restored paused) | Session + Infra | `app/lib/session/session_controller.dart`, `app/lib/session/session_reducer.dart`, `app/lib/infra/polyglot_db.dart` |
+| **Phase 1 (Done in PR `#5`) — Instant Prompt Sending (`Ctrl+Enter` / ⚡ Steer & Send):** pluggable `SessionCapabilities.steer` + `AcpClient.steerPrompt` + `AgentAdapter.supportsNativeSteer`/`tryNativeSteer` hook, with universal ACP fallback (`session/cancel` → bounded settle guard with turn-generation protection → immediate `session/prompt` preserving partial transcript/tool context) | ACP + Agents + Session + Frontend | `packages/acp/lib/src/protocol_types.dart`, `packages/acp/lib/src/acp_client.dart`, `app/lib/agents/agent_adapter.dart`, `app/lib/session/session_controller.dart`, `app/lib/ui/features/composer/composer_bar.dart` |
+| **Phase 1 (Done in PR `#5`) — Pluggable Static Website Chip Hub (`WebChipPresetRegistry`):** plugin-like `WebChipPresetPlugin` registry (`register`/`unregister`, priority ordering, per-plugin toggles, user custom URL pattern rule plugins) layered over `WebsiteFavicon` with bundled crisp brand SVGs (`WebChipBrandIcons`), 26 built-in presets, plus `Settings → Web Chips` live preview & custom rule UI | Frontend + Services | `app/lib/ui/design/web_chip_presets.dart`, `app/lib/ui/design/web_chip_brand_icons.dart`, `app/lib/ui/features/settings/web_chips_settings_tab.dart`, `app/lib/ui/features/transcript/markdown_view.dart`, `app/lib/ui/features/transcript/tool_call_row.dart`, `app/lib/services/app_settings.dart` |
+| **Phase 2 (Planned, depends on `M4-J`) — Interactive Live Website Chips & Rich Cards:** extend `WebChipPresetPlugin` with optional `WebChipLiveDataProvider` + `WebChipAction` contracts; lazy hover/click popover cards rendering live authenticated metadata (PR checks/state, Linear/Jira status, Figma thumbnails, Notion excerpts) and gated quick actions backed by `M4-J` browser cookies/sessions or opt-in CLI/API connectors with TTL caching | Services + Frontend | `app/lib/ui/design/web_chip_presets.dart`, `app/lib/services/web_chip_live_service.dart` *(new)*, `app/lib/ui/features/transcript/web_chip_popover.dart` *(new)* |
 
-**Customization decisions:**
-- Confirm default busy-state keybindings (`Enter` = Queue vs `Ctrl+Enter` = Interrupt & Send, or swappable in `Settings → Workspace`).
-- Decide whether queued items should remain strictly ephemeral in-memory per live session or also persist across restarts in SQLite.
-- Pick which top websites get bundled crisp monochrome/brand SVGs for frame-0 offline paint vs relying purely on cached `WebsiteFavicon`.
+**Resolved Phase-1 customization architecture:**
+- Busy-state submit keybinding defaults to `Enter` = Queue / `Ctrl+Enter` (`⌘+Enter`) = Interrupt & Send and is swappable in `Settings → Workspace`.
+- Prompt queues default to ephemeral in-memory per live session, with an opt-in `Persist` toggle in `Settings → Workspace` backed by SQLite (restored safely paused).
+- 25+ top developer/research/design/media sites ship with bundled crisp SVGs (`WebChipBrandIcons`) layered with `WebsiteFavicon` (`Live + Bundled` default, switchable to `Bundled SVGs` or `Monochrome`), per-plugin toggles, and user custom URL rules in `Settings → Web Chips`.
+
+---
+
+### M4-J — Built-in Browser & Consented Edge/Chrome Integration *(Planned — Feasibility Evaluated)*
+**Split:** `45% Frontend` · `55% Infra / Platform / MCP`  
+**Deep-Dive Spec:** [m4-browser-interactive-chips-and-computer-use.md](m4-browser-interactive-chips-and-computer-use.md)
+
+| Scope | Layer | Target Files |
+| :--- | :--- | :--- |
+| Embedded native desktop browser pane (`flutter_inappwebview`: WebView2 on Windows, WKWebView on macOS) docked in Right Context Panel (`Preview` / `Browser`) with persistent profile (`<appDataDir>/browser_profile/`), tab strip, and `CookieManager` | Frontend + Infra | `app/lib/ui/features/browser/browser_pane.dart` *(new)*, `app/lib/services/browser_session_service.dart` *(new)*, `app/lib/ui/shell/context_panel.dart` |
+| Explicit-consent **Microsoft Edge & Google Chrome Profile Importer** (`Local State` profile picker, `Bookmarks` JSON, read-only SQLite snapshot copy of `History` to handle active file locks — zero raw disk cookie decryption due to Windows App-Bound Encryption) | Infra + UI | `app/lib/infra/chromium_profile_importer.dart` *(new)*, `app/lib/ui/features/settings/browser_settings_tab.dart` *(new)* |
+| Sanctioned live session auth reuse: **(a)** Chrome `chrome://inspect/#remote-debugging` (`--autoConnect`) & Edge CDP debug-profile launcher; **(b)** optional per-domain open-source MV3 Companion Extension over Native Messaging (`stdio`) | Infra + Extension | `app/lib/infra/cdp_browser_bridge.dart` *(new)*, `extensions/polyglot-browser-bridge/` *(new)* |
+| Loopback **`PolyglotBrowserMcpServer`** (`127.0.0.1:0` + Bearer token) equipping Antigravity, Codex, Grok & Custom ACP agents with gated browser navigation, DOM/accessibility snapshots, and screenshots | Infra + Session | `app/lib/infra/polyglot_browser_mcp_server.dart` *(new)*, `app/lib/session/session_controller.dart` |
+
+---
+
+### M4-K — Cross-Platform Computer Use & Guided OS Permissions *(Planned — Feasibility Evaluated)*
+**Split:** `35% Frontend / Onboarding` · `65% Native Sidecars (Win/macOS) / MCP`  
+**Deep-Dive Spec:** [m4-browser-interactive-chips-and-computer-use.md](m4-browser-interactive-chips-and-computer-use.md)
+
+| Scope | Layer | Target Files |
+| :--- | :--- | :--- |
+| **Hybrid Accessibility + Vision Native Sidecars:** Windows Rust (`windows-rs`) helper (`IUIAutomation` + `Windows.Graphics.Capture` + `SendInput` with `KEYEVENTF_UNICODE`) and macOS Swift helper (`AXUIElement` + `ScreenCaptureKit` + `CGEventPost`) speaking normalized JSON-lines over stdio | Native Platform | `native/cu_helper_windows/` *(new)*, `native/cu_helper_macos/` *(new)*, `app/lib/infra/computer_use_bridge.dart` *(new)* |
+| **Guided OS Permission & Elevated Access Wizard:** live OS readiness probes; **Windows Tier 1** (instant, zero-UAC non-admin apps) + **Tier 2** (1-click guided script installing locally signed `%ProgramFiles%\Polyglot\polyglot-cu-helper.exe` with `uiAccess="true"` to cross UIPI cleanly); **macOS** TCC deep-links (`Accessibility`, `Screen Recording`), stale ad-hoc signature detector, and personal Keychain signing guide | Platform + Frontend | `app/lib/ui/features/settings/computer_use_setup_wizard.dart` *(new)*, `scripts/setup_windows_uiaccess.ps1` *(new)* |
+| **Loopback `PolyglotComputerUseMcpServer` & Safety Controls:** normalized Computer Use MCP tools for all ACP agents, active-screen visual border overlay, per-app allowlist/denylist, approval gate, and hardware kill-switch (`Esc` × 2 / `Ctrl+Alt+Pause` + physical mouse-move auto-pause) | Infra + UI | `app/lib/infra/polyglot_cu_mcp_server.dart` *(new)*, `app/lib/ui/features/computer_use/cu_overlay.dart` *(new)* |
 
 ---
 

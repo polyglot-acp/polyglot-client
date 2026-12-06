@@ -1044,5 +1044,78 @@ void main() {
         await incoming.close();
       },
     );
+
+    test(
+      'parses sessionCapabilities.steer and routes steerPrompt with method-not-found fallback',
+      () async {
+        final capsDefault = SessionCapabilities.fromJson(const <String, Object?>{
+          'steer': <String, Object?>{},
+        });
+        expect(capsDefault.steer, isTrue);
+        expect(capsDefault.steerMethod, isNull);
+
+        final capsCustom = SessionCapabilities.fromJson(const <String, Object?>{
+          'steer': <String, Object?>{'method': '_custom/steer'},
+        });
+        expect(capsCustom.steer, isTrue);
+        expect(capsCustom.steerMethod, equals('_custom/steer'));
+
+        final capsMeta = SessionCapabilities.fromJson(const <String, Object?>{
+          '_meta': <String, Object?>{'midTurnSteer': true},
+        });
+        expect(capsMeta.steer, isTrue);
+
+        final incoming = StreamController<String>();
+        final outgoing = <Map<String, Object?>>[];
+        final peer = JsonRpcPeer(
+          incomingLines: incoming.stream,
+          writeLine: (line) => outgoing.add(
+            (jsonDecode(line) as Map<Object?, Object?>).cast<String, Object?>(),
+          ),
+        );
+        final client = AcpClient(peer: peer);
+
+        // 1. Accepted steer RPC returns true.
+        final okFuture = client.steerPrompt(
+          sessionId: 'sess-1',
+          prompt: const [TextContent('Focus on unit tests instead')],
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(outgoing.last['method'], equals('session/steer'));
+        final reqId1 = outgoing.last['id'];
+        incoming.add(
+          jsonEncode(<String, Object?>{
+            'jsonrpc': '2.0',
+            'id': reqId1,
+            'result': <String, Object?>{'accepted': true},
+          }),
+        );
+        expect(await okFuture, isTrue);
+
+        // 2. Method-not-found (-32601) returns false cleanly so callers fall back.
+        final missFuture = client.steerPrompt(
+          sessionId: 'sess-1',
+          prompt: const [TextContent('Fallback test')],
+          method: '_custom/steer',
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(outgoing.last['method'], equals('_custom/steer'));
+        final reqId2 = outgoing.last['id'];
+        incoming.add(
+          jsonEncode(<String, Object?>{
+            'jsonrpc': '2.0',
+            'id': reqId2,
+            'error': <String, Object?>{
+              'code': AcpErrorCodes.methodNotFound,
+              'message': 'Method not found',
+            },
+          }),
+        );
+        expect(await missFuture, isFalse);
+
+        await client.close();
+        await incoming.close();
+      },
+    );
   });
 }

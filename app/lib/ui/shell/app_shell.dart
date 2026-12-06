@@ -665,6 +665,38 @@ final class _AppShellState extends State<AppShell> {
             widget.settingsService.setThemePreference(ThemePreference.dark),
       ),
       AppCommand(
+        id: 'settings.web_chips',
+        title: 'Web Chips: Manage website chip plugins & rules',
+        category: 'Plugins',
+        opensModal: true,
+        execute: () => _openSettings(initialTab: SettingsTab.webChips),
+      ),
+      AppCommand(
+        id: 'queue.resume',
+        title: 'Resume paused prompt queue',
+        category: 'Session',
+        isEnabled: () {
+          final s = widget.sessionManager.activeSession?.state;
+          return s != null && s.hasQueuedPrompts && s.isQueuePaused;
+        },
+        execute: () {
+          final active = widget.sessionManager.activeSession;
+          if (active != null) {
+            unawaited(active.resumeQueue(skillsRegistry: _skillsRegistry));
+          }
+        },
+      ),
+      AppCommand(
+        id: 'queue.clear',
+        title: 'Clear queued prompts',
+        category: 'Session',
+        isEnabled: () =>
+            widget.sessionManager.activeSession?.state.hasQueuedPrompts ??
+            false,
+        execute: () =>
+            widget.sessionManager.activeSession?.clearQueuedPrompts(),
+      ),
+      AppCommand(
         id: 'theme.light',
         title: l10n.cmdThemeLight,
         category: l10n.cmdCatAppearance,
@@ -1761,6 +1793,8 @@ final class _AppShellState extends State<AppShell> {
                                   onOpenImageLightbox: _openImageLightboxItems,
                                   showImageThumbnails:
                                       settings.showImageThumbnails,
+                                  busySubmitBehavior:
+                                      settings.busySubmitBehavior,
                                   skillsRegistry: _skillsRegistry,
                                   droppedFilesStream: _dropBridge.droppedPaths,
                                   onUniversalCommand: (actionId, args) =>

@@ -130,12 +130,16 @@ final class UserPromptEntry extends TranscriptEntry {
     this.attachments = const [],
     this.invokedSkillLabel,
     this.compatNotice,
+    this.isSteered = false,
   });
 
   final String text;
   final List<PromptAttachmentSummary> attachments;
   final String? invokedSkillLabel;
   final String? compatNotice;
+
+  /// True when dispatched mid-turn via Instant Send / native steer.
+  final bool isSteered;
 }
 
 /// Inline cross-provider handoff marker rendered when switching providers mid-thread.
@@ -561,6 +565,106 @@ final class ProviderSessionAffinity {
   );
 }
 
+/// Why a session's FIFO prompt queue is currently paused rather than auto-draining.
+enum PromptQueuePauseReason {
+  none,
+  cancelled,
+  error,
+  pendingPermission,
+  pendingQuestion,
+  restored,
+  manual;
+
+  String get displayLabel => switch (this) {
+    PromptQueuePauseReason.none => '',
+    PromptQueuePauseReason.cancelled => 'Turn cancelled',
+    PromptQueuePauseReason.error => 'Turn failed',
+    PromptQueuePauseReason.pendingPermission => 'Awaiting approval',
+    PromptQueuePauseReason.pendingQuestion => 'Awaiting answer',
+    PromptQueuePauseReason.restored => 'Restored',
+    PromptQueuePauseReason.manual => 'Paused',
+  };
+}
+
+/// Immutable prompt staged in a session's non-blocking FIFO queue while an
+/// active turn is running (M4-I).
+final class QueuedPromptItem {
+  const QueuedPromptItem({
+    required this.id,
+    required this.text,
+    required this.createdAt,
+    this.attachments = const [],
+    this.workflowModeName,
+  });
+
+  factory QueuedPromptItem.fromJson(Map<String, Object?> json) {
+    final rawAtts = json['attachments'];
+    final attachments = rawAtts is List<Object?>
+        ? rawAtts
+              .whereType<Map<Object?, Object?>>()
+              .map(
+                (m) => ComposerAttachment.fromJson(m.cast<String, Object?>()),
+              )
+              .toList(growable: false)
+        : const <ComposerAttachment>[];
+    final createdMs = json['createdAtMs'];
+    final wf = (json['workflowModeName'] as String?)?.trim();
+    return QueuedPromptItem(
+      id: (json['id'] as String?) ?? 'q-${DateTime.now().microsecondsSinceEpoch}',
+      text: (json['text'] as String?) ?? '',
+      createdAt: createdMs is int
+          ? DateTime.fromMillisecondsSinceEpoch(createdMs)
+          : DateTime.now(),
+      attachments: List<ComposerAttachment>.unmodifiable(attachments),
+      workflowModeName: wf != null && wf.isNotEmpty ? wf : null,
+    );
+  }
+
+  final String id;
+  final String text;
+  final List<ComposerAttachment> attachments;
+
+  /// Optional composer workflow mode pill name (e.g. `goal`, `plan`, `browser`).
+  final String? workflowModeName;
+  final DateTime createdAt;
+
+  /// Full prompt string dispatched to `SessionController.sendPrompt`.
+  String get effectiveWireText {
+    final trimmed = text.trim();
+    final mode = workflowModeName?.trim();
+    if (mode == null || mode.isEmpty) return trimmed;
+    final prefix = '/$mode';
+    if (trimmed.toLowerCase() == prefix ||
+        trimmed.toLowerCase().startsWith('$prefix ')) {
+      return trimmed;
+    }
+    return trimmed.isEmpty ? prefix : '$prefix $trimmed';
+  }
+
+  QueuedPromptItem copyWith({
+    String? text,
+    List<ComposerAttachment>? attachments,
+    String? workflowModeName,
+    bool clearWorkflowMode = false,
+  }) => QueuedPromptItem(
+    id: id,
+    text: text ?? this.text,
+    createdAt: createdAt,
+    attachments: attachments ?? this.attachments,
+    workflowModeName: clearWorkflowMode
+        ? null
+        : (workflowModeName ?? this.workflowModeName),
+  );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'text': text,
+    'attachments': attachments.map((a) => a.toJson()).toList(growable: false),
+    'workflowModeName': ?workflowModeName,
+    'createdAtMs': createdAt.millisecondsSinceEpoch,
+  };
+}
+
 /// Complete immutable snapshot of one Polyglot session.
 final class SessionSnapshot {
   const SessionSnapshot({
@@ -591,6 +695,9 @@ final class SessionSnapshot {
     this.participatingAgentIds = const [],
     this.activeTierLabel,
     this.deletedFilePaths = const <String>{},
+    this.queuedPrompts = const [],
+    this.isQueuePaused = false,
+    this.queuePauseReason = PromptQueuePauseReason.none,
     this.createdAt,
     this.updatedAt,
   });
@@ -627,8 +734,14 @@ final class SessionSnapshot {
   final List<String> participatingAgentIds;
   final String? activeTierLabel;
   final Set<String> deletedFilePaths;
+  final List<QueuedPromptItem> queuedPrompts;
+  final bool isQueuePaused;
+  final PromptQueuePauseReason queuePauseReason;
   final DateTime? createdAt;
   final DateTime? updatedAt;
+
+  bool get hasQueuedPrompts => queuedPrompts.isNotEmpty;
+  int get queuedPromptCount => queuedPrompts.length;
 
   /// Ordered unique provider IDs that have participated in this thread.
   List<String> get effectiveParticipatingAgentIds {
@@ -1322,6 +1435,9 @@ final class SessionSnapshot {
     List<String>? participatingAgentIds,
     String? activeTierLabel,
     Set<String>? deletedFilePaths,
+    List<QueuedPromptItem>? queuedPrompts,
+    bool? isQueuePaused,
+    PromptQueuePauseReason? queuePauseReason,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) => SessionSnapshot(
@@ -1360,6 +1476,9 @@ final class SessionSnapshot {
     participatingAgentIds: participatingAgentIds ?? this.participatingAgentIds,
     activeTierLabel: activeTierLabel ?? this.activeTierLabel,
     deletedFilePaths: deletedFilePaths ?? this.deletedFilePaths,
+    queuedPrompts: queuedPrompts ?? this.queuedPrompts,
+    isQueuePaused: isQueuePaused ?? this.isQueuePaused,
+    queuePauseReason: queuePauseReason ?? this.queuePauseReason,
     createdAt: createdAt ?? this.createdAt,
     updatedAt: updatedAt ?? this.updatedAt,
   );

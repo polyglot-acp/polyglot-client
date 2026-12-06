@@ -219,6 +219,42 @@ abstract class AgentAdapter {
   /// windows (e.g., 5-hour and weekly subscription quotas).
   bool get supportsSubscriptionQuota => false;
 
+  /// Capability probe for native mid-turn prompt steering without first
+  /// cancelling the active turn.
+  ///
+  /// Defaults to inspecting `sessionCapabilities.steer` (or `_meta.steer`)
+  /// reported during `initialize`; individual provider adapters may override
+  /// this hook if they expose a provider-specific steer RPC.
+  bool supportsNativeSteer(AgentCapabilities capabilities) {
+    if (capabilities.sessionCapabilities.steer) return true;
+    final meta = capabilities.meta;
+    if (meta == null) return false;
+    final raw = meta['steer'] ?? meta['supportsSteer'] ?? meta['midTurnSteer'];
+    return raw != null && raw != false;
+  }
+
+  /// Resolves the JSON-RPC method name used for native mid-turn steering.
+  String nativeSteerMethod(AgentCapabilities capabilities) =>
+      capabilities.sessionCapabilities.steerMethod ?? 'session/steer';
+
+  /// Attempts native mid-turn prompt steering when [supportsNativeSteer] is
+  /// true. Returns `true` if the agent accepted the steer RPC natively, or
+  /// `false` so [SessionController] falls back seamlessly to universal ACP
+  /// cancel-and-send (`session/cancel` -> settle -> `session/prompt`).
+  Future<bool> tryNativeSteer({
+    required AcpClient client,
+    required String sessionId,
+    required List<ContentBlock> blocks,
+    required AgentCapabilities capabilities,
+  }) async {
+    if (!supportsNativeSteer(capabilities)) return false;
+    return client.steerPrompt(
+      sessionId: sessionId,
+      prompt: blocks,
+      method: nativeSteerMethod(capabilities),
+    );
+  }
+
   /// Fetches the live subscription quota snapshot for this provider, or `null`
   /// if unsupported. Implementations should consume zero LLM tokens.
   Future<AgentQuotaSnapshot?> fetchUsageQuota(

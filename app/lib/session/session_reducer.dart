@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:acp/acp.dart';
 
 import '../agents/agent_connection.dart';
+import '../agents/composer_attachment.dart';
 import 'agent_state_event.dart';
 import 'goal_format.dart';
 import 'transcript_models.dart';
@@ -76,6 +77,7 @@ abstract final class SessionReducer {
     String? invokedSkillLabel,
     String? compatNotice,
     GoalSnapshot? activeGoal,
+    bool isSteered = false,
   }) {
     final finalized = _finalizeStreamingTail(state.entries, now);
     final updated = List<TranscriptEntry>.unmodifiable([
@@ -87,6 +89,7 @@ abstract final class SessionReducer {
         attachments: List<PromptAttachmentSummary>.unmodifiable(attachments),
         invokedSkillLabel: invokedSkillLabel,
         compatNotice: compatNotice,
+        isSteered: isSteered,
       ),
     ]);
     return SessionReduceResult(
@@ -103,6 +106,160 @@ abstract final class SessionReducer {
       activityTransition: AgentActivityState.thinking,
     );
   }
+
+  /// Appends a mid-turn steered user prompt while keeping the active turn
+  /// running without resetting the in-flight RPC lifecycle.
+  static SessionReduceResult appendSteeredPrompt(
+    SessionSnapshot state, {
+    required String text,
+    required String entryId,
+    required DateTime now,
+    List<PromptAttachmentSummary> attachments = const [],
+  }) {
+    final finalized = _finalizeStreamingTail(state.entries, now);
+    final updated = List<TranscriptEntry>.unmodifiable([
+      ...finalized,
+      UserPromptEntry(
+        id: entryId,
+        timestamp: now,
+        text: text,
+        attachments: List<PromptAttachmentSummary>.unmodifiable(attachments),
+        isSteered: true,
+      ),
+    ]);
+    return SessionReduceResult(
+      state.copyWith(
+        status: SessionStatus.running,
+        activityState: AgentActivityState.thinking,
+        entries: updated,
+        updatedAt: now,
+        clearError: true,
+      ),
+      activityTransition: AgentActivityState.thinking,
+    );
+  }
+
+  /// Appends [item] to the session's FIFO prompt queue.
+  static SessionSnapshot enqueuePrompt(
+    SessionSnapshot state,
+    QueuedPromptItem item,
+  ) => state.copyWith(
+    queuedPrompts: List<QueuedPromptItem>.unmodifiable([
+      ...state.queuedPrompts,
+      item,
+    ]),
+  );
+
+  /// Updates an existing queued prompt in place by [id].
+  static SessionSnapshot updateQueuedPrompt(
+    SessionSnapshot state, {
+    required String id,
+    required String text,
+    List<ComposerAttachment>? attachments,
+    String? workflowModeName,
+    bool clearWorkflowMode = false,
+  }) {
+    final idx = state.queuedPrompts.indexWhere((q) => q.id == id);
+    if (idx < 0) return state;
+    final copy = List<QueuedPromptItem>.of(state.queuedPrompts);
+    copy[idx] = copy[idx].copyWith(
+      text: text,
+      attachments: attachments,
+      workflowModeName: workflowModeName,
+      clearWorkflowMode: clearWorkflowMode,
+    );
+    return state.copyWith(
+      queuedPrompts: List<QueuedPromptItem>.unmodifiable(copy),
+    );
+  }
+
+  /// Removes the queued prompt with [id]; resets queue pause state when empty.
+  static SessionSnapshot removeQueuedPrompt(
+    SessionSnapshot state,
+    String id,
+  ) {
+    final next = state.queuedPrompts
+        .where((q) => q.id != id)
+        .toList(growable: false);
+    if (next.length == state.queuedPrompts.length) return state;
+    return state.copyWith(
+      queuedPrompts: List<QueuedPromptItem>.unmodifiable(next),
+      isQueuePaused: next.isEmpty ? false : state.isQueuePaused,
+      queuePauseReason: next.isEmpty
+          ? PromptQueuePauseReason.none
+          : state.queuePauseReason,
+    );
+  }
+
+  /// Reorders a queued prompt from [oldIndex] to [newIndex].
+  static SessionSnapshot reorderQueuedPrompt(
+    SessionSnapshot state, {
+    required int oldIndex,
+    required int newIndex,
+  }) {
+    final len = state.queuedPrompts.length;
+    if (oldIndex < 0 || oldIndex >= len || newIndex < 0 || newIndex >= len) {
+      return state;
+    }
+    if (oldIndex == newIndex) return state;
+    final copy = List<QueuedPromptItem>.of(state.queuedPrompts);
+    final moved = copy.removeAt(oldIndex);
+    copy.insert(newIndex, moved);
+    return state.copyWith(
+      queuedPrompts: List<QueuedPromptItem>.unmodifiable(copy),
+    );
+  }
+
+  /// Pops the head of the FIFO queue, returning the updated snapshot + item.
+  static ({SessionSnapshot state, QueuedPromptItem? next}) popNextQueuedPrompt(
+    SessionSnapshot state,
+  ) {
+    if (state.queuedPrompts.isEmpty) {
+      return (state: state, next: null);
+    }
+    final head = state.queuedPrompts.first;
+    final rest = state.queuedPrompts.sublist(1);
+    return (
+      state: state.copyWith(
+        queuedPrompts: List<QueuedPromptItem>.unmodifiable(rest),
+        isQueuePaused: rest.isEmpty ? false : state.isQueuePaused,
+        queuePauseReason: rest.isEmpty
+            ? PromptQueuePauseReason.none
+            : state.queuePauseReason,
+      ),
+      next: head,
+    );
+  }
+
+  /// Clears all queued prompts and resets pause state.
+  static SessionSnapshot clearQueuedPrompts(SessionSnapshot state) {
+    if (state.queuedPrompts.isEmpty && !state.isQueuePaused) return state;
+    return state.copyWith(
+      queuedPrompts: const <QueuedPromptItem>[],
+      isQueuePaused: false,
+      queuePauseReason: PromptQueuePauseReason.none,
+    );
+  }
+
+  /// Pauses automatic queue draining with [reason].
+  static SessionSnapshot pauseQueue(
+    SessionSnapshot state,
+    PromptQueuePauseReason reason,
+  ) {
+    if (state.queuedPrompts.isEmpty) return state;
+    return state.copyWith(
+      isQueuePaused: true,
+      queuePauseReason: reason == PromptQueuePauseReason.none
+          ? PromptQueuePauseReason.manual
+          : reason,
+    );
+  }
+
+  /// Clears queue pause state so queued prompts can auto-drain cleanly.
+  static SessionSnapshot resumeQueue(SessionSnapshot state) => state.copyWith(
+    isQueuePaused: false,
+    queuePauseReason: PromptQueuePauseReason.none,
+  );
 
   /// Updates or clears the active autonomous `/goal` status snapshot.
   static SessionReduceResult setActiveGoal(
@@ -386,6 +543,7 @@ abstract final class SessionReducer {
     required SessionPromptResult result,
     required DateTime now,
     int? turnDurationMs,
+    bool preserveQueueOnCancel = false,
   }) {
     var finalized = _finalizeStreamingTail(state.entries, now);
     var pendingQ = state.pendingQuestion;
@@ -498,6 +656,22 @@ abstract final class SessionReducer {
       }
     }
 
+    var nextQueuePaused = state.isQueuePaused;
+    var nextPauseReason = state.queuePauseReason;
+    if (state.queuedPrompts.isNotEmpty) {
+      if (result.stopReason == StopReason.cancelled && !preserveQueueOnCancel) {
+        nextQueuePaused = true;
+        nextPauseReason = PromptQueuePauseReason.cancelled;
+      } else if (awaitingFollowUpQuestion) {
+        nextQueuePaused = true;
+        nextPauseReason = PromptQueuePauseReason.pendingQuestion;
+      } else if (result.stopReason != StopReason.endTurn &&
+          result.stopReason != StopReason.cancelled) {
+        nextQueuePaused = true;
+        nextPauseReason = PromptQueuePauseReason.error;
+      }
+    }
+
     return SessionReduceResult(
       state.copyWith(
         status: SessionStatus.idle,
@@ -515,6 +689,8 @@ abstract final class SessionReducer {
             : pendingQ,
         clearPendingPermission: true,
         clearPendingQuestion: result.stopReason == StopReason.cancelled,
+        isQueuePaused: nextQueuePaused,
+        queuePauseReason: nextPauseReason,
       ),
       activityTransition: nextActivity,
     );
@@ -528,6 +704,7 @@ abstract final class SessionReducer {
     StopReason stopReason = StopReason.endTurn,
     TokenUsage? usage,
     int? turnDurationMs,
+    bool preserveQueueOnCancel = false,
   }) {
     var finalized = _finalizeStreamingTail(state.entries, now);
     final effectiveDurationMs =
@@ -579,6 +756,19 @@ abstract final class SessionReducer {
         ? AgentActivityState.idle
         : AgentActivityState.done;
 
+    var nextQueuePaused = state.isQueuePaused;
+    var nextPauseReason = state.queuePauseReason;
+    if (state.queuedPrompts.isNotEmpty) {
+      if (stopReason == StopReason.cancelled && !preserveQueueOnCancel) {
+        nextQueuePaused = true;
+        nextPauseReason = PromptQueuePauseReason.cancelled;
+      } else if (stopReason != StopReason.endTurn &&
+          stopReason != StopReason.cancelled) {
+        nextQueuePaused = true;
+        nextPauseReason = PromptQueuePauseReason.error;
+      }
+    }
+
     return SessionReduceResult(
       state.copyWith(
         status: SessionStatus.idle,
@@ -591,6 +781,8 @@ abstract final class SessionReducer {
         lastStopReason: stopReason,
         updatedAt: now,
         clearPendingPermission: true,
+        isQueuePaused: nextQueuePaused,
+        queuePauseReason: nextPauseReason,
       ),
       activityTransition: nextActivity,
     );
@@ -622,6 +814,7 @@ abstract final class SessionReducer {
     required DateTime now,
   }) {
     final finalized = _finalizeStreamingTail(state.entries, now);
+    final shouldPauseQueue = state.queuedPrompts.isNotEmpty;
     return SessionReduceResult(
       state.copyWith(
         status: SessionStatus.error,
@@ -631,6 +824,10 @@ abstract final class SessionReducer {
         clearRecoveryNotice: true,
         clearPendingPermission: true,
         clearPendingQuestion: true,
+        isQueuePaused: shouldPauseQueue ? true : state.isQueuePaused,
+        queuePauseReason: shouldPauseQueue
+            ? PromptQueuePauseReason.error
+            : state.queuePauseReason,
       ),
       activityTransition: AgentActivityState.error,
     );
@@ -685,6 +882,7 @@ abstract final class SessionReducer {
       }
     }
 
+    final shouldPauseQueue = state.queuedPrompts.isNotEmpty;
     return SessionReduceResult(
       state.copyWith(
         status: SessionStatus.needsPermission,
@@ -692,6 +890,10 @@ abstract final class SessionReducer {
         entries: nextEntries,
         plan: nextPlan,
         pendingPermission: PendingPermission(request: request, receivedAt: now),
+        isQueuePaused: shouldPauseQueue ? true : state.isQueuePaused,
+        queuePauseReason: shouldPauseQueue
+            ? PromptQueuePauseReason.pendingPermission
+            : state.queuePauseReason,
       ),
       activityTransition: AgentActivityState.needsPermission,
     );
@@ -715,11 +917,16 @@ abstract final class SessionReducer {
     required DateTime now,
   }) {
     final finalized = _finalizeStreamingTail(state.entries, now);
+    final shouldPauseQueue = state.queuedPrompts.isNotEmpty;
     return SessionReduceResult(
       state.copyWith(
         entries: finalized,
         pendingQuestion: prompt,
         activityState: AgentActivityState.needsPermission,
+        isQueuePaused: shouldPauseQueue ? true : state.isQueuePaused,
+        queuePauseReason: shouldPauseQueue
+            ? PromptQueuePauseReason.pendingQuestion
+            : state.queuePauseReason,
       ),
       activityTransition: AgentActivityState.needsPermission,
     );

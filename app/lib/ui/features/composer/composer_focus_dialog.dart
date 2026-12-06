@@ -11,6 +11,7 @@ import '../../../agents/agent_profile.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../infra/clipboard_image.dart';
 import '../../../l10n/l10n.dart';
+import '../../../services/app_settings.dart';
 import '../../../session/slash_command_catalog.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -44,6 +45,11 @@ final class ComposerFocusDialog extends StatefulWidget {
     this.onClearWorkflowMode,
     this.isBusy = false,
     this.isBusyListenable,
+    this.busySubmitBehavior = BusySubmitBehavior.enterQueuesCtrlEnterSteers,
+    this.supportsNativeSteer = false,
+    this.queuedPromptCount = 0,
+    this.onQueuePrompt,
+    this.onInstantSend,
     this.initialPreviewActive = false,
     this.initialMode,
   });
@@ -61,6 +67,11 @@ final class ComposerFocusDialog extends StatefulWidget {
   final VoidCallback? onClearWorkflowMode;
   final bool isBusy;
   final ValueListenable<bool>? isBusyListenable;
+  final BusySubmitBehavior busySubmitBehavior;
+  final bool supportsNativeSteer;
+  final int queuedPromptCount;
+  final VoidCallback? onQueuePrompt;
+  final VoidCallback? onInstantSend;
   final bool initialPreviewActive;
   final ComposerFocusViewMode? initialMode;
   final VoidCallback onSubmit;
@@ -87,6 +98,12 @@ final class ComposerFocusDialog extends StatefulWidget {
     VoidCallback? onClearWorkflowMode,
     bool isBusy = false,
     ValueListenable<bool>? isBusyListenable,
+    BusySubmitBehavior busySubmitBehavior =
+        BusySubmitBehavior.enterQueuesCtrlEnterSteers,
+    bool supportsNativeSteer = false,
+    int queuedPromptCount = 0,
+    VoidCallback? onQueuePrompt,
+    VoidCallback? onInstantSend,
     bool initialPreviewActive = false,
     ComposerFocusViewMode? initialMode,
   }) async {
@@ -112,6 +129,11 @@ final class ComposerFocusDialog extends StatefulWidget {
         onClearWorkflowMode: onClearWorkflowMode,
         isBusy: isBusy,
         isBusyListenable: isBusyListenable,
+        busySubmitBehavior: busySubmitBehavior,
+        supportsNativeSteer: supportsNativeSteer,
+        queuedPromptCount: queuedPromptCount,
+        onQueuePrompt: onQueuePrompt,
+        onInstantSend: onInstantSend,
         initialPreviewActive: initialPreviewActive,
         initialMode: initialMode,
         onSubmit: onSubmit,
@@ -259,14 +281,21 @@ final class _ComposerFocusDialogState extends State<ComposerFocusDialog> {
     setState(() => _isBusy = next);
   }
 
-  bool get _canSend {
-    if (_isBusy) return false;
+  bool get _hasDraft {
     final mode = _workflowMode;
     if (mode != null) {
       return !mode.requiresArgument || widget.controller.text.trim().isNotEmpty;
     }
     return widget.controller.text.trim().isNotEmpty || _attachments.isNotEmpty;
   }
+
+  bool get _canSend => !_isBusy && _hasDraft;
+
+  bool get _canQueueWhileBusy =>
+      _isBusy && _hasDraft && widget.onQueuePrompt != null;
+
+  bool get _canInstantSendWhileBusy =>
+      _isBusy && _hasDraft && widget.onInstantSend != null;
 
   void _setMode(ComposerFocusViewMode next) {
     if (_mode == next) return;
@@ -307,6 +336,24 @@ final class _ComposerFocusDialogState extends State<ComposerFocusDialog> {
       Navigator.of(context).pop(true);
     }
     onSubmit();
+  }
+
+  void _triggerQueue() {
+    if (!_canQueueWhileBusy) return;
+    final onQueue = widget.onQueuePrompt!;
+    if (mounted && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop(true);
+    }
+    onQueue();
+  }
+
+  void _triggerInstantSend() {
+    if (!_canInstantSendWhileBusy) return;
+    final onInstant = widget.onInstantSend!;
+    if (mounted && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop(true);
+    }
+    onInstant();
   }
 
   void _handleRemoveAttachment(String id) {
@@ -527,6 +574,25 @@ final class _ComposerFocusDialogState extends State<ComposerFocusDialog> {
         event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter;
     if (isEnter && primaryDown && !altDown) {
+      if (_isBusy) {
+        if (shiftDown && _canInstantSendWhileBusy) {
+          _triggerInstantSend();
+        } else if (widget.busySubmitBehavior ==
+            BusySubmitBehavior.enterSteersCtrlEnterQueues) {
+          if (_canInstantSendWhileBusy) {
+            _triggerInstantSend();
+          } else if (_canQueueWhileBusy) {
+            _triggerQueue();
+          }
+        } else {
+          if (_canQueueWhileBusy) {
+            _triggerQueue();
+          } else if (_canInstantSendWhileBusy) {
+            _triggerInstantSend();
+          }
+        }
+        return KeyEventResult.handled;
+      }
       if (_canSend) {
         _triggerSubmit();
       }
@@ -1089,7 +1155,9 @@ final class _ComposerFocusDialogState extends State<ComposerFocusDialog> {
         '${_formatInt(chars)} ${chars == 1 ? 'char' : 'chars'}';
 
     final sendKey = Platform.isMacOS ? '⌘Enter' : 'Ctrl+Enter';
-    final keyHint = 'Enter newline · $sendKey send · Esc collapse';
+    final keyHint = _isBusy && widget.onQueuePrompt != null
+        ? 'Enter newline · $sendKey queue · Esc collapse'
+        : 'Enter newline · $sendKey send · Esc collapse';
     final wideFooter = dialogWidth >= 860;
     final compactButtons = dialogWidth < 460;
 
@@ -1175,7 +1243,12 @@ final class _ComposerFocusDialogState extends State<ComposerFocusDialog> {
           _FooterActionButton(
             isBusy: _isBusy,
             canSend: _canSend,
+            canQueue: _canQueueWhileBusy,
+            canInstantSend: _canInstantSendWhileBusy,
+            supportsNativeSteer: widget.supportsNativeSteer,
             onSubmit: _triggerSubmit,
+            onQueue: _triggerQueue,
+            onInstantSend: _triggerInstantSend,
             onStop: widget.onStop,
           ),
         ],
@@ -1452,44 +1525,153 @@ final class _FooterActionButton extends StatelessWidget {
     required this.canSend,
     required this.onSubmit,
     required this.onStop,
+    this.canQueue = false,
+    this.canInstantSend = false,
+    this.supportsNativeSteer = false,
+    this.onQueue,
+    this.onInstantSend,
   });
 
   final bool isBusy;
   final bool canSend;
+  final bool canQueue;
+  final bool canInstantSend;
+  final bool supportsNativeSteer;
   final VoidCallback onSubmit;
+  final VoidCallback? onQueue;
+  final VoidCallback? onInstantSend;
   final VoidCallback onStop;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
     if (isBusy) {
-      return MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onStop,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-            decoration: BoxDecoration(
-              color: colors.bgHover,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(PolyglotIcons.stop, size: 13, color: colors.statusDanger),
-                const SizedBox(width: 5),
-                Text(
-                  'Stop',
-                  style: PolyglotTypography.uiLabel(
-                    colors.textPrimary,
-                    size: 12,
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (canQueue && onQueue != null) ...[
+            Tooltip(
+              message: Platform.isMacOS
+                  ? 'Queue follow-up prompt (⌘Enter)'
+                  : 'Queue follow-up prompt (Ctrl+Enter)',
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onQueue,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.accentPrimary,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.queue_play_next_rounded,
+                          size: 13,
+                          color: colors.accentOnPrimary,
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          'Queue',
+                          style: PolyglotTypography.uiLabel(
+                            colors.accentOnPrimary,
+                            size: 12,
+                            weight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              ],
+              ),
+            ),
+            const SizedBox(width: 6),
+          ],
+          if (canInstantSend && onInstantSend != null) ...[
+            Tooltip(
+              message: supportsNativeSteer
+                  ? 'Steer active turn immediately'
+                  : 'Interrupt active turn & send immediately',
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onInstantSend,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.bgAccentSubtle,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        FastBoltGlyph(
+                          color: colors.accentPrimary,
+                          size: 12,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          supportsNativeSteer ? 'Steer' : 'Send now',
+                          style: PolyglotTypography.uiLabel(
+                            colors.accentPrimary,
+                            size: 12,
+                            weight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+          ],
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onStop,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: colors.bgHover,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      PolyglotIcons.stop,
+                      size: 13,
+                      color: colors.statusDanger,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      'Stop',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
-        ),
+        ],
       );
     }
 

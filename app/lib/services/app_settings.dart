@@ -73,6 +73,162 @@ enum ExternalEditorPreset {
   };
 }
 
+/// Customizable keyboard submission behavior while the active agent turn is
+/// busy (M4-I Prompt Queue & Instant Send).
+enum BusySubmitBehavior {
+  /// `Enter` queues the draft; `Ctrl+Enter` / `⌘+Enter` interrupts & sends now.
+  enterQueuesCtrlEnterSteers(
+    'queue_on_enter',
+    'Enter queues · Ctrl+Enter steers',
+  ),
+
+  /// `Enter` interrupts & sends immediately; `Ctrl+Enter` / `⌘+Enter` queues.
+  enterSteersCtrlEnterQueues(
+    'steer_on_enter',
+    'Enter steers · Ctrl+Enter queues',
+  );
+
+  const BusySubmitBehavior(this.wireValue, this.label);
+
+  final String wireValue;
+  final String label;
+
+  static BusySubmitBehavior fromWire(String? value) => switch (value) {
+    'steer_on_enter' => BusySubmitBehavior.enterSteersCtrlEnterQueues,
+    _ => BusySubmitBehavior.enterQueuesCtrlEnterSteers,
+  };
+}
+
+/// Preferred icon rendering strategy for website chips (M4-I).
+enum WebChipIconPreference {
+  /// Prefer live fetched favicons with bundled crisp brand SVGs as frame-0 /
+  /// offline fallback.
+  liveFaviconFirst('live_favicon', 'Live + Bundled'),
+
+  /// Always paint bundled crisp brand SVGs when available; use cached live
+  /// favicons for all other sites.
+  bundledSvgFirst('bundled_svg', 'Bundled SVGs'),
+
+  /// Monochrome bundled SVGs or globe icon only (zero network favicon fetches).
+  minimalMonochrome('monochrome', 'Monochrome');
+
+  const WebChipIconPreference(this.wireValue, this.label);
+
+  final String wireValue;
+  final String label;
+
+  static WebChipIconPreference fromWire(String? value) => switch (value) {
+    'bundled_svg' => WebChipIconPreference.bundledSvgFirst,
+    'monochrome' => WebChipIconPreference.minimalMonochrome,
+    _ => WebChipIconPreference.liveFaviconFirst,
+  };
+}
+
+/// User-authored custom website chip preset rule persisted in `settings.json`
+/// and registered into `WebChipPresetRegistry` as a first-class plugin.
+@immutable
+final class WebChipCustomRuleConfig {
+  const WebChipCustomRuleConfig({
+    required this.id,
+    required this.name,
+    required this.hostPattern,
+    this.pathPattern,
+    this.siteLabel,
+    this.kindBadge,
+    this.labelTemplate,
+    this.enabled = true,
+  });
+
+  factory WebChipCustomRuleConfig.fromJson(Map<String, Object?> json) {
+    final id = (json['id'] as String?)?.trim() ?? '';
+    final name = (json['name'] as String?)?.trim() ?? '';
+    final host = (json['hostPattern'] as String?)?.trim() ?? '';
+    final path = (json['pathPattern'] as String?)?.trim();
+    final site = (json['siteLabel'] as String?)?.trim();
+    final badge = (json['kindBadge'] as String?)?.trim();
+    final template = (json['labelTemplate'] as String?)?.trim();
+    return WebChipCustomRuleConfig(
+      id: id.isEmpty ? 'custom-${host.hashCode.abs()}' : id,
+      name: name.isEmpty ? host : name,
+      hostPattern: host,
+      pathPattern: path != null && path.isNotEmpty ? path : null,
+      siteLabel: site != null && site.isNotEmpty ? site : null,
+      kindBadge: badge != null && badge.isNotEmpty ? badge : null,
+      labelTemplate: template != null && template.isNotEmpty ? template : null,
+      enabled: json['enabled'] is bool ? json['enabled']! as bool : true,
+    );
+  }
+
+  final String id;
+  final String name;
+  final String hostPattern;
+  final String? pathPattern;
+  final String? siteLabel;
+  final String? kindBadge;
+  final String? labelTemplate;
+  final bool enabled;
+
+  WebChipCustomRuleConfig copyWith({
+    String? name,
+    String? hostPattern,
+    String? pathPattern,
+    bool clearPathPattern = false,
+    String? siteLabel,
+    bool clearSiteLabel = false,
+    String? kindBadge,
+    bool clearKindBadge = false,
+    String? labelTemplate,
+    bool clearLabelTemplate = false,
+    bool? enabled,
+  }) => WebChipCustomRuleConfig(
+    id: id,
+    name: name ?? this.name,
+    hostPattern: hostPattern ?? this.hostPattern,
+    pathPattern: clearPathPattern ? null : (pathPattern ?? this.pathPattern),
+    siteLabel: clearSiteLabel ? null : (siteLabel ?? this.siteLabel),
+    kindBadge: clearKindBadge ? null : (kindBadge ?? this.kindBadge),
+    labelTemplate: clearLabelTemplate
+        ? null
+        : (labelTemplate ?? this.labelTemplate),
+    enabled: enabled ?? this.enabled,
+  );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'name': name,
+    'hostPattern': hostPattern,
+    'pathPattern': ?pathPattern,
+    'siteLabel': ?siteLabel,
+    'kindBadge': ?kindBadge,
+    'labelTemplate': ?labelTemplate,
+    'enabled': enabled,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is WebChipCustomRuleConfig &&
+      other.id == id &&
+      other.name == name &&
+      other.hostPattern == hostPattern &&
+      other.pathPattern == pathPattern &&
+      other.siteLabel == siteLabel &&
+      other.kindBadge == kindBadge &&
+      other.labelTemplate == labelTemplate &&
+      other.enabled == enabled;
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    name,
+    hostPattern,
+    pathPattern,
+    siteLabel,
+    kindBadge,
+    labelTemplate,
+    enabled,
+  );
+}
+
 /// Immutable user settings persisted locally as JSON.
 final class AppSettings {
   const AppSettings({
@@ -110,6 +266,12 @@ final class AppSettings {
     this.quickPromptEnabled = true,
     this.quickPromptHotkey = DefaultShortcuts.quickPrompt,
     this.quickPromptTargetMode = QuickPromptTargetMode.recentSession,
+    this.busySubmitBehavior = BusySubmitBehavior.enterQueuesCtrlEnterSteers,
+    this.persistPromptQueue = false,
+    this.webChipPresetsEnabled = true,
+    this.webChipIconPreference = WebChipIconPreference.liveFaviconFirst,
+    this.disabledWebChipPlugins = const [],
+    this.customWebChipRules = const [],
   });
 
   static const String defaultAccentColorId = 'supernova';
@@ -275,6 +437,40 @@ final class AppSettings {
       quickPromptTargetMode: QuickPromptTargetMode.fromWire(
         rawQuickPromptTarget is String ? rawQuickPromptTarget : null,
       ),
+      busySubmitBehavior: BusySubmitBehavior.fromWire(
+        json['busySubmitBehavior'] is String
+            ? json['busySubmitBehavior']! as String
+            : null,
+      ),
+      persistPromptQueue: json['persistPromptQueue'] is bool
+          ? json['persistPromptQueue']! as bool
+          : false,
+      webChipPresetsEnabled: json['webChipPresetsEnabled'] is bool
+          ? json['webChipPresetsEnabled']! as bool
+          : true,
+      webChipIconPreference: WebChipIconPreference.fromWire(
+        json['webChipIconPreference'] is String
+            ? json['webChipIconPreference']! as String
+            : null,
+      ),
+      disabledWebChipPlugins: json['disabledWebChipPlugins'] is List<Object?>
+          ? (json['disabledWebChipPlugins']! as List<Object?>)
+                .whereType<String>()
+                .map((s) => s.trim())
+                .where((s) => s.isNotEmpty)
+                .toList(growable: false)
+          : const [],
+      customWebChipRules: json['customWebChipRules'] is List<Object?>
+          ? (json['customWebChipRules']! as List<Object?>)
+                .whereType<Map<Object?, Object?>>()
+                .map(
+                  (m) => WebChipCustomRuleConfig.fromJson(
+                    m.cast<String, Object?>(),
+                  ),
+                )
+                .where((r) => r.hostPattern.isNotEmpty)
+                .toList(growable: false)
+          : const [],
     );
   }
 
@@ -368,6 +564,25 @@ final class AppSettings {
   /// Default session targeted when summoning Quick-Prompt.
   final QuickPromptTargetMode quickPromptTargetMode;
 
+  /// Keyboard submit mapping while an agent turn is actively running.
+  final BusySubmitBehavior busySubmitBehavior;
+
+  /// Whether queued prompts persist across app restarts in SQLite (`false` =
+  /// ephemeral in-memory per live session).
+  final bool persistPromptQueue;
+
+  /// Master toggle for built-in and custom website chip preset plugins.
+  final bool webChipPresetsEnabled;
+
+  /// Icon resolution strategy for website chips (bundled SVGs vs live favicons).
+  final WebChipIconPreference webChipIconPreference;
+
+  /// Built-in website chip plugin IDs explicitly disabled in Settings.
+  final List<String> disabledWebChipPlugins;
+
+  /// User-defined custom website chip preset rules registered alongside built-ins.
+  final List<WebChipCustomRuleConfig> customWebChipRules;
+
   /// Active command template resolved from [externalEditorPreset] and custom override.
   String get effectiveExternalEditorCommand {
     if (externalEditorPreset == ExternalEditorPreset.custom) {
@@ -426,6 +641,12 @@ final class AppSettings {
     bool? quickPromptEnabled,
     ShortcutDescriptor? quickPromptHotkey,
     QuickPromptTargetMode? quickPromptTargetMode,
+    BusySubmitBehavior? busySubmitBehavior,
+    bool? persistPromptQueue,
+    bool? webChipPresetsEnabled,
+    WebChipIconPreference? webChipIconPreference,
+    List<String>? disabledWebChipPlugins,
+    List<WebChipCustomRuleConfig>? customWebChipRules,
   }) => AppSettings(
     agentExecutablePaths: agentExecutablePaths ?? this.agentExecutablePaths,
     defaultWorkspace: clearDefaultWorkspace
@@ -476,6 +697,15 @@ final class AppSettings {
     quickPromptEnabled: quickPromptEnabled ?? this.quickPromptEnabled,
     quickPromptHotkey: quickPromptHotkey ?? this.quickPromptHotkey,
     quickPromptTargetMode: quickPromptTargetMode ?? this.quickPromptTargetMode,
+    busySubmitBehavior: busySubmitBehavior ?? this.busySubmitBehavior,
+    persistPromptQueue: persistPromptQueue ?? this.persistPromptQueue,
+    webChipPresetsEnabled:
+        webChipPresetsEnabled ?? this.webChipPresetsEnabled,
+    webChipIconPreference:
+        webChipIconPreference ?? this.webChipIconPreference,
+    disabledWebChipPlugins:
+        disabledWebChipPlugins ?? this.disabledWebChipPlugins,
+    customWebChipRules: customWebChipRules ?? this.customWebChipRules,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -516,6 +746,14 @@ final class AppSettings {
     'quickPromptEnabled': quickPromptEnabled,
     'quickPromptHotkey': quickPromptHotkey.toJson(),
     'quickPromptTargetMode': quickPromptTargetMode.wireValue,
+    'busySubmitBehavior': busySubmitBehavior.wireValue,
+    'persistPromptQueue': persistPromptQueue,
+    'webChipPresetsEnabled': webChipPresetsEnabled,
+    'webChipIconPreference': webChipIconPreference.wireValue,
+    'disabledWebChipPlugins': disabledWebChipPlugins,
+    'customWebChipRules': customWebChipRules
+        .map((r) => r.toJson())
+        .toList(growable: false),
   };
 }
 
@@ -764,4 +1002,58 @@ final class SettingsService extends ChangeNotifier {
   /// Updates the default target thread mode when opening Quick-Prompt.
   Future<void> setQuickPromptTargetMode(QuickPromptTargetMode mode) =>
       update((current) => current.copyWith(quickPromptTargetMode: mode));
+
+  Future<void> setBusySubmitBehavior(BusySubmitBehavior behavior) => update(
+    (current) => current.copyWith(busySubmitBehavior: behavior),
+  );
+
+  Future<void> setPersistPromptQueue(bool enabled) => update(
+    (current) => current.copyWith(persistPromptQueue: enabled),
+  );
+
+  Future<void> setWebChipPresetsEnabled(bool enabled) => update(
+    (current) => current.copyWith(webChipPresetsEnabled: enabled),
+  );
+
+  Future<void> setWebChipIconPreference(WebChipIconPreference preference) =>
+      update((current) => current.copyWith(webChipIconPreference: preference));
+
+  Future<void> setWebChipPluginEnabled(String pluginId, bool enabled) => update(
+    (current) {
+      final next = Set<String>.of(current.disabledWebChipPlugins);
+      if (enabled) {
+        next.remove(pluginId);
+      } else {
+        next.add(pluginId);
+      }
+      return current.copyWith(
+        disabledWebChipPlugins: List<String>.unmodifiable(
+          next.toList()..sort(),
+        ),
+      );
+    },
+  );
+
+  Future<void> upsertCustomWebChipRule(WebChipCustomRuleConfig rule) => update(
+    (current) {
+      final list = List<WebChipCustomRuleConfig>.of(current.customWebChipRules);
+      final idx = list.indexWhere((r) => r.id == rule.id);
+      if (idx >= 0) {
+        list[idx] = rule;
+      } else {
+        list.add(rule);
+      }
+      return current.copyWith(
+        customWebChipRules: List<WebChipCustomRuleConfig>.unmodifiable(list),
+      );
+    },
+  );
+
+  Future<void> removeCustomWebChipRule(String ruleId) => update(
+    (current) => current.copyWith(
+      customWebChipRules: List<WebChipCustomRuleConfig>.unmodifiable(
+        current.customWebChipRules.where((r) => r.id != ruleId),
+      ),
+    ),
+  );
 }

@@ -10,11 +10,13 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../infra/desktop_window.dart';
 import '../../../infra/platform_browser.dart';
+import '../../../services/app_settings.dart';
 import '../../../session/goal_format.dart';
 import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
-import '../../design/website_favicon.dart';
+import '../../design/web_chip_brand_icons.dart';
+import '../../design/web_chip_presets.dart';
 import '../markdown/markdown_code_card.dart';
 import '../markdown/markdown_html_block.dart';
 import '../markdown/markdown_mermaid_card.dart';
@@ -355,11 +357,15 @@ final class PolyglotMarkdownView extends StatelessWidget {
           rawLabel == trimmedUrl ||
           rawLabel == trimmedUrl.replaceFirst(RegExp(r'^https?://'), '');
       if (isBareUrlLabel && host.isNotEmpty) {
+        final registry = WebChipRegistryScope.of(context);
+        final descriptor = uri != null ? registry.resolve(uri) : null;
         return WidgetSpan(
           alignment: PlaceholderAlignment.middle,
           child: _WebUrlChip(
             url: trimmedUrl,
-            label: _shortWebUrlLabel(uri!, host),
+            label: descriptor?.label ?? _shortWebUrlLabel(uri!, host),
+            descriptor: descriptor,
+            iconPreference: registry.iconPreference,
             onTap: () => _handleLinkTap(trimmedUrl, rawLabel),
           ),
         );
@@ -400,6 +406,8 @@ final class PolyglotMarkdownView extends StatelessWidget {
         mouseCursor: SystemMouseCursors.click,
       );
       if (host.isEmpty) return linkSpan;
+      final registry = WebChipRegistryScope.of(context);
+      final descriptor = uri != null ? registry.resolve(uri) : null;
       return TextSpan(
         children: [
           linkSpan,
@@ -407,7 +415,9 @@ final class PolyglotMarkdownView extends StatelessWidget {
             alignment: PlaceholderAlignment.middle,
             child: _InlineDomainBadge(
               url: trimmedUrl,
-              host: host,
+              host: descriptor?.effectiveCompactBadge ?? host,
+              descriptor: descriptor,
+              iconPreference: registry.iconPreference,
               onTap: () => _handleLinkTap(trimmedUrl, rawLabel),
             ),
           ),
@@ -1434,10 +1444,14 @@ final class _WebUrlChip extends StatefulWidget {
     required this.url,
     required this.label,
     required this.onTap,
+    this.descriptor,
+    this.iconPreference = WebChipIconPreference.bundledSvgFirst,
   });
 
   final String url;
   final String label;
+  final WebChipDescriptor? descriptor;
+  final WebChipIconPreference iconPreference;
   final VoidCallback onTap;
 
   @override
@@ -1451,11 +1465,15 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final radius = BorderRadius.circular(5);
+    final d = widget.descriptor;
+    final tooltipText = d?.tooltipSubtitle != null
+        ? '${d!.tooltipSubtitle}\n${widget.url}'
+        : widget.url;
     return SelectionContainer.disabled(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 1.5),
         child: Tooltip(
-          message: widget.url,
+          message: tooltipText,
           waitDuration: const Duration(milliseconds: 350),
           child: MouseRegion(
             cursor: SystemMouseCursors.click,
@@ -1466,7 +1484,7 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
               behavior: HitTestBehavior.opaque,
               onTap: widget.onTap,
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 280),
+                constraints: const BoxConstraints(maxWidth: 310),
                 child: Stack(
                   fit: StackFit.passthrough,
                   children: [
@@ -1505,14 +1523,39 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
-                          WebsiteFavicon(
+                          WebChipIcon(
                             urlOrHost: widget.url,
+                            brandIconId: d?.brandIconId,
                             size: 13,
+                            iconPreference: widget.iconPreference,
                             fallbackColor: _hovered
                                 ? colors.accentPrimary
                                 : colors.textMuted,
                           ),
                           const SizedBox(width: 5),
+                          if (d?.kindBadge != null) ...[
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 0.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: colors.bgAccentSubtle,
+                                borderRadius: BorderRadius.circular(3.5),
+                              ),
+                              child: Text(
+                                d!.kindBadge!,
+                                maxLines: 1,
+                                softWrap: false,
+                                style: PolyglotTypography.monoBadge(
+                                  colors.accentPrimary,
+                                  size: 9,
+                                  weight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4.5),
+                          ],
                           Flexible(
                             child: Text(
                               widget.label,
@@ -1548,18 +1591,22 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
   }
 }
 
-/// Compact inline domain badge (`reuters.com ↗`) trailing titled web links so
-/// users can see the destination host at a glance while keeping link prose
-/// wrappable and copy-selectable.
+/// Compact inline domain badge (`reuters.com ↗` or semantic preset like
+/// `GitHub PR #3 ↗`) trailing titled web links so users can see destination
+/// context at a glance while keeping link prose wrappable and copy-selectable.
 final class _InlineDomainBadge extends StatefulWidget {
   const _InlineDomainBadge({
     required this.url,
     required this.host,
     required this.onTap,
+    this.descriptor,
+    this.iconPreference = WebChipIconPreference.bundledSvgFirst,
   });
 
   final String url;
   final String host;
+  final WebChipDescriptor? descriptor;
+  final WebChipIconPreference iconPreference;
   final VoidCallback onTap;
 
   @override
@@ -1573,11 +1620,15 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final radius = BorderRadius.circular(4);
+    final d = widget.descriptor;
+    final tooltipText = d?.tooltipSubtitle != null
+        ? '${d!.tooltipSubtitle}\n${widget.url}'
+        : widget.url;
     return SelectionContainer.disabled(
       child: Padding(
         padding: const EdgeInsets.only(left: 5, right: 1),
         child: Tooltip(
-          message: widget.url,
+          message: tooltipText,
           waitDuration: const Duration(milliseconds: 350),
           child: MouseRegion(
             cursor: SystemMouseCursors.click,
@@ -1588,7 +1639,7 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
               behavior: HitTestBehavior.opaque,
               onTap: widget.onTap,
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 176),
+                constraints: const BoxConstraints(maxWidth: 196),
                 child: Stack(
                   fit: StackFit.passthrough,
                   children: [
@@ -1626,10 +1677,12 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          WebsiteFavicon(
+                          WebChipIcon(
                             urlOrHost: widget.url,
+                            brandIconId: d?.brandIconId,
                             size: 10.5,
                             borderRadius: 2.5,
+                            iconPreference: widget.iconPreference,
                             fallbackColor: _hovered
                                 ? colors.accentPrimary
                                 : colors.textMuted,

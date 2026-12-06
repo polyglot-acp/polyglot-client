@@ -15,11 +15,13 @@ import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../infra/clipboard_image.dart';
 import '../../../l10n/l10n.dart';
+import '../../../services/app_settings.dart';
 import '../../../services/skills_registry.dart';
 import '../../../services/workspace_file_indexer.dart';
 import '../../../services/workspace_service.dart';
 import '../../../session/goal_format.dart';
 import '../../../session/slash_command_catalog.dart';
+import '../../../session/transcript_models.dart';
 import '../../design/aerospace_icons.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -29,6 +31,7 @@ import '../transcript/markdown_view.dart';
 import 'composer_focus_dialog.dart';
 import 'composer_overlays.dart';
 import 'markdown_text_controller.dart';
+import 'prompt_queue_tray.dart';
 
 /// Aerospace Composer supporting Hero (empty state) and Docked (active
 /// transcript) presentations with:
@@ -82,8 +85,22 @@ final class ComposerBar extends StatefulWidget {
     this.contextSize = 0,
     this.onOpenUsage,
     this.hasPendingPermission = false,
+    this.hasPendingQuestion = false,
     this.initialAttachments = const [],
     this.droppedFilesStream,
+    this.queuedPrompts = const [],
+    this.isQueuePaused = false,
+    this.queuePauseReason = PromptQueuePauseReason.none,
+    this.busySubmitBehavior = BusySubmitBehavior.enterQueuesCtrlEnterSteers,
+    this.supportsNativeSteer = false,
+    this.onQueuePrompt,
+    this.onInstantSend,
+    this.onRemoveQueuedPrompt,
+    this.onReorderQueuedPrompt,
+    this.onPromoteQueuedPrompt,
+    this.onClearQueuedPrompts,
+    this.onPauseQueue,
+    this.onResumeQueue,
   });
 
   final TextEditingController controller;
@@ -135,7 +152,27 @@ final class ComposerBar extends StatefulWidget {
   final int contextSize;
   final VoidCallback? onOpenUsage;
   final bool hasPendingPermission;
+  final bool hasPendingQuestion;
   final List<ComposerAttachment> initialAttachments;
+  final List<QueuedPromptItem> queuedPrompts;
+  final bool isQueuePaused;
+  final PromptQueuePauseReason queuePauseReason;
+  final BusySubmitBehavior busySubmitBehavior;
+  final bool supportsNativeSteer;
+  final void Function(
+    String text,
+    List<ComposerAttachment> attachments,
+    String? workflowModeName,
+  )?
+  onQueuePrompt;
+  final void Function(String text, List<ComposerAttachment> attachments)?
+  onInstantSend;
+  final ValueChanged<String>? onRemoveQueuedPrompt;
+  final void Function(int oldIndex, int newIndex)? onReorderQueuedPrompt;
+  final ValueChanged<String>? onPromoteQueuedPrompt;
+  final VoidCallback? onClearQueuedPrompts;
+  final VoidCallback? onPauseQueue;
+  final VoidCallback? onResumeQueue;
 
   /// Optional stream of local paths dropped onto the host window (M4-F).
   final Stream<List<String>>? droppedFilesStream;
@@ -702,11 +739,26 @@ final class _ComposerBarState extends State<ComposerBar> {
         },
         isBusy: widget.isBusy,
         isBusyListenable: _isBusyNotifier,
+        busySubmitBehavior: widget.busySubmitBehavior,
+        supportsNativeSteer: widget.supportsNativeSteer,
+        queuedPromptCount: widget.queuedPrompts.length,
         initialPreviewActive: _markdownPreviewMode,
         onSubmit: () {
           _focusDialogOpen = false;
           _submitIfReady();
         },
+        onQueuePrompt: widget.onQueuePrompt != null
+            ? () {
+                _focusDialogOpen = false;
+                _queueCurrentDraft();
+              }
+            : null,
+        onInstantSend: widget.onInstantSend != null
+            ? () {
+                _focusDialogOpen = false;
+                _instantSendCurrentDraft();
+              }
+            : null,
         onStop: widget.onStop,
       );
     } finally {
@@ -727,16 +779,33 @@ final class _ComposerBarState extends State<ComposerBar> {
     }
   }
 
-  void _submitIfReady() {
-    if (widget.isBusy) return;
+  bool get _hasDraft {
+    final activeMode = _activeWorkflowMode;
+    if (activeMode != null) {
+      return !activeMode.requiresArgument ||
+          widget.controller.text.trim().isNotEmpty;
+    }
+    return widget.controller.text.trim().isNotEmpty || _attachments.isNotEmpty;
+  }
+
+  /// Extracts and clears the current draft (or returns `null` if empty or
+  /// intercepted as a local universal slash command).
+  ({
+    String rawText,
+    String wireText,
+    List<ComposerAttachment> attachments,
+    ComposerWorkflowMode? workflowMode,
+  })?
+  _consumeCurrentDraft({required bool allowBarePlanToggle}) {
     final rawText = widget.controller.text.trim();
     if (rawText.isEmpty && _attachments.isEmpty) {
-      // Bare Plan mode pill with Enter toggles Plan mode immediately!
-      if (_activeWorkflowMode == ComposerWorkflowMode.plan) {
+      if (allowBarePlanToggle &&
+          !widget.isBusy &&
+          _activeWorkflowMode == ComposerWorkflowMode.plan) {
         setState(() => _activeWorkflowMode = null);
         widget.onSubmit('/plan', const []);
       }
-      return;
+      return null;
     }
 
     // Intercept Polyglot Universal slash commands typed manually (`/fork`,
@@ -750,6 +819,10 @@ final class _ComposerBarState extends State<ComposerBar> {
             lower == 'changes' ||
             lower == 'switch' ||
             lower == 'new') {
+          if (lower == 'switch' && widget.isBusy) {
+            widget.focusNode.requestFocus();
+            return null;
+          }
           widget.controller.clear();
           setState(() {
             _clearSlashState();
@@ -761,7 +834,7 @@ final class _ComposerBarState extends State<ComposerBar> {
             widget.onUniversalCommand?.call(lower, parsed.args);
           }
           widget.focusNode.requestFocus();
-          return;
+          return null;
         }
         // Promote bare workflow commands like `/goal` or `/browser` into their
         // mode pill so the user can type a task cleanly without error turns.
@@ -777,7 +850,7 @@ final class _ComposerBarState extends State<ComposerBar> {
             });
             widget.controller.clear();
             widget.focusNode.requestFocus();
-            return;
+            return null;
           }
           if (GoalPromptFormat.commandRequiresArgument(lower)) {
             final next = '/$lower ';
@@ -787,7 +860,7 @@ final class _ComposerBarState extends State<ComposerBar> {
             );
             setState(_clearSlashState);
             widget.focusNode.requestFocus();
-            return;
+            return null;
           }
         }
       }
@@ -798,10 +871,10 @@ final class _ComposerBarState extends State<ComposerBar> {
         activeMode.requiresArgument &&
         rawText.isEmpty) {
       widget.focusNode.requestFocus();
-      return;
+      return null;
     }
 
-    final text = activeMode != null
+    final wireText = activeMode != null
         ? (rawText.toLowerCase().startsWith('/${activeMode.slashName} ')
               ? rawText
               : (rawText.isEmpty
@@ -823,7 +896,76 @@ final class _ComposerBarState extends State<ComposerBar> {
       _clearMentionState();
     });
     _syncPopoverOverlay();
-    widget.onSubmit(text, snapshot);
+    return (
+      rawText: rawText,
+      wireText: wireText,
+      attachments: snapshot,
+      workflowMode: activeMode,
+    );
+  }
+
+  void _submitIfReady() {
+    if (widget.isBusy) {
+      _queueCurrentDraft();
+      return;
+    }
+    final consumed = _consumeCurrentDraft(allowBarePlanToggle: true);
+    if (consumed == null) return;
+    widget.onSubmit(consumed.wireText, consumed.attachments);
+  }
+
+  void _queueCurrentDraft() {
+    final onQueue = widget.onQueuePrompt;
+    if (onQueue == null) return;
+    final consumed = _consumeCurrentDraft(allowBarePlanToggle: false);
+    if (consumed == null) return;
+    onQueue(
+      consumed.rawText.isNotEmpty ? consumed.rawText : consumed.wireText,
+      consumed.attachments,
+      consumed.workflowMode?.slashName,
+    );
+    widget.focusNode.requestFocus();
+  }
+
+  void _instantSendCurrentDraft() {
+    final onInstant = widget.onInstantSend;
+    if (onInstant == null) {
+      if (!widget.isBusy) _submitIfReady();
+      return;
+    }
+    final consumed = _consumeCurrentDraft(allowBarePlanToggle: false);
+    if (consumed == null) return;
+    onInstant(consumed.wireText, consumed.attachments);
+  }
+
+  void _editQueuedItem(QueuedPromptItem item) {
+    // Preserve any existing draft by queueing it before loading the edited item
+    // so the user never loses typed text.
+    if (_hasDraft && widget.onQueuePrompt != null) {
+      _queueCurrentDraft();
+    }
+    widget.onRemoveQueuedPrompt?.call(item.id);
+    final restoredMode = item.workflowModeName != null
+        ? ComposerWorkflowMode.fromCommandName(item.workflowModeName!)
+        : null;
+    setState(() {
+      _activeWorkflowMode =
+          restoredMode != null && _supportsWorkflowMode(restoredMode)
+          ? restoredMode
+          : null;
+      _attachments
+        ..clear()
+        ..addAll(item.attachments);
+      _markdownPreviewMode = false;
+      _clearSlashState();
+      _clearMentionState();
+    });
+    widget.controller.value = TextEditingValue(
+      text: item.text,
+      selection: TextSelection.collapsed(offset: item.text.length),
+    );
+    _syncPopoverOverlay();
+    widget.focusNode.requestFocus();
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
@@ -972,7 +1114,21 @@ final class _ComposerBarState extends State<ComposerBar> {
 
     if (HardwareKeyboard.instance.isControlPressed ||
         HardwareKeyboard.instance.isMetaPressed) {
-      return KeyEventResult.ignored;
+      if (widget.isBusy) {
+        if (widget.busySubmitBehavior ==
+            BusySubmitBehavior.enterQueuesCtrlEnterSteers) {
+          if (widget.onInstantSend != null) {
+            _instantSendCurrentDraft();
+            return KeyEventResult.handled;
+          }
+        } else if (widget.onQueuePrompt != null) {
+          _queueCurrentDraft();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      }
+      _submitIfReady();
+      return KeyEventResult.handled;
     }
 
     if (HardwareKeyboard.instance.isShiftPressed) {
@@ -986,6 +1142,20 @@ final class _ComposerBarState extends State<ComposerBar> {
         widget.controller.text.trim().isEmpty &&
         _attachments.isEmpty) {
       return KeyEventResult.ignored;
+    }
+
+    if (widget.isBusy) {
+      if (widget.busySubmitBehavior ==
+          BusySubmitBehavior.enterSteersCtrlEnterQueues) {
+        if (widget.onInstantSend != null) {
+          _instantSendCurrentDraft();
+        } else {
+          _queueCurrentDraft();
+        }
+      } else {
+        _queueCurrentDraft();
+      }
+      return KeyEventResult.handled;
     }
 
     _submitIfReady();
@@ -1014,14 +1184,27 @@ final class _ComposerBarState extends State<ComposerBar> {
     final isEnter =
         event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter;
-    if (isEnter &&
-        !HardwareKeyboard.instance.isShiftPressed &&
-        !HardwareKeyboard.instance.isControlPressed &&
-        !HardwareKeyboard.instance.isMetaPressed) {
-      if (widget.hasPendingPermission &&
+    if (isEnter && !HardwareKeyboard.instance.isShiftPressed) {
+      final hasCtrlOrMeta =
+          HardwareKeyboard.instance.isControlPressed ||
+          HardwareKeyboard.instance.isMetaPressed;
+      if (!hasCtrlOrMeta &&
+          widget.hasPendingPermission &&
           widget.controller.text.trim().isEmpty &&
           _attachments.isEmpty) {
         return KeyEventResult.ignored;
+      }
+      if (widget.isBusy) {
+        final steerOnEnter =
+            widget.busySubmitBehavior ==
+            BusySubmitBehavior.enterSteersCtrlEnterQueues;
+        final wantSteer = hasCtrlOrMeta ? !steerOnEnter : steerOnEnter;
+        if (wantSteer && widget.onInstantSend != null) {
+          _instantSendCurrentDraft();
+        } else {
+          _queueCurrentDraft();
+        }
+        return KeyEventResult.handled;
       }
       _submitIfReady();
       return KeyEventResult.handled;
@@ -2269,6 +2452,22 @@ final class _ComposerBarState extends State<ComposerBar> {
               widget.focusNode.requestFocus();
             },
           ),
+        if (!widget.heroMode && widget.queuedPrompts.isNotEmpty)
+          PromptQueueTray(
+            items: widget.queuedPrompts,
+            isPaused: widget.isQueuePaused,
+            pauseReason: widget.queuePauseReason,
+            isBlockedByPendingPrompt:
+                widget.hasPendingPermission || widget.hasPendingQuestion,
+            onEditItem: _editQueuedItem,
+            onRemoveItem: (id) => widget.onRemoveQueuedPrompt?.call(id),
+            onReorderItem: (oldIdx, newIdx) =>
+                widget.onReorderQueuedPrompt?.call(oldIdx, newIdx),
+            onPromoteItem: (id) => widget.onPromoteQueuedPrompt?.call(id),
+            onClearAll: () => widget.onClearQueuedPrompts?.call(),
+            onPauseQueue: () => widget.onPauseQueue?.call(),
+            onResumeQueue: () => widget.onResumeQueue?.call(),
+          ),
         OverlayPortal(
           controller: _popoverPortalController,
           overlayChildBuilder: _buildPopoverOverlay,
@@ -2404,9 +2603,9 @@ final class _ComposerBarState extends State<ComposerBar> {
         border: InputBorder.none,
         contentPadding: EdgeInsets.zero,
         hintText: widget.hasPendingPermission
-            ? 'Agent is awaiting permission…'
+            ? 'Agent is awaiting permission… (draft & queue next prompt)'
             : (widget.isBusy
-                  ? 'Agent is responding…'
+                  ? _busyHintText()
                   : (_activeWorkflowMode != null
                         ? _activeWorkflowMode!.hintText
                         : (widget.heroMode
@@ -2607,10 +2806,24 @@ final class _ComposerBarState extends State<ComposerBar> {
     );
   }
 
+  String _busyHintText() {
+    if (widget.onQueuePrompt == null && widget.onInstantSend == null) {
+      return 'Agent is responding…';
+    }
+    final modEnter = Platform.isMacOS ? '⌘Enter' : 'Ctrl+Enter';
+    final steerWord = widget.supportsNativeSteer ? 'steer' : 'interrupt & send';
+    if (widget.busySubmitBehavior ==
+        BusySubmitBehavior.enterSteersCtrlEnterQueues) {
+      return 'Draft follow-up… (Enter to $steerWord · $modEnter to queue)';
+    }
+    return 'Queue a follow-up… (Enter to queue · $modEnter to $steerWord)';
+  }
+
   /// Quiet borderless `+` attach button (images, `@` files, folders).
+  /// Remains enabled while busy so queued prompts can carry full context.
   Widget _buildAttachPlusButton(PolyglotColors colors) => _GhostInlineTrigger(
     key: _attachKey,
-    onTap: widget.isBusy ? null : _showAttachMenu,
+    onTap: _showAttachMenu,
     tooltip: 'Attach image or workspace file (@)',
     restingBackground: colors.bgHover.withValues(alpha: 0.65),
     padding: const EdgeInsets.all(5),
@@ -2887,9 +3100,151 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   Widget _buildActionButton(PolyglotColors colors, {required bool canSend}) {
     if (widget.isBusy) {
+      final hasQueueOrSteer =
+          _hasDraft &&
+          (widget.onQueuePrompt != null || widget.onInstantSend != null);
+      if (hasQueueOrSteer) {
+        final modEnter = Platform.isMacOS ? '⌘Enter' : 'Ctrl+Enter';
+        final steerOnEnter =
+            widget.busySubmitBehavior ==
+            BusySubmitBehavior.enterSteersCtrlEnterQueues;
+        final steerLabel = widget.supportsNativeSteer ? 'Steer' : 'Send now';
+        final steerTooltip = widget.supportsNativeSteer
+            ? 'Steer active turn (${steerOnEnter ? 'Enter' : modEnter})'
+            : 'Interrupt active turn & send immediately (${steerOnEnter ? 'Enter' : modEnter})';
+        final queueTooltip =
+            'Queue follow-up (${steerOnEnter ? modEnter : 'Enter'})';
+
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (widget.onQueuePrompt != null)
+              Tooltip(
+                message: queueTooltip,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    key: const ValueKey<String>('composer-queue-button'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _queueCurrentDraft,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: steerOnEnter
+                            ? colors.bgHover
+                            : colors.accentPrimary,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.queue_play_next_rounded,
+                            size: 12.5,
+                            color: steerOnEnter
+                                ? colors.textPrimary
+                                : colors.accentOnPrimary,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Queue',
+                            style: PolyglotTypography.uiLabel(
+                              steerOnEnter
+                                  ? colors.textPrimary
+                                  : colors.accentOnPrimary,
+                              size: 11.5,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            if (widget.onQueuePrompt != null && widget.onInstantSend != null)
+              const SizedBox(width: 5),
+            if (widget.onInstantSend != null)
+              Tooltip(
+                message: steerTooltip,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    key: const ValueKey<String>('composer-instant-send-button'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _instantSendCurrentDraft,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: steerOnEnter
+                            ? colors.accentPrimary
+                            : colors.bgAccentSubtle,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          FastBoltGlyph(
+                            color: steerOnEnter
+                                ? colors.accentOnPrimary
+                                : colors.accentPrimary,
+                            size: 11.5,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            steerLabel,
+                            style: PolyglotTypography.uiLabel(
+                              steerOnEnter
+                                  ? colors.accentOnPrimary
+                                  : colors.accentPrimary,
+                              size: 11.5,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            const SizedBox(width: 5),
+            Tooltip(
+              message: 'Stop active turn',
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  key: const ValueKey<String>('composer-stop-button'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onStop,
+                  child: Container(
+                    padding: const EdgeInsets.all(7),
+                    decoration: BoxDecoration(
+                      color: colors.bgHover,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Icon(
+                      PolyglotIcons.stop,
+                      size: 13,
+                      color: colors.statusDanger,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      }
+
       return MouseRegion(
         cursor: SystemMouseCursors.click,
         child: GestureDetector(
+          key: const ValueKey<String>('composer-stop-button'),
           onTap: widget.onStop,
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),

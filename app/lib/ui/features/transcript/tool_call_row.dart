@@ -12,7 +12,8 @@ import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
-import '../../design/website_favicon.dart';
+import '../../design/web_chip_brand_icons.dart';
+import '../../design/web_chip_presets.dart';
 import '../review/diff_view.dart';
 import 'ansi_text.dart';
 
@@ -570,6 +571,10 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     _SearchCallDetails details,
   ) {
     final copyText = details.query ?? details.targetUrl;
+    final chipRegistry = WebChipRegistryScope.of(context);
+    final targetDescriptor = details.query == null && details.targetUrl != null
+        ? chipRegistry.resolveUrl(details.targetUrl!)
+        : null;
     return Container(
       decoration: BoxDecoration(
         color: colors.bgSubtle,
@@ -587,9 +592,11 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                 Padding(
                   padding: const EdgeInsets.only(top: 1.5),
                   child: details.query == null && details.targetUrl != null
-                      ? WebsiteFavicon(
+                      ? WebChipIcon(
                           urlOrHost: details.targetUrl!,
+                          brandIconId: targetDescriptor?.brandIconId,
                           size: 13,
+                          iconPreference: chipRegistry.iconPreference,
                           fallbackIcon: PolyglotIcons.search,
                           fallbackColor: colors.accentPrimary,
                         )
@@ -681,69 +688,112 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                     spacing: 6,
                     runSpacing: 6,
                     children: [
-                      for (final url in details.sources)
-                        SelectionContainer.disabled(
-                          child: Tooltip(
-                            message: url,
-                            child: MouseRegion(
-                              cursor: SystemMouseCursors.click,
-                              opaque: true,
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () => unawaited(
-                                  PlatformBrowser.openUrl(url),
-                                ),
-                                child: Container(
-                                  constraints: const BoxConstraints(
-                                    maxWidth: 280,
-                                  ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 4,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: colors.bgElevated,
-                                    borderRadius: BorderRadius.circular(6),
-                                    border: Border.all(
-                                      color: colors.borderSubtle.withValues(
-                                        alpha: 0.75,
-                                      ),
+                      for (final url in details.sources) ...[
+                        Builder(
+                          builder: (_) {
+                            final descriptor = chipRegistry.resolveUrl(url);
+                            final sourceLabel =
+                                descriptor?.label ?? _shortSourceLabel(url);
+                            final tooltipText =
+                                descriptor?.tooltipSubtitle != null
+                                ? '${descriptor!.tooltipSubtitle}\n$url'
+                                : url;
+                            return SelectionContainer.disabled(
+                              child: Tooltip(
+                                message: tooltipText,
+                                child: MouseRegion(
+                                  cursor: SystemMouseCursors.click,
+                                  opaque: true,
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () => unawaited(
+                                      PlatformBrowser.openUrl(url),
                                     ),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      WebsiteFavicon(
-                                        urlOrHost: url,
-                                        size: 12.5,
-                                        fallbackColor: colors.accentPrimary,
+                                    child: Container(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 310,
                                       ),
-                                      const SizedBox(width: 5.5),
-                                      Flexible(
-                                        child: Text(
-                                          _shortSourceLabel(url),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: PolyglotTypography.monoBadge(
-                                            colors.accentPrimary,
-                                            size: 10.5,
-                                            weight: FontWeight.w500,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 4,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: colors.bgElevated,
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(
+                                          color: colors.borderSubtle.withValues(
+                                            alpha: 0.75,
                                           ),
                                         ),
                                       ),
-                                      const SizedBox(width: 4),
-                                      Icon(
-                                        Icons.north_east_rounded,
-                                        size: 10,
-                                        color: colors.textMuted,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          WebChipIcon(
+                                            urlOrHost: url,
+                                            brandIconId:
+                                                descriptor?.brandIconId,
+                                            size: 12.5,
+                                            iconPreference:
+                                                chipRegistry.iconPreference,
+                                            fallbackColor: colors.accentPrimary,
+                                          ),
+                                          const SizedBox(width: 5.5),
+                                          if (descriptor?.kindBadge != null) ...[
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 4,
+                                                    vertical: 0.5,
+                                                  ),
+                                              decoration: BoxDecoration(
+                                                color: colors.bgAccentSubtle,
+                                                borderRadius:
+                                                    BorderRadius.circular(3.5),
+                                              ),
+                                              child: Text(
+                                                descriptor!.kindBadge!,
+                                                maxLines: 1,
+                                                softWrap: false,
+                                                style:
+                                                    PolyglotTypography.monoBadge(
+                                                      colors.accentPrimary,
+                                                      size: 9,
+                                                      weight: FontWeight.w600,
+                                                    ),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 4.5),
+                                          ],
+                                          Flexible(
+                                            child: Text(
+                                              sourceLabel,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style:
+                                                  PolyglotTypography.monoBadge(
+                                                    colors.accentPrimary,
+                                                    size: 10.5,
+                                                    weight: FontWeight.w500,
+                                                  ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Icon(
+                                            Icons.north_east_rounded,
+                                            size: 10,
+                                            color: colors.textMuted,
+                                          ),
+                                        ],
                                       ),
-                                    ],
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                          ),
+                            );
+                          },
                         ),
+                      ],
                     ],
                   ),
                 ],

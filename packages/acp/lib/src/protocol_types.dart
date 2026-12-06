@@ -107,19 +107,38 @@ final class SessionCapabilities {
     this.close = false,
     this.fork = false,
     this.systemPrompt = false,
+    this.steer = false,
+    this.steerMethod,
   });
 
-  factory SessionCapabilities.fromJson(Map<String, Object?> json) =>
-      SessionCapabilities(
-        list: json['list'] != null && json['list'] != false,
-        load: json['load'] != null && json['load'] != false,
-        resume: json['resume'] != null && json['resume'] != false,
-        close: json['close'] != null && json['close'] != false,
-        fork: json['fork'] != null && json['fork'] != false,
-        systemPrompt:
-            (json['systemPrompt'] != null && json['systemPrompt'] != false) ||
-            (json['system_prompt'] != null && json['system_prompt'] != false),
-      );
+  factory SessionCapabilities.fromJson(Map<String, Object?> json) {
+    final steerRaw =
+        json['steer'] ?? json['midTurnSteer'] ?? json['mid_turn_steer'];
+    final meta = optionalJsonMap(json['_meta'], context: 'sessionCapabilities._meta');
+    final metaSteer = meta?['steer'] ?? meta?['midTurnSteer'];
+    final effectiveSteer = steerRaw ?? metaSteer;
+    String? steerMethod;
+    if (effectiveSteer is Map<Object?, Object?>) {
+      final rawMethod = effectiveSteer['method'] ?? effectiveSteer['rpcMethod'];
+      if (rawMethod is String && rawMethod.trim().isNotEmpty) {
+        steerMethod = rawMethod.trim();
+      }
+    } else if (effectiveSteer is String && effectiveSteer.trim().isNotEmpty) {
+      steerMethod = effectiveSteer.trim();
+    }
+    return SessionCapabilities(
+      list: json['list'] != null && json['list'] != false,
+      load: json['load'] != null && json['load'] != false,
+      resume: json['resume'] != null && json['resume'] != false,
+      close: json['close'] != null && json['close'] != false,
+      fork: json['fork'] != null && json['fork'] != false,
+      systemPrompt:
+          (json['systemPrompt'] != null && json['systemPrompt'] != false) ||
+          (json['system_prompt'] != null && json['system_prompt'] != false),
+      steer: effectiveSteer != null && effectiveSteer != false,
+      steerMethod: steerMethod,
+    );
+  }
 
   final bool list;
   final bool load;
@@ -128,6 +147,14 @@ final class SessionCapabilities {
   final bool fork;
   final bool systemPrompt;
 
+  /// Whether the agent natively accepts mid-turn steering prompts without
+  /// first cancelling the active turn.
+  final bool steer;
+
+  /// Optional custom JSON-RPC method name advertised for mid-turn steering
+  /// (defaults to `session/steer` when omitted).
+  final String? steerMethod;
+
   Map<String, Object?> toJson() => <String, Object?>{
     if (list) 'list': <String, Object?>{},
     if (load) 'load': <String, Object?>{},
@@ -135,6 +162,10 @@ final class SessionCapabilities {
     if (close) 'close': <String, Object?>{},
     if (fork) 'fork': <String, Object?>{},
     if (systemPrompt) 'systemPrompt': <String, Object?>{},
+    if (steer)
+      'steer': steerMethod != null
+          ? <String, Object?>{'method': steerMethod}
+          : <String, Object?>{},
   };
 }
 

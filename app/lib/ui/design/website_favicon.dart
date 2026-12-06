@@ -618,6 +618,7 @@ final class WebsiteFavicon extends StatefulWidget {
     this.borderRadius = 3,
     this.fallbackIcon = Icons.language_rounded,
     this.fallbackColor,
+    this.fallbackWidget,
   });
 
   final String urlOrHost;
@@ -625,6 +626,7 @@ final class WebsiteFavicon extends StatefulWidget {
   final double borderRadius;
   final IconData fallbackIcon;
   final Color? fallbackColor;
+  final Widget? fallbackWidget;
 
   @override
   State<WebsiteFavicon> createState() => _WebsiteFaviconState();
@@ -681,11 +683,13 @@ final class _WebsiteFaviconState extends State<WebsiteFavicon> {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final resolvedFallbackColor = widget.fallbackColor ?? colors.textMuted;
-    final fallback = Icon(
-      widget.fallbackIcon,
-      size: widget.size,
-      color: resolvedFallbackColor,
-    );
+    final fallback =
+        widget.fallbackWidget ??
+        Icon(
+          widget.fallbackIcon,
+          size: widget.size,
+          color: resolvedFallbackColor,
+        );
 
     final asset = _asset;
     if (asset == null || _decodeFailed) {

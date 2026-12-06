@@ -11,6 +11,7 @@ import '../../../agents/agent_connection.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../infra/desktop_window.dart';
+import '../../../services/app_settings.dart';
 import '../../../services/command_registry.dart';
 import '../../../services/skills_registry.dart';
 import '../../../services/workspace_service.dart';
@@ -56,6 +57,7 @@ final class TranscriptView extends StatefulWidget {
     this.onOpenFileLink,
     this.onOpenImageLightbox,
     this.showImageThumbnails = true,
+    this.busySubmitBehavior = BusySubmitBehavior.enterQueuesCtrlEnterSteers,
     this.skillsRegistry,
     this.onUniversalCommand,
     this.isSearchOpen = false,
@@ -89,6 +91,7 @@ final class TranscriptView extends StatefulWidget {
   final void Function(List<LightboxImageItem> items, {int initialIndex})?
   onOpenImageLightbox;
   final bool showImageThumbnails;
+  final BusySubmitBehavior busySubmitBehavior;
   final SkillsRegistry? skillsRegistry;
   final void Function(String actionId, String args)? onUniversalCommand;
   final bool isSearchOpen;
@@ -733,6 +736,45 @@ final class _TranscriptViewState extends State<TranscriptView> {
                         contextSize: state.usage.contextSize,
                         onOpenUsage: widget.onOpenUsage,
                         hasPendingPermission: pending != null,
+                        hasPendingQuestion: state.pendingQuestion != null,
+                        queuedPrompts: state.queuedPrompts,
+                        isQueuePaused: state.isQueuePaused,
+                        queuePauseReason: state.queuePauseReason,
+                        busySubmitBehavior: widget.busySubmitBehavior,
+                        supportsNativeSteer:
+                            widget.controller.supportsNativeSteer,
+                        onQueuePrompt: (text, attachments, wfMode) =>
+                            widget.controller.enqueuePrompt(
+                              text,
+                              attachments: attachments,
+                              workflowModeName: wfMode,
+                              skillsRegistry: widget.skillsRegistry,
+                            ),
+                        onInstantSend: (text, attachments) => unawaited(
+                          widget.controller.instantSendPrompt(
+                            text,
+                            attachments: attachments,
+                            skillsRegistry: widget.skillsRegistry,
+                          ),
+                        ),
+                        onRemoveQueuedPrompt:
+                            widget.controller.removeQueuedPrompt,
+                        onReorderQueuedPrompt:
+                            widget.controller.reorderQueuedPrompt,
+                        onPromoteQueuedPrompt: (id) => unawaited(
+                          widget.controller.promoteQueuedPromptToSendNow(
+                            id,
+                            skillsRegistry: widget.skillsRegistry,
+                          ),
+                        ),
+                        onClearQueuedPrompts:
+                            widget.controller.clearQueuedPrompts,
+                        onPauseQueue: widget.controller.pauseQueue,
+                        onResumeQueue: () => unawaited(
+                          widget.controller.resumeQueue(
+                            skillsRegistry: widget.skillsRegistry,
+                          ),
+                        ),
                       ),
                     ],
                   ),
@@ -1713,6 +1755,35 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                                     ],
                                   ),
                                 ),
+                                if (entry.isSteered)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: colors.bgSubtle,
+                                      borderRadius: BorderRadius.circular(5),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        FastBoltGlyph(
+                                          color: colors.accentPrimary,
+                                          size: 10.5,
+                                        ),
+                                        const SizedBox(width: 3.5),
+                                        Text(
+                                          'Steered',
+                                          style: PolyglotTypography.monoBadge(
+                                            colors.accentPrimary,
+                                            size: 9.5,
+                                            weight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                                 if (entry.invokedSkillLabel != null)
                                   Container(
                                     padding: const EdgeInsets.symmetric(

@@ -62,6 +62,8 @@ final class SessionController extends ChangeNotifier {
     this.onLiveCapabilities,
     this.database,
     this.planMcpServer,
+    this.shouldPersistQueue,
+    this.defaultSkillsRegistry,
     AgentCapabilityProfile? cachedCapabilities,
     String? initialTitle,
     String? parentSessionId,
@@ -94,6 +96,8 @@ final class SessionController extends ChangeNotifier {
     this.onLiveCapabilities,
     this.database,
     this.planMcpServer,
+    this.shouldPersistQueue,
+    this.defaultSkillsRegistry,
     DateTime Function()? clock,
   }) : _preferredModelId = snapshot.currentModelId,
        _preferredThoughtLevel = snapshot.thoughtLevelConfigOption?.currentValue,
@@ -121,6 +125,8 @@ final class SessionController extends ChangeNotifier {
   final LiveCapabilitiesCallback? onLiveCapabilities;
   final PolyglotDatabase? database;
   final PolyglotPlanMcpServer? planMcpServer;
+  final bool Function()? shouldPersistQueue;
+  final SkillsRegistry? defaultSkillsRegistry;
   final AgentStateEventBus _eventBus;
   final AgentConnectionFactory _connectAgent;
   final DateTime Function() _clock;
@@ -132,12 +138,16 @@ final class SessionController extends ChangeNotifier {
   StreamSubscription<int>? _unexpectedExitSub;
   Completer<PermissionOutcome>? _permissionCompleter;
   Completer<ElicitationResponse>? _elicitationCompleter;
+  Completer<void>? _activeTurnSettled;
   int _entryCounter = 0;
+  int _queueCounter = 0;
+  int _turnGeneration = 0;
   bool _disposed = false;
   bool _suppressReplayChunks = false;
   bool _promptRpcInFlight = false;
   bool _handlingUnexpectedExit = false;
   int _consecutiveAutoReconnects = 0;
+  bool _isInterruptingForInstantSend = false;
   DateTime? _activeTurnStartedAt;
   DateTime? _autonomousTurnStartedAt;
   Timer? _autonomousTurnSettleTimer;
@@ -161,7 +171,26 @@ final class SessionController extends ChangeNotifier {
   /// Underlying live connection, if established.
   AgentConnection? get connection => _connection;
 
+  /// Whether the active connected provider advertises native mid-turn steering
+  /// without needing cancel-and-send.
+  bool get supportsNativeSteer {
+    final conn = _connection;
+    if (conn == null || !conn.isConnected) return false;
+    return AgentAdapterFactory.forProfile(
+      _profile,
+    ).supportsNativeSteer(conn.capabilities);
+  }
+
   String _nextEntryId() => '${_state.id}-entry-${++_entryCounter}';
+  String _nextQueueId() => '${_state.id}-queue-${++_queueCounter}';
+
+  void _completeActiveTurnSettled() {
+    final c = _activeTurnSettled;
+    _activeTurnSettled = null;
+    if (c != null && !c.isCompleted) {
+      c.complete();
+    }
+  }
 
   String _resolveEffectiveCwd() {
     if (_state.hasWorkspace) return _state.workspacePath;
@@ -185,6 +214,7 @@ final class SessionController extends ChangeNotifier {
       return;
     }
     _handlingUnexpectedExit = true;
+    _completeActiveTurnSettled();
     _cancelAutonomousTurnTimer();
     try {
       await _updateSub?.cancel();
@@ -206,10 +236,18 @@ final class SessionController extends ChangeNotifier {
 
       // Mark session cold-restored while preserving `acpSessionId` and
       // `providerSessions` affinity so `connect()` runs 3-tier resume.
+      // Also pause any staged prompt queue so queued prompts never fire blindly
+      // after an unexpected crash.
       final exitedSnapshot = _state.copyWith(
         isColdRestored: true,
         clearPendingPermission: true,
         clearPendingQuestion: true,
+        isQueuePaused: _state.queuedPrompts.isNotEmpty
+            ? true
+            : _state.isQueuePaused,
+        queuePauseReason: _state.queuedPrompts.isNotEmpty
+            ? PromptQueuePauseReason.error
+            : _state.queuePauseReason,
       );
 
       if (_consecutiveAutoReconnects < 1) {
@@ -756,7 +794,9 @@ final class SessionController extends ChangeNotifier {
     List<ComposerAttachment> attachments = const [],
     String? systemPrefix,
     SkillsRegistry? skillsRegistry,
+    bool isSteered = false,
   }) async {
+    final effectiveSkills = skillsRegistry ?? defaultSkillsRegistry;
     final trimmed = text.trim();
     if ((trimmed.isEmpty && attachments.isEmpty) || _disposed) return;
 
@@ -888,7 +928,7 @@ final class SessionController extends ChangeNotifier {
       }
       // 3. Centralized Cross-Provider Skills Hub (Tier 1 native vs Tier 3 compat)
       else {
-        final skill = skillsRegistry?.bySlug(parsedSlash.command);
+        final skill = effectiveSkills?.bySlug(parsedSlash.command);
         if (skill != null) {
           final plan = SkillCompatibilityBridge.buildInvocation(
             skill: skill,
@@ -920,8 +960,12 @@ final class SessionController extends ChangeNotifier {
 
     _cancelAutonomousTurnTimer();
     final turnStartedAt = _clock();
+    final myGeneration = ++_turnGeneration;
     _activeTurnStartedAt = turnStartedAt;
     _promptRpcInFlight = true;
+    final turnCompleter = Completer<void>();
+    _activeTurnSettled = turnCompleter;
+    var cleanEndTurn = false;
     _applyReduceResult(
       SessionReducer.startPrompt(
         _state,
@@ -932,6 +976,7 @@ final class SessionController extends ChangeNotifier {
         invokedSkillLabel: invokedSkillLabel,
         compatNotice: compatNotice,
         activeGoal: optimisticGoal,
+        isSteered: isSteered,
       ),
     );
     _persistNow();
@@ -964,8 +1009,7 @@ final class SessionController extends ChangeNotifier {
         sessionId: acpSessionId,
         prompt: blocks,
       );
-      if (_disposed) {
-        _activeTurnStartedAt = null;
+      if (_disposed || myGeneration != _turnGeneration) {
         return;
       }
       final finishedAt = _clock();
@@ -974,20 +1018,22 @@ final class SessionController extends ChangeNotifier {
       final turnDurationMs = startedAt != null
           ? finishedAt.difference(startedAt).inMilliseconds
           : null;
+      cleanEndTurn = result.stopReason == StopReason.endTurn;
       _applyReduceResult(
         SessionReducer.finishPrompt(
           _state,
           result: result,
           now: finishedAt,
           turnDurationMs: turnDurationMs,
+          preserveQueueOnCancel: _isInterruptingForInstantSend,
         ),
       );
       _consecutiveAutoReconnects = 0;
       _persistNow();
       unawaited(refreshTouchedFileStatuses());
     } catch (error) {
+      if (_disposed || myGeneration != _turnGeneration) return;
       _activeTurnStartedAt = null;
-      if (_disposed) return;
       // Preserve unsent handoff context if the turn failed before completion.
       if (handoff != null && handoff.isNotEmpty && _pendingHandoffContext == null) {
         _pendingHandoffContext = handoff;
@@ -1002,16 +1048,327 @@ final class SessionController extends ChangeNotifier {
       );
       _persistNow();
     } finally {
-      _promptRpcInFlight = false;
-      _activeTurnStartedAt = null;
-      if (!_disposed) {
+      if (myGeneration == _turnGeneration) {
+        _promptRpcInFlight = false;
+        _activeTurnStartedAt = null;
+      }
+      if (identical(_activeTurnSettled, turnCompleter)) {
+        _completeActiveTurnSettled();
+      } else if (!turnCompleter.isCompleted) {
+        turnCompleter.complete();
+      }
+      if (!_disposed && myGeneration == _turnGeneration) {
         if (restoreCollabPlanAfterTurn) {
           await setCollaborationPlanMode(false);
         } else if (restoreModeAfterTurn != null) {
           await selectMode(restoreModeAfterTurn);
         }
+        if (cleanEndTurn && !_isInterruptingForInstantSend) {
+          _scheduleAutoDrainIfReady(skillsRegistry: effectiveSkills);
+        }
       }
     }
+  }
+
+  /// Appends a prompt into this session's non-blocking FIFO queue while the
+  /// agent is busy. If the session is already idle and unblocked, auto-drains
+  /// cleanly instead of stranding the prompt.
+  QueuedPromptItem? enqueuePrompt(
+    String text, {
+    List<ComposerAttachment> attachments = const [],
+    String? workflowModeName,
+    SkillsRegistry? skillsRegistry,
+  }) {
+    if (_disposed) return null;
+    final trimmed = text.trim();
+    if (trimmed.isEmpty && attachments.isEmpty) return null;
+
+    final item = QueuedPromptItem(
+      id: _nextQueueId(),
+      text: trimmed,
+      attachments: List<ComposerAttachment>.unmodifiable(attachments),
+      workflowModeName: workflowModeName?.trim().isNotEmpty == true
+          ? workflowModeName!.trim()
+          : null,
+      createdAt: _clock(),
+    );
+    _updateState(
+      SessionReducer.enqueuePrompt(_state, item),
+      persist: shouldPersistQueue?.call() ?? false,
+    );
+    if (!_state.isBusy &&
+        !_state.isQueuePaused &&
+        _state.pendingPermission == null &&
+        _state.pendingQuestion == null &&
+        _state.error == null) {
+      _scheduleAutoDrainIfReady(
+        skillsRegistry: skillsRegistry ?? defaultSkillsRegistry,
+      );
+    }
+    return item;
+  }
+
+  /// Updates an existing queued prompt in place.
+  void updateQueuedPrompt(
+    String id, {
+    required String text,
+    List<ComposerAttachment>? attachments,
+    String? workflowModeName,
+    bool clearWorkflowMode = false,
+  }) {
+    if (_disposed) return;
+    final next = SessionReducer.updateQueuedPrompt(
+      _state,
+      id: id,
+      text: text.trim(),
+      attachments: attachments,
+      workflowModeName: workflowModeName,
+      clearWorkflowMode: clearWorkflowMode,
+    );
+    if (!identical(next, _state)) {
+      _updateState(next, persist: shouldPersistQueue?.call() ?? false);
+    }
+  }
+
+  /// Removes a single queued prompt by [id].
+  void removeQueuedPrompt(String id) {
+    if (_disposed) return;
+    final next = SessionReducer.removeQueuedPrompt(_state, id);
+    if (!identical(next, _state)) {
+      _updateState(next, persist: shouldPersistQueue?.call() ?? false);
+    }
+  }
+
+  /// Reorders a queued prompt from [oldIndex] to [newIndex].
+  void reorderQueuedPrompt(int oldIndex, int newIndex) {
+    if (_disposed) return;
+    final next = SessionReducer.reorderQueuedPrompt(
+      _state,
+      oldIndex: oldIndex,
+      newIndex: newIndex,
+    );
+    if (!identical(next, _state)) {
+      _updateState(next, persist: shouldPersistQueue?.call() ?? false);
+    }
+  }
+
+  /// Clears all queued prompts for this session.
+  void clearQueuedPrompts() {
+    if (_disposed) return;
+    final next = SessionReducer.clearQueuedPrompts(_state);
+    if (!identical(next, _state)) {
+      _updateState(next, persist: shouldPersistQueue?.call() ?? false);
+    }
+  }
+
+  /// Manually pauses auto-draining of queued prompts.
+  void pauseQueue([PromptQueuePauseReason reason = PromptQueuePauseReason.manual]) {
+    if (_disposed || _state.queuedPrompts.isEmpty) return;
+    final next = SessionReducer.pauseQueue(_state, reason);
+    if (!identical(next, _state)) {
+      _updateState(next, persist: false);
+    }
+  }
+
+  /// Resumes a paused prompt queue and drains the head item immediately if the
+  /// session is idle and free of pending approvals/questions.
+  Future<void> resumeQueue({SkillsRegistry? skillsRegistry}) async {
+    if (_disposed) return;
+    final next = SessionReducer.resumeQueue(_state);
+    if (!identical(next, _state)) {
+      _updateState(next, persist: false);
+    }
+    if (!_state.isBusy &&
+        _state.pendingPermission == null &&
+        _state.pendingQuestion == null &&
+        _state.queuedPrompts.isNotEmpty) {
+      await _drainHeadNow(
+        skillsRegistry: skillsRegistry ?? defaultSkillsRegistry,
+      );
+    }
+  }
+
+  /// Promotes a queued prompt out of the queue and dispatches it immediately
+  /// (using [instantSendPrompt] if busy or [sendPrompt] if idle).
+  Future<void> promoteQueuedPromptToSendNow(
+    String id, {
+    SkillsRegistry? skillsRegistry,
+  }) async {
+    if (_disposed) return;
+    QueuedPromptItem? target;
+    for (final q in _state.queuedPrompts) {
+      if (q.id == id) {
+        target = q;
+        break;
+      }
+    }
+    if (target == null) return;
+    removeQueuedPrompt(id);
+    await instantSendPrompt(
+      target.effectiveWireText,
+      attachments: target.attachments,
+      skillsRegistry: skillsRegistry ?? defaultSkillsRegistry,
+    );
+  }
+
+  /// Dispatches a prompt immediately even while a turn is running:
+  /// 1. If the connected provider advertises native mid-turn steer RPC
+  ///    (`AgentAdapter.supportsNativeSteer`), calls `tryNativeSteer` directly.
+  /// 2. Otherwise performs the universal ACP **Cancel-and-Send** fallback:
+  ///    `session/cancel` -> await active turn settle (with [cancelSettleTimeout]
+  ///    guard) -> immediate `session/prompt`, preserving partial transcript and
+  ///    completed tool calls in context.
+  Future<void> instantSendPrompt(
+    String text, {
+    List<ComposerAttachment> attachments = const [],
+    SkillsRegistry? skillsRegistry,
+    Duration cancelSettleTimeout = const Duration(seconds: 4),
+  }) async {
+    final trimmed = text.trim();
+    if ((trimmed.isEmpty && attachments.isEmpty) || _disposed) return;
+    final effectiveSkills = skillsRegistry ?? defaultSkillsRegistry;
+
+    if (!_state.isBusy) {
+      await sendPrompt(
+        trimmed,
+        attachments: attachments,
+        skillsRegistry: effectiveSkills,
+      );
+      return;
+    }
+
+    final conn = _connection;
+    final acpSessionId = _state.acpSessionId;
+    if (conn != null &&
+        conn.isConnected &&
+        acpSessionId != null &&
+        _state.pendingPermission == null &&
+        _state.pendingQuestion == null) {
+      final adapter = AgentAdapterFactory.forProfile(_profile);
+      if (adapter.supportsNativeSteer(conn.capabilities)) {
+        try {
+          final blocks = await adapter.buildPromptBlocks(
+            text: trimmed,
+            attachments: attachments,
+            capabilities: conn.capabilities.promptCapabilities,
+          );
+          final accepted = await adapter.tryNativeSteer(
+            client: conn.client,
+            sessionId: acpSessionId,
+            blocks: blocks,
+            capabilities: conn.capabilities,
+          );
+          if (_disposed) return;
+          if (accepted) {
+            final attSummaries = attachments
+                .map(PromptAttachmentSummary.fromAttachment)
+                .toList(growable: false);
+            _applyReduceResult(
+              SessionReducer.appendSteeredPrompt(
+                _state,
+                text: trimmed.isNotEmpty
+                    ? trimmed
+                    : 'Inspect attached context (${attachments.length})',
+                entryId: _nextEntryId(),
+                now: _clock(),
+                attachments: attSummaries,
+              ),
+            );
+            _persistNow();
+            return;
+          }
+        } catch (error) {
+          debugPrint(
+            'Native mid-turn steer failed; falling back to cancel-and-send: $error',
+          );
+        }
+      }
+    }
+
+    // Universal ACP Cancel-and-Send fallback.
+    _isInterruptingForInstantSend = true;
+    try {
+      final settleFuture = _activeTurnSettled?.future;
+      cancelTurn();
+      if (settleFuture != null) {
+        await settleFuture.timeout(cancelSettleTimeout, onTimeout: () {});
+      }
+      if (_disposed) return;
+      if (_state.isBusy) {
+        // Bounded timeout elapsed without server resolving `session/prompt`;
+        // advance generation so any late reply from the abandoned turn is
+        // ignored cleanly, and finalize local streaming tail before dispatch.
+        _turnGeneration++;
+        _promptRpcInFlight = false;
+        _activeTurnStartedAt = null;
+        _applyReduceResult(
+          SessionReducer.finishAutonomousTurn(
+            _state,
+            now: _clock(),
+            stopReason: StopReason.cancelled,
+            preserveQueueOnCancel: true,
+          ),
+        );
+        _persistNow();
+      }
+    } finally {
+      _isInterruptingForInstantSend = false;
+    }
+
+    if (_disposed) return;
+    await sendPrompt(
+      trimmed,
+      attachments: attachments,
+      skillsRegistry: effectiveSkills,
+      isSteered: true,
+    );
+  }
+
+  void _scheduleAutoDrainIfReady({SkillsRegistry? skillsRegistry}) {
+    if (!_canAutoDrainNow()) return;
+    scheduleMicrotask(() {
+      if (!_canAutoDrainNow()) return;
+      unawaited(
+        _drainHeadNow(
+          skillsRegistry: skillsRegistry ?? defaultSkillsRegistry,
+        ),
+      );
+    });
+  }
+
+  bool _canAutoDrainNow() =>
+      !_disposed &&
+      !_promptRpcInFlight &&
+      !_isInterruptingForInstantSend &&
+      !_state.isBusy &&
+      !_state.isQueuePaused &&
+      _state.pendingPermission == null &&
+      _state.pendingQuestion == null &&
+      _state.error == null &&
+      _state.queuedPrompts.isNotEmpty;
+
+  Future<void> _drainHeadNow({SkillsRegistry? skillsRegistry}) async {
+    if (_disposed ||
+        _promptRpcInFlight ||
+        _state.isBusy ||
+        _state.isQueuePaused ||
+        _state.pendingPermission != null ||
+        _state.pendingQuestion != null ||
+        _state.queuedPrompts.isEmpty) {
+      return;
+    }
+    final popped = SessionReducer.popNextQueuedPrompt(_state);
+    final next = popped.next;
+    if (next == null) return;
+    _updateState(
+      popped.state,
+      persist: shouldPersistQueue?.call() ?? false,
+    );
+    await sendPrompt(
+      next.effectiveWireText,
+      attachments: next.attachments,
+      skillsRegistry: skillsRegistry ?? defaultSkillsRegistry,
+    );
   }
 
   /// Sends a live autonomous goal control command (`pause`, `resume`, `clear`,
@@ -1369,10 +1726,15 @@ final class SessionController extends ChangeNotifier {
         stopReason: stopReason,
         usage: usage,
         turnDurationMs: computedDurationMs,
+        preserveQueueOnCancel: _isInterruptingForInstantSend,
       ),
     );
+    _completeActiveTurnSettled();
     _persistNow();
     unawaited(refreshTouchedFileStatuses());
+    if (stopReason == StopReason.endTurn && !_isInterruptingForInstantSend) {
+      _scheduleAutoDrainIfReady();
+    }
   }
 
   /// Cancels the currently running turn via `session/cancel`.
@@ -1384,6 +1746,15 @@ final class SessionController extends ChangeNotifier {
             _hasOpenStreamingTail(_state.entries));
     _autonomousTurnSettleTimer?.cancel();
     _autonomousTurnSettleTimer = null;
+    if (!_isInterruptingForInstantSend && _state.queuedPrompts.isNotEmpty) {
+      final paused = SessionReducer.pauseQueue(
+        _state,
+        PromptQueuePauseReason.cancelled,
+      );
+      if (!identical(paused, _state)) {
+        _updateState(paused, persist: false);
+      }
+    }
     if (_elicitationCompleter != null && !_elicitationCompleter!.isCompleted) {
       _elicitationCompleter!.complete(const ElicitationResponse.cancel());
       _elicitationCompleter = null;
@@ -1783,7 +2154,10 @@ final class SessionController extends ChangeNotifier {
 
   void _persistNow() {
     try {
-      database?.saveSession(_state);
+      database?.saveSession(
+        _state,
+        persistQueue: shouldPersistQueue?.call() ?? false,
+      );
     } catch (error) {
       debugPrint('PolyglotDatabase.saveSession failed: $error');
     }
@@ -1794,6 +2168,7 @@ final class SessionController extends ChangeNotifier {
     if (_disposed) return;
     _disposed = true;
     _activeTurnStartedAt = null;
+    _completeActiveTurnSettled();
     _cancelAutonomousTurnTimer();
     planMcpServer?.unregisterSession(_state.id);
     if (_permissionCompleter != null && !_permissionCompleter!.isCompleted) {
@@ -1834,6 +2209,8 @@ final class SessionManager extends ChangeNotifier {
     this.database,
     this.agentRegistry,
     this.planMcpServer,
+    this.shouldPersistQueue,
+    this.defaultSkillsRegistry,
     AgentConnectionFactory? connectionFactory,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now,
@@ -1858,6 +2235,8 @@ final class SessionManager extends ChangeNotifier {
   final PolyglotDatabase? database;
   final AgentRegistry? agentRegistry;
   final PolyglotPlanMcpServer? planMcpServer;
+  final bool Function()? shouldPersistQueue;
+  final SkillsRegistry? defaultSkillsRegistry;
   final AgentConnectionFactory _connectionFactory;
   final DateTime Function() _clock;
 
@@ -1911,6 +2290,8 @@ final class SessionManager extends ChangeNotifier {
         onLiveCapabilities: agentRegistry?.recordLiveCapabilities,
         database: db,
         planMcpServer: planMcpServer,
+        shouldPersistQueue: shouldPersistQueue,
+        defaultSkillsRegistry: defaultSkillsRegistry,
         clock: _clock,
       );
       _sessions.add(controller);
@@ -1953,6 +2334,8 @@ final class SessionManager extends ChangeNotifier {
       onLiveCapabilities: agentRegistry?.recordLiveCapabilities,
       database: database,
       planMcpServer: planMcpServer,
+      shouldPersistQueue: shouldPersistQueue,
+      defaultSkillsRegistry: defaultSkillsRegistry,
       clock: _clock,
     );
     _sessions.insert(0, controller);

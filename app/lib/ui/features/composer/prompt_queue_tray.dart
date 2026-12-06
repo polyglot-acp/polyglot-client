@@ -1,0 +1,516 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../../session/transcript_models.dart';
+import '../../design/polyglot_icons.dart';
+import '../../design/polyglot_theme.dart';
+import '../../design/provider_icon.dart';
+
+/// Docked Aerospace tray shown above `ComposerBar` whenever the active session
+/// has staged FIFO prompts waiting for the current turn to complete (M4-I).
+///
+/// Supports editing (loading back into the composer), up/down reordering,
+/// promoting any item to immediate Instant Send, removing items, clearing,
+/// and 1-click resuming when paused by cancel/error/approval/question gates.
+final class PromptQueueTray extends StatefulWidget {
+  const PromptQueueTray({
+    super.key,
+    required this.items,
+    required this.isPaused,
+    required this.pauseReason,
+    required this.isBlockedByPendingPrompt,
+    required this.onEditItem,
+    required this.onRemoveItem,
+    required this.onReorderItem,
+    required this.onPromoteItem,
+    required this.onClearAll,
+    required this.onPauseQueue,
+    required this.onResumeQueue,
+  });
+
+  final List<QueuedPromptItem> items;
+  final bool isPaused;
+  final PromptQueuePauseReason pauseReason;
+  final bool isBlockedByPendingPrompt;
+  final ValueChanged<QueuedPromptItem> onEditItem;
+  final ValueChanged<String> onRemoveItem;
+  final void Function(int oldIndex, int newIndex) onReorderItem;
+  final ValueChanged<String> onPromoteItem;
+  final VoidCallback onClearAll;
+  final VoidCallback onPauseQueue;
+  final VoidCallback onResumeQueue;
+
+  @override
+  State<PromptQueueTray> createState() => _PromptQueueTrayState();
+}
+
+final class _PromptQueueTrayState extends State<PromptQueueTray> {
+  bool _collapsed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.items.isEmpty) return const SizedBox.shrink();
+    final colors = context.colors;
+    final pausedTint = context.isDark
+        ? const Color(0xFFF59E0B)
+        : const Color(0xFFD97706);
+    final count = widget.items.length;
+    final pausedLabel = widget.pauseReason.displayLabel;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 7),
+      child: Container(
+        key: const ValueKey<String>('prompt-queue-tray'),
+        decoration: BoxDecoration(
+          color: colors.bgSubtle,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: widget.isPaused
+                ? pausedTint.withValues(alpha: 0.45)
+                : colors.borderSubtle.withValues(alpha: 0.72),
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Header row
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
+              child: Row(
+                children: [
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => setState(() => _collapsed = !_collapsed),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _collapsed
+                                ? PolyglotIcons.chevronRight
+                                : PolyglotIcons.chevronDown,
+                            size: 13.5,
+                            color: colors.textMuted,
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            Icons.queue_play_next_rounded,
+                            size: 13,
+                            color: widget.isPaused
+                                ? pausedTint
+                                : colors.accentPrimary,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Queued ($count)',
+                            style: PolyglotTypography.uiLabel(
+                              colors.textPrimary,
+                              size: 11.5,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (widget.isPaused) ...[
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: pausedTint.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          pausedLabel.isNotEmpty
+                              ? 'Paused · $pausedLabel'
+                              : 'Paused',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.monoBadge(
+                            pausedTint,
+                            size: 9.5,
+                            weight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ] else ...[
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        'Auto-sends after current turn finishes',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: PolyglotTypography.uiLabel(
+                          colors.textMuted,
+                          size: 10.5,
+                          weight: FontWeight.w400,
+                        ),
+                      ),
+                    ),
+                  ],
+                  const Spacer(),
+                  if (widget.isPaused && !widget.isBlockedByPendingPrompt)
+                    _TrayHeaderButton(
+                      key: const ValueKey<String>('queue-resume-button'),
+                      label: 'Resume queue',
+                      icon: Icons.play_arrow_rounded,
+                      accent: true,
+                      onTap: widget.onResumeQueue,
+                    )
+                  else if (!widget.isPaused)
+                    _TrayHeaderButton(
+                      key: const ValueKey<String>('queue-pause-button'),
+                      label: 'Pause',
+                      icon: Icons.pause_rounded,
+                      onTap: widget.onPauseQueue,
+                    ),
+                  const SizedBox(width: 4),
+                  _TrayHeaderButton(
+                    key: const ValueKey<String>('queue-clear-button'),
+                    label: 'Clear',
+                    onTap: widget.onClearAll,
+                  ),
+                ],
+              ),
+            ),
+            if (!_collapsed) ...[
+              Divider(
+                height: 1,
+                thickness: 1,
+                color: colors.borderSubtle.withValues(alpha: 0.4),
+              ),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 168),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 4,
+                  ),
+                  itemCount: widget.items.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 2),
+                  itemBuilder: (context, index) {
+                    final item = widget.items[index];
+                    return _QueuedPromptRow(
+                      key: ValueKey<String>('queued-item-${item.id}'),
+                      index: index,
+                      total: widget.items.length,
+                      item: item,
+                      onMoveUp: index > 0
+                          ? () => widget.onReorderItem(index, index - 1)
+                          : null,
+                      onMoveDown: index < widget.items.length - 1
+                          ? () => widget.onReorderItem(index, index + 1)
+                          : null,
+                      onEdit: () => widget.onEditItem(item),
+                      onPromote: () => widget.onPromoteItem(item.id),
+                      onRemove: () => widget.onRemoveItem(item.id),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+final class _QueuedPromptRow extends StatefulWidget {
+  const _QueuedPromptRow({
+    super.key,
+    required this.index,
+    required this.total,
+    required this.item,
+    required this.onEdit,
+    required this.onPromote,
+    required this.onRemove,
+    this.onMoveUp,
+    this.onMoveDown,
+  });
+
+  final int index;
+  final int total;
+  final QueuedPromptItem item;
+  final VoidCallback? onMoveUp;
+  final VoidCallback? onMoveDown;
+  final VoidCallback onEdit;
+  final VoidCallback onPromote;
+  final VoidCallback onRemove;
+
+  @override
+  State<_QueuedPromptRow> createState() => _QueuedPromptRowState();
+}
+
+final class _QueuedPromptRowState extends State<_QueuedPromptRow> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final item = widget.item;
+    final preview = item.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final attCount = item.attachments.length;
+    final displayText = preview.isNotEmpty
+        ? preview
+        : (attCount == 1
+              ? 'Attached: ${item.attachments.first.displayName}'
+              : 'Attached context ($attCount items)');
+
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+        decoration: BoxDecoration(
+          color: _hovered
+              ? colors.bgHover.withValues(alpha: 0.72)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(7),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Container(
+              width: 18,
+              height: 18,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: colors.bgElevated,
+                borderRadius: BorderRadius.circular(5),
+              ),
+              child: Text(
+                '${widget.index + 1}',
+                style: PolyglotTypography.monoBadge(
+                  colors.textMuted,
+                  size: 10,
+                  weight: FontWeight.w600,
+                ),
+              ),
+            ),
+            const SizedBox(width: 7),
+            if (item.workflowModeName != null) ...[
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                decoration: BoxDecoration(
+                  color: colors.bgAccentSubtle,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  '/${item.workflowModeName}',
+                  style: PolyglotTypography.monoBadge(
+                    colors.accentPrimary,
+                    size: 9.5,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+            ],
+            Expanded(
+              child: Text(
+                displayText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.uiLabel(
+                  colors.textPrimary,
+                  size: 12,
+                  weight: FontWeight.w400,
+                ),
+              ),
+            ),
+            if (attCount > 0) ...[
+              const SizedBox(width: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                decoration: BoxDecoration(
+                  color: colors.bgElevated,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  '$attCount ${attCount == 1 ? 'file' : 'files'}',
+                  style: PolyglotTypography.monoBadge(
+                    colors.textMuted,
+                    size: 9.5,
+                    weight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(width: 6),
+            if (widget.total > 1) ...[
+              _RowIconAction(
+                icon: Icons.keyboard_arrow_up_rounded,
+                tooltip: 'Move up in queue',
+                onTap: widget.onMoveUp,
+              ),
+              _RowIconAction(
+                icon: Icons.keyboard_arrow_down_rounded,
+                tooltip: 'Move down in queue',
+                onTap: widget.onMoveDown,
+              ),
+            ],
+            _RowIconAction(
+              icon: PolyglotIcons.edit,
+              tooltip: 'Edit in composer',
+              onTap: widget.onEdit,
+            ),
+            _RowIconAction(
+              tooltip: 'Send now (interrupt & send)',
+              onTap: widget.onPromote,
+              customChild: FastBoltGlyph(
+                color: colors.accentPrimary,
+                size: 11.5,
+              ),
+            ),
+            _RowIconAction(
+              icon: PolyglotIcons.close,
+              tooltip: 'Remove from queue',
+              onTap: widget.onRemove,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+final class _TrayHeaderButton extends StatefulWidget {
+  const _TrayHeaderButton({
+    super.key,
+    required this.label,
+    required this.onTap,
+    this.icon,
+    this.accent = false,
+  });
+
+  final String label;
+  final IconData? icon;
+  final bool accent;
+  final VoidCallback onTap;
+
+  @override
+  State<_TrayHeaderButton> createState() => _TrayHeaderButtonState();
+}
+
+final class _TrayHeaderButtonState extends State<_TrayHeaderButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+          decoration: BoxDecoration(
+            color: widget.accent
+                ? (_hovered
+                      ? colors.accentPrimary.withValues(alpha: 0.2)
+                      : colors.bgAccentSubtle)
+                : (_hovered ? colors.bgHover : Colors.transparent),
+            borderRadius: BorderRadius.circular(5),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.icon != null) ...[
+                Icon(
+                  widget.icon,
+                  size: 12,
+                  color: widget.accent
+                      ? colors.accentPrimary
+                      : colors.textSecondary,
+                ),
+                const SizedBox(width: 3),
+              ],
+              Text(
+                widget.label,
+                style: PolyglotTypography.uiLabel(
+                  widget.accent ? colors.accentPrimary : colors.textSecondary,
+                  size: 10.5,
+                  weight: widget.accent ? FontWeight.w600 : FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _RowIconAction extends StatefulWidget {
+  const _RowIconAction({
+    required this.tooltip,
+    required this.onTap,
+    this.icon,
+    this.customChild,
+  });
+
+  final IconData? icon;
+  final Widget? customChild;
+  final String tooltip;
+  final VoidCallback? onTap;
+
+  @override
+  State<_RowIconAction> createState() => _RowIconActionState();
+}
+
+final class _RowIconActionState extends State<_RowIconAction> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final enabled = widget.onTap != null;
+    return Tooltip(
+      message: widget.tooltip,
+      waitDuration: const Duration(milliseconds: 350),
+      child: MouseRegion(
+        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: Opacity(
+            opacity: enabled ? 1.0 : 0.32,
+            child: Container(
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: _hovered && enabled
+                    ? colors.bgElevated
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(5),
+              ),
+              child:
+                  widget.customChild ??
+                  Icon(
+                    widget.icon,
+                    size: 12.5,
+                    color: _hovered && enabled
+                        ? colors.textPrimary
+                        : colors.textMuted,
+                  ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

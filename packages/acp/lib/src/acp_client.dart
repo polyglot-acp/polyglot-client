@@ -237,6 +237,31 @@ final class AcpClient {
     });
   }
 
+  /// Sends a native mid-turn steering prompt (`session/steer` or provider
+  /// extension method) when supported by the connected agent.
+  ///
+  /// Returns `true` if accepted by the server, or `false` if the server
+  /// responds with `-32601 Method not found` so callers can fall back cleanly
+  /// to universal cancel-and-send.
+  Future<bool> steerPrompt({
+    required String sessionId,
+    required List<ContentBlock> prompt,
+    String method = 'session/steer',
+  }) async {
+    try {
+      await _peer.sendRequest(method, <String, Object?>{
+        'sessionId': sessionId,
+        'prompt': prompt.map((block) => block.toJson()).toList(growable: false),
+      });
+      return true;
+    } on AcpRpcException catch (err) {
+      if (err.error.code == AcpErrorCodes.methodNotFound) {
+        return false;
+      }
+      rethrow;
+    }
+  }
+
   /// Updates a session configuration option (`session/set_config_option`).
   Future<SetConfigOptionResult> setConfigOption({
     required String sessionId,
