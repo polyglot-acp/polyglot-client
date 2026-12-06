@@ -194,15 +194,15 @@ flowchart LR
 
 ---
 
-### M4-K — Cross-Platform Computer Use & Guided OS Permissions *(Implemented — Extended M4-I PR)*
-**Split:** `35% Frontend / Onboarding` · `65% Native Sidecars (Win/macOS) / MCP`  
-**Deep-Dive Spec:** [m4-browser-interactive-chips-and-computer-use.md](m4-browser-interactive-chips-and-computer-use.md)
+### M4-K — Cross-Platform Computer Use & Guided OS Permissions *(Baseline in PR `#7`, Safety/Tier-2 Hardening in PR `#12`, Backend Pivot in Follow-Up PR C)*
+**Split:** `35% Frontend / Onboarding` · `65% Infra / Gateway / Native Overlays / MCP`  
+**Deep-Dive Specs:** [m4-browser-interactive-chips-and-computer-use.md](m4-browser-interactive-chips-and-computer-use.md) · [m4-jk-hardening-and-followups.md](m4-jk-hardening-and-followups.md)
 
 | Scope | Layer | Target Files |
 | :--- | :--- | :--- |
-| **Hybrid Accessibility + Vision Native Sidecars:** Windows Rust (`windows-rs`) helper (`IUIAutomation` + `Windows.Graphics.Capture` + `SendInput` with `KEYEVENTF_UNICODE`) and macOS Swift helper (`AXUIElement` + `ScreenCaptureKit` + `CGEventPost`) speaking normalized JSON-lines over stdio | Native Platform | `native/cu_helper_windows/` *(new)*, `native/cu_helper_macos/` *(new)*, `app/lib/infra/computer_use_bridge.dart` *(new)* |
-| **Guided OS Permission & Elevated Access Wizard:** live OS readiness probes; **Windows Tier 1** (instant, zero-UAC non-admin apps) + **Tier 2** (1-click guided script installing locally signed `%ProgramFiles%\Polyglot\polyglot-cu-helper.exe` with `uiAccess="true"` to cross UIPI cleanly); **macOS** TCC deep-links (`Accessibility`, `Screen Recording`), stale ad-hoc signature detector, and personal Keychain signing guide | Platform + Frontend | `app/lib/ui/features/settings/computer_use_setup_wizard.dart` *(new)*, `scripts/setup_windows_uiaccess.ps1` *(new)* |
-| **Loopback `PolyglotComputerUseMcpServer` & Safety Controls:** normalized Computer Use MCP tools for all ACP agents, active-screen visual border overlay, per-app allowlist/denylist, approval gate, and hardware kill-switch (`Esc` × 2 / `Ctrl+Alt+Pause` + physical mouse-move auto-pause) | Infra + UI | `app/lib/infra/polyglot_cu_mcp_server.dart` *(new)*, `app/lib/ui/features/computer_use/cu_overlay.dart` *(new)* |
+| **Hybrid Accessibility + Vision Engine & 3 First-Class Third-Party CU Presets:** zero-install built-in `ComputerUseEngine` baseline (shipped in PR `#7`/`#12`) evolving in **Follow-Up PR C** into a shared lazy `stdio`-MCP proxy with 3 first-class built-in presets (**`Terminator`** on Windows, **`Peekaboo`** on macOS, **`CUA`** cross-platform background/sandbox) plus Custom `stdio` MCP — avoiding bespoke Rust/Swift accessibility daemons | Infra + Platform | `app/lib/infra/computer_use_engine.dart`, `app/lib/infra/cu_stdio_mcp_proxy.dart`, `app/lib/infra/cu_backend_presets.dart`, `app/lib/services/computer_use_service.dart` |
+| **Guided OS Permission & Elevated Access Wizard:** live OS readiness probes; **Windows Tier 1** (instant, zero-UAC non-admin apps) + **Tier 2** (auditable script installing locally signed `%ProgramFiles%\Polyglot\polyglot-cu-helper.exe` with `uiAccess="true"` to cross UIPI cleanly, auto-dispatched in PR `#12`); **macOS** TCC deep-links (`Accessibility`, `Screen Recording`), stale ad-hoc signature detector, and personal Keychain signing guide | Platform + Frontend | `app/lib/ui/features/settings/computer_use_settings_tab.dart`, `scripts/setup_windows_uiaccess.ps1` |
+| **Loopback `PolyglotComputerUseMcpServer` & Safety Controls:** normalized Computer Use MCP gateway for all ACP agents, native click-through active-screen border overlay (Win32 layered window / macOS `NSWindow`), per-app denylist, approval/XPIA controls, active-only OS-global kill-switch (`Ctrl+Alt+Shift+Esc` / `⌃⌥⇧Esc`), and physical mouse-move auto-pause | Infra + Native + UI | `app/lib/infra/polyglot_cu_mcp_server.dart`, `app/lib/infra/computer_use_safety.dart`, `app/windows/runner/flutter_window.cpp`, `app/macos/Runner/MainFlutterWindow.swift` |
 
 ---
 
