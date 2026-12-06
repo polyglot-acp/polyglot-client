@@ -1049,16 +1049,20 @@ void main() {
               accentId: 'supernova',
             ),
             home: Scaffold(
-              body: SingleChildScrollView(
-                child: ComputerUseSettingsTab(
-                  settingsService: settingsService,
-                  computerUseService: cuService,
+              body: ListenableBuilder(
+                listenable: cuService,
+                builder: (_, _) => SingleChildScrollView(
+                  child: ComputerUseSettingsTab(
+                    settingsService: settingsService,
+                    computerUseService: cuService,
+                  ),
                 ),
               ),
             ),
           ),
         );
         await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
 
         expect(find.text('Execution Engine & Presets'), findsOneWidget);
         expect(find.text('Terminator'), findsWidgets);
@@ -1567,16 +1571,20 @@ void main() {
               accentId: 'supernova',
             ),
             home: Scaffold(
-              body: SingleChildScrollView(
-                child: ComputerUseSettingsTab(
-                  settingsService: settingsService,
-                  computerUseService: cuService,
+              body: ListenableBuilder(
+                listenable: cuService,
+                builder: (_, _) => SingleChildScrollView(
+                  child: ComputerUseSettingsTab(
+                    settingsService: settingsService,
+                    computerUseService: cuService,
+                  ),
                 ),
               ),
             ),
           ),
         );
         await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
 
         // Default CUA mode is Sandbox.
         expect(find.text('CUA Connection Mode'), findsOneWidget);

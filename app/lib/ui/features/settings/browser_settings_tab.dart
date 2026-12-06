@@ -40,13 +40,16 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
     _cdpUrlController = TextEditingController(
       text: widget.settingsService.settings.cdpEndpointUrl,
     );
-    if (!widget.browserService.hasCheckedAvailability) {
-      unawaited(widget.browserService.checkAvailability());
-    }
-    if (widget.browserService.installations.isEmpty &&
-        !widget.browserService.isDiscoveringProfiles) {
-      unawaited(widget.browserService.discoverBrowserInstallations());
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (!widget.browserService.hasCheckedAvailability) {
+        unawaited(widget.browserService.checkAvailability());
+      }
+      if (widget.browserService.installations.isEmpty &&
+          !widget.browserService.isDiscoveringProfiles) {
+        unawaited(widget.browserService.discoverBrowserInstallations());
+      }
+    });
   }
 
   @override

@@ -63,13 +63,16 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
     _cuaDirectTokenController = TextEditingController(
       text: s.computerUseCuaDirectToken,
     );
-    if (widget.computerUseService.readiness == null &&
-        !widget.computerUseService.isChecking) {
-      unawaited(widget.computerUseService.refreshReadiness());
-    } else if (widget.computerUseService.detectedBackends.isEmpty &&
-        !widget.computerUseService.isDetectingBackends) {
-      unawaited(widget.computerUseService.refreshBackends());
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (widget.computerUseService.readiness == null &&
+          !widget.computerUseService.isChecking) {
+        unawaited(widget.computerUseService.refreshReadiness());
+      } else if (widget.computerUseService.detectedBackends.isEmpty &&
+          !widget.computerUseService.isDetectingBackends) {
+        unawaited(widget.computerUseService.refreshBackends());
+      }
+    });
   }
 
   @override
