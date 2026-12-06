@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:acp/acp.dart';
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -11,14 +13,20 @@ import '../../../agents/agent_adapter.dart';
 import '../../../agents/agent_profile.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
+import '../../../services/skills_registry.dart';
 import '../../../services/workspace_file_indexer.dart';
 import '../../../services/workspace_service.dart';
 import '../../../session/goal_format.dart';
+import '../../../session/slash_command_catalog.dart';
 import '../../design/aerospace_icons.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/provider_icon.dart';
+import '../preview/image_lightbox_dialog.dart';
+import '../transcript/markdown_view.dart';
+import 'composer_focus_dialog.dart';
 import 'composer_overlays.dart';
+import 'markdown_text_controller.dart';
 
 /// Aerospace Composer supporting Hero (empty state) and Docked (active
 /// transcript) presentations with:
@@ -64,6 +72,10 @@ final class ComposerBar extends StatefulWidget {
     this.isCollaborationPlanEnabled = false,
     this.onToggleCollaborationPlan,
     this.availableCommands = const [],
+    this.hubSkills = const [],
+    this.onUniversalCommand,
+    this.activeGoal,
+    this.onControlGoal,
     this.contextUsed = 0,
     this.contextSize = 0,
     this.onOpenUsage,
@@ -112,6 +124,10 @@ final class ComposerBar extends StatefulWidget {
   final ValueChanged<bool>? onToggleCollaborationPlan;
 
   final List<AvailableCommand> availableCommands;
+  final List<PolyglotSkill> hubSkills;
+  final void Function(String actionId, String args)? onUniversalCommand;
+  final GoalSnapshot? activeGoal;
+  final ValueChanged<String>? onControlGoal;
   final int contextUsed;
   final int contextSize;
   final VoidCallback? onOpenUsage;
@@ -123,6 +139,12 @@ final class ComposerBar extends StatefulWidget {
 }
 
 final class _ComposerBarState extends State<ComposerBar> {
+  final GlobalKey _composerBoxKey = GlobalKey();
+  final LayerLink _composerLayerLink = LayerLink();
+  final OverlayPortalController _popoverPortalController =
+      OverlayPortalController();
+  final FocusNode _previewFocusNode = FocusNode();
+
   final GlobalKey _attachKey = GlobalKey();
   final GlobalKey _workspaceKey = GlobalKey();
   final GlobalKey _modelKey = GlobalKey();
@@ -133,33 +155,65 @@ final class _ComposerBarState extends State<ComposerBar> {
   int _attCounter = 0;
   bool _focused = false;
 
-  // Floating `/` slash-command state
-  List<AvailableCommand> _filteredSlashCommands = const [];
+  // Floating grouped `/` slash-command state
+  SlashCommandCatalogResult _slashCatalog = const SlashCommandCatalogResult(
+    entries: [],
+    sections: [],
+  );
   int _slashSelectedIndex = 0;
+  String? _dismissedSlashToken;
+  UnsupportedCommandNotice? _unsupportedNotice;
 
-  // Active `/goal` autonomous mode pill (prevents bare `/goal` submission).
-  bool _goalMode = false;
+  // Active workflow mode pill (`/goal`, `/plan`, `/browser`, `/schedule`, etc.).
+  ComposerWorkflowMode? _activeWorkflowMode;
+
+  // Compact `Write | Preview` Markdown preview toggle for formatted drafts.
+  bool _markdownPreviewMode = false;
+  bool _focusDialogOpen = false;
+  late final ValueNotifier<bool> _isBusyNotifier = ValueNotifier<bool>(
+    widget.isBusy,
+  );
 
   // Floating `@` workspace context picker state
   String? _activeMentionQuery;
   int _mentionStartOffset = -1;
+  int? _dismissedMentionOffset;
+  String? _dismissedMentionToken;
   List<WorkspaceContextItem> _mentionMatches = const [];
   int _mentionSelectedIndex = 0;
   bool _mentionScanning = false;
   int _mentionSearchEpoch = 0;
 
-  bool get _hasSlashPopover => _filteredSlashCommands.isNotEmpty;
+  Size? _lastOverlayScreenSize;
+  bool _overlayRepositionScheduled = false;
+  bool _pendingPostFramePopoverUpdate = false;
+
+  bool get _hasSlashPopover => !_slashCatalog.isEmpty;
   bool get _hasMentionPopover => _activeMentionQuery != null;
-  bool get _supportsGoalCommand =>
-      widget.availableCommands.any((c) => c.name.toLowerCase() == 'goal') ||
-      (widget.availableCommands.isEmpty &&
-          widget.providerKind == AgentProviderKind.antigravity);
+  bool get _hasAnyPopover => _hasSlashPopover || _hasMentionPopover;
+  bool _supportsWorkflowMode(ComposerWorkflowMode mode) {
+    if (mode == ComposerWorkflowMode.plan) return true;
+    if (mode == ComposerWorkflowMode.goal) {
+      return widget.availableCommands.any(
+            (c) => c.name.toLowerCase() == 'goal',
+          ) ||
+          widget.providerKind == AgentProviderKind.antigravity ||
+          widget.providerKind == AgentProviderKind.codex ||
+          widget.providerKind == AgentProviderKind.grok;
+    }
+    return widget.availableCommands.any(
+          (c) => c.name.toLowerCase() == mode.slashName,
+        ) ||
+        (widget.availableCommands.isEmpty &&
+            widget.providerKind == AgentProviderKind.antigravity);
+  }
 
   @override
   void initState() {
     super.initState();
     _attachments.addAll(widget.initialAttachments);
     widget.focusNode.addListener(_onFocusChange);
+    _previewFocusNode.addListener(_onFocusChange);
     widget.controller.addListener(_onTextChange);
   }
 
@@ -174,48 +228,176 @@ final class _ComposerBarState extends State<ComposerBar> {
       oldWidget.controller.removeListener(_onTextChange);
       widget.controller.addListener(_onTextChange);
     }
-    if (_goalMode && !_supportsGoalCommand) {
-      _goalMode = false;
+    if (oldWidget.isBusy != widget.isBusy) {
+      final nextBusy = widget.isBusy;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _isBusyNotifier.value != nextBusy) {
+          _isBusyNotifier.value = nextBusy;
+        }
+      });
+    }
+    if (_activeWorkflowMode != null &&
+        !_supportsWorkflowMode(_activeWorkflowMode!)) {
+      _activeWorkflowMode = null;
+    }
+    if (oldWidget.agentId != widget.agentId ||
+        oldWidget.providerKind != widget.providerKind ||
+        oldWidget.agentName != widget.agentName ||
+        oldWidget.availableCommands != widget.availableCommands ||
+        oldWidget.hubSkills != widget.hubSkills ||
+        oldWidget.workspacePath != widget.workspacePath) {
+      _updateInlinePopovers(allowControllerMutation: false);
+      _syncPopoverOverlay();
     }
   }
 
   @override
   void dispose() {
     widget.focusNode.removeListener(_onFocusChange);
+    _previewFocusNode.removeListener(_onFocusChange);
+    _previewFocusNode.dispose();
+    _isBusyNotifier.dispose();
     widget.controller.removeListener(_onTextChange);
     super.dispose();
   }
 
   void _onFocusChange() {
-    if (mounted && _focused != widget.focusNode.hasFocus) {
-      setState(() => _focused = widget.focusNode.hasFocus);
+    final hasFocus = widget.focusNode.hasFocus || _previewFocusNode.hasFocus;
+    if (mounted && _focused != hasFocus) {
+      setState(() => _focused = hasFocus);
     }
   }
 
   void _onTextChange() {
+    if (_focusDialogOpen) return;
     _updateInlinePopovers();
     if (mounted) setState(() {});
+    _syncPopoverOverlay();
   }
 
-  void _updateInlinePopovers() {
+  void _syncPopoverOverlay() {
+    if (!mounted) return;
+    final shouldShow = _hasAnyPopover && !_focusDialogOpen;
+    if (_popoverPortalController.isShowing == shouldShow) return;
+    final phase = SchedulerBinding.instance.schedulerPhase;
+    if (phase == SchedulerPhase.idle ||
+        phase == SchedulerPhase.postFrameCallbacks) {
+      if (shouldShow) {
+        _popoverPortalController.show();
+      } else {
+        _popoverPortalController.hide();
+      }
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final wantShow = _hasAnyPopover && !_focusDialogOpen;
+      if (wantShow && !_popoverPortalController.isShowing) {
+        _popoverPortalController.show();
+      } else if (!wantShow && _popoverPortalController.isShowing) {
+        _popoverPortalController.hide();
+      }
+    });
+  }
+
+  void _schedulePostFramePopoverUpdate() {
+    if (_pendingPostFramePopoverUpdate) return;
+    _pendingPostFramePopoverUpdate = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _pendingPostFramePopoverUpdate = false;
+      if (!mounted) return;
+      setState(_updateInlinePopovers);
+      _syncPopoverOverlay();
+    });
+  }
+
+  void _scheduleOverlayReposition() {
+    if (_overlayRepositionScheduled) return;
+    _overlayRepositionScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _overlayRepositionScheduled = false;
+      if (mounted && _popoverPortalController.isShowing) {
+        setState(() {});
+      }
+    });
+  }
+
+  static String? _leadingSlashToken(String text) {
+    if (!text.startsWith('/')) return null;
+    final m = RegExp(r'^/[^\s]*').firstMatch(text);
+    return m?.group(0);
+  }
+
+  static String? _mentionTokenAt(String text, int atIndex) {
+    if (atIndex < 0 || atIndex >= text.length || text[atIndex] != '@') {
+      return null;
+    }
+    final m = RegExp(r'^@[^\s@]*').firstMatch(text.substring(atIndex));
+    return m?.group(0);
+  }
+
+  void _clearSlashState() {
+    _slashCatalog = const SlashCommandCatalogResult(entries: [], sections: []);
+    _slashSelectedIndex = 0;
+  }
+
+  void _updateInlinePopovers({bool allowControllerMutation = true}) {
+    if (_focusDialogOpen) return;
     final text = widget.controller.text;
-    // Automatically promote `/goal <...>` into the Goal Mode pill so the user
-    // gets clear autonomous-run feedback and cannot submit an empty `/goal`.
-    if (!_goalMode && _supportsGoalCommand) {
-      final goalMatch = RegExp(
-        r'^/goal\s+([\s\S]*)$',
-        caseSensitive: false,
+    // Automatically promote `/<workflow> <...>` into a crisp WorkflowModePill
+    // when the active provider supports that workflow mode (or cross-provider
+    // `/goal` & `/plan`).
+    if (_activeWorkflowMode == null && text.startsWith('/')) {
+      final wfMatch = RegExp(
+        r'^/([a-zA-Z0-9_-]+)\s+([\s\S]*)$',
       ).firstMatch(text);
-      if (goalMatch != null) {
-        final remainder = goalMatch.group(1) ?? '';
-        _goalMode = true;
-        _filteredSlashCommands = const [];
-        _clearMentionState();
-        widget.controller.value = TextEditingValue(
-          text: remainder,
-          selection: TextSelection.collapsed(offset: remainder.length),
-        );
-        return;
+      if (wfMatch != null) {
+        final mode = ComposerWorkflowMode.fromCommandName(wfMatch.group(1)!);
+        if (mode != null && _supportsWorkflowMode(mode)) {
+          if (!allowControllerMutation) {
+            _schedulePostFramePopoverUpdate();
+          } else {
+            final remainder = wfMatch.group(2) ?? '';
+            _activeWorkflowMode = mode;
+            _dismissedSlashToken = null;
+            _clearSlashState();
+            _unsupportedNotice = null;
+            _clearMentionState();
+            widget.controller.value = TextEditingValue(
+              text: remainder,
+              selection: TextSelection.collapsed(offset: remainder.length),
+            );
+            return;
+          }
+        }
+      }
+    }
+
+    // Detect unsupported provider-specific commands (e.g. `/browser` on Codex)
+    // to show a calm 1-click Switch Provider fallback banner (Figma 06A).
+    _unsupportedNotice = _activeWorkflowMode == null
+        ? SlashCommandCatalog.detectUnsupportedCommand(
+            rawInput: text,
+            providerKind: widget.providerKind,
+            currentProviderName: widget.agentName,
+            advertisedCommands: widget.availableCommands,
+            availableProfiles: widget.agentRegistry?.profiles ?? const [],
+          )
+        : null;
+
+    final currentSlashToken = _leadingSlashToken(text);
+    if (_dismissedSlashToken != null &&
+        currentSlashToken != _dismissedSlashToken) {
+      _dismissedSlashToken = null;
+    }
+    if (_dismissedMentionOffset != null) {
+      final currentDismissedMention = _mentionTokenAt(
+        text,
+        _dismissedMentionOffset!,
+      );
+      if (currentDismissedMention != _dismissedMentionToken) {
+        _dismissedMentionOffset = null;
+        _dismissedMentionToken = null;
       }
     }
 
@@ -225,28 +407,35 @@ final class _ComposerBarState extends State<ComposerBar> {
         : text.length;
     final beforeCursor = text.substring(0, cursor);
 
-    // 1. Check leading `/` slash command trigger
-    if (!_goalMode &&
+    // 1. Check leading `/` slash command trigger (always active via Polyglot
+    // Universal Commands & Skills Hub even before provider advertises commands!)
+    if (_activeWorkflowMode == null &&
         beforeCursor.startsWith('/') &&
         !beforeCursor.contains(' ') &&
-        !beforeCursor.contains('\n') &&
-        widget.availableCommands.isNotEmpty) {
-      final q = beforeCursor.substring(1).toLowerCase();
-      final matches = widget.availableCommands
-          .where(
-            (c) =>
-                q.isEmpty ||
-                c.name.toLowerCase().contains(q) ||
-                c.description.toLowerCase().contains(q),
-          )
-          .take(30)
-          .toList(growable: false);
-      _filteredSlashCommands = matches;
-      if (_slashSelectedIndex >= matches.length) _slashSelectedIndex = 0;
+        !beforeCursor.contains('\n')) {
+      if (_dismissedSlashToken != null &&
+          currentSlashToken == _dismissedSlashToken) {
+        _clearSlashState();
+        _clearMentionState();
+        return;
+      }
+      final q = beforeCursor.substring(1);
+      final nextCatalog = SlashCommandCatalog.build(
+        query: q,
+        providerKind: widget.providerKind,
+        providerName: widget.agentName,
+        advertisedCommands: widget.availableCommands,
+        hubSkills: widget.hubSkills,
+        hasActiveSession: !widget.heroMode,
+      );
+      _slashCatalog = nextCatalog;
+      if (_slashSelectedIndex >= nextCatalog.entries.length) {
+        _slashSelectedIndex = 0;
+      }
       _clearMentionState();
       return;
     }
-    _filteredSlashCommands = const [];
+    _clearSlashState();
 
     // 2. Check `@` workspace mention trigger
     final ws = widget.workspacePath;
@@ -255,6 +444,11 @@ final class _ComposerBarState extends State<ComposerBar> {
       if (atMatch != null) {
         final query = atMatch.group(1) ?? '';
         final atIndex = beforeCursor.lastIndexOf('@');
+        if (_dismissedMentionOffset == atIndex &&
+            _mentionTokenAt(text, atIndex) == _dismissedMentionToken) {
+          _clearMentionState();
+          return;
+        }
         if (_activeMentionQuery != query || _mentionStartOffset != atIndex) {
           _activeMentionQuery = query;
           _mentionStartOffset = atIndex;
@@ -292,22 +486,56 @@ final class _ComposerBarState extends State<ComposerBar> {
     });
   }
 
-  void _applySlashCommand(AvailableCommand cmd) {
-    if (cmd.name.toLowerCase() == 'goal') {
+  void _applySlashCommand(SlashCommandEntry entry) {
+    // 1. Polyglot Universal client actions execute directly (except `/switch`
+    // which opens the unified model/provider picker right away).
+    final universalId = entry.universalActionId;
+    if (universalId != null) {
+      if (universalId == 'switch' && widget.isBusy) {
+        widget.focusNode.requestFocus();
+        return;
+      }
+      _dismissedSlashToken = null;
+      widget.controller.clear();
+      setState(_clearSlashState);
+      _syncPopoverOverlay();
+      if (universalId == 'switch') {
+        unawaited(_showModelMenu());
+      } else {
+        widget.onUniversalCommand?.call(universalId, '');
+      }
+      widget.focusNode.requestFocus();
+      return;
+    }
+
+    // 2. First-class workflow mode pills (`/goal`, `/plan`, `/browser`, ...).
+    final wfMode = entry.workflowMode;
+    if (wfMode != null && _supportsWorkflowMode(wfMode)) {
+      _dismissedSlashToken = null;
       setState(() {
-        _goalMode = true;
-        _filteredSlashCommands = const [];
+        _activeWorkflowMode = wfMode;
+        _clearSlashState();
+        _unsupportedNotice = null;
       });
+      _syncPopoverOverlay();
       widget.controller.clear();
       widget.focusNode.requestFocus();
       return;
     }
-    final inserted = '/${cmd.name} ';
+
+    // 3. Standard provider command or Skills Hub command: preserve native
+    // advertised names (such as Codex's `$skill` prefix) when present.
+    _dismissedSlashToken = null;
+    final commandToken = entry.advertisedCommand != null
+        ? entry.advertisedCommand!.name.trim()
+        : entry.name;
+    final inserted = '/$commandToken ';
     widget.controller.value = TextEditingValue(
       text: inserted,
       selection: TextSelection.collapsed(offset: inserted.length),
     );
-    _filteredSlashCommands = const [];
+    setState(_clearSlashState);
+    _syncPopoverOverlay();
     widget.focusNode.requestFocus();
   }
 
@@ -344,71 +572,195 @@ final class _ComposerBarState extends State<ComposerBar> {
               ),
       );
     }
+    _dismissedMentionOffset = null;
+    _dismissedMentionToken = null;
     _clearMentionState();
     setState(() {});
+    _syncPopoverOverlay();
     widget.focusNode.requestFocus();
+  }
+
+  void _openAttachmentPreview(ComposerAttachment att) {
+    if (att.kind == ComposerAttachmentKind.image) {
+      final images = _attachments
+          .where((a) => a.kind == ComposerAttachmentKind.image)
+          .toList(growable: false);
+      final initial = images.indexWhere((a) => a.id == att.id);
+      unawaited(
+        ImageLightboxDialog.show(
+          context,
+          items: [
+            for (final img in images)
+              LightboxImageItem(
+                displayName: img.displayName,
+                path: img.path,
+                bytes: img.bytes,
+              ),
+          ],
+          initialIndex: initial < 0 ? 0 : initial,
+          workspacePath: widget.workspacePath,
+        ),
+      );
+    }
   }
 
   void _removeAttachment(String id) {
     setState(() => _attachments.removeWhere((a) => a.id == id));
   }
 
+  Future<void> _openFocusMode() async {
+    if (_focusDialogOpen || !mounted) return;
+
+    // Hide any open `/` or `@` OverlayPortal popover before opening Focused
+    // Mode so popovers never float over the modal dialog.
+    _clearSlashState();
+    _clearMentionState();
+    if (_popoverPortalController.isShowing) {
+      _popoverPortalController.hide();
+    }
+    setState(() => _focusDialogOpen = true);
+
+    var submitted = false;
+    try {
+      submitted = await ComposerFocusDialog.show(
+        context,
+        controller: widget.controller,
+        agentName: widget.agentName,
+        providerKind: widget.providerKind,
+        modelLabel: widget.modelLabel ?? widget.modelConfigOption?.currentLabel,
+        workspacePath: widget.workspacePath,
+        attachments: _attachments,
+        onRemoveAttachment: _removeAttachment,
+        onTapAttachment: _openAttachmentPreview,
+        activeWorkflowMode: _activeWorkflowMode,
+        onClearWorkflowMode: () {
+          if (mounted) {
+            setState(() => _activeWorkflowMode = null);
+          }
+        },
+        isBusy: widget.isBusy,
+        isBusyListenable: _isBusyNotifier,
+        initialPreviewActive: _markdownPreviewMode,
+        onSubmit: () {
+          _focusDialogOpen = false;
+          _submitIfReady();
+        },
+        onStop: widget.onStop,
+      );
+    } finally {
+      _focusDialogOpen = false;
+    }
+
+    if (!mounted) return;
+    setState(() {});
+    if (!submitted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (_markdownPreviewMode) {
+          _previewFocusNode.requestFocus();
+        } else {
+          widget.focusNode.requestFocus();
+        }
+      });
+    }
+  }
+
   void _submitIfReady() {
     if (widget.isBusy) return;
     final rawText = widget.controller.text.trim();
-    if (rawText.isEmpty && _attachments.isEmpty) return;
-
-    // Intercept bare `/goal` (no task specified) and enter Goal mode cleanly
-    // instead of firing a doomed turn that returns GOAL_CANCELLED.
-    if (!_goalMode &&
-        _supportsGoalCommand &&
-        GoalPromptFormat.isBareGoalCommand(rawText) &&
-        _attachments.isEmpty) {
-      setState(() {
-        _goalMode = true;
-        _filteredSlashCommands = const [];
-      });
-      widget.controller.clear();
-      widget.focusNode.requestFocus();
+    if (rawText.isEmpty && _attachments.isEmpty) {
+      // Bare Plan mode pill with Enter toggles Plan mode immediately!
+      if (_activeWorkflowMode == ComposerWorkflowMode.plan) {
+        setState(() => _activeWorkflowMode = null);
+        widget.onSubmit('/plan', const []);
+      }
       return;
     }
 
-    // Intercept other bare argument-requiring slash commands (e.g. `/browser`)
-    // and add a trailing space so the user can type the task.
-    if (!_goalMode && _attachments.isEmpty && rawText.startsWith('/')) {
-      final bareCmd = rawText.substring(1);
-      if (!bareCmd.contains(' ') &&
-          !bareCmd.contains('\n') &&
-          GoalPromptFormat.commandRequiresArgument(bareCmd)) {
-        final next = '/$bareCmd ';
-        widget.controller.value = TextEditingValue(
-          text: next,
-          selection: TextSelection.collapsed(offset: next.length),
-        );
-        setState(() => _filteredSlashCommands = const []);
-        widget.focusNode.requestFocus();
-        return;
+    // Intercept Polyglot Universal slash commands typed manually (`/fork`,
+    // `/usage`, `/changes`, `/switch`, `/new`).
+    if (_activeWorkflowMode == null && rawText.startsWith('/')) {
+      final parsed = SlashCommandCatalog.parseLeadingSlash(rawText);
+      if (parsed != null) {
+        final lower = parsed.command.toLowerCase();
+        if (lower == 'fork' ||
+            lower == 'usage' ||
+            lower == 'changes' ||
+            lower == 'switch' ||
+            lower == 'new') {
+          widget.controller.clear();
+          setState(() {
+            _clearSlashState();
+            _unsupportedNotice = null;
+          });
+          if (lower == 'switch' && parsed.args.isEmpty) {
+            unawaited(_showModelMenu());
+          } else {
+            widget.onUniversalCommand?.call(lower, parsed.args);
+          }
+          widget.focusNode.requestFocus();
+          return;
+        }
+        // Promote bare workflow commands like `/goal` or `/browser` into their
+        // mode pill so the user can type a task cleanly without error turns.
+        if (parsed.args.isEmpty && _attachments.isEmpty) {
+          final mode = ComposerWorkflowMode.fromCommandName(lower);
+          if (mode != null &&
+              mode.requiresArgument &&
+              _supportsWorkflowMode(mode)) {
+            setState(() {
+              _activeWorkflowMode = mode;
+              _clearSlashState();
+              _unsupportedNotice = null;
+            });
+            widget.controller.clear();
+            widget.focusNode.requestFocus();
+            return;
+          }
+          if (GoalPromptFormat.commandRequiresArgument(lower)) {
+            final next = '/$lower ';
+            widget.controller.value = TextEditingValue(
+              text: next,
+              selection: TextSelection.collapsed(offset: next.length),
+            );
+            setState(_clearSlashState);
+            widget.focusNode.requestFocus();
+            return;
+          }
+        }
       }
     }
 
-    final text = _goalMode
-        ? (rawText.toLowerCase().startsWith('/goal ')
-              ? rawText
-              : (rawText.isEmpty ? '/goal' : '/goal $rawText'))
-        : rawText;
-    if (_goalMode && rawText.isEmpty) {
+    final activeMode = _activeWorkflowMode;
+    if (activeMode != null &&
+        activeMode.requiresArgument &&
+        rawText.isEmpty) {
       widget.focusNode.requestFocus();
       return;
     }
 
+    final text = activeMode != null
+        ? (rawText.toLowerCase().startsWith('/${activeMode.slashName} ')
+              ? rawText
+              : (rawText.isEmpty
+                    ? '/${activeMode.slashName}'
+                    : '/${activeMode.slashName} $rawText'))
+        : rawText;
+
     final snapshot = List<ComposerAttachment>.unmodifiable(_attachments);
+    _dismissedSlashToken = null;
+    _dismissedMentionOffset = null;
+    _dismissedMentionToken = null;
     widget.controller.clear();
     setState(() {
-      _goalMode = false;
+      _activeWorkflowMode = null;
+      _markdownPreviewMode = false;
+      _unsupportedNotice = null;
       _attachments.clear();
-      _filteredSlashCommands = const [];
+      _clearSlashState();
       _clearMentionState();
     });
+    _syncPopoverOverlay();
     widget.onSubmit(text, snapshot);
   }
 
@@ -420,37 +772,50 @@ final class _ComposerBarState extends State<ComposerBar> {
     // Popover keyboard navigation (↑ / ↓ / Enter / Tab / Esc).
     // Arrow keys accept KeyRepeatEvent so holding ↑/↓ scrolls continuously.
     if (_hasSlashPopover) {
+      final count = _slashCatalog.entries.length;
       if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-        setState(
-          () => _slashSelectedIndex =
-              (_slashSelectedIndex + 1) % _filteredSlashCommands.length,
-        );
+        setState(() => _slashSelectedIndex = (_slashSelectedIndex + 1) % count);
         return KeyEventResult.handled;
       }
       if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
         setState(
-          () => _slashSelectedIndex =
-              (_slashSelectedIndex - 1 + _filteredSlashCommands.length) %
-              _filteredSlashCommands.length,
+          () => _slashSelectedIndex = (_slashSelectedIndex - 1 + count) % count,
         );
         return KeyEventResult.handled;
       }
       if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
-        setState(() => _filteredSlashCommands = const []);
+        final dismissedToken = _leadingSlashToken(widget.controller.text);
+        setState(() {
+          _dismissedSlashToken = dismissedToken;
+          _clearSlashState();
+        });
+        _syncPopoverOverlay();
         return KeyEventResult.handled;
       }
       if (isKeyDown &&
           (event.logicalKey == LogicalKeyboardKey.tab ||
               event.logicalKey == LogicalKeyboardKey.enter ||
               event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
-        _applySlashCommand(_filteredSlashCommands[_slashSelectedIndex]);
+        _applySlashCommand(_slashCatalog.entries[_slashSelectedIndex]);
         return KeyEventResult.handled;
       }
     }
 
     if (_hasMentionPopover) {
       if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
-        setState(_clearMentionState);
+        final dismissedOffset = _mentionStartOffset;
+        final dismissedToken = _mentionTokenAt(
+          widget.controller.text,
+          dismissedOffset,
+        );
+        setState(() {
+          _dismissedMentionOffset = dismissedOffset >= 0
+              ? dismissedOffset
+              : null;
+          _dismissedMentionToken = dismissedToken;
+          _clearMentionState();
+        });
+        _syncPopoverOverlay();
         return KeyEventResult.handled;
       }
       if (_mentionMatches.isNotEmpty) {
@@ -481,12 +846,43 @@ final class _ComposerBarState extends State<ComposerBar> {
 
     if (!isKeyDown) return KeyEventResult.ignored;
 
-    // Exit Goal mode cleanly on Backspace or Esc when the input is empty.
-    if (_goalMode &&
+    // Desktop Markdown formatting shortcuts (Ctrl/Cmd+B/I/E, Ctrl/Cmd+Shift+K)
+    final primaryDown = Platform.isMacOS
+        ? HardwareKeyboard.instance.isMetaPressed
+        : HardwareKeyboard.instance.isControlPressed;
+    if (primaryDown && !HardwareKeyboard.instance.isAltPressed) {
+      final shift = HardwareKeyboard.instance.isShiftPressed;
+      if (!shift && event.logicalKey == LogicalKeyboardKey.keyB) {
+        if (widget.controller.text.isEmpty) {
+          return KeyEventResult.ignored;
+        }
+        MarkdownInputActions.wrapSelection(widget.controller, '**', '**');
+        return KeyEventResult.handled;
+      }
+      if (!shift && event.logicalKey == LogicalKeyboardKey.keyI) {
+        MarkdownInputActions.wrapSelection(widget.controller, '*', '*');
+        return KeyEventResult.handled;
+      }
+      if (!shift && event.logicalKey == LogicalKeyboardKey.keyE) {
+        MarkdownInputActions.wrapSelection(widget.controller, '`', '`');
+        return KeyEventResult.handled;
+      }
+      if (shift && event.logicalKey == LogicalKeyboardKey.keyE) {
+        unawaited(_openFocusMode());
+        return KeyEventResult.handled;
+      }
+      if (shift && event.logicalKey == LogicalKeyboardKey.keyK) {
+        unawaited(MarkdownInputActions.insertLink(widget.controller));
+        return KeyEventResult.handled;
+      }
+    }
+
+    // Exit active Workflow mode cleanly on Backspace or Esc when input is empty.
+    if (_activeWorkflowMode != null &&
         widget.controller.text.isEmpty &&
         (event.logicalKey == LogicalKeyboardKey.backspace ||
             event.logicalKey == LogicalKeyboardKey.escape)) {
-      setState(() => _goalMode = false);
+      setState(() => _activeWorkflowMode = null);
       return KeyEventResult.handled;
     }
 
@@ -507,6 +903,9 @@ final class _ComposerBarState extends State<ComposerBar> {
     }
 
     if (HardwareKeyboard.instance.isShiftPressed) {
+      if (MarkdownInputActions.handleSmartNewline(widget.controller)) {
+        return KeyEventResult.handled;
+      }
       return KeyEventResult.ignored;
     }
 
@@ -518,6 +917,43 @@ final class _ComposerBarState extends State<ComposerBar> {
 
     _submitIfReady();
     return KeyEventResult.handled;
+  }
+
+  KeyEventResult _handlePreviewKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final primaryDown = Platform.isMacOS
+        ? HardwareKeyboard.instance.isMetaPressed
+        : HardwareKeyboard.instance.isControlPressed;
+    if (primaryDown &&
+        !HardwareKeyboard.instance.isAltPressed &&
+        HardwareKeyboard.instance.isShiftPressed &&
+        event.logicalKey == LogicalKeyboardKey.keyE) {
+      unawaited(_openFocusMode());
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      setState(() => _markdownPreviewMode = false);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.focusNode.requestFocus();
+      });
+      return KeyEventResult.handled;
+    }
+    final isEnter =
+        event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (isEnter &&
+        !HardwareKeyboard.instance.isShiftPressed &&
+        !HardwareKeyboard.instance.isControlPressed &&
+        !HardwareKeyboard.instance.isMetaPressed) {
+      if (widget.hasPendingPermission &&
+          widget.controller.text.trim().isEmpty &&
+          _attachments.isEmpty) {
+        return KeyEventResult.ignored;
+      }
+      _submitIfReady();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   Future<void> _showAttachMenu() async {
@@ -897,6 +1333,7 @@ final class _ComposerBarState extends State<ComposerBar> {
   /// Unified Provider + Model Picker grouped cleanly by provider
   /// (`Antigravity`, `Codex`, Custom ACP) with official provider SVGs!
   Future<void> _showModelMenu() async {
+    if (widget.isBusy) return;
     final renderBox =
         _modelKey.currentContext?.findRenderObject() as RenderBox?;
     if (renderBox == null) return;
@@ -1522,9 +1959,11 @@ final class _ComposerBarState extends State<ComposerBar> {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final isDark = context.isDark;
+    final activeMode = _activeWorkflowMode;
     final canSend =
-        (_goalMode
-            ? widget.controller.text.trim().isNotEmpty
+        (activeMode != null
+            ? (!activeMode.requiresArgument ||
+                  widget.controller.text.trim().isNotEmpty)
             : (widget.controller.text.trim().isNotEmpty ||
                   _attachments.isNotEmpty)) &&
         !widget.isBusy;
@@ -1610,14 +2049,19 @@ final class _ComposerBarState extends State<ComposerBar> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (_goalMode) _buildGoalModePill(colors),
+              if (_activeWorkflowMode != null)
+                _buildWorkflowModePill(colors, _activeWorkflowMode!),
               if (_attachments.isNotEmpty)
                 ComposerAttachmentStrip(
                   attachments: _attachments,
+                  onTapAttachment: _openAttachmentPreview,
                   onRemove: _removeAttachment,
                 ),
               if (widget.heroMode) ...[
-                _buildTextField(colors, minLines: 2, maxLines: 7),
+                if (_markdownPreviewMode)
+                  _buildMarkdownDraftPreview(colors, minHeight: 54, maxHeight: 180)
+                else
+                  _buildTextField(colors, minLines: 2, maxLines: 7),
                 const SizedBox(height: 16),
                 Row(
                   children: [
@@ -1627,8 +2071,10 @@ final class _ComposerBarState extends State<ComposerBar> {
                         runSpacing: 4,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          _buildAttachPlusButton(colors),
-                          const SizedBox(width: 6),
+                          Padding(
+                            padding: const EdgeInsets.only(right: 4),
+                            child: _buildAttachPlusButton(colors),
+                          ),
                           _buildUnifiedModelControl(colors),
                           if (hasThoughtLevel) ...[
                             _MicroDot(color: colors.textMuted),
@@ -1638,11 +2084,16 @@ final class _ComposerBarState extends State<ComposerBar> {
                             _MicroDot(color: colors.textMuted),
                             _buildInlineModeControl(colors),
                           ],
+                          if (_markdownPreviewMode ||
+                              MarkdownInputActions.containsMarkdownSyntax(
+                                widget.controller.text,
+                              ))
+                            _buildMarkdownPreviewToggle(colors),
+                          _buildFocusModeButton(colors),
+                          _buildHeroWorkspaceChip(colors),
                         ],
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    _buildHeroWorkspaceChip(colors),
                     const SizedBox(width: 8),
                     _buildActionButton(colors, canSend: canSend),
                   ],
@@ -1654,11 +2105,17 @@ final class _ComposerBarState extends State<ComposerBar> {
                     Expanded(
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: _buildTextField(
-                          colors,
-                          minLines: 1,
-                          maxLines: 6,
-                        ),
+                        child: _markdownPreviewMode
+                            ? _buildMarkdownDraftPreview(
+                                colors,
+                                minHeight: 28,
+                                maxHeight: 160,
+                              )
+                            : _buildTextField(
+                                colors,
+                                minLines: 1,
+                                maxLines: 6,
+                              ),
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -1666,32 +2123,31 @@ final class _ComposerBarState extends State<ComposerBar> {
                   ],
                 ),
                 const SizedBox(height: 6),
-                Row(
+                Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Expanded(
-                      child: Wrap(
-                        spacing: 4,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          _buildAttachPlusButton(colors),
-                          const SizedBox(width: 6),
-                          _buildUnifiedModelControl(colors),
-                          if (hasThoughtLevel) ...[
-                            _MicroDot(color: colors.textMuted),
-                            _buildInlineEffortControl(colors),
-                          ],
-                          if (hasModes) ...[
-                            _MicroDot(color: colors.textMuted),
-                            _buildInlineModeControl(colors),
-                          ],
-                        ],
-                      ),
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: _buildAttachPlusButton(colors),
                     ),
-                    if (widget.contextSize > 0) ...[
-                      const SizedBox(width: 10),
-                      _buildContextRingMeter(colors),
+                    _buildUnifiedModelControl(colors),
+                    if (hasThoughtLevel) ...[
+                      _MicroDot(color: colors.textMuted),
+                      _buildInlineEffortControl(colors),
                     ],
+                    if (hasModes) ...[
+                      _MicroDot(color: colors.textMuted),
+                      _buildInlineModeControl(colors),
+                    ],
+                    if (_markdownPreviewMode ||
+                        MarkdownInputActions.containsMarkdownSyntax(
+                          widget.controller.text,
+                        ))
+                      _buildMarkdownPreviewToggle(colors),
+                    _buildFocusModeButton(colors),
+                    if (widget.contextSize > 0) _buildContextRingMeter(colors),
                   ],
                 ),
               ],
@@ -1701,28 +2157,155 @@ final class _ComposerBarState extends State<ComposerBar> {
       ],
     );
 
+    final trimmedInput = widget.controller.text.trimLeft();
+    final hasWhitespaceAfterSlashCmd = RegExp(
+      r'^/[a-zA-Z0-9_-]+\s',
+    ).hasMatch(trimmedInput);
+    final showUnsupportedBanner =
+        _unsupportedNotice != null &&
+        widget.onSwitchProviderModel != null &&
+        !_hasSlashPopover &&
+        (hasWhitespaceAfterSlashCmd || _slashCatalog.isEmpty);
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (_hasSlashPopover)
-          SlashCommandPopover(
-            commands: _filteredSlashCommands,
+        if (!widget.heroMode &&
+            widget.activeGoal != null &&
+            widget.activeGoal!.status != GoalStatus.idle &&
+            widget.onControlGoal != null)
+          ActiveGoalControlStrip(
+            goal: widget.activeGoal!,
+            onAction: widget.onControlGoal!,
+          ),
+        if (showUnsupportedBanner)
+          UnsupportedCommandBanner(
+            notice: _unsupportedNotice!,
+            onSwitchProvider: () {
+              final targetAgentId = _unsupportedNotice!.suggestedAgentId;
+              setState(() => _unsupportedNotice = null);
+              widget.onSwitchProviderModel?.call(targetAgentId, null);
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!mounted) return;
+                if (widget.agentId == targetAgentId) {
+                  setState(_updateInlinePopovers);
+                  _syncPopoverOverlay();
+                }
+              });
+              widget.focusNode.requestFocus();
+            },
+          ),
+        OverlayPortal(
+          controller: _popoverPortalController,
+          overlayChildBuilder: _buildPopoverOverlay,
+          child: CompositedTransformTarget(
+            key: _composerBoxKey,
+            link: _composerLayerLink,
+            child: SizedBox(width: double.infinity, child: composerBox),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPopoverOverlay(BuildContext overlayContext) {
+    if (!_hasAnyPopover) return const SizedBox.shrink();
+
+    final mqSize = MediaQuery.sizeOf(overlayContext);
+    final overlayBox =
+        Overlay.maybeOf(overlayContext)?.context.findRenderObject()
+            as RenderBox?;
+    final screenSize = (overlayBox != null && overlayBox.hasSize)
+        ? overlayBox.size
+        : mqSize;
+
+    if (_lastOverlayScreenSize != screenSize) {
+      _lastOverlayScreenSize = screenSize;
+      _scheduleOverlayReposition();
+    }
+
+    final composerRenderBox =
+        _composerBoxKey.currentContext?.findRenderObject() as RenderBox?;
+    if (composerRenderBox == null ||
+        !composerRenderBox.hasSize ||
+        !composerRenderBox.attached) {
+      _scheduleOverlayReposition();
+      return const SizedBox.shrink();
+    }
+
+    final targetTopLeft = composerRenderBox.localToGlobal(
+      Offset.zero,
+      ancestor: overlayBox,
+    );
+    final targetSize = composerRenderBox.size;
+
+    const topMargin = 48.0;
+    const bottomMargin = 12.0;
+    const gap = 8.0;
+    final spaceAbove = targetTopLeft.dy - topMargin - gap;
+    final spaceBelow =
+        screenSize.height -
+        (targetTopLeft.dy + targetSize.height) -
+        bottomMargin -
+        gap;
+    final openBelow =
+        (widget.heroMode && spaceAbove < 180.0 && spaceBelow > spaceAbove) ||
+        (spaceAbove < 140.0 && spaceBelow > spaceAbove);
+    final availableHeight = openBelow ? spaceBelow : spaceAbove;
+    final maxAllowedHeight = _hasSlashPopover ? 380.0 : 248.0;
+    final maxHeight = availableHeight.clamp(140.0, maxAllowedHeight);
+
+    final rightSpace = (screenSize.width - targetTopLeft.dx - 12.0).clamp(
+      180.0,
+      screenSize.width,
+    );
+    final maxAllowedWidth = _hasSlashPopover ? 560.0 : 540.0;
+    final popoverWidth = math
+        .min(targetSize.width, math.min(rightSpace, maxAllowedWidth))
+        .clamp(180.0, maxAllowedWidth);
+
+    final Widget popoverChild = _hasSlashPopover
+        ? SlashCommandPopover(
+            catalog: _slashCatalog,
             selectedIndex: _slashSelectedIndex,
             providerKind: widget.providerKind,
             providerName: widget.agentName,
             onSelect: _applySlashCommand,
+            maxHeight: maxHeight,
+            margin: EdgeInsets.zero,
+            shadowBelow: openBelow,
           )
-        else if (_hasMentionPopover)
-          WorkspaceMentionPopover(
+        : WorkspaceMentionPopover(
             query: _activeMentionQuery!,
             items: _mentionMatches,
             selectedIndex: _mentionSelectedIndex,
             isLoading: _mentionScanning,
             onSelect: _applyMentionItem,
+            maxHeight: maxHeight,
+            margin: EdgeInsets.zero,
+            shadowBelow: openBelow,
+          );
+
+    return Align(
+      alignment: Alignment.topLeft,
+      child: CompositedTransformFollower(
+        link: _composerLayerLink,
+        showWhenUnlinked: false,
+        targetAnchor: openBelow ? Alignment.bottomLeft : Alignment.topLeft,
+        followerAnchor: openBelow ? Alignment.topLeft : Alignment.bottomLeft,
+        offset: Offset(0, openBelow ? gap : -gap),
+        child: Material(
+          color: Colors.transparent,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: popoverWidth,
+              maxHeight: maxHeight,
+            ),
+            child: popoverChild,
           ),
-        SizedBox(width: double.infinity, child: composerBox),
-      ],
+        ),
+      ),
     );
   }
 
@@ -1751,8 +2334,8 @@ final class _ComposerBarState extends State<ComposerBar> {
             ? 'Agent is awaiting permission…'
             : (widget.isBusy
                   ? 'Agent is responding…'
-                  : (_goalMode
-                        ? 'Describe the goal to run autonomously until complete…'
+                  : (_activeWorkflowMode != null
+                        ? _activeWorkflowMode!.hintText
                         : (widget.heroMode
                               ? 'Describe a feature, inspect a repo, or start a conversation…'
                               : 'Follow up with ${widget.agentName}… (/ commands, @ files)'))),
@@ -1764,73 +2347,192 @@ final class _ComposerBarState extends State<ComposerBar> {
     ),
   );
 
-  Widget _buildGoalModePill(PolyglotColors colors) => Padding(
-    padding: const EdgeInsets.only(bottom: 7),
-    child: Align(
-      alignment: Alignment.centerLeft,
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(8, 3.5, 6, 3.5),
-        decoration: BoxDecoration(
-          color: colors.bgAccentSubtle,
-          borderRadius: BorderRadius.circular(7),
+  Widget _buildFocusModeButton(PolyglotColors colors) {
+    final text = widget.controller.text;
+    final isLongDraft = text.length >= 220 || '\n'.allMatches(text).length >= 3;
+    final tooltip = Platform.isMacOS
+        ? 'Focus mode — expand & live preview (⌘⇧E)'
+        : 'Focus mode — expand & live preview (Ctrl+Shift+E)';
+    return Semantics(
+      button: true,
+      label: 'Focus mode',
+      child: _GhostInlineTrigger(
+        onTap: _openFocusMode,
+        tooltip: tooltip,
+        restingBackground: _focusDialogOpen
+            ? colors.bgAccentSubtle
+            : (isLongDraft ? colors.bgHover.withValues(alpha: 0.72) : null),
+        padding: const EdgeInsets.all(5),
+        child: Icon(
+          Icons.open_in_full_rounded,
+          size: 13.5,
+          color: _focusDialogOpen
+              ? colors.accentPrimary
+              : (isLongDraft ? colors.textPrimary : colors.textSecondary),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.flag_outlined,
-              size: 13,
-              color: colors.accentPrimary,
-            ),
-            const SizedBox(width: 5),
-            Text(
-              'Goal mode',
-              style: PolyglotTypography.uiLabel(
-                colors.accentPrimary,
-                size: 11,
-                weight: FontWeight.w600,
+      ),
+    );
+  }
+
+  Widget _buildMarkdownPreviewToggle(PolyglotColors colors) => Tooltip(
+    message: _markdownPreviewMode
+        ? 'Return to Markdown editor'
+        : 'Preview formatted Markdown (LaTeX, Mermaid, code)',
+    child: MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          setState(() => _markdownPreviewMode = !_markdownPreviewMode);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            if (_markdownPreviewMode) {
+              _previewFocusNode.requestFocus();
+            } else {
+              widget.focusNode.requestFocus();
+            }
+          });
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+          decoration: BoxDecoration(
+            color: _markdownPreviewMode
+                ? colors.bgAccentSubtle
+                : colors.bgHover.withValues(alpha: 0.7),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                _markdownPreviewMode ? PolyglotIcons.edit : PolyglotIcons.read,
+                size: 12,
+                color: _markdownPreviewMode
+                    ? colors.accentPrimary
+                    : colors.textSecondary,
               ),
-            ),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                'Runs autonomously until complete',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+              const SizedBox(width: 4),
+              Text(
+                _markdownPreviewMode ? 'Write' : 'Preview',
                 style: PolyglotTypography.uiLabel(
-                  colors.textSecondary,
+                  _markdownPreviewMode
+                      ? colors.accentPrimary
+                      : colors.textSecondary,
                   size: 11,
-                  weight: FontWeight.w400,
+                  weight: FontWeight.w500,
                 ),
               ),
-            ),
-            const SizedBox(width: 6),
-            Tooltip(
-              message: 'Exit Goal mode (Esc)',
-              child: MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {
-                    setState(() => _goalMode = false);
-                    widget.focusNode.requestFocus();
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.all(2),
-                    child: Icon(
-                      PolyglotIcons.close,
-                      size: 12,
-                      color: colors.textMuted,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     ),
   );
+
+  Widget _buildMarkdownDraftPreview(
+    PolyglotColors colors, {
+    required double minHeight,
+    required double maxHeight,
+  }) => Focus(
+    focusNode: _previewFocusNode,
+    onKeyEvent: _handlePreviewKeyEvent,
+    child: GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onTap: _previewFocusNode.requestFocus,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: minHeight, maxHeight: maxHeight),
+        child: SingleChildScrollView(
+          child: widget.controller.text.trim().isEmpty
+              ? Text(
+                  'Nothing to preview yet.',
+                  style: PolyglotTypography.body(colors.textMuted, size: 13.5),
+                )
+              : PolyglotMarkdownView(
+                  data: widget.controller.text,
+                  workspacePath: widget.workspacePath,
+                  selectable: false,
+                ),
+        ),
+      ),
+    ),
+  );
+
+  Widget _buildWorkflowModePill(
+    PolyglotColors colors,
+    ComposerWorkflowMode mode,
+  ) {
+    final icon = switch (mode) {
+      ComposerWorkflowMode.goal => Icons.flag_outlined,
+      ComposerWorkflowMode.plan => PolyglotIcons.plan,
+      ComposerWorkflowMode.browser => Icons.language_rounded,
+      ComposerWorkflowMode.schedule => Icons.schedule_rounded,
+      ComposerWorkflowMode.teamwork => Icons.groups_outlined,
+      ComposerWorkflowMode.boost => PolyglotIcons.spark,
+    };
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 7),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(8, 3.5, 6, 3.5),
+          decoration: BoxDecoration(
+            color: colors.bgAccentSubtle,
+            borderRadius: BorderRadius.circular(7),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 13, color: colors.accentPrimary),
+              const SizedBox(width: 5),
+              Text(
+                mode.label,
+                style: PolyglotTypography.uiLabel(
+                  colors.accentPrimary,
+                  size: 11,
+                  weight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  mode.subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    colors.textSecondary,
+                    size: 11,
+                    weight: FontWeight.w400,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Tooltip(
+                message: 'Exit ${mode.label} (Esc)',
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      setState(() => _activeWorkflowMode = null);
+                      widget.focusNode.requestFocus();
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(2),
+                      child: Icon(
+                        PolyglotIcons.close,
+                        size: 12,
+                        color: colors.textMuted,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
   /// Quiet borderless `+` attach button (images, `@` files, folders).
   Widget _buildAttachPlusButton(PolyglotColors colors) => _GhostInlineTrigger(
@@ -1870,16 +2572,18 @@ final class _ComposerBarState extends State<ComposerBar> {
             branded: true,
           ),
           const SizedBox(width: 6),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 185),
-            child: Text(
-              display,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: PolyglotTypography.uiLabel(
-                colors.textPrimary,
-                size: 11.5,
-                weight: FontWeight.w500,
+          Flexible(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 185),
+              child: Text(
+                display,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.uiLabel(
+                  colors.textPrimary,
+                  size: 11.5,
+                  weight: FontWeight.w500,
+                ),
               ),
             ),
           ),
@@ -1916,9 +2620,19 @@ final class _ComposerBarState extends State<ComposerBar> {
             glowActive: phase > 0.02,
           ),
           const SizedBox(width: 5.5),
-          Text(
-            opt.currentLabel,
-            style: PolyglotTypography.uiLabel(colors.textSecondary, size: 11.5),
+          Flexible(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 120),
+              child: Text(
+                opt.currentLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.uiLabel(
+                  colors.textSecondary,
+                  size: 11.5,
+                ),
+              ),
+            ),
           ),
           if (widget.isFastModeEnabled) ...[
             const SizedBox(width: 4),
@@ -1981,12 +2695,19 @@ final class _ComposerBarState extends State<ComposerBar> {
             glowIntensity: isPlan ? 1.0 : (isElevated ? 0.92 : 0.65),
           ),
           const SizedBox(width: 5),
-          Text(
-            widget.isCollaborationPlanEnabled ? '$label · Plan' : label,
-            style: PolyglotTypography.uiLabel(
-              fg,
-              size: 11.5,
-              weight: isPlan ? FontWeight.w600 : FontWeight.w500,
+          Flexible(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 165),
+              child: Text(
+                widget.isCollaborationPlanEnabled ? '$label · Plan' : label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.uiLabel(
+                  fg,
+                  size: 11.5,
+                  weight: isPlan ? FontWeight.w600 : FontWeight.w500,
+                ),
+              ),
             ),
           ),
           if (interactive) ...[
@@ -2063,16 +2784,18 @@ final class _ComposerBarState extends State<ComposerBar> {
             color: hasFolder ? colors.textSecondary : colors.textMuted,
           ),
           const SizedBox(width: 5.5),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 145),
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: PolyglotTypography.uiLabel(
-                hasFolder ? colors.textSecondary : colors.textMuted,
-                size: 11.5,
-                weight: FontWeight.w500,
+          Flexible(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 145),
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.uiLabel(
+                  hasFolder ? colors.textSecondary : colors.textMuted,
+                  size: 11.5,
+                  weight: FontWeight.w500,
+                ),
               ),
             ),
           ),

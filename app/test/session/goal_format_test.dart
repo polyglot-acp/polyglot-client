@@ -101,8 +101,14 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.textContaining('GOAL_CANCELLED'), findsNothing);
-      expect(find.textContaining('without specifying a task'), findsOneWidget);
+      expect(
+        find.textContaining('GOAL_CANCELLED', findRichText: true),
+        findsNothing,
+      );
+      expect(
+        find.textContaining('without specifying a task', findRichText: true),
+        findsOneWidget,
+      );
     });
 
     testWidgets(

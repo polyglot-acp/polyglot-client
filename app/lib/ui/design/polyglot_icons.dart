@@ -12,6 +12,8 @@ abstract final class PolyglotIcons {
   static const IconData newSession = Icons.add_rounded;
   static const IconData folder = Icons.folder_outlined;
   static const IconData folderOff = Icons.folder_off_outlined;
+  static const IconData file = Icons.insert_drive_file_outlined;
+  static const IconData chevronUp = Icons.keyboard_arrow_up_rounded;
   static const IconData chevronDown = Icons.keyboard_arrow_down_rounded;
   static const IconData chevronRight = Icons.keyboard_arrow_right_rounded;
   static const IconData send = Icons.arrow_upward_rounded;

@@ -25,6 +25,13 @@ String normalizeAcpPath(String raw) {
   return cleaned.replaceAll('\\', '/');
 }
 
+/// Returns a canonical lookup key for [rawPath] normalized via
+/// [normalizeAcpPath] and lowercased on Windows.
+String canonicalFileKey(String rawPath) {
+  final norm = normalizeAcpPath(rawPath);
+  return Platform.isWindows ? norm.toLowerCase() : norm;
+}
+
 /// Computes a display path relative to [workspacePath] when possible.
 String displayRelativePath(String rawPath, String workspacePath) {
   final normPath = normalizeAcpPath(rawPath);
@@ -121,10 +128,14 @@ final class UserPromptEntry extends TranscriptEntry {
     required super.timestamp,
     required this.text,
     this.attachments = const [],
+    this.invokedSkillLabel,
+    this.compatNotice,
   });
 
   final String text;
   final List<PromptAttachmentSummary> attachments;
+  final String? invokedSkillLabel;
+  final String? compatNotice;
 }
 
 /// Inline cross-provider handoff marker rendered when switching providers mid-thread.
@@ -198,6 +209,8 @@ final class AssistantMessageEntry extends TranscriptEntry {
     this.agentId,
     this.modelId,
     this.modelLabel,
+    this.turnUsage,
+    this.turnDurationMs,
   });
 
   final String text;
@@ -206,18 +219,26 @@ final class AssistantMessageEntry extends TranscriptEntry {
   final String? agentId;
   final String? modelId;
   final String? modelLabel;
+  final TokenUsage? turnUsage;
+  final int? turnDurationMs;
 
-  AssistantMessageEntry copyWith({String? text, bool? isStreaming}) =>
-      AssistantMessageEntry(
-        id: id,
-        timestamp: timestamp,
-        text: text ?? this.text,
-        isStreaming: isStreaming ?? this.isStreaming,
-        messageId: messageId,
-        agentId: agentId,
-        modelId: modelId,
-        modelLabel: modelLabel,
-      );
+  AssistantMessageEntry copyWith({
+    String? text,
+    bool? isStreaming,
+    TokenUsage? turnUsage,
+    int? turnDurationMs,
+  }) => AssistantMessageEntry(
+    id: id,
+    timestamp: timestamp,
+    text: text ?? this.text,
+    isStreaming: isStreaming ?? this.isStreaming,
+    messageId: messageId,
+    agentId: agentId,
+    modelId: modelId,
+    modelLabel: modelLabel,
+    turnUsage: turnUsage ?? this.turnUsage,
+    turnDurationMs: turnDurationMs ?? this.turnDurationMs,
+  );
 }
 
 /// Tool invocation row tracked in the transcript (expandable in M2).
@@ -259,7 +280,56 @@ final class ToolCallEntry extends TranscriptEntry {
   bool get isExecuteKind =>
       kind == 'execute' || terminals.isNotEmpty || commandPreview != null;
 
-  bool get isEditKind => kind == 'edit' || kind == 'delete' || hasDiff;
+  bool get isDeleteKind {
+    if (kind == 'delete') return true;
+    if (kind == 'read' || kind == 'search' || kind == 'execute') return false;
+    final lowerTitle = title.toLowerCase().trim();
+    return RegExp(
+      r'^(?:run\s+)?(?:delete|remove|unlink)(?:[\s_:-]|$)',
+    ).hasMatch(lowerTitle);
+  }
+
+  bool get isEditKind => kind == 'edit' || isDeleteKind || hasDiff;
+
+  /// Extracts target file paths from [rawInput] when `locations` and `diffs`
+  /// are omitted by the agent (for example `delete_file` tool calls).
+  List<String> get rawInputFilePaths {
+    final result = <String>[];
+    void collect(Object? node) {
+      if (node is! Map<Object?, Object?>) return;
+      for (final key in const [
+        'path',
+        'filePath',
+        'file_path',
+        'TargetFile',
+        'targetFile',
+        'target_file',
+        'AbsolutePath',
+        'absolutePath',
+      ]) {
+        final v = node[key];
+        if (v is String && v.trim().isNotEmpty) {
+          result.add(normalizeAcpPath(v));
+        }
+      }
+      for (final key in const ['paths', 'files']) {
+        final v = node[key];
+        if (v is List<Object?>) {
+          for (final item in v) {
+            if (item is String && item.trim().isNotEmpty) {
+              result.add(normalizeAcpPath(item));
+            }
+          }
+        }
+      }
+      if (node['arguments'] is Map<Object?, Object?>) {
+        collect(node['arguments']);
+      }
+    }
+
+    collect(rawInput);
+    return result;
+  }
 
   /// Total lines added / removed across all diffs on this tool call.
   (int added, int removed) get diffDelta {
@@ -359,6 +429,8 @@ final class SessionDiffEntry {
     required this.addedLines,
     required this.removedLines,
     this.oldText,
+    this.isDeleted = false,
+    this.editCount = 1,
   });
 
   final String id;
@@ -370,6 +442,8 @@ final class SessionDiffEntry {
   final ToolCallStatus status;
   final int addedLines;
   final int removedLines;
+  final bool isDeleted;
+  final int editCount;
 
   bool get isPending =>
       status == ToolCallStatus.pending || status == ToolCallStatus.inProgress;
@@ -391,6 +465,7 @@ final class SessionFileChange {
     required this.removedLines,
     required this.hasDiff,
     this.latestToolCallId,
+    this.isDeleted = false,
   });
 
   final String path;
@@ -401,6 +476,7 @@ final class SessionFileChange {
   final int removedLines;
   final bool hasDiff;
   final String? latestToolCallId;
+  final bool isDeleted;
 
   bool get isPending =>
       status == ToolCallStatus.pending || status == ToolCallStatus.inProgress;
@@ -502,6 +578,7 @@ final class SessionSnapshot {
     this.configOptions = const [],
     this.availableCommands = const [],
     this.plan = const [],
+    this.activeGoal,
     this.usage = const SessionUsage(),
     this.pendingPermission,
     this.pendingQuestion,
@@ -512,6 +589,7 @@ final class SessionSnapshot {
     this.parentSessionId,
     this.participatingAgentIds = const [],
     this.activeTierLabel,
+    this.deletedFilePaths = const <String>{},
     this.createdAt,
     this.updatedAt,
   });
@@ -533,6 +611,7 @@ final class SessionSnapshot {
   final List<ConfigOption> configOptions;
   final List<AvailableCommand> availableCommands;
   final List<PlanEntry> plan;
+  final GoalSnapshot? activeGoal;
   final SessionUsage usage;
   final PendingPermission? pendingPermission;
   final PendingQuestionPrompt? pendingQuestion;
@@ -543,6 +622,7 @@ final class SessionSnapshot {
   final String? parentSessionId;
   final List<String> participatingAgentIds;
   final String? activeTierLabel;
+  final Set<String> deletedFilePaths;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -890,51 +970,298 @@ final class SessionSnapshot {
     return List<SessionDiffEntry>.unmodifiable(result);
   }
 
-  /// Deduplicated files modified or targeted by edit/delete tool calls in this session.
-  List<SessionFileChange> get touchedFiles {
-    final byKey = <String, _MutableFileChange>{};
+  static bool _isAbsoluteAcpPath(String normPath) =>
+      normPath.startsWith('/') || RegExp(r'^[A-Za-z]:/').hasMatch(normPath);
+
+  String _resolveToWorkspace(String rawPath) {
+    final norm = normalizeAcpPath(rawPath);
+    if (norm.isEmpty) return '';
+    if (hasWorkspace && !_isAbsoluteAcpPath(norm)) {
+      final ws = normalizeAcpPath(workspacePath).replaceFirst(RegExp(r'/$'), '');
+      if (ws.isNotEmpty) {
+        final rel = norm.startsWith('./') ? norm.substring(2) : norm;
+        return '$ws/$rel';
+      }
+    }
+    return norm;
+  }
+
+  bool _isPathDeleted(String rawPath) {
+    if (deletedFilePaths.isEmpty) return false;
+    final norm = normalizeAcpPath(rawPath);
+    if (norm.isEmpty) return false;
+    if (deletedFilePaths.contains(canonicalFileKey(norm))) return true;
+    final resolved = _resolveToWorkspace(norm);
+    if (resolved != norm &&
+        deletedFilePaths.contains(canonicalFileKey(resolved))) {
+      return true;
+    }
+    final rel = displayRelativePath(norm, workspacePath);
+    if (rel != norm && deletedFilePaths.contains(canonicalFileKey(rel))) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Deduplicated per-file diffs combining the earliest `oldText` and latest
+  /// `newText` across edits, with live deletion status from [deletedFilePaths]
+  /// and `delete` tool calls.
+  List<SessionDiffEntry> get consolidatedDiffs {
+    final touchedByKey = <String, SessionFileChange>{
+      for (final file in touchedFiles)
+        canonicalFileKey(_resolveToWorkspace(file.path)): file,
+    };
+
+    final byKey = <String, _ConsolidatedDiffAcc>{};
+    for (final diff in allDiffs) {
+      final resolved = _resolveToWorkspace(diff.path);
+      final key = canonicalFileKey(resolved);
+      if (key.isEmpty) continue;
+      final existing = byKey[key];
+      if (existing == null) {
+        byKey[key] = _ConsolidatedDiffAcc(
+          key: key,
+          path: diff.path,
+          displayPath: diff.displayPath,
+          firstOldText: diff.oldText,
+          latestNewText: diff.newText,
+          latestToolCallId: diff.toolCallId,
+          latestStatus: diff.status,
+          editCount: 1,
+        );
+      } else {
+        existing.latestNewText = diff.newText;
+        existing.latestToolCallId = diff.toolCallId;
+        existing.latestStatus = diff.status;
+        existing.editCount += 1;
+      }
+    }
+
+    final result = <SessionDiffEntry>[];
+    for (final acc in byKey.values) {
+      final touched = touchedByKey[acc.key];
+      final deleted =
+          _isPathDeleted(acc.path) || (touched?.isDeleted ?? false);
+      final isPendingFromPermission =
+          pendingPermission?.request.toolCallId == acc.latestToolCallId &&
+          acc.latestStatus == ToolCallStatus.pending;
+      final toolCallId =
+          deleted &&
+              !isPendingFromPermission &&
+              touched != null &&
+              touched.kind == 'delete' &&
+              touched.latestToolCallId != null
+          ? touched.latestToolCallId!
+          : acc.latestToolCallId;
+      final status =
+          deleted &&
+              !isPendingFromPermission &&
+              touched != null &&
+              touched.kind == 'delete'
+          ? touched.status
+          : acc.latestStatus;
+
+      if (deleted) {
+        final baseline =
+            (acc.firstOldText != null && acc.firstOldText!.isNotEmpty)
+            ? acc.firstOldText!
+            : acc.latestNewText;
+        final (_, removed) = countDiffLineDelta(baseline, '');
+        result.add(
+          SessionDiffEntry(
+            id: 'consolidated-${acc.key}',
+            toolCallId: toolCallId,
+            path: acc.path,
+            displayPath: acc.displayPath,
+            oldText: baseline,
+            newText: '',
+            status: status,
+            addedLines: 0,
+            removedLines: removed,
+            isDeleted: true,
+            editCount: acc.editCount,
+          ),
+        );
+      } else {
+        final (added, removed) = countDiffLineDelta(
+          acc.firstOldText,
+          acc.latestNewText,
+        );
+        result.add(
+          SessionDiffEntry(
+            id: 'consolidated-${acc.key}',
+            toolCallId: toolCallId,
+            path: acc.path,
+            displayPath: acc.displayPath,
+            oldText: acc.firstOldText,
+            newText: acc.latestNewText,
+            status: status,
+            addedLines: added,
+            removedLines: removed,
+            isDeleted: false,
+            editCount: acc.editCount,
+          ),
+        );
+      }
+    }
+
+    // Also include deleted files from touchedFiles that had prior content
+    // recorded in tool rawInput (even if no ACP ToolCallDiffContent was sent).
+    for (final MapEntry(:key, value: file) in touchedByKey.entries) {
+      if (byKey.containsKey(key) || !file.isDeleted) continue;
+      final priorContent = _findPriorRawContentForKey(key);
+      if (priorContent == null || priorContent.isEmpty) continue;
+      final (_, removed) = countDiffLineDelta(priorContent, '');
+      result.add(
+        SessionDiffEntry(
+          id: 'consolidated-$key',
+          toolCallId: file.latestToolCallId ?? 'deleted-$key',
+          path: file.path,
+          displayPath: file.displayPath,
+          oldText: priorContent,
+          newText: '',
+          status: file.status,
+          addedLines: 0,
+          removedLines: removed,
+          isDeleted: true,
+          editCount: 1,
+        ),
+      );
+    }
+
+    return List<SessionDiffEntry>.unmodifiable(result);
+  }
+
+  String? _findPriorRawContentForKey(String targetKey) {
+    String? found;
     for (final entry in entries) {
       if (entry is! ToolCallEntry || !entry.isEditKind) continue;
       final paths = <String>{
         for (final d in entry.diffs) normalizeAcpPath(d.path),
         for (final loc in entry.locations) normalizeAcpPath(loc.path),
       };
-      for (final path in paths) {
-        if (path.isEmpty) continue;
-        final key = Platform.isWindows ? path.toLowerCase() : path;
-        final acc = byKey.putIfAbsent(
-          key,
-          () => _MutableFileChange(
-            path: path,
-            displayPath: displayRelativePath(path, workspacePath),
-            kind: entry.kind ?? 'edit',
-          ),
-        );
-        acc.status = entry.status;
-        acc.latestToolCallId = entry.toolCallId;
-        for (final d in entry.diffs) {
-          if (normalizeAcpPath(d.path).toLowerCase() == path.toLowerCase()) {
-            final (a, r) = countDiffLineDelta(d.oldText, d.newText);
-            acc.added += a;
-            acc.removed += r;
-            acc.hasDiff = true;
+      if (paths.isEmpty) {
+        paths.addAll(entry.rawInputFilePaths);
+      }
+      final matches = paths.any(
+        (raw) => canonicalFileKey(_resolveToWorkspace(raw)) == targetKey,
+      );
+      if (!matches) continue;
+      final raw = entry.rawInput;
+      if (raw is Map<Object?, Object?>) {
+        final node = raw['arguments'] is Map<Object?, Object?>
+            ? raw['arguments']! as Map<Object?, Object?>
+            : raw;
+        for (final field in const [
+          'oldText',
+          'content',
+          'CodeContent',
+          'text',
+        ]) {
+          final v = node[field];
+          if (v is String && v.isNotEmpty) {
+            found = v;
+            break;
           }
         }
       }
     }
-    return byKey.values
-        .map(
-          (item) => SessionFileChange(
+    return found;
+  }
+
+  /// Deduplicated files modified or targeted by edit/delete tool calls in this session.
+  List<SessionFileChange> get touchedFiles {
+    final byKey = <String, _MutableFileChange>{};
+    for (var entryIdx = 0; entryIdx < entries.length; entryIdx++) {
+      final entry = entries[entryIdx];
+      if (entry is! ToolCallEntry || !entry.isEditKind) continue;
+      final paths = <String>{
+        for (final d in entry.diffs) normalizeAcpPath(d.path),
+        for (final loc in entry.locations) normalizeAcpPath(loc.path),
+      };
+      if (paths.isEmpty) {
+        paths.addAll(entry.rawInputFilePaths);
+      }
+      final isDeleteEntry = entry.isDeleteKind;
+      for (final path in paths) {
+        if (path.isEmpty) continue;
+        final resolved = _resolveToWorkspace(path);
+        final key = canonicalFileKey(resolved);
+        final acc = byKey.putIfAbsent(
+          key,
+          () => _MutableFileChange(
+            path: path,
+            displayPath: displayRelativePath(resolved, workspacePath),
+            kind: isDeleteEntry ? 'delete' : (entry.kind ?? 'edit'),
+          ),
+        );
+        if (!_isAbsoluteAcpPath(acc.path) && _isAbsoluteAcpPath(path)) {
+          acc.path = path;
+        }
+        acc.kind = isDeleteEntry
+            ? 'delete'
+            : (entry.kind ?? (entry.hasDiff ? 'edit' : acc.kind));
+        acc.status = entry.status;
+        acc.latestToolCallId = entry.toolCallId;
+        if (isDeleteEntry) {
+          if (entry.status != ToolCallStatus.failed) {
+            acc.deletedAtEntryIndex = entryIdx;
+            acc.latestEntryIndex = entryIdx;
+          }
+        } else {
+          acc.latestEntryIndex = entryIdx;
+        }
+        for (final d in entry.diffs) {
+          if (canonicalFileKey(_resolveToWorkspace(d.path)) == key) {
+            if (!acc.hasDiff) {
+              acc.firstOldText = d.oldText;
+              acc.hasDiff = true;
+            }
+            acc.latestNewText = d.newText;
+          }
+        }
+      }
+    }
+    return byKey.entries
+        .map((mapEntry) {
+          final item = mapEntry.value;
+          final deletedOnDisk = _isPathDeleted(item.path);
+          final restoredAfterDelete =
+              item.deletedAtEntryIndex != null &&
+              item.latestEntryIndex > item.deletedAtEntryIndex!;
+          final deletedByTool =
+              item.kind == 'delete' &&
+              !restoredAfterDelete &&
+              item.status != ToolCallStatus.failed;
+          final isDeleted = deletedOnDisk || deletedByTool;
+          var added = 0;
+          var removed = 0;
+          if (item.hasDiff) {
+            if (isDeleted) {
+              final baseline =
+                  (item.firstOldText != null && item.firstOldText!.isNotEmpty)
+                  ? item.firstOldText!
+                  : item.latestNewText;
+              (_, removed) = countDiffLineDelta(baseline, '');
+            } else {
+              (added, removed) = countDiffLineDelta(
+                item.firstOldText,
+                item.latestNewText,
+              );
+            }
+          }
+          return SessionFileChange(
             path: item.path,
             displayPath: item.displayPath,
             status: item.status,
             kind: item.kind,
-            addedLines: item.added,
-            removedLines: item.removed,
+            addedLines: added,
+            removedLines: removed,
             hasDiff: item.hasDiff,
             latestToolCallId: item.latestToolCallId,
-          ),
-        )
+            isDeleted: isDeleted,
+          );
+        })
         .toList(growable: false);
   }
 
@@ -952,6 +1279,8 @@ final class SessionSnapshot {
     List<ConfigOption>? configOptions,
     List<AvailableCommand>? availableCommands,
     List<PlanEntry>? plan,
+    GoalSnapshot? activeGoal,
+    bool clearActiveGoal = false,
     SessionUsage? usage,
     PendingPermission? pendingPermission,
     bool clearPendingPermission = false,
@@ -965,6 +1294,7 @@ final class SessionSnapshot {
     String? parentSessionId,
     List<String>? participatingAgentIds,
     String? activeTierLabel,
+    Set<String>? deletedFilePaths,
     DateTime? createdAt,
     DateTime? updatedAt,
   }) => SessionSnapshot(
@@ -984,6 +1314,7 @@ final class SessionSnapshot {
     configOptions: configOptions ?? this.configOptions,
     availableCommands: availableCommands ?? this.availableCommands,
     plan: plan ?? this.plan,
+    activeGoal: clearActiveGoal ? null : (activeGoal ?? this.activeGoal),
     usage: usage ?? this.usage,
     pendingPermission: clearPendingPermission
         ? null
@@ -998,9 +1329,32 @@ final class SessionSnapshot {
     parentSessionId: parentSessionId ?? this.parentSessionId,
     participatingAgentIds: participatingAgentIds ?? this.participatingAgentIds,
     activeTierLabel: activeTierLabel ?? this.activeTierLabel,
+    deletedFilePaths: deletedFilePaths ?? this.deletedFilePaths,
     createdAt: createdAt ?? this.createdAt,
     updatedAt: updatedAt ?? this.updatedAt,
   );
+}
+
+final class _ConsolidatedDiffAcc {
+  _ConsolidatedDiffAcc({
+    required this.key,
+    required this.path,
+    required this.displayPath,
+    required this.firstOldText,
+    required this.latestNewText,
+    required this.latestToolCallId,
+    required this.latestStatus,
+    required this.editCount,
+  });
+
+  final String key;
+  final String path;
+  final String displayPath;
+  final String? firstOldText;
+  String latestNewText;
+  String latestToolCallId;
+  ToolCallStatus latestStatus;
+  int editCount;
 }
 
 final class _MutableFileChange {
@@ -1010,12 +1364,14 @@ final class _MutableFileChange {
     required this.kind,
   });
 
-  final String path;
+  String path;
   final String displayPath;
-  final String kind;
+  String kind;
   ToolCallStatus status = ToolCallStatus.pending;
-  int added = 0;
-  int removed = 0;
+  String? firstOldText;
+  String latestNewText = '';
   bool hasDiff = false;
   String? latestToolCallId;
+  int latestEntryIndex = -1;
+  int? deletedAtEntryIndex;
 }

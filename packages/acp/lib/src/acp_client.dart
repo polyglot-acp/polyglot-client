@@ -284,6 +284,42 @@ final class AcpClient {
     Map<String, Object?> params = const <String, Object?>{},
   ]) => _peer.sendRequest(method, params);
 
+  /// Sends a structured autonomous goal control action (`set`, `pause`,
+  /// `resume`, `clear`) via the AIR `_session/goal` RPC, falling back cleanly
+  /// to `_codex/session/goal_control` if the server uses the legacy alias.
+  ///
+  /// Returns a [GoalControlResult] with `accepted: true` even when the server
+  /// acknowledges with `{}` (as `codex-acp` does).
+  Future<GoalControlResult> controlGoal({
+    required String sessionId,
+    required String action,
+    String? objective,
+    int? tokenBudget,
+  }) async {
+    final params = <String, Object?>{
+      'sessionId': sessionId,
+      'action': action,
+      'objective': ?objective,
+      'tokenBudget': ?tokenBudget,
+    };
+    Map<String, Object?> raw;
+    try {
+      raw = await _peer.sendRequest('_session/goal', params);
+    } on AcpRpcException catch (err) {
+      if (err.error.code != AcpErrorCodes.methodNotFound) rethrow;
+      raw = await _peer.sendRequest('_codex/session/goal_control', params);
+    }
+    if (raw['goal'] is Map<Object?, Object?> ||
+        raw.containsKey('status') ||
+        raw.containsKey('state')) {
+      return GoalControlResult(
+        accepted: true,
+        snapshot: GoalSnapshot.fromJson(raw),
+      );
+    }
+    return const GoalControlResult(accepted: true);
+  }
+
   void _handleNotification(JsonRpcNotification notification) {
     if (notification.method == 'elicitation/complete') {
       final params = notification.params;
@@ -297,6 +333,26 @@ final class AcpClient {
           _emitParseError(
             AcpTransportException(
               'Failed to parse elicitation/complete: ${error.message}',
+              cause: error,
+            ),
+          );
+        }
+      }
+      return;
+    }
+    if (notification.method == '_x.ai/session/update' ||
+        notification.method == '_x.ai/session_notification') {
+      final params = notification.params;
+      if (params != null && params['update'] is Map<Object?, Object?>) {
+        try {
+          final event = SessionUpdateEvent.fromJson(params);
+          if (!_updates.isClosed) {
+            _updates.add(event);
+          }
+        } on FormatException catch (error) {
+          _emitParseError(
+            AcpTransportException(
+              'Failed to parse ${notification.method}: ${error.message}',
               cause: error,
             ),
           );

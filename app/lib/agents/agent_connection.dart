@@ -167,11 +167,23 @@ final class AgentConnection extends ChangeNotifier {
     });
 
     try {
+      // Advertise terminal output streaming generally, and declare the AIR
+      // metadata capability (`_meta.jetbrains.air`) on Codex so `codex-acp`
+      // emits live `session_info_update._meta.jetbrains.air.goal` snapshots
+      // (`active`, `complete`, `paused`, `blocked`, `limited`) and message
+      // phases (`commentary` / `final_answer`) during autonomous `/goal` runs.
+      final clientMeta = <String, Object?>{
+        'terminal_output': true,
+        'terminal_output_delta': true,
+        if (profile.providerKind == AgentProviderKind.codex)
+          'jetbrains': const <String, Object?>{'air': <String, Object?>{}},
+      };
       final initResult = await client
           .initialize(
             clientInfo: clientInfo,
-            clientCapabilities: const ClientCapabilities(
-              elicitation: ElicitationCapabilities(form: true, url: true),
+            clientCapabilities: ClientCapabilities(
+              elicitation: const ElicitationCapabilities(form: true, url: true),
+              meta: clientMeta,
             ),
           )
           .timeout(initializeTimeout);

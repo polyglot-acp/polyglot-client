@@ -90,7 +90,7 @@ final class PolyglotTitleBar extends StatelessWidget {
               ? rightRailWidth
               : leftRailWidth;
           final canTrueCenter =
-              constraints.maxWidth - (symmetricClearance * 2) >= 140;
+              constraints.maxWidth - (symmetricClearance * 2) >= 260;
 
           return Stack(
             fit: StackFit.expand,
@@ -219,61 +219,81 @@ final class PolyglotTitleBar extends StatelessWidget {
   }
 
   Widget _buildTitleCenter(PolyglotColors colors) {
-    final title = sessionTitle;
-    if (title == null || title.isEmpty) {
-      return Text(
-        'Polyglot',
-        style: PolyglotTypography.heading(colors.textPrimary, size: 14.5),
-      );
-    }
-    final ws = workspaceLabel;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (statusColor != null) ...[
-          StatusDot(color: statusColor!, size: 6.5, pulsing: isBusy),
-          const SizedBox(width: 8),
-        ],
-        if (ws != null && ws.isNotEmpty) ...[
-          Text(
-            ws,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxWidth = constraints.maxWidth;
+        if (maxWidth < 24) return const SizedBox.shrink();
+        final title = sessionTitle;
+        if (title == null || title.isEmpty) {
+          return Text(
+            'Polyglot',
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: PolyglotTypography.monoBadge(
-              colors.textMuted,
-              size: 11.5,
-              weight: FontWeight.w400,
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            child: Text(
-              '/',
-              style: PolyglotTypography.monoBadge(
-                colors.textMuted.withValues(alpha: 0.45),
-                size: 11.5,
-                weight: FontWeight.w400,
+            style: PolyglotTypography.heading(colors.textPrimary, size: 14.5),
+          );
+        }
+        final ws = workspaceLabel;
+        final showWorkspace = ws != null && ws.isNotEmpty && maxWidth >= 220;
+        final showStatusDot = statusColor != null && maxWidth >= 48;
+        final showProviderIcon = activeProviderKind != null && maxWidth >= 72;
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (showStatusDot) ...[
+              StatusDot(color: statusColor!, size: 6.5, pulsing: isBusy),
+              const SizedBox(width: 8),
+            ],
+            if (showWorkspace) ...[
+              Flexible(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 140),
+                  child: Text(
+                    ws,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.monoBadge(
+                      colors.textMuted,
+                      size: 11.5,
+                      weight: FontWeight.w400,
+                    ),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Text(
+                  '/',
+                  style: PolyglotTypography.monoBadge(
+                    colors.textMuted.withValues(alpha: 0.45),
+                    size: 11.5,
+                    weight: FontWeight.w400,
+                  ),
+                ),
+              ),
+            ],
+            Flexible(
+              flex: 2,
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.uiLabel(
+                  colors.textPrimary,
+                  size: 12.5,
+                ),
               ),
             ),
-          ),
-        ],
-        Flexible(
-          child: Text(
-            title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: PolyglotTypography.uiLabel(colors.textPrimary, size: 12.5),
-          ),
-        ),
-        if (activeProviderKind != null) ...[
-          const SizedBox(width: 7),
-          ProviderIcon(
-            kind: activeProviderKind!,
-            size: 13,
-            branded: true,
-          ),
-        ],
-      ],
+            if (showProviderIcon) ...[
+              const SizedBox(width: 7),
+              ProviderIcon(
+                kind: activeProviderKind!,
+                size: 13,
+                branded: true,
+              ),
+            ],
+          ],
+        );
+      },
     );
   }
 }

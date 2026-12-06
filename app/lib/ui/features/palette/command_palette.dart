@@ -155,9 +155,7 @@ final class _CommandPaletteOverlayState extends State<CommandPaletteOverlay>
   }
 
   void _runCommand(AppCommand command) {
-    final opensModal =
-        command.id == 'app.settings' || command.id == 'workspace.open';
-    widget.onDismiss(restoreFocus: !opensModal);
+    widget.onDismiss(restoreFocus: !command.opensModal);
     unawaited(Future<void>.sync(command.execute));
   }
 

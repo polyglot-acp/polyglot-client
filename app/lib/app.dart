@@ -11,6 +11,7 @@ import 'infra/polyglot_plan_mcp_server.dart';
 import 'infra/process_runner.dart';
 import 'services/app_settings.dart';
 import 'services/command_registry.dart';
+import 'services/skills_registry.dart';
 import 'services/workspace_service.dart';
 import 'session/agent_state_event.dart';
 import 'session/session_controller.dart';
@@ -49,6 +50,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late final PolyglotPlanMcpServer _planMcpServer;
   late final SessionManager _sessionManager;
   late final CommandRegistry _commandRegistry;
+  late final SkillsRegistry _skillsRegistry;
 
   @override
   void initState() {
@@ -107,6 +109,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       planMcpServer: _planMcpServer,
     );
     _commandRegistry = CommandRegistry();
+    _skillsRegistry = SkillsRegistry();
   }
 
   @override
@@ -119,6 +122,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _workspaceService.dispose();
     _logBuffer.dispose();
     _commandRegistry.dispose();
+    _skillsRegistry.dispose();
     if (_ownsSettingsService) {
       _settingsService.dispose();
     }
@@ -158,6 +162,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
           commandRegistry: _commandRegistry,
           agentRegistry: _agentRegistry,
           logBuffer: _logBuffer,
+          skillsRegistry: _skillsRegistry,
         ),
       );
     },

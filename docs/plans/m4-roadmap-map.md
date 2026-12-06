@@ -1,6 +1,8 @@
 # Polyglot M4 (`Personal v1.0`) Detailed Map
 
 > **Purpose:** Break M4 down into independent, reviewable tracks with clear **Frontend vs. Backend/Platform** ownership, touched modules, dependencies, and **customization decisions** to resolve before building each track.
+>
+> **Deep-Dive Blueprint:** See [m4-architecture-and-provider-gap.md](m4-architecture-and-provider-gap.md) for the approved **Preview Plugin Hub**, researched package stack, unified Markdown/Composer engine, empirical provider capability gap matrix (`agy` vs `codex-acp` vs `grok`), and **Centralized Skills Hub**.
 
 ---
 
@@ -9,18 +11,20 @@
 M4 turns Polyglot from a capable multi-provider workbench (`v0.3.0-pre.1`) into a **rock-solid, customizable daily driver** on Windows and macOS.
 
 - **Overall split:** ~**60% Frontend / UI** · ~**40% Backend / Infra / Native Platform** (after pulling Built-in File Previews and Rich Slash Commands into M4 alongside the original M4 roadmap items).
-- **Recommended delivery order:** Ship foundational backend/UX primitives first (**A → B → C → D**), then personal customization & localization (**E → F**), then native multi-window & 10k-message perf (**G → H**).
+- **Planned delivery order:** **B+C** *(Done in PR `#2`)* → **A+D** *(Reliability, Crash Recovery, Diagnostics + FTS5 Search & Export)* → **E+F+G+I** *(Localization/CJK, Shortcuts/Clipboard Paste, Quick-Prompt Window, Prompt Queue/Instant Send & Website Chips)* → **H** *(10k-message Performance Budgets & AST caching)*.
 
 ```mermaid
 flowchart LR
-    A["M4-A Reliability & Diagnostics"] --> B["M4-B Built-in File Previews"]
-    A --> C["M4-C Rich Slash Commands"]
+    A["M4-A Reliability & Diagnostics"] --> B["M4-B Built-in File Previews (Done)"]
+    A --> C["M4-C Rich Slash Commands (Done)"]
     A --> D["M4-D Search & Export"]
     B --> E["M4-E Localization & CJK"]
     C --> F["M4-F Shortcut Rebinding & Palette"]
     D --> F
     F --> G["M4-G Quick-Prompt Window"]
     B --> H["M4-H Performance Budgets"]
+    B --> I["M4-I Prompt Queue & Website Chips"]
+    C --> I
 ```
 
 ---
@@ -43,7 +47,7 @@ flowchart LR
 
 ---
 
-### M4-B — Built-in File Previews & Interactive Links
+### M4-B — Built-in File Previews & Interactive Links *(Implemented in PR `#2`)*
 **Split:** `75% Frontend` · `25% Backend / Infra`
 
 | Scope | Layer | Target Files |
@@ -63,7 +67,7 @@ flowchart LR
 
 ---
 
-### M4-C — Rich Slash Commands & Workflows
+### M4-C — Rich Slash Commands & Workflows *(Implemented in PR `#2`)*
 **Split:** `65% Frontend` · `35% Session / Agents`
 
 | Scope | Layer | Target Files |
@@ -146,6 +150,23 @@ flowchart LR
 | :--- | :--- | :--- |
 | Cache parsed Markdown ASTs & highlighted code `TextSpan`s per immutable `AssistantMessageEntry` (only re-parse the active streaming tail) | Frontend | `app/lib/ui/features/transcript/markdown_view.dart` |
 | Measure & enforce 10k-message transcript scroll at 60 fps (`ListView.builder` item stability, `RepaintBoundary` per entry), startup < 1 s, idle CPU ≈ 0% | Frontend + Tests | `app/lib/ui/features/transcript/transcript_view.dart`, `app/test/perf/` *(new)* |
+
+---
+
+### M4-I — Prompt Queuing, Instant Send & Built-in Website Chips *(Planned — Build Later)*
+**Split:** `60% Frontend` · `40% Session / ACP`
+
+| Scope | Layer | Target Files |
+| :--- | :--- | :--- |
+| **Prompt Queuing (`Enter` while busy):** keep Composer & Focused Composer Mode fully editable during active turns (including `@` mentions, attachments, and `/` commands); enqueue into a per-session in-memory FIFO queue with a docked tray (`Queued (N)`) supporting edit, reorder, remove, and promote-to-send | Session + Frontend | `app/lib/session/session_controller.dart`, `app/lib/session/session_reducer.dart`, `app/lib/ui/features/composer/composer_bar.dart`, `app/lib/ui/features/composer/composer_focus_dialog.dart` |
+| **Safe auto-drain rules:** dequeue automatically only on clean `StopReason.endTurn`; pause queue on `cancelled` / error / pending approval or question so queued prompts never fire blindly into a broken turn, with a 1-click `Resume queue` action | Session | `app/lib/session/session_controller.dart` |
+| **Instant Prompt Sending (`Ctrl+Enter` / ⚡ Steer & Send):** probe provider capabilities for native mid-turn steer RPC (`supportsNativeSteer` adapter hook), with universal ACP fallback (`session/cancel` → await active turn settle with timeout guard → immediate `session/prompt` preserving partial transcript/tool context) | ACP + Session + Frontend | `packages/acp/lib/src/acp_client.dart`, `app/lib/agents/agent_adapter.dart`, `app/lib/session/session_controller.dart`, `app/lib/ui/features/composer/composer_bar.dart` |
+| **Built-in Website Chip Preset Registry (`WebChipPresetRegistry`):** pure local URI matcher registry layered on top of `WebsiteFavicon` for zero-latency semantic labels & badges — **Code Hosting** (GitHub PR/Issue/Commit/Blob+lines, GitLab, Bitbucket, Codeberg, Hugging Face), **Registries & Docs** (pub.dev, npm, PyPI, crates.io, pkg.go.dev, MDN, Flutter/Dart docs, RFC/IETF), **Research & Q&A** (arXiv, Stack Overflow/SE, Wikipedia, Hacker News), **Social & Media** (X/Twitter `@handle · Post`, Reddit `r/sub`, YouTube + `@timestamp`), **Design & PM** (Figma Design/FigJam/Slides, Linear/Jira ticket pills, Notion UUID-stripped titles, Google Docs/Sheets/Slides), and **Major News** slug cleanup | Frontend | `app/lib/ui/design/web_chip_presets.dart` *(new)*, `app/lib/ui/features/transcript/markdown_view.dart`, `app/lib/ui/features/transcript/tool_call_row.dart` |
+
+**Customization decisions:**
+- Confirm default busy-state keybindings (`Enter` = Queue vs `Ctrl+Enter` = Interrupt & Send, or swappable in `Settings → Workspace`).
+- Decide whether queued items should remain strictly ephemeral in-memory per live session or also persist across restarts in SQLite.
+- Pick which top websites get bundled crisp monochrome/brand SVGs for frame-0 offline paint vs relying purely on cached `WebsiteFavicon`.
 
 ---
 

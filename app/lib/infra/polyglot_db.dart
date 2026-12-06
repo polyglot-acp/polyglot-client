@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   commands_json TEXT NOT NULL DEFAULT '[]',
   usage_json TEXT NOT NULL DEFAULT '{}',
   active_tier_label TEXT,
+  active_goal_json TEXT,
   created_at_ms INTEGER NOT NULL,
   updated_at_ms INTEGER NOT NULL
 );
@@ -132,6 +133,16 @@ CREATE TABLE IF NOT EXISTS session_provider_sessions (
   FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
 ''');
+
+    // Idempotent schema migration for databases created prior to `active_goal_json`.
+    try {
+      final cols = _db.select('PRAGMA table_info(sessions);');
+      if (!cols.any((row) => row['name'] == 'active_goal_json')) {
+        _db.execute('ALTER TABLE sessions ADD COLUMN active_goal_json TEXT;');
+      }
+    } catch (_) {
+      // Column already exists.
+    }
   }
 
   /// Persists [snapshot] and its transcript entries atomically.
@@ -156,6 +167,11 @@ CREATE TABLE IF NOT EXISTS session_provider_sessions (
       if (snapshot.usage.lastTurnUsage != null)
         'lastTurnUsage': snapshot.usage.lastTurnUsage!.toJson(),
     });
+    final activeGoalJson =
+        snapshot.activeGoal != null &&
+            snapshot.activeGoal!.status != GoalStatus.idle
+        ? jsonEncode(snapshot.activeGoal!.toJson())
+        : null;
 
     _db.execute('BEGIN IMMEDIATE;');
     try {
@@ -164,8 +180,9 @@ CREATE TABLE IF NOT EXISTS session_provider_sessions (
 INSERT INTO sessions (
   id, workspace_path, title, active_agent_id, acp_session_id, pinned,
   parent_session_id, participating_agents_json, plan_json, config_options_json,
-  commands_json, usage_json, active_tier_label, created_at_ms, updated_at_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  commands_json, usage_json, active_tier_label, active_goal_json,
+  created_at_ms, updated_at_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
   workspace_path = excluded.workspace_path,
   title = excluded.title,
@@ -179,6 +196,7 @@ ON CONFLICT(id) DO UPDATE SET
   commands_json = excluded.commands_json,
   usage_json = excluded.usage_json,
   active_tier_label = excluded.active_tier_label,
+  active_goal_json = excluded.active_goal_json,
   updated_at_ms = excluded.updated_at_ms;
 ''',
         [
@@ -195,6 +213,7 @@ ON CONFLICT(id) DO UPDATE SET
           cmdJson,
           usageJson,
           snapshot.activeTierLabel,
+          activeGoalJson,
           createdMs,
           updatedMs,
         ],
@@ -308,6 +327,7 @@ INSERT INTO session_provider_sessions (
         (m) => AvailableCommand.fromJson(m),
       );
       final usage = _decodeUsage(row['usage_json'] as String?);
+      final activeGoal = _decodeGoal(row['active_goal_json'] as String?);
       final createdMs = row['created_at_ms'] as int? ?? 0;
       final updatedMs = row['updated_at_ms'] as int? ?? createdMs;
       final activeAgentId = row['active_agent_id'] as String;
@@ -354,6 +374,7 @@ INSERT INTO session_provider_sessions (
           configOptions: List<ConfigOption>.unmodifiable(configOptions),
           availableCommands: List<AvailableCommand>.unmodifiable(commands),
           plan: List<PlanEntry>.unmodifiable(plan),
+          activeGoal: activeGoal,
           usage: usage,
           isColdRestored: true,
           pinned: (row['pinned'] as int? ?? 0) != 0,
@@ -576,16 +597,24 @@ ON CONFLICT(agent_id) DO UPDATE SET
 
   static _SerializedEntry _serializeEntry(TranscriptEntry entry) =>
       switch (entry) {
-        UserPromptEntry(:final text, :final attachments) => _SerializedEntry(
-          kind: 'user',
-          payload: <String, Object?>{
-            'text': text,
-            if (attachments.isNotEmpty)
-              'attachments': attachments
-                  .map((a) => a.toJson())
-                  .toList(growable: false),
-          },
-        ),
+        UserPromptEntry(
+          :final text,
+          :final attachments,
+          :final invokedSkillLabel,
+          :final compatNotice,
+        ) =>
+          _SerializedEntry(
+            kind: 'user',
+            payload: <String, Object?>{
+              'text': text,
+              if (attachments.isNotEmpty)
+                'attachments': attachments
+                    .map((a) => a.toJson())
+                    .toList(growable: false),
+              'invokedSkillLabel': ?invokedSkillLabel,
+              'compatNotice': ?compatNotice,
+            },
+          ),
         ThoughtEntry(
           :final text,
           :final startedAt,
@@ -612,6 +641,8 @@ ON CONFLICT(agent_id) DO UPDATE SET
           :final agentId,
           :final modelId,
           :final modelLabel,
+          :final turnUsage,
+          :final turnDurationMs,
         ) =>
           _SerializedEntry(
             kind: 'assistant',
@@ -621,6 +652,8 @@ ON CONFLICT(agent_id) DO UPDATE SET
             payload: <String, Object?>{
               'text': text,
               'messageId': ?messageId,
+              if (turnUsage != null) 'turnUsage': turnUsage.toJson(),
+              'turnDurationMs': ?turnDurationMs,
             },
           ),
         ToolCallEntry(
@@ -702,6 +735,8 @@ ON CONFLICT(agent_id) DO UPDATE SET
                   )
                   .toList(growable: false)
             : const [],
+        invokedSkillLabel: payload['invokedSkillLabel'] as String?,
+        compatNotice: payload['compatNotice'] as String?,
       ),
       'thought' => ThoughtEntry(
         id: id,
@@ -728,6 +763,17 @@ ON CONFLICT(agent_id) DO UPDATE SET
         agentId: agentId,
         modelId: modelId,
         modelLabel: modelLabel,
+        turnUsage: payload['turnUsage'] is Map<Object?, Object?>
+            ? TokenUsage.fromJson(
+                (payload['turnUsage']! as Map<Object?, Object?>)
+                    .cast<String, Object?>(),
+              )
+            : null,
+        turnDurationMs: payload['turnDurationMs'] is int
+            ? payload['turnDurationMs']! as int
+            : (payload['turnDurationMs'] is num
+                  ? (payload['turnDurationMs']! as num).toInt()
+                  : null),
       ),
       'tool_call' => ToolCallEntry(
         id: id,
@@ -828,6 +874,18 @@ ON CONFLICT(agent_id) DO UPDATE SET
       }
     } catch (_) {}
     return const [];
+  }
+
+  static GoalSnapshot? _decodeGoal(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<Object?, Object?>) {
+        final goal = GoalSnapshot.fromJson(decoded.cast<String, Object?>());
+        return goal.status == GoalStatus.idle ? null : goal;
+      }
+    } catch (_) {}
+    return null;
   }
 
   static SessionUsage _decodeUsage(String? raw) {

@@ -89,9 +89,10 @@ final class ApprovalBar extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  children: [
-                    PolyglotGlowLayer(
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final compact = constraints.maxWidth < 380;
+                    final shieldIcon = PolyglotGlowLayer(
                       color: colors.accentSecondary,
                       style: PolyglotGlowStyle.rimHalo,
                       radius: 10.5,
@@ -102,76 +103,170 @@ final class ApprovalBar extends StatelessWidget {
                         size: 15,
                         color: colors.accentSecondary,
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      'Approval needed',
-                      style: PolyglotTypography.uiLabel(
-                        colors.textPrimary,
-                        size: 12.5,
-                        weight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: kindLabel == 'EDIT'
-                            ? colors.accentSecondary.withValues(
-                                alpha: context.isDark ? 0.14 : 0.13,
-                              )
-                            : colors.bgSubtle,
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Text(
-                        kindLabel,
-                        style: PolyglotTypography.monoBadge(
-                          kindLabel == 'EDIT'
-                              ? colors.accentSecondary
-                              : colors.textMuted,
-                          size: 9.5,
+                    );
+                    final kindBadge = ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 84),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
                         ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    if (targetPath != null) ...[
-                      PolyglotFileIcon(filePath: targetPath, size: 13.5),
-                      const SizedBox(width: 6),
-                    ],
-                    Expanded(
-                      child: Text(
-                        targetDisplay,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: PolyglotTypography.monoBadge(
-                          colors.textSecondary,
-                          size: 11.5,
-                          weight: FontWeight.w400,
+                        decoration: BoxDecoration(
+                          color: kindLabel == 'EDIT'
+                              ? colors.accentSecondary.withValues(
+                                  alpha: context.isDark ? 0.14 : 0.13,
+                                )
+                              : colors.bgSubtle,
+                          borderRadius: BorderRadius.circular(4),
                         ),
-                      ),
-                    ),
-                    if (diff != null && onViewFullDiff != null) ...[
-                      const SizedBox(width: 10),
-                      MouseRegion(
-                        cursor: SystemMouseCursors.click,
-                        child: GestureDetector(
-                          onTap: () => onViewFullDiff!(
-                            request.toolCallId ?? 'pending-permission',
+                        child: Text(
+                          kindLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.monoBadge(
+                            kindLabel == 'EDIT'
+                                ? colors.accentSecondary
+                                : colors.textMuted,
+                            size: 9.5,
                           ),
+                        ),
+                      ),
+                    );
+                    final fullDiffLink =
+                        (diff != null && onViewFullDiff != null)
+                        ? MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              onTap: () => onViewFullDiff!(
+                                request.toolCallId ?? 'pending-permission',
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'Full diff',
+                                    maxLines: 1,
+                                    softWrap: false,
+                                    style: PolyglotTypography.uiLabel(
+                                      colors.accentPrimary,
+                                      size: 11.5,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Icon(
+                                    PolyglotIcons.openInNew,
+                                    size: 11.5,
+                                    color: colors.accentPrimary,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )
+                        : null;
+
+                    if (compact) {
+                      return Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Row(
+                                  children: [
+                                    shieldIcon,
+                                    const SizedBox(width: 7),
+                                    Flexible(
+                                      child: Text(
+                                        'Approval needed',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: PolyglotTypography.uiLabel(
+                                          colors.textPrimary,
+                                          size: 12.5,
+                                          weight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    kindBadge,
+                                  ],
+                                ),
+                              ),
+                              if (fullDiffLink != null) ...[
+                                const SizedBox(width: 8),
+                                fullDiffLink,
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 5),
+                          Row(
+                            children: [
+                              if (targetPath != null) ...[
+                                PolyglotFileIcon(
+                                  filePath: targetPath,
+                                  size: 13.5,
+                                ),
+                                const SizedBox(width: 6),
+                              ],
+                              Expanded(
+                                child: Text(
+                                  targetDisplay,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: PolyglotTypography.monoBadge(
+                                    colors.textSecondary,
+                                    size: 11.5,
+                                    weight: FontWeight.w400,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      );
+                    }
+
+                    return Row(
+                      children: [
+                        shieldIcon,
+                        const SizedBox(width: 8),
+                        Text(
+                          'Approval needed',
+                          maxLines: 1,
+                          softWrap: false,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textPrimary,
+                            size: 12.5,
+                            weight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        kindBadge,
+                        const SizedBox(width: 8),
+                        if (targetPath != null) ...[
+                          PolyglotFileIcon(filePath: targetPath, size: 13.5),
+                          const SizedBox(width: 6),
+                        ],
+                        Expanded(
                           child: Text(
-                            'Full diff ↗',
-                            style: PolyglotTypography.uiLabel(
-                              colors.accentPrimary,
+                            targetDisplay,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: PolyglotTypography.monoBadge(
+                              colors.textSecondary,
                               size: 11.5,
+                              weight: FontWeight.w400,
                             ),
                           ),
                         ),
-                      ),
-                    ],
-                  ],
+                        if (fullDiffLink != null) ...[
+                          const SizedBox(width: 10),
+                          fullDiffLink,
+                        ],
+                      ],
+                    );
+                  },
                 ),
                 if (diff != null) ...[
                   const SizedBox(height: 10),
@@ -253,14 +348,21 @@ final class ApprovalBar extends StatelessWidget {
                           padding: const EdgeInsets.symmetric(horizontal: 12),
                           borderRadius: 7,
                           backgroundColor: colors.bgHover,
-                          child: Center(
-                            child: Text(
-                              'Cancel (Esc)',
-                              style: PolyglotTypography.uiLabel(
-                                colors.textSecondary,
-                                size: 12,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  'Cancel (Esc)',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: PolyglotTypography.uiLabel(
+                                    colors.textSecondary,
+                                    size: 12,
+                                  ),
+                                ),
                               ),
-                            ),
+                            ],
                           ),
                         ),
                       ),
@@ -310,18 +412,24 @@ final class ApprovalBar extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              option.name,
-              style: PolyglotTypography.uiLabel(
-                fg,
-                size: 12,
-                weight: isPrimaryAllow ? FontWeight.w600 : FontWeight.w500,
+            Flexible(
+              child: Text(
+                option.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.uiLabel(
+                  fg,
+                  size: 12,
+                  weight: isPrimaryAllow ? FontWeight.w600 : FontWeight.w500,
+                ),
               ),
             ),
             if (hint != null) ...[
               const SizedBox(width: 7),
               Text(
                 hint,
+                maxLines: 1,
+                softWrap: false,
                 style: PolyglotTypography.monoBadge(
                   isPrimaryAllow
                       ? colors.accentOnPrimary.withValues(alpha: 0.85)

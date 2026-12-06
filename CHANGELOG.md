@@ -2,6 +2,17 @@
 
 All notable changes to Polyglot are documented in this file.
 
+## [Unreleased] — M4 Preview Plugin Hub, Workflows & Skills Hub
+
+### Added
+- **Preview Plugin Hub (`ContextPanelTab.preview`, `Ctrl/⌘5`):** Pluggable MIME/extension `PreviewPluginRegistry` with dynamic multi-plugin switching (`Rendered | Code & Diff`, `Visual | Code & Diff`, `Code | Diff`):
+  - **Code Editor & Diff Plugin:** Powered by `re_editor`, `re_highlight`, and `diff_view` (substituting the hand-rolled diff engine with JetBrains-style Side-by-Side ribbons & Unified diff), featuring custom seamless `#Lstart-Lend` target-range gutter rail, `Ctrl/Cmd+F` Find bar, `Ctrl/Cmd+S` save/revert, and git HEAD baseline diffing.
+  - **Unified Rich Markdown Engine (`PolyglotMarkdownView`):** Modular architecture combining `gpt_markdown` (GFM, tables, alerts, LaTeX math), `mermaid_flutter` (28 pure-Dart diagram & process-graph types, zero WebView), `flutter_widget_from_html_core`, and `re_highlight` code fences across Agent Output, User Prompt Cards, Markdown Preview, and Composer Preview.
+  - **Picture & Vector Viewer + Lightbox:** Cursor-anchored desktop zoom (`photo_zoom`) + SVG rendering (`flutter_svg`) with dark/light/checkerboard backdrops, rotation, fit controls, and multi-image filmstrip Lightbox.
+- **Live Markdown Composer & External Editor Settings:** Offset-preserving 1:1 `MarkdownTextEditingController`, `Ctrl/Cmd+B/I/E`, `Ctrl/Cmd+Shift+K` link insertion, smart `Shift+Enter` list continuation, `Write | Preview` toggle, clickable `file://#L` chips, and `Settings → Workspace` external editor presets (`VS Code`, `Cursor`, `Zed`, `System`, `Custom`).
+- **Grouped `/` Slash Picker & Cross-Provider Workflows:** Fuzzy-ranked grouped picker (`Built-in Workflows`, `Polyglot Universal Commands`, `Skills Hub`), 6 borderless workflow mode pills (`Goal`, `Plan`, `Browser`, `Schedule`, `Teamwork`, `Boost`), unsupported-command provider switch banner, Codex `/plan <task>` `collaboration_mode` bridge, and live `/goal` AIR `_session/goal` RPC controls (`Pause / Resume / Clear` + token budget progress).
+- **Centralized Cross-Provider Skills Hub (`Settings → Skills`):** Canonical `~/.polyglot/skills/` and workspace `.agents/skills/` hub with opt-in federated discovery across Antigravity, Codex, Grok, Claude, and `~/.agents/skills`, plus a 3-tier Compat Layer (Tier-1 native pass-through, Tier-2 `.agents/skills` projection, Tier-3 universal `SKILL.md` injection with relative path rewriting & MCP notices).
+
 ## [0.3.0-pre.1] — 2026-12-06
 
 First multi-provider pre-release completing **M0–M3** (Foundations, Talk, Act, and Polyglot).

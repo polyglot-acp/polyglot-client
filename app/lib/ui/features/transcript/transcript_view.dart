@@ -1,14 +1,18 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:acp/acp.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../agents/agent_connection.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
+import '../../../infra/desktop_window.dart';
 import '../../../services/command_registry.dart';
+import '../../../services/skills_registry.dart';
 import '../../../services/workspace_service.dart';
 import '../../../session/goal_format.dart';
 import '../../../session/session_controller.dart';
@@ -20,7 +24,9 @@ import '../../design/primitives.dart';
 import '../../design/provider_icon.dart';
 import '../approval/approval_bar.dart';
 import '../composer/composer_bar.dart';
+import '../preview/image_lightbox_dialog.dart';
 import '../question/question_prompt_card.dart';
+import '../usage/usage_widgets.dart';
 import 'markdown_view.dart';
 import 'tool_call_row.dart';
 
@@ -46,6 +52,11 @@ final class TranscriptView extends StatefulWidget {
     this.onToggleCollaborationPlan,
     this.onAuthenticateAgent,
     this.onOpenUsage,
+    this.onOpenFileLink,
+    this.onOpenImageLightbox,
+    this.showImageThumbnails = true,
+    this.skillsRegistry,
+    this.onUniversalCommand,
   });
 
   final SessionController controller;
@@ -66,6 +77,12 @@ final class TranscriptView extends StatefulWidget {
   final ValueChanged<bool>? onToggleCollaborationPlan;
   final VoidCallback? onAuthenticateAgent;
   final VoidCallback? onOpenUsage;
+  final ValueChanged<FileLinkTarget>? onOpenFileLink;
+  final void Function(List<LightboxImageItem> items, {int initialIndex})?
+  onOpenImageLightbox;
+  final bool showImageThumbnails;
+  final SkillsRegistry? skillsRegistry;
+  final void Function(String actionId, String args)? onUniversalCommand;
 
   @override
   State<TranscriptView> createState() => _TranscriptViewState();
@@ -73,15 +90,22 @@ final class TranscriptView extends StatefulWidget {
 
 final class _TranscriptViewState extends State<TranscriptView> {
   final ScrollController _scrollController = ScrollController();
+  final Set<String> _knownEntryIds = <String>{};
   int _lastEntryCount = 0;
   bool _pinnedToBottom = true;
   bool _scrollScheduled = false;
+  int _programmaticScrollCount = 0;
 
   @override
   void initState() {
     super.initState();
-    _lastEntryCount = widget.controller.state.entries.length;
+    final entries = widget.controller.state.entries;
+    _lastEntryCount = entries.length;
+    _knownEntryIds.addAll(entries.map((e) => e.id));
     widget.controller.addListener(_onSessionChanged);
+    if (entries.isNotEmpty) {
+      _scheduleJumpToBottom();
+    }
   }
 
   @override
@@ -90,8 +114,15 @@ final class _TranscriptViewState extends State<TranscriptView> {
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_onSessionChanged);
       widget.controller.addListener(_onSessionChanged);
-      _lastEntryCount = widget.controller.state.entries.length;
+      final entries = widget.controller.state.entries;
+      _lastEntryCount = entries.length;
+      _knownEntryIds
+        ..clear()
+        ..addAll(entries.map((e) => e.id));
       _pinnedToBottom = true;
+      if (entries.isNotEmpty) {
+        _scheduleJumpToBottom();
+      }
     }
   }
 
@@ -103,6 +134,16 @@ final class _TranscriptViewState extends State<TranscriptView> {
   }
 
   bool _onScrollNotification(ScrollNotification notification) {
+    if (notification.depth != 0) return false;
+    final isUserDrag = switch (notification) {
+      final ScrollUpdateNotification u => u.dragDetails != null,
+      final OverscrollNotification o => o.dragDetails != null,
+      final UserScrollNotification u => u.direction != ScrollDirection.idle,
+      _ => false,
+    };
+    if (_programmaticScrollCount > 0 && !isUserDrag) {
+      return false;
+    }
     if (notification is ScrollUpdateNotification ||
         notification is OverscrollNotification ||
         notification is ScrollEndNotification) {
@@ -113,9 +154,79 @@ final class _TranscriptViewState extends State<TranscriptView> {
     return false;
   }
 
+  bool _onScrollMetricsNotification(ScrollMetricsNotification notification) {
+    if (notification.depth != 0) return false;
+    if (!_pinnedToBottom) return false;
+    final metrics = notification.metrics;
+    final distanceFromBottom = metrics.maxScrollExtent - metrics.pixels;
+    if (distanceFromBottom > 1.0) {
+      _scheduleJumpToBottom();
+    }
+    return false;
+  }
+
+  void _jumpToBottomNow() {
+    if (!mounted || !_scrollController.hasClients || !_pinnedToBottom) return;
+    final max = _scrollController.position.maxScrollExtent;
+    if ((max - _scrollController.offset).abs() < 1) return;
+    _programmaticScrollCount++;
+    try {
+      _scrollController.jumpTo(max);
+    } finally {
+      _programmaticScrollCount = math.max(0, _programmaticScrollCount - 1);
+    }
+  }
+
+  void _scheduleJumpToBottom() {
+    if (_scrollScheduled) return;
+    _scrollScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollScheduled = false;
+      _jumpToBottomNow();
+    });
+  }
+
+  void _scrollToBottom({required bool smooth}) {
+    if (!mounted || !_scrollController.hasClients || !_pinnedToBottom) return;
+    final max = _scrollController.position.maxScrollExtent;
+    final delta = (max - _scrollController.offset).abs();
+    if (delta < 1) return;
+    if (smooth && delta > 36) {
+      _programmaticScrollCount++;
+      unawaited(
+        _scrollController
+            .animateTo(
+              max,
+              duration: PolyglotMotion.fast(context),
+              curve: PolyglotMotion.easeOut,
+            )
+            .whenComplete(() {
+              _programmaticScrollCount = math.max(
+                0,
+                _programmaticScrollCount - 1,
+              );
+            }),
+      );
+    } else {
+      // High-frequency streaming chunks stay rock-steady without stacking
+      // overlapping animateTo curves.
+      _jumpToBottomNow();
+    }
+  }
+
   void _onSessionChanged() {
     final entries = widget.controller.state.entries;
     final count = entries.length;
+    if (_lastEntryCount == 0 && count > 2) {
+      // Bulk history hydration (e.g. restored session loaded asynchronously)
+      // opens directly at the latest turn without replaying reveal animations.
+      _knownEntryIds.addAll(entries.map((e) => e.id));
+      _lastEntryCount = count;
+      _pinnedToBottom = true;
+      _scheduleJumpToBottom();
+      return;
+    }
+
     final hasNewEntry = count > _lastEntryCount;
     final appendedUserPrompt = hasNewEntry && entries.last is UserPromptEntry;
     _lastEntryCount = count;
@@ -129,26 +240,11 @@ final class _TranscriptViewState extends State<TranscriptView> {
     if (_scrollScheduled) return;
 
     _scrollScheduled = true;
-    final smooth = appendedUserPrompt || hasNewEntry;
+    final smooth =
+        appendedUserPrompt || (hasNewEntry && !widget.controller.state.isBusy);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scrollScheduled = false;
-      if (!mounted || !_scrollController.hasClients || !_pinnedToBottom) return;
-      final max = _scrollController.position.maxScrollExtent;
-      final delta = (max - _scrollController.offset).abs();
-      if (delta < 1) return;
-      if (smooth && delta > 36) {
-        unawaited(
-          _scrollController.animateTo(
-            max,
-            duration: PolyglotMotion.fast(context),
-            curve: PolyglotMotion.easeOut,
-          ),
-        );
-      } else {
-        // High-frequency streaming chunks stay rock-steady without stacking
-        // overlapping animateTo curves.
-        _scrollController.jumpTo(max);
-      }
+      _scrollToBottom(smooth: smooth);
     });
   }
 
@@ -167,59 +263,95 @@ final class _TranscriptViewState extends State<TranscriptView> {
         final body = Column(
           children: [
             Expanded(
-              child: NotificationListener<ScrollNotification>(
-                onNotification: _onScrollNotification,
-                child: ListView.builder(
-                  controller: _scrollController,
-                  padding: const EdgeInsets.fromLTRB(32, 26, 32, 24),
-                  itemCount:
-                      entries.length +
-                      (error != null ? 1 : 0) +
-                      (state.isBusy ? 1 : 0),
-                  itemBuilder: (context, index) {
-                    Widget item;
-                    Key revealKey;
-                    if (index < entries.length) {
-                      final entry = entries[index];
-                      item = _buildEntry(
-                        entries,
-                        index,
-                        entry,
-                        state.workspacePath,
-                      );
-                      revealKey = ValueKey<String>('entry-${entry.id}');
-                    } else if (state.isBusy && index == entries.length) {
-                      item = _StreamingIndicator(
-                        isConnecting: state.status == SessionStatus.connecting,
-                        isGoalRun: _isActiveTurnGoalRun(entries),
-                      );
-                      revealKey = const ValueKey<String>('__streaming__');
-                    } else {
-                      item = _ErrorBanner(
-                        error: error!,
-                        loginCommand:
-                            widget.controller.profile.loginCommandHint ??
-                            widget.controller.profile.command,
-                        showLogButton: widget.showLogButton,
-                        onSignIn: widget.onAuthenticateAgent,
-                        onRetry: widget.onRetryConnect,
-                        onOpenLog: widget.onOpenLog,
-                      );
-                      revealKey = const ValueKey<String>('__error__');
-                    }
-                    return Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 740),
-                        child: SizedBox(
-                          width: double.infinity,
-                          child: Padding(
-                            padding: const EdgeInsets.only(bottom: 16),
-                            child: _EntryReveal(key: revealKey, child: item),
+              child: NotificationListener<ScrollMetricsNotification>(
+                onNotification: _onScrollMetricsNotification,
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: _onScrollNotification,
+                  child: SelectionArea(
+                    child: ListView.builder(
+                      controller: _scrollController,
+                      padding: const EdgeInsets.fromLTRB(32, 26, 32, 24),
+                      itemCount:
+                          entries.length +
+                          (error != null ? 1 : 0) +
+                          (state.isBusy ? 1 : 0),
+                      itemBuilder: (context, index) {
+                        Widget item;
+                        Key revealKey;
+                        var shouldReveal = true;
+                        String? revealEntryId;
+                        var isUserPrompt = false;
+                        if (index < entries.length) {
+                          final entry = entries[index];
+                          isUserPrompt = entry is UserPromptEntry;
+                          item = _buildEntry(
+                            entries,
+                            index,
+                            entry,
+                            state.workspacePath,
+                            isSessionBusy: state.isBusy,
+                            activeGoal: state.activeGoal,
+                          );
+                          revealKey = ValueKey<String>('entry-${entry.id}');
+                          shouldReveal = !_knownEntryIds.contains(entry.id);
+                          revealEntryId = entry.id;
+                        } else if (state.isBusy && index == entries.length) {
+                          item = _StreamingIndicator(
+                            isConnecting:
+                                state.status == SessionStatus.connecting,
+                            isGoalRun:
+                                _isActiveTurnGoalRun(entries) ||
+                                state.activeGoal?.status == GoalStatus.active,
+                            activeGoal: state.activeGoal,
+                          );
+                          revealKey = const ValueKey<String>('__streaming__');
+                        } else {
+                          item = _ErrorBanner(
+                            error: error!,
+                            loginCommand:
+                                widget.controller.profile.loginCommandHint ??
+                                widget.controller.profile.command,
+                            showLogButton: widget.showLogButton,
+                            onSignIn: widget.onAuthenticateAgent,
+                            onRetry: widget.onRetryConnect,
+                            onOpenLog: widget.onOpenLog,
+                          );
+                          revealKey = const ValueKey<String>('__error__');
+                        }
+                        final activeController = widget.controller;
+                        final entryIdToMark = revealEntryId;
+                        final rowChild = shouldReveal
+                            ? _EntryReveal(
+                                key: revealKey,
+                                onDisposed: entryIdToMark != null
+                                    ? () {
+                                        if (widget.controller ==
+                                            activeController) {
+                                          _knownEntryIds.add(entryIdToMark);
+                                        }
+                                      }
+                                    : null,
+                                child: item,
+                              )
+                            : item;
+                        return Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 740),
+                            child: SizedBox(
+                              width: double.infinity,
+                              child: Padding(
+                                padding: EdgeInsets.only(
+                                  top: (index > 0 && isUserPrompt) ? 10 : 0,
+                                  bottom: isUserPrompt ? 18 : 16,
+                                ),
+                                child: rowChild,
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                    );
-                  },
+                        );
+                      },
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -286,6 +418,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
                           widget.controller.sendPrompt(
                             text,
                             attachments: attachments,
+                            skillsRegistry: widget.skillsRegistry,
                           ),
                         ),
                         onStop: widget.controller.cancelTurn,
@@ -337,6 +470,12 @@ final class _TranscriptViewState extends State<TranscriptView> {
                                     ))
                                 .call(enabled),
                         availableCommands: state.availableCommands,
+                        hubSkills: widget.skillsRegistry?.skills ?? const [],
+                        onUniversalCommand: widget.onUniversalCommand,
+                        activeGoal: state.activeGoal,
+                        onControlGoal: (action) => unawaited(
+                          widget.controller.controlGoal(action),
+                        ),
                         contextUsed: state.usage.contextUsed,
                         contextSize: state.usage.contextSize,
                         onOpenUsage: widget.onOpenUsage,
@@ -410,9 +549,17 @@ final class _TranscriptViewState extends State<TranscriptView> {
     List<TranscriptEntry> entries,
     int index,
     TranscriptEntry entry,
-    String workspacePath,
-  ) => switch (entry) {
-    final UserPromptEntry prompt => _UserPromptCard(entry: prompt),
+    String workspacePath, {
+    required bool isSessionBusy,
+    GoalSnapshot? activeGoal,
+  }) => switch (entry) {
+    final UserPromptEntry prompt => _UserPromptCard(
+      entry: prompt,
+      workspacePath: workspacePath,
+      showImageThumbnails: widget.showImageThumbnails,
+      onOpenFileLink: widget.onOpenFileLink,
+      onOpenImageLightbox: widget.onOpenImageLightbox,
+    ),
     final ProviderHandoffEntry handoff => _ProviderHandoffDivider(
       entry: handoff,
     ),
@@ -424,12 +571,25 @@ final class _TranscriptViewState extends State<TranscriptView> {
       entries,
       index,
       message,
+      workspacePath,
+      isSessionBusy: isSessionBusy,
+      activeGoal: activeGoal,
     ),
     final ToolCallEntry tool => ToolCallRow(
       key: ValueKey<String>(tool.id),
       entry: tool,
       workspacePath: workspacePath,
       onOpenDiffInReview: widget.onOpenDiffInReview,
+      onPreviewFile: widget.onOpenFileLink != null
+          ? (path) => widget.onOpenFileLink!(
+              FileLinkTarget(
+                path: DesktopWindow.resolveLocalPath(
+                  path,
+                  workspacePath: workspacePath,
+                ),
+              ),
+            )
+          : null,
     ),
   };
 
@@ -439,7 +599,10 @@ final class _TranscriptViewState extends State<TranscriptView> {
     List<TranscriptEntry> entries,
     int index,
     AssistantMessageEntry message,
-  ) {
+    String workspacePath, {
+    required bool isSessionBusy,
+    GoalSnapshot? activeGoal,
+  }) {
     String? prevAgentId;
     String? prevModelId;
     for (var i = index - 1; i >= 0; i--) {
@@ -475,30 +638,86 @@ final class _TranscriptViewState extends State<TranscriptView> {
                           e.modelId != message.modelId))),
         );
 
-    final goalOutcome = message.isStreaming
+    var hasLaterAssistantInTurn = false;
+    var hasNextTurn = false;
+    for (var i = index + 1; i < entries.length; i++) {
+      final next = entries[i];
+      if (next is UserPromptEntry || next is ProviderHandoffEntry) {
+        hasNextTurn = true;
+        break;
+      }
+      if (next is AssistantMessageEntry) {
+        hasLaterAssistantInTurn = true;
+        break;
+      }
+    }
+    final isLastAssistantInTurn =
+        !hasLaterAssistantInTurn && (hasNextTurn || !isSessionBusy);
+    final hasTurnMetrics =
+        message.turnUsage != null ||
+        (message.turnDurationMs != null && message.turnDurationMs! > 0);
+    final showTurnFooter =
+        !message.isStreaming && (isLastAssistantInTurn || hasTurnMetrics);
+
+    final showProviderHeader =
+        (changedFromPrev || isFirstInMultiModelThread) &&
+        message.agentId != null;
+
+    final detectedOutcome = message.isStreaming
         ? null
         : GoalPromptFormat.detectOutcome(message.text);
+    final goalOutcome =
+        detectedOutcome ??
+        (!message.isStreaming &&
+                isLastAssistantInTurn &&
+                !hasNextTurn &&
+                !isSessionBusy &&
+                activeGoal?.status == GoalStatus.complete &&
+                _isActiveTurnGoalRun(entries)
+            ? GoalOutcome.completed
+            : null);
     final md = PolyglotMarkdownView(
       key: ValueKey<String>(message.id),
       data: message.text,
       isStreaming: message.isStreaming,
+      selectable: false,
+      workspacePath: workspacePath,
+      onOpenFileLink: widget.onOpenFileLink,
+      onOpenImage: (urlOrPath) => _openImageTarget(
+        urlOrPath,
+        workspacePath: workspacePath,
+        onOpenFileLink: widget.onOpenFileLink,
+        onOpenImageLightbox: widget.onOpenImageLightbox,
+      ),
     );
-    final body = goalOutcome == null
+    final footer = showTurnFooter
+        ? _TurnStatsFooter(
+            usage: message.turnUsage,
+            durationMs: message.turnDurationMs,
+            modelLabel: showProviderHeader ? null : message.modelLabel,
+            copyText: _collectTurnAssistantText(entries, index),
+          )
+        : null;
+    final body = (goalOutcome == null && footer == null)
         ? md
         : Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
               md,
-              const SizedBox(height: 10),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: _GoalOutcomePill(outcome: goalOutcome),
-              ),
+              if (goalOutcome != null) ...[
+                const SizedBox(height: 10),
+                SelectionContainer.disabled(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: _GoalOutcomePill(outcome: goalOutcome),
+                  ),
+                ),
+              ],
+              ?footer,
             ],
           );
-    if ((!changedFromPrev && !isFirstInMultiModelThread) ||
-        message.agentId == null) {
+    if (!showProviderHeader) {
       return body;
     }
 
@@ -517,38 +736,77 @@ final class _TranscriptViewState extends State<TranscriptView> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(bottom: 7),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ProviderIcon.forAgentId(
-                message.agentId!,
-                size: 12.5,
-                branded: true,
-              ),
-              const SizedBox(width: 6),
-              Text(
-                providerName,
-                style: PolyglotTypography.uiLabel(
-                  colors.textSecondary,
-                  size: 11.5,
-                  weight: FontWeight.w600,
+        SelectionContainer.disabled(
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 7),
+            child: Row(
+              children: [
+                ProviderIcon.forAgentId(
+                  message.agentId!,
+                  size: 12.5,
+                  branded: true,
                 ),
-              ),
-              if (modelText != null && modelText.isNotEmpty) ...[
                 const SizedBox(width: 6),
-                Text(
-                  '· $modelText',
-                  style: PolyglotTypography.mono(colors.textMuted, size: 10.5),
+                Flexible(
+                  flex: 1,
+                  child: Text(
+                    providerName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textSecondary,
+                      size: 11.5,
+                      weight: FontWeight.w600,
+                    ),
+                  ),
                 ),
+                if (modelText != null && modelText.isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  Flexible(
+                    flex: 2,
+                    child: Text(
+                      '· $modelText',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.mono(
+                        colors.textMuted,
+                        size: 10.5,
+                      ),
+                    ),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
         body,
       ],
     );
+  }
+
+  String _collectTurnAssistantText(List<TranscriptEntry> entries, int endIndex) {
+    var start = endIndex;
+    for (var i = endIndex - 1; i >= 0; i--) {
+      final e = entries[i];
+      if (e is UserPromptEntry || e is ProviderHandoffEntry) break;
+      if (e is AssistantMessageEntry &&
+          (e.turnUsage != null ||
+              (e.turnDurationMs != null && e.turnDurationMs! > 0))) {
+        break;
+      }
+      start = i;
+    }
+    final parts = <String>[];
+    for (var i = start; i <= endIndex; i++) {
+      final e = entries[i];
+      if (e is AssistantMessageEntry) {
+        final cleaned = GoalPromptFormat.stripHtmlComments(e.text).trim();
+        if (cleaned.isNotEmpty) {
+          parts.add(cleaned);
+        }
+      }
+    }
+    return parts.join('\n\n');
   }
 
   bool _isActiveTurnGoalRun(List<TranscriptEntry> entries) {
@@ -564,8 +822,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
 
 /// Subtle one-shot entrance fade + 4px glide for newly appended transcript rows.
 final class _EntryReveal extends StatefulWidget {
-  const _EntryReveal({super.key, required this.child});
+  const _EntryReveal({super.key, required this.child, this.onDisposed});
   final Widget child;
+  final VoidCallback? onDisposed;
 
   @override
   State<_EntryReveal> createState() => _EntryRevealState();
@@ -611,6 +870,7 @@ final class _EntryRevealState extends State<_EntryReveal>
 
   @override
   void dispose() {
+    widget.onDisposed?.call();
     _controller.dispose();
     super.dispose();
   }
@@ -626,126 +886,740 @@ final class _EntryRevealState extends State<_EntryReveal>
   );
 }
 
-final class _UserPromptCard extends StatelessWidget {
-  const _UserPromptCard({required this.entry});
+String _resolveImageTargetPath(String urlOrPath, String workspacePath) {
+  final trimmed = urlOrPath.trim();
+  final lower = trimmed.toLowerCase();
+  if (lower.startsWith('http://') ||
+      lower.startsWith('https://') ||
+      lower.startsWith('data:')) {
+    return trimmed;
+  }
+  return DesktopWindow.resolveLocalPath(trimmed, workspacePath: workspacePath);
+}
 
-  final UserPromptEntry entry;
+void _openImageTarget(
+  String urlOrPath, {
+  required String workspacePath,
+  required ValueChanged<FileLinkTarget>? onOpenFileLink,
+  required void Function(List<LightboxImageItem> items, {int initialIndex})?
+  onOpenImageLightbox,
+}) {
+  final targetPath = _resolveImageTargetPath(urlOrPath, workspacePath);
+  if (onOpenFileLink != null) {
+    onOpenFileLink(FileLinkTarget(path: targetPath));
+    return;
+  }
+  final lower = targetPath.toLowerCase();
+  final isRemoteOrData =
+      lower.startsWith('http://') ||
+      lower.startsWith('https://') ||
+      lower.startsWith('data:');
+  onOpenImageLightbox?.call(
+    [
+      LightboxImageItem(
+        displayName: lower.startsWith('data:')
+            ? 'image'
+            : targetPath.split(RegExp(r'[/\\]')).last,
+        path: isRemoteOrData ? null : targetPath,
+        url: isRemoteOrData ? targetPath : null,
+      ),
+    ],
+    initialIndex: 0,
+  );
+}
+
+String _formatClockTime(DateTime timestamp) {
+  final local = timestamp.toLocal();
+  final h = local.hour.toString().padLeft(2, '0');
+  final m = local.minute.toString().padLeft(2, '0');
+  return '$h:$m';
+}
+
+String _formatTurnDuration(int ms) {
+  if (ms < 1000) return '${ms}ms';
+  if (ms < 59950) {
+    return '${(ms / 1000.0).toStringAsFixed(1)}s';
+  }
+  final totalSeconds = (ms / 1000).round();
+  final minutes = totalSeconds ~/ 60;
+  final seconds = totalSeconds % 60;
+  if (minutes < 60) {
+    return seconds == 0 ? '${minutes}m' : '${minutes}m ${seconds}s';
+  }
+  final hours = minutes ~/ 60;
+  final remMinutes = minutes % 60;
+  return remMinutes == 0 ? '${hours}h' : '${hours}h ${remMinutes}m';
+}
+
+final class _TurnStatsFooter extends StatefulWidget {
+  const _TurnStatsFooter({
+    required this.copyText,
+    this.usage,
+    this.durationMs,
+    this.modelLabel,
+  });
+
+  final TokenUsage? usage;
+  final int? durationMs;
+  final String? modelLabel;
+  final String copyText;
+
+  @override
+  State<_TurnStatsFooter> createState() => _TurnStatsFooterState();
+}
+
+final class _TurnStatsFooterState extends State<_TurnStatsFooter> {
+  bool _copied = false;
+  Timer? _copiedResetTimer;
+
+  @override
+  void dispose() {
+    _copiedResetTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _copyTurnOutput() async {
+    if (widget.copyText.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: widget.copyText));
+    if (!mounted) return;
+    _copiedResetTimer?.cancel();
+    setState(() => _copied = true);
+    _copiedResetTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(14, 13, 16, 13),
-      decoration: BoxDecoration(
-        color: colors.bgUserCard,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Container(
-              width: 2.5,
-              decoration: BoxDecoration(
-                color: colors.accentPrimary,
-                borderRadius: BorderRadius.circular(2),
+    final isDark = context.isDark;
+    final turn = widget.usage;
+    final durationMs = widget.durationMs;
+    final modelLabel = widget.modelLabel?.trim();
+
+    int nonNeg(int? v) => (v == null || v <= 0) ? 0 : v;
+
+    final statWidgets = <Widget>[];
+    if (turn != null) {
+      final rawInput = nonNeg(turn.inputTokens);
+      final cached =
+          nonNeg(turn.cachedReadTokens) + nonNeg(turn.cachedWriteTokens);
+      final thought = nonNeg(turn.thoughtTokens);
+      final output = nonNeg(turn.outputTokens);
+      final reportedTotal = nonNeg(turn.totalTokens);
+
+      final sumIfExclusive = rawInput + cached + thought + output;
+      final sumIfInclusive = rawInput + thought + output;
+      final inputIncludesCached =
+          reportedTotal > 0 &&
+          cached > 0 &&
+          rawInput >= cached &&
+          (sumIfInclusive - reportedTotal).abs() <
+              (sumIfExclusive - reportedTotal).abs();
+      final uncachedInput = inputIncludesCached ? rawInput - cached : rawInput;
+
+      if (turn.inputTokens != null) {
+        statWidgets.add(
+          _TurnStatItem(
+            dotColor: TokenMakeupColors.input(isDark),
+            text: '↑ ${formatCompactTokens(uncachedInput)} in',
+          ),
+        );
+      }
+      if (turn.outputTokens != null) {
+        statWidgets.add(
+          _TurnStatItem(
+            dotColor: TokenMakeupColors.output(isDark),
+            text: '↓ ${formatCompactTokens(output)} out',
+          ),
+        );
+      }
+      if (cached > 0) {
+        statWidgets.add(
+          _TurnStatItem(
+            dotColor: TokenMakeupColors.cached(isDark),
+            text: '${formatCompactTokens(cached)} cached',
+          ),
+        );
+      }
+      if (thought > 0) {
+        statWidgets.add(
+          _TurnStatItem(
+            dotColor: TokenMakeupColors.thought(isDark),
+            text: '${formatCompactTokens(thought)} thought',
+          ),
+        );
+      }
+      if (turn.inputTokens == null &&
+          turn.outputTokens == null &&
+          reportedTotal > 0) {
+        statWidgets.add(
+          _TurnStatItem(text: '${formatCompactTokens(reportedTotal)} tok'),
+        );
+      }
+    }
+
+    if (durationMs != null && durationMs > 0) {
+      statWidgets.add(_TurnStatItem(text: _formatTurnDuration(durationMs)));
+    }
+
+    if (modelLabel != null && modelLabel.isNotEmpty) {
+      statWidgets.add(
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+          decoration: BoxDecoration(
+            color: colors.bgSubtle.withValues(alpha: isDark ? 0.85 : 0.92),
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: Text(
+            modelLabel,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: PolyglotTypography.monoBadge(
+              colors.textMuted,
+              size: 10,
+              weight: FontWeight.w400,
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (statWidgets.isEmpty && widget.copyText.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    return SelectionContainer.disabled(
+      child: Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Container(
+          padding: const EdgeInsets.only(top: 7),
+          decoration: BoxDecoration(
+            border: Border(
+              top: BorderSide(
+                color: colors.borderSubtle.withValues(
+                  alpha: isDark ? 0.48 : 0.62,
+                ),
               ),
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (entry.attachments.isNotEmpty) ...[
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final att in entry.attachments)
-                          Container(
-                            height: 24,
-                            padding: const EdgeInsets.symmetric(horizontal: 7),
-                            decoration: BoxDecoration(
-                              color: colors.bgCanvas,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: statWidgets.isEmpty
+                    ? const SizedBox.shrink()
+                    : Wrap(
+                        spacing: 10,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: statWidgets,
+                      ),
+              ),
+              if (widget.copyText.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                PolyglotIconButton(
+                  icon: _copied ? PolyglotIcons.check : PolyglotIcons.copy,
+                  size: 13.5,
+                  padding: const EdgeInsets.all(4),
+                  tooltip: _copied ? 'Copied' : 'Copy turn output',
+                  color: _copied ? colors.statusOk : colors.textMuted,
+                  onPressed: _copyTurnOutput,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _TurnStatItem extends StatelessWidget {
+  const _TurnStatItem({required this.text, this.dotColor});
+
+  final String text;
+  final Color? dotColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (dotColor != null) ...[
+          Container(
+            width: 5.5,
+            height: 5.5,
+            decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 4.5),
+        ],
+        Flexible(
+          child: Text(
+            text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: PolyglotTypography.monoBadge(
+              colors.textMuted,
+              size: 10.5,
+              weight: FontWeight.w500,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+final class _UserPromptCard extends StatefulWidget {
+  const _UserPromptCard({
+    required this.entry,
+    required this.workspacePath,
+    this.showImageThumbnails = true,
+    this.onOpenFileLink,
+    this.onOpenImageLightbox,
+  });
+
+  final UserPromptEntry entry;
+  final String workspacePath;
+  final bool showImageThumbnails;
+  final ValueChanged<FileLinkTarget>? onOpenFileLink;
+  final void Function(List<LightboxImageItem> items, {int initialIndex})?
+  onOpenImageLightbox;
+
+  @override
+  State<_UserPromptCard> createState() => _UserPromptCardState();
+}
+
+final class _UserPromptCardState extends State<_UserPromptCard> {
+  bool _hovered = false;
+  bool _copied = false;
+  Timer? _copiedResetTimer;
+
+  @override
+  void dispose() {
+    _copiedResetTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _copyPrompt() async {
+    await Clipboard.setData(ClipboardData(text: widget.entry.text));
+    if (!mounted) return;
+    _copiedResetTimer?.cancel();
+    setState(() => _copied = true);
+    _copiedResetTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  void _openImageGallery(PromptAttachmentSummary tapped) {
+    final images = widget.entry.attachments
+        .where((a) => a.kind == ComposerAttachmentKind.image && a.path != null)
+        .toList(growable: false);
+    if (images.isEmpty) return;
+    final initial = images.indexWhere(
+      (a) => a.path == tapped.path && a.displayName == tapped.displayName,
+    );
+    widget.onOpenImageLightbox?.call(
+      [
+        for (final img in images)
+          LightboxImageItem(
+            displayName: img.displayName,
+            path: DesktopWindow.resolveLocalPath(
+              img.path!,
+              workspacePath: widget.workspacePath,
+            ),
+          ),
+      ],
+      initialIndex: initial < 0 ? 0 : initial,
+    );
+  }
+
+  void _handleOpenAttachmentImage(PromptAttachmentSummary tapped) {
+    final path = tapped.path;
+    if (path == null) return;
+    if (widget.onOpenFileLink != null) {
+      widget.onOpenFileLink!(
+        FileLinkTarget(
+          path: _resolveImageTargetPath(path, widget.workspacePath),
+        ),
+      );
+      return;
+    }
+    _openImageGallery(tapped);
+  }
+
+  void _handleOpenMarkdownImage(String urlOrPath) {
+    _openImageTarget(
+      urlOrPath,
+      workspacePath: widget.workspacePath,
+      onOpenFileLink: widget.onOpenFileLink,
+      onOpenImageLightbox: widget.onOpenImageLightbox,
+    );
+  }
+
+  Widget _buildAttachmentChip(
+    BuildContext context,
+    PolyglotColors colors,
+    bool isDark,
+    PromptAttachmentSummary att,
+  ) {
+    final isImage = att.kind == ComposerAttachmentKind.image;
+    final canOpenFile =
+        att.kind == ComposerAttachmentKind.file &&
+        att.path != null &&
+        widget.onOpenFileLink != null;
+    final canOpenImage =
+        isImage &&
+        att.path != null &&
+        (widget.onOpenFileLink != null || widget.onOpenImageLightbox != null);
+    final clickable = canOpenFile || canOpenImage;
+
+    Widget? thumb;
+    if (isImage && widget.showImageThumbnails && att.path != null) {
+      final resolved = DesktopWindow.resolveLocalPath(
+        att.path!,
+        workspacePath: widget.workspacePath,
+      );
+      if (File(resolved).existsSync()) {
+        thumb = Image.file(
+          File(resolved),
+          width: 24,
+          height: 24,
+          fit: BoxFit.cover,
+        );
+      }
+    }
+
+    return MouseRegion(
+      cursor: clickable ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      child: GestureDetector(
+        onTap: canOpenImage
+            ? () => _handleOpenAttachmentImage(att)
+            : (canOpenFile
+                  ? () => widget.onOpenFileLink!(
+                      FileLinkTarget(
+                        path: DesktopWindow.resolveLocalPath(
+                          att.path!,
+                          workspacePath: widget.workspacePath,
+                        ),
+                      ),
+                    )
+                  : null),
+        child: Container(
+          height: thumb != null ? 30 : 24,
+          padding: EdgeInsets.only(
+            left: thumb != null ? 4 : 7,
+            right: 8,
+          ),
+          decoration: BoxDecoration(
+            color: isDark ? colors.bgSubtle : colors.bgCanvas,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(
+              color: colors.borderSubtle.withValues(alpha: 0.65),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (thumb != null)
+                ClipRRect(borderRadius: BorderRadius.circular(4), child: thumb)
+              else if (att.kind == ComposerAttachmentKind.folder)
+                const PolyglotFolderIcon(size: 12.5)
+              else if (att.kind == ComposerAttachmentKind.file)
+                PolyglotFileIcon(
+                  filePath: att.path ?? att.displayName,
+                  size: 12.5,
+                )
+              else
+                Icon(
+                  Icons.image_outlined,
+                  size: 12.5,
+                  color: colors.textMuted,
+                ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 180),
+                  child: Text(
+                    att.displayName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textSecondary,
+                      size: 11,
+                    ),
+                  ),
+                ),
+              ),
+              if (canOpenImage && thumb != null) ...[
+                const SizedBox(width: 6),
+                Text(
+                  widget.onOpenFileLink != null ? 'Preview' : 'Lightbox',
+                  style: PolyglotTypography.mono(
+                    colors.textMuted,
+                    size: 9.5,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final isDark = context.isDark;
+    final entry = widget.entry;
+    final goalTask = GoalPromptFormat.parseGoalTask(entry.text);
+    final borderColor = isDark
+        ? Color.alphaBlend(
+            colors.accentPrimary.withValues(alpha: 0.24),
+            colors.borderStrong.withValues(alpha: 0.65),
+          )
+        : colors.borderStrong.withValues(alpha: 0.72);
+
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Container(
+        decoration: BoxDecoration(
+          color: colors.bgElevated,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(color: borderColor),
+          boxShadow: isDark
+              ? null
+              : [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.045),
+                    blurRadius: 10,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(10),
+          child: Stack(
+            children: [
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 0,
+                width: 3,
+                child: ColoredBox(color: colors.accentPrimary),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(15, 11, 13, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SelectionContainer.disabled(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Expanded(
+                            child: Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
-                                if (att.kind == ComposerAttachmentKind.folder)
-                                  const PolyglotFolderIcon(size: 12.5)
-                                else if (att.kind == ComposerAttachmentKind.file)
-                                  PolyglotFileIcon(
-                                    filePath: att.path ?? att.displayName,
-                                    size: 12.5,
-                                  )
-                                else
-                                  Icon(
-                                    Icons.image_outlined,
-                                    size: 12.5,
-                                    color: colors.textMuted,
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6.5,
+                                    vertical: 2,
                                   ),
-                                const SizedBox(width: 5),
-                                Text(
-                                  att.displayName,
-                                  style: PolyglotTypography.uiLabel(
-                                    colors.textSecondary,
-                                    size: 11,
+                                  decoration: BoxDecoration(
+                                    color: colors.bgAccentSubtle,
+                                    borderRadius: BorderRadius.circular(5),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        width: 5,
+                                        height: 5,
+                                        decoration: BoxDecoration(
+                                          color: colors.accentPrimary,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4.5),
+                                      Text(
+                                        'You',
+                                        style: PolyglotTypography.uiLabel(
+                                          colors.accentPrimary,
+                                          size: 10.5,
+                                          weight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
+                                if (entry.invokedSkillLabel != null)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6.5,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: colors.bgSubtle,
+                                      borderRadius: BorderRadius.circular(5),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          PolyglotIcons.spark,
+                                          size: 11,
+                                          color: colors.accentSecondary,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Flexible(
+                                          child: Text(
+                                            'SKILL · ${entry.invokedSkillLabel}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: PolyglotTypography.monoBadge(
+                                              colors.accentSecondary,
+                                              size: 9.5,
+                                              weight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                        if (entry.compatNotice != null) ...[
+                                          const SizedBox(width: 5),
+                                          Tooltip(
+                                            message: entry.compatNotice!,
+                                            child: Text(
+                                              'Compat',
+                                              style:
+                                                  PolyglotTypography.monoBadge(
+                                                    colors.textMuted,
+                                                    size: 9.5,
+                                                    weight: FontWeight.w400,
+                                                  ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                if (goalTask != null)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6.5,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: colors.bgAccentSubtle,
+                                      borderRadius: BorderRadius.circular(5),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.flag_outlined,
+                                          size: 11,
+                                          color: colors.accentPrimary,
+                                        ),
+                                        const SizedBox(width: 3.5),
+                                        Text(
+                                          'GOAL',
+                                          style: PolyglotTypography.monoBadge(
+                                            colors.accentPrimary,
+                                            size: 9.5,
+                                            weight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                               ],
                             ),
                           ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                  ],
-                  if (GoalPromptFormat.parseGoalTask(entry.text)
-                      case final String goalTask) ...[
-                    Container(
-                      margin: const EdgeInsets.only(bottom: 6),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: colors.bgAccentSubtle,
-                        borderRadius: BorderRadius.circular(5),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.flag_outlined,
-                            size: 11.5,
-                            color: colors.accentPrimary,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            'GOAL',
-                            style: PolyglotTypography.mono(
-                              colors.accentPrimary,
-                              size: 10,
-                              weight: FontWeight.w600,
-                            ),
+                          const SizedBox(width: 6),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                _formatClockTime(entry.timestamp),
+                                style: PolyglotTypography.monoBadge(
+                                  colors.textMuted,
+                                  size: 10,
+                                  weight: FontWeight.w400,
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              AnimatedOpacity(
+                                opacity: (_hovered || _copied) ? 1.0 : 0.42,
+                                duration: PolyglotMotion.fast(context),
+                                curve: PolyglotMotion.easeOut,
+                                child: PolyglotIconButton(
+                                  icon: _copied
+                                      ? PolyglotIcons.check
+                                      : PolyglotIcons.copy,
+                                  size: 13,
+                                  padding: const EdgeInsets.all(4),
+                                  tooltip: _copied
+                                      ? 'Copied prompt'
+                                      : 'Copy prompt',
+                                  color: _copied
+                                      ? colors.statusOk
+                                      : colors.textMuted,
+                                  onPressed: _copyPrompt,
+                                ),
+                              ),
+                            ],
                           ),
                         ],
                       ),
                     ),
-                    SelectableText(
-                      goalTask.isNotEmpty ? goalTask : '/goal',
-                      style: PolyglotTypography.body(colors.textPrimary),
-                    ),
-                  ] else
-                    SelectableText(
-                      entry.text,
-                      style: PolyglotTypography.body(colors.textPrimary),
-                    ),
-                ],
+                    const SizedBox(height: 7),
+                    if (entry.attachments.isNotEmpty) ...[
+                      SelectionContainer.disabled(
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            for (final att in entry.attachments)
+                              _buildAttachmentChip(
+                                context,
+                                colors,
+                                isDark,
+                                att,
+                              ),
+                          ],
+                        ),
+                      ),
+                      if (goalTask != null || entry.text.trim().isNotEmpty)
+                        const SizedBox(height: 8),
+                    ],
+                    if (goalTask != null)
+                      PolyglotMarkdownView(
+                        data: goalTask.isNotEmpty ? goalTask : '/goal',
+                        selectable: false,
+                        workspacePath: widget.workspacePath,
+                        onOpenFileLink: widget.onOpenFileLink,
+                        onOpenImage: _handleOpenMarkdownImage,
+                      )
+                    else
+                      PolyglotMarkdownView(
+                        data: entry.text,
+                        selectable: false,
+                        workspacePath: widget.workspacePath,
+                        onOpenFileLink: widget.onOpenFileLink,
+                        onOpenImage: _handleOpenMarkdownImage,
+                      ),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -760,47 +1634,50 @@ final class _ProviderHandoffDivider extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: colors.statusOkSubtle.withValues(alpha: 0.72),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        children: [
-          Icon(
-            Icons.subdirectory_arrow_right_rounded,
-            size: 13.5,
-            color: colors.statusOk,
-          ),
-          const SizedBox(width: 5),
-          Text(
-            'Switched provider',
-            style: PolyglotTypography.mono(
-              colors.statusOk,
-              size: 11,
-              weight: FontWeight.w500,
+    return SelectionContainer.disabled(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: colors.statusOkSubtle.withValues(alpha: 0.72),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              Icons.subdirectory_arrow_right_rounded,
+              size: 13.5,
+              color: colors.statusOk,
             ),
-          ),
-          const SizedBox(width: 8),
-          ProviderIcon.forAgentId(entry.toAgentId, size: 12.5, branded: true),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              [
-                entry.toAgentName,
-                if (entry.toModelLabel != null &&
-                    entry.toModelLabel!.isNotEmpty)
-                  entry.toModelLabel!,
-                if (entry.summaryNote != null && entry.summaryNote!.isNotEmpty)
-                  entry.summaryNote!,
-              ].join(' · '),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: PolyglotTypography.mono(colors.textSecondary, size: 11),
+            const SizedBox(width: 5),
+            Text(
+              'Switched provider',
+              style: PolyglotTypography.mono(
+                colors.statusOk,
+                size: 11,
+                weight: FontWeight.w500,
+              ),
             ),
-          ),
-        ],
+            const SizedBox(width: 8),
+            ProviderIcon.forAgentId(entry.toAgentId, size: 12.5, branded: true),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                [
+                  entry.toAgentName,
+                  if (entry.toModelLabel != null &&
+                      entry.toModelLabel!.isNotEmpty)
+                    entry.toModelLabel!,
+                  if (entry.summaryNote != null &&
+                      entry.summaryNote!.isNotEmpty)
+                    entry.summaryNote!,
+                ].join(' · '),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.mono(colors.textSecondary, size: 11),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -862,73 +1739,73 @@ final class _ThoughtRowState extends State<_ThoughtRow> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Align(
-          alignment: Alignment.centerLeft,
-          child: MouseRegion(
-            cursor: SystemMouseCursors.click,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => setState(() => _expanded = !_expanded),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 2),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    CelestialStarMark(color: colors.accentSecondary, size: 12),
-                    const SizedBox(width: 7),
-                    Flexible(
-                      child: Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: PolyglotTypography.uiLabel(
-                          colors.accentSecondary,
-                          size: 12.5,
+        SelectionContainer.disabled(
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() => _expanded = !_expanded),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      CelestialStarMark(color: colors.accentSecondary, size: 12),
+                      const SizedBox(width: 7),
+                      Flexible(
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.uiLabel(
+                            colors.accentSecondary,
+                            size: 12.5,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 4),
-                    AnimatedRotation(
-                      turns: _expanded ? 0.25 : 0.0,
-                      duration: PolyglotMotion.fast(context),
-                      curve: PolyglotMotion.easeOut,
-                      child: Icon(
-                        PolyglotIcons.chevronRight,
-                        size: 14,
-                        color: colors.textMuted,
+                      const SizedBox(width: 4),
+                      AnimatedRotation(
+                        turns: _expanded ? 0.25 : 0.0,
+                        duration: PolyglotMotion.fast(context),
+                        curve: PolyglotMotion.easeOut,
+                        child: Icon(
+                          PolyglotIcons.chevronRight,
+                          size: 14,
+                          color: colors.textMuted,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
           ),
         ),
-        AnimatedCrossFade(
+        AnimatedSize(
           duration: PolyglotMotion.normal(context),
-          sizeCurve: PolyglotMotion.easeOut,
+          curve: PolyglotMotion.easeOut,
           alignment: Alignment.topLeft,
-          crossFadeState: _expanded
-              ? CrossFadeState.showSecond
-              : CrossFadeState.showFirst,
-          firstChild: const SizedBox(width: double.infinity),
-          secondChild: Container(
-            width: double.infinity,
-            margin: const EdgeInsets.only(top: 8, left: 5.25),
-            padding: const EdgeInsets.only(left: 12.25, top: 2, bottom: 2),
-            decoration: BoxDecoration(
-              border: Border(
-                left: BorderSide(
-                  color: colors.accentSecondary.withValues(alpha: 0.55),
-                  width: 1.5,
-                ),
-              ),
-            ),
-            child: SelectableText(
-              widget.entry.text.trim(),
-              style: PolyglotTypography.body(colors.textMuted, size: 12.5),
-            ),
-          ),
+          child: _expanded
+              ? Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(top: 8, left: 5.25),
+                  padding: const EdgeInsets.only(left: 12.25, top: 2, bottom: 2),
+                  decoration: BoxDecoration(
+                    border: Border(
+                      left: BorderSide(
+                        color: colors.accentSecondary.withValues(alpha: 0.55),
+                        width: 1.5,
+                      ),
+                    ),
+                  ),
+                  child: Text(
+                    widget.entry.text.trim(),
+                    style: PolyglotTypography.body(colors.textMuted, size: 12.5),
+                  ),
+                )
+              : const SizedBox(width: double.infinity),
         ),
       ],
     );
@@ -979,40 +1856,62 @@ final class _StreamingIndicator extends StatelessWidget {
   const _StreamingIndicator({
     required this.isConnecting,
     this.isGoalRun = false,
+    this.activeGoal,
   });
 
   final bool isConnecting;
   final bool isGoalRun;
+  final GoalSnapshot? activeGoal;
+
+  String _label() {
+    if (isConnecting) return 'Connecting to agent…';
+    final stop = DefaultShortcuts.stopAgent.platformLabel;
+    if (isGoalRun) {
+      final goal = activeGoal;
+      final phase = goal?.phase?.trim().toLowerCase() ?? '';
+      final sub = goal?.activeSubagent?.trim();
+      final subSuffix = (sub != null && sub.isNotEmpty) ? ' ($sub)' : '';
+      if (phase.contains('plan')) {
+        return 'Planning goal$subSuffix… ($stop to stop)';
+      }
+      if (phase.contains('verif')) {
+        return 'Verifying goal completion$subSuffix… ($stop to stop)';
+      }
+      if (sub != null && sub.isNotEmpty) {
+        return 'Running goal$subSuffix… ($stop to stop)';
+      }
+      return 'Running goal autonomously… ($stop to stop)';
+    }
+    return 'Streaming response… ($stop to stop)';
+  }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    return Row(
-      children: [
-        SizedBox(
-          width: 12,
-          child: Center(
-            child: StatusDot(
-              color: colors.accentPrimary,
-              size: 6.5,
-              pulsing: true,
+    return SelectionContainer.disabled(
+      child: Row(
+        children: [
+          SizedBox(
+            width: 12,
+            child: Center(
+              child: StatusDot(
+                color: colors.accentPrimary,
+                size: 6.5,
+                pulsing: true,
+              ),
             ),
           ),
-        ),
-        const SizedBox(width: 7),
-        Flexible(
-          child: Text(
-            isConnecting
-                ? 'Connecting to agent…'
-                : (isGoalRun
-                      ? 'Running goal autonomously… (${DefaultShortcuts.stopAgent.platformLabel} to stop)'
-                      : 'Streaming response… (${DefaultShortcuts.stopAgent.platformLabel} to stop)'),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: PolyglotTypography.mono(colors.textMuted, size: 11),
+          const SizedBox(width: 7),
+          Flexible(
+            child: Text(
+              _label(),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.mono(colors.textMuted, size: 11),
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -1083,7 +1982,7 @@ final class _ErrorBannerState extends State<_ErrorBanner> {
             ],
           ),
           const SizedBox(height: 6),
-          SelectableText(
+          Text(
             widget.error.message,
             style: PolyglotTypography.body(colors.textSecondary, size: 12.5),
           ),
@@ -1095,111 +1994,117 @@ final class _ErrorBannerState extends State<_ErrorBanner> {
             ),
           ],
           const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              if (widget.error.isAuthError && widget.onSignIn != null)
+          SelectionContainer.disabled(
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (widget.error.isAuthError && widget.onSignIn != null)
+                  SizedBox(
+                    height: 28,
+                    child: PolyglotChip(
+                      onTap: widget.onSignIn,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      borderRadius: 7,
+                      backgroundColor: colors.accentPrimary,
+                      child: Center(
+                        child: Text(
+                          'Sign in…',
+                          style: PolyglotTypography.uiLabel(
+                            colors.accentOnPrimary,
+                            size: 12,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (widget.error.isAuthError)
+                  SizedBox(
+                    height: 28,
+                    child: PolyglotChip(
+                      onTap: _copyLoginCommand,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      borderRadius: 7,
+                      backgroundColor: colors.bgCanvas,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              '\$ ${widget.loginCommand}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: PolyglotTypography.monoBadge(
+                                colors.textPrimary,
+                                size: 11.5,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          if (_copied) ...[
+                            Icon(
+                              PolyglotIcons.check,
+                              size: 12,
+                              color: colors.statusOk,
+                            ),
+                            const SizedBox(width: 4),
+                          ],
+                          Text(
+                            _copied ? 'Copied' : 'Copy',
+                            style: PolyglotTypography.uiLabel(
+                              _copied ? colors.statusOk : colors.accentPrimary,
+                              size: 11.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 SizedBox(
                   height: 28,
                   child: PolyglotChip(
-                    onTap: widget.onSignIn,
+                    onTap: widget.onRetry,
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     borderRadius: 7,
-                    backgroundColor: colors.accentPrimary,
-                    child: Center(
-                      child: Text(
-                        'Sign in…',
-                        style: PolyglotTypography.uiLabel(
-                          colors.accentOnPrimary,
-                          size: 12,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              if (widget.error.isAuthError)
-                SizedBox(
-                  height: 28,
-                  child: PolyglotChip(
-                    onTap: _copyLoginCommand,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    borderRadius: 7,
-                    backgroundColor: colors.bgCanvas,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          '\$ ${widget.loginCommand}',
-                          style: PolyglotTypography.monoBadge(
-                            colors.textPrimary,
-                            size: 11.5,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        if (_copied) ...[
-                          Icon(
-                            PolyglotIcons.check,
-                            size: 12,
-                            color: colors.statusOk,
-                          ),
-                          const SizedBox(width: 4),
-                        ],
-                        Text(
-                          _copied ? 'Copied' : 'Copy',
-                          style: PolyglotTypography.uiLabel(
-                            _copied ? colors.statusOk : colors.accentPrimary,
-                            size: 11.5,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              SizedBox(
-                height: 28,
-                child: PolyglotChip(
-                  onTap: widget.onRetry,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  borderRadius: 7,
-                  backgroundColor: widget.error.isAuthError &&
-                          widget.onSignIn != null
-                      ? colors.bgHover
-                      : colors.accentPrimary,
-                  child: Center(
-                    child: Text(
-                      'Retry',
-                      style: PolyglotTypography.uiLabel(
+                    backgroundColor:
                         widget.error.isAuthError && widget.onSignIn != null
-                            ? colors.textPrimary
-                            : colors.accentOnPrimary,
-                        size: 12,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              if (widget.showLogButton)
-                SizedBox(
-                  height: 28,
-                  child: PolyglotChip(
-                    onTap: widget.onOpenLog,
-                    padding: const EdgeInsets.symmetric(horizontal: 11),
-                    borderRadius: 7,
-                    backgroundColor: colors.bgHover,
+                        ? colors.bgHover
+                        : colors.accentPrimary,
                     child: Center(
                       child: Text(
-                        'Open Log',
+                        'Retry',
                         style: PolyglotTypography.uiLabel(
-                          colors.textSecondary,
+                          widget.error.isAuthError && widget.onSignIn != null
+                              ? colors.textPrimary
+                              : colors.accentOnPrimary,
                           size: 12,
                         ),
                       ),
                     ),
                   ),
                 ),
-            ],
+                if (widget.showLogButton)
+                  SizedBox(
+                    height: 28,
+                    child: PolyglotChip(
+                      onTap: widget.onOpenLog,
+                      padding: const EdgeInsets.symmetric(horizontal: 11),
+                      borderRadius: 7,
+                      backgroundColor: colors.bgHover,
+                      child: Center(
+                        child: Text(
+                          'Open Log',
+                          style: PolyglotTypography.uiLabel(
+                            colors.textSecondary,
+                            size: 12,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ],
       ),

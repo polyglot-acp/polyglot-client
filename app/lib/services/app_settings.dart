@@ -18,6 +18,29 @@ enum ThemePreference {
   };
 }
 
+/// Preset external editor commands supporting `{file}` and `{line}` templates.
+enum ExternalEditorPreset {
+  vscode('vscode', 'VS Code', 'code --goto "{file}:{line}"'),
+  cursor('cursor', 'Cursor', 'cursor --goto "{file}:{line}"'),
+  zed('zed', 'Zed', 'zed "{file}:{line}"'),
+  system('system', 'System', ''),
+  custom('custom', 'Custom', '');
+
+  const ExternalEditorPreset(this.wireValue, this.label, this.defaultCommand);
+
+  final String wireValue;
+  final String label;
+  final String defaultCommand;
+
+  static ExternalEditorPreset fromWire(String? value) => switch (value) {
+    'cursor' => ExternalEditorPreset.cursor,
+    'zed' => ExternalEditorPreset.zed,
+    'system' => ExternalEditorPreset.system,
+    'custom' => ExternalEditorPreset.custom,
+    _ => ExternalEditorPreset.vscode,
+  };
+}
+
 /// Immutable user settings persisted locally as JSON.
 final class AppSettings {
   const AppSettings({
@@ -44,6 +67,12 @@ final class AppSettings {
     this.preferredReviewIncludeDiffs = true,
     this.preferredReviewIncludeTerminal = false,
     this.preferredReviewPrompt,
+    this.openFileLinksInPreview = true,
+    this.defaultMarkdownPreviewPluginId = 'markdown',
+    this.externalEditorPreset = ExternalEditorPreset.vscode,
+    this.externalEditorCustomCommand,
+    this.showImageThumbnails = true,
+    this.disabledSkillSources = const [],
   });
 
   static const String defaultAccentColorId = 'supernova';
@@ -93,6 +122,11 @@ final class AppSettings {
     final revDiffs = json['preferredReviewIncludeDiffs'];
     final revTerm = json['preferredReviewIncludeTerminal'];
     final revPrompt = json['preferredReviewPrompt'];
+    final openInPreview = json['openFileLinksInPreview'];
+    final mdPluginId = json['defaultMarkdownPreviewPluginId'];
+    final extPreset = json['externalEditorPreset'];
+    final extCustomCmd = json['externalEditorCustomCommand'];
+    final showThumbnails = json['showImageThumbnails'];
 
     return AppSettings(
       agentExecutablePaths: Map<String, String>.unmodifiable(execPaths),
@@ -149,6 +183,26 @@ final class AppSettings {
           revPrompt is String && revPrompt.trim().isNotEmpty
           ? revPrompt.trim()
           : null,
+      openFileLinksInPreview: openInPreview is bool ? openInPreview : true,
+      defaultMarkdownPreviewPluginId:
+          mdPluginId is String && mdPluginId.trim().isNotEmpty
+          ? mdPluginId.trim()
+          : 'markdown',
+      externalEditorPreset: ExternalEditorPreset.fromWire(
+        extPreset is String ? extPreset : null,
+      ),
+      externalEditorCustomCommand:
+          extCustomCmd is String && extCustomCmd.trim().isNotEmpty
+          ? extCustomCmd.trim()
+          : null,
+      showImageThumbnails: showThumbnails is bool ? showThumbnails : true,
+      disabledSkillSources: json['disabledSkillSources'] is List<Object?>
+          ? (json['disabledSkillSources']! as List<Object?>)
+                .whereType<String>()
+                .map((s) => s.trim())
+                .where((s) => s.isNotEmpty)
+                .toList(growable: false)
+          : const [],
     );
   }
 
@@ -208,6 +262,41 @@ final class AppSettings {
   final bool preferredReviewIncludeTerminal;
   final String? preferredReviewPrompt;
 
+  /// Whether clicking `file://` links opens in Polyglot's built-in Preview Hub.
+  final bool openFileLinksInPreview;
+
+  /// Preferred preview plugin for Markdown files (`markdown` or `code-editor`).
+  final String defaultMarkdownPreviewPluginId;
+
+  /// Selected external editor preset (`vscode`, `cursor`, `zed`, `system`, `custom`).
+  final ExternalEditorPreset externalEditorPreset;
+
+  /// Optional custom external editor command template using `{file}` and `{line}`.
+  final String? externalEditorCustomCommand;
+
+  /// Whether image attachments render thumbnails & open in the centered lightbox.
+  final bool showImageThumbnails;
+
+  /// Optional list of federated skill source IDs (`antigravity`, `codex`,
+  /// `grok`, `claude`, `agents`) explicitly disabled in `Settings -> Skills`.
+  final List<String> disabledSkillSources;
+
+  /// Active command template resolved from [externalEditorPreset] and custom override.
+  String get effectiveExternalEditorCommand {
+    if (externalEditorPreset == ExternalEditorPreset.custom) {
+      return externalEditorCustomCommand?.trim() ?? '';
+    }
+    return externalEditorPreset.defaultCommand;
+  }
+
+  /// Display name shown on `Open in <Editor>` buttons.
+  String get externalEditorLabel =>
+      externalEditorPreset == ExternalEditorPreset.system
+          ? 'Open'
+          : (externalEditorPreset == ExternalEditorPreset.custom
+                ? 'Editor'
+                : externalEditorPreset.label);
+
   /// Returns the configured executable path override for [agentId], if any.
   String? executableOverrideFor(String agentId) =>
       agentExecutablePaths[agentId];
@@ -238,6 +327,13 @@ final class AppSettings {
     bool? preferredReviewIncludeTerminal,
     String? preferredReviewPrompt,
     bool clearPreferredReviewPrompt = false,
+    bool? openFileLinksInPreview,
+    String? defaultMarkdownPreviewPluginId,
+    ExternalEditorPreset? externalEditorPreset,
+    String? externalEditorCustomCommand,
+    bool clearExternalEditorCustomCommand = false,
+    bool? showImageThumbnails,
+    List<String>? disabledSkillSources,
   }) => AppSettings(
     agentExecutablePaths: agentExecutablePaths ?? this.agentExecutablePaths,
     defaultWorkspace: clearDefaultWorkspace
@@ -273,6 +369,16 @@ final class AppSettings {
     preferredReviewPrompt: clearPreferredReviewPrompt
         ? null
         : (preferredReviewPrompt ?? this.preferredReviewPrompt),
+    openFileLinksInPreview:
+        openFileLinksInPreview ?? this.openFileLinksInPreview,
+    defaultMarkdownPreviewPluginId:
+        defaultMarkdownPreviewPluginId ?? this.defaultMarkdownPreviewPluginId,
+    externalEditorPreset: externalEditorPreset ?? this.externalEditorPreset,
+    externalEditorCustomCommand: clearExternalEditorCustomCommand
+        ? null
+        : (externalEditorCustomCommand ?? this.externalEditorCustomCommand),
+    showImageThumbnails: showImageThumbnails ?? this.showImageThumbnails,
+    disabledSkillSources: disabledSkillSources ?? this.disabledSkillSources,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -299,6 +405,12 @@ final class AppSettings {
     'preferredReviewIncludeDiffs': preferredReviewIncludeDiffs,
     'preferredReviewIncludeTerminal': preferredReviewIncludeTerminal,
     'preferredReviewPrompt': ?preferredReviewPrompt,
+    'openFileLinksInPreview': openFileLinksInPreview,
+    'defaultMarkdownPreviewPluginId': defaultMarkdownPreviewPluginId,
+    'externalEditorPreset': externalEditorPreset.wireValue,
+    'externalEditorCustomCommand': ?externalEditorCustomCommand,
+    'showImageThumbnails': showImageThumbnails,
+    'disabledSkillSources': disabledSkillSources,
   };
 }
 
@@ -445,4 +557,43 @@ final class SettingsService extends ChangeNotifier {
       clearPreferredReviewPrompt: clearPromptTemplate,
     ),
   );
+
+  Future<void> setOpenFileLinksInPreview(bool enabled) => update(
+    (current) => current.copyWith(openFileLinksInPreview: enabled),
+  );
+
+  Future<void> setDefaultMarkdownPreviewPluginId(String pluginId) => update(
+    (current) => current.copyWith(defaultMarkdownPreviewPluginId: pluginId),
+  );
+
+  Future<void> setExternalEditorPreset(ExternalEditorPreset preset) => update(
+    (current) => current.copyWith(externalEditorPreset: preset),
+  );
+
+  Future<void> setExternalEditorCustomCommand(String? command) {
+    final trimmed = command?.trim();
+    return update(
+      (current) => trimmed == null || trimmed.isEmpty
+          ? current.copyWith(clearExternalEditorCustomCommand: true)
+          : current.copyWith(externalEditorCustomCommand: trimmed),
+    );
+  }
+
+  Future<void> setShowImageThumbnails(bool enabled) => update(
+    (current) => current.copyWith(showImageThumbnails: enabled),
+  );
+
+  Future<void> setSkillSourceEnabled(String sourceId, bool enabled) => update((
+    current,
+  ) {
+    final next = Set<String>.of(current.disabledSkillSources);
+    if (enabled) {
+      next.remove(sourceId);
+    } else {
+      next.add(sourceId);
+    }
+    return current.copyWith(
+      disabledSkillSources: List<String>.unmodifiable(next.toList()..sort()),
+    );
+  });
 }

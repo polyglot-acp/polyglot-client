@@ -4,6 +4,7 @@ import 'package:acp/acp.dart';
 
 import '../agents/agent_connection.dart';
 import 'agent_state_event.dart';
+import 'goal_format.dart';
 import 'transcript_models.dart';
 import 'user_question.dart';
 
@@ -71,6 +72,9 @@ abstract final class SessionReducer {
     required String entryId,
     required DateTime now,
     List<PromptAttachmentSummary> attachments = const [],
+    String? invokedSkillLabel,
+    String? compatNotice,
+    GoalSnapshot? activeGoal,
   }) {
     final finalized = _finalizeStreamingTail(state.entries, now);
     final updated = List<TranscriptEntry>.unmodifiable([
@@ -80,6 +84,8 @@ abstract final class SessionReducer {
         timestamp: now,
         text: text,
         attachments: List<PromptAttachmentSummary>.unmodifiable(attachments),
+        invokedSkillLabel: invokedSkillLabel,
+        compatNotice: compatNotice,
       ),
     ]);
     return SessionReduceResult(
@@ -87,6 +93,7 @@ abstract final class SessionReducer {
         status: SessionStatus.running,
         activityState: AgentActivityState.thinking,
         entries: updated,
+        activeGoal: activeGoal,
         participatingAgentIds: state.effectiveParticipatingAgentIds,
         updatedAt: now,
         clearPendingQuestion: true,
@@ -94,6 +101,39 @@ abstract final class SessionReducer {
       ),
       activityTransition: AgentActivityState.thinking,
     );
+  }
+
+  /// Updates or clears the active autonomous `/goal` status snapshot.
+  static SessionReduceResult setActiveGoal(
+    SessionSnapshot state,
+    GoalSnapshot? goal,
+  ) {
+    if (goal == null || goal.status == GoalStatus.idle) {
+      return SessionReduceResult(state.copyWith(clearActiveGoal: true));
+    }
+    final prev = state.activeGoal;
+    final keepSubagent = goal.status == GoalStatus.active;
+    final merged = prev == null
+        ? goal
+        : GoalSnapshot(
+            status: goal.status,
+            objective: goal.objective ?? prev.objective,
+            tokenBudget: goal.tokenBudget ?? prev.tokenBudget,
+            tokensUsed: goal.tokensUsed ?? prev.tokensUsed,
+            timeBudgetSeconds: goal.timeBudgetSeconds ?? prev.timeBudgetSeconds,
+            timeUsedSeconds: goal.timeUsedSeconds ?? prev.timeUsedSeconds,
+            reason: goal.reason,
+            phase:
+                goal.phase ??
+                (goal.status == GoalStatus.active ? prev.phase : null),
+            activeSubagent: keepSubagent
+                ? (goal.activeSubagent ?? prev.activeSubagent)
+                : null,
+            workerRounds: goal.workerRounds ?? prev.workerRounds,
+            verifyRounds: goal.verifyRounds ?? prev.verifyRounds,
+            lastEvent: goal.lastEvent ?? prev.lastEvent,
+          );
+    return SessionReduceResult(state.copyWith(activeGoal: merged));
   }
 
   /// Switches the active provider mid-thread (in-thread cross-provider relay)
@@ -225,6 +265,7 @@ abstract final class SessionReducer {
         participatingAgentIds: List<String>.unmodifiable(nextParticipants),
         activeTierLabel: tierLabel,
         updatedAt: now,
+        clearActiveGoal: true,
         clearPendingPermission: true,
         clearPendingQuestion: true,
         clearError: true,
@@ -317,11 +358,7 @@ abstract final class SessionReducer {
         configOptions: List<ConfigOption>.unmodifiable(cfgUpdate.configOptions),
       ),
     ),
-    final SessionInfoUpdate info => SessionReduceResult(
-      info.title != null && info.title!.trim().isNotEmpty
-          ? state.copyWith(title: info.title!.trim())
-          : state,
-    ),
+    final SessionInfoUpdate info => _applySessionInfoUpdate(state, info),
     final UsageUpdate usageUpdate => SessionReduceResult(
       state.copyWith(
         usage: state.usage.copyWith(
@@ -329,6 +366,15 @@ abstract final class SessionReducer {
           contextSize: usageUpdate.size,
         ),
       ),
+    ),
+    final GoalUpdate goalUpdate => setActiveGoal(state, goalUpdate.goal),
+    final TurnCompletedUpdate turnDone => _applyTurnCompletedUpdate(
+      state,
+      turnDone,
+    ),
+    final SubagentActivityUpdate subagent => _applySubagentActivityUpdate(
+      state,
+      subagent,
     ),
     UnknownSessionUpdate() => SessionReduceResult(state),
   };
@@ -338,6 +384,7 @@ abstract final class SessionReducer {
     SessionSnapshot state, {
     required SessionPromptResult result,
     required DateTime now,
+    int? turnDurationMs,
   }) {
     var finalized = _finalizeStreamingTail(state.entries, now);
     var pendingQ = state.pendingQuestion;
@@ -378,6 +425,35 @@ abstract final class SessionReducer {
       }
     }
 
+    final effectiveDurationMs =
+        (turnDurationMs != null && turnDurationMs > 0) ? turnDurationMs : null;
+    TokenUsage? resolvedTurnUsage = result.usage;
+    {
+      var lastUserIdx = -1;
+      for (var i = finalized.length - 1; i >= 0; i--) {
+        if (finalized[i] is UserPromptEntry) {
+          lastUserIdx = i;
+          break;
+        }
+      }
+      for (var i = finalized.length - 1; i > lastUserIdx; i--) {
+        final entry = finalized[i];
+        if (entry is AssistantMessageEntry) {
+          resolvedTurnUsage ??= entry.turnUsage;
+          if (result.usage != null ||
+              (effectiveDurationMs != null && entry.turnDurationMs == null)) {
+            final mutable = List<TranscriptEntry>.of(finalized);
+            mutable[i] = entry.copyWith(
+              turnUsage: result.usage ?? entry.turnUsage,
+              turnDurationMs: entry.turnDurationMs ?? effectiveDurationMs,
+            );
+            finalized = List<TranscriptEntry>.unmodifiable(mutable);
+          }
+          break;
+        }
+      }
+    }
+
     final awaitingFollowUpQuestion =
         pendingQ != null && result.stopReason != StopReason.cancelled;
     final nextActivity = result.stopReason == StopReason.cancelled
@@ -405,14 +481,31 @@ abstract final class SessionReducer {
       );
     }
 
+    // Detect Antigravity HTML goal outcome sentinels (`<!-- GOAL_COMPLETE -->`)
+    // on the finalized assistant reply so the Goal Control Strip updates cleanly.
+    GoalSnapshot? nextGoal = state.activeGoal;
+    if (finalized.isNotEmpty && finalized.last is AssistantMessageEntry) {
+      final outcome = GoalPromptFormat.detectOutcome(
+        (finalized.last as AssistantMessageEntry).text,
+      );
+      if (outcome != null) {
+        final nextStatus = outcome == GoalOutcome.completed
+            ? GoalStatus.complete
+            : GoalStatus.limited;
+        nextGoal = (state.activeGoal ?? const GoalSnapshot(status: GoalStatus.active))
+            .copyWith(status: nextStatus);
+      }
+    }
+
     return SessionReduceResult(
       state.copyWith(
         status: SessionStatus.idle,
         activityState: nextActivity,
         entries: finalized,
+        activeGoal: nextGoal,
         providerSessions: nextProviderSessions,
-        usage: result.usage != null
-            ? state.usage.copyWith(lastTurnUsage: result.usage)
+        usage: resolvedTurnUsage != null
+            ? state.usage.copyWith(lastTurnUsage: resolvedTurnUsage)
             : state.usage,
         lastStopReason: result.stopReason,
         updatedAt: now,
@@ -423,6 +516,101 @@ abstract final class SessionReducer {
         clearPendingQuestion: result.stopReason == StopReason.cancelled,
       ),
       activityTransition: nextActivity,
+    );
+  }
+
+  /// Finalizes an unsolicited autonomous goal turn (e.g. Codex Turn 2+ streamed
+  /// after the initial `session/prompt` RPC already resolved).
+  static SessionReduceResult finishAutonomousTurn(
+    SessionSnapshot state, {
+    required DateTime now,
+    StopReason stopReason = StopReason.endTurn,
+    TokenUsage? usage,
+    int? turnDurationMs,
+  }) {
+    var finalized = _finalizeStreamingTail(state.entries, now);
+    final effectiveDurationMs =
+        (turnDurationMs != null && turnDurationMs > 0) ? turnDurationMs : null;
+    TokenUsage? resolvedUsage = usage;
+
+    var lastUserIdx = -1;
+    for (var i = finalized.length - 1; i >= 0; i--) {
+      if (finalized[i] is UserPromptEntry) {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    for (var i = finalized.length - 1; i > lastUserIdx; i--) {
+      final entry = finalized[i];
+      if (entry is AssistantMessageEntry) {
+        resolvedUsage ??= entry.turnUsage;
+        if ((usage != null && entry.turnUsage == null) ||
+            (effectiveDurationMs != null && entry.turnDurationMs == null)) {
+          final mutable = List<TranscriptEntry>.of(finalized);
+          mutable[i] = entry.copyWith(
+            turnUsage: entry.turnUsage ?? usage,
+            turnDurationMs: entry.turnDurationMs ?? effectiveDurationMs,
+          );
+          finalized = List<TranscriptEntry>.unmodifiable(mutable);
+        }
+        break;
+      }
+    }
+
+    Map<String, ProviderSessionAffinity>? nextProviderSessions;
+    final activeAcpId = state.acpSessionId;
+    if (activeAcpId != null &&
+        activeAcpId.isNotEmpty &&
+        stopReason != StopReason.cancelled) {
+      final updated = Map<String, ProviderSessionAffinity>.of(
+        state.providerSessions,
+      );
+      updated[state.agentProfileId] = ProviderSessionAffinity(
+        acpSessionId: activeAcpId,
+        syncedEntryCount: finalized.length,
+      );
+      nextProviderSessions = Map<String, ProviderSessionAffinity>.unmodifiable(
+        updated,
+      );
+    }
+
+    final nextActivity = stopReason == StopReason.cancelled
+        ? AgentActivityState.idle
+        : AgentActivityState.done;
+
+    return SessionReduceResult(
+      state.copyWith(
+        status: SessionStatus.idle,
+        activityState: nextActivity,
+        entries: finalized,
+        providerSessions: nextProviderSessions,
+        usage: resolvedUsage != null
+            ? state.usage.copyWith(lastTurnUsage: resolvedUsage)
+            : state.usage,
+        lastStopReason: stopReason,
+        updatedAt: now,
+        clearPendingPermission: true,
+      ),
+      activityTransition: nextActivity,
+    );
+  }
+
+  /// Updates the set of canonical file paths confirmed deleted on disk,
+  /// returning [state] unchanged when the set contents have not changed.
+  static SessionSnapshot setDeletedFilePaths(
+    SessionSnapshot state,
+    Set<String> deletedKeys,
+  ) {
+    final normalized = <String>{
+      for (final raw in deletedKeys)
+        if (raw.trim().isNotEmpty) canonicalFileKey(raw),
+    };
+    if (state.deletedFilePaths.length == normalized.length &&
+        state.deletedFilePaths.containsAll(normalized)) {
+      return state;
+    }
+    return state.copyWith(
+      deletedFilePaths: Set<String>.unmodifiable(normalized),
     );
   }
 
@@ -549,6 +737,12 @@ abstract final class SessionReducer {
     );
   }
 
+  static SessionStatus _statusForIncomingContent(SessionSnapshot state) =>
+      state.status == SessionStatus.idle &&
+              state.activeGoal?.status == GoalStatus.active
+          ? SessionStatus.running
+          : state.status;
+
   static SessionReduceResult _applyThoughtChunk(
     SessionSnapshot state,
     AgentThoughtChunkUpdate chunk, {
@@ -558,6 +752,7 @@ abstract final class SessionReducer {
     final text = _extractText(chunk.content);
     if (text.isEmpty) return SessionReduceResult(state);
 
+    final nextStatus = _statusForIncomingContent(state);
     final entries = List<TranscriptEntry>.of(state.entries);
     if (entries.isNotEmpty) {
       final last = entries.last;
@@ -565,6 +760,7 @@ abstract final class SessionReducer {
         entries[entries.length - 1] = last.copyWith(text: '${last.text}$text');
         return SessionReduceResult(
           state.copyWith(
+            status: nextStatus,
             activityState: AgentActivityState.thinking,
             entries: List<TranscriptEntry>.unmodifiable(entries),
           ),
@@ -589,6 +785,7 @@ abstract final class SessionReducer {
     );
     return SessionReduceResult(
       state.copyWith(
+        status: nextStatus,
         activityState: AgentActivityState.thinking,
         entries: List<TranscriptEntry>.unmodifiable(entries),
       ),
@@ -605,6 +802,7 @@ abstract final class SessionReducer {
     final text = _extractText(chunk.content);
     if (text.isEmpty) return SessionReduceResult(state);
 
+    final nextStatus = _statusForIncomingContent(state);
     final entries = List<TranscriptEntry>.of(state.entries);
     if (entries.isNotEmpty) {
       final last = entries.last;
@@ -616,6 +814,7 @@ abstract final class SessionReducer {
         entries[entries.length - 1] = last.copyWith(text: '${last.text}$text');
         return SessionReduceResult(
           state.copyWith(
+            status: nextStatus,
             activityState: AgentActivityState.talking,
             entries: List<TranscriptEntry>.unmodifiable(entries),
           ),
@@ -640,6 +839,7 @@ abstract final class SessionReducer {
     );
     return SessionReduceResult(
       state.copyWith(
+        status: nextStatus,
         activityState: AgentActivityState.talking,
         entries: List<TranscriptEntry>.unmodifiable(entries),
       ),
@@ -746,6 +946,7 @@ abstract final class SessionReducer {
         : null;
     return SessionReduceResult(
       state.copyWith(
+        status: _statusForIncomingContent(state),
         activityState: transition ?? state.activityState,
         entries: List<TranscriptEntry>.unmodifiable(entries),
       ),
@@ -841,20 +1042,28 @@ abstract final class SessionReducer {
 
     if (existingIdx >= 0) {
       final existing = entries[existingIdx] as ToolCallEntry;
+      final mergedContent = patch.content != null
+          ? _mergeToolContent(existing.content, patch.content!)
+          : existing.content;
+      final finalContent = _applyTerminalMeta(mergedContent, patch);
       entries[existingIdx] = existing.copyWith(
         title: patch.title,
         kind: patch.kind,
         status: patch.status,
         locations: patch.locations,
-        content: patch.content != null
-            ? _mergeToolContent(existing.content, patch.content!)
-            : null,
+        content: identical(finalContent, existing.content)
+            ? null
+            : finalContent,
         rawInput: patch.rawInput,
         updateRawInput: patch.hasRawInput,
         rawOutput: patch.rawOutput,
         updateRawOutput: patch.hasRawOutput,
       );
     } else {
+      final initialContent = _applyTerminalMeta(
+        patch.content ?? const [],
+        patch,
+      );
       entries.add(
         ToolCallEntry(
           id: nextEntryId(),
@@ -864,7 +1073,7 @@ abstract final class SessionReducer {
           kind: patch.kind,
           status: patch.status ?? ToolCallStatus.inProgress,
           locations: patch.locations ?? const [],
-          content: patch.content ?? const [],
+          content: initialContent,
           rawInput: patch.rawInput,
           rawOutput: patch.rawOutput,
           agentId: state.agentProfileId,
@@ -913,24 +1122,195 @@ abstract final class SessionReducer {
     );
   }
 
-  /// Preserves previously captured [ToolCallDiffContent] items when a later
-  /// status/output patch omits diffs.
+  static SessionReduceResult _applyTurnCompletedUpdate(
+    SessionSnapshot state,
+    TurnCompletedUpdate turnDone,
+  ) {
+    var entries = state.entries;
+    final hasUsage = turnDone.usage != null;
+    final hasDuration = turnDone.elapsedMs != null && turnDone.elapsedMs! > 0;
+    if (hasUsage || hasDuration) {
+      var lastUserIdx = -1;
+      for (var i = entries.length - 1; i >= 0; i--) {
+        if (entries[i] is UserPromptEntry) {
+          lastUserIdx = i;
+          break;
+        }
+      }
+      for (var i = entries.length - 1; i > lastUserIdx; i--) {
+        final entry = entries[i];
+        if (entry is AssistantMessageEntry) {
+          final mutable = List<TranscriptEntry>.of(entries);
+          mutable[i] = entry.copyWith(
+            turnUsage: turnDone.usage ?? entry.turnUsage,
+            turnDurationMs: hasDuration
+                ? turnDone.elapsedMs
+                : entry.turnDurationMs,
+          );
+          entries = List<TranscriptEntry>.unmodifiable(mutable);
+          break;
+        }
+      }
+    }
+    return SessionReduceResult(
+      state.copyWith(
+        entries: entries,
+        usage: turnDone.usage != null
+            ? state.usage.copyWith(lastTurnUsage: turnDone.usage)
+            : state.usage,
+      ),
+    );
+  }
+
+  static SessionReduceResult _applySubagentActivityUpdate(
+    SessionSnapshot state,
+    SubagentActivityUpdate subagent,
+  ) {
+    final activeGoal = state.activeGoal;
+    if (activeGoal == null) {
+      return SessionReduceResult(state);
+    }
+    if (subagent.isActive) {
+      final desc = subagent.description?.trim();
+      final nextGoal = activeGoal.copyWith(
+        activeSubagent: (desc != null && desc.isNotEmpty) ? desc : 'subagent',
+      );
+      return SessionReduceResult(
+        state.copyWith(
+          activeGoal: nextGoal,
+          activityState: AgentActivityState.thinking,
+        ),
+        activityTransition: AgentActivityState.thinking,
+      );
+    }
+    final nextTokens =
+        subagent.tokensUsed != null &&
+            (activeGoal.tokensUsed == null ||
+                subagent.tokensUsed! > activeGoal.tokensUsed!)
+        ? subagent.tokensUsed
+        : activeGoal.tokensUsed;
+    return SessionReduceResult(
+      state.copyWith(
+        activeGoal: activeGoal.copyWith(
+          clearActiveSubagent: true,
+          tokensUsed: nextTokens,
+        ),
+      ),
+    );
+  }
+
+  static SessionReduceResult _applySessionInfoUpdate(
+    SessionSnapshot state,
+    SessionInfoUpdate info,
+  ) {
+    var next = state;
+    final cleanTitle = info.title?.trim();
+    if (cleanTitle != null && cleanTitle.isNotEmpty) {
+      next = next.copyWith(title: cleanTitle);
+    }
+    if (info.hasGoalMeta) {
+      next = setActiveGoal(next, info.goal).state;
+    }
+    if (info.threadStatus == 'active' &&
+        next.status == SessionStatus.idle &&
+        next.activeGoal?.status == GoalStatus.active) {
+      next = next.copyWith(
+        status: SessionStatus.running,
+        activityState: AgentActivityState.thinking,
+      );
+      return SessionReduceResult(
+        next,
+        activityTransition: AgentActivityState.thinking,
+      );
+    }
+    return SessionReduceResult(next);
+  }
+
+  /// Preserves previously captured [ToolCallDiffContent] items and accumulated
+  /// [ToolCallTerminalContent] output/exitCode when a later patch omits them.
   static List<ToolCallContent> _mergeToolContent(
     List<ToolCallContent> existing,
     List<ToolCallContent> incoming,
   ) {
     if (incoming.isEmpty) return existing;
-    final incomingHasDiff = incoming.any((c) => c is ToolCallDiffContent);
+    final existingTerminals = <String, ToolCallTerminalContent>{
+      for (final t in existing.whereType<ToolCallTerminalContent>())
+        t.terminalId: t,
+    };
+    final mergedIncoming = incoming
+        .map((item) {
+          if (item is ToolCallTerminalContent) {
+            final prev = existingTerminals[item.terminalId];
+            if (prev != null) {
+              return ToolCallTerminalContent(
+                terminalId: item.terminalId,
+                command: item.command ?? prev.command,
+                output: item.output ?? prev.output,
+                exitCode: item.exitCode ?? prev.exitCode,
+              );
+            }
+          }
+          return item;
+        })
+        .toList(growable: false);
+
+    final incomingHasDiff = mergedIncoming.any((c) => c is ToolCallDiffContent);
     if (incomingHasDiff) {
-      return List<ToolCallContent>.unmodifiable(incoming);
+      return List<ToolCallContent>.unmodifiable(mergedIncoming);
     }
     final preservedDiffs = existing
         .whereType<ToolCallDiffContent>()
         .toList(growable: false);
     if (preservedDiffs.isEmpty) {
-      return List<ToolCallContent>.unmodifiable(incoming);
+      return List<ToolCallContent>.unmodifiable(mergedIncoming);
     }
-    return List<ToolCallContent>.unmodifiable([...preservedDiffs, ...incoming]);
+    return List<ToolCallContent>.unmodifiable([
+      ...preservedDiffs,
+      ...mergedIncoming,
+    ]);
+  }
+
+  /// Applies Codex `_meta.terminal_output_delta` / `_meta.terminal_output` /
+  /// `_meta.terminal_exit` patches onto the matching [ToolCallTerminalContent],
+  /// creating one if the tool call has not yet attached a terminal block.
+  static List<ToolCallContent> _applyTerminalMeta(
+    List<ToolCallContent> content,
+    ToolCallPatchUpdate patch,
+  ) {
+    final delta = patch.terminalOutputDelta;
+    final exitCode = patch.terminalExitCode;
+    if ((delta == null || delta.isEmpty) && exitCode == null) {
+      return content;
+    }
+    final targetId = patch.terminalMetaId ?? patch.toolCallId;
+    final next = List<ToolCallContent>.of(content);
+    var matchIdx = next.indexWhere(
+      (c) => c is ToolCallTerminalContent && c.terminalId == targetId,
+    );
+    if (matchIdx < 0 && patch.terminalMetaId == null) {
+      matchIdx = next.indexWhere((c) => c is ToolCallTerminalContent);
+    }
+    if (matchIdx >= 0) {
+      final prev = next[matchIdx] as ToolCallTerminalContent;
+      final nextOutput = (delta != null && delta.isNotEmpty)
+          ? '${prev.output ?? ''}$delta'
+          : prev.output;
+      next[matchIdx] = ToolCallTerminalContent(
+        terminalId: prev.terminalId,
+        command: prev.command,
+        output: nextOutput,
+        exitCode: exitCode ?? prev.exitCode,
+      );
+    } else {
+      next.add(
+        ToolCallTerminalContent(
+          terminalId: targetId,
+          output: (delta != null && delta.isNotEmpty) ? delta : null,
+          exitCode: exitCode,
+        ),
+      );
+    }
+    return List<ToolCallContent>.unmodifiable(next);
   }
 
   static List<TranscriptEntry> _finalizeStreamingTail(

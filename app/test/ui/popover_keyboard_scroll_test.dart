@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/services/workspace_file_indexer.dart';
+import 'package:polyglot/session/slash_command_catalog.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/composer/composer_overlays.dart';
 
@@ -91,6 +92,14 @@ void main() {
           description: 'Run command number $i',
         ),
       );
+      final catalog = SlashCommandCatalog.build(
+        query: '',
+        providerKind: AgentProviderKind.codex,
+        providerName: 'Codex',
+        advertisedCommands: commands,
+      );
+      final lastIdx = catalog.entries.length - 1;
+      final lastCmdLabel = '/${catalog.entries[lastIdx].name}';
 
       final selected = ValueNotifier<int>(0);
       addTearDown(selected.dispose);
@@ -106,7 +115,7 @@ void main() {
               child: ValueListenableBuilder<int>(
                 valueListenable: selected,
                 builder: (context, idx, _) => SlashCommandPopover(
-                  commands: commands,
+                  catalog: catalog,
                   selectedIndex: idx,
                   providerKind: AgentProviderKind.codex,
                   providerName: 'Codex',
@@ -124,11 +133,11 @@ void main() {
 
       expect(scrollable().position.pixels, 0.0);
 
-      // Jump down to index 11 -> must scroll so /cmd_11 is visible.
-      selected.value = 11;
+      // Jump down to the bottom item -> must scroll so it is visible.
+      selected.value = lastIdx;
       await tester.pumpAndSettle();
       expect(scrollable().position.pixels, greaterThan(0.0));
-      expect(find.text('/cmd_11'), findsOneWidget);
+      expect(find.text(lastCmdLabel), findsOneWidget);
 
       // Jump back to index 0 -> must scroll back to top.
       selected.value = 0;
@@ -160,6 +169,13 @@ void main() {
           ),
         ];
 
+        final catalog = SlashCommandCatalog.build(
+          query: '',
+          providerKind: AgentProviderKind.grok,
+          providerName: 'Grok',
+          advertisedCommands: commands,
+        );
+
         for (final width in [520.0, 280.0]) {
           await tester.pumpWidget(
             MaterialApp(
@@ -172,7 +188,7 @@ void main() {
                   child: SizedBox(
                     width: width,
                     child: SlashCommandPopover(
-                      commands: commands,
+                      catalog: catalog,
                       selectedIndex: 0,
                       providerKind: AgentProviderKind.grok,
                       providerName: 'Grok',

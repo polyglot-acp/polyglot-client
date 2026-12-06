@@ -43,6 +43,13 @@ dependencies:
   flutter_svg: ^2.0.17
   markdown: ^7.3.1
   sqlite3: ^3.9.2
+  re_editor: ^0.10.0
+  re_highlight: ^0.0.3
+  diff_view: ^0.4.0
+  gpt_markdown: ^1.4.1
+  mermaid_flutter: ^0.8.0
+  flutter_widget_from_html_core: ^0.17.4
+  photo_zoom: ^1.2.4
 dev_dependencies:
   flutter_test:
     sdk: flutter

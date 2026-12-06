@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../agents/agent_profile.dart';
@@ -50,11 +51,23 @@ final class SidebarPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    return ClipRect(
-      child: AnimatedContainer(
-        duration: isResizing ? Duration.zero : PolyglotMotion.normal(context),
-        curve: PolyglotMotion.easeOut,
-        width: isOpen ? width : 0,
+    return AnimatedContainer(
+      duration: isResizing ? Duration.zero : PolyglotMotion.normal(context),
+      curve: PolyglotMotion.easeOut,
+      width: isOpen ? width : 0,
+      decoration: BoxDecoration(
+        boxShadow: elevatedOverlay && isOpen
+            ? [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.28),
+                  offset: const Offset(6, 0),
+                  blurRadius: 24,
+                  spreadRadius: -4,
+                ),
+              ]
+            : null,
+      ),
+      child: ClipRect(
         child: OverflowBox(
           alignment: Alignment.topRight,
           minWidth: width,
@@ -76,16 +89,6 @@ final class SidebarPanel extends StatelessWidget {
                         color: colors.borderSubtle.withValues(alpha: 0.45),
                       ),
                     ),
-                    boxShadow: elevatedOverlay
-                        ? [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.28),
-                              offset: const Offset(6, 0),
-                              blurRadius: 24,
-                              spreadRadius: -4,
-                            ),
-                          ]
-                        : null,
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -332,6 +335,7 @@ final class _SidebarSessionRowState extends State<_SidebarSessionRow> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final isDark = context.isDark;
     final radius = BorderRadius.circular(8);
     return ListenableBuilder(
       listenable: widget.controller,
@@ -355,179 +359,205 @@ final class _SidebarSessionRowState extends State<_SidebarSessionRow> {
           needsPermission: state.pendingPermission != null,
         );
         final hoverTip = _buildTooltip(state, participants);
+        final pinHoverBg = widget.isSelected
+            ? colors.bgHover
+            : colors.textPrimary.withValues(alpha: isDark ? 0.11 : 0.085);
+        final deleteHoverBg = colors.statusDanger.withValues(
+          alpha: isDark ? 0.22 : 0.14,
+        );
 
         return Padding(
           padding: const EdgeInsets.only(bottom: 2),
-          child: Tooltip(
-            message: hoverTip,
-            waitDuration: const Duration(milliseconds: 450),
-            child: MouseRegion(
-              cursor: SystemMouseCursors.click,
-              onEnter: (_) => setState(() => _hovered = true),
-              onExit: (_) => setState(() => _hovered = false),
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: widget.onTap,
-                child: Stack(
-                  fit: StackFit.passthrough,
-                  children: [
-                    Positioned.fill(
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            onEnter: (_) => setState(() => _hovered = true),
+            onExit: (_) => setState(() => _hovered = false),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: widget.onTap,
+              child: Stack(
+                fit: StackFit.passthrough,
+                children: [
+                  Positioned.fill(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: widget.isSelected
+                            ? colors.bgElevated
+                            : Colors.transparent,
+                        borderRadius: radius,
+                      ),
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: AnimatedOpacity(
+                      opacity: _hovered && !widget.isSelected ? 1.0 : 0.0,
+                      duration: PolyglotMotion.fast(context),
+                      curve: PolyglotMotion.easeOut,
                       child: DecoratedBox(
                         decoration: BoxDecoration(
-                          color: widget.isSelected
-                              ? colors.bgElevated
-                              : Colors.transparent,
+                          color: colors.bgHover,
                           borderRadius: radius,
                         ),
                       ),
                     ),
-                    Positioned.fill(
-                      child: AnimatedOpacity(
-                        opacity: _hovered && !widget.isSelected ? 1.0 : 0.0,
-                        duration: PolyglotMotion.fast(context),
-                        curve: PolyglotMotion.easeOut,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: colors.bgHover,
-                            borderRadius: radius,
-                          ),
-                        ),
-                      ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 7.5,
                     ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 7.5,
-                      ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          // Left slot: process status dot ONLY (hollow ring when cold!)
-                          SizedBox(
-                            width: 14,
-                            height: 17,
-                            child: Center(
-                              child: state.isColdRestored && !state.isBusy
-                                  ? Container(
-                                      width: 6.5,
-                                      height: 6.5,
-                                      decoration: BoxDecoration(
-                                        shape: BoxShape.circle,
-                                        border: Border.all(
-                                          color: colors.textMuted.withValues(
-                                            alpha: 0.72,
-                                          ),
-                                          width: 1.2,
-                                        ),
-                                      ),
-                                    )
-                                  : StatusDot(
-                                      color: dotColor,
-                                      size: 6.5,
-                                      pulsing: state.isBusy,
-                                    ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Column(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(
+                          child: Tooltip(
+                            message: hoverTip,
+                            waitDuration: const Duration(milliseconds: 450),
+                            child: Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
                               children: [
-                                Text(
-                                  title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: PolyglotTypography.uiLabel(
-                                    widget.isSelected
-                                        ? colors.textPrimary
-                                        : colors.textSecondary,
-                                    size: 12,
-                                    weight: widget.isSelected
-                                        ? FontWeight.w600
-                                        : FontWeight.w500,
+                                // Left slot: process status dot ONLY (hollow ring when cold!)
+                                SizedBox(
+                                  width: 14,
+                                  height: 17,
+                                  child: Center(
+                                    child: state.isColdRestored && !state.isBusy
+                                        ? Container(
+                                            width: 6.5,
+                                            height: 6.5,
+                                            decoration: BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              border: Border.all(
+                                                color: colors.textMuted
+                                                    .withValues(alpha: 0.72),
+                                                width: 1.2,
+                                              ),
+                                            ),
+                                          )
+                                        : StatusDot(
+                                            color: dotColor,
+                                            size: 6.5,
+                                            pulsing: state.isBusy,
+                                          ),
                                   ),
                                 ),
-                                const SizedBox(height: 3),
-                                // Row 2: official provider icon(s) ONLY + time/status
-                                Row(
-                                  children: [
-                                    for (final aid in participants.take(3)) ...[
-                                      ProviderIcon(
-                                        kind: _providerKindFor(aid),
-                                        size: 10.5,
-                                        color: colors.textMuted,
-                                      ),
-                                      const SizedBox(width: 4),
-                                    ],
-                                    if (participants.length > 3) ...[
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
                                       Text(
-                                        '+${participants.length - 3}',
-                                        style: PolyglotTypography.mono(
-                                          colors.textMuted,
-                                          size: 9.5,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 4),
-                                    ],
-                                    Expanded(
-                                      child: Text(
-                                        '· $timeText',
+                                        title,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: PolyglotTypography.mono(
-                                          state.pendingPermission != null
-                                              ? colors.accentSecondary
-                                              : colors.textMuted,
-                                          size: 10,
+                                        style: PolyglotTypography.uiLabel(
+                                          widget.isSelected
+                                              ? colors.textPrimary
+                                              : colors.textSecondary,
+                                          size: 12,
+                                          weight: widget.isSelected
+                                              ? FontWeight.w600
+                                              : FontWeight.w500,
                                         ),
                                       ),
-                                    ),
-                                  ],
+                                      const SizedBox(height: 3),
+                                      // Row 2: official provider icon(s) ONLY + time/status
+                                      Row(
+                                        children: [
+                                          for (final aid
+                                              in participants.take(3)) ...[
+                                            ProviderIcon(
+                                              kind: _providerKindFor(aid),
+                                              size: 10.5,
+                                              color: colors.textMuted,
+                                            ),
+                                            const SizedBox(width: 4),
+                                          ],
+                                          if (participants.length > 3) ...[
+                                            Text(
+                                              '+${participants.length - 3}',
+                                              style: PolyglotTypography.mono(
+                                                colors.textMuted,
+                                                size: 9.5,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 4),
+                                          ],
+                                          Expanded(
+                                            child: Text(
+                                              '· $timeText',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: PolyglotTypography.mono(
+                                                state.pendingPermission != null
+                                                    ? colors.accentSecondary
+                                                    : colors.textMuted,
+                                                size: 10,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ],
                             ),
                           ),
-                          if (_hovered) ...[
-                            if (widget.onTogglePin != null)
-                              GestureDetector(
-                                onTap: widget.onTogglePin,
-                                child: Padding(
-                                  padding: const EdgeInsets.only(left: 4),
-                                  child: Icon(
-                                    state.pinned
-                                        ? Icons.push_pin_rounded
-                                        : Icons.push_pin_outlined,
-                                    size: 12.5,
-                                    color: state.pinned
-                                        ? colors.accentSecondary
-                                        : colors.textMuted,
-                                  ),
-                                ),
-                              ),
-                            GestureDetector(
-                              onTap: widget.onClose,
-                              child: Padding(
-                                padding: const EdgeInsets.only(left: 4),
-                                child: Icon(
-                                  PolyglotIcons.close,
-                                  size: 13,
-                                  color: colors.textMuted,
-                                ),
-                              ),
+                        ),
+                        if (_hovered) ...[
+                          const SizedBox(width: 4),
+                          if (widget.onTogglePin != null) ...[
+                            _SessionRowActionIcon(
+                              icon: state.pinned
+                                  ? Icons.push_pin_rounded
+                                  : Icons.push_pin_outlined,
+                              iconSize: 12.5,
+                              tooltip: state.pinned
+                                  ? 'Unpin thread'
+                                  : 'Pin thread',
+                              iconColor: state.pinned
+                                  ? colors.accentSecondary
+                                  : colors.textMuted,
+                              hoverIconColor: state.pinned
+                                  ? colors.textPrimary
+                                  : colors.accentSecondary,
+                              hoverBackgroundColor: pinHoverBg,
+                              onTap: widget.onTogglePin!,
                             ),
+                            const SizedBox(width: 2),
                           ],
+                          _SessionRowActionIcon(
+                            icon: PolyglotIcons.close,
+                            iconSize: 13,
+                            tooltip: 'Delete thread',
+                            iconColor: colors.textMuted,
+                            hoverIconColor: colors.statusDanger,
+                            hoverBackgroundColor: deleteHoverBg,
+                            onTap: () => _confirmAndDelete(title),
+                          ),
                         ],
-                      ),
+                      ],
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ),
         );
       },
     );
+  }
+
+  Future<void> _confirmAndDelete(String title) async {
+    final confirmed = await _showDeleteThreadConfirmDialog(
+      context,
+      title: title,
+    );
+    if (!mounted || !confirmed) return;
+    widget.onClose();
   }
 
   AgentProviderKind _providerKindFor(String agentId) {
@@ -579,6 +609,351 @@ final class _SidebarSessionRowState extends State<_SidebarSessionRow> {
     if (diff.inHours < 24) return '${diff.inHours}h';
     if (diff.inDays == 1) return 'Yesterday';
     return '${diff.inDays}d';
+  }
+}
+
+final class _SessionRowActionIcon extends StatefulWidget {
+  const _SessionRowActionIcon({
+    required this.icon,
+    required this.iconSize,
+    required this.tooltip,
+    required this.iconColor,
+    required this.hoverIconColor,
+    required this.hoverBackgroundColor,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final double iconSize;
+  final String tooltip;
+  final Color iconColor;
+  final Color hoverIconColor;
+  final Color hoverBackgroundColor;
+  final VoidCallback onTap;
+
+  @override
+  State<_SessionRowActionIcon> createState() => _SessionRowActionIconState();
+}
+
+final class _SessionRowActionIconState extends State<_SessionRowActionIcon> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(6);
+    return Semantics(
+      button: true,
+      label: widget.tooltip,
+      child: Tooltip(
+        message: widget.tooltip,
+        waitDuration: const Duration(milliseconds: 350),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            child: SizedBox(
+              width: 22,
+              height: 22,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  AnimatedOpacity(
+                    opacity: _hovered ? 1.0 : 0.0,
+                    duration: PolyglotMotion.fast(context),
+                    curve: PolyglotMotion.easeOut,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: widget.hoverBackgroundColor,
+                        borderRadius: radius,
+                      ),
+                    ),
+                  ),
+                  Center(
+                    child: Icon(
+                      widget.icon,
+                      size: widget.iconSize,
+                      color: _hovered
+                          ? widget.hoverIconColor
+                          : widget.iconColor,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+Future<bool> _showDeleteThreadConfirmDialog(
+  BuildContext context, {
+  required String title,
+}) async {
+  final result = await showGeneralDialog<bool>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: 'Dismiss delete thread confirmation',
+    barrierColor: Colors.black.withValues(alpha: context.isDark ? 0.44 : 0.34),
+    transitionDuration: PolyglotMotion.fast(context),
+    pageBuilder: (_, _, _) => _DeleteThreadConfirmDialog(title: title),
+    transitionBuilder: (_, animation, _, child) {
+      final curved = CurvedAnimation(
+        parent: animation,
+        curve: PolyglotMotion.easeOut,
+      );
+      return FadeTransition(
+        opacity: curved,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.97, end: 1.0).animate(curved),
+          child: child,
+        ),
+      );
+    },
+  );
+  return result ?? false;
+}
+
+final class _DeleteThreadConfirmDialog extends StatelessWidget {
+  const _DeleteThreadConfirmDialog({required this.title});
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final isDark = context.isDark;
+
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.escape): () =>
+            Navigator.of(context).pop(false),
+      },
+      child: FocusTraversalGroup(
+        child: Dialog(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          shadowColor: Colors.transparent,
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 24,
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 380),
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
+              decoration: BoxDecoration(
+                color: colors.bgSubtle,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: colors.borderSubtle.withValues(alpha: 0.75),
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: isDark ? 0.48 : 0.16),
+                    offset: const Offset(0, 16),
+                    blurRadius: 36,
+                    spreadRadius: -6,
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 26,
+                        height: 26,
+                        decoration: BoxDecoration(
+                          color: colors.statusDanger.withValues(
+                            alpha: isDark ? 0.16 : 0.10,
+                          ),
+                          borderRadius: BorderRadius.circular(7),
+                        ),
+                        child: Center(
+                          child: Icon(
+                            PolyglotIcons.alert,
+                            size: 14.5,
+                            color: colors.statusDanger,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 9),
+                      Expanded(
+                        child: Text(
+                          'Delete thread?',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textPrimary,
+                            size: 14,
+                            weight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'Permanently delete "$title" and its local transcript history? This cannot be undone.',
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.body(
+                      colors.textSecondary,
+                      size: 12.5,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      _ConfirmDialogButton(
+                        label: 'Cancel',
+                        backgroundColor: colors.bgHover,
+                        hoverOverlayColor: colors.textPrimary.withValues(
+                          alpha: isDark ? 0.08 : 0.06,
+                        ),
+                        textColor: colors.textPrimary,
+                        fontWeight: FontWeight.w500,
+                        focusBorderColor: colors.borderStrong,
+                        autofocus: true,
+                        onPressed: () => Navigator.of(context).pop(false),
+                      ),
+                      const SizedBox(width: 8),
+                      _ConfirmDialogButton(
+                        label: 'Delete',
+                        backgroundColor: colors.statusDanger,
+                        hoverOverlayColor: Colors.black.withValues(
+                          alpha: isDark ? 0.16 : 0.12,
+                        ),
+                        textColor: Colors.white,
+                        fontWeight: FontWeight.w600,
+                        focusBorderColor: colors.textPrimary.withValues(
+                          alpha: 0.75,
+                        ),
+                        onPressed: () => Navigator.of(context).pop(true),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _ConfirmDialogButton extends StatefulWidget {
+  const _ConfirmDialogButton({
+    required this.label,
+    required this.backgroundColor,
+    required this.hoverOverlayColor,
+    required this.textColor,
+    required this.fontWeight,
+    required this.focusBorderColor,
+    required this.onPressed,
+    this.autofocus = false,
+  });
+
+  final String label;
+  final Color backgroundColor;
+  final Color hoverOverlayColor;
+  final Color textColor;
+  final FontWeight fontWeight;
+  final Color focusBorderColor;
+  final VoidCallback onPressed;
+  final bool autofocus;
+
+  @override
+  State<_ConfirmDialogButton> createState() => _ConfirmDialogButtonState();
+}
+
+final class _ConfirmDialogButtonState extends State<_ConfirmDialogButton> {
+  bool _hovered = false;
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(8);
+    return Semantics(
+      button: true,
+      label: widget.label,
+      child: FocusableActionDetector(
+        autofocus: widget.autofocus,
+        mouseCursor: SystemMouseCursors.click,
+        onShowHoverHighlight: (v) => setState(() => _hovered = v),
+        onShowFocusHighlight: (v) => setState(() => _focused = v),
+        actions: <Type, Action<Intent>>{
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              widget.onPressed();
+              return null;
+            },
+          ),
+          ButtonActivateIntent: CallbackAction<ButtonActivateIntent>(
+            onInvoke: (_) {
+              widget.onPressed();
+              return null;
+            },
+          ),
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onPressed,
+          child: Stack(
+            fit: StackFit.passthrough,
+            children: [
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: widget.backgroundColor,
+                    borderRadius: radius,
+                    border: _focused
+                        ? Border.all(color: widget.focusBorderColor, width: 1.5)
+                        : null,
+                  ),
+                ),
+              ),
+              Positioned.fill(
+                child: AnimatedOpacity(
+                  opacity: _hovered ? 1.0 : 0.0,
+                  duration: PolyglotMotion.fast(context),
+                  curve: PolyglotMotion.easeOut,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: widget.hoverOverlayColor,
+                      borderRadius: radius,
+                    ),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 7.5,
+                ),
+                child: Text(
+                  widget.label,
+                  style: PolyglotTypography.uiLabel(
+                    widget.textColor,
+                    size: 12,
+                    weight: widget.fontWeight,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 

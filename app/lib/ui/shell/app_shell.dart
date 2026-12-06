@@ -13,16 +13,22 @@ import '../../agents/agent_registry.dart';
 import '../../agents/composer_attachment.dart';
 import '../../infra/desktop_notifier.dart';
 import '../../infra/desktop_window.dart';
+import '../../infra/file_preview_loader.dart';
 import '../../infra/log_buffer.dart';
 import '../../services/app_settings.dart';
 import '../../services/command_registry.dart';
+import '../../services/skills_registry.dart';
 import '../../services/workspace_service.dart';
 import '../../session/agent_state_event.dart';
 import '../../session/session_controller.dart';
 import '../design/glow_layer.dart';
 import '../design/polyglot_theme.dart';
+import '../features/composer/markdown_text_controller.dart';
 import '../features/empty/empty_state_view.dart';
 import '../features/palette/command_palette.dart';
+import '../features/preview/image_lightbox_dialog.dart';
+import '../features/preview/plugins/image_media_preview_plugin.dart';
+import '../features/preview/preview_plugin.dart';
 import '../features/review/fork_review_dialog.dart';
 import '../features/settings/agent_auth_dialog.dart';
 import '../features/settings/custom_agent_dialog.dart';
@@ -44,6 +50,7 @@ final class AppShell extends StatefulWidget {
     required this.commandRegistry,
     required this.agentRegistry,
     required this.logBuffer,
+    this.skillsRegistry,
     this.autoDetectOnInit = true,
   });
 
@@ -53,6 +60,7 @@ final class AppShell extends StatefulWidget {
   final CommandRegistry commandRegistry;
   final AgentRegistry agentRegistry;
   final LogBuffer logBuffer;
+  final SkillsRegistry? skillsRegistry;
   final bool autoDetectOnInit;
 
   @override
@@ -63,8 +71,19 @@ final class _AppShellState extends State<AppShell> {
   static const double _dockSinglePanelMinWidth = 920;
   static const double _dockBothPanelsMinWidth = 1080;
 
-  final TextEditingController _composerController = TextEditingController();
-  final FocusNode _composerFocusNode = FocusNode();
+  final TextEditingController _composerController =
+      MarkdownTextEditingController();
+  final FocusNode _emptyComposerFocusNode = FocusNode(
+    debugLabel: 'composer-empty',
+  );
+  final Map<String, FocusNode> _sessionComposerFocusNodes =
+      <String, FocusNode>{};
+  final List<FocusNode> _retiredComposerFocusNodes = <FocusNode>[];
+  String? _lastActiveSessionId;
+  late final SkillsRegistry _skillsRegistry;
+  late final bool _ownsSkillsRegistry;
+  String? _lastSkillsWorkspace;
+  List<String> _lastDisabledSkillSources = const [];
 
   ListenerId? _windowListenerId;
   bool _isMaximized = false;
@@ -73,11 +92,47 @@ final class _AppShellState extends State<AppShell> {
 
   bool _sidebarOpen = false;
   bool _contextPanelOpen = false;
+  _PanelSide _lastOpenedPanel = _PanelSide.context;
   double? _draggingSidebarWidth;
   double? _draggingContextPanelWidth;
   ContextPanelTab _contextPanelTab = ContextPanelTab.plan;
   String? _focusedReviewToolCallId;
+  int _reviewFocusRevision = 0;
+  FilePreviewRequest? _activePreviewRequest;
+  int _previewRequestRevision = 0;
   bool _paletteOpen = false;
+
+  FocusNode _focusNodeForSession(String sessionId) =>
+      _sessionComposerFocusNodes.putIfAbsent(
+        sessionId,
+        () => FocusNode(debugLabel: 'composer-$sessionId'),
+      );
+
+  FocusNode get _activeComposerFocusNode {
+    final activeId = widget.sessionManager.activeSessionId;
+    if (activeId == null) return _emptyComposerFocusNode;
+    return _focusNodeForSession(activeId);
+  }
+
+  bool _isFloatingAt(double width) =>
+      width < _dockSinglePanelMinWidth ||
+      (_sidebarOpen && _contextPanelOpen && width < _dockBothPanelsMinWidth);
+
+  bool _effectiveSidebarOpenAt(double width) {
+    final floatPanels = _isFloatingAt(width);
+    return _sidebarOpen &&
+        (!floatPanels ||
+            !(_sidebarOpen && _contextPanelOpen) ||
+            _lastOpenedPanel == _PanelSide.sidebar);
+  }
+
+  bool _effectiveContextOpenAt(double width) {
+    final floatPanels = _isFloatingAt(width);
+    return _contextPanelOpen &&
+        (!floatPanels ||
+            !(_sidebarOpen && _contextPanelOpen) ||
+            _lastOpenedPanel == _PanelSide.context);
+  }
 
   // Draft selections for the Empty State hero composer
   String? _draftAgentId;
@@ -97,6 +152,8 @@ final class _AppShellState extends State<AppShell> {
   void initState() {
     super.initState();
     final s = widget.settingsService.settings;
+    _skillsRegistry = widget.skillsRegistry ?? SkillsRegistry();
+    _ownsSkillsRegistry = widget.skillsRegistry == null;
     _draftAgentId = s.defaultAgentId;
     _draftModelId = s.preferredModelId;
     _draftThoughtLevel = s.preferredThoughtLevel;
@@ -121,9 +178,91 @@ final class _AppShellState extends State<AppShell> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (widget.autoDetectOnInit) {
         unawaited(widget.agentRegistry.detectAll());
+        unawaited(_refreshSkillsHub());
       }
-      if (mounted) _composerFocusNode.requestFocus();
+      if (mounted) _activeComposerFocusNode.requestFocus();
     });
+    _lastActiveSessionId = widget.sessionManager.activeSessionId;
+    widget.sessionManager.addListener(_onSessionManagerChanged);
+    widget.workspaceService.addListener(_onSkillsTriggerChanged);
+    widget.settingsService.addListener(_onSkillsTriggerChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant AppShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.sessionManager != widget.sessionManager) {
+      oldWidget.sessionManager.removeListener(_onSessionManagerChanged);
+      _lastActiveSessionId = widget.sessionManager.activeSessionId;
+      widget.sessionManager.addListener(_onSessionManagerChanged);
+    }
+    if (oldWidget.workspaceService != widget.workspaceService) {
+      oldWidget.workspaceService.removeListener(_onSkillsTriggerChanged);
+      widget.workspaceService.addListener(_onSkillsTriggerChanged);
+    }
+    if (oldWidget.settingsService != widget.settingsService) {
+      oldWidget.settingsService.removeListener(_onSkillsTriggerChanged);
+      widget.settingsService.addListener(_onSkillsTriggerChanged);
+    }
+  }
+
+  void _pruneRetiredFocusNodes() {
+    _retiredComposerFocusNodes.removeWhere((node) {
+      if (node.context == null) {
+        node.dispose();
+        return true;
+      }
+      return false;
+    });
+  }
+
+  void _onSessionManagerChanged() {
+    _pruneRetiredFocusNodes();
+    final activeIds = widget.sessionManager.sessions
+        .map((s) => s.state.id)
+        .toSet();
+    final removedIds = _sessionComposerFocusNodes.keys
+        .where((id) => !activeIds.contains(id))
+        .toList(growable: false);
+    for (final id in removedIds) {
+      final node = _sessionComposerFocusNodes.remove(id);
+      if (node == null) continue;
+      if (node.context == null) {
+        node.dispose();
+      } else {
+        _retiredComposerFocusNodes.add(node);
+      }
+    }
+
+    final nextActiveId = widget.sessionManager.activeSessionId;
+    if (nextActiveId != _lastActiveSessionId) {
+      _lastActiveSessionId = nextActiveId;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _paletteOpen) return;
+        if (ModalRoute.of(context)?.isCurrent == false) return;
+        _activeComposerFocusNode.requestFocus();
+      });
+    }
+  }
+
+  void _onSkillsTriggerChanged() {
+    final ws = widget.workspaceService.activeWorkspacePath;
+    final disabled = widget.settingsService.settings.disabledSkillSources;
+    if (ws != _lastSkillsWorkspace ||
+        disabled.join(',') != _lastDisabledSkillSources.join(',')) {
+      unawaited(_refreshSkillsHub());
+    }
+  }
+
+  Future<void> _refreshSkillsHub() async {
+    final ws = widget.workspaceService.activeWorkspacePath;
+    final disabled = widget.settingsService.settings.disabledSkillSources;
+    _lastSkillsWorkspace = ws;
+    _lastDisabledSkillSources = List<String>.of(disabled);
+    await _skillsRegistry.refresh(
+      workspacePath: ws,
+      disabledSourceIds: disabled.toSet(),
+    );
   }
 
   void _onWindowEvent(WindowEvent event) {
@@ -156,8 +295,22 @@ final class _AppShellState extends State<AppShell> {
         // Ignore cleanup errors on exit.
       }
     }
+    widget.sessionManager.removeListener(_onSessionManagerChanged);
+    widget.workspaceService.removeListener(_onSkillsTriggerChanged);
+    widget.settingsService.removeListener(_onSkillsTriggerChanged);
+    if (_ownsSkillsRegistry) {
+      _skillsRegistry.dispose();
+    }
     _composerController.dispose();
-    _composerFocusNode.dispose();
+    _emptyComposerFocusNode.dispose();
+    for (final node in _sessionComposerFocusNodes.values) {
+      node.dispose();
+    }
+    _sessionComposerFocusNodes.clear();
+    for (final node in _retiredComposerFocusNodes) {
+      node.dispose();
+    }
+    _retiredComposerFocusNodes.clear();
     super.dispose();
   }
 
@@ -174,6 +327,7 @@ final class _AppShellState extends State<AppShell> {
         id: 'session.fork_review',
         title: 'Review with another agent…',
         category: 'Session',
+        opensModal: true,
         isEnabled: () => widget.sessionManager.activeSession != null,
         execute: () {
           final active = widget.sessionManager.activeSession;
@@ -196,7 +350,7 @@ final class _AppShellState extends State<AppShell> {
       ),
       AppCommand(
         id: 'view.open_review',
-        title: 'Open Review tab (Diffs)',
+        title: 'Open Review & Preview',
         category: 'View',
         execute: () => _openContextTab(ContextPanelTab.review),
       ),
@@ -260,6 +414,7 @@ final class _AppShellState extends State<AppShell> {
         id: 'agent.add_custom',
         title: 'Add custom ACP agent…',
         category: 'Agent',
+        opensModal: true,
         execute: () => unawaited(_openAddCustomAgent()),
       ),
       AppCommand(
@@ -296,12 +451,14 @@ final class _AppShellState extends State<AppShell> {
         id: 'workspace.open',
         title: 'Open workspace folder…',
         category: 'Workspace',
+        opensModal: true,
         execute: _pickWorkspaceFolder,
       ),
       AppCommand(
         id: 'app.settings',
         title: 'Open Settings…',
         category: 'App',
+        opensModal: true,
         shortcut: const ShortcutDescriptor(
           keyId: ',',
           macLabel: '⌘,',
@@ -313,12 +470,14 @@ final class _AppShellState extends State<AppShell> {
         id: 'app.settings_agents',
         title: 'Manage ACP agents…',
         category: 'App',
+        opensModal: true,
         execute: () => _openSettings(initialTab: SettingsTab.agents),
       ),
       AppCommand(
         id: 'app.settings_usage',
         title: 'Open Account Usage & Limits…',
         category: 'App',
+        opensModal: true,
         execute: () => _openSettings(initialTab: SettingsTab.usage),
       ),
       AppCommand(
@@ -336,6 +495,13 @@ final class _AppShellState extends State<AppShell> {
             widget.settingsService.setThemePreference(ThemePreference.dark),
       ),
       AppCommand(
+        id: 'settings.skills',
+        title: 'Skills Hub: Manage cross-provider skills',
+        category: 'Skills',
+        opensModal: true,
+        execute: () => _openSettings(initialTab: SettingsTab.skills),
+      ),
+      AppCommand(
         id: 'theme.light',
         title: 'Theme: Light ("Flight Manual")',
         category: 'Appearance',
@@ -346,18 +512,30 @@ final class _AppShellState extends State<AppShell> {
   }
 
   void _toggleSidebar() {
+    final currentlyVisible = _effectiveSidebarOpenAt(_lastShellWidth);
     setState(() {
-      _sidebarOpen = !_sidebarOpen;
-      if (_sidebarOpen && _lastShellWidth < _dockBothPanelsMinWidth) {
+      _sidebarOpen = !currentlyVisible;
+      if (_sidebarOpen) {
+        _lastOpenedPanel = _PanelSide.sidebar;
+        if (_lastShellWidth < _dockBothPanelsMinWidth) {
+          _contextPanelOpen = false;
+        }
+      } else if (_lastShellWidth < _dockBothPanelsMinWidth) {
         _contextPanelOpen = false;
       }
     });
   }
 
   void _toggleContextPanel() {
+    final currentlyVisible = _effectiveContextOpenAt(_lastShellWidth);
     setState(() {
-      _contextPanelOpen = !_contextPanelOpen;
-      if (_contextPanelOpen && _lastShellWidth < _dockBothPanelsMinWidth) {
+      _contextPanelOpen = !currentlyVisible;
+      if (_contextPanelOpen) {
+        _lastOpenedPanel = _PanelSide.context;
+        if (_lastShellWidth < _dockBothPanelsMinWidth) {
+          _sidebarOpen = false;
+        }
+      } else if (_lastShellWidth < _dockBothPanelsMinWidth) {
         _sidebarOpen = false;
       }
     });
@@ -377,7 +555,7 @@ final class _AppShellState extends State<AppShell> {
     if (restoreComposerFocus) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && !_paletteOpen) {
-          _composerFocusNode.requestFocus();
+          _activeComposerFocusNode.requestFocus();
         }
       });
     }
@@ -394,8 +572,10 @@ final class _AppShellState extends State<AppShell> {
     setState(() {
       _contextPanelTab = tab;
       _contextPanelOpen = true;
+      _lastOpenedPanel = _PanelSide.context;
       if (focusReviewToolCallId != null) {
         _focusedReviewToolCallId = focusReviewToolCallId;
+        _reviewFocusRevision++;
       }
       if (_lastShellWidth < _dockBothPanelsMinWidth) {
         _sidebarOpen = false;
@@ -411,6 +591,144 @@ final class _AppShellState extends State<AppShell> {
     ContextPanelTab.review,
     focusReviewToolCallId: toolCallId,
   );
+
+  static String _normalizeImageSource(String raw) {
+    final trimmed = raw.trim();
+    final lower = trimmed.toLowerCase();
+    if (lower.startsWith('data:') ||
+        lower.startsWith('http://') ||
+        lower.startsWith('https://')) {
+      return trimmed;
+    }
+    final dataIdx = lower.indexOf('data:image');
+    if (dataIdx > 0) {
+      return trimmed.substring(dataIdx).replaceAll('\\', '/');
+    }
+    return trimmed;
+  }
+
+  void _openInReviewPreview(FilePreviewRequest request) {
+    setState(() {
+      _activePreviewRequest = request;
+      _previewRequestRevision++;
+      _contextPanelTab = ContextPanelTab.review;
+      _contextPanelOpen = true;
+      _lastOpenedPanel = _PanelSide.context;
+      if (_lastShellWidth < _dockBothPanelsMinWidth) {
+        _sidebarOpen = false;
+      }
+    });
+  }
+
+  void _openFileLink(FileLinkTarget target) {
+    final settings = widget.settingsService.settings;
+    final ws =
+        widget.sessionManager.activeSession?.state.workspacePath ??
+        widget.workspaceService.activeWorkspacePath;
+    final normalized = _normalizeImageSource(target.path);
+    final lower = normalized.toLowerCase();
+    final isRemoteOrData =
+        lower.startsWith('http://') ||
+        lower.startsWith('https://') ||
+        lower.startsWith('data:');
+    final desc = FilePreviewDescriptor.fromPath(normalized);
+    final isImageTarget =
+        desc.isImage ||
+        desc.isSvg ||
+        lower.startsWith('data:image/') ||
+        PolyglotImageCodec.isSvgSource(normalized);
+
+    if (!settings.openFileLinksInPreview &&
+        !isRemoteOrData &&
+        !isImageTarget) {
+      unawaited(
+        DesktopWindow.openInExternalEditor(
+          target.path,
+          workspacePath: ws,
+          line: target.startLine,
+          settings: settings,
+        ),
+      );
+      return;
+    }
+
+    _openInReviewPreview(
+      FilePreviewRequest(
+        path: normalized,
+        workspacePath: ws,
+        startLine: target.startLine,
+        endLine: target.endLine,
+        displayNameOverride: PolyglotImageCodec.isDataUri(normalized)
+            ? PolyglotImageCodec.displayNameForDataUri(normalized)
+            : null,
+      ),
+    );
+  }
+
+  void _openImageLightboxItems(
+    List<LightboxImageItem> items, {
+    int initialIndex = 0,
+  }) {
+    if (items.isEmpty) return;
+    final ws =
+        widget.sessionManager.activeSession?.state.workspacePath ??
+        widget.workspaceService.activeWorkspacePath;
+    final safeIndex = initialIndex.clamp(0, items.length - 1);
+    final item = items[safeIndex];
+    final rawSource = (item.url != null && item.url!.trim().isNotEmpty)
+        ? _normalizeImageSource(item.url!)
+        : (item.path != null && item.path!.trim().isNotEmpty)
+        ? _normalizeImageSource(item.path!)
+        : item.effectiveDisplayName;
+
+    _openInReviewPreview(
+      FilePreviewRequest(
+        path: rawSource,
+        workspacePath: ws,
+        inlineBytes: item.bytes,
+        displayNameOverride: item.effectiveDisplayName,
+      ),
+    );
+  }
+
+  void _openSingleImageLightbox(
+    String pathOrUrl, {
+    Uint8List? bytes,
+    String? displayName,
+  }) {
+    final normalized = _normalizeImageSource(pathOrUrl);
+    final isRemoteOrData =
+        PolyglotImageCodec.isRemoteUrl(normalized) ||
+        PolyglotImageCodec.isDataUri(normalized);
+    final ws =
+        widget.sessionManager.activeSession?.state.workspacePath ??
+        widget.workspaceService.activeWorkspacePath;
+    unawaited(
+      ImageLightboxDialog.show(
+        context,
+        items: [
+          LightboxImageItem(
+            displayName:
+                displayName ??
+                (PolyglotImageCodec.isDataUri(normalized)
+                    ? PolyglotImageCodec.displayNameForDataUri(normalized)
+                    : normalized.split(RegExp(r'[/\\]')).last),
+            path: isRemoteOrData
+                ? null
+                : DesktopWindow.resolveLocalPath(
+                    normalized,
+                    workspacePath: ws,
+                  ),
+            url: isRemoteOrData ? normalized : null,
+            bytes: bytes,
+          ),
+        ],
+        initialIndex: 0,
+        workspacePath: ws,
+        settings: widget.settingsService.settings,
+      ),
+    );
+  }
 
   void _handlePermissionNotification(PermissionRequest request) {
     if (_isWindowFocused) return;
@@ -522,12 +840,16 @@ final class _AppShellState extends State<AppShell> {
     if (_paletteOpen) {
       setState(() => _paletteOpen = false);
     }
-    _composerFocusNode.requestFocus();
+    _activeComposerFocusNode.requestFocus();
   }
 
   void _startNewSessionView() {
     widget.sessionManager.selectSession(null);
-    _composerFocusNode.requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_paletteOpen) {
+        _activeComposerFocusNode.requestFocus();
+      }
+    });
   }
 
   void _stopActiveTurn() {
@@ -550,6 +872,68 @@ final class _AppShellState extends State<AppShell> {
     } else {
       await widget.workspaceService.selectWorkspace(path);
     }
+  }
+
+  void _handleUniversalSlashCommand(
+    String actionId,
+    String args,
+    SessionController? activeSession,
+  ) {
+    switch (actionId) {
+      case 'fork':
+        if (activeSession != null) {
+          unawaited(_openForkReview(activeSession));
+        }
+      case 'usage':
+        _openContextTab(ContextPanelTab.usage);
+      case 'changes':
+        _openContextTab(ContextPanelTab.changes);
+      case 'new':
+        _startNewSessionView();
+      case 'switch':
+        if (!_switchByQuery(args, activeSession)) {
+          _openSettings(initialTab: SettingsTab.agents);
+        }
+    }
+  }
+
+  bool _switchByQuery(String rawQuery, SessionController? activeSession) {
+    final q = rawQuery.trim().toLowerCase();
+    if (q.isEmpty) return false;
+    // Match either a provider name/id (e.g. `codex`, `antigravity`) or a model
+    // ID/name across all registered providers.
+    for (final adapter in widget.agentRegistry.adapters) {
+      if (adapter.id.toLowerCase() == q ||
+          adapter.name.toLowerCase().contains(q)) {
+        if (activeSession != null) {
+          _switchSessionProviderModel(activeSession, adapter.id, null);
+        } else {
+          _selectDraftProviderModel(adapter.id, null);
+        }
+        return true;
+      }
+      final modelOpt = widget.agentRegistry
+          .capabilitiesFor(adapter.id)
+          ?.optionForSlot(AgentConfigSlot.model);
+      if (modelOpt != null) {
+        for (final choice in modelOpt.options) {
+          if (choice.value.toLowerCase().contains(q) ||
+              choice.name.toLowerCase().contains(q)) {
+            if (activeSession != null) {
+              _switchSessionProviderModel(
+                activeSession,
+                adapter.id,
+                choice.value,
+              );
+            } else {
+              _selectDraftProviderModel(adapter.id, choice.value);
+            }
+            return true;
+          }
+        }
+      }
+    }
+    return false;
   }
 
   Future<void> _submitFromEmptyState(
@@ -575,7 +959,11 @@ final class _AppShellState extends State<AppShell> {
       preferredModeId: _draftModeId ?? settings.preferredModeId,
       onPermissionRequested: _handlePermissionNotification,
     );
-    await controller.sendPrompt(text, attachments: attachments);
+    await controller.sendPrompt(
+      text,
+      attachments: attachments,
+      skillsRegistry: _skillsRegistry,
+    );
   }
 
   Future<void> _openForkReview(SessionController session) async {
@@ -607,7 +995,7 @@ final class _AppShellState extends State<AppShell> {
       );
       if (request.prompt.isNotEmpty) {
         _composerController.text = request.prompt;
-        _composerFocusNode.requestFocus();
+        _activeComposerFocusNode.requestFocus();
       }
       return;
     }
@@ -664,6 +1052,10 @@ final class _AppShellState extends State<AppShell> {
         context,
         settingsService: widget.settingsService,
         agentRegistry: widget.agentRegistry,
+        skillsRegistry: _skillsRegistry,
+        onPreviewSkill: (skill) => _openFileLink(
+          FileLinkTarget(path: skill.skillFilePath),
+        ),
         workingDirectory: widget.workspaceService.activeWorkspacePath,
         initialTab: initialTab,
       ),
@@ -679,6 +1071,7 @@ final class _AppShellState extends State<AppShell> {
       primary(LogicalKeyboardKey.keyK): _togglePalette,
       primary(LogicalKeyboardKey.keyN): _startNewSessionView,
       primary(LogicalKeyboardKey.keyB): _toggleSidebar,
+      primary(LogicalKeyboardKey.backslash): _toggleSidebar,
       primary(LogicalKeyboardKey.keyJ): _toggleContextPanel,
       primary(LogicalKeyboardKey.period): _stopActiveTurn,
       primary(LogicalKeyboardKey.keyL): _focusComposer,
@@ -691,6 +1084,8 @@ final class _AppShellState extends State<AppShell> {
           _openContextTab(ContextPanelTab.changes),
       primary(LogicalKeyboardKey.digit4): () =>
           _openContextTab(ContextPanelTab.usage),
+      primary(LogicalKeyboardKey.digit5): () =>
+          _openContextTab(ContextPanelTab.review),
       SingleActivator(
         LogicalKeyboardKey.keyL,
         meta: isMac,
@@ -720,6 +1115,7 @@ final class _AppShellState extends State<AppShell> {
               widget.workspaceService,
               widget.settingsService,
               widget.agentRegistry,
+              _skillsRegistry,
             ]),
             builder: (context, _) {
               final activeSession = widget.sessionManager.activeSession;
@@ -738,360 +1134,369 @@ final class _AppShellState extends State<AppShell> {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    Column(
-                      children: [
-                        _buildTitleBar(activeSession, colors),
-                        Expanded(
-                          child: LayoutBuilder(
-                            builder: (context, constraints) {
-                              _lastShellWidth = constraints.maxWidth;
-                              final width = constraints.maxWidth;
-                              final floatPanels =
-                                  width < _dockSinglePanelMinWidth ||
-                                  (_sidebarOpen &&
-                                      _contextPanelOpen &&
-                                      width < _dockBothPanelsMinWidth);
-                              const minCenterWidth = 360.0;
-                              final desiredSidebar =
-                                  _draggingSidebarWidth ??
-                                  settings.sidebarWidth;
-                              final desiredContext =
-                                  _draggingContextPanelWidth ??
-                                  settings.contextPanelWidth;
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        _lastShellWidth = constraints.maxWidth;
+                        final width = constraints.maxWidth;
+                        final floatPanels = _isFloatingAt(width);
+                        final effectiveSidebarOpen = _effectiveSidebarOpenAt(
+                          width,
+                        );
+                        final effectiveContextOpen = _effectiveContextOpenAt(
+                          width,
+                        );
+                        const minCenterWidth = 360.0;
+                        final desiredSidebar =
+                            _draggingSidebarWidth ?? settings.sidebarWidth;
+                        final desiredContext =
+                            _draggingContextPanelWidth ??
+                            settings.contextPanelWidth;
 
-                              final double sidebarMax = floatPanels
-                                  ? (width - 48).clamp(
-                                      SidebarPanel.minWidth,
-                                      SidebarPanel.maxWidth,
-                                    )
-                                  : (width -
-                                            minCenterWidth -
-                                            (_contextPanelOpen
-                                                ? ContextPanel.minWidth
-                                                : 0))
-                                        .clamp(
-                                          SidebarPanel.minWidth,
-                                          SidebarPanel.maxWidth,
-                                        );
-                              final sidebarWidth = desiredSidebar.clamp(
+                        final double sidebarMax = floatPanels
+                            ? (width - 48).clamp(
                                 SidebarPanel.minWidth,
-                                sidebarMax,
-                              );
-
-                              final double contextMax = floatPanels
-                                  ? (width - 48).clamp(
-                                      ContextPanel.minWidth,
-                                      ContextPanel.maxWidth,
-                                    )
-                                  : (width -
-                                            minCenterWidth -
-                                            (_sidebarOpen ? sidebarWidth : 0))
-                                        .clamp(
-                                          ContextPanel.minWidth,
-                                          ContextPanel.maxWidth,
-                                        );
-                              final contextPanelWidth = desiredContext.clamp(
-                                ContextPanel.minWidth,
-                                contextMax,
-                              );
-
-                              final centerContent = AnimatedSwitcher(
-                                duration: PolyglotMotion.normal(context),
-                                switchInCurve: PolyglotMotion.easeOut,
-                                switchOutCurve: Curves.easeInCubic,
-                                layoutBuilder:
-                                    (currentChild, previousChildren) => Stack(
-                                      fit: StackFit.expand,
-                                      children: [
-                                        ...previousChildren,
-                                        ?currentChild,
-                                      ],
-                                    ),
-                                child: activeSession == null
-                                    ? EmptyStateView(
-                                        key: const ValueKey<String>(
-                                          '__empty__',
-                                        ),
-                                        composerController: _composerController,
-                                        composerFocusNode: _composerFocusNode,
-                                        agentRegistry: widget.agentRegistry,
-                                        selectedAgentId: _effectiveDraftAgentId,
-                                        selectedModelId: _draftModelId,
-                                        selectedThoughtLevel:
-                                            _draftThoughtLevel,
-                                        selectedModeId: _draftModeId,
-                                        workspacePath: widget
-                                            .workspaceService
-                                            .activeWorkspacePath,
-                                        recentWorkspaces: widget
-                                            .workspaceService
-                                            .recentWorkspaces(limit: 3),
-                                        onSelectWorkspace: (path) =>
-                                            unawaited(_selectWorkspace(path)),
-                                        onSelectModel: (id) {
-                                          setState(() => _draftModelId = id);
-                                          unawaited(
-                                            widget.settingsService
-                                                .setPreferredModelId(id),
-                                          );
-                                        },
-                                        onSwitchProviderModel:
-                                            _selectDraftProviderModel,
-                                        onSelectThoughtLevel: (lvl) {
-                                          setState(
-                                            () => _draftThoughtLevel = lvl,
-                                          );
-                                          unawaited(
-                                            widget.settingsService
-                                                .setPreferredThoughtLevel(lvl),
-                                          );
-                                        },
-                                        onSelectMode: (mode) {
-                                          setState(() => _draftModeId = mode);
-                                          unawaited(
-                                            widget.settingsService
-                                                .setPreferredModeId(mode),
-                                          );
-                                        },
-                                        onSubmitPrompt: (text, attachments) =>
-                                            unawaited(
-                                              _submitFromEmptyState(
-                                                text,
-                                                attachments,
-                                              ),
-                                            ),
-                                        onOpenSettings: _openSettings,
-                                        onOpenAgentsSettings: () =>
-                                            _openSettings(
-                                              initialTab: SettingsTab.agents,
-                                            ),
-                                        onAddCustomAgent: () =>
-                                            unawaited(_openAddCustomAgent()),
-                                      )
-                                    : TranscriptView(
-                                        key: ValueKey<String>(
-                                          activeSession.state.id,
-                                        ),
-                                        controller: activeSession,
-                                        composerController: _composerController,
-                                        composerFocusNode: _composerFocusNode,
-                                        recentWorkspaces: widget
-                                            .workspaceService
-                                            .recentWorkspaces(limit: 3),
-                                        agentRegistry: widget.agentRegistry,
-                                        showLogButton: showLogTab,
-                                        onOpenLog: _openLogPanel,
-                                        onOpenDiffInReview: _openDiffInReview,
-                                        onRetryConnect: () =>
-                                            unawaited(activeSession.connect()),
-                                        onSelectModel: (id) =>
-                                            _selectSessionModel(
-                                              activeSession,
-                                              id,
-                                            ),
-                                        onSwitchProviderModel:
-                                            (agentId, modelId) =>
-                                                _switchSessionProviderModel(
-                                                  activeSession,
-                                                  agentId,
-                                                  modelId,
-                                                ),
-                                        onAddCustomAgent: () =>
-                                            unawaited(_openAddCustomAgent()),
-                                        onSelectThoughtLevel: (level) =>
-                                            _selectSessionThoughtLevel(
-                                              activeSession,
-                                              level,
-                                            ),
-                                        onToggleFastMode: (enabled) =>
-                                            unawaited(
-                                              activeSession.setFastMode(
-                                                enabled,
-                                              ),
-                                            ),
-                                        onSelectMode: (modeId) =>
-                                            _selectSessionMode(
-                                              activeSession,
-                                              modeId,
-                                            ),
-                                        onToggleCollaborationPlan: (enabled) =>
-                                            unawaited(
-                                              activeSession
-                                                  .setCollaborationPlanMode(
-                                                    enabled,
-                                                  ),
-                                            ),
-                                        onAuthenticateAgent: () => unawaited(
-                                          _openAuthenticateForSession(
-                                            activeSession,
-                                          ),
-                                        ),
-                                        onOpenUsage: () => _openContextTab(
-                                          ContextPanelTab.usage,
-                                        ),
-                                      ),
-                              );
-
-                              final sidebar = SidebarPanel(
-                                isOpen: _sidebarOpen,
-                                sessionManager: widget.sessionManager,
-                                agentRegistry: widget.agentRegistry,
-                                width: sidebarWidth,
-                                isResizing: _draggingSidebarWidth != null,
-                                elevatedOverlay: floatPanels,
-                                onNewSession: () {
-                                  _startNewSessionView();
-                                  if (floatPanels) {
-                                    setState(() => _sidebarOpen = false);
-                                  }
-                                },
-                                onSelectSession: (id) {
-                                  widget.sessionManager.selectSession(id);
-                                  if (floatPanels) {
-                                    setState(() => _sidebarOpen = false);
-                                  }
-                                },
-                                onTogglePinSession:
-                                    widget.sessionManager.togglePinSession,
-                                onCloseSession: (id) => unawaited(
-                                  widget.sessionManager.closeSession(id),
-                                ),
-                                onOpenSettings: _openSettings,
-                              );
-
-                              final contextPanel = ContextPanel(
-                                isOpen: _contextPanelOpen,
-                                activeTab: effectiveContextTab,
-                                showLogTab: showLogTab,
-                                onSelectTab: (tab) =>
-                                    setState(() => _contextPanelTab = tab),
-                                logBuffer: widget.logBuffer,
-                                agentRegistry: widget.agentRegistry,
-                                activeSession: activeSession,
-                                focusedReviewToolCallId:
-                                    _focusedReviewToolCallId,
-                                onInspectDiff: _openDiffInReview,
-                                onOpenAllUsage: () => _openSettings(
-                                  initialTab: SettingsTab.usage,
-                                ),
-                                width: contextPanelWidth,
-                                isResizing: _draggingContextPanelWidth != null,
-                                elevatedOverlay: floatPanels,
-                              );
-
-                              final sidebarHandle = _PanelResizeHandle(
-                                tooltip:
-                                    'Drag to resize sidebar (double-click to reset)',
-                                onDragStart: () => setState(
-                                  () => _draggingSidebarWidth = sidebarWidth,
-                                ),
-                                onDragUpdate: (dx) => setState(() {
-                                  final base =
-                                      _draggingSidebarWidth ?? sidebarWidth;
-                                  _draggingSidebarWidth = (base + dx).clamp(
+                                SidebarPanel.maxWidth,
+                              )
+                            : (width -
+                                      minCenterWidth -
+                                      (effectiveContextOpen
+                                          ? ContextPanel.minWidth
+                                          : 0))
+                                  .clamp(
                                     SidebarPanel.minWidth,
-                                    sidebarMax,
+                                    SidebarPanel.maxWidth,
                                   );
-                                }),
-                                onDragEnd: () {
-                                  final finalWidth = _draggingSidebarWidth;
-                                  setState(() => _draggingSidebarWidth = null);
-                                  if (finalWidth != null) {
-                                    unawaited(
-                                      widget.settingsService.setSidebarWidth(
-                                        finalWidth,
-                                      ),
-                                    );
-                                  }
-                                },
-                                onReset: () {
-                                  setState(() => _draggingSidebarWidth = null);
-                                  unawaited(
-                                    widget.settingsService.setSidebarWidth(
-                                      AppSettings.defaultSidebarWidth,
-                                    ),
-                                  );
-                                },
-                              );
+                        final sidebarWidth = desiredSidebar.clamp(
+                          SidebarPanel.minWidth,
+                          sidebarMax,
+                        );
 
-                              final contextHandle = _PanelResizeHandle(
-                                tooltip:
-                                    'Drag to resize panel (double-click to reset)',
-                                onDragStart: () => setState(
-                                  () => _draggingContextPanelWidth =
-                                      contextPanelWidth,
-                                ),
-                                onDragUpdate: (dx) => setState(() {
-                                  final base =
-                                      _draggingContextPanelWidth ??
-                                      contextPanelWidth;
-                                  _draggingContextPanelWidth = (base - dx)
-                                      .clamp(
-                                        ContextPanel.minWidth,
-                                        contextMax,
-                                      );
-                                }),
-                                onDragEnd: () {
-                                  final finalWidth = _draggingContextPanelWidth;
-                                  setState(
-                                    () => _draggingContextPanelWidth = null,
+                        final double contextMax = floatPanels
+                            ? (width - 48).clamp(
+                                ContextPanel.minWidth,
+                                ContextPanel.maxWidth,
+                              )
+                            : (width -
+                                      minCenterWidth -
+                                      (effectiveSidebarOpen
+                                          ? sidebarWidth
+                                          : 0))
+                                  .clamp(
+                                    ContextPanel.minWidth,
+                                    ContextPanel.maxWidth,
                                   );
-                                  if (finalWidth != null) {
+                        final contextPanelWidth = desiredContext.clamp(
+                          ContextPanel.minWidth,
+                          contextMax,
+                        );
+
+                        final centerContent = AnimatedSwitcher(
+                          duration: PolyglotMotion.normal(context),
+                          switchInCurve: PolyglotMotion.easeOut,
+                          switchOutCurve: Curves.easeInCubic,
+                          layoutBuilder: (currentChild, previousChildren) =>
+                              Stack(
+                                fit: StackFit.expand,
+                                children: [...previousChildren, ?currentChild],
+                              ),
+                          child: activeSession == null
+                              ? EmptyStateView(
+                                  key: const ValueKey<String>('__empty__'),
+                                  composerController: _composerController,
+                                  composerFocusNode: _emptyComposerFocusNode,
+                                  agentRegistry: widget.agentRegistry,
+                                  selectedAgentId: _effectiveDraftAgentId,
+                                  selectedModelId: _draftModelId,
+                                  selectedThoughtLevel: _draftThoughtLevel,
+                                  selectedModeId: _draftModeId,
+                                  workspacePath: widget
+                                      .workspaceService
+                                      .activeWorkspacePath,
+                                  recentWorkspaces: widget.workspaceService
+                                      .recentWorkspaces(limit: 3),
+                                  onSelectWorkspace: (path) =>
+                                      unawaited(_selectWorkspace(path)),
+                                  onSelectModel: (id) {
+                                    setState(() => _draftModelId = id);
                                     unawaited(
                                       widget.settingsService
-                                          .setContextPanelWidth(finalWidth),
+                                          .setPreferredModelId(id),
                                     );
-                                  }
-                                },
-                                onReset: () {
-                                  setState(
-                                    () => _draggingContextPanelWidth = null,
-                                  );
-                                  unawaited(
-                                    widget.settingsService.setContextPanelWidth(
-                                      AppSettings.defaultContextPanelWidth,
-                                    ),
-                                  );
-                                },
+                                  },
+                                  onSwitchProviderModel:
+                                      _selectDraftProviderModel,
+                                  onSelectThoughtLevel: (lvl) {
+                                    setState(() => _draftThoughtLevel = lvl);
+                                    unawaited(
+                                      widget.settingsService
+                                          .setPreferredThoughtLevel(lvl),
+                                    );
+                                  },
+                                  onSelectMode: (mode) {
+                                    setState(() => _draftModeId = mode);
+                                    unawaited(
+                                      widget.settingsService.setPreferredModeId(
+                                        mode,
+                                      ),
+                                    );
+                                  },
+                                  onSubmitPrompt: (text, attachments) =>
+                                      unawaited(
+                                        _submitFromEmptyState(
+                                          text,
+                                          attachments,
+                                        ),
+                                      ),
+                                  onOpenSettings: _openSettings,
+                                  onOpenAgentsSettings: () => _openSettings(
+                                    initialTab: SettingsTab.agents,
+                                  ),
+                                  onAddCustomAgent: () =>
+                                      unawaited(_openAddCustomAgent()),
+                                  hubSkills: _skillsRegistry.skills,
+                                  onUniversalCommand: (actionId, args) =>
+                                      _handleUniversalSlashCommand(
+                                        actionId,
+                                        args,
+                                        null,
+                                      ),
+                                )
+                              : TranscriptView(
+                                  key: ValueKey<String>(activeSession.state.id),
+                                  controller: activeSession,
+                                  composerController: _composerController,
+                                  composerFocusNode: _focusNodeForSession(
+                                    activeSession.state.id,
+                                  ),
+                                  recentWorkspaces: widget.workspaceService
+                                      .recentWorkspaces(limit: 3),
+                                  agentRegistry: widget.agentRegistry,
+                                  showLogButton: showLogTab,
+                                  onOpenLog: _openLogPanel,
+                                  onOpenDiffInReview: _openDiffInReview,
+                                  onRetryConnect: () =>
+                                      unawaited(activeSession.connect()),
+                                  onSelectModel: (id) =>
+                                      _selectSessionModel(activeSession, id),
+                                  onSwitchProviderModel: (agentId, modelId) =>
+                                      _switchSessionProviderModel(
+                                        activeSession,
+                                        agentId,
+                                        modelId,
+                                      ),
+                                  onAddCustomAgent: () =>
+                                      unawaited(_openAddCustomAgent()),
+                                  onSelectThoughtLevel: (level) =>
+                                      _selectSessionThoughtLevel(
+                                        activeSession,
+                                        level,
+                                      ),
+                                  onToggleFastMode: (enabled) => unawaited(
+                                    activeSession.setFastMode(enabled),
+                                  ),
+                                  onSelectMode: (modeId) =>
+                                      _selectSessionMode(activeSession, modeId),
+                                  onToggleCollaborationPlan: (enabled) =>
+                                      unawaited(
+                                        activeSession.setCollaborationPlanMode(
+                                          enabled,
+                                        ),
+                                      ),
+                                  onAuthenticateAgent: () => unawaited(
+                                    _openAuthenticateForSession(activeSession),
+                                  ),
+                                  onOpenUsage: () =>
+                                      _openContextTab(ContextPanelTab.usage),
+                                  onOpenFileLink: _openFileLink,
+                                  onOpenImageLightbox: _openImageLightboxItems,
+                                  showImageThumbnails:
+                                      settings.showImageThumbnails,
+                                  skillsRegistry: _skillsRegistry,
+                                  onUniversalCommand: (actionId, args) =>
+                                      _handleUniversalSlashCommand(
+                                        actionId,
+                                        args,
+                                        activeSession,
+                                      ),
+                                ),
+                        );
+
+                        final sidebar = SidebarPanel(
+                          isOpen: effectiveSidebarOpen,
+                          sessionManager: widget.sessionManager,
+                          agentRegistry: widget.agentRegistry,
+                          width: sidebarWidth,
+                          isResizing: _draggingSidebarWidth != null,
+                          elevatedOverlay: floatPanels,
+                          onNewSession: () {
+                            _startNewSessionView();
+                            if (floatPanels) {
+                              setState(() => _sidebarOpen = false);
+                            }
+                          },
+                          onSelectSession: (id) {
+                            final changed =
+                                widget.sessionManager.activeSessionId != id;
+                            widget.sessionManager.selectSession(id);
+                            if (floatPanels) {
+                              setState(() => _sidebarOpen = false);
+                            }
+                            if (!changed) {
+                              WidgetsBinding.instance.addPostFrameCallback((_) {
+                                if (mounted && !_paletteOpen) {
+                                  _activeComposerFocusNode.requestFocus();
+                                }
+                              });
+                            }
+                          },
+                          onTogglePinSession:
+                              widget.sessionManager.togglePinSession,
+                          onCloseSession: (id) => unawaited(
+                            widget.sessionManager.closeSession(id),
+                          ),
+                          onOpenSettings: _openSettings,
+                        );
+
+                        final contextPanel = ContextPanel(
+                          isOpen: effectiveContextOpen,
+                          activeTab: effectiveContextTab,
+                          showLogTab: showLogTab,
+                          onSelectTab: (tab) =>
+                              setState(() => _contextPanelTab = tab),
+                          logBuffer: widget.logBuffer,
+                          agentRegistry: widget.agentRegistry,
+                          activeSession: activeSession,
+                          focusedReviewToolCallId: _focusedReviewToolCallId,
+                          reviewFocusRevision: _reviewFocusRevision,
+                          onInspectDiff: _openDiffInReview,
+                          previewRequest: _activePreviewRequest,
+                          previewRequestRevision: _previewRequestRevision,
+                          onOpenFileLink: _openFileLink,
+                          onOpenImageLightbox: _openSingleImageLightbox,
+                          settings: settings,
+                          onOpenAllUsage: () =>
+                              _openSettings(initialTab: SettingsTab.usage),
+                          width: contextPanelWidth,
+                          isResizing: _draggingContextPanelWidth != null,
+                          elevatedOverlay: floatPanels,
+                        );
+
+                        final sidebarHandle = _PanelResizeHandle(
+                          tooltip:
+                              'Drag to resize sidebar (double-click to reset)',
+                          onDragStart: () => setState(
+                            () => _draggingSidebarWidth = sidebarWidth,
+                          ),
+                          onDragUpdate: (dx) => setState(() {
+                            final base = _draggingSidebarWidth ?? sidebarWidth;
+                            _draggingSidebarWidth = (base + dx).clamp(
+                              SidebarPanel.minWidth,
+                              sidebarMax,
+                            );
+                          }),
+                          onDragEnd: () {
+                            final finalWidth = _draggingSidebarWidth;
+                            setState(() => _draggingSidebarWidth = null);
+                            if (finalWidth != null) {
+                              unawaited(
+                                widget.settingsService.setSidebarWidth(
+                                  finalWidth,
+                                ),
                               );
+                            }
+                          },
+                          onReset: () {
+                            setState(() => _draggingSidebarWidth = null);
+                            unawaited(
+                              widget.settingsService.setSidebarWidth(
+                                AppSettings.defaultSidebarWidth,
+                              ),
+                            );
+                          },
+                        );
 
-                              if (!floatPanels) {
-                                return Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        sidebar,
-                                        Expanded(child: centerContent),
-                                        contextPanel,
-                                      ],
-                                    ),
-                                    if (_sidebarOpen)
-                                      Positioned(
-                                        top: 0,
-                                        bottom: 0,
-                                        left: sidebarWidth - 4,
-                                        child: sidebarHandle,
-                                      ),
-                                    if (_contextPanelOpen)
-                                      Positioned(
-                                        top: 0,
-                                        bottom: 0,
-                                        right: contextPanelWidth - 4,
-                                        child: contextHandle,
-                                      ),
-                                  ],
-                                );
-                              }
+                        final contextHandle = _PanelResizeHandle(
+                          tooltip:
+                              'Drag to resize panel (double-click to reset)',
+                          onDragStart: () => setState(
+                            () =>
+                                _draggingContextPanelWidth = contextPanelWidth,
+                          ),
+                          onDragUpdate: (dx) => setState(() {
+                            final base =
+                                _draggingContextPanelWidth ?? contextPanelWidth;
+                            _draggingContextPanelWidth = (base - dx).clamp(
+                              ContextPanel.minWidth,
+                              contextMax,
+                            );
+                          }),
+                          onDragEnd: () {
+                            final finalWidth = _draggingContextPanelWidth;
+                            setState(() => _draggingContextPanelWidth = null);
+                            if (finalWidth != null) {
+                              unawaited(
+                                widget.settingsService.setContextPanelWidth(
+                                  finalWidth,
+                                ),
+                              );
+                            }
+                          },
+                          onReset: () {
+                            setState(() => _draggingContextPanelWidth = null);
+                            unawaited(
+                              widget.settingsService.setContextPanelWidth(
+                                AppSettings.defaultContextPanelWidth,
+                              ),
+                            );
+                          },
+                        );
 
-                              final anyOverlayOpen =
-                                  _sidebarOpen || _contextPanelOpen;
-                              return Stack(
+                        final anyFloatingOverlayOpen =
+                            floatPanels &&
+                            (effectiveSidebarOpen || effectiveContextOpen);
+
+                        return Column(
+                          children: [
+                            _buildTitleBar(
+                              activeSession,
+                              colors,
+                              isSidebarOpen: effectiveSidebarOpen,
+                              isContextPanelOpen: effectiveContextOpen,
+                            ),
+                            Expanded(
+                              child: Stack(
                                 fit: StackFit.expand,
                                 children: [
-                                  centerContent,
-                                  if (anyOverlayOpen)
+                                  Positioned.fill(
+                                    key: const ValueKey<String>('shell-center'),
+                                    child: AnimatedPadding(
+                                      duration:
+                                          (_draggingSidebarWidth != null ||
+                                              _draggingContextPanelWidth !=
+                                                  null)
+                                          ? Duration.zero
+                                          : PolyglotMotion.normal(context),
+                                      curve: PolyglotMotion.easeOut,
+                                      padding: EdgeInsets.only(
+                                        left:
+                                            (!floatPanels &&
+                                                effectiveSidebarOpen)
+                                            ? sidebarWidth
+                                            : 0,
+                                        right:
+                                            (!floatPanels &&
+                                                effectiveContextOpen)
+                                            ? contextPanelWidth
+                                            : 0,
+                                      ),
+                                      child: centerContent,
+                                    ),
+                                  ),
+                                  if (anyFloatingOverlayOpen)
                                     Positioned.fill(
+                                      key: const ValueKey<String>(
+                                        'shell-backdrop',
+                                      ),
                                       child: GestureDetector(
                                         behavior: HitTestBehavior.opaque,
                                         onTap: () => setState(() {
@@ -1106,37 +1511,49 @@ final class _AppShellState extends State<AppShell> {
                                       ),
                                     ),
                                   Positioned(
+                                    key: const ValueKey<String>(
+                                      'shell-sidebar',
+                                    ),
                                     top: 0,
                                     bottom: 0,
                                     left: 0,
                                     child: sidebar,
                                   ),
-                                  if (_sidebarOpen)
+                                  if (effectiveSidebarOpen)
                                     Positioned(
+                                      key: const ValueKey<String>(
+                                        'shell-sidebar-handle',
+                                      ),
                                       top: 0,
                                       bottom: 0,
                                       left: sidebarWidth - 4,
                                       child: sidebarHandle,
                                     ),
                                   Positioned(
+                                    key: const ValueKey<String>(
+                                      'shell-context',
+                                    ),
                                     top: 0,
                                     bottom: 0,
                                     right: 0,
                                     child: contextPanel,
                                   ),
-                                  if (_contextPanelOpen)
+                                  if (effectiveContextOpen)
                                     Positioned(
+                                      key: const ValueKey<String>(
+                                        'shell-context-handle',
+                                      ),
                                       top: 0,
                                       bottom: 0,
                                       right: contextPanelWidth - 4,
                                       child: contextHandle,
                                     ),
                                 ],
-                              );
-                            },
-                          ),
-                        ),
-                      ],
+                              ),
+                            ),
+                          ],
+                        );
+                      },
                     ),
                     CommandPaletteOverlay(
                       isOpen: _paletteOpen,
@@ -1163,12 +1580,14 @@ final class _AppShellState extends State<AppShell> {
 
   Widget _buildTitleBar(
     SessionController? activeSession,
-    PolyglotColors colors,
-  ) {
+    PolyglotColors colors, {
+    required bool isSidebarOpen,
+    required bool isContextPanelOpen,
+  }) {
     if (activeSession == null) {
       return PolyglotTitleBar(
-        isSidebarOpen: _sidebarOpen,
-        isContextPanelOpen: _contextPanelOpen,
+        isSidebarOpen: isSidebarOpen,
+        isContextPanelOpen: isContextPanelOpen,
         isPaletteOpen: _paletteOpen,
         isMaximized: _isMaximized,
         onToggleSidebar: _toggleSidebar,
@@ -1196,8 +1615,8 @@ final class _AppShellState extends State<AppShell> {
                   : state.workspacePath)
             : null;
         return PolyglotTitleBar(
-          isSidebarOpen: _sidebarOpen,
-          isContextPanelOpen: _contextPanelOpen,
+          isSidebarOpen: isSidebarOpen,
+          isContextPanelOpen: isContextPanelOpen,
           isPaletteOpen: _paletteOpen,
           isMaximized: _isMaximized,
           onToggleSidebar: _toggleSidebar,
@@ -1216,6 +1635,8 @@ final class _AppShellState extends State<AppShell> {
     );
   }
 }
+
+enum _PanelSide { sidebar, context }
 
 /// Invisible 8px-wide drag handle straddling a panel seam that reveals a subtle
 /// 2px aerospace accent hairline on hover/drag and resets width on double-click.
@@ -1280,7 +1701,7 @@ final class _PanelResizeHandleState extends State<_PanelResizeHandle> {
                     ? colors.accentPrimary.withValues(
                         alpha: _dragging ? 0.85 : 0.45,
                       )
-                    : Colors.transparent,
+                    : colors.accentPrimary.withValues(alpha: 0.0),
               ),
             ),
           ),

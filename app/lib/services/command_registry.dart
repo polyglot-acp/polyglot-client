@@ -36,6 +36,7 @@ final class AppCommand {
     this.subtitle,
     this.shortcut,
     this.isEnabled,
+    this.opensModal = false,
   });
 
   final String id;
@@ -45,6 +46,10 @@ final class AppCommand {
   final ShortcutDescriptor? shortcut;
   final bool Function()? isEnabled;
   final FutureOr<void> Function() execute;
+
+  /// Whether executing this command opens a modal dialog or native picker
+  /// that should retain focus instead of returning focus to the composer.
+  final bool opensModal;
 
   bool get enabled => isEnabled == null || isEnabled!();
 }

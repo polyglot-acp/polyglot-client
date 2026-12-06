@@ -880,12 +880,25 @@ final class TokenUsage {
   });
 
   factory TokenUsage.fromJson(Map<String, Object?> json) => TokenUsage(
-    inputTokens: optionalInt(json, 'inputTokens'),
-    outputTokens: optionalInt(json, 'outputTokens'),
-    cachedReadTokens: optionalInt(json, 'cachedReadTokens'),
-    cachedWriteTokens: optionalInt(json, 'cachedWriteTokens'),
-    thoughtTokens: optionalInt(json, 'thoughtTokens'),
-    totalTokens: optionalInt(json, 'totalTokens'),
+    inputTokens:
+        optionalInt(json, 'inputTokens') ?? optionalInt(json, 'input_tokens'),
+    outputTokens:
+        optionalInt(json, 'outputTokens') ?? optionalInt(json, 'output_tokens'),
+    cachedReadTokens:
+        optionalInt(json, 'cachedReadTokens') ??
+        optionalInt(json, 'cached_read_tokens'),
+    cachedWriteTokens:
+        optionalInt(json, 'cachedWriteTokens') ??
+        optionalInt(json, 'cached_write_tokens') ??
+        optionalInt(json, 'cacheCreationTokens') ??
+        optionalInt(json, 'cache_creation_tokens'),
+    thoughtTokens:
+        optionalInt(json, 'thoughtTokens') ??
+        optionalInt(json, 'thought_tokens') ??
+        optionalInt(json, 'reasoningTokens') ??
+        optionalInt(json, 'reasoning_tokens'),
+    totalTokens:
+        optionalInt(json, 'totalTokens') ?? optionalInt(json, 'total_tokens'),
   );
 
   final int? inputTokens;

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:acp/acp.dart';
@@ -5,11 +6,13 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../infra/desktop_window.dart';
+import '../../../infra/platform_browser.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
+import '../../design/website_favicon.dart';
 import '../review/diff_view.dart';
 import 'ansi_text.dart';
 
@@ -22,11 +25,13 @@ final class ToolCallRow extends StatefulWidget {
     required this.entry,
     required this.workspacePath,
     this.onOpenDiffInReview,
+    this.onPreviewFile,
   });
 
   final ToolCallEntry entry;
   final String workspacePath;
   final ValueChanged<String>? onOpenDiffInReview;
+  final ValueChanged<String>? onPreviewFile;
 
   @override
   State<ToolCallRow> createState() => _ToolCallRowState();
@@ -36,12 +41,15 @@ final class _ToolCallRowState extends State<ToolCallRow> {
   bool _expanded = false;
   bool _copiedOutput = false;
 
-  bool get _hasExpandableDetails =>
-      widget.entry.diffs.isNotEmpty ||
-      widget.entry.locations.isNotEmpty ||
-      widget.entry.commandPreview != null ||
-      widget.entry.outputText != null ||
-      widget.entry.rawInput != null;
+  bool get _hasExpandableDetails {
+    final search = _SearchCallDetails.extract(widget.entry);
+    return widget.entry.diffs.isNotEmpty ||
+        widget.entry.locations.isNotEmpty ||
+        widget.entry.commandPreview != null ||
+        widget.entry.outputText != null ||
+        search != null ||
+        widget.entry.rawInput != null;
+  }
 
   Future<void> _copyOutput(String text) async {
     await Clipboard.setData(ClipboardData(text: text));
@@ -65,13 +73,15 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     final kindTag = _kindLabel(entry);
     final (added, removed) = entry.diffDelta;
     final expandable = _hasExpandableDetails;
+    final searchDetails = _SearchCallDetails.extract(entry);
     final primaryFilePath = entry.diffs.isNotEmpty
         ? entry.diffs.first.path
         : (entry.locations.isNotEmpty ? entry.locations.first.path : null);
-    final headerTitle =
-        (entry.isEditKind && entry.diffs.length == 1)
-            ? displayRelativePath(entry.diffs.first.path, widget.workspacePath)
-            : entry.title;
+    final headerTitle = _resolveHeaderTitle(
+      entry,
+      workspacePath: widget.workspacePath,
+      searchDetails: searchDetails,
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -146,6 +156,18 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                       ),
                     ),
                   ),
+                  if (searchDetails != null &&
+                      searchDetails.sources.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      '${searchDetails.sources.length} ${searchDetails.sources.length == 1 ? 'source' : 'sources'}',
+                      style: PolyglotTypography.monoBadge(
+                        colors.textMuted,
+                        size: 10,
+                        weight: FontWeight.w400,
+                      ),
+                    ),
+                  ],
                   if (added > 0 || removed > 0) ...[
                     const SizedBox(width: 8),
                     if (added > 0)
@@ -165,6 +187,26 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                           size: 10.5,
                         ),
                       ),
+                  ],
+                  if (primaryFilePath != null &&
+                      widget.onPreviewFile != null) ...[
+                    const SizedBox(width: 8),
+                    PolyglotChip(
+                      onTap: () => widget.onPreviewFile!(primaryFilePath),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      borderRadius: 5,
+                      backgroundColor: colors.bgAccentSubtle,
+                      child: Text(
+                        'Preview',
+                        style: PolyglotTypography.uiLabel(
+                          colors.accentPrimary,
+                          size: 10.5,
+                        ),
+                      ),
+                    ),
                   ],
                   if (_expanded &&
                       entry.diffs.isNotEmpty &&
@@ -205,28 +247,31 @@ final class _ToolCallRowState extends State<ToolCallRow> {
           ),
         ),
         if (expandable)
-          AnimatedCrossFade(
+          AnimatedSize(
             duration: PolyglotMotion.normal(context),
-            sizeCurve: PolyglotMotion.easeOut,
+            curve: PolyglotMotion.easeOut,
             alignment: Alignment.topLeft,
-            crossFadeState: _expanded
-                ? CrossFadeState.showSecond
-                : CrossFadeState.showFirst,
-            firstChild: const SizedBox(width: double.infinity),
-            secondChild: Container(
-              width: double.infinity,
-              margin: const EdgeInsets.only(top: 6, left: 5.25),
-              padding: const EdgeInsets.only(left: 14, top: 2, bottom: 4),
-              decoration: BoxDecoration(
-                border: Border(
-                  left: BorderSide(
-                    color: colors.borderStrong.withValues(alpha: 0.55),
-                    width: 1.5,
-                  ),
-                ),
-              ),
-              child: _buildExpandedBody(context, colors, entry),
-            ),
+            child: _expanded
+                ? Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(top: 6, left: 5.25),
+                    padding: const EdgeInsets.only(left: 14, top: 2, bottom: 4),
+                    decoration: BoxDecoration(
+                      border: Border(
+                        left: BorderSide(
+                          color: colors.borderStrong.withValues(alpha: 0.55),
+                          width: 1.5,
+                        ),
+                      ),
+                    ),
+                    child: _buildExpandedBody(
+                      context,
+                      colors,
+                      entry,
+                      searchDetails: searchDetails,
+                    ),
+                  )
+                : const SizedBox(width: double.infinity),
           ),
       ],
     );
@@ -235,12 +280,18 @@ final class _ToolCallRowState extends State<ToolCallRow> {
   Widget _buildExpandedBody(
     BuildContext context,
     PolyglotColors colors,
-    ToolCallEntry entry,
-  ) {
+    ToolCallEntry entry, {
+    _SearchCallDetails? searchDetails,
+  }) {
     final blocks = <Widget>[];
     final command = entry.commandPreview;
     final output = entry.outputText;
     final hasOutput = output != null && output.trim().isNotEmpty;
+
+    // 0. Structured search/fetch summary (Grok XSearch/WebSearch, Codex, Agy)
+    if (searchDetails != null) {
+      blocks.add(_buildSearchDetailsCard(colors, searchDetails));
+    }
 
     // 1. File locations not already displayed in a diff
     if (entry.locations.isNotEmpty) {
@@ -254,57 +305,77 @@ final class _ToolCallRowState extends State<ToolCallRow> {
       };
       if (uniquePaths.isNotEmpty) {
         blocks.add(
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final path in uniquePaths)
-                MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  child: GestureDetector(
-                    onTap: () => DesktopWindow.openInDefaultApp(
-                      path,
-                      workspacePath: widget.workspacePath,
-                    ),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: colors.bgSubtle,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          PolyglotFileIcon(filePath: path, size: 12.5),
-                          const SizedBox(width: 6),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 360),
-                            child: Text(
-                              displayRelativePath(path, widget.workspacePath),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: PolyglotTypography.monoBadge(
-                                colors.textSecondary,
-                                size: 10.5,
-                                weight: FontWeight.w400,
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final maxChipTextWidth = constraints.maxWidth.isFinite
+                  ? (constraints.maxWidth - 56).clamp(80.0, 360.0)
+                  : 360.0;
+              return Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final path in uniquePaths)
+                    MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        onTap: () {
+                          if (widget.onPreviewFile != null) {
+                            widget.onPreviewFile!(path);
+                          } else {
+                            DesktopWindow.openInDefaultApp(
+                              path,
+                              workspacePath: widget.workspacePath,
+                            );
+                          }
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.bgSubtle,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              PolyglotFileIcon(filePath: path, size: 12.5),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxWidth: maxChipTextWidth,
+                                  ),
+                                  child: Text(
+                                    displayRelativePath(
+                                      path,
+                                      widget.workspacePath,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: PolyglotTypography.monoBadge(
+                                      colors.textSecondary,
+                                      size: 10.5,
+                                      weight: FontWeight.w400,
+                                    ),
+                                  ),
+                                ),
                               ),
-                            ),
+                              const SizedBox(width: 5),
+                              Icon(
+                                PolyglotIcons.openInNew,
+                                size: 11,
+                                color: colors.textMuted,
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 5),
-                          Icon(
-                            PolyglotIcons.openInNew,
-                            size: 11,
-                            color: colors.textMuted,
-                          ),
-                        ],
+                        ),
                       ),
                     ),
-                  ),
-                ),
-            ],
+                ],
+              );
+            },
           ),
         );
       }
@@ -494,6 +565,228 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     );
   }
 
+  Widget _buildSearchDetailsCard(
+    PolyglotColors colors,
+    _SearchCallDetails details,
+  ) {
+    final copyText = details.query ?? details.targetUrl;
+    return Container(
+      decoration: BoxDecoration(
+        color: colors.bgSubtle,
+        borderRadius: BorderRadius.circular(9),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 1.5),
+                  child: details.query == null && details.targetUrl != null
+                      ? WebsiteFavicon(
+                          urlOrHost: details.targetUrl!,
+                          size: 13,
+                          fallbackIcon: PolyglotIcons.search,
+                          fallbackColor: colors.accentPrimary,
+                        )
+                      : Icon(
+                          PolyglotIcons.search,
+                          size: 13,
+                          color: colors.accentPrimary,
+                        ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    details.query ?? details.targetUrl ?? 'Search',
+                    style: PolyglotTypography.mono(
+                      colors.textPrimary,
+                      size: 11.5,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+                if (copyText != null && copyText.isNotEmpty)
+                  SelectionContainer.disabled(
+                    child: PolyglotIconButton(
+                      icon: _copiedOutput
+                          ? PolyglotIcons.check
+                          : PolyglotIcons.copy,
+                      tooltip: _copiedOutput ? 'Copied' : 'Copy query',
+                      size: 12,
+                      padding: const EdgeInsets.all(4),
+                      color: _copiedOutput ? colors.statusOk : null,
+                      onPressed: () => _copyOutput(copyText),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (details.metaChips.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 9),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 5,
+                children: [
+                  for (final chip in details.metaChips)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.bgElevated,
+                        borderRadius: BorderRadius.circular(5),
+                        border: Border.all(
+                          color: colors.borderSubtle.withValues(alpha: 0.7),
+                        ),
+                      ),
+                      child: Text(
+                        chip,
+                        style: PolyglotTypography.monoBadge(
+                          colors.textMuted,
+                          size: 10,
+                          weight: FontWeight.w400,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          if (details.sources.isNotEmpty) ...[
+            Divider(
+              height: 1,
+              thickness: 1,
+              color: colors.borderSubtle.withValues(alpha: 0.35),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 7, 12, 9),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'SOURCES (${details.sources.length})',
+                    style: PolyglotTypography.monoBadge(
+                      colors.textMuted,
+                      size: 9.5,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final url in details.sources)
+                        SelectionContainer.disabled(
+                          child: Tooltip(
+                            message: url,
+                            child: MouseRegion(
+                              cursor: SystemMouseCursors.click,
+                              opaque: true,
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () => unawaited(
+                                  PlatformBrowser.openUrl(url),
+                                ),
+                                child: Container(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 280,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: colors.bgElevated,
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                      color: colors.borderSubtle.withValues(
+                                        alpha: 0.75,
+                                      ),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      WebsiteFavicon(
+                                        urlOrHost: url,
+                                        size: 12.5,
+                                        fallbackColor: colors.accentPrimary,
+                                      ),
+                                      const SizedBox(width: 5.5),
+                                      Flexible(
+                                        child: Text(
+                                          _shortSourceLabel(url),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: PolyglotTypography.monoBadge(
+                                            colors.accentPrimary,
+                                            size: 10.5,
+                                            weight: FontWeight.w500,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Icon(
+                                        Icons.north_east_rounded,
+                                        size: 10,
+                                        color: colors.textMuted,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  static String _resolveHeaderTitle(
+    ToolCallEntry entry, {
+    required String workspacePath,
+    _SearchCallDetails? searchDetails,
+  }) {
+    if (entry.isEditKind && entry.diffs.length == 1) {
+      return displayRelativePath(entry.diffs.first.path, workspacePath);
+    }
+    final trimmed = entry.title.trim();
+    final summary = searchDetails?.headerSummary;
+    if (summary != null && summary.isNotEmpty) {
+      if (trimmed.isEmpty) return summary;
+      if (trimmed.endsWith(':')) return '$trimmed $summary';
+      final lowerTitle = trimmed.toLowerCase();
+      final lowerSummary = summary.toLowerCase();
+      if (!lowerTitle.contains(lowerSummary)) {
+        return '$trimmed: $summary';
+      }
+    }
+    return entry.title;
+  }
+
+  static String _shortSourceLabel(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null || uri.host.isEmpty) return rawUrl;
+    final host = uri.host.replaceFirst(RegExp(r'^www\.'), '');
+    final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    if (segments.isEmpty) return host;
+    final tail = segments.last;
+    return '$host/$tail';
+  }
+
   static String? _kindLabel(ToolCallEntry entry) => switch (entry.kind) {
     'read' => 'READ',
     'edit' => 'EDIT',
@@ -512,5 +805,158 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     } catch (_) {
       return raw.toString();
     }
+  }
+}
+
+/// Normalized search/fetch metadata extracted across Grok (`XSearch`/`WebSearch`
+/// backend payloads stored in `rawOutput`), Codex, and Antigravity tool calls.
+@immutable
+final class _SearchCallDetails {
+  const _SearchCallDetails({
+    this.query,
+    this.targetUrl,
+    this.metaChips = const [],
+    this.sources = const [],
+  });
+
+  final String? query;
+  final String? targetUrl;
+  final List<String> metaChips;
+  final List<String> sources;
+
+  String? get headerSummary => query ?? targetUrl;
+
+  static _SearchCallDetails? extract(ToolCallEntry entry) {
+    final isSearchOrFetch =
+        entry.kind == 'search' ||
+        entry.kind == 'fetch' ||
+        entry.title.toLowerCase().contains('search');
+    if (!isSearchOrFetch) return null;
+
+    String? query;
+    String? targetUrl;
+    final meta = <String>[];
+    final sources = <String>[];
+    final seenSources = <String>{};
+
+    void addSource(String? raw) {
+      final cleaned = raw?.trim();
+      if (cleaned == null || cleaned.isEmpty) return;
+      if (seenSources.add(cleaned)) sources.add(cleaned);
+    }
+
+    void addMeta(String label) {
+      if (label.isNotEmpty && !meta.contains(label)) meta.add(label);
+    }
+
+    void inspectParamsMap(Map<Object?, Object?> map) {
+      query ??= _firstNonEmptyString(map, const [
+        'query',
+        'q',
+        'search_query',
+        'searchQuery',
+        'pattern',
+        'keywords',
+        'term',
+      ]);
+      targetUrl ??= _firstNonEmptyString(map, const [
+        'url',
+        'uri',
+        'href',
+        'page_url',
+      ]);
+
+      final mode = _firstNonEmptyString(map, const ['mode', 'search_mode']);
+      if (mode != null) addMeta('mode: $mode');
+      final domain = _firstNonEmptyString(map, const ['domain', 'site']);
+      if (domain != null) addMeta('domain: $domain');
+      final fromDate = _firstNonEmptyString(map, const ['from_date', 'fromDate']);
+      final toDate = _firstNonEmptyString(map, const ['to_date', 'toDate']);
+      if (fromDate != null && toDate != null) {
+        addMeta('$fromDate → $toDate');
+      } else if (fromDate != null) {
+        addMeta('from $fromDate');
+      } else if (toDate != null) {
+        addMeta('to $toDate');
+      }
+      final limit = map['limit'] ?? map['max_results'] ?? map['count'];
+      if (limit is num && limit > 0) {
+        addMeta('limit: ${limit.toInt()}');
+      }
+
+      final rawSources = map['sources'] ?? map['urls'] ?? map['results'];
+      if (rawSources is List<Object?>) {
+        for (final item in rawSources) {
+          if (item is String) {
+            addSource(item);
+          } else if (item is Map<Object?, Object?>) {
+            addSource(_firstNonEmptyString(item, const ['url', 'href', 'uri']));
+          }
+        }
+      }
+    }
+
+    Map<Object?, Object?>? decodeJsonObject(Object? raw) {
+      if (raw is Map<Object?, Object?>) return raw;
+      if (raw is String && raw.trim().startsWith('{')) {
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map<Object?, Object?>) return decoded;
+        } catch (_) {
+          // Ignore malformed JSON strings.
+        }
+      }
+      return null;
+    }
+
+    // 1. Inspect `rawOutput` first (Grok backend XSearch/WebSearch places the
+    //    actual query, tool sub-name, and source URLs in `rawOutput`).
+    final outMap = decodeJsonObject(entry.rawOutput);
+    if (outMap != null) {
+      final toolSubName = _firstNonEmptyString(outMap, const ['name']);
+      if (toolSubName != null) {
+        addMeta(toolSubName.replaceAll('_', ' '));
+      }
+      final nestedInput = decodeJsonObject(outMap['input']);
+      if (nestedInput != null) {
+        inspectParamsMap(nestedInput);
+      }
+      final action = decodeJsonObject(outMap['action']);
+      if (action != null) {
+        final actionType = _firstNonEmptyString(action, const ['type']);
+        if (actionType != null && actionType != 'search') {
+          addMeta(actionType.replaceAll('_', ' '));
+        }
+        inspectParamsMap(action);
+      }
+      inspectParamsMap(outMap);
+    }
+
+    // 2. Inspect `rawInput` (Antigravity / Codex / generic MCP search tools).
+    final inMap = decodeJsonObject(entry.rawInput);
+    if (inMap != null) {
+      inspectParamsMap(inMap);
+    }
+
+    if (query == null && targetUrl == null && sources.isEmpty) {
+      return null;
+    }
+    return _SearchCallDetails(
+      query: query,
+      targetUrl: targetUrl,
+      metaChips: List<String>.unmodifiable(meta),
+      sources: List<String>.unmodifiable(sources),
+    );
+  }
+
+  static String? _firstNonEmptyString(
+    Map<Object?, Object?> map,
+    List<String> keys,
+  ) {
+    for (final k in keys) {
+      final v = map[k];
+      if (v is String && v.trim().isNotEmpty) return v.trim();
+    }
+    return null;
   }
 }

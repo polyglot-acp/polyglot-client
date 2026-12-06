@@ -633,5 +633,416 @@ void main() {
         await incoming.close();
       },
     );
+
+    test(
+      'parses goal_update notifications and routes controlGoal with legacy fallback',
+      () async {
+        final goalUpdate =
+            SessionUpdate.fromJson(<String, Object?>{
+                  'sessionUpdate': 'goal_update',
+                  'goal': <String, Object?>{
+                    'status': 'active',
+                    'objective': 'Ship M4 preview hub',
+                    'tokenBudget': 100000,
+                    'tokensUsed': 25000,
+                    'timeUsedSeconds': 42,
+                  },
+                })
+                as GoalUpdate;
+        expect(goalUpdate.goal.status, equals(GoalStatus.active));
+        expect(goalUpdate.goal.objective, equals('Ship M4 preview hub'));
+        expect(goalUpdate.goal.tokenProgress, closeTo(0.25, 0.001));
+
+        final incoming = StreamController<String>();
+        final outgoing = <Map<String, Object?>>[];
+        final client = AcpClient(
+          peer: JsonRpcPeer(
+            incomingLines: incoming.stream,
+            writeLine: (line) {
+              final msg = jsonDecode(line) as Map<String, Object?>;
+              outgoing.add(msg);
+              final id = msg['id'];
+              final method = msg['method'];
+              if (method == '_session/goal') {
+                // Simulate older Codex server only implementing legacy alias.
+                incoming.add(
+                  jsonEncode(<String, Object?>{
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'error': <String, Object?>{
+                      'code': AcpErrorCodes.methodNotFound,
+                      'message': 'Method not found',
+                    },
+                  }),
+                );
+              } else if (method == '_codex/session/goal_control') {
+                incoming.add(
+                  jsonEncode(<String, Object?>{
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'result': <String, Object?>{
+                      'goal': <String, Object?>{
+                        'status': 'paused',
+                        'objective': 'Ship M4 preview hub',
+                        'tokens_used': 30000,
+                        'token_budget': 100000,
+                      },
+                    },
+                  }),
+                );
+              }
+            },
+          ),
+        );
+
+        final result = await client.controlGoal(
+          sessionId: 'sess-goal',
+          action: 'pause',
+        );
+        expect(outgoing.map((m) => m['method']), [
+          '_session/goal',
+          '_codex/session/goal_control',
+        ]);
+        expect(result.accepted, isTrue);
+        expect(result.snapshot?.status, equals(GoalStatus.paused));
+        expect(result.snapshot?.tokensUsed, equals(30000));
+        expect(result.snapshot?.tokenProgress, closeTo(0.30, 0.001));
+
+        await client.close();
+        await incoming.close();
+      },
+    );
+
+    test(
+      'returns accepted=true with null snapshot when _session/goal replies with empty {} (codex-acp)',
+      () async {
+        final incoming = StreamController<String>();
+        final outgoing = <Map<String, Object?>>[];
+        final client = AcpClient(
+          peer: JsonRpcPeer(
+            incomingLines: incoming.stream,
+            writeLine: (line) {
+              final msg = jsonDecode(line) as Map<String, Object?>;
+              outgoing.add(msg);
+              incoming.add(
+                jsonEncode(<String, Object?>{
+                  'jsonrpc': '2.0',
+                  'id': msg['id'],
+                  'result': const <String, Object?>{},
+                }),
+              );
+            },
+          ),
+        );
+
+        final res = await client.controlGoal(
+          sessionId: 'sess-codex-empty',
+          action: 'clear',
+        );
+        expect(outgoing.single['method'], equals('_session/goal'));
+        expect(res.accepted, isTrue);
+        expect(res.snapshot, isNull);
+
+        await client.close();
+        await incoming.close();
+      },
+    );
+
+    test(
+      'forwards Grok _x.ai/session_notification goal_updated with infra_paused, elapsed_ms, and pause_message',
+      () async {
+        final incoming = StreamController<String>();
+        final client = AcpClient(
+          peer: JsonRpcPeer(incomingLines: incoming.stream, writeLine: (_) {}),
+        );
+        final updates = <SessionUpdateEvent>[];
+        final sub = client.updates.listen(updates.add);
+
+        incoming.add(
+          jsonEncode(<String, Object?>{
+            'jsonrpc': '2.0',
+            'method': '_x.ai/session_notification',
+            'params': <String, Object?>{
+              'sessionId': 'grok-sess-42',
+              'update': <String, Object?>{
+                'sessionUpdate': 'goal_updated',
+                'status': 'infra_paused',
+                'tokens_used': 18450,
+                'token_budget': 200000,
+                'elapsed_ms': 42600,
+                'pause_message': 'Waiting for backend capacity',
+              },
+            },
+          }),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        expect(updates, hasLength(1));
+        expect(updates.single.sessionId, equals('grok-sess-42'));
+        final goalUpdate = updates.single.update as GoalUpdate;
+        expect(goalUpdate.goal.status, equals(GoalStatus.paused));
+        expect(goalUpdate.goal.tokensUsed, equals(18450));
+        expect(goalUpdate.goal.tokenBudget, equals(200000));
+        expect(goalUpdate.goal.timeUsedSeconds, equals(43));
+        expect(
+          goalUpdate.goal.reason,
+          equals('Waiting for backend capacity'),
+        );
+
+        await sub.cancel();
+        await client.close();
+        await incoming.close();
+      },
+    );
+
+    test(
+      'parses SessionInfoUpdate _meta.jetbrains.air.goal (set & explicit null clear) and AvailableCommand _meta',
+      () {
+        final activeInfo =
+            SessionUpdate.fromJson(<String, Object?>{
+                  'sessionUpdate': 'session_info_update',
+                  'title': 'Autonomous refactor',
+                  '_meta': <String, Object?>{
+                    'jetbrains': <String, Object?>{
+                      'air': <String, Object?>{
+                        'goal': <String, Object?>{
+                          'status': 'active',
+                          'objective': 'Refactor auth pipeline',
+                          'tokensUsed': 4000,
+                          'tokenBudget': 80000,
+                        },
+                      },
+                    },
+                  },
+                })
+                as SessionInfoUpdate;
+        expect(activeInfo.title, equals('Autonomous refactor'));
+        expect(activeInfo.hasGoalMeta, isTrue);
+        expect(activeInfo.goal?.status, equals(GoalStatus.active));
+        expect(activeInfo.goal?.objective, equals('Refactor auth pipeline'));
+
+        final clearInfo =
+            SessionUpdate.fromJson(<String, Object?>{
+                  'sessionUpdate': 'session_info_update',
+                  '_meta': <String, Object?>{
+                    'jetbrains': <String, Object?>{
+                      'air': <String, Object?>{'goal': null},
+                    },
+                  },
+                })
+                as SessionInfoUpdate;
+        expect(clearInfo.hasGoalMeta, isTrue);
+        expect(clearInfo.goal, isNull);
+
+        final plainInfo =
+            SessionUpdate.fromJson(<String, Object?>{
+                  'sessionUpdate': 'session_info_update',
+                  'title': 'Plain title',
+                })
+                as SessionInfoUpdate;
+        expect(plainInfo.hasGoalMeta, isFalse);
+        expect(plainInfo.goal, isNull);
+
+        final cmd = AvailableCommand.fromJson(<String, Object?>{
+          'name': 'bundled:imagine',
+          'description': 'Generate images',
+          '_meta': <String, Object?>{
+            'scope': 'bundled',
+            'path': '/home/.grok/bundled/skills/imagine/SKILL.md',
+          },
+        });
+        expect(cmd.meta?['scope'], equals('bundled'));
+        expect(cmd.toJson()['_meta'], equals(cmd.meta));
+      },
+    );
+
+    test(
+      'parses Codex _meta.terminal_output_delta, _meta.terminal_output, and _meta.terminal_exit on tool_call_update',
+      () {
+        final deltaPatch =
+            SessionUpdate.fromJson(<String, Object?>{
+                  'sessionUpdate': 'tool_call_update',
+                  'toolCallId': 'call_exec_1',
+                  'status': 'in_progress',
+                  '_meta': <String, Object?>{
+                    'terminal_output_delta': <String, Object?>{
+                      'terminal_id': 'term-exec-1',
+                      'data': 'Running tests...\n',
+                    },
+                  },
+                })
+                as ToolCallPatchUpdate;
+        expect(deltaPatch.terminalMetaId, equals('term-exec-1'));
+        expect(deltaPatch.terminalOutputDelta, equals('Running tests...\n'));
+        expect(deltaPatch.terminalExitCode, isNull);
+
+        final outputPatch =
+            SessionUpdate.fromJson(<String, Object?>{
+                  'sessionUpdate': 'tool_call_update',
+                  'toolCallId': 'call_exec_1',
+                  '_meta': <String, Object?>{
+                    'terminal_output': <String, Object?>{
+                      'terminal_id': 'term-exec-1',
+                      'data': 'All passed!\n',
+                    },
+                  },
+                })
+                as ToolCallPatchUpdate;
+        expect(outputPatch.terminalMetaId, equals('term-exec-1'));
+        expect(outputPatch.terminalOutputDelta, equals('All passed!\n'));
+
+        final exitPatch =
+            SessionUpdate.fromJson(<String, Object?>{
+                  'sessionUpdate': 'tool_call_update',
+                  'toolCallId': 'call_exec_1',
+                  'status': 'completed',
+                  '_meta': <String, Object?>{
+                    'terminal_exit': <String, Object?>{
+                      'terminal_id': 'term-exec-1',
+                      'exit_code': 0,
+                    },
+                  },
+                })
+                as ToolCallPatchUpdate;
+        expect(exitPatch.terminalMetaId, equals('term-exec-1'));
+        expect(exitPatch.terminalExitCode, equals(0));
+      },
+    );
+
+    test(
+      'forwards Grok _x.ai/session/update goal_updated (planning/budget_limited), subagent lifecycle, turn_completed usage, and AIR message phase',
+      () async {
+        final incoming = StreamController<String>();
+        final client = AcpClient(
+          peer: JsonRpcPeer(incomingLines: incoming.stream, writeLine: (_) {}),
+        );
+        final updates = <SessionUpdateEvent>[];
+        final sub = client.updates.listen(updates.add);
+
+        void push(String method, Map<String, Object?> update) {
+          incoming.add(
+            jsonEncode(<String, Object?>{
+              'jsonrpc': '2.0',
+              'method': method,
+              'params': <String, Object?>{
+                'sessionId': 'grok-sess-live',
+                'update': update,
+              },
+            }),
+          );
+        }
+
+        push('_x.ai/session/update', <String, Object?>{
+          'sessionUpdate': 'goal_updated',
+          'objective': 'Smoke test goal',
+          'status': 'active',
+          'phase': 'executing',
+          'planning': true,
+          'tokens_used': 51311,
+          'elapsed_ms': 57864,
+          'total_worker_rounds': 1,
+          'total_verify_rounds': 0,
+          'last_event': 'goal_created',
+        });
+        push('_x.ai/session/update', <String, Object?>{
+          'sessionUpdate': 'subagent_spawned',
+          'subagent_id': 'sub-1',
+          'description': 'goal plan writer',
+        });
+        push('_x.ai/session/update', <String, Object?>{
+          'sessionUpdate': 'subagent_finished',
+          'subagent_id': 'sub-1',
+          'status': 'completed',
+          'tokens_used': 51311,
+        });
+        push('_x.ai/session/update', <String, Object?>{
+          'sessionUpdate': 'turn_completed',
+          'prompt_id': 'p-1',
+          'stop_reason': 'end_turn',
+          'elapsed_ms': 108089,
+          'usage': <String, Object?>{
+            'inputTokens': 327602,
+            'outputTokens': 2072,
+            'totalTokens': 329674,
+            'cachedReadTokens': 280832,
+            'cacheCreationTokens': 128,
+            'reasoningTokens': 1264,
+          },
+        });
+        push('session/update', <String, Object?>{
+          'sessionUpdate': 'agent_message_chunk',
+          'messageId': 'msg-final',
+          'content': <String, Object?>{'type': 'text', 'text': 'Done.'},
+          '_meta': <String, Object?>{
+            'jetbrains': <String, Object?>{
+              'air': <String, Object?>{'phase': 'final_answer'},
+            },
+          },
+        });
+        push('_x.ai/session/update', <String, Object?>{
+          'sessionUpdate': 'goal_updated',
+          'status': 'budget_limited',
+        });
+        await Future<void>.delayed(Duration.zero);
+
+        expect(updates, hasLength(6));
+        final g1 = (updates[0].update as GoalUpdate).goal;
+        expect(g1.status, equals(GoalStatus.active));
+        expect(g1.phase, equals('planning'));
+        expect(g1.tokensUsed, equals(51311));
+        expect(g1.timeUsedSeconds, equals(58));
+        expect(g1.workerRounds, equals(1));
+
+        final subStart = updates[1].update as SubagentActivityUpdate;
+        expect(subStart.isActive, isTrue);
+        expect(subStart.description, equals('goal plan writer'));
+
+        final subEnd = updates[2].update as SubagentActivityUpdate;
+        expect(subEnd.isActive, isFalse);
+        expect(subEnd.tokensUsed, equals(51311));
+
+        final turnDone = updates[3].update as TurnCompletedUpdate;
+        expect(turnDone.stopReason, equals(StopReason.endTurn));
+        expect(turnDone.elapsedMs, equals(108089));
+        expect(turnDone.usage?.inputTokens, equals(327602));
+        expect(turnDone.usage?.outputTokens, equals(2072));
+        expect(turnDone.usage?.cachedReadTokens, equals(280832));
+        expect(turnDone.usage?.cachedWriteTokens, equals(128));
+        expect(turnDone.usage?.thoughtTokens, equals(1264));
+
+        final chunk = updates[4].update as AgentMessageChunkUpdate;
+        expect(chunk.phase, equals('final_answer'));
+
+        final gLimited = (updates[5].update as GoalUpdate).goal;
+        expect(gLimited.status, equals(GoalStatus.limited));
+
+        final activeStatus =
+            SessionUpdate.fromJson(<String, Object?>{
+                  'sessionUpdate': 'session_info_update',
+                  '_meta': <String, Object?>{
+                    'codex': <String, Object?>{
+                      'threadStatus': <String, Object?>{'type': 'active'},
+                    },
+                  },
+                })
+                as SessionInfoUpdate;
+        expect(activeStatus.threadStatus, equals('active'));
+        final idleStatus =
+            SessionUpdate.fromJson(<String, Object?>{
+                  'sessionUpdate': 'session_info_update',
+                  '_meta': <String, Object?>{
+                    'codex': <String, Object?>{
+                      'threadStatus': <String, Object?>{'type': 'idle'},
+                    },
+                  },
+                })
+                as SessionInfoUpdate;
+        expect(idleStatus.threadStatus, equals('idle'));
+
+        await sub.cancel();
+        await client.close();
+        await incoming.close();
+      },
+    );
   });
 }

@@ -5,6 +5,154 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:window_manager/window_manager.dart';
 
+import '../services/app_settings.dart';
+
+/// Parsed target extracted from a clickable `file://` or workspace path link,
+/// including optional `#L10` or `#L10-L24` line-range fragments.
+@immutable
+final class FileLinkTarget {
+  const FileLinkTarget({
+    required this.path,
+    this.startLine,
+    this.endLine,
+  });
+
+  final String path;
+  final int? startLine;
+  final int? endLine;
+
+  String? get lineRangeLabel {
+    final s = startLine;
+    if (s == null || s <= 0) return null;
+    final e = endLine;
+    if (e != null && e > s) return 'L$s–$e';
+    return 'L$s';
+  }
+
+  /// Parses `file:///path/to/file.dart#L10-L24`, `path/file.dart:10-20`, or
+  /// plain workspace-relative paths. Returns `null` for `www.*` hosts and any
+  /// explicit non-`file:` URI scheme (e.g. `http:`, `https:`, `mailto:`, etc.).
+  static FileLinkTarget? parse(String rawUrl, {String? workspacePath}) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return null;
+    final lower = trimmed.toLowerCase();
+    if (lower.startsWith('#') || lower.startsWith('www.')) {
+      return null;
+    }
+
+    final isFileScheme = lower.startsWith('file://');
+    final isWindowsDrive = RegExp(r'^[A-Za-z]:[/\\]').hasMatch(trimmed);
+    if (!isFileScheme && !isWindowsDrive) {
+      final schemeMatch = RegExp(
+        r'^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$',
+      ).firstMatch(trimmed);
+      if (schemeMatch != null) {
+        final scheme = schemeMatch.group(1)!.toLowerCase();
+        final rest = schemeMatch.group(2)!;
+        const nonFileSchemes = <String>{
+          'http',
+          'https',
+          'ftp',
+          'sftp',
+          'ftps',
+          'mailto',
+          'tel',
+          'sms',
+          'javascript',
+          'data',
+          'blob',
+          'about',
+          'vscode',
+          'vscode-insiders',
+          'cursor',
+          'zed',
+          'ssh',
+          'git',
+          'ws',
+          'wss',
+          'urn',
+          'geo',
+          'chrome',
+          'edge',
+          'view-source',
+        };
+        final isLineSuffix = RegExp(
+          r'^\d+(?:\s*[-–]\s*\d+|:\d+)?(?:#.*)?$',
+        ).hasMatch(rest);
+        if (rest.startsWith('//') ||
+            nonFileSchemes.contains(scheme) ||
+            !isLineSuffix) {
+          return null;
+        }
+      }
+    }
+
+    String rawPath = trimmed;
+    String? fragment;
+    final hashIdx = trimmed.indexOf('#');
+    if (hashIdx >= 0) {
+      fragment = trimmed.substring(hashIdx + 1);
+      rawPath = trimmed.substring(0, hashIdx);
+    }
+
+    if (isFileScheme) {
+      rawPath = DesktopWindow._extractFileUriPath(rawPath);
+    }
+
+    int? startLine;
+    int? endLine;
+    if (fragment != null && fragment.isNotEmpty) {
+      final m = RegExp(
+        r'^L?(\d+)(?:\s*[-–]\s*L?(\d+))?$',
+        caseSensitive: false,
+      ).firstMatch(fragment.trim());
+      if (m != null) {
+        startLine = int.tryParse(m.group(1)!);
+        endLine = m.group(2) != null ? int.tryParse(m.group(2)!) : startLine;
+      }
+    }
+
+    // Also support trailing `:start-end`, `:line`, or `:line:col` suffix
+    // (preserving Windows drive prefixes like `C:\`).
+    if (startLine == null) {
+      final rangeMatch = RegExp(
+        r'^(.+?):(\d+)\s*[-–]\s*(\d+)$',
+      ).firstMatch(rawPath);
+      if (rangeMatch != null) {
+        final candidatePath = rangeMatch.group(1)!;
+        if (candidatePath.length > 1 &&
+            !RegExp(r'^[A-Za-z]$').hasMatch(candidatePath)) {
+          rawPath = candidatePath;
+          startLine = int.tryParse(rangeMatch.group(2)!);
+          endLine = int.tryParse(rangeMatch.group(3)!);
+        }
+      } else {
+        final colonMatch = RegExp(
+          r'^(.+?):(\d+)(?::(\d+))?$',
+        ).firstMatch(rawPath);
+        if (colonMatch != null) {
+          final candidatePath = colonMatch.group(1)!;
+          if (candidatePath.length > 1 &&
+              !RegExp(r'^[A-Za-z]$').hasMatch(candidatePath)) {
+            rawPath = candidatePath;
+            startLine = int.tryParse(colonMatch.group(2)!);
+            endLine = startLine;
+          }
+        }
+      }
+    }
+
+    final resolved = isFileScheme
+        ? DesktopWindow._normalizeAndJoin(rawPath, workspacePath: workspacePath)
+        : DesktopWindow.resolveLocalPath(rawPath, workspacePath: workspacePath);
+    return FileLinkTarget(
+      path: resolved,
+      startLine: startLine,
+      endLine: endLine,
+    );
+  }
+}
+
 /// Safe facade over `window_manager` and desktop shell file utilities.
 abstract final class DesktopWindow {
   static bool get isSupported =>
@@ -35,13 +183,22 @@ abstract final class DesktopWindow {
     }
   }
 
-  /// Normalizes ACP file paths (handling Windows `/C:/...` prefixes and
-  /// resolving relative paths against [workspacePath]).
+  /// Normalizes ACP file paths (handling case-insensitive `file://` URIs,
+  /// `file://localhost/...` and 2-slash `file://C:/...` Windows URIs, percent-
+  /// encoded local paths, Windows `/C:/...` prefixes, and resolving relative
+  /// paths against [workspacePath]).
   static String resolveLocalPath(String rawPath, {String? workspacePath}) {
     var cleaned = rawPath.trim();
-    if (cleaned.startsWith('file://')) {
-      cleaned = Uri.tryParse(cleaned)?.toFilePath() ?? cleaned;
+    if (cleaned.toLowerCase().startsWith('file://')) {
+      cleaned = _extractFileUriPath(cleaned);
+    } else {
+      cleaned = _safeDecodePercent(cleaned);
     }
+    return _normalizeAndJoin(cleaned, workspacePath: workspacePath);
+  }
+
+  static String _normalizeAndJoin(String cleanedPath, {String? workspacePath}) {
+    var cleaned = cleanedPath;
     if (Platform.isWindows &&
         RegExp(r'^/[A-Za-z]:[/\\]').hasMatch(cleaned)) {
       cleaned = cleaned.substring(1);
@@ -52,6 +209,51 @@ abstract final class DesktopWindow {
       cleaned = p.join(workspacePath, cleaned);
     }
     return p.normalize(cleaned);
+  }
+
+  static String _extractFileUriPath(String input) {
+    var normalized = 'file://${input.substring(7)}';
+    if (normalized.toLowerCase().startsWith('file://localhost/')) {
+      normalized =
+          'file:///${normalized.substring('file://localhost/'.length)}';
+    }
+    final twoSlashWin = RegExp(
+      r'^file://([A-Za-z]:[/\\].*)$',
+      caseSensitive: false,
+    ).firstMatch(normalized);
+    if (twoSlashWin != null) {
+      normalized = 'file:///${twoSlashWin.group(1)!.replaceAll('\\', '/')}';
+    }
+    final parsedUri = Uri.tryParse(normalized);
+    if (parsedUri != null) {
+      try {
+        final isWinTarget =
+            Platform.isWindows ||
+            RegExp(r'^/[A-Za-z]:[/\\]').hasMatch(parsedUri.path);
+        return parsedUri.toFilePath(windows: isWinTarget);
+      } catch (_) {
+        var fallback = _safeDecodePercent(parsedUri.path);
+        if (Platform.isWindows &&
+            RegExp(r'^/[A-Za-z]:[/\\]').hasMatch(fallback)) {
+          fallback = fallback.substring(1);
+        }
+        return fallback;
+      }
+    }
+    var raw = _safeDecodePercent(normalized.substring(7));
+    if (Platform.isWindows && RegExp(r'^/[A-Za-z]:[/\\]').hasMatch(raw)) {
+      raw = raw.substring(1);
+    }
+    return raw;
+  }
+
+  static String _safeDecodePercent(String input) {
+    if (!input.contains('%')) return input;
+    try {
+      return Uri.decodeFull(input);
+    } catch (_) {
+      return input;
+    }
   }
 
   /// Reveals [rawPath] in Explorer (Windows), Finder (macOS), or the system
@@ -80,6 +282,94 @@ abstract final class DesktopWindow {
     } catch (error) {
       debugPrint('DesktopWindow.revealInFileManager failed: $error');
     }
+  }
+
+  /// Opens [rawPath] in the user's configured external editor (e.g. VS Code,
+  /// Cursor, Zed, custom command template) with optional `{line}` jump, falling
+  /// back cleanly to the system default application.
+  static Future<void> openInExternalEditor(
+    String rawPath, {
+    String? workspacePath,
+    int? line,
+    AppSettings? settings,
+  }) async {
+    if (!isSupported) return;
+    final resolved = resolveLocalPath(rawPath, workspacePath: workspacePath);
+    final template = settings?.effectiveExternalEditorCommand.trim() ?? '';
+    if (template.isEmpty) {
+      await openInDefaultApp(resolved, workspacePath: workspacePath);
+      return;
+    }
+
+    final targetLine = (line != null && line > 0) ? line : 1;
+    final tokens = _tokenizeCommandTemplate(
+      template,
+      file: resolved,
+      line: '$targetLine',
+    );
+    if (tokens.isEmpty) {
+      await openInDefaultApp(resolved, workspacePath: workspacePath);
+      return;
+    }
+
+    try {
+      await Process.start(
+        tokens.first,
+        tokens.sublist(1),
+        mode: ProcessStartMode.detached,
+        runInShell: Platform.isWindows,
+      );
+    } catch (error) {
+      debugPrint(
+        'DesktopWindow.openInExternalEditor failed ($tokens), falling back: $error',
+      );
+      await openInDefaultApp(resolved, workspacePath: workspacePath);
+    }
+  }
+
+  /// Splits a command template like `code --goto "{file}:{line}"` into argv
+  /// tokens while substituting `{file}` and `{line}` safely.
+  static List<String> _tokenizeCommandTemplate(
+    String template, {
+    required String file,
+    required String line,
+  }) {
+    final tokens = <String>[];
+    final current = StringBuffer();
+    String? quote;
+    for (var i = 0; i < template.length; i++) {
+      final ch = template[i];
+      if (quote != null) {
+        if (ch == quote) {
+          quote = null;
+        } else {
+          current.write(ch);
+        }
+      } else if (ch == '"' || ch == "'") {
+        quote = ch;
+      } else if (ch == ' ' || ch == '\t') {
+        if (current.isNotEmpty) {
+          tokens.add(
+            current
+                .toString()
+                .replaceAll('{file}', file)
+                .replaceAll('{line}', line),
+          );
+          current.clear();
+        }
+      } else {
+        current.write(ch);
+      }
+    }
+    if (current.isNotEmpty) {
+      tokens.add(
+        current
+            .toString()
+            .replaceAll('{file}', file)
+            .replaceAll('{line}', line),
+      );
+    }
+    return tokens;
   }
 
   /// Opens [rawPath] in the user's default editor/application.

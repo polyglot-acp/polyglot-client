@@ -78,22 +78,31 @@ abstract final class GoalPromptFormat {
     return outcome;
   }
 
+  static final RegExp _htmlCommentPattern = RegExp(r'<!--[\s\S]*?-->');
+
+  static final RegExp _trailingPartialOpenerPattern = RegExp(r'<(!-?)?$');
+
   /// Strips standard HTML comments (`<!-- ... -->`) outside fenced and inline
   /// code spans so protocol sentinels like `<!-- GOAL_COMPLETE -->` never leak
   /// visibly into rendered Markdown prose.
   ///
   /// When [hideTrailingPartialGoalMarker] is true (during live streaming), also
-  /// hides an incomplete trailing `<!--` / `<!-- GOAL_...` fragment so it does
-  /// not flash before closing `-->` arrives.
+  /// hides an incomplete trailing `<`, `<!`, `<!-`, `<!--`, or `<!-- GOAL_...`
+  /// fragment so it does not flash before closing `-->` arrives.
   static String stripHtmlComments(
     String markdown, {
     bool hideTrailingPartialGoalMarker = false,
   }) {
-    if (!markdown.contains('<!--')) return markdown;
+    final hasCommentOpener = markdown.contains('<!--');
+    final hasTrailingPartialOpener =
+        hideTrailingPartialGoalMarker &&
+        _trailingPartialOpenerPattern.hasMatch(markdown);
+    if (!hasCommentOpener && !hasTrailingPartialOpener) return markdown;
 
     final out = StringBuffer();
     final spans = _nonCodeSpans(markdown);
     var cursor = 0;
+    var changed = false;
 
     for (var i = 0; i < spans.length; i++) {
       final span = spans[i];
@@ -101,14 +110,15 @@ abstract final class GoalPromptFormat {
         // Preserve code span verbatim.
         out.write(markdown.substring(cursor, span.start));
       }
-      var segment = markdown.substring(span.start, span.end);
-      segment = segment.replaceAll(RegExp(r'<!--[\s\S]*?-->'), '');
-      final isFinalSegment = i == spans.length - 1 && span.end == markdown.length;
+      final original = markdown.substring(span.start, span.end);
+      var segment = original.replaceAll(_htmlCommentPattern, '');
+      final isFinalSegment =
+          i == spans.length - 1 && span.end == markdown.length;
       if (hideTrailingPartialGoalMarker && isFinalSegment) {
-        segment = segment.replaceFirst(
-          RegExp(r'<!--(?:\s*(?:G(?:O(?:A(?:L(?:_(?:C(?:O(?:M(?:P(?:L(?:E(?:T(?:E)?)?)?)?)?)?|A(?:N(?:C(?:E(?:L(?:L(?:E(?:D)?)?)?)?)?)?)?)?)?)?)?)?)?\s*-{0,2})?)?$'),
-          '',
-        );
+        segment = _stripTrailingPartialGoalMarker(segment);
+      }
+      if (segment != original) {
+        changed = true;
       }
       out.write(segment);
       cursor = span.end;
@@ -117,8 +127,38 @@ abstract final class GoalPromptFormat {
       out.write(markdown.substring(cursor));
     }
 
+    if (!changed) return markdown;
+
     // Collapse any trailing whitespace/blank lines left behind by removed comments.
     return out.toString().replaceFirst(RegExp(r'[ \t]*\n\s*$'), '').trimRight();
+  }
+
+  static String _stripTrailingPartialGoalMarker(String segment) {
+    final ltIdx = segment.lastIndexOf('<');
+    if (ltIdx < 0) return segment;
+    final tail = segment.substring(ltIdx);
+    if (_isPartialGoalMarker(tail)) {
+      return segment.substring(0, ltIdx);
+    }
+    return segment;
+  }
+
+  static bool _isPartialGoalMarker(String tail) {
+    if (tail.isEmpty) return false;
+    if (tail == '<' || tail == '<!' || tail == '<!-' || tail == '<!--') {
+      return true;
+    }
+    if (!tail.startsWith('<!--')) return false;
+    final trimmedStart = tail.substring(4).trimLeft();
+    if (trimmedStart.isEmpty) return true;
+    for (final sentinel in const <String>['GOAL_COMPLETE', 'GOAL_CANCELLED']) {
+      if (sentinel.startsWith(trimmedStart)) return true;
+      if (trimmedStart.startsWith(sentinel)) {
+        final suffix = trimmedStart.substring(sentinel.length).trimLeft();
+        if (suffix.isEmpty || suffix == '-' || suffix == '--') return true;
+      }
+    }
+    return false;
   }
 
   /// Splits [text] into non-code character ranges, skipping fenced code blocks

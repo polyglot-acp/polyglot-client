@@ -475,6 +475,7 @@ final class _QuotaRefreshChipState extends State<_QuotaRefreshChip> {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final enabled = widget.onTap != null && !widget.isLoading;
+    final radius = BorderRadius.circular(7);
     return MouseRegion(
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
       onEnter: (_) => setState(() => _hovered = true),
@@ -482,53 +483,213 @@ final class _QuotaRefreshChipState extends State<_QuotaRefreshChip> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: enabled ? widget.onTap : null,
-        child: AnimatedContainer(
-          duration: PolyglotMotion.fast(context),
-          padding: EdgeInsets.symmetric(
-            horizontal: widget.compact ? 7 : 9,
-            vertical: 5,
-          ),
-          decoration: BoxDecoration(
-            color: (_hovered && enabled)
-                ? colors.bgHover
-                : colors.bgSubtle.withValues(alpha: 0.9),
-            borderRadius: BorderRadius.circular(7),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (widget.isLoading)
-                SizedBox(
-                  width: 11,
-                  height: 11,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 1.6,
-                    color: colors.textMuted,
-                  ),
-                )
-              else
-                Icon(
-                  PolyglotIcons.refresh,
-                  size: 12.5,
-                  color: colors.textSecondary,
+        child: Stack(
+          fit: StackFit.passthrough,
+          children: [
+            Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: colors.bgSubtle.withValues(alpha: 0.9),
+                  borderRadius: radius,
                 ),
-              if (!widget.compact) ...[
-                const SizedBox(width: 5),
-                Text(
-                  widget.isLoading ? 'Checking…' : 'Refresh',
-                  style: PolyglotTypography.uiLabel(
-                    colors.textSecondary,
-                    size: 11.5,
-                    weight: FontWeight.w500,
+              ),
+            ),
+            Positioned.fill(
+              child: AnimatedOpacity(
+                opacity: (_hovered && enabled) ? 1.0 : 0.0,
+                duration: PolyglotMotion.fast(context),
+                curve: PolyglotMotion.easeOut,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors.bgHover,
+                    borderRadius: radius,
                   ),
                 ),
-              ],
-            ],
-          ),
+              ),
+            ),
+            Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: widget.compact ? 7 : 9,
+                vertical: 5,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (widget.isLoading)
+                    SizedBox(
+                      width: 11,
+                      height: 11,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.6,
+                        color: colors.textMuted,
+                      ),
+                    )
+                  else
+                    Icon(
+                      PolyglotIcons.refresh,
+                      size: 12.5,
+                      color: colors.textSecondary,
+                    ),
+                  if (!widget.compact) ...[
+                    const SizedBox(width: 5),
+                    Text(
+                      widget.isLoading ? 'Checking…' : 'Refresh',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textSecondary,
+                        size: 11.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
   }
+}
+
+/// Accessible aerospace semantic colors for last-turn token makeup categories
+/// across both Dark ("Deep Field") and Light ("Flight Manual") themes.
+abstract final class TokenMakeupColors {
+  static Color input(bool isDark) =>
+      isDark ? const Color(0xFF3B82F6) : const Color(0xFF2563EB);
+
+  static Color cached(bool isDark) =>
+      isDark ? const Color(0xFF06B6D4) : const Color(0xFF0891B2);
+
+  static Color thought(bool isDark) =>
+      isDark ? const Color(0xFFA855F7) : const Color(0xFF7C3AED);
+
+  static Color output(bool isDark) =>
+      isDark ? const Color(0xFF22C55E) : const Color(0xFF16A34A);
+}
+
+final class _TokenMakeupSegment {
+  const _TokenMakeupSegment({
+    required this.label,
+    required this.count,
+    required this.color,
+  });
+
+  final String label;
+  final int count;
+  final Color color;
+}
+
+final class _TokenMakeupBreakdown {
+  const _TokenMakeupBreakdown({
+    required this.uncachedInput,
+    required this.cached,
+    required this.thought,
+    required this.output,
+    required this.total,
+    required this.segments,
+  });
+
+  factory _TokenMakeupBreakdown.fromTurn(
+    TokenUsage? turn, {
+    required bool isDark,
+  }) {
+    if (turn == null) {
+      return const _TokenMakeupBreakdown(
+        uncachedInput: 0,
+        cached: 0,
+        thought: 0,
+        output: 0,
+        total: 0,
+        segments: [],
+      );
+    }
+
+    int nonNeg(int? v) => (v == null || v <= 0) ? 0 : v;
+
+    final rawInput = nonNeg(turn.inputTokens);
+    final cached = nonNeg(turn.cachedReadTokens) + nonNeg(turn.cachedWriteTokens);
+    final thought = nonNeg(turn.thoughtTokens);
+    final output = nonNeg(turn.outputTokens);
+    final reportedTotal = nonNeg(turn.totalTokens);
+
+    // Some ACP servers (e.g. OpenAI/Codex/Gemini) include cached tokens inside
+    // `inputTokens`, whereas others report `inputTokens` as already uncached.
+    // Deduce cleanly using `totalTokens` so cached tokens are never double-counted.
+    final sumIfExclusive = rawInput + cached + thought + output;
+    final sumIfInclusive = rawInput + thought + output;
+    final inputIncludesCached =
+        reportedTotal > 0 &&
+        cached > 0 &&
+        rawInput >= cached &&
+        (sumIfInclusive - reportedTotal).abs() <
+            (sumIfExclusive - reportedTotal).abs();
+    final uncachedInput = inputIncludesCached ? rawInput - cached : rawInput;
+    final total = uncachedInput + cached + thought + output;
+
+    final segments = <_TokenMakeupSegment>[
+      if (uncachedInput > 0)
+        _TokenMakeupSegment(
+          label: 'Input',
+          count: uncachedInput,
+          color: TokenMakeupColors.input(isDark),
+        ),
+      if (cached > 0)
+        _TokenMakeupSegment(
+          label: 'Cached',
+          count: cached,
+          color: TokenMakeupColors.cached(isDark),
+        ),
+      if (thought > 0)
+        _TokenMakeupSegment(
+          label: 'Thought',
+          count: thought,
+          color: TokenMakeupColors.thought(isDark),
+        ),
+      if (output > 0)
+        _TokenMakeupSegment(
+          label: 'Output',
+          count: output,
+          color: TokenMakeupColors.output(isDark),
+        ),
+    ];
+
+    return _TokenMakeupBreakdown(
+      uncachedInput: uncachedInput,
+      cached: cached,
+      thought: thought,
+      output: output,
+      total: total,
+      segments: segments,
+    );
+  }
+
+  final int uncachedInput;
+  final int cached;
+  final int thought;
+  final int output;
+  final int total;
+  final List<_TokenMakeupSegment> segments;
+
+  bool get hasSegments => total > 0 && segments.isNotEmpty;
+
+  String formatPercent(int count) {
+    if (total <= 0) return '0%';
+    if (count == total) return '100%';
+    final pct = (count * 100.0) / total;
+    if (pct < 0.1) return '<0.1%';
+    return '${pct.toStringAsFixed(1)}%';
+  }
+
+  String segmentTooltip(_TokenMakeupSegment segment) =>
+      '${segment.label}: ${formatCompactTokens(segment.count)} (${formatPercent(segment.count)})';
+
+  String contextTooltip({
+    required int contextUsed,
+    required int contextSize,
+    required double fraction,
+  }) =>
+      'Context: ${formatCompactTokens(contextUsed)} / ${formatCompactTokens(contextSize)} (${(fraction * 100).round()}%)\n'
+      '${segments.map(segmentTooltip).join('\n')}';
 }
 
 /// Current session context window and last-turn token breakdown card shown in
@@ -555,8 +716,65 @@ final class SessionTokenUsageCard extends StatelessWidget {
         ? colors.statusDanger
         : (fraction >= 0.7 ? colors.accentSecondary : colors.statusOk);
     final TokenUsage? turn = usage.lastTurnUsage;
-    final cachedTokens =
-        (turn?.cachedReadTokens ?? 0) + (turn?.cachedWriteTokens ?? 0);
+    final makeup = _TokenMakeupBreakdown.fromTurn(turn, isDark: isDark);
+
+    Widget buildContextProgressBar() {
+      final bar = ClipRRect(
+        borderRadius: BorderRadius.circular(99),
+        child: SizedBox(
+          height: 5,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              ColoredBox(
+                color: isDark
+                    ? colors.bgCanvas.withValues(alpha: 0.72)
+                    : colors.borderSubtle.withValues(alpha: 0.65),
+              ),
+              TweenAnimationBuilder<double>(
+                tween: Tween<double>(end: fraction),
+                duration: PolyglotMotion.normal(context),
+                curve: PolyglotMotion.easeOut,
+                builder: (context, value, _) => FractionallySizedBox(
+                  alignment: Alignment.centerLeft,
+                  widthFactor: value.clamp(0.0, 1.0),
+                  child: makeup.hasSegments
+                      ? ClipRRect(
+                          borderRadius: BorderRadius.circular(99),
+                          child: Row(
+                            children: [
+                              for (final seg in makeup.segments)
+                                Expanded(
+                                  flex: seg.count,
+                                  child: ColoredBox(color: seg.color),
+                                ),
+                            ],
+                          ),
+                        )
+                      : DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: fillColor,
+                            borderRadius: BorderRadius.circular(99),
+                          ),
+                        ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+
+      if (!makeup.hasSegments) return bar;
+      return Tooltip(
+        message: makeup.contextTooltip(
+          contextUsed: usage.contextUsed,
+          contextSize: usage.contextSize,
+          fraction: fraction,
+        ),
+        waitDuration: const Duration(milliseconds: 250),
+        child: bar,
+      );
+    }
 
     return Container(
       padding: const EdgeInsets.all(13),
@@ -630,37 +848,7 @@ final class SessionTokenUsageCard extends StatelessWidget {
           ),
           if (hasContext) ...[
             const SizedBox(height: 10),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(99),
-              child: SizedBox(
-                height: 5,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    ColoredBox(
-                      color: isDark
-                          ? colors.bgCanvas.withValues(alpha: 0.72)
-                          : colors.borderSubtle.withValues(alpha: 0.65),
-                    ),
-                    TweenAnimationBuilder<double>(
-                      tween: Tween<double>(end: fraction),
-                      duration: PolyglotMotion.normal(context),
-                      curve: PolyglotMotion.easeOut,
-                      builder: (context, value, _) => FractionallySizedBox(
-                        alignment: Alignment.centerLeft,
-                        widthFactor: value.clamp(0.0, 1.0),
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: fillColor,
-                            borderRadius: BorderRadius.circular(99),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+            buildContextProgressBar(),
           ],
           if (turn != null) ...[
             const SizedBox(height: 12),
@@ -673,29 +861,40 @@ final class SessionTokenUsageCard extends StatelessWidget {
               ).copyWith(letterSpacing: 0.7),
             ),
             const SizedBox(height: 7),
+            if (makeup.hasSegments) ...[
+              _TokenMakeupBar(
+                breakdown: makeup,
+                separatorColor: colors.bgElevated,
+              ),
+              const SizedBox(height: 8),
+            ],
             Wrap(
               spacing: 6,
               runSpacing: 6,
               children: [
                 if (turn.inputTokens != null)
                   _TokenMetricPill(
+                    dotColor: TokenMakeupColors.input(isDark),
                     label: 'In',
-                    value: formatCompactTokens(turn.inputTokens!),
+                    value: formatCompactTokens(makeup.uncachedInput),
                   ),
                 if (turn.outputTokens != null)
                   _TokenMetricPill(
+                    dotColor: TokenMakeupColors.output(isDark),
                     label: 'Out',
-                    value: formatCompactTokens(turn.outputTokens!),
+                    value: formatCompactTokens(makeup.output),
                   ),
-                if (cachedTokens > 0)
+                if (makeup.cached > 0)
                   _TokenMetricPill(
+                    dotColor: TokenMakeupColors.cached(isDark),
                     label: 'Cached',
-                    value: formatCompactTokens(cachedTokens),
+                    value: formatCompactTokens(makeup.cached),
                   ),
-                if ((turn.thoughtTokens ?? 0) > 0)
+                if (makeup.thought > 0)
                   _TokenMetricPill(
+                    dotColor: TokenMakeupColors.thought(isDark),
                     label: 'Thought',
-                    value: formatCompactTokens(turn.thoughtTokens!),
+                    value: formatCompactTokens(makeup.thought),
                   ),
                 if (turn.totalTokens != null)
                   _TokenMetricPill(
@@ -711,11 +910,144 @@ final class SessionTokenUsageCard extends StatelessWidget {
   }
 }
 
+final class _TokenMakeupBar extends StatefulWidget {
+  const _TokenMakeupBar({
+    required this.breakdown,
+    required this.separatorColor,
+  });
+
+  final _TokenMakeupBreakdown breakdown;
+  final Color separatorColor;
+
+  @override
+  State<_TokenMakeupBar> createState() => _TokenMakeupBarState();
+}
+
+final class _TokenMakeupBarState extends State<_TokenMakeupBar> {
+  int? _hoveredIndex;
+
+  @override
+  void didUpdateWidget(covariant _TokenMakeupBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_hoveredIndex != null &&
+        _hoveredIndex! >= widget.breakdown.segments.length) {
+      _hoveredIndex = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final segments = widget.breakdown.segments;
+    final total = widget.breakdown.total;
+    if (segments.isEmpty || total <= 0) return const SizedBox.shrink();
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(99),
+      child: SizedBox(
+        height: 7,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final maxWidth = constraints.maxWidth;
+            if (!maxWidth.isFinite || maxWidth <= 0) {
+              return const SizedBox.shrink();
+            }
+
+            const gapWidth = 1.5;
+            final gapCount = segments.length - 1;
+            final effectiveGap =
+                gapCount > 0 && maxWidth > gapCount * gapWidth + segments.length
+                ? gapWidth
+                : 0.0;
+            final available = (maxWidth - gapCount * effectiveGap).clamp(
+              0.0,
+              double.infinity,
+            );
+
+            final widths = <double>[
+              for (final seg in segments) available * (seg.count / total),
+            ];
+
+            // Guarantee a small hoverable sliver (4px) for tiny non-zero
+            // categories (e.g. 0.5% Thought / 0.9% Output) when space allows.
+            const minSliver = 4.0;
+            if (segments.length > 1 &&
+                available >= segments.length * minSliver) {
+              var deficit = 0.0;
+              var surplus = 0.0;
+              for (var i = 0; i < widths.length; i++) {
+                if (widths[i] < minSliver) {
+                  deficit += minSliver - widths[i];
+                  widths[i] = minSliver;
+                } else {
+                  surplus += widths[i] - minSliver;
+                }
+              }
+              if (deficit > 0 && surplus > 0) {
+                for (var i = 0; i < widths.length; i++) {
+                  final extra = widths[i] - minSliver;
+                  if (extra > 0) {
+                    widths[i] -= deficit * (extra / surplus);
+                  }
+                }
+              }
+            }
+
+            Widget buildSegment(int index) {
+              final seg = segments[index];
+              final dimmed = _hoveredIndex != null && _hoveredIndex != index;
+              return Tooltip(
+                message: widget.breakdown.segmentTooltip(seg),
+                waitDuration: const Duration(milliseconds: 200),
+                child: MouseRegion(
+                  onEnter: (_) => setState(() => _hoveredIndex = index),
+                  onExit: (_) {
+                    if (_hoveredIndex == index) {
+                      setState(() => _hoveredIndex = null);
+                    }
+                  },
+                  child: AnimatedOpacity(
+                    opacity: dimmed ? 0.52 : 1.0,
+                    duration: PolyglotMotion.fast(context),
+                    curve: PolyglotMotion.easeOut,
+                    child: ColoredBox(color: seg.color),
+                  ),
+                ),
+              );
+            }
+
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var i = 0; i < segments.length; i++) ...[
+                  if (i > 0 && effectiveGap > 0)
+                    SizedBox(
+                      width: effectiveGap,
+                      child: ColoredBox(color: widget.separatorColor),
+                    ),
+                  if (i == segments.length - 1)
+                    Expanded(child: buildSegment(i))
+                  else
+                    SizedBox(width: widths[i], child: buildSegment(i)),
+                ],
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
 final class _TokenMetricPill extends StatelessWidget {
-  const _TokenMetricPill({required this.label, required this.value});
+  const _TokenMetricPill({
+    required this.label,
+    required this.value,
+    this.dotColor,
+  });
 
   final String label;
   final String value;
+  final Color? dotColor;
 
   @override
   Widget build(BuildContext context) {
@@ -729,6 +1061,17 @@ final class _TokenMetricPill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (dotColor != null) ...[
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                color: dotColor,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 5),
+          ],
           Text(
             label,
             style: PolyglotTypography.uiLabel(
@@ -862,6 +1205,7 @@ final class _ViewAllProvidersLinkState extends State<_ViewAllProvidersLink> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final radius = BorderRadius.circular(6);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
@@ -869,32 +1213,45 @@ final class _ViewAllProvidersLinkState extends State<_ViewAllProvidersLink> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: PolyglotMotion.fast(context),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-          decoration: BoxDecoration(
-            color: _hovered ? colors.bgHover : Colors.transparent,
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                'View all providers in Settings',
-                style: PolyglotTypography.uiLabel(
-                  _hovered ? colors.textPrimary : colors.textSecondary,
-                  size: 11.5,
-                  weight: FontWeight.w500,
+        child: Stack(
+          fit: StackFit.passthrough,
+          children: [
+            Positioned.fill(
+              child: AnimatedOpacity(
+                opacity: _hovered ? 1.0 : 0.0,
+                duration: PolyglotMotion.fast(context),
+                curve: PolyglotMotion.easeOut,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors.bgHover,
+                    borderRadius: radius,
+                  ),
                 ),
               ),
-              const SizedBox(width: 4),
-              Icon(
-                PolyglotIcons.chevronRight,
-                size: 13.5,
-                color: _hovered ? colors.textPrimary : colors.textMuted,
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'View all providers in Settings',
+                    style: PolyglotTypography.uiLabel(
+                      _hovered ? colors.textPrimary : colors.textSecondary,
+                      size: 11.5,
+                      weight: FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    PolyglotIcons.chevronRight,
+                    size: 13.5,
+                    color: _hovered ? colors.textPrimary : colors.textMuted,
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

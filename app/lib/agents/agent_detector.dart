@@ -135,11 +135,14 @@ final class AgentDetector {
     AgentProfile profile,
   ) async {
     try {
+      final authTimeout = profile.providerKind == AgentProviderKind.antigravity
+          ? const Duration(seconds: 15)
+          : const Duration(seconds: 8);
       final result = await _processRunner.run(
         executable,
         profile.authCheckArgs,
         environment: profile.env.isEmpty ? null : profile.env,
-        timeout: const Duration(seconds: 8),
+        timeout: authTimeout,
       );
       if (result.succeeded) {
         return const _AuthProbeOutcome(
