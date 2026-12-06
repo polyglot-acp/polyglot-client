@@ -8,10 +8,12 @@ import 'package:polyglot/infra/app_paths.dart';
 import 'package:polyglot/infra/cdp_browser_bridge.dart';
 import 'package:polyglot/infra/chromium_profile_importer.dart';
 import 'package:polyglot/infra/computer_use_engine.dart';
+import 'package:polyglot/infra/computer_use_safety.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/polyglot_browser_mcp_server.dart';
 import 'package:polyglot/infra/polyglot_cu_mcp_server.dart';
 import 'package:polyglot/infra/process_runner.dart';
+import 'package:polyglot/infra/quick_prompt_hotkey.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/built_in_browser_service.dart';
 import 'package:polyglot/services/computer_use_service.dart';
@@ -133,6 +135,64 @@ final class _FakeWindowHandle implements BuiltInBrowserWindowHandle {
 
   @override
   void removeNavigationListener(VoidCallback listener) {}
+}
+
+final class _FakeOverlayBridge implements ComputerUseOverlayBridge {
+  int showCalls = 0;
+  int hideCalls = 0;
+  bool visible = false;
+
+  @override
+  Future<void> show({int colorArgb = 0xFFF06428}) async {
+    showCalls++;
+    visible = true;
+  }
+
+  @override
+  Future<void> hide() async {
+    hideCalls++;
+    visible = false;
+  }
+}
+
+final class _FakeGlobalHotkeyBackend implements GlobalHotkeyBackend {
+  int _nextId = 1;
+  final Map<int, String> activeShortcuts = {};
+  final Map<int, void Function(int)> listeners = {};
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  bool isValidAccelerator(String accelerator) => accelerator.isNotEmpty;
+
+  @override
+  int? registerGlobal(String accelerator, {required String description}) {
+    final id = _nextId++;
+    activeShortcuts[id] = accelerator;
+    return id;
+  }
+
+  @override
+  bool unregisterById(int shortcutId) => activeShortcuts.remove(shortcutId) != null;
+
+  @override
+  int? addActivatedListener(void Function(int shortcutId) onActivated) {
+    final id = _nextId++;
+    listeners[id] = onActivated;
+    return id;
+  }
+
+  @override
+  void removeListener(int listenerId) => listeners.remove(listenerId);
+
+  void fireActive() {
+    for (final id in activeShortcuts.keys.toList()) {
+      for (final cb in listeners.values.toList()) {
+        cb(id);
+      }
+    }
+  }
 }
 
 final class _PassthroughHttpOverrides extends HttpOverrides {}
@@ -975,6 +1035,134 @@ void main() {
           },
         });
         expect(jsonEncode(haltedCall['body']), contains('kill-switch'));
+      },
+    );
+
+    test(
+      'dispatches Windows click/drag/type to installed Tier-2 uiAccess helper, arms/disarms overlay & global kill-switch hotkey, and auto-pauses on physical mouse takeover',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_cu_safety_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final fakeHelper = File(p.join(tmp.path, 'polyglot-cu-helper.exe'))
+          ..writeAsStringSync('stub');
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        await settingsService.setComputerUseEnabled(true);
+
+        final overlay = _FakeOverlayBridge();
+        final hotkeys = _FakeGlobalHotkeyBackend();
+        final calls = <(String exe, List<String> args)>[];
+        var cursorOut = '100,200';
+        var sawArmedDuringAction = false;
+        var sawOverlayDuringAction = false;
+
+        late ComputerUseService cuService;
+        final runner = _FakeProcessRunner((exe, args) async {
+          calls.add((exe, args));
+          if (args.contains('--cursor')) {
+            return CommandOutput(exitCode: 0, stdout: cursorOut, stderr: '');
+          }
+          if (args.contains('--click') ||
+              args.contains('--drag') ||
+              args.contains('--type-b64')) {
+            sawArmedDuringAction = hotkeys.activeShortcuts.isNotEmpty;
+            sawOverlayDuringAction = overlay.visible;
+          }
+          return const CommandOutput(exitCode: 0, stdout: '', stderr: '');
+        });
+
+        cuService = ComputerUseService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmp.path),
+          engine: ComputerUseEngine(
+            processRunner: runner,
+            platformOverride: 'windows',
+            windowsHelperPathOverride: fakeHelper.path,
+          ),
+          overlayBridge: overlay,
+          killSwitchHotkeyBackend: hotkeys,
+          isMacOverride: false,
+        );
+        addTearDown(cuService.dispose);
+
+        // Idle: 0 shortcuts registered, overlay hidden!
+        expect(cuService.hasElevatedWindowsHelper, isTrue);
+        expect(hotkeys.activeShortcuts, isEmpty);
+        expect(overlay.visible, isFalse);
+
+        // 1. Click dispatches directly to polyglot-cu-helper.exe with --right --double
+        final clickRes = await cuService.mcpClick(
+          x: 100,
+          y: 200,
+          button: 'right',
+          doubleClick: true,
+        );
+        expect(clickRes['ok'], isTrue);
+        expect(calls.last.$1, fakeHelper.path);
+        expect(calls.last.$2, ['--click', '100', '200', '--right', '--double']);
+        expect(sawArmedDuringAction, isTrue);
+        expect(sawOverlayDuringAction, isTrue);
+        // After completion: disarmed & hidden (0% idle overhead)
+        expect(hotkeys.activeShortcuts, isEmpty);
+        expect(overlay.visible, isFalse);
+
+        // 2. Drag dispatches to --drag (cursor still near 100,200 so no takeover)
+        final dragRes = await cuService.mcpDrag(
+          fromX: 100,
+          fromY: 200,
+          toX: 300,
+          toY: 400,
+        );
+        expect(dragRes['ok'], isTrue);
+        expect(calls.last.$1, fakeHelper.path);
+        expect(calls.last.$2, ['--drag', '100', '200', '300', '400']);
+
+        // 3. Type dispatches to --type-b64 with UTF-8 base64 payload (CJK safe)
+        final typeRes = await cuService.mcpTypeText('你好 Polyglot');
+        expect(typeRes['ok'], isTrue);
+        expect(calls.last.$1, fakeHelper.path);
+        expect(calls.last.$2.first, '--type-b64');
+        expect(
+          utf8.decode(base64Decode(calls.last.$2[1])),
+          '你好 Polyglot',
+        );
+
+        // 4. Physical mouse movement far away from (300, 400) auto-pauses next click!
+        cursorOut = '950,700';
+        final takeoverRes = await cuService.mcpClick(x: 310, y: 410);
+        expect(takeoverRes['ok'], isFalse);
+        expect(cuService.runState, ComputerUseRunState.pausedByUser);
+        expect(takeoverRes['error'], contains('physical user mouse movement'));
+
+        // Resume & verify global hotkey callback triggers emergencyStop while active
+        cuService.clearStopAndResume();
+        expect(cuService.runState, ComputerUseRunState.idle);
+        final hotkeyRunner = _FakeProcessRunner((exe, args) async {
+          if (args.contains('--type-b64')) {
+            hotkeys.fireActive();
+          }
+          return const CommandOutput(exitCode: 0, stdout: '', stderr: '');
+        });
+        final cuHotkeySvc = ComputerUseService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmp.path),
+          engine: ComputerUseEngine(
+            processRunner: hotkeyRunner,
+            platformOverride: 'windows',
+            windowsHelperPathOverride: fakeHelper.path,
+          ),
+          overlayBridge: overlay,
+          killSwitchHotkeyBackend: hotkeys,
+          isMacOverride: false,
+        );
+        addTearDown(cuHotkeySvc.dispose);
+        await cuHotkeySvc.mcpTypeText('trigger');
+        expect(cuHotkeySvc.runState, ComputerUseRunState.emergencyStopped);
+        expect(hotkeys.activeShortcuts, isEmpty);
+        expect(overlay.visible, isFalse);
       },
     );
 

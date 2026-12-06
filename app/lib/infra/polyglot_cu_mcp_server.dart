@@ -18,6 +18,12 @@ abstract interface class ComputerUseMcpDelegate {
     String button = 'left',
     bool doubleClick = false,
   });
+  Future<Map<String, Object?>> mcpDrag({
+    required int fromX,
+    required int fromY,
+    required int toX,
+    required int toY,
+  });
   Future<Map<String, Object?>> mcpTypeText(String text);
 }
 
@@ -229,6 +235,20 @@ final class PolyglotComputerUseMcpServer {
       },
     },
     <String, Object?>{
+      'name': 'cu_drag',
+      'description': 'Drag with the left mouse button from (fromX, fromY) to (toX, toY).',
+      'inputSchema': <String, Object?>{
+        'type': 'object',
+        'required': <String>['fromX', 'fromY', 'toX', 'toY'],
+        'properties': <String, Object?>{
+          'fromX': <String, Object?>{'type': 'integer'},
+          'fromY': <String, Object?>{'type': 'integer'},
+          'toX': <String, Object?>{'type': 'integer'},
+          'toY': <String, Object?>{'type': 'integer'},
+        },
+      },
+    },
+    <String, Object?>{
       'name': 'cu_type',
       'description': 'Type Unicode text into the currently focused desktop control.',
       'inputSchema': <String, Object?>{
@@ -274,6 +294,23 @@ final class PolyglotComputerUseMcpServer {
             y: y,
             button: (args['button'] as String?) ?? 'left',
             doubleClick: args['doubleClick'] == true,
+          );
+        case 'cu_drag':
+          final fromX = (args['fromX'] as num?)?.toInt();
+          final fromY = (args['fromY'] as num?)?.toInt();
+          final toX = (args['toX'] as num?)?.toInt();
+          final toY = (args['toY'] as num?)?.toInt();
+          if (fromX == null || fromY == null || toX == null || toY == null) {
+            return _toolError(
+              id,
+              'Missing required integer arguments: fromX, fromY, toX, toY',
+            );
+          }
+          payload = await delegate.mcpDrag(
+            fromX: fromX,
+            fromY: fromY,
+            toX: toX,
+            toY: toY,
           );
         case 'cu_type':
           final text = args['text'] as String?;

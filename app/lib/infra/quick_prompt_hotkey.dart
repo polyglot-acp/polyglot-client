@@ -17,8 +17,8 @@ abstract interface class GlobalHotkeyBackend {
   void removeListener(int listenerId);
 }
 
-final class _NativeGlobalHotkeyBackend implements GlobalHotkeyBackend {
-  const _NativeGlobalHotkeyBackend();
+final class NativeGlobalHotkeyBackend implements GlobalHotkeyBackend {
+  const NativeGlobalHotkeyBackend();
 
   @override
   bool get isSupported {
@@ -102,7 +102,7 @@ final class QuickPromptHotkeyController {
   QuickPromptHotkeyController({
     required this.onTriggered,
     GlobalHotkeyBackend? backend,
-  }) : _backend = backend ?? const _NativeGlobalHotkeyBackend();
+  }) : _backend = backend ?? const NativeGlobalHotkeyBackend();
 
   final VoidCallback onTriggered;
   final GlobalHotkeyBackend _backend;

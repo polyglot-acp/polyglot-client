@@ -132,6 +132,61 @@ final class ComputerUseEngine {
       _windowsHelperPathOverride ??
       p.join(windowsHelperInstallDir, 'polyglot-cu-helper.exe');
 
+  /// True when the signed Windows Tier-2 `uiAccess="true"` helper binary is
+  /// installed and ready to handle elevated `SendInput` dispatch.
+  bool get hasElevatedWindowsHelper =>
+      _platform == 'windows' && File(windowsHelperExePath).existsSync();
+
+  /// Reads the current virtual-screen cursor position (`{x, y}`), returning
+  /// `null` on unsupported platforms or errors. Called on-demand right before
+  /// pointer actions to detect physical user mouse takeover (0% idle CPU).
+  Future<({int x, int y})?> getCursorPosition() async {
+    if (_platform == 'windows') {
+      final CommandOutput out;
+      if (hasElevatedWindowsHelper) {
+        out = await _runner.run(
+          windowsHelperExePath,
+          const <String>['--cursor'],
+          timeout: const Duration(seconds: 3),
+        );
+      } else {
+        out = await _runner.run(
+          'powershell.exe',
+          const <String>[
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            r'Add-Type -AssemblyName System.Windows.Forms; $p = [System.Windows.Forms.Cursor]::Position; Write-Output "$($p.X),$($p.Y)"',
+          ],
+          timeout: const Duration(seconds: 4),
+        );
+      }
+      if (!out.succeeded) return null;
+      final parts = out.stdout.trim().split(',');
+      if (parts.length != 2) return null;
+      final x = int.tryParse(parts[0].trim());
+      final y = int.tryParse(parts[1].trim());
+      return (x != null && y != null) ? (x: x, y: y) : null;
+    }
+    if (_platform == 'macos') {
+      final out = await _runner.run(
+        '/usr/bin/swift',
+        const <String>[
+          '-e',
+          'import CoreGraphics; if let ev = CGEvent(source: nil) { let p = ev.location; print("\\(Int(p.x)),\\(Int(p.y))") }',
+        ],
+        timeout: const Duration(seconds: 4),
+      );
+      if (!out.succeeded) return null;
+      final parts = out.stdout.trim().split(',');
+      if (parts.length != 2) return null;
+      final x = int.tryParse(parts[0].trim());
+      final y = int.tryParse(parts[1].trim());
+      return (x != null && y != null) ? (x: x, y: y) : null;
+    }
+    return null;
+  }
+
   /// Runs real OS readiness & elevated-access checks for Windows or macOS.
   Future<ComputerUseReadinessReport> checkReadiness() async {
     final now = DateTime.now();
@@ -572,6 +627,8 @@ final class ComputerUseEngine {
   }
 
   /// Sends a mouse click at absolute virtual screen coordinates ([x], [y]).
+  /// Dispatches automatically to the signed Tier-2 `uiAccess="true"` helper
+  /// (`polyglot-cu-helper.exe`) on Windows when installed.
   Future<ComputerUseActionResult> clickAt(
     int x,
     int y, {
@@ -579,6 +636,26 @@ final class ComputerUseEngine {
     bool doubleClick = false,
   }) async {
     if (_platform == 'windows') {
+      if (hasElevatedWindowsHelper) {
+        final args = <String>[
+          '--click',
+          '$x',
+          '$y',
+          if (button == 'right') '--right',
+          if (doubleClick) '--double',
+        ];
+        final out = await _runner.run(
+          windowsHelperExePath,
+          args,
+          timeout: const Duration(seconds: 6),
+        );
+        return ComputerUseActionResult(
+          ok: out.succeeded,
+          summary: 'Clicked $button at ($x, $y) via uiAccess helper',
+          data: const <String, Object?>{'dispatchedVia': 'uiAccess'},
+          error: out.succeeded ? null : out.stderr.trim(),
+        );
+      }
       final downFlag = button == 'right' ? '0x0008' : '0x0002';
       final upFlag = button == 'right' ? '0x0010' : '0x0004';
       final reps = doubleClick ? 2 : 1;
@@ -614,13 +691,21 @@ final class ComputerUseEngine {
     }
 
     if (_platform == 'macos') {
+      final isRight = button == 'right';
+      final downType = isRight ? '.rightMouseDown' : '.leftMouseDown';
+      final upType = isRight ? '.rightMouseUp' : '.leftMouseUp';
+      final mouseBtn = isRight ? '.right' : '.left';
+      final reps = doubleClick ? 2 : 1;
       final out = await _runner.run(
         '/usr/bin/swift',
         <String>[
           '-e',
           'import CoreGraphics; let pt = CGPoint(x: $x, y: $y); '
-              'CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap); '
-              'CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)',
+              'for i in 1...$reps { '
+              'let d = CGEvent(mouseEventSource: nil, mouseType: $downType, mouseCursorPosition: pt, mouseButton: $mouseBtn); '
+              'd?.setIntegerValueField(.mouseEventClickState, value: Int64(i)); d?.post(tap: .cghidEventTap); '
+              'let u = CGEvent(mouseEventSource: nil, mouseType: $upType, mouseCursorPosition: pt, mouseButton: $mouseBtn); '
+              'u?.setIntegerValueField(.mouseEventClickState, value: Int64(i)); u?.post(tap: .cghidEventTap) }',
         ],
         timeout: const Duration(seconds: 6),
       );
@@ -638,10 +723,109 @@ final class ComputerUseEngine {
     );
   }
 
+  /// Performs a smooth left-button drag from ([fromX], [fromY]) to ([toX], [toY]).
+  /// Dispatches to the signed Tier-2 `uiAccess` helper on Windows when installed.
+  Future<ComputerUseActionResult> drag({
+    required int fromX,
+    required int fromY,
+    required int toX,
+    required int toY,
+  }) async {
+    if (_platform == 'windows') {
+      if (hasElevatedWindowsHelper) {
+        final out = await _runner.run(
+          windowsHelperExePath,
+          <String>['--drag', '$fromX', '$fromY', '$toX', '$toY'],
+          timeout: const Duration(seconds: 6),
+        );
+        return ComputerUseActionResult(
+          ok: out.succeeded,
+          summary: 'Dragged ($fromX, $fromY) → ($toX, $toY) via uiAccess helper',
+          data: const <String, Object?>{'dispatchedVia': 'uiAccess'},
+          error: out.succeeded ? null : out.stderr.trim(),
+        );
+      }
+      final out = await _runner.run(
+        'powershell.exe',
+        <String>[
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          '''
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class PolyglotWinDrag {
+            [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+            [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
+          }
+"@
+          [PolyglotWinDrag]::SetCursorPos($fromX, $fromY) | Out-Null
+          [PolyglotWinDrag]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+          for (\$i = 1; \$i -le 10; \$i++) {
+            \$cx = [int]($fromX + ($toX - $fromX) * \$i / 10)
+            \$cy = [int]($fromY + ($toY - $fromY) * \$i / 10)
+            [PolyglotWinDrag]::SetCursorPos(\$cx, \$cy) | Out-Null
+            Start-Sleep -Milliseconds 12
+          }
+          [PolyglotWinDrag]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+          ''',
+        ],
+        timeout: const Duration(seconds: 6),
+      );
+      return ComputerUseActionResult(
+        ok: out.succeeded,
+        summary: 'Dragged ($fromX, $fromY) → ($toX, $toY)',
+        error: out.succeeded ? null : out.stderr.trim(),
+      );
+    }
+
+    if (_platform == 'macos') {
+      final out = await _runner.run(
+        '/usr/bin/swift',
+        <String>[
+          '-e',
+          'import CoreGraphics; import Foundation; '
+              'let p1 = CGPoint(x: $fromX, y: $fromY); let p2 = CGPoint(x: $toX, y: $toY); '
+              'CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: p1, mouseButton: .left)?.post(tap: .cghidEventTap); '
+              'for i in 1...10 { let t = Double(i)/10.0; let pt = CGPoint(x: p1.x + (p2.x - p1.x)*t, y: p1.y + (p2.y - p1.y)*t); '
+              'CGEvent(mouseEventSource: nil, mouseType: .leftMouseDragged, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap); usleep(12000) }; '
+              'CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: p2, mouseButton: .left)?.post(tap: .cghidEventTap)',
+        ],
+        timeout: const Duration(seconds: 6),
+      );
+      return ComputerUseActionResult(
+        ok: out.succeeded,
+        summary: 'Dragged ($fromX, $fromY) → ($toX, $toY)',
+        error: out.succeeded ? null : out.stderr.trim(),
+      );
+    }
+
+    return const ComputerUseActionResult(
+      ok: false,
+      summary: 'Mouse drag unsupported on this platform.',
+      error: 'Unsupported platform',
+    );
+  }
+
   /// Sends Unicode text into the currently focused desktop control.
+  /// Uses `KEYEVENTF_UNICODE` via the signed `uiAccess` helper when installed.
   Future<ComputerUseActionResult> typeText(String text) async {
     if (_platform == 'windows') {
       final b64 = base64Encode(utf8.encode(text));
+      if (hasElevatedWindowsHelper) {
+        final out = await _runner.run(
+          windowsHelperExePath,
+          <String>['--type-b64', b64],
+          timeout: const Duration(seconds: 6),
+        );
+        return ComputerUseActionResult(
+          ok: out.succeeded,
+          summary: 'Typed ${text.length} characters via uiAccess helper',
+          data: const <String, Object?>{'dispatchedVia': 'uiAccess'},
+          error: out.succeeded ? null : out.stderr.trim(),
+        );
+      }
       final out = await _runner.run(
         'powershell.exe',
         <String>[
@@ -792,24 +976,143 @@ $manifestPath = Join-Path $env:TEMP 'polyglot_cu_helper.manifest'
 
 @'
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
 public static class Program {
-  [DllImport("user32.dll")] static extern bool SetCursorPos(int X, int Y);
-  [DllImport("user32.dll")] static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
+  const uint INPUT_MOUSE = 0;
+  const uint INPUT_KEYBOARD = 1;
+  const uint MOUSEEVENTF_MOVE = 0x0001;
+  const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+  const uint MOUSEEVENTF_LEFTUP = 0x0004;
+  const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
+  const uint MOUSEEVENTF_RIGHTUP = 0x0010;
+  const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
+  const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
+  const uint KEYEVENTF_KEYUP = 0x0002;
+  const uint KEYEVENTF_UNICODE = 0x0004;
+  const ushort VK_RETURN = 0x0D;
+  const ushort VK_TAB = 0x09;
+
+  [StructLayout(LayoutKind.Sequential)] struct POINT { public int X; public int Y; }
+  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT {
+    public int dx, dy;
+    public uint mouseData, dwFlags, time;
+    public UIntPtr dwExtraInfo;
+  }
+  [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT {
+    public ushort wVk, wScan;
+    public uint dwFlags, time;
+    public UIntPtr dwExtraInfo;
+  }
+  [StructLayout(LayoutKind.Sequential)] struct HARDWAREINPUT {
+    public uint uMsg;
+    public ushort wParamL, wParamH;
+  }
+  [StructLayout(LayoutKind.Explicit)] struct INPUTUNION {
+    [FieldOffset(0)] public MOUSEINPUT mi;
+    [FieldOffset(0)] public KEYBDINPUT ki;
+    [FieldOffset(0)] public HARDWAREINPUT hi;
+  }
+  [StructLayout(LayoutKind.Sequential)] struct INPUT {
+    public uint type;
+    public INPUTUNION U;
+  }
+
+  [DllImport("user32.dll", SetLastError = true)]
+  static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+  [DllImport("user32.dll")] static extern int GetSystemMetrics(int nIndex);
+  [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT pt);
+
+  static INPUT MouseAbs(int x, int y, uint flags) {
+    int vx = GetSystemMetrics(76);
+    int vy = GetSystemMetrics(77);
+    int vw = Math.Max(1, GetSystemMetrics(78));
+    int vh = Math.Max(1, GetSystemMetrics(79));
+    int nx = (int)Math.Round((x - vx) * 65535.0 / Math.Max(1, vw - 1));
+    int ny = (int)Math.Round((y - vy) * 65535.0 / Math.Max(1, vh - 1));
+    var inp = new INPUT { type = INPUT_MOUSE };
+    inp.U.mi = new MOUSEINPUT {
+      dx = nx,
+      dy = ny,
+      dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | flags
+    };
+    return inp;
+  }
+
+  static void Send(params INPUT[] inputs) {
+    if (inputs.Length > 0) SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+  }
+
   public static int Main(string[] args) {
-    if (args.Length >= 1 && args[0] == "--version") {
-      Console.WriteLine("polyglot-cu-helper 1.0 (uiAccess=true)");
+    if (args.Length == 0 || args[0] == "--version") {
+      Console.WriteLine("polyglot-cu-helper 1.1 (uiAccess=true)");
       return 0;
     }
-    if (args.Length >= 3 && args[0] == "--click") {
+    if (args[0] == "--cursor") {
+      POINT pt;
+      if (GetCursorPos(out pt)) {
+        Console.WriteLine(pt.X + "," + pt.Y);
+        return 0;
+      }
+      return 1;
+    }
+    if (args[0] == "--click" && args.Length >= 3) {
       int x = int.Parse(args[1]), y = int.Parse(args[2]);
-      SetCursorPos(x, y);
-      mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
-      mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+      bool right = Array.IndexOf(args, "--right") >= 0;
+      bool dbl = Array.IndexOf(args, "--double") >= 0;
+      uint down = right ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN;
+      uint up = right ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP;
+      int reps = dbl ? 2 : 1;
+      for (int i = 0; i < reps; i++) {
+        Send(MouseAbs(x, y, 0), MouseAbs(x, y, down), MouseAbs(x, y, up));
+        if (dbl && i == 0) Thread.Sleep(40);
+      }
       return 0;
     }
-    Console.WriteLine("Usage: polyglot-cu-helper --version | --click <x> <y>");
-    return 0;
+    if (args[0] == "--drag" && args.Length >= 5) {
+      int x1 = int.Parse(args[1]), y1 = int.Parse(args[2]);
+      int x2 = int.Parse(args[3]), y2 = int.Parse(args[4]);
+      Send(MouseAbs(x1, y1, 0), MouseAbs(x1, y1, MOUSEEVENTF_LEFTDOWN));
+      const int steps = 10;
+      for (int i = 1; i <= steps; i++) {
+        int cx = x1 + (x2 - x1) * i / steps;
+        int cy = y1 + (y2 - y1) * i / steps;
+        Send(MouseAbs(cx, cy, 0));
+        Thread.Sleep(12);
+      }
+      Send(MouseAbs(x2, y2, MOUSEEVENTF_LEFTUP));
+      return 0;
+    }
+    if (args[0] == "--type-b64" && args.Length >= 2) {
+      string text = Encoding.UTF8.GetString(Convert.FromBase64String(args[1]));
+      var batch = new List<INPUT>(text.Length * 2);
+      foreach (char ch in text) {
+        if (ch == '\r') continue;
+        if (ch == '\n' || ch == '\t') {
+          ushort vk = ch == '\n' ? VK_RETURN : VK_TAB;
+          var kd = new INPUT { type = INPUT_KEYBOARD };
+          kd.U.ki = new KEYBDINPUT { wVk = vk };
+          var ku = new INPUT { type = INPUT_KEYBOARD };
+          ku.U.ki = new KEYBDINPUT { wVk = vk, dwFlags = KEYEVENTF_KEYUP };
+          batch.Add(kd);
+          batch.Add(ku);
+        } else {
+          var kd = new INPUT { type = INPUT_KEYBOARD };
+          kd.U.ki = new KEYBDINPUT { wScan = ch, dwFlags = KEYEVENTF_UNICODE };
+          var ku = new INPUT { type = INPUT_KEYBOARD };
+          ku.U.ki = new KEYBDINPUT { wScan = ch, dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP };
+          batch.Add(kd);
+          batch.Add(ku);
+        }
+      }
+      if (batch.Count > 0) Send(batch.ToArray());
+      return 0;
+    }
+    Console.Error.WriteLine("Usage: polyglot-cu-helper --version | --cursor | --click <x> <y> [--right] [--double] | --drag <x1> <y1> <x2> <y2> | --type-b64 <b64>");
+    return 2;
   }
 }
 '@ | Set-Content -Path $csPath -Encoding UTF8

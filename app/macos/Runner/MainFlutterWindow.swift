@@ -363,8 +363,98 @@ final class QuickPromptHostController {
   }
 }
 
+/// Zero-idle-CPU click-through screen border overlay shown only while Polyglot
+/// Computer Use (`M4-K`) is actively executing an OS action.
+final class ComputerUseOverlayController {
+  private var channel: FlutterMethodChannel?
+  private var overlayWindow: NSWindow?
+
+  init(mainMessenger: FlutterBinaryMessenger) {
+    let ch = FlutterMethodChannel(
+      name: "polyglot/cu_overlay",
+      binaryMessenger: mainMessenger
+    )
+    ch.setMethodCallHandler { [weak self] call, result in
+      self?.handleCall(call, result: result)
+    }
+    self.channel = ch
+  }
+
+  func tearDown() {
+    channel?.setMethodCallHandler(nil)
+    channel = nil
+    overlayWindow?.orderOut(nil)
+    overlayWindow?.close()
+    overlayWindow = nil
+  }
+
+  private func handleCall(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    switch call.method {
+    case "isSupported":
+      result(true)
+    case "show":
+      let args = call.arguments as? [String: Any] ?? [:]
+      let argb = (args["colorArgb"] as? NSNumber)?.uint64Value ?? 0xFFF06428
+      DispatchQueue.main.async { [weak self] in
+        self?.showOverlay(argb: argb)
+      }
+      result(true)
+    case "hide":
+      DispatchQueue.main.async { [weak self] in
+        self?.overlayWindow?.orderOut(nil)
+      }
+      result(true)
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  private func showOverlay(argb: UInt64) {
+    guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+    let r = CGFloat((argb >> 16) & 0xFF) / 255.0
+    let g = CGFloat((argb >> 8) & 0xFF) / 255.0
+    let b = CGFloat(argb & 0xFF) / 255.0
+    let borderColor = NSColor(srgbRed: r, green: g, blue: b, alpha: 0.9)
+
+    let window: NSWindow
+    if let existing = overlayWindow {
+      window = existing
+      window.setFrame(screen.frame, display: true)
+    } else {
+      window = NSWindow(
+        contentRect: screen.frame,
+        styleMask: [.borderless],
+        backing: .buffered,
+        defer: false
+      )
+      window.isOpaque = false
+      window.backgroundColor = .clear
+      window.ignoresMouseEvents = true
+      window.hasShadow = false
+      window.level = .statusBar
+      window.isReleasedWhenClosed = false
+      window.collectionBehavior = [
+        .canJoinAllSpaces,
+        .fullScreenAuxiliary,
+        .stationary,
+        .ignoresCycle,
+      ]
+      let view = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
+      view.wantsLayer = true
+      view.layer?.backgroundColor = NSColor.clear.cgColor
+      view.layer?.borderWidth = 4
+      view.layer?.cornerRadius = 6
+      window.contentView = view
+      overlayWindow = window
+    }
+    window.contentView?.layer?.borderColor = borderColor.cgColor
+    window.orderFrontRegardless()
+  }
+}
+
 class MainFlutterWindow: NSWindow {
   private var quickPromptHost: QuickPromptHostController?
+  private var cuOverlay: ComputerUseOverlayController?
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -378,11 +468,16 @@ class MainFlutterWindow: NSWindow {
       mainWindow: self,
       mainMessenger: flutterViewController.engine.binaryMessenger
     )
+    self.cuOverlay = ComputerUseOverlayController(
+      mainMessenger: flutterViewController.engine.binaryMessenger
+    )
 
     super.awakeFromNib()
   }
 
   override func close() {
+    cuOverlay?.tearDown()
+    cuOverlay = nil
     quickPromptHost?.tearDown()
     quickPromptHost = nil
     super.close()

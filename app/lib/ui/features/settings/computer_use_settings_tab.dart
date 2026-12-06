@@ -247,7 +247,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                   _SwitchRow(
                     title: 'Auto-pause on physical user mouse takeover',
                     subtitle:
-                        'Immediately pauses agent desktop control if you move the mouse or trigger Esc × 2',
+                        'Pauses control on physical mouse movement; global kill-switch (${cu.killSwitchHotkeyLabel}) & click-through border auto-arm during runs',
                     value: settings.computerUsePauseOnMouseMove,
                     onChanged:
                         widget.settingsService.setComputerUsePauseOnMouseMove,
