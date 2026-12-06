@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -43,10 +44,153 @@ final class WebChipLiveScope extends InheritedWidget {
       !identical(settingsService, oldWidget.settingsService);
 }
 
+/// Inherited progressive-disclosure host mounted around a Markdown message body
+/// so clicking any inline website chip or web link expands/collapses its full
+/// site-native [WebChipInteractiveCard] **inline** beneath the message (collapsed
+/// by default for zero eager network fetches & zero transcript bloat).
+final class WebChipInlineHostScope extends InheritedWidget {
+  const WebChipInlineHostScope({
+    super.key,
+    required this.expandedUrls,
+    required this.onToggle,
+    required super.child,
+  });
+
+  final Set<String> expandedUrls;
+  final void Function(
+    String url, {
+    WebChipDescriptor? descriptor,
+    WebChipIconPreference iconPreference,
+  })
+  onToggle;
+
+  bool isExpanded(String url) => expandedUrls.contains(url.trim());
+
+  static WebChipInlineHostScope? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<WebChipInlineHostScope>();
+
+  @override
+  bool updateShouldNotify(covariant WebChipInlineHostScope oldWidget) =>
+      !setEquals(expandedUrls, oldWidget.expandedUrls);
+}
+
+/// Progressive-disclosure container rendering inline website chips collapsed by
+/// default and smoothly unfolding their full site-native [WebChipInteractiveCard]
+/// directly beneath the message content when tapped.
+final class WebChipInlineHost extends StatefulWidget {
+  const WebChipInlineHost({super.key, required this.builder});
+
+  final WidgetBuilder builder;
+
+  @override
+  State<WebChipInlineHost> createState() => _WebChipInlineHostState();
+}
+
+final class _WebChipInlineHostState extends State<WebChipInlineHost> {
+  final List<
+    ({
+      String url,
+      WebChipDescriptor? descriptor,
+      WebChipIconPreference iconPreference,
+    })
+  >
+  _expanded = [];
+  Set<String> _expandedUrlSet = const <String>{};
+
+  void _toggle(
+    String rawUrl, {
+    WebChipDescriptor? descriptor,
+    WebChipIconPreference iconPreference = WebChipIconPreference.liveFaviconFirst,
+  }) {
+    final key = rawUrl.trim();
+    if (key.isEmpty) return;
+    setState(() {
+      final existingIdx = _expanded.indexWhere((e) => e.url == key);
+      if (existingIdx >= 0) {
+        _expanded.removeAt(existingIdx);
+      } else {
+        _expanded.add((
+          url: key,
+          descriptor: descriptor,
+          iconPreference: iconPreference,
+        ));
+      }
+      _expandedUrlSet = <String>{for (final e in _expanded) e.url};
+    });
+  }
+
+  void _collapse(String url) {
+    final key = url.trim();
+    if (!_expandedUrlSet.contains(key)) return;
+    setState(() {
+      _expanded.removeWhere((e) => e.url == key);
+      _expandedUrlSet = <String>{for (final e in _expanded) e.url};
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final liveScope = WebChipLiveScope.maybeOf(context);
+    final child = WebChipInlineHostScope(
+      expandedUrls: _expandedUrlSet,
+      onToggle: _toggle,
+      child: Builder(builder: widget.builder),
+    );
+    if (_expanded.isEmpty || liveScope == null) {
+      return child;
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        child,
+        SelectionContainer.disabled(
+          child: AnimatedSize(
+            duration: PolyglotMotion.fast(context),
+            curve: PolyglotMotion.easeOut,
+            alignment: Alignment.topLeft,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  for (final entry in _expanded)
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 448),
+                      child: WebChipInteractiveCard(
+                        key: ValueKey<String>(
+                          'inline-web-chip-card:${entry.url}',
+                        ),
+                        url: entry.url,
+                        descriptor: entry.descriptor,
+                        iconPreference: entry.iconPreference,
+                        liveService: liveScope.liveService,
+                        browserService: liveScope.browserService,
+                        settingsService: liveScope.settingsService,
+                        onInsertIntoComposer: liveScope.onInsertIntoComposer,
+                        onClose: () => _collapse(entry.url),
+                        isInlineExpanded: true,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 /// Handles tapping a website chip across Markdown views and search SOURCES:
 /// - If Interactive Website Chips are enabled (`M4-I` Phase 2) and
-///   [WebChipLiveScope] is mounted (and Ctrl/⌘ is NOT held), opens the rich
-///   anchored [WebChipInteractiveCard] popover.
+///   [WebChipLiveScope] is mounted (and Ctrl/⌘ is NOT held):
+///   - Inside a [WebChipInlineHost] (Markdown messages/previews), toggles the
+///     full site-native [WebChipInteractiveCard] **inline** (progressive
+///     disclosure, collapsed by default).
+///   - Outside an inline host (e.g. search SOURCES strip), opens the anchored
+///     popover card.
 /// - Otherwise opens directly in Built-in Browser (if preferred) or OS browser.
 void handleWebsiteChipTap(
   BuildContext context, {
@@ -62,6 +206,15 @@ void handleWebsiteChipTap(
   if (scope != null &&
       !modifierHeld &&
       scope.settingsService.settings.interactiveWebChipsEnabled) {
+    final inlineHost = WebChipInlineHostScope.maybeOf(context);
+    if (inlineHost != null) {
+      inlineHost.onToggle(
+        url,
+        descriptor: descriptor,
+        iconPreference: iconPreference,
+      );
+      return;
+    }
     unawaited(
       showWebChipInteractivePopover(
         context,
@@ -194,6 +347,7 @@ final class WebChipInteractiveCard extends StatefulWidget {
     this.iconPreference = WebChipIconPreference.liveFaviconFirst,
     this.onInsertIntoComposer,
     this.onClose,
+    this.isInlineExpanded = false,
   });
 
   final String url;
@@ -204,6 +358,10 @@ final class WebChipInteractiveCard extends StatefulWidget {
   final SettingsService settingsService;
   final ValueChanged<String>? onInsertIntoComposer;
   final VoidCallback? onClose;
+
+  /// True when rendered inline via progressive disclosure inside a message
+  /// (shows a collapse chevron and stays open across quick-action taps).
+  final bool isInlineExpanded;
 
   @override
   State<WebChipInteractiveCard> createState() => _WebChipInteractiveCardState();
@@ -276,7 +434,7 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
     } else {
       await PlatformBrowser.openUrl(targetUrl);
     }
-    if (mounted) widget.onClose?.call();
+    if (mounted && !widget.isInlineExpanded) widget.onClose?.call();
   }
 
   Future<void> _runQuickAction(WebChipQuickAction action) async {
@@ -288,7 +446,7 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
       case WebChipActionKind.askAgent:
         if (widget.onInsertIntoComposer != null) {
           widget.onInsertIntoComposer!(action.payload);
-          widget.onClose?.call();
+          if (!widget.isInlineExpanded) widget.onClose?.call();
         } else {
           await _copy(action.id, action.payload);
         }
@@ -424,7 +582,7 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                 tooltip: 'Open in system browser',
                 onTap: () {
                   unawaited(PlatformBrowser.openUrl(widget.url));
-                  widget.onClose?.call();
+                  if (!widget.isInlineExpanded) widget.onClose?.call();
                 },
               ),
               _IconAction(
@@ -435,9 +593,11 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
               ),
               if (widget.onClose != null)
                 _IconAction(
-                  icon: PolyglotIcons.close,
+                  icon: widget.isInlineExpanded
+                      ? Icons.keyboard_arrow_up_rounded
+                      : PolyglotIcons.close,
                   color: theme.headerMuted,
-                  tooltip: 'Close',
+                  tooltip: widget.isInlineExpanded ? 'Collapse card' : 'Close',
                   onTap: widget.onClose!,
                 ),
             ],
@@ -778,12 +938,15 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
         final adds = int.tryParse(diffMatch.group(1)!) ?? 0;
         final dels = int.tryParse(diffMatch.group(2)!) ?? 0;
         final total = adds + dels;
-        final greenBlocks = total == 0
-            ? 0
-            : ((adds / total) * 5).round().clamp(adds > 0 ? 1 : 0, 5);
-        final redBlocks = total == 0
-            ? 0
-            : (5 - greenBlocks).clamp(dels > 0 ? 1 : 0, 5 - greenBlocks);
+        var greenBlocks = 0;
+        var redBlocks = 0;
+        if (total > 0) {
+          final maxGreen = dels > 0 ? 4 : 5;
+          final minGreen = adds > 0 ? 1 : 0;
+          greenBlocks = ((adds / total) * 5).round().clamp(minGreen, maxGreen);
+          final remaining = 5 - greenBlocks;
+          redBlocks = dels > 0 ? remaining : 0;
+        }
         final neutralBlocks = (5 - greenBlocks - redBlocks).clamp(0, 5);
 
         widgets.add(

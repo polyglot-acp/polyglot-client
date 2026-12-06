@@ -91,68 +91,72 @@ final class PolyglotMarkdownView extends StatelessWidget {
       isDark: isDark,
     );
 
-    final List<Widget> segmentChildren;
-    if (!isStreaming) {
-      final cached = MarkdownDocumentCache.shared.getOrParse(data);
-      if (cached.isEmpty) return const SizedBox.shrink();
-      segmentChildren = <Widget>[
-        for (var i = 0; i < cached.segments.length; i++) ...[
-          if (i > 0) const SizedBox(height: 8),
-          switch (cached.segments[i]) {
-            final CachedHtmlSegment htmlSeg => _buildHtmlSegment(
-              colors,
-              htmlSeg.html,
-              segmentIsStreaming: false,
-              precomputedDetails: htmlSeg.details,
-              precomputedIsSvg: htmlSeg.isSvg,
-              precomputedSvgIntrinsicSize: htmlSeg.svgIntrinsicSize,
-            ),
-            final CachedGptMarkdownSegment mdSeg => _buildCachedAstMarkdown(
-              context,
-              mdSeg.astSegments,
-              bodyStyle,
-            ),
-          },
-        ],
-      ];
-    } else {
-      final sanitized = GoalPromptFormat.stripHtmlComments(
-        data,
-        hideTrailingPartialGoalMarker: true,
-      );
-      if (sanitized.trim().isEmpty) return const SizedBox.shrink();
-      final segments = MarkdownPreprocessing.splitRawHtmlSegments(sanitized);
-      segmentChildren = <Widget>[
-        for (var i = 0; i < segments.length; i++) ...[
-          if (i > 0) const SizedBox(height: 8),
-          if (segments[i].isHtmlBlock)
-            _buildHtmlSegment(
-              colors,
-              segments[i].content,
-              segmentIsStreaming: i == segments.length - 1,
-            )
-          else
-            _buildGptMarkdown(
-              context,
-              segments[i].content,
-              bodyStyle,
-              segmentIsStreaming: i == segments.length - 1,
-            ),
-        ],
-      ];
-    }
+    return WebChipInlineHost(
+      builder: (hostContext) {
+        final List<Widget> segmentChildren;
+        if (!isStreaming) {
+          final cached = MarkdownDocumentCache.shared.getOrParse(data);
+          if (cached.isEmpty) return const SizedBox.shrink();
+          segmentChildren = <Widget>[
+            for (var i = 0; i < cached.segments.length; i++) ...[
+              if (i > 0) const SizedBox(height: 8),
+              switch (cached.segments[i]) {
+                final CachedHtmlSegment htmlSeg => _buildHtmlSegment(
+                  colors,
+                  htmlSeg.html,
+                  segmentIsStreaming: false,
+                  precomputedDetails: htmlSeg.details,
+                  precomputedIsSvg: htmlSeg.isSvg,
+                  precomputedSvgIntrinsicSize: htmlSeg.svgIntrinsicSize,
+                ),
+                final CachedGptMarkdownSegment mdSeg => _buildCachedAstMarkdown(
+                  hostContext,
+                  mdSeg.astSegments,
+                  bodyStyle,
+                ),
+              },
+            ],
+          ];
+        } else {
+          final sanitized = GoalPromptFormat.stripHtmlComments(
+            data,
+            hideTrailingPartialGoalMarker: true,
+          );
+          if (sanitized.trim().isEmpty) return const SizedBox.shrink();
+          final segments = MarkdownPreprocessing.splitRawHtmlSegments(sanitized);
+          segmentChildren = <Widget>[
+            for (var i = 0; i < segments.length; i++) ...[
+              if (i > 0) const SizedBox(height: 8),
+              if (segments[i].isHtmlBlock)
+                _buildHtmlSegment(
+                  colors,
+                  segments[i].content,
+                  segmentIsStreaming: i == segments.length - 1,
+                )
+              else
+                _buildGptMarkdown(
+                  hostContext,
+                  segments[i].content,
+                  bodyStyle,
+                  segmentIsStreaming: i == segments.length - 1,
+                ),
+            ],
+          ];
+        }
 
-    final content = GptMarkdownTheme(
-      gptThemeData: mdTheme,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: segmentChildren,
-      ),
+        final content = GptMarkdownTheme(
+          gptThemeData: mdTheme,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: segmentChildren,
+          ),
+        );
+
+        if (!selectable) return content;
+        return SelectionArea(child: content);
+      },
     );
-
-    if (!selectable) return content;
-    return SelectionArea(child: content);
   }
 
   Widget _buildHtmlSegment(
@@ -482,18 +486,30 @@ final class PolyglotMarkdownView extends StatelessWidget {
             ),
           ),
       ];
+      final registry = WebChipRegistryScope.of(context);
+      final descriptor = uri != null ? registry.resolve(uri) : null;
+      void handleTitledTap() {
+        if (WebChipLiveScope.maybeOf(context) != null) {
+          handleWebsiteChipTap(
+            context,
+            url: trimmedUrl,
+            descriptor: descriptor,
+            iconPreference: registry.iconPreference,
+          );
+        } else {
+          details.onTap?.call();
+        }
+      }
       final linkSpan = LinkTextSpan.wrapping(
         children: clickableChildren,
         url: details.url,
         linkStyle: details.linkStyle,
-        onTap: details.onTap,
+        onTap: handleTitledTap,
         hoverStyle: editorialHoverStyle,
         style: editorialStyle,
         mouseCursor: SystemMouseCursors.click,
       );
       if (host.isEmpty) return linkSpan;
-      final registry = WebChipRegistryScope.of(context);
-      final descriptor = uri != null ? registry.resolve(uri) : null;
       return TextSpan(
         children: [
           linkSpan,
@@ -1192,9 +1208,21 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
     final colors = context.colors;
     final radius = BorderRadius.circular(5);
     final d = widget.descriptor;
-    final tooltipText = d?.tooltipSubtitle != null
-        ? '${d!.tooltipSubtitle}\n${widget.url}'
-        : widget.url;
+    final liveScope = WebChipLiveScope.maybeOf(context);
+    final canExpand =
+        liveScope != null &&
+        liveScope.settingsService.settings.interactiveWebChipsEnabled;
+    final isExpanded =
+        WebChipInlineHostScope.maybeOf(context)?.isExpanded(widget.url) ??
+        false;
+    final hintLine = canExpand
+        ? 'Click to ${isExpanded ? 'collapse' : 'expand'} card · Ctrl+Click to open'
+        : null;
+    final tooltipText = [
+      if (d?.tooltipSubtitle != null) d!.tooltipSubtitle!,
+      ?hintLine,
+      widget.url,
+    ].join('\n');
     return SelectionContainer.disabled(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 1.5),
@@ -1209,7 +1237,7 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: () {
-                if (WebChipLiveScope.maybeOf(context) != null) {
+                if (liveScope != null) {
                   handleWebsiteChipTap(
                     context,
                     url: widget.url,
@@ -1228,11 +1256,15 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
                     Positioned.fill(
                       child: DecoratedBox(
                         decoration: BoxDecoration(
-                          color: colors.bgSubtle,
+                          color: isExpanded
+                              ? colors.bgAccentSubtle.withValues(alpha: 0.42)
+                              : colors.bgSubtle,
                           borderRadius: radius,
                           border: Border.all(
-                            color: _hovered
-                                ? colors.accentPrimary.withValues(alpha: 0.5)
+                            color: (isExpanded || _hovered)
+                                ? colors.accentPrimary.withValues(
+                                    alpha: isExpanded ? 0.65 : 0.5,
+                                  )
                                 : colors.borderSubtle.withValues(alpha: 0.9),
                           ),
                         ),
@@ -1240,7 +1272,7 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
                     ),
                     Positioned.fill(
                       child: AnimatedOpacity(
-                        opacity: _hovered ? 1.0 : 0.0,
+                        opacity: (_hovered && !isExpanded) ? 1.0 : 0.0,
                         duration: PolyglotMotion.fast(context),
                         curve: PolyglotMotion.easeOut,
                         child: DecoratedBox(
@@ -1265,7 +1297,7 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
                             brandIconId: d?.brandIconId,
                             size: 13,
                             iconPreference: widget.iconPreference,
-                            fallbackColor: _hovered
+                            fallbackColor: (isExpanded || _hovered)
                                 ? colors.accentPrimary
                                 : colors.textMuted,
                           ),
@@ -1299,7 +1331,7 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: PolyglotTypography.mono(
-                                _hovered
+                                (isExpanded || _hovered)
                                     ? colors.accentPrimary
                                     : colors.textPrimary,
                                 size: 11,
@@ -1310,8 +1342,12 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
                           ),
                           const SizedBox(width: 4),
                           Icon(
-                            Icons.north_east_rounded,
-                            size: 11,
+                            canExpand
+                                ? (isExpanded
+                                      ? Icons.keyboard_arrow_up_rounded
+                                      : Icons.keyboard_arrow_down_rounded)
+                                : Icons.north_east_rounded,
+                            size: canExpand ? 13 : 11,
                             color: colors.accentPrimary,
                           ),
                         ],
@@ -1358,9 +1394,21 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
     final colors = context.colors;
     final radius = BorderRadius.circular(4);
     final d = widget.descriptor;
-    final tooltipText = d?.tooltipSubtitle != null
-        ? '${d!.tooltipSubtitle}\n${widget.url}'
-        : widget.url;
+    final liveScope = WebChipLiveScope.maybeOf(context);
+    final canExpand =
+        liveScope != null &&
+        liveScope.settingsService.settings.interactiveWebChipsEnabled;
+    final isExpanded =
+        WebChipInlineHostScope.maybeOf(context)?.isExpanded(widget.url) ??
+        false;
+    final hintLine = canExpand
+        ? 'Click to ${isExpanded ? 'collapse' : 'expand'} card · Ctrl+Click to open'
+        : null;
+    final tooltipText = [
+      if (d?.tooltipSubtitle != null) d!.tooltipSubtitle!,
+      ?hintLine,
+      widget.url,
+    ].join('\n');
     return SelectionContainer.disabled(
       child: Padding(
         padding: const EdgeInsets.only(left: 5, right: 1),
@@ -1375,7 +1423,7 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: () {
-                if (WebChipLiveScope.maybeOf(context) != null) {
+                if (liveScope != null) {
                   handleWebsiteChipTap(
                     context,
                     url: widget.url,
@@ -1394,11 +1442,15 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
                     Positioned.fill(
                       child: DecoratedBox(
                         decoration: BoxDecoration(
-                          color: colors.bgSubtle,
+                          color: isExpanded
+                              ? colors.bgAccentSubtle.withValues(alpha: 0.42)
+                              : colors.bgSubtle,
                           borderRadius: radius,
                           border: Border.all(
-                            color: _hovered
-                                ? colors.accentPrimary.withValues(alpha: 0.45)
+                            color: (isExpanded || _hovered)
+                                ? colors.accentPrimary.withValues(
+                                    alpha: isExpanded ? 0.65 : 0.45,
+                                  )
                                 : colors.borderSubtle.withValues(alpha: 0.78),
                           ),
                         ),
@@ -1406,7 +1458,7 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
                     ),
                     Positioned.fill(
                       child: AnimatedOpacity(
-                        opacity: _hovered ? 1.0 : 0.0,
+                        opacity: (_hovered && !isExpanded) ? 1.0 : 0.0,
                         duration: PolyglotMotion.fast(context),
                         curve: PolyglotMotion.easeOut,
                         child: DecoratedBox(
@@ -1431,7 +1483,7 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
                             size: 10.5,
                             borderRadius: 2.5,
                             iconPreference: widget.iconPreference,
-                            fallbackColor: _hovered
+                            fallbackColor: (isExpanded || _hovered)
                                 ? colors.accentPrimary
                                 : colors.textMuted,
                           ),
@@ -1442,7 +1494,7 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: PolyglotTypography.mono(
-                                _hovered
+                                (isExpanded || _hovered)
                                     ? colors.accentPrimary
                                     : colors.textMuted,
                                 size: 9.5,
@@ -1453,9 +1505,13 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
                           ),
                           const SizedBox(width: 2.5),
                           Icon(
-                            Icons.north_east_rounded,
-                            size: 9.5,
-                            color: _hovered
+                            canExpand
+                                ? (isExpanded
+                                      ? Icons.keyboard_arrow_up_rounded
+                                      : Icons.keyboard_arrow_down_rounded)
+                                : Icons.north_east_rounded,
+                            size: canExpand ? 11.5 : 9.5,
+                            color: (isExpanded || _hovered)
                                 ? colors.accentPrimary
                                 : colors.textMuted,
                           ),

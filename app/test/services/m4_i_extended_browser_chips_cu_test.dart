@@ -603,7 +603,8 @@ void main() {
                     padding: EdgeInsets.all(24),
                     child: PolyglotMarkdownView(
                       data:
-                          'Inspect https://pub.dev/packages/desktop_webview_window for details.',
+                          'Inspect https://pub.dev/packages/desktop_webview_window '
+                          'or titled [desktop_webview_window docs](https://pub.dev/packages/desktop_webview_window).',
                     ),
                   ),
                 ),
@@ -613,9 +614,24 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.text('desktop_webview_window'));
+        // Progressive disclosure: collapsed by default!
+        expect(
+          find.byKey(const ValueKey<String>('web-chip-interactive-card')),
+          findsNothing,
+        );
+
+        // Tap raw URL chip -> expands full site-native card INLINE below prose!
+        await tester.tap(find.text('desktop_webview_window').first);
         await tester.pumpAndSettle();
 
+        expect(
+          find.byKey(
+            const ValueKey<String>(
+              'inline-web-chip-card:https://pub.dev/packages/desktop_webview_window',
+            ),
+          ),
+          findsOneWidget,
+        );
         expect(
           find.byKey(const ValueKey<String>('web-chip-interactive-card')),
           findsOneWidget,
@@ -632,6 +648,71 @@ void main() {
         expect(find.text('pub add'), findsOneWidget);
         expect(find.text('Changelog'), findsOneWidget);
         expect(find.text('API Docs'), findsOneWidget);
+
+        // Tap collapse button -> collapses cleanly back to compact chips!
+        await tester.tap(find.byTooltip('Collapse card'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('web-chip-interactive-card')),
+          findsNothing,
+        );
+
+        // Tap trailing domain badge on titled Markdown link -> expands inline too!
+        await tester.tap(find.text('pub.dev · desktop_webview_window'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('web-chip-interactive-card')),
+          findsOneWidget,
+        );
+
+        // Regression check: >90% additions GitHub PR diff (+1193 / -60) must
+        // render cleanly without int.clamp lowerLimit > upperLimit crash.
+        final prLive = WebChipLiveService(
+          browserService: browserService,
+          settingsService: settingsService,
+          processRunner: _FakeProcessRunner(
+            (_, _) async => CommandOutput(
+              exitCode: 0,
+              stdout: jsonEncode(<String, Object?>{
+                'title': 'Heavy additions PR',
+                'state': 'open',
+                'additions': 1193,
+                'deletions': 60,
+                'changed_files': 12,
+                'user': <String, Object?>{'login': 'eicc27'},
+              }),
+              stderr: '',
+            ),
+            executables: const {'gh': '/usr/bin/gh'},
+          ),
+        );
+        addTearDown(prLive.dispose);
+        await tester.pumpWidget(
+          WebChipRegistryScope(
+            registry: registry,
+            child: WebChipLiveScope(
+              liveService: prLive,
+              browserService: browserService,
+              settingsService: settingsService,
+              child: MaterialApp(
+                theme: buildPolyglotTheme(
+                  brightness: Brightness.dark,
+                  accentId: 'orbit',
+                ),
+                home: const Scaffold(
+                  body: PolyglotMarkdownView(
+                    data: 'Check https://github.com/eicc27/polyglot/pull/13',
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('eicc27/polyglot#13'));
+        await tester.pumpAndSettle();
+        expect(find.text('+1193'), findsOneWidget);
+        expect(find.text('-60'), findsOneWidget);
 
         // Verify site-contextual hot paths across GitHub, GitLab, Linear, Figma, arXiv.
         final ghPrActions = WebChipSiteActionsRegistry.shared.resolve(
