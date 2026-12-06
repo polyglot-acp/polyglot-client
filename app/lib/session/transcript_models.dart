@@ -684,6 +684,7 @@ final class SessionSnapshot {
     this.entries = const [],
     this.models,
     this.modes,
+    this.bypassPermissions = false,
     this.configOptions = const [],
     this.availableCommands = const [],
     this.plan = const [],
@@ -709,6 +710,13 @@ final class SessionSnapshot {
     this.updatedAt,
   });
 
+  /// Universal Polyglot client-side approval level that auto-approves all
+  /// incoming ACP `session/request_permission` requests (edits, shell commands,
+  /// MCP / Computer Use actions) while keeping Polyglot's OS kill-switch,
+  /// mouse-move auto-pause, and protected-apps boundary active.
+  static const String bypassPermissionsModeId = 'bypass-permissions';
+  static const String bypassPermissionsModeLabel = 'Bypass permissions';
+
   final String id;
   final String agentProfileId;
   final String workspacePath;
@@ -723,6 +731,7 @@ final class SessionSnapshot {
   final List<TranscriptEntry> entries;
   final SessionModels? models;
   final SessionModes? modes;
+  final bool bypassPermissions;
   final List<ConfigOption> configOptions;
   final List<AvailableCommand> availableCommands;
   final List<PlanEntry> plan;
@@ -1053,8 +1062,10 @@ final class SessionSnapshot {
     return opt.currentLabel;
   }
 
-  /// Active execution mode ID (`default`, `plan`, `auto`, `accept-edits`, ...).
+  /// Active execution mode ID (`default`, `plan`, `auto`, `accept-edits`,
+  /// `bypass-permissions`, ...).
   String? get currentModeId {
+    if (bypassPermissions) return bypassPermissionsModeId;
     final opt = modeConfigOption;
     if (opt != null && opt.currentValue.isNotEmpty) {
       return opt.currentValue;
@@ -1064,6 +1075,7 @@ final class SessionSnapshot {
 
   /// Display label for the active execution mode, if offered.
   String? get currentModeLabel {
+    if (bypassPermissions) return bypassPermissionsModeLabel;
     final opt = modeConfigOption;
     if (opt != null && opt.currentValue.isNotEmpty) {
       return opt.currentLabel;
@@ -1484,6 +1496,7 @@ final class SessionSnapshot {
     List<TranscriptEntry>? entries,
     SessionModels? models,
     SessionModes? modes,
+    bool? bypassPermissions,
     List<ConfigOption>? configOptions,
     List<AvailableCommand>? availableCommands,
     List<PlanEntry>? plan,
@@ -1528,6 +1541,7 @@ final class SessionSnapshot {
       entries: entries ?? this.entries,
       models: models ?? this.models,
       modes: modes ?? this.modes,
+      bypassPermissions: bypassPermissions ?? this.bypassPermissions,
       configOptions: configOptions ?? this.configOptions,
       availableCommands: availableCommands ?? this.availableCommands,
       plan: plan ?? this.plan,
