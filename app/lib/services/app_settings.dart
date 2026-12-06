@@ -144,6 +144,31 @@ enum BrowserImportSource {
   };
 }
 
+/// Agent Browser Use MCP backend exposed to ACP agents (M4-J).
+enum BrowserMcpProvider {
+  /// Zero-Node thin in-app HTTP MCP driving Polyglot's docked Browser tab.
+  builtIn('built_in', 'Built-in'),
+
+  /// Official Microsoft `@playwright/mcp` stdio server (accessibility-tree
+  /// automation attached via CDP or standalone) alongside Built-in MCP.
+  playwrightMcp('playwright_mcp', 'Playwright MCP'),
+
+  /// Official Google `chrome-devtools-mcp` stdio server (`--autoConnect` for
+  /// Chrome 144+ or `--browserUrl` CDP) alongside Built-in MCP.
+  chromeDevToolsMcp('chrome_devtools_mcp', 'Chrome DevTools');
+
+  const BrowserMcpProvider(this.wireValue, this.label);
+
+  final String wireValue;
+  final String label;
+
+  static BrowserMcpProvider fromWire(String? value) => switch (value) {
+    'playwright_mcp' => BrowserMcpProvider.playwrightMcp,
+    'chrome_devtools_mcp' => BrowserMcpProvider.chromeDevToolsMcp,
+    _ => BrowserMcpProvider.builtIn,
+  };
+}
+
 /// Execution privilege tier for Cross-Platform Computer Use (M4-K).
 enum ComputerUseTier {
   /// Standard user-space UIA/AX + capture + input (instant, zero UAC on Windows).
@@ -445,6 +470,9 @@ final class AppSettings {
     this.cdpAttachEnabled = false,
     this.cdpEndpointUrl = defaultCdpEndpointUrl,
     this.browserMcpEnabled = true,
+    this.browserMcpProvider = BrowserMcpProvider.builtIn,
+    this.chromeDevToolsAutoConnect = false,
+    this.builtInBrowserCdpPort = defaultBuiltInBrowserCdpPort,
     this.browserBlockedDomains = const [],
     this.computerUseEnabled = false,
     this.computerUseTier = ComputerUseTier.standard,
@@ -468,6 +496,7 @@ final class AppSettings {
   static const double defaultSidebarWidth = 236;
   static const double defaultContextPanelWidth = 420;
   static const String defaultCdpEndpointUrl = 'http://127.0.0.1:9222';
+  static const int defaultBuiltInBrowserCdpPort = 9223;
   static const List<String> defaultComputerUseBlockedApps = <String>[
     '1Password',
     'Bitwarden',
@@ -706,6 +735,18 @@ final class AppSettings {
       browserMcpEnabled: json['browserMcpEnabled'] is bool
           ? json['browserMcpEnabled']! as bool
           : true,
+      browserMcpProvider: BrowserMcpProvider.fromWire(
+        json['browserMcpProvider'] as String?,
+      ),
+      chromeDevToolsAutoConnect: json['chromeDevToolsAutoConnect'] is bool
+          ? json['chromeDevToolsAutoConnect']! as bool
+          : false,
+      builtInBrowserCdpPort:
+          json['builtInBrowserCdpPort'] is num &&
+              (json['builtInBrowserCdpPort']! as num).toInt() >= 1024 &&
+              (json['builtInBrowserCdpPort']! as num).toInt() <= 65535
+          ? (json['builtInBrowserCdpPort']! as num).toInt()
+          : defaultBuiltInBrowserCdpPort,
       browserBlockedDomains: json['browserBlockedDomains'] is List<Object?>
           ? (json['browserBlockedDomains']! as List<Object?>)
                 .whereType<String>()
@@ -913,8 +954,20 @@ final class AppSettings {
   /// Localhost CDP base URL (e.g. `http://127.0.0.1:9222`).
   final String cdpEndpointUrl;
 
-  /// Whether to expose `PolyglotBrowserMcpServer` to MCP-capable ACP agents.
+  /// Whether to expose Browser MCP tools to ACP agents.
   final bool browserMcpEnabled;
+
+  /// Selected Browser Use MCP backend (`Built-in`, `Playwright MCP`, or
+  /// `Chrome DevTools MCP`).
+  final BrowserMcpProvider browserMcpProvider;
+
+  /// When using `chrome-devtools-mcp`, pass `--autoConnect` to attach directly
+  /// to Chrome 144+ via `chrome://inspect/#remote-debugging`.
+  final bool chromeDevToolsAutoConnect;
+
+  /// Optional localhost CDP port exposed by Windows WebView2 for third-party
+  /// MCP attachment to Polyglot's own docked Browser tab.
+  final int builtInBrowserCdpPort;
 
   /// Domains blocked from agent-driven browser navigation/reading.
   final List<String> browserBlockedDomains;
@@ -1062,6 +1115,9 @@ final class AppSettings {
     bool? cdpAttachEnabled,
     String? cdpEndpointUrl,
     bool? browserMcpEnabled,
+    BrowserMcpProvider? browserMcpProvider,
+    bool? chromeDevToolsAutoConnect,
+    int? builtInBrowserCdpPort,
     List<String>? browserBlockedDomains,
     bool? computerUseEnabled,
     ComputerUseTier? computerUseTier,
@@ -1155,6 +1211,10 @@ final class AppSettings {
     cdpAttachEnabled: cdpAttachEnabled ?? this.cdpAttachEnabled,
     cdpEndpointUrl: cdpEndpointUrl ?? this.cdpEndpointUrl,
     browserMcpEnabled: browserMcpEnabled ?? this.browserMcpEnabled,
+    browserMcpProvider: browserMcpProvider ?? this.browserMcpProvider,
+    chromeDevToolsAutoConnect:
+        chromeDevToolsAutoConnect ?? this.chromeDevToolsAutoConnect,
+    builtInBrowserCdpPort: builtInBrowserCdpPort ?? this.builtInBrowserCdpPort,
     browserBlockedDomains:
         browserBlockedDomains ?? this.browserBlockedDomains,
     computerUseEnabled: computerUseEnabled ?? this.computerUseEnabled,
@@ -1239,6 +1299,9 @@ final class AppSettings {
     'cdpAttachEnabled': cdpAttachEnabled,
     'cdpEndpointUrl': cdpEndpointUrl,
     'browserMcpEnabled': browserMcpEnabled,
+    'browserMcpProvider': browserMcpProvider.wireValue,
+    'chromeDevToolsAutoConnect': chromeDevToolsAutoConnect,
+    'builtInBrowserCdpPort': builtInBrowserCdpPort,
     'browserBlockedDomains': browserBlockedDomains,
     'computerUseEnabled': computerUseEnabled,
     'computerUseTier': computerUseTier.wireValue,
@@ -1660,6 +1723,19 @@ final class SettingsService extends ChangeNotifier {
 
   Future<void> setBrowserMcpEnabled(bool enabled) =>
       update((current) => current.copyWith(browserMcpEnabled: enabled));
+
+  Future<void> setBrowserMcpProvider(BrowserMcpProvider provider) =>
+      update((current) => current.copyWith(browserMcpProvider: provider));
+
+  Future<void> setChromeDevToolsAutoConnect(bool enabled) => update(
+    (current) => current.copyWith(chromeDevToolsAutoConnect: enabled),
+  );
+
+  Future<void> setBuiltInBrowserCdpPort(int port) => update(
+    (current) => current.copyWith(
+      builtInBrowserCdpPort: port.clamp(1024, 65535),
+    ),
+  );
 
   Future<void> setBrowserBlockedDomains(List<String> domains) => update(
     (current) => current.copyWith(

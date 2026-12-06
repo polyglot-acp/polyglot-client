@@ -8,7 +8,9 @@ import 'package:flutter/foundation.dart';
 import '../infra/app_paths.dart';
 import '../infra/cdp_browser_bridge.dart';
 import '../infra/chromium_profile_importer.dart';
+import '../infra/managed_cdp_browser.dart';
 import '../infra/polyglot_browser_mcp_server.dart';
+import '../infra/process_runner.dart';
 import 'app_settings.dart';
 
 /// Authenticated HTTP fetch outcome returned by [BuiltInBrowserService.fetchWithSession].
@@ -55,6 +57,27 @@ abstract interface class BuiltInBrowserBackend {
   });
 
   Future<void> clearAll({required String userDataFolder});
+}
+
+/// Active inline docked browser controller registered by `DockedBrowserTab`
+/// (`flutter_inappwebview`) so `BuiltInBrowserService` can navigate, sync
+/// cookies, capture screenshots, and execute Browser MCP actions without
+/// importing UI widgets into the Services layer (ADR 0003).
+abstract interface class DockedBrowserController {
+  String? get currentUrl;
+  String? get currentTitle;
+  bool get canGoBack;
+  bool get canGoForward;
+  bool get isLoading;
+  int? get cdpDebugPort;
+  Future<void> navigate(String url);
+  Future<void> goBack();
+  Future<void> goForward();
+  Future<void> reload();
+  Future<Object?> evaluateJavaScript(String script);
+  Future<Uint8List?> takeScreenshot();
+  Future<List<BrowserSessionCookie>> getAllCookies();
+  Future<void> clearAllCookies();
 }
 
 /// Active native desktop browser window handle.
@@ -185,25 +208,59 @@ final class BuiltInBrowserService extends ChangeNotifier
     BuiltInBrowserBackend? backend,
     ChromiumProfileImporter? profileImporter,
     CdpBrowserBridge? cdpBridge,
+    ProcessRunner? processRunner,
+    ManagedCdpBrowserEngine? cdpEngine,
     this.httpFetcher,
   }) : _backend = backend ?? const DesktopWebviewWindowBackend(),
        _importer = profileImporter ?? ChromiumProfileImporter(),
-       _cdpBridge = cdpBridge ?? const CdpBrowserBridge();
+       _cdpBridge = cdpBridge ?? const CdpBrowserBridge(),
+       _processRunner = processRunner ?? const IoProcessRunner() {
+    _cdpEngine =
+        cdpEngine ??
+        ManagedCdpBrowserEngine(
+          userDataDir: paths.browserProfileDirPath,
+          preferredPort: settingsService.settings.builtInBrowserCdpPort,
+          importer: _importer,
+          cdpBridge: _cdpBridge,
+          onLiveNavigation: (_) => revealDockedBrowser(),
+          onPageFinished: () => scheduleAutoCookieSync(),
+        );
+    _cdpEngine.addListener(_onCdpEngineChanged);
+  }
 
+  late final ManagedCdpBrowserEngine _cdpEngine;
   final SettingsService settingsService;
   final AppPaths paths;
   final BuiltInBrowserBackend _backend;
   final ChromiumProfileImporter _importer;
   final CdpBrowserBridge _cdpBridge;
+  final ProcessRunner _processRunner;
   final Future<BrowserFetchResult> Function(
     Uri uri,
     Map<String, String> headers,
   )?
   httpFetcher;
 
+  void _onCdpEngineChanged() {
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Unified cross-platform multi-tab Chromium CDP browser engine powering the
+  /// docked side-panel viewport and third-party Browser Use MCP servers.
+  ManagedCdpBrowserEngine get cdpEngine => _cdpEngine;
+
   BuiltInBrowserWindowHandle? _activeWindow;
+  DockedBrowserController? _dockedController;
+  void Function(String? url)? _onRequestDockedOpen;
+  VoidCallback? _onRequestDockedWarmUp;
+  String? _pendingDockedUrl;
+  Timer? _autoCookieSyncTimer;
+  bool _disposed = false;
+
   bool _isWebviewAvailable = true;
   bool _hasCheckedAvailability = false;
+  bool _hasCheckedNpx = false;
+  String? _npxExecutablePath;
   bool _isDiscoveringProfiles = false;
   bool _isImporting = false;
   bool _isProbingCdp = false;
@@ -215,15 +272,235 @@ final class BuiltInBrowserService extends ChangeNotifier
   List<BrowserSessionCookie> _cookies = const [];
   DateTime? _cookiesUpdatedAt;
 
+  bool get isDockedAttached => _dockedController != null || _cdpEngine.isRunning;
+  bool get hasDockedHost => _onRequestDockedOpen != null;
   bool get isWindowOpen => _activeWindow != null && !_activeWindow!.isClosed;
-  String? get activeUrl => _activeWindow?.currentUrl;
-  String? get activeTitle => _activeWindow?.currentTitle;
+  bool get isAnyBrowserOpen =>
+      isDockedAttached || _cdpEngine.isRunning || isWindowOpen;
+  String? get activeUrl =>
+      _dockedController?.currentUrl ??
+      _cdpEngine.currentUrl ??
+      _activeWindow?.currentUrl ??
+      _pendingDockedUrl;
+  String? get activeTitle =>
+      _dockedController?.currentTitle ??
+      _cdpEngine.currentTitle ??
+      _activeWindow?.currentTitle;
+  String? get pendingDockedUrl => _pendingDockedUrl;
+  int? get dockedCdpPort =>
+      _dockedController?.cdpDebugPort ?? _cdpEngine.cdpPort;
+  List<BrowserTabInfo> get openTabs => _cdpEngine.tabs;
   bool get isWebviewAvailable => _isWebviewAvailable;
   bool get hasCheckedAvailability => _hasCheckedAvailability;
+  bool get hasCheckedNpx => _hasCheckedNpx;
+  bool get isNpxAvailable =>
+      _npxExecutablePath != null && _npxExecutablePath!.isNotEmpty;
+  String? get npxExecutablePath => _npxExecutablePath;
   bool get isDiscoveringProfiles => _isDiscoveringProfiles;
   bool get isImporting => _isImporting;
   bool get isProbingCdp => _isProbingCdp;
   String? get lastError => _lastError;
+
+  /// Registers the UI shell host callbacks that open/focus or silently warm
+  /// the inline docked `ContextPanelTab.browser` pane.
+  void registerDockedHost(
+    void Function(String? url)? onRequestOpen, {
+    VoidCallback? onRequestWarmUp,
+  }) {
+    _onRequestDockedOpen = onRequestOpen;
+    _onRequestDockedWarmUp = onRequestWarmUp;
+  }
+
+  /// Opens and focuses the inline docked `Browser` tab inside `ContextPanel`
+  /// without forcing a re-navigation (called when an external CDP agent
+  /// navigates Polyglot's docked WebView2 to a live page).
+  void revealDockedBrowser() {
+    if (_disposed) return;
+    _onRequestDockedOpen?.call(null);
+  }
+
+  /// Ensures Polyglot's unified cross-platform Chromium CDP browser engine is
+  /// running and ready (Windows, macOS, Linux) so both the side-panel multi-tab
+  /// browser and `@playwright/mcp` / `chrome-devtools-mcp` share the exact same
+  /// live browser session with zero standalone Chrome popups.
+  Future<String?> ensureDockedCdpReady({
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    final settings = settingsService.settings;
+    if (!settings.builtInBrowserEnabled) return null;
+
+    // Preserve unit-test fake docked controller override when explicitly set.
+    if (_onRequestDockedWarmUp != null &&
+        _cdpEngine.resolveChromiumExecutable() == null) {
+      _onRequestDockedWarmUp?.call();
+    }
+    if (_dockedController != null && _dockedController!.cdpDebugPort != null) {
+      final port = _dockedController!.cdpDebugPort!;
+      final endpoint = 'http://127.0.0.1:$port';
+      final probe = await _cdpBridge.probe(
+        endpoint,
+        timeout: const Duration(milliseconds: 900),
+      );
+      if (probe.connected && probe.pages.isNotEmpty) {
+        return endpoint;
+      }
+    }
+
+    final external = settings.cdpAttachEnabled ? settings.cdpEndpointUrl : null;
+    final endpoint = await _cdpEngine.ensureRunning(
+      externalEndpointUrl: external,
+      timeout: timeout,
+    );
+    if (endpoint == null && _cdpEngine.lastError != null) {
+      _lastError = _cdpEngine.lastError;
+      notifyListeners();
+    }
+    return endpoint;
+  }
+
+  /// Attaches the live `DockedBrowserTab` WebView controller.
+  void attachDockedController(DockedBrowserController controller) {
+    _dockedController = controller;
+    scheduleMicrotask(() {
+      if (!_disposed) notifyListeners();
+    });
+  }
+
+  /// Detaches the docked controller when unmounted.
+  void detachDockedController(DockedBrowserController controller) {
+    if (identical(_dockedController, controller)) {
+      _dockedController = null;
+      scheduleMicrotask(() {
+        if (!_disposed) notifyListeners();
+      });
+    }
+  }
+
+  /// Consumes and clears any queued URL waiting for first docked WebView mount.
+  String? consumePendingDockedUrl() {
+    final next = _pendingDockedUrl;
+    _pendingDockedUrl = null;
+    return next;
+  }
+
+  /// Called by `DockedBrowserTab` when navigation/title/load state changes.
+  void notifyDockedStateChanged({bool pageFinished = false}) {
+    if (_disposed) return;
+    if (pageFinished) {
+      scheduleAutoCookieSync();
+    }
+    notifyListeners();
+  }
+
+  /// Schedules a debounced cookie sync from the active docked/popup WebView
+  /// so logging in immediately unlocks authenticated inline Website Chips.
+  void scheduleAutoCookieSync({
+    Duration delay = const Duration(milliseconds: 550),
+  }) {
+    if (_disposed) return;
+    _autoCookieSyncTimer?.cancel();
+    _autoCookieSyncTimer = Timer(delay, () {
+      if (!_disposed) {
+        unawaited(syncCookiesFromActiveWindow());
+      }
+    });
+  }
+
+  /// Checks whether Node's `npx` is available on `PATH` for official
+  /// third-party Browser MCP servers (`@playwright/mcp`, `chrome-devtools-mcp`).
+  Future<bool> checkNpxAvailability() async {
+    try {
+      _npxExecutablePath = await _processRunner.findExecutable('npx');
+    } catch (_) {
+      _npxExecutablePath = null;
+    }
+    _hasCheckedNpx = true;
+    if (!_disposed) notifyListeners();
+    return isNpxAvailable;
+  }
+
+  /// Builds optional official third-party Browser Use ACP stdio `mcpServers`
+  /// entries (`@playwright/mcp` or `chrome-devtools-mcp`) based on Settings.
+  Future<List<Map<String, Object?>>> buildThirdPartyMcpConfigs() async {
+    final settings = settingsService.settings;
+    if (!settings.builtInBrowserEnabled || !settings.browserMcpEnabled) {
+      return const [];
+    }
+    final provider = settings.browserMcpProvider;
+    if (provider == BrowserMcpProvider.builtIn) {
+      return const [];
+    }
+    if (!_hasCheckedNpx) {
+      await checkNpxAvailability();
+    }
+    final npx = _npxExecutablePath;
+    if (npx == null || npx.isEmpty) {
+      return const [];
+    }
+
+    // Unified cross-platform CDP attachment (identical on Windows, macOS & Linux):
+    // 1. User-approved external Edge/Chrome CDP if `cdpAttachEnabled` is on.
+    // 2. Chrome 144+ `--autoConnect` if explicitly enabled for DevTools mode.
+    // 3. Otherwise, attach directly to Polyglot's managed multi-tab Chromium
+    //    CDP engine (`ManagedCdpBrowserEngine`), so Playwright & DevTools drive
+    //    Polyglot's inline side-panel browser identically across all platforms!
+    String? effectiveCdpUrl;
+    final useChromeAutoConnect =
+        provider == BrowserMcpProvider.chromeDevToolsMcp &&
+        settings.chromeDevToolsAutoConnect;
+
+    if (settings.cdpAttachEnabled) {
+      effectiveCdpUrl = settings.cdpEndpointUrl;
+      // Also attach our side-panel viewport to the user's external CDP browser
+      // in the background if reachable so they can view tabs inline.
+      unawaited(_cdpEngine.ensureRunning(externalEndpointUrl: effectiveCdpUrl));
+    } else if (!useChromeAutoConnect) {
+      if (_dockedController != null && _dockedController!.cdpDebugPort != null) {
+        // Test/headless host with an already-attached fake docked controller.
+        effectiveCdpUrl = 'http://127.0.0.1:${_dockedController!.cdpDebugPort}';
+      } else if (_onRequestDockedWarmUp != null &&
+          _cdpEngine.resolveChromiumExecutable() == null) {
+        _onRequestDockedWarmUp?.call();
+        if (dockedCdpPort != null) {
+          effectiveCdpUrl = 'http://127.0.0.1:$dockedCdpPort';
+        }
+      } else {
+        effectiveCdpUrl = await ensureDockedCdpReady();
+        if (effectiveCdpUrl == null) {
+          // Managed Chromium unavailable (e.g., no Chrome/Edge installed) — fall
+          // back cleanly to Built-in MCP rather than spawning a broken server.
+          return const [];
+        }
+      }
+    }
+
+    return switch (provider) {
+      BrowserMcpProvider.builtIn => const [],
+      BrowserMcpProvider.playwrightMcp => <Map<String, Object?>>[
+        PolyglotBrowserMcpServer.buildPlaywrightStdioConfig(
+          npxCommand: npx,
+          cdpEndpoint: effectiveCdpUrl,
+        ),
+      ],
+      BrowserMcpProvider.chromeDevToolsMcp => <Map<String, Object?>>[
+        PolyglotBrowserMcpServer.buildChromeDevToolsStdioConfig(
+          npxCommand: npx,
+          autoConnect: useChromeAutoConnect,
+          browserUrl: effectiveCdpUrl,
+        ),
+      ],
+    };
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _autoCookieSyncTimer?.cancel();
+    _autoCookieSyncTimer = null;
+    _cdpEngine.removeListener(_onCdpEngineChanged);
+    _cdpEngine.dispose();
+    super.dispose();
+  }
 
   List<ChromiumBrowserInstallation> get installations => _installations;
   ChromiumProfileImportResult? get lastImport => _lastImport;
@@ -314,12 +591,17 @@ final class BuiltInBrowserService extends ChangeNotifier
     return false;
   }
 
-  /// Opens or navigates Polyglot's built-in desktop browser window to [rawUrl].
+  /// Opens or navigates Polyglot's built-in desktop browser to [rawUrl].
   ///
-  /// Automatically synchronizes cookies whenever the user navigates or closes
-  /// the window so Interactive Website Chips (`M4-I` Phase 2) immediately pick
-  /// up newly signed-in sessions.
-  Future<bool> openUrl(String rawUrl, {Brightness? brightness}) async {
+  /// When [popOut] is `false` (default) and a docked `ContextPanel` host is
+  /// registered, opens and focuses the inline `Browser` tab inside
+  /// `ContextPanel`. Pass `popOut: true` (or call without a docked host) to
+  /// launch the standalone native `desktop_webview_window` popup.
+  Future<bool> openUrl(
+    String rawUrl, {
+    Brightness? brightness,
+    bool popOut = false,
+  }) async {
     final uri = Uri.tryParse(rawUrl.trim());
     if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
       _lastError = 'Only http and https URLs are supported.';
@@ -338,6 +620,54 @@ final class BuiltInBrowserService extends ChangeNotifier
     }
 
     _lastError = null;
+
+    // Prefer the inline docked ContextPanel Browser tab unless explicitly popped out.
+    if (!popOut &&
+        (_dockedController != null ||
+            _onRequestDockedOpen != null ||
+            _cdpEngine.isRunning)) {
+      _pendingDockedUrl = uri.toString();
+      _onRequestDockedOpen?.call(uri.toString());
+      final docked = _dockedController;
+      if (docked != null) {
+        try {
+          if (docked.currentUrl != uri.toString()) {
+            await docked.navigate(uri.toString());
+          }
+          _pendingDockedUrl = null;
+          scheduleAutoCookieSync();
+        } catch (error) {
+          _lastError = 'Could not navigate docked browser: $error';
+          notifyListeners();
+          return false;
+        }
+        notifyListeners();
+        return true;
+      }
+
+      // Drive the unified cross-platform ManagedCdpBrowserEngine directly.
+      final external = settingsService.settings.cdpAttachEnabled
+          ? settingsService.settings.cdpEndpointUrl
+          : null;
+      final endpoint = await _cdpEngine.ensureRunning(
+        externalEndpointUrl: external,
+      );
+      if (endpoint != null) {
+        final ok = await _cdpEngine.navigate(uri.toString());
+        _pendingDockedUrl = null;
+        if (ok) {
+          scheduleAutoCookieSync();
+          notifyListeners();
+          return true;
+        }
+      }
+      if (_cdpEngine.lastError != null) {
+        _lastError = _cdpEngine.lastError;
+      }
+      notifyListeners();
+      return endpoint != null;
+    }
+
     try {
       if (_activeWindow != null && !_activeWindow!.isClosed) {
         await _activeWindow!.navigate(uri.toString());
@@ -354,7 +684,7 @@ final class BuiltInBrowserService extends ChangeNotifier
       );
       _activeWindow = handle;
       void onNavChanged() {
-        unawaited(syncCookiesFromActiveWindow());
+        scheduleAutoCookieSync();
         notifyListeners();
       }
 
@@ -368,7 +698,7 @@ final class BuiltInBrowserService extends ChangeNotifier
           notifyListeners();
         }),
       );
-      unawaited(syncCookiesFromActiveWindow());
+      scheduleAutoCookieSync();
       notifyListeners();
       return true;
     } catch (error) {
@@ -378,9 +708,21 @@ final class BuiltInBrowserService extends ChangeNotifier
     }
   }
 
-  /// Syncs cookies from the active built-in browser window (and optionally CDP).
+  /// Syncs cookies from the active docked browser tab, standalone popup window,
+  /// and optionally localhost CDP.
   Future<int> syncCookiesFromActiveWindow() async {
     final merged = <BrowserSessionCookie>[];
+    final docked = _dockedController;
+    if (docked != null) {
+      try {
+        merged.addAll(await docked.getAllCookies());
+      } catch (_) {}
+    }
+    if (_cdpEngine.isRunning) {
+      try {
+        merged.addAll(await _cdpEngine.getAllCookies());
+      } catch (_) {}
+    }
     final window = _activeWindow;
     if (window != null && !window.isClosed) {
       try {
@@ -416,6 +758,17 @@ final class BuiltInBrowserService extends ChangeNotifier
   Future<void> clearSessionData() async {
     _cookies = const [];
     _cookiesUpdatedAt = null;
+    final docked = _dockedController;
+    if (docked != null) {
+      try {
+        await docked.clearAllCookies();
+      } catch (_) {}
+    }
+    if (_cdpEngine.isRunning) {
+      try {
+        await _cdpEngine.clearAllCookies();
+      } catch (_) {}
+    }
     if (_activeWindow != null && !_activeWindow!.isClosed) {
       try {
         await _activeWindow!.close();
@@ -755,13 +1108,55 @@ final class BuiltInBrowserService extends ChangeNotifier
   // BrowserMcpDelegate implementation
   // --------------------------------------------------------------------------
 
+  Future<Object?> _evalOnActiveWebView(String script) async {
+    final docked = _dockedController;
+    if (docked != null) {
+      return docked.evaluateJavaScript(script);
+    }
+    if (_cdpEngine.isRunning) {
+      return _cdpEngine.evaluateJavaScript(script);
+    }
+    final window = _activeWindow;
+    if (window != null && !window.isClosed) {
+      return window.evaluateJavaScript(script);
+    }
+    return null;
+  }
+
+  Map<String, Object?>? _decodeJsJsonResult(Object? raw) {
+    if (raw is Map<Object?, Object?>) {
+      return raw.map((k, v) => MapEntry('$k', v));
+    }
+    if (raw is String && raw.isNotEmpty) {
+      try {
+        final first = jsonDecode(raw);
+        if (first is Map<Object?, Object?>) {
+          return first.map((k, v) => MapEntry('$k', v));
+        }
+        // WebView2 / WKWebView sometimes JSON-encodes a returned JS string.
+        if (first is String && first.isNotEmpty) {
+          final second = jsonDecode(first);
+          if (second is Map<Object?, Object?>) {
+            return second.map((k, v) => MapEntry('$k', v));
+          }
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
   @override
   Future<Map<String, Object?>> getBrowserStatus() async => <String, Object?>{
     'ok': true,
     'builtInBrowserEnabled': settingsService.settings.builtInBrowserEnabled,
+    'isDockedOpen': isDockedAttached,
     'isWindowOpen': isWindowOpen,
     'activeUrl': activeUrl,
     'activeTitle': activeTitle,
+    'dockedCdpPort': dockedCdpPort,
+    'tabCount': _cdpEngine.tabs.length,
+    'tabs': _cdpEngine.tabs.map((t) => t.toJson()).toList(growable: false),
+    'browserMcpProvider': settingsService.settings.browserMcpProvider.wireValue,
     'authenticatedDomains': authenticatedDomains,
     'cdpAttachEnabled': settingsService.settings.cdpAttachEnabled,
     'cdpConnected': _lastCdpProbe?.connected ?? false,
@@ -776,26 +1171,45 @@ final class BuiltInBrowserService extends ChangeNotifier
     return <String, Object?>{
       'ok': ok,
       'url': url,
+      'mode': isDockedAttached || hasDockedHost ? 'docked' : 'popup',
       if (!ok && _lastError != null) 'error': _lastError,
     };
   }
 
   @override
   Future<Map<String, Object?>> readPage({String? url}) async {
-    if (url == null && _activeWindow != null && !_activeWindow!.isClosed) {
+    final targetUri = url != null ? Uri.tryParse(url) : null;
+    if (targetUri != null && isDomainBlocked(targetUri)) {
+      return <String, Object?>{
+        'ok': false,
+        'error': 'Blocked by browser domain denylist: ${targetUri.host}',
+      };
+    }
+
+    // Prefer reading live rendered DOM when targeting the active page (supports
+    // JS-rendered SPAs such as Linear, Notion, Figma, GitHub, X).
+    final activeNormalized = activeUrl?.trim();
+    final sameAsActive =
+        url == null ||
+        (activeNormalized != null && activeNormalized == url.trim());
+
+    if (isAnyBrowserOpen && sameAsActive) {
       try {
-        final raw = await _activeWindow!.evaluateJavaScript(
-          'JSON.stringify({title: document.title, url: location.href, '
-          'text: (document.body ? document.body.innerText : "").slice(0, 4000)})',
+        final raw = await _evalOnActiveWebView(
+          'JSON.stringify({title: document.title || "", url: location.href, '
+          'text: (document.body ? document.body.innerText : "").slice(0, 6000)})',
         );
-        if (raw is String && raw.isNotEmpty) {
-          final parsed = jsonDecode(raw);
-          if (parsed is Map<String, Object?>) {
-            return <String, Object?>{'ok': true, ...parsed};
-          }
+        final parsed = _decodeJsJsonResult(raw);
+        if (parsed != null) {
+          return <String, Object?>{
+            'ok': true,
+            'source': isDockedAttached ? 'docked_dom' : 'popup_dom',
+            ...parsed,
+          };
         }
       } catch (_) {}
     }
+
     final target = url ?? activeUrl;
     if (target == null || target.isEmpty) {
       return const <String, Object?>{
@@ -828,6 +1242,432 @@ final class BuiltInBrowserService extends ChangeNotifier
       'excerpt': excerpt,
       if (fetched.error != null) 'error': fetched.error,
     };
+  }
+
+  @override
+  Future<Map<String, Object?>> snapshotPage({int maxElements = 60}) async {
+    if (!isAnyBrowserOpen) {
+      return const <String, Object?>{
+        'ok': false,
+        'error': 'No active built-in browser tab open. Call browser_open first.',
+      };
+    }
+    final cap = maxElements.clamp(10, 150);
+    final script = '''
+(() => {
+  const sel = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[contenteditable="true"],h1,h2';
+  const nodes = Array.from(document.querySelectorAll(sel));
+  const out = [];
+  let idx = 0;
+  for (const el of nodes) {
+    if (out.length >= $cap) break;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    const style = window.getComputedStyle(el);
+    if (style.visibility === 'hidden' || style.display === 'none') continue;
+    idx += 1;
+    const ref = 'e' + idx;
+    el.setAttribute('data-polyglot-ref', ref);
+    const label = (el.getAttribute('aria-label') || el.innerText || el.getAttribute('placeholder') || el.getAttribute('title') || '').replace(/\\s+/g, ' ').trim().slice(0, 100);
+    const item = { ref, tag: el.tagName.toLowerCase(), label };
+    const role = el.getAttribute('role');
+    if (role) item.role = role;
+    if (el.tagName === 'A' && el.href) item.href = el.href.slice(0, 180);
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {
+      item.type = el.type || el.tagName.toLowerCase();
+      if (el.placeholder) item.placeholder = el.placeholder.slice(0, 60);
+      if (el.type !== 'password' && el.value) item.value = String(el.value).slice(0, 80);
+    }
+    out.push(item);
+  }
+  return JSON.stringify({ ok: true, url: location.href, title: document.title || '', count: out.length, elements: out });
+})()
+''';
+    try {
+      final raw = await _evalOnActiveWebView(script);
+      final parsed = _decodeJsJsonResult(raw);
+      if (parsed != null) return parsed;
+    } catch (error) {
+      return <String, Object?>{'ok': false, 'error': 'Snapshot failed: $error'};
+    }
+    return const <String, Object?>{
+      'ok': false,
+      'error': 'Browser did not return a valid DOM snapshot.',
+    };
+  }
+
+  @override
+  Future<Map<String, Object?>> clickElement({
+    String? ref,
+    String? selector,
+    String? text,
+  }) async {
+    if (!isAnyBrowserOpen) {
+      return const <String, Object?>{
+        'ok': false,
+        'error': 'No active built-in browser tab open. Call browser_open first.',
+      };
+    }
+    if ((ref == null || ref.isEmpty) &&
+        (selector == null || selector.isEmpty) &&
+        (text == null || text.isEmpty)) {
+      return const <String, Object?>{
+        'ok': false,
+        'error': 'Provide at least one of ref, selector, or text.',
+      };
+    }
+    final refJson = jsonEncode(ref ?? '');
+    final selJson = jsonEncode(selector ?? '');
+    final textJson = jsonEncode(text ?? '');
+    final script = '''
+(() => {
+  const ref = $refJson, sel = $selJson, needle = ($textJson).toLowerCase();
+  let el = null;
+  if (ref) el = document.querySelector('[data-polyglot-ref="' + ref.replace(/"/g, '') + '"]');
+  if (!el && sel) { try { el = document.querySelector(sel); } catch (_) {} }
+  if (!el && needle) {
+    const cands = Array.from(document.querySelectorAll('a,button,[role="button"],[role="link"],input[type="submit"]'));
+    el = cands.find(n => ((n.innerText || n.getAttribute('aria-label') || n.value || '').toLowerCase()).includes(needle));
+  }
+  if (!el) return JSON.stringify({ ok: false, error: 'Matching element not found.' });
+  el.scrollIntoView({ behavior: 'instant', block: 'center' });
+  el.click();
+  return JSON.stringify({
+    ok: true,
+    tag: el.tagName.toLowerCase(),
+    label: (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 100),
+    url: location.href
+  });
+})()
+''';
+    try {
+      final raw = await _evalOnActiveWebView(script);
+      final parsed = _decodeJsJsonResult(raw);
+      if (parsed != null) {
+        if (parsed['ok'] == true) scheduleAutoCookieSync();
+        return parsed;
+      }
+    } catch (error) {
+      return <String, Object?>{'ok': false, 'error': 'Click failed: $error'};
+    }
+    return const <String, Object?>{'ok': false, 'error': 'Click returned no result.'};
+  }
+
+  @override
+  Future<Map<String, Object?>> typeIntoElement({
+    required String text,
+    String? ref,
+    String? selector,
+    bool clearFirst = true,
+    bool submit = false,
+  }) async {
+    if (!isAnyBrowserOpen) {
+      return const <String, Object?>{
+        'ok': false,
+        'error': 'No active built-in browser tab open. Call browser_open first.',
+      };
+    }
+    final refJson = jsonEncode(ref ?? '');
+    final selJson = jsonEncode(selector ?? '');
+    final textJson = jsonEncode(text);
+    final script = '''
+(() => {
+  const ref = $refJson, sel = $selJson, val = $textJson, clearFirst = $clearFirst, submit = $submit;
+  let el = null;
+  if (ref) el = document.querySelector('[data-polyglot-ref="' + ref.replace(/"/g, '') + '"]');
+  if (!el && sel) { try { el = document.querySelector(sel); } catch (_) {} }
+  if (!el) el = document.activeElement;
+  if (!el || el === document.body) return JSON.stringify({ ok: false, error: 'Target input element not found.' });
+  el.scrollIntoView({ behavior: 'instant', block: 'center' });
+  el.focus();
+  if (el.isContentEditable) {
+    el.textContent = clearFirst ? val : (el.textContent + val);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  } else {
+    const next = clearFirst ? val : ((el.value || '') + val);
+    const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(el, next); else el.value = next;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  if (submit) {
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+    el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+    if (el.form && typeof el.form.requestSubmit === 'function') { el.form.requestSubmit(); }
+  }
+  return JSON.stringify({ ok: true, tag: el.tagName.toLowerCase(), submitted: submit, url: location.href });
+})()
+''';
+    try {
+      final raw = await _evalOnActiveWebView(script);
+      final parsed = _decodeJsJsonResult(raw);
+      if (parsed != null) return parsed;
+    } catch (error) {
+      return <String, Object?>{'ok': false, 'error': 'Type failed: $error'};
+    }
+    return const <String, Object?>{'ok': false, 'error': 'Type returned no result.'};
+  }
+
+  @override
+  Future<Map<String, Object?>> scrollPage({
+    required String direction,
+    int pixels = 640,
+  }) async {
+    if (!isAnyBrowserOpen) {
+      return const <String, Object?>{
+        'ok': false,
+        'error': 'No active built-in browser tab open.',
+      };
+    }
+    final dir = direction.trim().toLowerCase();
+    final expr = switch (dir) {
+      'up' => 'window.scrollBy(0, -$pixels)',
+      'top' => 'window.scrollTo(0, 0)',
+      'bottom' => 'window.scrollTo(0, document.body.scrollHeight)',
+      _ => 'window.scrollBy(0, $pixels)',
+    };
+    final script =
+        '(() => { $expr; return JSON.stringify({ ok: true, direction: ${jsonEncode(dir)}, scrollY: Math.round(window.scrollY), scrollHeight: document.body ? document.body.scrollHeight : 0 }); })()';
+    try {
+      final raw = await _evalOnActiveWebView(script);
+      final parsed = _decodeJsJsonResult(raw);
+      if (parsed != null) return parsed;
+    } catch (error) {
+      return <String, Object?>{'ok': false, 'error': 'Scroll failed: $error'};
+    }
+    return const <String, Object?>{'ok': true};
+  }
+
+  @override
+  Future<Map<String, Object?>> navigateHistory(String action) async {
+    if (!isAnyBrowserOpen) {
+      return const <String, Object?>{
+        'ok': false,
+        'error': 'No active built-in browser tab open.',
+      };
+    }
+    final act = action.trim().toLowerCase();
+    final docked = _dockedController;
+    try {
+      if (docked != null) {
+        switch (act) {
+          case 'back':
+            await docked.goBack();
+          case 'forward':
+            await docked.goForward();
+          default:
+            await docked.reload();
+        }
+      } else if (_cdpEngine.isRunning) {
+        switch (act) {
+          case 'back':
+            await _cdpEngine.goBack();
+          case 'forward':
+            await _cdpEngine.goForward();
+          default:
+            await _cdpEngine.reload();
+        }
+      } else {
+        final js = switch (act) {
+          'back' => 'history.back()',
+          'forward' => 'history.forward()',
+          _ => 'location.reload()',
+        };
+        await _evalOnActiveWebView(js);
+      }
+      return <String, Object?>{'ok': true, 'action': act, 'url': activeUrl};
+    } catch (error) {
+      return <String, Object?>{'ok': false, 'error': 'Navigation failed: $error'};
+    }
+  }
+
+  @override
+  Future<Map<String, Object?>> captureScreenshot() async {
+    final docked = _dockedController;
+    try {
+      final Uint8List? bytes;
+      final String? shotUrl;
+      final String? shotTitle;
+      if (docked != null) {
+        bytes = await docked.takeScreenshot();
+        shotUrl = docked.currentUrl;
+        shotTitle = docked.currentTitle;
+      } else if (_cdpEngine.isRunning) {
+        bytes = await _cdpEngine.takeScreenshot();
+        shotUrl = _cdpEngine.currentUrl;
+        shotTitle = _cdpEngine.currentTitle;
+      } else {
+        return const <String, Object?>{
+          'ok': false,
+          'error':
+              'No active side-panel browser tab is open. Call browser_open first.',
+        };
+      }
+      if (bytes == null || bytes.isEmpty) {
+        return const <String, Object?>{
+          'ok': false,
+          'error': 'Docked browser returned an empty screenshot.',
+        };
+      }
+      return <String, Object?>{
+        'ok': true,
+        'url': shotUrl,
+        'title': shotTitle,
+        'mimeType': 'image/png',
+        'byteSize': bytes.length,
+        'imageBase64': base64Encode(bytes),
+      };
+    } catch (error) {
+      return <String, Object?>{
+        'ok': false,
+        'error': 'Screenshot capture failed: $error',
+      };
+    }
+  }
+
+  @override
+  Future<Map<String, Object?>> manageTabs({
+    required String action,
+    String? url,
+    String? tabId,
+    int? index,
+  }) async {
+    final act = action.trim().toLowerCase();
+    final docked = _dockedController;
+    if (docked != null && !_cdpEngine.isRunning) {
+      // Single-tab fake controller fallback used in unit tests.
+      final fakeTab = <String, Object?>{
+        'id': 'docked-0',
+        'title': docked.currentTitle ?? 'Polyglot Browser',
+        'url': docked.currentUrl ?? 'about:blank',
+        'active': true,
+        'loading': docked.isLoading,
+      };
+      if (act == 'new' && url != null && url.isNotEmpty) {
+        await openUrl(url);
+      }
+      return <String, Object?>{
+        'ok': true,
+        'action': act,
+        'tabs': <Map<String, Object?>>[fakeTab],
+        'activeTabId': 'docked-0',
+      };
+    }
+
+    if (!_cdpEngine.isRunning) {
+      if (act == 'list') {
+        return const <String, Object?>{
+          'ok': true,
+          'action': 'list',
+          'tabs': <Map<String, Object?>>[],
+          'activeTabId': null,
+        };
+      }
+      final external = settingsService.settings.cdpAttachEnabled
+          ? settingsService.settings.cdpEndpointUrl
+          : null;
+      final endpoint = await _cdpEngine.ensureRunning(
+        externalEndpointUrl: external,
+      );
+      if (endpoint == null) {
+        return <String, Object?>{
+          'ok': false,
+          'error':
+              _cdpEngine.lastError ??
+              'Side-panel browser engine could not start.',
+        };
+      }
+    }
+
+    switch (act) {
+      case 'list':
+        final list = await _cdpEngine.refreshTabs();
+        return <String, Object?>{
+          'ok': true,
+          'action': 'list',
+          'activeTabId': _cdpEngine.activeTabId,
+          'tabs': list.map((t) => t.toJson()).toList(growable: false),
+        };
+      case 'new':
+        final targetUrl = (url != null && url.isNotEmpty) ? url : 'about:blank';
+        if (targetUrl != 'about:blank') {
+          final parsed = Uri.tryParse(targetUrl);
+          if (parsed == null ||
+              (parsed.scheme != 'http' && parsed.scheme != 'https')) {
+            return const <String, Object?>{
+              'ok': false,
+              'error': 'Only http and https URLs are supported.',
+            };
+          }
+          if (isDomainBlocked(parsed)) {
+            return <String, Object?>{
+              'ok': false,
+              'error': 'Blocked domain: ${parsed.host}',
+            };
+          }
+        }
+        final created = await _cdpEngine.newTab(url: targetUrl);
+        if (targetUrl != 'about:blank') {
+          revealDockedBrowser();
+        }
+        return <String, Object?>{
+          'ok': created != null,
+          'action': 'new',
+          'activeTabId': _cdpEngine.activeTabId,
+          if (created != null) 'tab': created.toJson(),
+          'tabs': _cdpEngine.tabs.map((t) => t.toJson()).toList(growable: false),
+        };
+      case 'select':
+        String? resolvedId = tabId;
+        if ((resolvedId == null || resolvedId.isEmpty) && index != null) {
+          final list = _cdpEngine.tabs;
+          if (index >= 0 && index < list.length) {
+            resolvedId = list[index].id;
+          }
+        }
+        if (resolvedId == null || resolvedId.isEmpty) {
+          return const <String, Object?>{
+            'ok': false,
+            'error': 'Provide tab_id or a valid 0-based index.',
+          };
+        }
+        final ok = await _cdpEngine.selectTab(resolvedId);
+        return <String, Object?>{
+          'ok': ok,
+          'action': 'select',
+          'activeTabId': _cdpEngine.activeTabId,
+          'tabs': _cdpEngine.tabs.map((t) => t.toJson()).toList(growable: false),
+          if (!ok) 'error': 'Tab not found: $resolvedId',
+        };
+      case 'close':
+        String? resolvedId = tabId;
+        if ((resolvedId == null || resolvedId.isEmpty) && index != null) {
+          final list = _cdpEngine.tabs;
+          if (index >= 0 && index < list.length) {
+            resolvedId = list[index].id;
+          }
+        }
+        resolvedId ??= _cdpEngine.activeTabId;
+        if (resolvedId == null || resolvedId.isEmpty) {
+          return const <String, Object?>{
+            'ok': false,
+            'error': 'No tab to close.',
+          };
+        }
+        final ok = await _cdpEngine.closeTab(resolvedId);
+        return <String, Object?>{
+          'ok': ok,
+          'action': 'close',
+          'activeTabId': _cdpEngine.activeTabId,
+          'tabs': _cdpEngine.tabs.map((t) => t.toJson()).toList(growable: false),
+        };
+      default:
+        return <String, Object?>{
+          'ok': false,
+          'error': 'Unsupported tab action: $action',
+        };
+    }
   }
 
   @override
