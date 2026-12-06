@@ -154,7 +154,9 @@ final class QuickPromptSubmitRequest {
 /// lightweight floating Quick-Prompt window isolate.
 @immutable
 final class QuickPromptStatePayload {
-  static const double compactHeight = 250.0;
+  static const double defaultWidth = 640.0;
+  static const double compactHeight = 168.0;
+  static const double compactWithAttachmentsHeight = 216.0;
   static const double expandedHeight = 470.0;
 
   const QuickPromptStatePayload({
@@ -378,7 +380,7 @@ final class QuickPromptHostBridge {
 
   Future<bool> show({
     required QuickPromptStatePayload state,
-    double width = 660,
+    double width = QuickPromptStatePayload.defaultWidth,
     double? height,
   }) async {
     try {
@@ -407,7 +409,10 @@ final class QuickPromptHostBridge {
     } catch (_) {}
   }
 
-  Future<void> resize({double width = 660, required double height}) async {
+  Future<void> resize({
+    double width = QuickPromptStatePayload.defaultWidth,
+    required double height,
+  }) async {
     try {
       await _channel.invokeMethod<void>('resize', <String, Object?>{
         'width': width,
@@ -498,7 +503,10 @@ final class QuickPromptPanelBridge {
     } catch (_) {}
   }
 
-  Future<void> resize({double width = 660, required double height}) async {
+  Future<void> resize({
+    double width = QuickPromptStatePayload.defaultWidth,
+    required double height,
+  }) async {
     try {
       await _channel.invokeMethod<void>('resize', <String, Object?>{
         'width': width,
@@ -571,7 +579,10 @@ final class QuickPromptPanelWindowBridge {
     return null;
   }
 
-  Future<void> show({double width = 660, required double height}) async {
+  Future<void> show({
+    double width = QuickPromptStatePayload.defaultWidth,
+    required double height,
+  }) async {
     try {
       await _channel.invokeMethod<void>('show', <String, Object?>{
         'width': width,
@@ -586,7 +597,10 @@ final class QuickPromptPanelWindowBridge {
     } catch (_) {}
   }
 
-  Future<void> resize({double width = 660, required double height}) async {
+  Future<void> resize({
+    double width = QuickPromptStatePayload.defaultWidth,
+    required double height,
+  }) async {
     try {
       await _channel.invokeMethod<void>('resize', <String, Object?>{
         'width': width,

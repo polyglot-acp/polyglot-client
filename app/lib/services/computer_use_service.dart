@@ -5,7 +5,9 @@ import 'package:path/path.dart' as p;
 
 import '../infra/app_paths.dart';
 import '../infra/computer_use_engine.dart';
+import '../infra/computer_use_safety.dart';
 import '../infra/polyglot_cu_mcp_server.dart';
+import '../infra/quick_prompt_hotkey.dart';
 import 'app_settings.dart';
 
 /// Safety & execution state of Polyglot's Computer Use controller (`M4-K`).
@@ -36,11 +38,26 @@ final class ComputerUseService extends ChangeNotifier
     required this.settingsService,
     required this.paths,
     ComputerUseEngine? engine,
-  }) : _engine = engine ?? ComputerUseEngine();
+    ComputerUseOverlayBridge? overlayBridge,
+    GlobalHotkeyBackend? killSwitchHotkeyBackend,
+    bool? isMacOverride,
+  }) : _engine = engine ?? ComputerUseEngine(),
+       _overlay =
+           overlayBridge ?? const MethodChannelComputerUseOverlayBridge() {
+    _killSwitchHotkey = ComputerUseKillSwitchHotkey(
+      onEmergencyStop: () => emergencyStop(
+        reason: 'Triggered by global OS kill-switch hotkey',
+      ),
+      backend: killSwitchHotkeyBackend,
+      isMacOverride: isMacOverride,
+    );
+  }
 
   final SettingsService settingsService;
   final AppPaths paths;
   final ComputerUseEngine _engine;
+  final ComputerUseOverlayBridge _overlay;
+  late final ComputerUseKillSwitchHotkey _killSwitchHotkey;
 
   ComputerUseReadinessReport? _readiness;
   bool _isChecking = false;
@@ -48,6 +65,11 @@ final class ComputerUseService extends ChangeNotifier
   ComputerUseRunState _runState = ComputerUseRunState.idle;
   List<DesktopWindowInfo> _lastDiscoveredWindows = const [];
   final List<ComputerUseAuditEntry> _auditLog = [];
+  ({int x, int y, DateTime at})? _lastProgrammaticCursor;
+  int _activeGuardDepth = 0;
+
+  static const int _takeoverDistancePx = 80;
+  static const Duration _takeoverWindow = Duration(seconds: 5);
 
   ComputerUseReadinessReport? get readiness => _readiness;
   bool get isChecking => _isChecking;
@@ -60,6 +82,9 @@ final class ComputerUseService extends ChangeNotifier
   bool get isEnabled => settingsService.settings.computerUseEnabled;
   bool get isEmergencyStopped =>
       _runState == ComputerUseRunState.emergencyStopped;
+  bool get isKillSwitchHotkeyArmed => _killSwitchHotkey.isArmed;
+  String get killSwitchHotkeyLabel => _killSwitchHotkey.displayLabel;
+  bool get hasElevatedWindowsHelper => _engine.hasElevatedWindowsHelper;
 
   /// Checks whether [processOrTitle] matches any blocked sensitive application
   /// (e.g. password managers, Keychain Access, Credential Manager).
@@ -120,14 +145,21 @@ final class ComputerUseService extends ChangeNotifier
   /// Immediately halts all Computer Use input/inspection actions (kill-switch).
   void emergencyStop({String reason = 'Triggered by user kill-switch'}) {
     _runState = ComputerUseRunState.emergencyStopped;
+    _lastProgrammaticCursor = null;
+    _killSwitchHotkey.disarm();
+    unawaited(_overlay.hide());
     _recordAudit('emergency_stop', reason, allowed: true);
     notifyListeners();
   }
 
   /// Pauses Computer Use (e.g. when physical user mouse movement is detected).
   void pauseForUserTakeover() {
-    if (_runState == ComputerUseRunState.active) {
+    if (_runState == ComputerUseRunState.active ||
+        _runState == ComputerUseRunState.idle) {
       _runState = ComputerUseRunState.pausedByUser;
+      _lastProgrammaticCursor = null;
+      _killSwitchHotkey.disarm();
+      unawaited(_overlay.hide());
       _recordAudit(
         'pause',
         'Paused automatically for physical user input takeover.',
@@ -140,8 +172,62 @@ final class ComputerUseService extends ChangeNotifier
   /// Resets paused / emergency-stopped state back to idle.
   void clearStopAndResume() {
     _runState = ComputerUseRunState.idle;
+    _lastProgrammaticCursor = null;
     _recordAudit('resume', 'Computer Use safety lock cleared by user.', allowed: true);
     notifyListeners();
+  }
+
+  /// Checks whether the user physically moved the mouse far from Polyglot's
+  /// previous pointer action within the active takeover window.
+  Future<bool> _detectPhysicalMouseTakeover() async {
+    if (!settingsService.settings.computerUsePauseOnMouseMove) return false;
+    final prev = _lastProgrammaticCursor;
+    if (prev == null) return false;
+    if (DateTime.now().difference(prev.at) > _takeoverWindow) {
+      _lastProgrammaticCursor = null;
+      return false;
+    }
+    final cur = await _engine.getCursorPosition();
+    if (cur == null) return false;
+    final dx = (cur.x - prev.x).abs();
+    final dy = (cur.y - prev.y).abs();
+    if (dx > _takeoverDistancePx || dy > _takeoverDistancePx) {
+      pauseForUserTakeover();
+      return true;
+    }
+    return false;
+  }
+
+  Future<Map<String, Object?>> _runWithActiveGuardrails(
+    Future<Map<String, Object?>> Function() action,
+  ) async {
+    _activeGuardDepth++;
+    if (_activeGuardDepth == 1) {
+      _runState = ComputerUseRunState.active;
+      _killSwitchHotkey.arm();
+      await _overlay.show();
+      notifyListeners();
+    }
+    try {
+      return await action();
+    } finally {
+      _activeGuardDepth = (_activeGuardDepth - 1).clamp(0, 1000);
+      if (_activeGuardDepth == 0) {
+        _killSwitchHotkey.disarm();
+        await _overlay.hide();
+        if (_runState == ComputerUseRunState.active) {
+          _runState = ComputerUseRunState.idle;
+        }
+        notifyListeners();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _killSwitchHotkey.dispose();
+    unawaited(_overlay.hide());
+    super.dispose();
   }
 
   void _recordAudit(String action, String summary, {required bool allowed}) {
@@ -196,6 +282,8 @@ final class ComputerUseService extends ChangeNotifier
       'platform': report.platformLabel,
       'isStandardReady': report.isStandardReady,
       'isElevatedReady': report.isElevatedReady,
+      'elevatedHelperInstalled': _engine.hasElevatedWindowsHelper,
+      'killSwitchHotkey': _killSwitchHotkey.displayLabel,
       'summary': report.summary,
       'blockedApps': settingsService.settings.computerUseBlockedApps,
     };
@@ -230,20 +318,13 @@ final class ComputerUseService extends ChangeNotifier
     if (blocked != null) {
       return <String, Object?>{'ok': false, 'error': blocked};
     }
-    _runState = ComputerUseRunState.active;
-    notifyListeners();
-    try {
+    return _runWithActiveGuardrails(() async {
       final result = await _engine.inspectUiTree(
         windowTitleContains: windowTitle,
       );
       _recordAudit('cu_ui_tree', result.summary, allowed: result.ok);
       return result.toJson();
-    } finally {
-      if (_runState == ComputerUseRunState.active) {
-        _runState = ComputerUseRunState.idle;
-      }
-      notifyListeners();
-    }
+    });
   }
 
   @override
@@ -273,23 +354,59 @@ final class ComputerUseService extends ChangeNotifier
     if (blocked != null) {
       return <String, Object?>{'ok': false, 'error': blocked};
     }
-    _runState = ComputerUseRunState.active;
-    notifyListeners();
-    try {
+    if (await _detectPhysicalMouseTakeover()) {
+      return const <String, Object?>{
+        'ok': false,
+        'error':
+            'Computer Use paused automatically: physical user mouse movement detected.',
+      };
+    }
+    return _runWithActiveGuardrails(() async {
       final result = await _engine.clickAt(
         x,
         y,
         button: button,
         doubleClick: doubleClick,
       );
+      if (result.ok) {
+        _lastProgrammaticCursor = (x: x, y: y, at: DateTime.now());
+      }
       _recordAudit('cu_click', result.summary, allowed: result.ok);
       return result.toJson();
-    } finally {
-      if (_runState == ComputerUseRunState.active) {
-        _runState = ComputerUseRunState.idle;
-      }
-      notifyListeners();
+    });
+  }
+
+  @override
+  Future<Map<String, Object?>> mcpDrag({
+    required int fromX,
+    required int fromY,
+    required int toX,
+    required int toY,
+  }) async {
+    final blocked = _gateCheck();
+    if (blocked != null) {
+      return <String, Object?>{'ok': false, 'error': blocked};
     }
+    if (await _detectPhysicalMouseTakeover()) {
+      return const <String, Object?>{
+        'ok': false,
+        'error':
+            'Computer Use paused automatically: physical user mouse movement detected.',
+      };
+    }
+    return _runWithActiveGuardrails(() async {
+      final result = await _engine.drag(
+        fromX: fromX,
+        fromY: fromY,
+        toX: toX,
+        toY: toY,
+      );
+      if (result.ok) {
+        _lastProgrammaticCursor = (x: toX, y: toY, at: DateTime.now());
+      }
+      _recordAudit('cu_drag', result.summary, allowed: result.ok);
+      return result.toJson();
+    });
   }
 
   @override
@@ -298,17 +415,10 @@ final class ComputerUseService extends ChangeNotifier
     if (blocked != null) {
       return <String, Object?>{'ok': false, 'error': blocked};
     }
-    _runState = ComputerUseRunState.active;
-    notifyListeners();
-    try {
+    return _runWithActiveGuardrails(() async {
       final result = await _engine.typeText(text);
       _recordAudit('cu_type', result.summary, allowed: result.ok);
       return result.toJson();
-    } finally {
-      if (_runState == ComputerUseRunState.active) {
-        _runState = ComputerUseRunState.idle;
-      }
-      notifyListeners();
-    }
+    });
   }
 }

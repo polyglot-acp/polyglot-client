@@ -71,8 +71,8 @@ class QuickPromptWindow {
       window_channel_;
 
   bool is_visible_ = false;
-  int logical_width_ = 660;
-  int logical_height_ = 250;
+  int logical_width_ = 640;
+  int logical_height_ = 168;
 };
 
 #endif  // RUNNER_QUICK_PROMPT_WINDOW_H_

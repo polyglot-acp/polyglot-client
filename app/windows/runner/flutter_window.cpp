@@ -32,6 +32,48 @@ void BringHwndToForeground(HWND hwnd) {
   }
 }
 
+constexpr COLORREF kCuOverlayTransparentKey = RGB(1, 0, 1);
+constexpr wchar_t kCuOverlayWindowClass[] = L"PolyglotCuBorderOverlay";
+
+LRESULT CALLBACK CuOverlayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  switch (msg) {
+    case WM_NCHITTEST:
+      return HTTRANSPARENT;
+    case WM_ERASEBKGND:
+      return 1;
+    case WM_PAINT: {
+      PAINTSTRUCT ps;
+      HDC hdc = BeginPaint(hwnd, &ps);
+      RECT rc;
+      GetClientRect(hwnd, &rc);
+      HBRUSH key_brush = CreateSolidBrush(kCuOverlayTransparentKey);
+      FillRect(hdc, &rc, key_brush);
+      DeleteObject(key_brush);
+
+      COLORREF border_color =
+          static_cast<COLORREF>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+      if (border_color == 0) {
+        border_color = RGB(240, 100, 40);
+      }
+      HBRUSH border_brush = CreateSolidBrush(border_color);
+      const int t = 4;
+      RECT top = {rc.left, rc.top, rc.right, rc.top + t};
+      RECT bottom = {rc.left, rc.bottom - t, rc.right, rc.bottom};
+      RECT left = {rc.left, rc.top, rc.left + t, rc.bottom};
+      RECT right = {rc.right - t, rc.top, rc.right, rc.bottom};
+      FillRect(hdc, &top, border_brush);
+      FillRect(hdc, &bottom, border_brush);
+      FillRect(hdc, &left, border_brush);
+      FillRect(hdc, &right, border_brush);
+      DeleteObject(border_brush);
+      EndPaint(hwnd, &ps);
+      return 0;
+    }
+    default:
+      return DefWindowProcW(hwnd, msg, wp, lp);
+  }
+}
+
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -101,9 +143,110 @@ void FlutterWindow::RegisterHostChannel() {
         }
         result->NotImplemented();
       });
+
+  cu_overlay_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "polyglot/cu_overlay",
+          &flutter::StandardMethodCodec::GetInstance());
+  cu_overlay_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        const auto& method = call.method_name();
+        if (method == "isSupported") {
+          result->Success(flutter::EncodableValue(true));
+          return;
+        }
+        if (method == "show") {
+          uint32_t argb = 0xFFF06428;
+          if (const auto* args =
+                  std::get_if<flutter::EncodableMap>(call.arguments())) {
+            auto it = args->find(flutter::EncodableValue("colorArgb"));
+            if (it != args->end()) {
+              if (const auto* v32 = std::get_if<int32_t>(&it->second)) {
+                argb = static_cast<uint32_t>(*v32);
+              } else if (const auto* v64 = std::get_if<int64_t>(&it->second)) {
+                argb = static_cast<uint32_t>(*v64);
+              }
+            }
+          }
+          ShowCuOverlay(argb);
+          result->Success(flutter::EncodableValue(true));
+          return;
+        }
+        if (method == "hide") {
+          HideCuOverlay();
+          result->Success(flutter::EncodableValue(true));
+          return;
+        }
+        result->NotImplemented();
+      });
+}
+
+void FlutterWindow::ShowCuOverlay(uint32_t argb) {
+  static bool class_registered = false;
+  HINSTANCE hinst = GetModuleHandleW(nullptr);
+  if (!class_registered) {
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(WNDCLASSEXW);
+    wc.lpfnWndProc = CuOverlayWndProc;
+    wc.hInstance = hinst;
+    wc.lpszClassName = kCuOverlayWindowClass;
+    if (RegisterClassExW(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS) {
+      class_registered = true;
+    }
+  }
+
+  HMONITOR mon = MonitorFromWindow(GetHandle(), MONITOR_DEFAULTTOPRIMARY);
+  MONITORINFO mi = {};
+  mi.cbSize = sizeof(MONITORINFO);
+  RECT bounds = {0, 0, GetSystemMetrics(SM_CXSCREEN),
+                 GetSystemMetrics(SM_CYSCREEN)};
+  if (GetMonitorInfoW(mon, &mi)) {
+    bounds = mi.rcMonitor;
+  }
+
+  if (!cu_overlay_hwnd_ || !IsWindow(cu_overlay_hwnd_)) {
+    cu_overlay_hwnd_ = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW |
+            WS_EX_NOACTIVATE,
+        kCuOverlayWindowClass, L"", WS_POPUP, bounds.left, bounds.top,
+        bounds.right - bounds.left, bounds.bottom - bounds.top, nullptr,
+        nullptr, hinst, nullptr);
+    if (!cu_overlay_hwnd_) return;
+    SetLayeredWindowAttributes(cu_overlay_hwnd_, kCuOverlayTransparentKey, 224,
+                               LWA_COLORKEY | LWA_ALPHA);
+  }
+
+  const COLORREF color =
+      RGB((argb >> 16) & 0xFF, (argb >> 8) & 0xFF, argb & 0xFF);
+  SetWindowLongPtrW(cu_overlay_hwnd_, GWLP_USERDATA,
+                    static_cast<LONG_PTR>(color));
+  SetWindowPos(cu_overlay_hwnd_, HWND_TOPMOST, bounds.left, bounds.top,
+               bounds.right - bounds.left, bounds.bottom - bounds.top,
+               SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  InvalidateRect(cu_overlay_hwnd_, nullptr, TRUE);
+}
+
+void FlutterWindow::HideCuOverlay() {
+  if (cu_overlay_hwnd_ && IsWindow(cu_overlay_hwnd_)) {
+    ShowWindow(cu_overlay_hwnd_, SW_HIDE);
+  }
+}
+
+void FlutterWindow::DestroyCuOverlay() {
+  if (cu_overlay_hwnd_ && IsWindow(cu_overlay_hwnd_)) {
+    DestroyWindow(cu_overlay_hwnd_);
+  }
+  cu_overlay_hwnd_ = nullptr;
 }
 
 void FlutterWindow::OnDestroy() {
+  DestroyCuOverlay();
+  if (cu_overlay_channel_) {
+    cu_overlay_channel_->SetMethodCallHandler(nullptr);
+    cu_overlay_channel_.reset();
+  }
   if (quick_prompt_host_channel_) {
     quick_prompt_host_channel_->SetMethodCallHandler(nullptr);
     quick_prompt_host_channel_.reset();

@@ -8,10 +8,11 @@ import '../../../services/app_settings.dart';
 import '../../../services/built_in_browser_service.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
+import 'settings_primitives.dart';
 
 /// Settings tab for Polyglot's Built-in Desktop Browser (`M4-J`), consented
 /// Microsoft Edge & Google Chrome profile/bookmarks/history import, and
-/// sanctioned live auth reuse (WebView2/WKWebView cookies, CDP, MV3 Extension).
+/// sanctioned live auth reuse via localhost CDP.
 final class BrowserSettingsTab extends StatefulWidget {
   const BrowserSettingsTab({
     super.key,
@@ -30,6 +31,7 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
   late final TextEditingController _launchUrlController;
   late final TextEditingController _cdpUrlController;
   String? _statusNotice;
+  SettingsTone _statusTone = SettingsTone.accent;
 
   @override
   void initState() {
@@ -58,16 +60,39 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
     final raw = _launchUrlController.text.trim();
     final url = raw.startsWith('http://') || raw.startsWith('https://')
         ? raw
-        : 'https://$raw';
+        : 'https://${raw.isEmpty ? 'github.com' : raw}';
     final ok = await widget.browserService.openUrl(
       url,
       brightness: Theme.of(context).brightness,
     );
     if (!mounted) return;
     setState(() {
+      _statusTone = ok ? SettingsTone.success : SettingsTone.danger;
       _statusNotice = ok
-          ? 'Opened $url in Polyglot Built-in Browser. Sign in to unlock authenticated website chips.'
-          : (widget.browserService.lastError ?? 'Failed to open browser.');
+          ? 'Opened $url in Polyglot Built-in Browser. Sign in, then click Sync Cookies so Website Chips can reuse that login.'
+          : (widget.browserService.lastError ??
+                'Could not open the built-in browser.');
+    });
+  }
+
+  Future<void> _syncCookies() async {
+    final count = await widget.browserService.syncCookiesFromActiveWindow();
+    if (!mounted) return;
+    setState(() {
+      _statusTone = count > 0 ? SettingsTone.success : SettingsTone.neutral;
+      _statusNotice = count > 0
+          ? 'Synced $count scoped session cookies across ${widget.browserService.authenticatedDomains.length} signed-in domains.'
+          : 'No new cookies found yet — open a site in the Built-in Browser and sign in first.';
+    });
+  }
+
+  Future<void> _clearSessionData() async {
+    await widget.browserService.clearSessionData();
+    if (!mounted) return;
+    setState(() {
+      _statusTone = SettingsTone.neutral;
+      _statusNotice =
+          'Cleared Polyglot Built-in Browser cookies and cached session storage.';
     });
   }
 
@@ -76,11 +101,13 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
     if (!mounted) return;
     setState(() {
       if (result != null) {
+        _statusTone = SettingsTone.success;
         _statusNotice =
-            'Imported ${result.bookmarks.length} bookmarks & ${result.history.length} history entries from ${profile.browser.displayName} (${profile.displayName}).';
+            'Imported ${result.bookmarks.length} bookmarks and ${result.history.length} history entries from ${profile.browser.displayName} (${profile.displayName}).';
       } else {
+        _statusTone = SettingsTone.warning;
         _statusNotice =
-            widget.browserService.lastError ?? 'Profile import skipped.';
+            widget.browserService.lastError ?? 'Profile import was skipped.';
       }
     });
   }
@@ -88,260 +115,229 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final isDark = context.isDark;
-    final settings = widget.settingsService.settings;
     final browser = widget.browserService;
-    final domains = browser.authenticatedDomains;
-    final cdpProbe = browser.lastCdpProbe;
 
     return ListenableBuilder(
       listenable: Listenable.merge([widget.settingsService, browser]),
       builder: (context, _) {
+        final settings = widget.settingsService.settings;
+        final domains = browser.authenticatedDomains;
+        final cdpProbe = browser.lastCdpProbe;
+
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            // 1. Built-in Browser Runtime & Active Session Cookies
-            _SectionCard(
+            if (_statusNotice != null) ...[
+              SettingsNoticeBanner(
+                message: _statusNotice!,
+                tone: _statusTone,
+                onDismiss: () => setState(() => _statusNotice = null),
+              ),
+              const SizedBox(height: 14),
+            ],
+
+            // 1. Built-in Browser & Authenticated Sessions
+            SettingsSectionCard(
+              eyebrow: 'BUILT-IN BROWSER',
+              title: 'Polyglot Desktop Browser',
+              description:
+                  'Sign in once inside Polyglot (WebView2 on Windows / WKWebView on macOS) so Website Chips can preview private PRs, issues, and pages automatically.',
+              trailing: SettingsToggleSwitch(
+                value: settings.builtInBrowserEnabled,
+                onChanged: (v) => unawaited(
+                  widget.settingsService.setBuiltInBrowserEnabled(v),
+                ),
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
-                    children: [
-                      Icon(Icons.web_rounded, size: 17, color: colors.accentPrimary),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Polyglot Built-in Browser',
-                              style: PolyglotTypography.uiLabel(
-                                colors.textPrimary,
-                                size: 13.5,
-                                weight: FontWeight.w600,
-                              ),
-                            ),
-                            Text(
-                              'Native Edge WebView2 (Windows) / WKWebView (macOS) with persistent session cookies for interactive website chips',
-                              style: PolyglotTypography.uiLabel(
-                                colors.textMuted,
-                                size: 11.5,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Switch(
-                        value: settings.builtInBrowserEnabled,
-                        onChanged: widget.settingsService.setBuiltInBrowserEnabled,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  _ToggleRow(
-                    title: 'Open web links in Built-in Browser by default',
+                  SettingsToggleRow(
+                    title: 'Open external web links in Built-in Browser',
                     subtitle:
-                        'When off, Ctrl/⌘+Click opens your OS default browser while normal clicks open interactive chip popovers',
+                        'Applies when Ctrl/⌘+Clicking a chip or opening a link directly. Off opens your system default browser.',
                     value: settings.openWebLinksInBuiltInBrowser,
-                    onChanged:
-                        widget.settingsService.setOpenWebLinksInBuiltInBrowser,
+                    onChanged: (v) => unawaited(
+                      widget.settingsService.setOpenWebLinksInBuiltInBrowser(v),
+                    ),
                   ),
-                  const SizedBox(height: 8),
-                  _ToggleRow(
-                    title: 'Expose Browser MCP server to ACP agents',
+                  const SettingsCardDivider(),
+                  SettingsToggleRow(
+                    title: 'Allow ACP agents to use Browser tools',
                     subtitle:
-                        'Equips Codex, Grok, Antigravity & Custom ACP with loopback browser navigation & consented history search',
+                        'Exposes local navigation and consented history lookup to agents via Polyglot\'s loopback Browser MCP server.',
                     value: settings.browserMcpEnabled,
-                    onChanged: widget.settingsService.setBrowserMcpEnabled,
+                    onChanged: (v) => unawaited(
+                      widget.settingsService.setBrowserMcpEnabled(v),
+                    ),
                   ),
-                  const SizedBox(height: 12),
-                  // Quick launch bar
+                  const SettingsCardDivider(),
+                  Text(
+                    'Quick launch & session sync',
+                    style: PolyglotTypography.uiLabel(
+                      colors.textPrimary,
+                      size: 12,
+                      weight: FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
                   Row(
                     children: [
                       Expanded(
-                        child: TextField(
+                        child: SettingsTextField(
                           controller: _launchUrlController,
-                          style: PolyglotTypography.mono(
-                            colors.textPrimary,
-                            size: 11.5,
-                          ),
-                          decoration: InputDecoration(
-                            isDense: true,
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 8,
-                            ),
-                            hintText: 'https://github.com',
-                            filled: true,
-                            fillColor: colors.bgCanvas,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(7),
-                              borderSide: BorderSide(color: colors.borderSubtle),
-                            ),
-                          ),
-                          onSubmitted: (_) => _openBrowser(),
+                          mono: true,
+                          hintText: 'https://github.com',
+                          leadingIcon: Icons.public_rounded,
+                          onSubmitted: (_) => unawaited(_openBrowser()),
                         ),
                       ),
                       const SizedBox(width: 8),
-                      _PillButton(
+                      SettingsButton(
                         label: 'Open Browser',
                         icon: Icons.open_in_browser_rounded,
-                        primary: true,
+                        variant: SettingsButtonVariant.primary,
+                        tooltip: settings.builtInBrowserEnabled
+                            ? 'Open URL in Polyglot Built-in Browser'
+                            : 'Enable Polyglot Desktop Browser above first',
                         onTap: settings.builtInBrowserEnabled
-                            ? _openBrowser
+                            ? () => unawaited(_openBrowser())
                             : null,
                       ),
-                      const SizedBox(width: 6),
-                      _PillButton(
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      SettingsButton(
                         label: 'Sync Cookies',
                         icon: Icons.sync_rounded,
-                        onTap: () async {
-                          final count = await browser.syncCookiesFromActiveWindow();
-                          if (!mounted) return;
-                          setState(() {
-                            _statusNotice =
-                                'Synced $count scoped session cookies across ${browser.authenticatedDomains.length} domains.';
-                          });
-                        },
+                        variant: SettingsButtonVariant.secondary,
+                        tooltip:
+                            'Import active logins from the open Built-in Browser window into Polyglot\'s scoped chip cache',
+                        onTap: () => unawaited(_syncCookies()),
                       ),
-                      const SizedBox(width: 6),
-                      _PillButton(
-                        label: 'Clear',
-                        icon: PolyglotIcons.close,
-                        onTap: () async {
-                          await browser.clearSessionData();
-                          if (!mounted) return;
-                          setState(() {
-                            _statusNotice = 'Cleared built-in browser cookies & session storage.';
-                          });
-                        },
+                      SettingsButton(
+                        label: 'Clear Sessions',
+                        icon: Icons.delete_outline_rounded,
+                        variant: SettingsButtonVariant.quiet,
+                        onTap: () => unawaited(_clearSessionData()),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 10),
-                  // Authenticated session domains indicator
-                  Row(
-                    children: [
-                      Icon(
-                        domains.isNotEmpty
-                            ? Icons.verified_user_outlined
-                            : Icons.cookie_outlined,
-                        size: 13,
-                        color: domains.isNotEmpty
-                            ? colors.statusOk
-                            : colors.textMuted,
+                  const SizedBox(height: 12),
+                  // Signed-in session summary box
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 11,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.bgCanvas,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: colors.borderSubtle.withValues(alpha: 0.7),
                       ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          domains.isNotEmpty
-                              ? 'Signed-in chip sessions (${domains.length} domains, ${browser.totalCookieCount} cookies):'
-                              : 'No synced browser cookies yet — open a site above and sign in once.',
-                          style: PolyglotTypography.uiLabel(
-                            domains.isNotEmpty
-                                ? colors.statusOk
-                                : colors.textMuted,
-                            size: 11,
-                            weight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (domains.isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 5,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        for (final host in domains.take(10))
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 2.5,
+                        Row(
+                          children: [
+                            Icon(
+                              domains.isNotEmpty
+                                  ? Icons.verified_user_outlined
+                                  : Icons.cookie_outlined,
+                              size: 14,
+                              color: domains.isNotEmpty
+                                  ? colors.statusOk
+                                  : colors.textMuted,
                             ),
-                            decoration: BoxDecoration(
-                              color: colors.statusOk.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(5),
-                            ),
-                            child: Text(
-                              host,
-                              style: PolyglotTypography.monoBadge(
-                                colors.statusOk,
-                                size: 10,
+                            const SizedBox(width: 7),
+                            Expanded(
+                              child: Text(
+                                domains.isNotEmpty
+                                    ? 'Signed-in chip sessions (${domains.length} domains · ${browser.totalCookieCount} cookies)'
+                                    : 'No signed-in sites yet',
+                                style: PolyglotTypography.uiLabel(
+                                  domains.isNotEmpty
+                                      ? colors.textPrimary
+                                      : colors.textSecondary,
+                                  size: 11.5,
+                                  weight: FontWeight.w500,
+                                ),
                               ),
                             ),
-                          ),
-                        if (domains.length > 10)
+                            if (domains.isNotEmpty)
+                              const SettingsStatusBadge(
+                                label: 'READY',
+                                tone: SettingsTone.success,
+                                showDot: true,
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 5),
+                        if (domains.isEmpty)
                           Text(
-                            '+${domains.length - 10} more',
-                            style: PolyglotTypography.monoBadge(
+                            'Step 1: Click Open Browser above and sign into GitHub, Linear, or Notion. Step 2: Click Sync Cookies to enable authenticated inline chip cards.',
+                            style: PolyglotTypography.uiLabel(
                               colors.textMuted,
-                              size: 10,
-                            ),
+                              size: 11,
+                              weight: FontWeight.w400,
+                            ).copyWith(height: 1.4),
+                          )
+                        else
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 5,
+                            children: [
+                              for (final host in domains.take(10))
+                                SettingsStatusBadge(
+                                  label: host,
+                                  tone: SettingsTone.success,
+                                ),
+                              if (domains.length > 10)
+                                SettingsStatusBadge(
+                                  label: '+${domains.length - 10} MORE',
+                                ),
+                            ],
                           ),
                       ],
                     ),
-                  ],
+                  ),
                 ],
               ),
             ),
 
-            if (_statusNotice != null) ...[
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 11,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: colors.bgAccentSubtle.withValues(alpha: 0.55),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  _statusNotice!,
-                  style: PolyglotTypography.uiLabel(
-                    colors.textPrimary,
-                    size: 11.5,
-                  ),
-                ),
+            const SizedBox(height: 16),
+
+            // 2. Consented Edge & Chrome Bookmarks / History Import
+            SettingsSectionCard(
+              eyebrow: 'PROFILE IMPORT',
+              title: 'Edge & Chrome Bookmarks and History',
+              description:
+                  'Optionally bring your bookmarks and recent pages into Polyglot. Modern Windows Edge and Chrome lock cookies on disk with App-Bound Encryption, so raw disk cookies are never touched.',
+              trailing: SettingsButton(
+                label: browser.isDiscoveringProfiles
+                    ? 'Scanning…'
+                    : 'Scan Profiles',
+                icon: Icons.refresh_rounded,
+                variant: SettingsButtonVariant.secondary,
+                compact: true,
+                loading: browser.isDiscoveringProfiles,
+                onTap: browser.isDiscoveringProfiles
+                    ? null
+                    : () => unawaited(browser.discoverBrowserInstallations()),
               ),
-            ],
-
-            const SizedBox(height: 14),
-
-            // 2. Consented Edge & Chrome Profile Import
-            _SectionCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
-                    children: [
-                      Text(
-                        'EDGE & CHROME PROFILE IMPORT (CONSENT REQUIRED)',
-                        style: PolyglotTypography.monoBadge(
-                          colors.textMuted,
-                          size: 10,
-                        ),
-                      ),
-                      const Spacer(),
-                      _PillButton(
-                        label: browser.isDiscoveringProfiles
-                            ? 'Scanning…'
-                            : 'Scan Profiles',
-                        icon: Icons.refresh_rounded,
-                        onTap: browser.isDiscoveringProfiles
-                            ? null
-                            : browser.discoverBrowserInstallations,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  _ToggleRow(
-                    title: 'I explicitly consent to import local Edge / Chrome profiles',
+                  SettingsToggleRow(
+                    title: 'Grant consent to read local Edge / Chrome profiles',
                     subtitle:
-                        'Reads profile metadata, Bookmarks JSON, and a safe read-only History snapshot. Never decrypts raw disk cookies.',
+                        'Allows one-click import of Bookmarks JSON and a read-only History snapshot. Turning this off clears imported data immediately.',
                     value: settings.browserImportConsentGranted,
                     onChanged: (v) async {
                       if (v) {
@@ -353,236 +349,74 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                     },
                   ),
                   if (browser.lastImport != null) ...[
-                    const SizedBox(height: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: colors.statusOk.withValues(alpha: 0.11),
-                        borderRadius: BorderRadius.circular(7),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            PolyglotIcons.check,
-                            size: 13,
-                            color: colors.statusOk,
-                          ),
-                          const SizedBox(width: 7),
-                          Expanded(
-                            child: Text(
-                              'Imported ${browser.importedBookmarks.length} bookmarks · '
-                              '${browser.importedHistory.length} history entries from '
-                              '${browser.lastImport!.profile.browser.displayName} '
-                              '(${browser.lastImport!.profile.displayName})',
-                              style: PolyglotTypography.uiLabel(
-                                colors.textPrimary,
-                                size: 11.5,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
+                    const SizedBox(height: 10),
+                    SettingsNoticeBanner(
+                      tone: SettingsTone.success,
+                      icon: PolyglotIcons.check,
+                      message:
+                          'Imported ${browser.importedBookmarks.length} bookmarks · ${browser.importedHistory.length} history entries from ${browser.lastImport!.profile.browser.displayName} (${browser.lastImport!.profile.displayName}).',
                     ),
                   ],
-                  const SizedBox(height: 10),
+                  const SettingsCardDivider(),
                   if (browser.installations.isEmpty)
                     Text(
-                      'No local Microsoft Edge or Google Chrome profiles detected yet.',
+                      'No Microsoft Edge or Google Chrome installations were detected on this machine.',
                       style: PolyglotTypography.uiLabel(
                         colors.textMuted,
                         size: 11.5,
+                        weight: FontWeight.w400,
                       ),
                     )
                   else
-                    for (final inst in browser.installations) ...[
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Row(
-                              children: [
-                                Text(
-                                  inst.browser.displayName,
-                                  style: PolyglotTypography.uiLabel(
-                                    colors.textPrimary,
-                                    size: 12.5,
-                                    weight: FontWeight.w600,
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                if (inst.appBoundEncryptionDetected)
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: (isDark
-                                              ? const Color(0xFFF59E0B)
-                                              : const Color(0xFFD97706))
-                                          .withValues(alpha: 0.14),
-                                      borderRadius: BorderRadius.circular(4),
-                                    ),
-                                    child: Text(
-                                      'ABE v20 protected cookies',
-                                      style: PolyglotTypography.monoBadge(
-                                        isDark
-                                            ? const Color(0xFFF59E0B)
-                                            : const Color(0xFFD97706),
-                                        size: 9,
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                            const SizedBox(height: 6),
-                            if (inst.profiles.isEmpty)
-                              Text(
-                                'Executable found; no user profiles discovered in ${inst.userDataDir}.',
-                                style: PolyglotTypography.uiLabel(
-                                  colors.textMuted,
-                                  size: 11,
-                                ),
-                              )
-                            else
-                              for (final prof in inst.profiles.take(4))
-                                Container(
-                                  margin: const EdgeInsets.only(bottom: 6),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 8,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: colors.bgCanvas,
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(
-                                      color: colors.borderSubtle,
-                                    ),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              prof.userEmail != null
-                                                  ? '${prof.displayName} · ${prof.userEmail}'
-                                                  : prof.displayName,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: PolyglotTypography.uiLabel(
-                                                colors.textPrimary,
-                                                size: 12,
-                                                weight: FontWeight.w500,
-                                              ),
-                                            ),
-                                            Text(
-                                              '${prof.profileDirName} · '
-                                              '${prof.hasBookmarks ? 'Bookmarks' : 'No bookmarks'} · '
-                                              '${prof.hasHistory ? 'History' : 'No history'}',
-                                              style: PolyglotTypography.mono(
-                                                colors.textMuted,
-                                                size: 10,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      _PillButton(
-                                        label: browser.isImporting
-                                            ? 'Importing…'
-                                            : 'Import',
-                                        icon: Icons.download_rounded,
-                                        primary:
-                                            settings.browserImportConsentGranted,
-                                        onTap:
-                                            settings.browserImportConsentGranted &&
-                                                !browser.isImporting
-                                            ? () => _importProfile(prof)
-                                            : null,
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                          ],
-                        ),
+                    for (var idx = 0; idx < browser.installations.length; idx++)
+                      _buildInstallationGroup(
+                        colors: colors,
+                        installation: browser.installations[idx],
+                        browser: browser,
+                        consentGranted: settings.browserImportConsentGranted,
+                        isLast: idx == browser.installations.length - 1,
                       ),
-                    ],
                 ],
               ),
             ),
 
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
 
-            // 3. Sanctioned Live Auth Reuse (CDP + MV3 Companion Extension)
-            _SectionCard(
+            // 3. Advanced: Live Edge / Chrome CDP Auth Reuse
+            SettingsSectionCard(
+              eyebrow: 'ADVANCED · LIVE SESSION BRIDGE',
+              title: 'Reuse Live Edge or Chrome Logins (CDP)',
+              description:
+                  'Already logged in on Edge or Chrome? Attach to a user-approved localhost DevTools port so Polyglot can reuse those active logins without signing in again.',
+              trailing: SettingsToggleSwitch(
+                value: settings.cdpAttachEnabled,
+                onChanged: (v) =>
+                    unawaited(widget.settingsService.setCdpAttachEnabled(v)),
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(
-                    'LIVE EDGE / CHROME AUTH REUSE (SANCTIONED)',
-                    style: PolyglotTypography.monoBadge(
-                      colors.textMuted,
-                      size: 10,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Modern Windows Chrome 127+ and Edge 130+ lock disk cookies with App-Bound Encryption (v20). '
-                    'Reuse live logins safely via Chrome chrome://inspect/#remote-debugging, a dedicated Edge/Chrome CDP debug profile, '
-                    'or the bundled MV3 Companion Extension (extensions/polyglot-browser-bridge).',
-                    style: PolyglotTypography.uiLabel(
-                      colors.textMuted,
-                      size: 11.5,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  _ToggleRow(
-                    title: 'Attach to localhost Edge / Chrome CDP session',
-                    subtitle:
-                        'Reads scoped session cookies from your user-approved localhost DevTools port',
-                    value: settings.cdpAttachEnabled,
-                    onChanged: widget.settingsService.setCdpAttachEnabled,
-                  ),
-                  const SizedBox(height: 8),
                   Row(
                     children: [
                       Expanded(
-                        child: TextField(
+                        child: SettingsTextField(
                           controller: _cdpUrlController,
-                          style: PolyglotTypography.mono(
-                            colors.textPrimary,
-                            size: 11.5,
+                          mono: true,
+                          leadingIcon: Icons.cable_rounded,
+                          hintText: 'http://127.0.0.1:9222',
+                          onSubmitted: (v) => unawaited(
+                            widget.settingsService.setCdpEndpointUrl(v),
                           ),
-                          decoration: InputDecoration(
-                            isDense: true,
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 8,
-                            ),
-                            hintText: 'http://127.0.0.1:9222',
-                            filled: true,
-                            fillColor: colors.bgCanvas,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(7),
-                              borderSide: BorderSide(color: colors.borderSubtle),
-                            ),
-                          ),
-                          onSubmitted: (v) =>
-                              widget.settingsService.setCdpEndpointUrl(v),
                         ),
                       ),
                       const SizedBox(width: 8),
-                      _PillButton(
-                        label: browser.isProbingCdp ? 'Testing…' : 'Test CDP',
-                        icon: Icons.cable_rounded,
+                      SettingsButton(
+                        label: browser.isProbingCdp
+                            ? 'Testing…'
+                            : 'Test Connection',
+                        icon: Icons.bolt_rounded,
+                        variant: SettingsButtonVariant.secondary,
+                        loading: browser.isProbingCdp,
                         onTap: browser.isProbingCdp
                             ? null
                             : () async {
@@ -597,39 +431,49 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                     ],
                   ),
                   if (cdpProbe != null) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      cdpProbe.connected
-                          ? 'Connected: ${cdpProbe.browserVersion ?? 'Chromium CDP'} (${cdpProbe.pages.length} open tabs)'
-                          : (cdpProbe.error ?? 'Not connected'),
-                      style: PolyglotTypography.mono(
-                        cdpProbe.connected ? colors.statusOk : colors.textMuted,
-                        size: 10.5,
-                      ),
+                    const SizedBox(height: 10),
+                    SettingsNoticeBanner(
+                      tone: cdpProbe.connected
+                          ? SettingsTone.success
+                          : SettingsTone.warning,
+                      message: cdpProbe.connected
+                          ? 'Connected to ${cdpProbe.browserVersion ?? 'Chromium CDP'} (${cdpProbe.pages.length} open tabs).'
+                          : (cdpProbe.error ??
+                                'Could not reach localhost CDP endpoint. Launch a debug profile below or enable remote debugging in Chrome.'),
                     ),
                   ],
                   const SizedBox(height: 10),
                   Wrap(
                     spacing: 8,
-                    runSpacing: 6,
+                    runSpacing: 8,
                     children: [
-                      _PillButton(
-                        label: 'Launch Edge Debug Profile',
+                      SettingsButton(
+                        label: 'Launch Edge Debug',
                         icon: Icons.launch_rounded,
-                        onTap: () => browser.launchDebugBrowserProfile(
-                          ChromiumBrowserKind.edge,
+                        variant: SettingsButtonVariant.secondary,
+                        compact: true,
+                        onTap: () => unawaited(
+                          browser.launchDebugBrowserProfile(
+                            ChromiumBrowserKind.edge,
+                          ),
                         ),
                       ),
-                      _PillButton(
-                        label: 'Launch Chrome Debug Profile',
+                      SettingsButton(
+                        label: 'Launch Chrome Debug',
                         icon: Icons.launch_rounded,
-                        onTap: () => browser.launchDebugBrowserProfile(
-                          ChromiumBrowserKind.chrome,
+                        variant: SettingsButtonVariant.secondary,
+                        compact: true,
+                        onTap: () => unawaited(
+                          browser.launchDebugBrowserProfile(
+                            ChromiumBrowserKind.chrome,
+                          ),
                         ),
                       ),
-                      _PillButton(
+                      SettingsButton(
                         label: 'Copy chrome://inspect URL',
                         icon: PolyglotIcons.copy,
+                        variant: SettingsButtonVariant.quiet,
+                        compact: true,
                         onTap: () async {
                           await Clipboard.setData(
                             const ClipboardData(
@@ -638,8 +482,9 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                           );
                           if (!mounted) return;
                           setState(() {
+                            _statusTone = SettingsTone.accent;
                             _statusNotice =
-                                'Copied chrome://inspect/#remote-debugging — paste in Chrome to enable native consented remote debugging.';
+                                'Copied chrome://inspect/#remote-debugging — open it in Chrome to enable consented remote debugging.';
                           });
                         },
                       ),
@@ -653,121 +498,114 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
       },
     );
   }
-}
 
-final class _SectionCard extends StatelessWidget {
-  const _SectionCard({required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: colors.bgElevated,
-        borderRadius: BorderRadius.circular(11),
-      ),
-      child: child,
-    );
-  }
-}
-
-final class _ToggleRow extends StatelessWidget {
-  const _ToggleRow({
-    required this.title,
-    required this.subtitle,
-    required this.value,
-    required this.onChanged,
-  });
-
-  final String title;
-  final String subtitle;
-  final bool value;
-  final ValueChanged<bool> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _buildInstallationGroup({
+    required PolyglotColors colors,
+    required ChromiumBrowserInstallation installation,
+    required BuiltInBrowserService browser,
+    required bool consentGranted,
+    required bool isLast,
+  }) {
+    return Padding(
+      padding: EdgeInsets.only(bottom: isLast ? 0 : 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
             children: [
               Text(
-                title,
+                installation.browser.displayName,
                 style: PolyglotTypography.uiLabel(
                   colors.textPrimary,
                   size: 12.5,
-                  weight: FontWeight.w500,
+                  weight: FontWeight.w600,
                 ),
               ),
-              Text(
-                subtitle,
-                style: PolyglotTypography.uiLabel(colors.textMuted, size: 11),
-              ),
+              if (installation.appBoundEncryptionDetected) ...[
+                const SizedBox(width: 8),
+                const SettingsStatusBadge(
+                  label: 'ABE v20 COOKIES PROTECTED',
+                  tone: SettingsTone.warning,
+                ),
+              ],
             ],
           ),
-        ),
-        const SizedBox(width: 8),
-        Switch(value: value, onChanged: onChanged),
-      ],
-    );
-  }
-}
-
-final class _PillButton extends StatelessWidget {
-  const _PillButton({
-    required this.label,
-    required this.icon,
-    this.onTap,
-    this.primary = false,
-  });
-
-  final String label;
-  final IconData icon;
-  final VoidCallback? onTap;
-  final bool primary;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    final enabled = onTap != null;
-    return Opacity(
-      opacity: enabled ? 1.0 : 0.45,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(7),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6.5),
-          decoration: BoxDecoration(
-            color: primary ? colors.accentPrimary : colors.bgCanvas,
-            borderRadius: BorderRadius.circular(7),
-            border: primary ? null : Border.all(color: colors.borderSubtle),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                icon,
-                size: 13,
-                color: primary ? Colors.white : colors.textSecondary,
+          const SizedBox(height: 7),
+          if (installation.profiles.isEmpty)
+            Text(
+              'Installed, but no user profiles were found in ${installation.userDataDir}.',
+              style: PolyglotTypography.uiLabel(
+                colors.textMuted,
+                size: 11,
+                weight: FontWeight.w400,
               ),
-              const SizedBox(width: 5),
-              Text(
-                label,
-                style: PolyglotTypography.uiLabel(
-                  primary ? Colors.white : colors.textPrimary,
-                  size: 11.5,
-                  weight: primary ? FontWeight.w600 : FontWeight.w500,
+            )
+          else
+            for (final prof in installation.profiles.take(4))
+              Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 11,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: colors.bgCanvas,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: colors.borderSubtle.withValues(alpha: 0.7),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            prof.userEmail != null
+                                ? '${prof.displayName} · ${prof.userEmail}'
+                                : prof.displayName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: PolyglotTypography.uiLabel(
+                              colors.textPrimary,
+                              size: 12,
+                              weight: FontWeight.w500,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '${prof.profileDirName} · '
+                            '${prof.hasBookmarks ? 'Bookmarks available' : 'No bookmarks'} · '
+                            '${prof.hasHistory ? 'History available' : 'No history'}',
+                            style: PolyglotTypography.mono(
+                              colors.textMuted,
+                              size: 10,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    SettingsButton(
+                      label: browser.isImporting ? 'Importing…' : 'Import',
+                      icon: Icons.download_rounded,
+                      variant: consentGranted
+                          ? SettingsButtonVariant.primary
+                          : SettingsButtonVariant.secondary,
+                      compact: true,
+                      loading: browser.isImporting,
+                      tooltip: consentGranted
+                          ? 'Import bookmarks and read-only history from ${prof.displayName}'
+                          : 'Turn on the consent toggle above before importing',
+                      onTap: consentGranted && !browser.isImporting
+                          ? () => unawaited(_importProfile(prof))
+                          : null,
+                    ),
+                  ],
                 ),
               ),
-            ],
-          ),
-        ),
+        ],
       ),
     );
   }

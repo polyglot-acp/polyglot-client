@@ -26,6 +26,9 @@ class FlutterWindow : public Win32Window {
 
  private:
   void RegisterHostChannel();
+  void ShowCuOverlay(uint32_t argb);
+  void HideCuOverlay();
+  void DestroyCuOverlay();
 
   // The project to run.
   flutter::DartProject project_;
@@ -37,6 +40,11 @@ class FlutterWindow : public Win32Window {
   // the isolated child-process Quick-Prompt coordinator (no second engine here).
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       quick_prompt_host_channel_;
+
+  // Zero-idle-CPU native click-through screen border overlay channel (`M4-K`).
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      cu_overlay_channel_;
+  HWND cu_overlay_hwnd_ = nullptr;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

@@ -8,10 +8,13 @@ import 'package:polyglot/infra/app_paths.dart';
 import 'package:polyglot/infra/cdp_browser_bridge.dart';
 import 'package:polyglot/infra/chromium_profile_importer.dart';
 import 'package:polyglot/infra/computer_use_engine.dart';
+import 'package:polyglot/infra/computer_use_safety.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/polyglot_browser_mcp_server.dart';
 import 'package:polyglot/infra/polyglot_cu_mcp_server.dart';
 import 'package:polyglot/infra/process_runner.dart';
+import 'package:polyglot/infra/quick_prompt_bridge.dart';
+import 'package:polyglot/infra/quick_prompt_hotkey.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/built_in_browser_service.dart';
 import 'package:polyglot/services/computer_use_service.dart';
@@ -21,6 +24,7 @@ import 'package:polyglot/services/web_chip_live_service.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/design/web_chip_presets.dart';
 import 'package:polyglot/ui/design/web_chip_site_theme.dart';
+import 'package:polyglot/ui/features/quick_prompt/quick_prompt_panel_app.dart';
 import 'package:polyglot/ui/features/settings/browser_settings_tab.dart';
 import 'package:polyglot/ui/features/settings/computer_use_settings_tab.dart';
 import 'package:polyglot/ui/features/transcript/markdown_view.dart';
@@ -133,6 +137,64 @@ final class _FakeWindowHandle implements BuiltInBrowserWindowHandle {
 
   @override
   void removeNavigationListener(VoidCallback listener) {}
+}
+
+final class _FakeOverlayBridge implements ComputerUseOverlayBridge {
+  int showCalls = 0;
+  int hideCalls = 0;
+  bool visible = false;
+
+  @override
+  Future<void> show({int colorArgb = 0xFFF06428}) async {
+    showCalls++;
+    visible = true;
+  }
+
+  @override
+  Future<void> hide() async {
+    hideCalls++;
+    visible = false;
+  }
+}
+
+final class _FakeGlobalHotkeyBackend implements GlobalHotkeyBackend {
+  int _nextId = 1;
+  final Map<int, String> activeShortcuts = {};
+  final Map<int, void Function(int)> listeners = {};
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  bool isValidAccelerator(String accelerator) => accelerator.isNotEmpty;
+
+  @override
+  int? registerGlobal(String accelerator, {required String description}) {
+    final id = _nextId++;
+    activeShortcuts[id] = accelerator;
+    return id;
+  }
+
+  @override
+  bool unregisterById(int shortcutId) => activeShortcuts.remove(shortcutId) != null;
+
+  @override
+  int? addActivatedListener(void Function(int shortcutId) onActivated) {
+    final id = _nextId++;
+    listeners[id] = onActivated;
+    return id;
+  }
+
+  @override
+  void removeListener(int listenerId) => listeners.remove(listenerId);
+
+  void fireActive() {
+    for (final id in activeShortcuts.keys.toList()) {
+      for (final cb in listeners.values.toList()) {
+        cb(id);
+      }
+    }
+  }
 }
 
 final class _PassthroughHttpOverrides extends HttpOverrides {}
@@ -543,7 +605,8 @@ void main() {
                     padding: EdgeInsets.all(24),
                     child: PolyglotMarkdownView(
                       data:
-                          'Inspect https://pub.dev/packages/desktop_webview_window for details.',
+                          'Inspect https://pub.dev/packages/desktop_webview_window '
+                          'or titled [desktop_webview_window docs](https://pub.dev/packages/desktop_webview_window).',
                     ),
                   ),
                 ),
@@ -553,9 +616,24 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.text('desktop_webview_window'));
+        // Progressive disclosure: collapsed by default!
+        expect(
+          find.byKey(const ValueKey<String>('web-chip-interactive-card')),
+          findsNothing,
+        );
+
+        // Tap raw URL chip -> expands full site-native card INLINE below prose!
+        await tester.tap(find.text('desktop_webview_window').first);
         await tester.pumpAndSettle();
 
+        expect(
+          find.byKey(
+            const ValueKey<String>(
+              'inline-web-chip-card:https://pub.dev/packages/desktop_webview_window',
+            ),
+          ),
+          findsOneWidget,
+        );
         expect(
           find.byKey(const ValueKey<String>('web-chip-interactive-card')),
           findsOneWidget,
@@ -572,6 +650,71 @@ void main() {
         expect(find.text('pub add'), findsOneWidget);
         expect(find.text('Changelog'), findsOneWidget);
         expect(find.text('API Docs'), findsOneWidget);
+
+        // Tap collapse button -> collapses cleanly back to compact chips!
+        await tester.tap(find.byTooltip('Collapse card'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('web-chip-interactive-card')),
+          findsNothing,
+        );
+
+        // Tap trailing domain badge on titled Markdown link -> expands inline too!
+        await tester.tap(find.text('pub.dev · desktop_webview_window'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('web-chip-interactive-card')),
+          findsOneWidget,
+        );
+
+        // Regression check: >90% additions GitHub PR diff (+1193 / -60) must
+        // render cleanly without int.clamp lowerLimit > upperLimit crash.
+        final prLive = WebChipLiveService(
+          browserService: browserService,
+          settingsService: settingsService,
+          processRunner: _FakeProcessRunner(
+            (_, _) async => CommandOutput(
+              exitCode: 0,
+              stdout: jsonEncode(<String, Object?>{
+                'title': 'Heavy additions PR',
+                'state': 'open',
+                'additions': 1193,
+                'deletions': 60,
+                'changed_files': 12,
+                'user': <String, Object?>{'login': 'eicc27'},
+              }),
+              stderr: '',
+            ),
+            executables: const {'gh': '/usr/bin/gh'},
+          ),
+        );
+        addTearDown(prLive.dispose);
+        await tester.pumpWidget(
+          WebChipRegistryScope(
+            registry: registry,
+            child: WebChipLiveScope(
+              liveService: prLive,
+              browserService: browserService,
+              settingsService: settingsService,
+              child: MaterialApp(
+                theme: buildPolyglotTheme(
+                  brightness: Brightness.dark,
+                  accentId: 'orbit',
+                ),
+                home: const Scaffold(
+                  body: PolyglotMarkdownView(
+                    data: 'Check https://github.com/eicc27/polyglot/pull/13',
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('eicc27/polyglot#13'));
+        await tester.pumpAndSettle();
+        expect(find.text('+1193'), findsOneWidget);
+        expect(find.text('-60'), findsOneWidget);
 
         // Verify site-contextual hot paths across GitHub, GitLab, Linear, Figma, arXiv.
         final ghPrActions = WebChipSiteActionsRegistry.shared.resolve(
@@ -978,6 +1121,134 @@ void main() {
       },
     );
 
+    test(
+      'dispatches Windows click/drag/type to installed Tier-2 uiAccess helper, arms/disarms overlay & global kill-switch hotkey, and auto-pauses on physical mouse takeover',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_cu_safety_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final fakeHelper = File(p.join(tmp.path, 'polyglot-cu-helper.exe'))
+          ..writeAsStringSync('stub');
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        await settingsService.setComputerUseEnabled(true);
+
+        final overlay = _FakeOverlayBridge();
+        final hotkeys = _FakeGlobalHotkeyBackend();
+        final calls = <(String exe, List<String> args)>[];
+        var cursorOut = '100,200';
+        var sawArmedDuringAction = false;
+        var sawOverlayDuringAction = false;
+
+        late ComputerUseService cuService;
+        final runner = _FakeProcessRunner((exe, args) async {
+          calls.add((exe, args));
+          if (args.contains('--cursor')) {
+            return CommandOutput(exitCode: 0, stdout: cursorOut, stderr: '');
+          }
+          if (args.contains('--click') ||
+              args.contains('--drag') ||
+              args.contains('--type-b64')) {
+            sawArmedDuringAction = hotkeys.activeShortcuts.isNotEmpty;
+            sawOverlayDuringAction = overlay.visible;
+          }
+          return const CommandOutput(exitCode: 0, stdout: '', stderr: '');
+        });
+
+        cuService = ComputerUseService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmp.path),
+          engine: ComputerUseEngine(
+            processRunner: runner,
+            platformOverride: 'windows',
+            windowsHelperPathOverride: fakeHelper.path,
+          ),
+          overlayBridge: overlay,
+          killSwitchHotkeyBackend: hotkeys,
+          isMacOverride: false,
+        );
+        addTearDown(cuService.dispose);
+
+        // Idle: 0 shortcuts registered, overlay hidden!
+        expect(cuService.hasElevatedWindowsHelper, isTrue);
+        expect(hotkeys.activeShortcuts, isEmpty);
+        expect(overlay.visible, isFalse);
+
+        // 1. Click dispatches directly to polyglot-cu-helper.exe with --right --double
+        final clickRes = await cuService.mcpClick(
+          x: 100,
+          y: 200,
+          button: 'right',
+          doubleClick: true,
+        );
+        expect(clickRes['ok'], isTrue);
+        expect(calls.last.$1, fakeHelper.path);
+        expect(calls.last.$2, ['--click', '100', '200', '--right', '--double']);
+        expect(sawArmedDuringAction, isTrue);
+        expect(sawOverlayDuringAction, isTrue);
+        // After completion: disarmed & hidden (0% idle overhead)
+        expect(hotkeys.activeShortcuts, isEmpty);
+        expect(overlay.visible, isFalse);
+
+        // 2. Drag dispatches to --drag (cursor still near 100,200 so no takeover)
+        final dragRes = await cuService.mcpDrag(
+          fromX: 100,
+          fromY: 200,
+          toX: 300,
+          toY: 400,
+        );
+        expect(dragRes['ok'], isTrue);
+        expect(calls.last.$1, fakeHelper.path);
+        expect(calls.last.$2, ['--drag', '100', '200', '300', '400']);
+
+        // 3. Type dispatches to --type-b64 with UTF-8 base64 payload (CJK safe)
+        final typeRes = await cuService.mcpTypeText('你好 Polyglot');
+        expect(typeRes['ok'], isTrue);
+        expect(calls.last.$1, fakeHelper.path);
+        expect(calls.last.$2.first, '--type-b64');
+        expect(
+          utf8.decode(base64Decode(calls.last.$2[1])),
+          '你好 Polyglot',
+        );
+
+        // 4. Physical mouse movement far away from (300, 400) auto-pauses next click!
+        cursorOut = '950,700';
+        final takeoverRes = await cuService.mcpClick(x: 310, y: 410);
+        expect(takeoverRes['ok'], isFalse);
+        expect(cuService.runState, ComputerUseRunState.pausedByUser);
+        expect(takeoverRes['error'], contains('physical user mouse movement'));
+
+        // Resume & verify global hotkey callback triggers emergencyStop while active
+        cuService.clearStopAndResume();
+        expect(cuService.runState, ComputerUseRunState.idle);
+        final hotkeyRunner = _FakeProcessRunner((exe, args) async {
+          if (args.contains('--type-b64')) {
+            hotkeys.fireActive();
+          }
+          return const CommandOutput(exitCode: 0, stdout: '', stderr: '');
+        });
+        final cuHotkeySvc = ComputerUseService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmp.path),
+          engine: ComputerUseEngine(
+            processRunner: hotkeyRunner,
+            platformOverride: 'windows',
+            windowsHelperPathOverride: fakeHelper.path,
+          ),
+          overlayBridge: overlay,
+          killSwitchHotkeyBackend: hotkeys,
+          isMacOverride: false,
+        );
+        addTearDown(cuHotkeySvc.dispose);
+        await cuHotkeySvc.mcpTypeText('trigger');
+        expect(cuHotkeySvc.runState, ComputerUseRunState.emergencyStopped);
+        expect(hotkeys.activeShortcuts, isEmpty);
+        expect(overlay.visible, isFalse);
+      },
+    );
+
     test('AppSettings round-trips all M4-I Ph2 / M4-J / M4-K fields in JSON', () {
       const original = AppSettings(
         interactiveWebChipsEnabled: false,
@@ -1081,10 +1352,42 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Polyglot Built-in Browser'), findsOneWidget);
+      expect(find.text('Polyglot Desktop Browser'), findsOneWidget);
       expect(find.text('Cross-Platform Computer Use'), findsOneWidget);
       expect(find.text('Windows UI Automation (UIA)'), findsOneWidget);
-      expect(find.text('Emergency Kill-Switch'), findsOneWidget);
+      expect(find.text('Emergency Stop'), findsOneWidget);
+      expect(find.byType(Switch), findsNothing);
+    });
+
+    testWidgets('QuickPromptPanelApp renders compact (168px) and expanded views cleanly', (
+      tester,
+    ) async {
+      expect(QuickPromptStatePayload.compactHeight, 168.0);
+      await tester.pumpWidget(
+        const SizedBox(
+          width: QuickPromptStatePayload.defaultWidth,
+          height: QuickPromptStatePayload.compactHeight,
+          child: QuickPromptPanelApp(
+            initialDraftText: 'Check PR #12 status',
+            initialState: QuickPromptStatePayload(
+              isDark: true,
+              accentId: 'supernova',
+              localeCode: 'en',
+              selectedAgentId: 'antigravity',
+              agents: [
+                QuickPromptAgentItem(id: 'antigravity', name: 'Antigravity'),
+                QuickPromptAgentItem(id: 'codex', name: 'Codex'),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Antigravity'), findsOneWidget);
+      expect(find.text('Send'), findsOneWidget);
+      expect(find.text('Enter'), findsOneWidget);
+      expect(find.text('Esc'), findsOneWidget);
     });
   });
 }

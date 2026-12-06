@@ -9,9 +9,11 @@ import '../../../services/app_settings.dart';
 import '../../../services/computer_use_service.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
+import '../../design/primitives.dart';
+import 'settings_primitives.dart';
 
-/// Settings tab & Guided OS Permission / Elevated-Access Wizard for
-/// Cross-Platform Computer Use (`M4-K`) on Windows and macOS.
+/// Settings tab & Guided OS Permission / Safety Controls for Cross-Platform
+/// Computer Use (`M4-K`) on Windows and macOS.
 final class ComputerUseSettingsTab extends StatefulWidget {
   const ComputerUseSettingsTab({
     super.key,
@@ -30,6 +32,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
   final TextEditingController _blockedAppController = TextEditingController();
   bool _showWindowsScriptPreview = false;
   String? _notice;
+  SettingsTone _noticeTone = SettingsTone.accent;
 
   @override
   void initState() {
@@ -56,8 +59,9 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
       if (!mounted) return;
       setState(() {
         _showWindowsScriptPreview = true;
+        _noticeTone = SettingsTone.success;
         _notice =
-            'Generated auditable script at $scriptPath and copied elevated PowerShell command to clipboard.';
+            'Saved script to $scriptPath and copied the elevated PowerShell command. Run it once in an Administrator terminal to install Tier-2 uiAccess support.';
       });
       return;
     }
@@ -69,7 +73,8 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
       await Clipboard.setData(const ClipboardData(text: guide));
       if (!mounted) return;
       setState(() {
-        _notice = 'Copied macOS personal Keychain signing guide to clipboard.';
+        _noticeTone = SettingsTone.accent;
+        _notice = 'Copied macOS personal Keychain signing steps to clipboard.';
       });
       return;
     }
@@ -92,208 +97,240 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final isDark = context.isDark;
-    final warnColor = isDark
-        ? const Color(0xFFF59E0B)
-        : const Color(0xFFD97706);
+    final cu = widget.computerUseService;
 
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        widget.settingsService,
-        widget.computerUseService,
-      ]),
+      listenable: Listenable.merge([widget.settingsService, cu]),
       builder: (context, _) {
         final settings = widget.settingsService.settings;
-        final cu = widget.computerUseService;
         final report = cu.readiness;
         final isWindowsPlatform =
             report?.platformLabel.toLowerCase().contains('windows') ??
             Platform.isWindows;
+        final isElevatedSelected =
+            settings.computerUseTier == ComputerUseTier.elevated;
+
+        final safetyTone = cu.isEmergencyStopped
+            ? SettingsTone.danger
+            : cu.runState == ComputerUseRunState.pausedByUser
+            ? SettingsTone.warning
+            : SettingsTone.success;
+        final safetyLabel = cu.isEmergencyStopped
+            ? 'HALTED BY KILL-SWITCH'
+            : switch (cu.runState) {
+                ComputerUseRunState.idle => 'READY · STANDBY',
+                ComputerUseRunState.active => 'ACTIVE RUN',
+                ComputerUseRunState.pausedByUser => 'PAUSED BY USER',
+                ComputerUseRunState.emergencyStopped => 'HALTED',
+              };
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            // 1. Master Controls, Tier Selector & Safety Kill-Switch
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: colors.bgElevated,
-                borderRadius: BorderRadius.circular(11),
+            if (_notice != null) ...[
+              SettingsNoticeBanner(
+                message: _notice!,
+                tone: _noticeTone,
+                onDismiss: () => setState(() => _notice = null),
+              ),
+              const SizedBox(height: 14),
+            ],
+
+            // 1. Desktop Control & Privilege Tier
+            SettingsSectionCard(
+              eyebrow: 'DESKTOP AUTOMATION',
+              title: 'Cross-Platform Computer Use',
+              description:
+                  'Inspect visible desktop windows and perform clicks, drags, or typing using native OS accessibility trees with screenshot fallback.',
+              trailing: SettingsToggleSwitch(
+                value: settings.computerUseEnabled,
+                onChanged: (v) => unawaited(
+                  widget.settingsService.setComputerUseEnabled(v),
+                ),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Row(
-                    children: [
-                      Icon(
-                        Icons.desktop_windows_rounded,
-                        size: 17,
-                        color: colors.accentPrimary,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Cross-Platform Computer Use',
-                              style: PolyglotTypography.uiLabel(
-                                colors.textPrimary,
-                                size: 13.5,
-                                weight: FontWeight.w600,
-                              ),
-                            ),
-                            Text(
-                              'Hybrid UI Automation / macOS AX accessibility tree + screenshot fallback with strict safety gates',
-                              style: PolyglotTypography.uiLabel(
-                                colors.textMuted,
-                                size: 11.5,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Switch(
-                        value: settings.computerUseEnabled,
-                        onChanged: widget.settingsService.setComputerUseEnabled,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  // Privilege Tier selector
-                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'OS Privilege Tier',
+                              'Privilege Tier',
                               style: PolyglotTypography.uiLabel(
                                 colors.textPrimary,
                                 size: 12.5,
                                 weight: FontWeight.w500,
                               ),
                             ),
+                            const SizedBox(height: 2),
                             Text(
-                              isWindowsPlatform
-                                  ? 'Standard works instantly with zero UAC; Elevated adds signed uiAccess for Admin windows'
-                                  : 'Standard requires Accessibility + Screen Recording; Elevated adds persistent signing',
+                              'Choose whether automation runs only on regular windows or also Administrator windows.',
                               style: PolyglotTypography.uiLabel(
                                 colors.textMuted,
-                                size: 11,
+                                size: 11.5,
+                                weight: FontWeight.w400,
                               ),
                             ),
                           ],
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.all(3),
-                        decoration: BoxDecoration(
-                          color: colors.bgCanvas,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: colors.borderSubtle),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            for (final tier in ComputerUseTier.values)
-                              GestureDetector(
-                                onTap: () => widget.settingsService
-                                    .setComputerUseTier(tier),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 9,
-                                    vertical: 5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: settings.computerUseTier == tier
-                                        ? colors.bgSubtle
-                                        : Colors.transparent,
-                                    borderRadius: BorderRadius.circular(6),
-                                  ),
-                                  child: Text(
-                                    tier == ComputerUseTier.standard
-                                        ? 'Standard'
-                                        : 'Elevated',
-                                    style: PolyglotTypography.uiLabel(
-                                      settings.computerUseTier == tier
-                                          ? colors.textPrimary
-                                          : colors.textMuted,
-                                      size: 11,
-                                      weight: settings.computerUseTier == tier
-                                          ? FontWeight.w600
-                                          : FontWeight.w400,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                          ],
+                      const SizedBox(width: 12),
+                      SettingsSegmentedControl<ComputerUseTier>(
+                        value: settings.computerUseTier,
+                        items: const [
+                          (ComputerUseTier.standard, 'Standard'),
+                          (ComputerUseTier.elevated, 'Elevated'),
+                        ],
+                        onChanged: (tier) => unawaited(
+                          widget.settingsService.setComputerUseTier(tier),
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 10),
-                  _SwitchRow(
-                    title: 'Expose Computer Use MCP to ACP agents',
+                  const SizedBox(height: 9),
+                  SettingsNoticeBanner(
+                    tone: isElevatedSelected
+                        ? SettingsTone.warning
+                        : SettingsTone.neutral,
+                    icon: isElevatedSelected
+                        ? Icons.admin_panel_settings_outlined
+                        : Icons.verified_outlined,
+                    message: isWindowsPlatform
+                        ? (isElevatedSelected
+                              ? 'Tier 2 (Elevated): Dispatches clicks, drags, and typing through a locally signed uiAccess helper in Program Files so Computer Use can also interact with Admin windows (Task Manager, Admin PowerShell).'
+                              : 'Tier 1 (Standard): Works immediately on normal desktop windows with zero UAC prompts. Windows UIPI blocks input to Administrator windows.')
+                        : (isElevatedSelected
+                              ? 'Tier 2 (Elevated): Sign Polyglot.app with a personal Keychain certificate so macOS Accessibility & Screen Recording permissions persist across updates.'
+                              : 'Tier 1 (Standard): Uses standard macOS Accessibility and Screen Recording permissions granted in System Settings.'),
+                  ),
+                  const SettingsCardDivider(),
+                  SettingsToggleRow(
+                    title: 'Expose Computer Use MCP tools to ACP agents',
                     subtitle:
-                        'Attaches loopback polyglot_computer_use tools only while Computer Use is enabled',
+                        'Attaches local cu_click, cu_drag, cu_type, cu_ui_tree, and cu_screenshot tools only while Computer Use is turned on.',
                     value: settings.computerUseMcpEnabled,
-                    onChanged: widget.settingsService.setComputerUseMcpEnabled,
+                    onChanged: (v) => unawaited(
+                      widget.settingsService.setComputerUseMcpEnabled(v),
+                    ),
                   ),
-                  const SizedBox(height: 6),
-                  _SwitchRow(
-                    title: 'Auto-pause on physical user mouse takeover',
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            // 2. Active Safety Guardrails & Emergency Kill-Switch
+            SettingsSectionCard(
+              eyebrow: 'SAFETY GUARDRAILS',
+              title: 'Instant Stop & User Override',
+              description:
+                  'Safety mechanisms stay at 0% idle overhead and automatically arm the moment an agent starts controlling your screen.',
+              trailing: SettingsStatusBadge(
+                label: safetyLabel,
+                tone: safetyTone,
+                showDot: true,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 11,
+                      vertical: 9,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.bgCanvas,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: colors.borderSubtle.withValues(alpha: 0.7),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.shield_outlined,
+                          size: 15,
+                          color: colors.accentPrimary,
+                        ),
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'OS-global kill-switch & click-through border',
+                                style: PolyglotTypography.uiLabel(
+                                  colors.textPrimary,
+                                  size: 12,
+                                  weight: FontWeight.w500,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'A glowing non-blocking border frames your monitor while active. Press the hotkey from any app to abort immediately.',
+                                style: PolyglotTypography.uiLabel(
+                                  colors.textMuted,
+                                  size: 11,
+                                  weight: FontWeight.w400,
+                                ).copyWith(height: 1.35),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        KbdBadge(
+                          label: cu.killSwitchHotkeyLabel,
+                          highlight: true,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SettingsCardDivider(),
+                  SettingsToggleRow(
+                    title: 'Auto-pause when I move the mouse',
                     subtitle:
-                        'Immediately pauses agent desktop control if you move the mouse or trigger Esc × 2',
+                        'Detects physical cursor movement during an active action and immediately yields control back to you.',
                     value: settings.computerUsePauseOnMouseMove,
-                    onChanged:
-                        widget.settingsService.setComputerUsePauseOnMouseMove,
+                    onChanged: (v) => unawaited(
+                      widget.settingsService.setComputerUsePauseOnMouseMove(v),
+                    ),
                   ),
-                  const SizedBox(height: 10),
-                  // Safety kill-switch bar
+                  const SettingsCardDivider(),
                   Row(
                     children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: (cu.isEmergencyStopped
-                                  ? colors.statusDanger
-                                  : colors.statusOk)
-                              .withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(5),
-                        ),
+                      Expanded(
                         child: Text(
-                          cu.isEmergencyStopped
-                              ? 'HALTED BY KILL-SWITCH'
-                              : 'SAFETY STATE: ${cu.runState.name.toUpperCase()}',
-                          style: PolyglotTypography.monoBadge(
-                            cu.isEmergencyStopped
-                                ? colors.statusDanger
-                                : colors.statusOk,
-                            size: 9.5,
+                          cu.isEmergencyStopped ||
+                                  cu.runState ==
+                                      ComputerUseRunState.pausedByUser
+                              ? 'Computer Use is currently locked. Resume when you are ready to allow agent actions again.'
+                              : 'Stop all active and queued Computer Use actions immediately.',
+                          style: PolyglotTypography.uiLabel(
+                            colors.textMuted,
+                            size: 11.5,
+                            weight: FontWeight.w400,
                           ),
                         ),
                       ),
-                      const Spacer(),
+                      const SizedBox(width: 12),
                       if (cu.isEmergencyStopped ||
                           cu.runState == ComputerUseRunState.pausedByUser)
-                        _SmallBtn(
-                          label: 'Clear Safety Lock',
+                        SettingsButton(
+                          label: 'Clear Lock & Resume',
                           icon: Icons.play_arrow_rounded,
-                          primary: true,
+                          variant: SettingsButtonVariant.primary,
                           onTap: cu.clearStopAndResume,
                         )
                       else
-                        _SmallBtn(
-                          label: 'Emergency Kill-Switch',
+                        SettingsButton(
+                          label: 'Emergency Stop',
                           icon: Icons.stop_circle_outlined,
-                          danger: true,
+                          variant: SettingsButtonVariant.danger,
                           onTap: () => cu.emergencyStop(),
                         ),
                     ],
@@ -302,194 +339,129 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
               ),
             ),
 
-            if (_notice != null) ...[
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 11,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: colors.bgAccentSubtle.withValues(alpha: 0.55),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  _notice!,
-                  style: PolyglotTypography.uiLabel(
-                    colors.textPrimary,
-                    size: 11.5,
+            const SizedBox(height: 16),
+
+            // 3. OS Permission Readiness & Live Self-Test
+            SettingsSectionCard(
+              eyebrow:
+                  'OS READINESS · ${(report?.platformLabel ?? (isWindowsPlatform ? 'Windows' : 'macOS')).toUpperCase()}',
+              title: 'Permissions & Live Self-Test',
+              description:
+                  report?.summary ??
+                  'Check OS accessibility permissions below, then run Self-Test to confirm Polyglot can enumerate non-sensitive desktop windows.',
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SettingsButton(
+                    label: cu.isChecking ? 'Checking…' : 'Re-check',
+                    icon: Icons.refresh_rounded,
+                    variant: SettingsButtonVariant.secondary,
+                    compact: true,
+                    loading: cu.isChecking,
+                    onTap: cu.isChecking
+                        ? null
+                        : () => unawaited(cu.refreshReadiness()),
                   ),
-                ),
-              ),
-            ],
-
-            const SizedBox(height: 14),
-
-            // 2. Guided OS Permission & Elevated-Access Wizard
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: colors.bgElevated,
-                borderRadius: BorderRadius.circular(11),
+                  const SizedBox(width: 6),
+                  SettingsButton(
+                    label: cu.isRunningSelfTest ? 'Testing…' : 'Self-Test',
+                    icon: Icons.fact_check_outlined,
+                    variant: SettingsButtonVariant.primary,
+                    compact: true,
+                    loading: cu.isRunningSelfTest,
+                    onTap: cu.isRunningSelfTest
+                        ? null
+                        : () => unawaited(cu.runSelfTestListWindows()),
+                  ),
+                ],
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'GUIDED OS PERMISSION WIZARD · ${(report?.platformLabel ?? (isWindowsPlatform ? 'Windows' : 'macOS')).toUpperCase()}',
-                          style: PolyglotTypography.monoBadge(
-                            colors.textMuted,
-                            size: 10,
-                          ),
-                        ),
+                  if (report != null)
+                    for (var i = 0; i < report.checks.length; i++)
+                      _buildCheckItem(
+                        context,
+                        colors,
+                        report.checks[i],
+                        isLast: i == report.checks.length - 1,
                       ),
-                      _SmallBtn(
-                        label: cu.isChecking ? 'Checking…' : 'Re-check',
-                        icon: Icons.refresh_rounded,
-                        onTap: cu.isChecking ? null : cu.refreshReadiness,
-                      ),
-                      const SizedBox(width: 6),
-                      _SmallBtn(
-                        label: cu.isRunningSelfTest
-                            ? 'Testing…'
-                            : 'Self-Test Windows',
-                        icon: Icons.fact_check_outlined,
-                        primary: true,
-                        onTap: cu.isRunningSelfTest
-                            ? null
-                            : cu.runSelfTestListWindows,
-                      ),
-                    ],
-                  ),
-                  if (report != null) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      report.summary,
-                      style: PolyglotTypography.uiLabel(
-                        colors.textSecondary,
-                        size: 12,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    for (final item in report.checks)
-                      Container(
-                        margin: const EdgeInsets.only(bottom: 7),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 11,
-                          vertical: 9,
-                        ),
-                        decoration: BoxDecoration(
-                          color: colors.bgCanvas,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: colors.borderSubtle),
-                        ),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.only(top: 1.5),
-                              child: Icon(
-                                switch (item.status) {
-                                  ComputerUseCheckStatus.granted =>
-                                    Icons.check_circle_rounded,
-                                  ComputerUseCheckStatus.needsAction =>
-                                    Icons.warning_amber_rounded,
-                                  ComputerUseCheckStatus.optionalUpgrade =>
-                                    Icons.shield_outlined,
-                                  ComputerUseCheckStatus.unavailable =>
-                                    Icons.block_rounded,
-                                },
-                                size: 15,
-                                color: switch (item.status) {
-                                  ComputerUseCheckStatus.granted =>
-                                    colors.statusOk,
-                                  ComputerUseCheckStatus.needsAction =>
-                                    colors.statusDanger,
-                                  ComputerUseCheckStatus.optionalUpgrade =>
-                                    warnColor,
-                                  ComputerUseCheckStatus.unavailable =>
-                                    colors.textMuted,
-                                },
-                              ),
-                            ),
-                            const SizedBox(width: 9),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    item.title,
-                                    style: PolyglotTypography.uiLabel(
-                                      colors.textPrimary,
-                                      size: 12,
-                                      weight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    item.detail,
-                                    style: PolyglotTypography.uiLabel(
-                                      colors.textMuted,
-                                      size: 11,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            if (item.actionLabel != null) ...[
-                              const SizedBox(width: 8),
-                              _SmallBtn(
-                                label: item.actionLabel!,
-                                icon: Icons.arrow_forward_rounded,
-                                onTap: () => _handleCheckAction(item),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                  ],
-
                   if (isWindowsPlatform) ...[
-                    const SizedBox(height: 4),
+                    const SettingsCardDivider(),
                     Row(
                       children: [
-                        _SmallBtn(
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Windows Tier-2 uiAccess helper script',
+                                style: PolyglotTypography.uiLabel(
+                                  colors.textPrimary,
+                                  size: 12,
+                                  weight: FontWeight.w500,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Auditable PowerShell script that compiles and locally signs polyglot-cu-helper.exe under Program Files.',
+                                style: PolyglotTypography.uiLabel(
+                                  colors.textMuted,
+                                  size: 11,
+                                  weight: FontWeight.w400,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        SettingsButton(
                           label: _showWindowsScriptPreview
-                              ? 'Hide Windows uiAccess Script'
-                              : 'Preview Windows uiAccess Script',
+                              ? 'Hide Script'
+                              : 'Preview Script',
                           icon: Icons.code_rounded,
+                          variant: SettingsButtonVariant.secondary,
+                          compact: true,
                           onTap: () => setState(
                             () => _showWindowsScriptPreview =
                                 !_showWindowsScriptPreview,
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        _SmallBtn(
-                          label: 'Generate & Copy Command',
+                        SettingsButton(
+                          label: 'Generate & Copy Admin Command',
                           icon: PolyglotIcons.copy,
-                          onTap: () => _handleCheckAction(
-                            const ComputerUseCheckItem(
-                              id: 'win_uiaccess',
-                              title: '',
-                              detail: '',
-                              status: ComputerUseCheckStatus.optionalUpgrade,
+                          variant: SettingsButtonVariant.secondary,
+                          compact: true,
+                          onTap: () => unawaited(
+                            _handleCheckAction(
+                              const ComputerUseCheckItem(
+                                id: 'win_uiaccess',
+                                title: '',
+                                detail: '',
+                                status: ComputerUseCheckStatus.optionalUpgrade,
+                              ),
                             ),
                           ),
                         ),
                       ],
                     ),
                     if (_showWindowsScriptPreview) ...[
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 10),
                       Container(
                         constraints: const BoxConstraints(maxHeight: 150),
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
                           color: colors.bgCanvas,
                           borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: colors.borderSubtle),
+                          border: Border.all(
+                            color: colors.borderSubtle.withValues(alpha: 0.75),
+                          ),
                         ),
                         child: SingleChildScrollView(
                           child: SelectableText(
@@ -503,41 +475,35 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                       ),
                     ],
                   ],
-
                   if (cu.lastDiscoveredWindows.isNotEmpty) ...[
-                    const SizedBox(height: 10),
-                    Text(
-                      'LIVE SELF-TEST · ${cu.lastDiscoveredWindows.length} NON-SENSITIVE WINDOWS VISIBLE',
-                      style: PolyglotTypography.monoBadge(
-                        colors.statusOk,
-                        size: 9.5,
-                      ),
+                    const SettingsCardDivider(),
+                    Row(
+                      children: [
+                        Text(
+                          'SELF-TEST RESULT',
+                          style: PolyglotTypography.monoBadge(
+                            colors.textMuted,
+                            size: 10,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        SettingsStatusBadge(
+                          label:
+                              '${cu.lastDiscoveredWindows.length} VISIBLE WINDOWS',
+                          tone: SettingsTone.success,
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 8),
                     Wrap(
                       spacing: 6,
-                      runSpacing: 5,
+                      runSpacing: 6,
                       children: [
                         for (final w in cu.lastDiscoveredWindows.take(8))
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 3,
-                            ),
-                            decoration: BoxDecoration(
-                              color: colors.bgCanvas,
-                              borderRadius: BorderRadius.circular(5),
-                              border: Border.all(color: colors.borderSubtle),
-                            ),
-                            child: Text(
-                              '${w.processName}${w.isElevated ? ' [Admin]' : ''}: ${w.title}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: PolyglotTypography.mono(
-                                colors.textSecondary,
-                                size: 10,
-                              ),
-                            ),
+                          SettingsFilterChip(
+                            label:
+                                '${w.processName}${w.isElevated ? ' [Admin]' : ''}: ${w.title}',
+                            mono: true,
                           ),
                       ],
                     ),
@@ -546,110 +512,65 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
               ),
             ),
 
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
 
-            // 3. Sensitive App Denylist
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: colors.bgElevated,
-                borderRadius: BorderRadius.circular(11),
-              ),
+            // 4. Sensitive Application Denylist
+            SettingsSectionCard(
+              eyebrow: 'PRIVACY BOUNDARY',
+              title: 'Sensitive Application Denylist',
+              description:
+                  'Polyglot automatically hides and blocks all Computer Use input targeting password managers, banking apps, or any process name below.',
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(
-                    'SENSITIVE APPLICATION DENYLIST',
-                    style: PolyglotTypography.monoBadge(
-                      colors.textMuted,
-                      size: 10,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Computer Use automatically filters and refuses input targeting these apps.',
-                    style: PolyglotTypography.uiLabel(
-                      colors.textMuted,
-                      size: 11.5,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final app in settings.computerUseBlockedApps)
-                        Container(
-                          padding: const EdgeInsets.fromLTRB(8, 3, 4, 3),
-                          decoration: BoxDecoration(
-                            color: colors.bgCanvas,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: colors.borderSubtle),
+                  if (settings.computerUseBlockedApps.isEmpty)
+                    Text(
+                      'No blocked applications configured.',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 11.5,
+                        weight: FontWeight.w400,
+                      ),
+                    )
+                  else
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final app in settings.computerUseBlockedApps)
+                          SettingsFilterChip(
+                            label: app,
+                            mono: true,
+                            onRemove: () {
+                              final next = settings.computerUseBlockedApps
+                                  .where((a) => a != app)
+                                  .toList(growable: false);
+                              unawaited(
+                                widget.settingsService
+                                    .setComputerUseBlockedApps(next),
+                              );
+                            },
                           ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                app,
-                                style: PolyglotTypography.mono(
-                                  colors.textPrimary,
-                                  size: 10.5,
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                              InkWell(
-                                onTap: () {
-                                  final next = settings.computerUseBlockedApps
-                                      .where((a) => a != app)
-                                      .toList();
-                                  unawaited(
-                                    widget.settingsService
-                                        .setComputerUseBlockedApps(next),
-                                  );
-                                },
-                                child: Icon(
-                                  PolyglotIcons.close,
-                                  size: 12,
-                                  color: colors.textMuted,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 9),
+                      ],
+                    ),
+                  const SizedBox(height: 10),
                   Row(
                     children: [
                       Expanded(
-                        child: TextField(
+                        child: SettingsTextField(
                           controller: _blockedAppController,
-                          style: PolyglotTypography.uiLabel(
-                            colors.textPrimary,
-                            size: 11.5,
-                          ),
-                          decoration: InputDecoration(
-                            isDense: true,
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 8,
-                            ),
-                            hintText: 'Add app name to block (e.g. Banking)',
-                            filled: true,
-                            fillColor: colors.bgCanvas,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(7),
-                              borderSide: BorderSide(color: colors.borderSubtle),
-                            ),
-                          ),
-                          onSubmitted: (_) => _addBlockedApp(),
+                          hintText:
+                              'Add app or process name (e.g. 1Password, Banking)',
+                          leadingIcon: Icons.block_rounded,
+                          onSubmitted: (_) => unawaited(_addBlockedApp()),
                         ),
                       ),
                       const SizedBox(width: 8),
-                      _SmallBtn(
+                      SettingsButton(
                         label: 'Block App',
                         icon: Icons.add_rounded,
-                        onTap: _addBlockedApp,
+                        variant: SettingsButtonVariant.secondary,
+                        onTap: () => unawaited(_addBlockedApp()),
                       ),
                     ],
                   ),
@@ -661,108 +582,87 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
       },
     );
   }
-}
 
-final class _SwitchRow extends StatelessWidget {
-  const _SwitchRow({
-    required this.title,
-    required this.subtitle,
-    required this.value,
-    required this.onChanged,
-  });
+  Widget _buildCheckItem(
+    BuildContext context,
+    PolyglotColors colors,
+    ComputerUseCheckItem item, {
+    required bool isLast,
+  }) {
+    final isDark = context.isDark;
+    final warnColor = isDark
+        ? const Color(0xFFF59E0B)
+        : const Color(0xFFD97706);
 
-  final String title;
-  final String subtitle;
-  final bool value;
-  final ValueChanged<bool> onChanged;
+    final (IconData icon, Color color) = switch (item.status) {
+      ComputerUseCheckStatus.granted => (
+        Icons.check_circle_rounded,
+        colors.statusOk,
+      ),
+      ComputerUseCheckStatus.needsAction => (
+        Icons.warning_amber_rounded,
+        colors.statusDanger,
+      ),
+      ComputerUseCheckStatus.optionalUpgrade => (
+        Icons.shield_outlined,
+        warnColor,
+      ),
+      ComputerUseCheckStatus.unavailable => (
+        Icons.block_rounded,
+        colors.textMuted,
+      ),
+    };
 
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return Row(
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: PolyglotTypography.uiLabel(
-                  colors.textPrimary,
-                  size: 12.5,
-                  weight: FontWeight.w500,
+    return Container(
+      margin: EdgeInsets.only(bottom: isLast ? 0 : 7),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+      decoration: BoxDecoration(
+        color: colors.bgCanvas,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: colors.borderSubtle.withValues(alpha: 0.7)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Icon(icon, size: 15, color: color),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  item.title,
+                  style: PolyglotTypography.uiLabel(
+                    colors.textPrimary,
+                    size: 12,
+                    weight: FontWeight.w600,
+                  ),
                 ),
-              ),
-              Text(
-                subtitle,
-                style: PolyglotTypography.uiLabel(colors.textMuted, size: 11),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 8),
-        Switch(value: value, onChanged: onChanged),
-      ],
-    );
-  }
-}
-
-final class _SmallBtn extends StatelessWidget {
-  const _SmallBtn({
-    required this.label,
-    required this.icon,
-    this.onTap,
-    this.primary = false,
-    this.danger = false,
-  });
-
-  final String label;
-  final IconData icon;
-  final VoidCallback? onTap;
-  final bool primary;
-  final bool danger;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    final bg = danger
-        ? colors.statusDanger.withValues(alpha: 0.14)
-        : (primary ? colors.accentPrimary : colors.bgCanvas);
-    final fg = danger
-        ? colors.statusDanger
-        : (primary ? Colors.white : colors.textPrimary);
-    return Opacity(
-      opacity: onTap != null ? 1.0 : 0.45,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(7),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(7),
-            border: (primary || danger)
-                ? null
-                : Border.all(color: colors.borderSubtle),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 13, color: fg),
-              const SizedBox(width: 5),
-              Text(
-                label,
-                style: PolyglotTypography.uiLabel(
-                  fg,
-                  size: 11,
-                  weight: (primary || danger)
-                      ? FontWeight.w600
-                      : FontWeight.w500,
+                const SizedBox(height: 2),
+                Text(
+                  item.detail,
+                  style: PolyglotTypography.uiLabel(
+                    colors.textMuted,
+                    size: 11,
+                    weight: FontWeight.w400,
+                  ).copyWith(height: 1.35),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
+          if (item.actionLabel != null) ...[
+            const SizedBox(width: 10),
+            SettingsButton(
+              label: item.actionLabel!,
+              icon: Icons.arrow_forward_rounded,
+              variant: item.status == ComputerUseCheckStatus.needsAction
+                  ? SettingsButtonVariant.primary
+                  : SettingsButtonVariant.secondary,
+              compact: true,
+              onTap: () => unawaited(_handleCheckAction(item)),
+            ),
+          ],
+        ],
       ),
     );
   }

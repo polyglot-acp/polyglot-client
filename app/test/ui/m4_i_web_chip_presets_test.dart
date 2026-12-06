@@ -430,10 +430,12 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('eicc27/polyglot#3'), findsOneWidget);
-        expect(find.text('plugin: github'), findsOneWidget);
+        expect(find.text('PLUGIN: GITHUB'), findsOneWidget);
 
         // Add a custom rule via UI and confirm it registers & persists.
-        await tester.tap(find.text('+ Add rule'));
+        await tester.ensureVisible(find.text('Add Rule'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Add Rule'));
         await tester.pumpAndSettle();
 
         final fields = find.byType(TextField);
@@ -441,9 +443,9 @@ void main() {
         await tester.enterText(fields.at(1), 'Internal Portal');
         await tester.enterText(fields.at(2), 'portal.acme.dev');
         await tester.enterText(fields.at(4), 'Portal');
-        await tester.ensureVisible(find.text('Save custom rule'));
+        await tester.ensureVisible(find.text('Save Custom Rule'));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Save custom rule'));
+        await tester.tap(find.text('Save Custom Rule'));
         await tester.pumpAndSettle();
 
         expect(settingsService.settings.customWebChipRules, hasLength(1));
