@@ -35,6 +35,7 @@ final class ContextPanel extends StatefulWidget {
     required this.activeTab,
     required this.onSelectTab,
     required this.logBuffer,
+    this.buildDiagnosticsBundle,
     this.agentRegistry,
     this.activeSession,
     this.focusedReviewToolCallId,
@@ -60,6 +61,7 @@ final class ContextPanel extends StatefulWidget {
   final ContextPanelTab activeTab;
   final ValueChanged<ContextPanelTab> onSelectTab;
   final LogBuffer logBuffer;
+  final String Function()? buildDiagnosticsBundle;
   final AgentRegistry? agentRegistry;
   final SessionController? activeSession;
   final String? focusedReviewToolCallId;
@@ -703,6 +705,7 @@ final class _ContextPanelState extends State<ContextPanel> {
                   ContextPanelTab.log => LogTab(
                     logBuffer: widget.logBuffer,
                     showHeader: false,
+                    buildDiagnosticsBundle: widget.buildDiagnosticsBundle,
                   ),
                   ContextPanelTab.review => const SizedBox.shrink(),
                 },

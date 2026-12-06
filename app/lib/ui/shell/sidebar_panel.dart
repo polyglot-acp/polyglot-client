@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../agents/agent_profile.dart';
 import '../../agents/agent_registry.dart';
+import '../../infra/polyglot_db.dart';
 import '../../services/command_registry.dart';
 import '../../session/agent_state_event.dart';
 import '../../session/session_controller.dart';
@@ -11,12 +12,14 @@ import '../design/polyglot_icons.dart';
 import '../design/polyglot_theme.dart';
 import '../design/primitives.dart';
 import '../design/provider_icon.dart';
+import '../features/transcript/transcript_search_bar.dart';
 
 /// Collapsible left Sessions sidebar with calm tonal hierarchy:
+/// - Compact cross-session FTS5 search filter with highlighted snippets
 /// - `PINNED`, `TODAY`, `EARLIER` sections (zero SQLite dev strings, no `★`)
 /// - Row 1: status dot ONLY (hollow ring for cold-restored sessions) + title
 /// - Row 2: official provider icon(s) ONLY + relative time (exact model on hover)
-final class SidebarPanel extends StatelessWidget {
+final class SidebarPanel extends StatefulWidget {
   const SidebarPanel({
     super.key,
     required this.isOpen,
@@ -25,6 +28,7 @@ final class SidebarPanel extends StatelessWidget {
     required this.onSelectSession,
     required this.onCloseSession,
     required this.onOpenSettings,
+    this.onSelectSearchHit,
     this.onTogglePinSession,
     this.agentRegistry,
     this.width = expandedWidth,
@@ -40,6 +44,7 @@ final class SidebarPanel extends StatelessWidget {
   final SessionManager sessionManager;
   final VoidCallback onNewSession;
   final ValueChanged<String> onSelectSession;
+  final void Function(TranscriptSearchHit hit, String query)? onSelectSearchHit;
   final ValueChanged<String> onCloseSession;
   final ValueChanged<String>? onTogglePinSession;
   final VoidCallback onOpenSettings;
@@ -49,14 +54,30 @@ final class SidebarPanel extends StatelessWidget {
   final bool elevatedOverlay;
 
   @override
+  State<SidebarPanel> createState() => _SidebarPanelState();
+}
+
+final class _SidebarPanelState extends State<SidebarPanel> {
+  final TextEditingController _searchController = TextEditingController();
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final query = _searchController.text.trim();
     return AnimatedContainer(
-      duration: isResizing ? Duration.zero : PolyglotMotion.normal(context),
+      duration: widget.isResizing
+          ? Duration.zero
+          : PolyglotMotion.normal(context),
       curve: PolyglotMotion.easeOut,
-      width: isOpen ? width : 0,
+      width: widget.isOpen ? widget.width : 0,
       decoration: BoxDecoration(
-        boxShadow: elevatedOverlay && isOpen
+        boxShadow: widget.elevatedOverlay && widget.isOpen
             ? [
                 BoxShadow(
                   color: Colors.black.withValues(alpha: 0.28),
@@ -70,18 +91,18 @@ final class SidebarPanel extends StatelessWidget {
       child: ClipRect(
         child: OverflowBox(
           alignment: Alignment.topRight,
-          minWidth: width,
-          maxWidth: width,
+          minWidth: widget.width,
+          maxWidth: widget.width,
           child: ExcludeFocus(
-            excluding: !isOpen,
+            excluding: !widget.isOpen,
             child: IgnorePointer(
-              ignoring: !isOpen,
+              ignoring: !widget.isOpen,
               child: AnimatedOpacity(
-                opacity: isOpen ? 1.0 : 0.0,
+                opacity: widget.isOpen ? 1.0 : 0.0,
                 duration: PolyglotMotion.fast(context),
                 curve: PolyglotMotion.easeOut,
                 child: Container(
-                  width: width,
+                  width: widget.width,
                   decoration: BoxDecoration(
                     color: colors.bgSubtle,
                     border: Border(
@@ -94,14 +115,26 @@ final class SidebarPanel extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(10, 12, 10, 10),
-                        child: _NewSessionButton(onTap: onNewSession),
+                        padding: const EdgeInsets.fromLTRB(10, 12, 10, 6),
+                        child: _NewSessionButton(onTap: widget.onNewSession),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+                        child: _SidebarSearchField(
+                          controller: _searchController,
+                          hasQuery: query.isNotEmpty,
+                          onChanged: (_) => setState(() {}),
+                          onClear: () {
+                            _searchController.clear();
+                            setState(() {});
+                          },
+                        ),
                       ),
                       Expanded(
                         child: ListenableBuilder(
-                          listenable: sessionManager,
+                          listenable: widget.sessionManager,
                           builder: (context, _) {
-                            final sessions = sessionManager.sessions;
+                            final sessions = widget.sessionManager.sessions;
                             if (sessions.isEmpty) {
                               return Padding(
                                 padding: const EdgeInsets.symmetric(
@@ -116,6 +149,53 @@ final class SidebarPanel extends StatelessWidget {
                                     weight: FontWeight.w400,
                                   ),
                                 ),
+                              );
+                            }
+
+                            if (query.isNotEmpty) {
+                              final hits = widget.sessionManager.searchSessions(
+                                query,
+                              );
+                              if (hits.isEmpty) {
+                                return Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 14,
+                                  ),
+                                  child: Text(
+                                    'No sessions matching "$query".',
+                                    style: PolyglotTypography.uiLabel(
+                                      colors.textMuted,
+                                      size: 11.5,
+                                      weight: FontWeight.w400,
+                                    ),
+                                  ),
+                                );
+                              }
+                              return ListView(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 2,
+                                ),
+                                children: [
+                                  _SidebarSectionHeader(
+                                    label: 'MATCHES (${hits.length})',
+                                  ),
+                                  for (final hit in hits)
+                                    _SidebarSearchHitRow(
+                                      hit: hit,
+                                      isSelected:
+                                          hit.sessionId ==
+                                          widget.sessionManager.activeSessionId,
+                                      onTap: () {
+                                        if (widget.onSelectSearchHit != null) {
+                                          widget.onSelectSearchHit!(hit, query);
+                                        } else {
+                                          widget.onSelectSession(hit.sessionId);
+                                        }
+                                      },
+                                    ),
+                                ],
                               );
                             }
 
@@ -174,7 +254,9 @@ final class SidebarPanel extends StatelessWidget {
                             horizontal: 10,
                             vertical: 4,
                           ),
-                          child: _SettingsFooterButton(onTap: onOpenSettings),
+                          child: _SettingsFooterButton(
+                            onTap: widget.onOpenSettings,
+                          ),
                         ),
                       ),
                     ],
@@ -190,14 +272,183 @@ final class SidebarPanel extends StatelessWidget {
 
   Widget _buildRow(SessionController controller) => _SidebarSessionRow(
     controller: controller,
-    agentRegistry: agentRegistry,
-    isSelected: controller.state.id == sessionManager.activeSessionId,
-    onTap: () => onSelectSession(controller.state.id),
-    onClose: () => onCloseSession(controller.state.id),
-    onTogglePin: onTogglePinSession != null
-        ? () => onTogglePinSession!(controller.state.id)
+    agentRegistry: widget.agentRegistry,
+    isSelected: controller.state.id == widget.sessionManager.activeSessionId,
+    onTap: () => widget.onSelectSession(controller.state.id),
+    onClose: () => widget.onCloseSession(controller.state.id),
+    onTogglePin: widget.onTogglePinSession != null
+        ? () => widget.onTogglePinSession!(controller.state.id)
         : null,
   );
+}
+
+final class _SidebarSearchField extends StatelessWidget {
+  const _SidebarSearchField({
+    required this.controller,
+    required this.hasQuery,
+    required this.onChanged,
+    required this.onClear,
+  });
+
+  final TextEditingController controller;
+  final bool hasQuery;
+  final ValueChanged<String> onChanged;
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Container(
+      height: 28,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        color: colors.bgElevated.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(7),
+        border: Border.all(
+          color: colors.borderSubtle.withValues(alpha: 0.65),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(PolyglotIcons.search, size: 12.5, color: colors.textMuted),
+          const SizedBox(width: 6),
+          Expanded(
+            child: TextField(
+              controller: controller,
+              onChanged: onChanged,
+              style: PolyglotTypography.uiLabel(
+                colors.textPrimary,
+                size: 11.5,
+                weight: FontWeight.w400,
+              ),
+              decoration: InputDecoration(
+                isDense: true,
+                border: InputBorder.none,
+                contentPadding: EdgeInsets.zero,
+                hintText: 'Search sessions…',
+                hintStyle: PolyglotTypography.uiLabel(
+                  colors.textMuted,
+                  size: 11.5,
+                  weight: FontWeight.w400,
+                ),
+              ),
+            ),
+          ),
+          if (hasQuery)
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: onClear,
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: Icon(
+                    PolyglotIcons.close,
+                    size: 12,
+                    color: colors.textMuted,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+final class _SidebarSearchHitRow extends StatefulWidget {
+  const _SidebarSearchHitRow({
+    required this.hit,
+    required this.isSelected,
+    required this.onTap,
+  });
+
+  final TranscriptSearchHit hit;
+  final bool isSelected;
+  final VoidCallback onTap;
+
+  @override
+  State<_SidebarSearchHitRow> createState() => _SidebarSearchHitRowState();
+}
+
+final class _SidebarSearchHitRowState extends State<_SidebarSearchHitRow> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final hit = widget.hit;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 3),
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+          decoration: BoxDecoration(
+            color: widget.isSelected
+                ? colors.bgAccentSubtle.withValues(alpha: 0.65)
+                : _hovered
+                ? colors.bgHover.withValues(alpha: 0.55)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(7),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  ProviderIcon.forAgentId(
+                    hit.activeAgentId,
+                    size: 11.5,
+                    branded: true,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      hit.sessionTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 12,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  if (hit.matchCount > 1) ...[
+                    const SizedBox(width: 4),
+                    Text(
+                      '${hit.matchCount}',
+                      style: PolyglotTypography.mono(
+                        colors.textMuted,
+                        size: 9.5,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              if (hit.snippet.isNotEmpty) ...[
+                const SizedBox(height: 3),
+                HighlightedSnippetText(
+                  snippet: hit.snippet,
+                  maxLines: 2,
+                  baseStyle: PolyglotTypography.uiLabel(
+                    colors.textMuted,
+                    size: 10.5,
+                    weight: FontWeight.w400,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 final class _SidebarSectionHeader extends StatelessWidget {

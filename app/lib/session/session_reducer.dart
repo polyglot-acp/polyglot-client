@@ -60,6 +60,7 @@ abstract final class SessionReducer {
         activeTierLabel: tierLabel ?? result.tierName ?? state.activeTierLabel,
         updatedAt: now ?? state.updatedAt,
         clearError: true,
+        clearRecoveryNotice: true,
       ),
       activityTransition: AgentActivityState.idle,
     );
@@ -627,6 +628,7 @@ abstract final class SessionReducer {
         activityState: AgentActivityState.error,
         entries: finalized,
         error: error,
+        clearRecoveryNotice: true,
         clearPendingPermission: true,
         clearPendingQuestion: true,
       ),

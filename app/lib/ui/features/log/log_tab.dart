@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../infra/diagnostics_bundle.dart';
 import '../../../infra/log_buffer.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -14,10 +15,12 @@ final class LogTab extends StatefulWidget {
     super.key,
     required this.logBuffer,
     this.showHeader = true,
+    this.buildDiagnosticsBundle,
   });
 
   final LogBuffer logBuffer;
   final bool showHeader;
+  final String Function()? buildDiagnosticsBundle;
 
   @override
   State<LogTab> createState() => _LogTabState();
@@ -72,7 +75,9 @@ final class _LogTabState extends State<LogTab> {
   }
 
   Future<void> _copyDiagnostics() async {
-    final text = widget.logBuffer.formatDiagnostics();
+    final text =
+        widget.buildDiagnosticsBundle?.call() ??
+        DiagnosticsRedactor.redact(widget.logBuffer.formatDiagnostics());
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
     setState(() => _copied = true);
@@ -146,8 +151,8 @@ final class _LogTabState extends State<LogTab> {
                   PolyglotIconButton(
                     icon: _copied ? PolyglotIcons.check : PolyglotIcons.copy,
                     tooltip: _copied
-                        ? 'Copied diagnostics'
-                        : 'Copy diagnostics',
+                        ? 'Copied redacted diagnostics'
+                        : 'Copy redacted diagnostics',
                     size: 14,
                     color: _copied ? colors.statusOk : null,
                     onPressed: _copyDiagnostics,
@@ -185,7 +190,9 @@ final class _LogTabState extends State<LogTab> {
                 const Spacer(),
                 PolyglotIconButton(
                   icon: _copied ? PolyglotIcons.check : PolyglotIcons.copy,
-                  tooltip: _copied ? 'Copied diagnostics' : 'Copy diagnostics',
+                  tooltip: _copied
+                      ? 'Copied redacted diagnostics'
+                      : 'Copy redacted diagnostics',
                   size: 14,
                   padding: const EdgeInsets.all(4),
                   color: _copied ? colors.statusOk : null,

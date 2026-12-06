@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'agents/agent_registry.dart';
@@ -9,6 +11,7 @@ import 'infra/log_buffer.dart';
 import 'infra/polyglot_db.dart';
 import 'infra/polyglot_plan_mcp_server.dart';
 import 'infra/process_runner.dart';
+import 'infra/rolling_log_sink.dart';
 import 'services/app_settings.dart';
 import 'services/command_registry.dart';
 import 'services/skills_registry.dart';
@@ -90,7 +93,15 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     }
 
     _workspaceService = WorkspaceService(settingsService: _settingsService);
-    _logBuffer = LogBuffer();
+    final attachRollingLogs =
+        !kIsWeb &&
+        !Platform.environment.containsKey('FLUTTER_TEST') &&
+        widget.database == null;
+    _logBuffer = LogBuffer(
+      fileSink: attachRollingLogs
+          ? RollingFileLogSink(logsDirPath: _paths.logsDirPath)
+          : null,
+    );
     _processRunner = const IoProcessRunner();
     _agentRegistry = AgentRegistry(
       processRunner: _processRunner,

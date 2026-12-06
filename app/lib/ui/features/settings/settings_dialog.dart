@@ -35,6 +35,8 @@ final class SettingsDialog extends StatefulWidget {
     required this.agentRegistry,
     this.skillsRegistry,
     this.onPreviewSkill,
+    this.onCopyDiagnostics,
+    this.onOpenLogsFolder,
     this.workingDirectory,
     this.initialTab = SettingsTab.appearance,
   });
@@ -43,6 +45,8 @@ final class SettingsDialog extends StatefulWidget {
   final AgentRegistry agentRegistry;
   final SkillsRegistry? skillsRegistry;
   final ValueChanged<PolyglotSkill>? onPreviewSkill;
+  final Future<void> Function()? onCopyDiagnostics;
+  final VoidCallback? onOpenLogsFolder;
   final String? workingDirectory;
   final SettingsTab initialTab;
 
@@ -52,6 +56,8 @@ final class SettingsDialog extends StatefulWidget {
     required AgentRegistry agentRegistry,
     SkillsRegistry? skillsRegistry,
     ValueChanged<PolyglotSkill>? onPreviewSkill,
+    Future<void> Function()? onCopyDiagnostics,
+    VoidCallback? onOpenLogsFolder,
     String? workingDirectory,
     SettingsTab initialTab = SettingsTab.appearance,
   }) {
@@ -67,6 +73,8 @@ final class SettingsDialog extends StatefulWidget {
         agentRegistry: agentRegistry,
         skillsRegistry: skillsRegistry,
         onPreviewSkill: onPreviewSkill,
+        onCopyDiagnostics: onCopyDiagnostics,
+        onOpenLogsFolder: onOpenLogsFolder,
         workingDirectory: workingDirectory,
         initialTab: initialTab,
       ),
@@ -502,7 +510,19 @@ final class _SettingsDialogState extends State<SettingsDialog> {
         ),
         if (devDiag && stats != null) ...[
           const SizedBox(height: 12),
-          _DiagnosticsTelemetryCard(stats: stats),
+          _DiagnosticsTelemetryCard(
+            stats: stats,
+            onCopyDiagnostics: widget.onCopyDiagnostics,
+            onOpenLogsFolder: widget.onOpenLogsFolder,
+          ),
+        ] else if (widget.onCopyDiagnostics != null) ...[
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: _CopyDiagnosticsButton(
+              onCopyDiagnostics: widget.onCopyDiagnostics!,
+            ),
+          ),
         ],
       ],
     );
@@ -1456,9 +1476,15 @@ final class _AgentProviderCardState extends State<_AgentProviderCard> {
 }
 
 final class _DiagnosticsTelemetryCard extends StatelessWidget {
-  const _DiagnosticsTelemetryCard({required this.stats});
+  const _DiagnosticsTelemetryCard({
+    required this.stats,
+    this.onCopyDiagnostics,
+    this.onOpenLogsFolder,
+  });
 
   final PolyglotStorageStats stats;
+  final Future<void> Function()? onCopyDiagnostics;
+  final VoidCallback? onOpenLogsFolder;
 
   String get _formattedSize {
     final bytes = stats.fileSizeBytes;
@@ -1479,23 +1505,76 @@ final class _DiagnosticsTelemetryCard extends StatelessWidget {
         color: colors.bgElevated,
         borderRadius: BorderRadius.circular(9),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Icon(PolyglotIcons.terminal, size: 13.5, color: colors.textMuted),
-          const SizedBox(width: 9),
-          Expanded(
-            child: Text(
-              'polyglot.db ($_formattedSize) · '
-              '${stats.sessionCount} sessions · '
-              '${stats.agentCount} agents · '
-              '${stats.cachedModelCount} cached models',
-              style: PolyglotTypography.mono(colors.textSecondary, size: 11),
-            ),
+          Row(
+            children: [
+              Icon(PolyglotIcons.terminal, size: 13.5, color: colors.textMuted),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(
+                  'polyglot.db ($_formattedSize) · '
+                  '${stats.sessionCount} sessions · '
+                  '${stats.agentCount} agents · '
+                  '${stats.cachedModelCount} cached models',
+                  style: PolyglotTypography.mono(
+                    colors.textSecondary,
+                    size: 11,
+                  ),
+                ),
+              ),
+            ],
           ),
+          if (onCopyDiagnostics != null || onOpenLogsFolder != null) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                if (onCopyDiagnostics != null)
+                  _CopyDiagnosticsButton(onCopyDiagnostics: onCopyDiagnostics!),
+                if (onOpenLogsFolder != null)
+                  _QuietActionChip(
+                    icon: PolyglotIcons.folder,
+                    label: 'Open logs folder',
+                    onTap: onOpenLogsFolder!,
+                  ),
+              ],
+            ),
+          ],
         ],
       ),
     );
   }
+}
+
+final class _CopyDiagnosticsButton extends StatefulWidget {
+  const _CopyDiagnosticsButton({required this.onCopyDiagnostics});
+
+  final Future<void> Function() onCopyDiagnostics;
+
+  @override
+  State<_CopyDiagnosticsButton> createState() => _CopyDiagnosticsButtonState();
+}
+
+final class _CopyDiagnosticsButtonState extends State<_CopyDiagnosticsButton> {
+  bool _copied = false;
+
+  Future<void> _handleTap() async {
+    await widget.onCopyDiagnostics();
+    if (!mounted) return;
+    setState(() => _copied = true);
+    await Future<void>.delayed(const Duration(milliseconds: 1600));
+    if (mounted) setState(() => _copied = false);
+  }
+
+  @override
+  Widget build(BuildContext context) => _QuietActionChip(
+    icon: _copied ? PolyglotIcons.check : PolyglotIcons.copy,
+    label: _copied ? 'Copied diagnostics' : 'Copy diagnostics',
+    onTap: _handleTap,
+  );
 }
 
 final class _TabButton extends StatefulWidget {
@@ -1626,12 +1705,14 @@ final class _QuietActionChip extends StatefulWidget {
   const _QuietActionChip({
     required this.label,
     required this.onTap,
+    this.icon,
     this.accented = false,
     this.padding = const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
   });
 
   final String label;
   final VoidCallback? onTap;
+  final IconData? icon;
   final bool accented;
   final EdgeInsetsGeometry padding;
 
@@ -1646,6 +1727,11 @@ final class _QuietActionChipState extends State<_QuietActionChip> {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final enabled = widget.onTap != null;
+    final fg = widget.accented
+        ? colors.accentPrimary
+        : enabled
+        ? colors.textSecondary
+        : colors.textMuted;
     final bg = widget.accented
         ? colors.accentPrimary.withValues(alpha: _hovered ? 0.22 : 0.14)
         : _hovered && enabled
@@ -1665,19 +1751,22 @@ final class _QuietActionChipState extends State<_QuietActionChip> {
             color: bg,
             borderRadius: BorderRadius.circular(6),
           ),
-          child: Center(
-            child: Text(
-              widget.label,
-              style: PolyglotTypography.uiLabel(
-                widget.accented
-                    ? colors.accentPrimary
-                    : enabled
-                    ? colors.textSecondary
-                    : colors.textMuted,
-                size: 11.5,
-                weight: FontWeight.w500,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.icon != null) ...[
+                Icon(widget.icon, size: 12.5, color: fg),
+                const SizedBox(width: 5),
+              ],
+              Text(
+                widget.label,
+                style: PolyglotTypography.uiLabel(
+                  fg,
+                  size: 11.5,
+                  weight: FontWeight.w500,
+                ),
               ),
-            ),
+            ],
           ),
         ),
       ),

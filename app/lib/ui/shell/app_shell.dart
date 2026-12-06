@@ -11,16 +11,20 @@ import 'package:window_manager/window_manager.dart';
 import '../../agents/agent_adapter.dart';
 import '../../agents/agent_registry.dart';
 import '../../agents/composer_attachment.dart';
+import '../../infra/app_paths.dart';
 import '../../infra/desktop_notifier.dart';
 import '../../infra/desktop_window.dart';
+import '../../infra/diagnostics_bundle.dart';
 import '../../infra/file_preview_loader.dart';
 import '../../infra/log_buffer.dart';
+import '../../infra/polyglot_db.dart';
 import '../../services/app_settings.dart';
 import '../../services/command_registry.dart';
 import '../../services/skills_registry.dart';
 import '../../services/workspace_service.dart';
 import '../../session/agent_state_event.dart';
 import '../../session/session_controller.dart';
+import '../../session/transcript_exporter.dart';
 import '../design/glow_layer.dart';
 import '../design/polyglot_theme.dart';
 import '../features/composer/markdown_text_controller.dart';
@@ -33,6 +37,7 @@ import '../features/review/fork_review_dialog.dart';
 import '../features/settings/agent_auth_dialog.dart';
 import '../features/settings/custom_agent_dialog.dart';
 import '../features/settings/settings_dialog.dart';
+import '../features/transcript/transcript_export_dialog.dart';
 import '../features/transcript/transcript_view.dart';
 import 'context_panel.dart';
 import 'sidebar_panel.dart';
@@ -101,6 +106,10 @@ final class _AppShellState extends State<AppShell> {
   FilePreviewRequest? _activePreviewRequest;
   int _previewRequestRevision = 0;
   bool _paletteOpen = false;
+  bool _transcriptSearchOpen = false;
+  String? _transcriptSearchQuery;
+  String? _transcriptJumpEntryId;
+  int _transcriptSearchEpoch = 0;
 
   FocusNode _focusNodeForSession(String sessionId) =>
       _sessionComposerFocusNodes.putIfAbsent(
@@ -237,8 +246,12 @@ final class _AppShellState extends State<AppShell> {
     final nextActiveId = widget.sessionManager.activeSessionId;
     if (nextActiveId != _lastActiveSessionId) {
       _lastActiveSessionId = nextActiveId;
+      if (nextActiveId == null && _transcriptSearchOpen) {
+        _transcriptSearchOpen = false;
+        _transcriptJumpEntryId = null;
+      }
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || _paletteOpen) return;
+        if (!mounted || _paletteOpen || _transcriptSearchOpen) return;
         if (ModalRoute.of(context)?.isCurrent == false) return;
         _activeComposerFocusNode.requestFocus();
       });
@@ -333,6 +346,35 @@ final class _AppShellState extends State<AppShell> {
           final active = widget.sessionManager.activeSession;
           if (active != null) unawaited(_openForkReview(active));
         },
+      ),
+      AppCommand(
+        id: 'transcript.find',
+        title: 'Find in current thread',
+        category: 'Session',
+        shortcut: DefaultShortcuts.findInThread,
+        isEnabled: () => widget.sessionManager.activeSession != null,
+        execute: () => _openInThreadSearch(),
+      ),
+      AppCommand(
+        id: 'session.export',
+        title: 'Export transcript as Markdown…',
+        category: 'Session',
+        opensModal: true,
+        isEnabled: () => widget.sessionManager.activeSession != null,
+        execute: () => unawaited(_openExportDialog()),
+      ),
+      AppCommand(
+        id: 'session.copy_markdown',
+        title: 'Copy transcript as Markdown',
+        category: 'Session',
+        isEnabled: () => widget.sessionManager.activeSession != null,
+        execute: () => unawaited(_copyTranscriptMarkdown()),
+      ),
+      AppCommand(
+        id: 'diagnostics.copy',
+        title: 'Copy redacted diagnostics',
+        category: 'App',
+        execute: () => unawaited(_copyRedactedDiagnostics()),
       ),
       AppCommand(
         id: 'view.toggle_sidebar',
@@ -554,7 +596,7 @@ final class _AppShellState extends State<AppShell> {
     setState(() => _paletteOpen = false);
     if (restoreComposerFocus) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_paletteOpen) {
+        if (mounted && !_paletteOpen && !_transcriptSearchOpen) {
           _activeComposerFocusNode.requestFocus();
         }
       });
@@ -844,12 +886,126 @@ final class _AppShellState extends State<AppShell> {
   }
 
   void _startNewSessionView() {
+    if (_transcriptSearchOpen) {
+      setState(() {
+        _transcriptSearchOpen = false;
+        _transcriptJumpEntryId = null;
+      });
+    }
     widget.sessionManager.selectSession(null);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && !_paletteOpen) {
         _activeComposerFocusNode.requestFocus();
       }
     });
+  }
+
+  String _buildRedactedDiagnostics() => DiagnosticsBundleBuilder.build(
+    logBuffer: widget.logBuffer,
+    agentRegistry: widget.agentRegistry,
+    activeSession: widget.sessionManager.activeSession?.state,
+  );
+
+  Future<void> _copyRedactedDiagnostics() async {
+    await Clipboard.setData(ClipboardData(text: _buildRedactedDiagnostics()));
+  }
+
+  void _openLogsFolder() {
+    final logsDir =
+        widget.logBuffer.fileSink?.logsDirPath ?? AppPaths.resolve().logsDirPath;
+    try {
+      Directory(logsDir).createSync(recursive: true);
+    } catch (_) {
+      // Best-effort directory creation.
+    }
+    try {
+      if (Platform.isWindows) {
+        unawaited(Process.start('explorer', [logsDir]));
+      } else if (Platform.isMacOS) {
+        unawaited(Process.start('open', [logsDir]));
+      } else {
+        unawaited(Process.start('xdg-open', [logsDir]));
+      }
+    } catch (_) {
+      // Ignore in headless/test environments.
+    }
+  }
+
+  void _openInThreadSearch({String? query, String? jumpToEntryId}) {
+    if (widget.sessionManager.activeSession == null) return;
+    setState(() {
+      _transcriptSearchOpen = true;
+      if (query != null) {
+        _transcriptSearchQuery = query;
+      }
+      _transcriptJumpEntryId = jumpToEntryId;
+      _transcriptSearchEpoch++;
+    });
+  }
+
+  void _toggleInThreadSearch() {
+    if (widget.sessionManager.activeSession == null) return;
+    if (_transcriptSearchOpen) {
+      _closeInThreadSearch();
+    } else {
+      _openInThreadSearch();
+    }
+  }
+
+  void _closeInThreadSearch() {
+    if (!_transcriptSearchOpen) return;
+    setState(() {
+      _transcriptSearchOpen = false;
+      _transcriptJumpEntryId = null;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_paletteOpen) {
+        _activeComposerFocusNode.requestFocus();
+      }
+    });
+  }
+
+  void _selectSearchHit(
+    TranscriptSearchHit hit,
+    String query, {
+    bool closeFloatingSidebar = false,
+  }) {
+    setState(() {
+      _transcriptSearchOpen = true;
+      _transcriptSearchQuery = query;
+      _transcriptJumpEntryId = hit.entryId;
+      _transcriptSearchEpoch++;
+      if (closeFloatingSidebar) {
+        _sidebarOpen = false;
+      }
+    });
+    widget.sessionManager.selectSession(hit.sessionId);
+  }
+
+  String _resolveAgentDisplayName(String agentId) =>
+      widget.agentRegistry.adapterById(agentId)?.name ?? agentId;
+
+  Future<void> _openExportDialog() async {
+    final active = widget.sessionManager.activeSession;
+    if (active == null) return;
+    if (_paletteOpen) {
+      setState(() => _paletteOpen = false);
+    }
+    await TranscriptExportDialog.show(
+      context,
+      snapshot: active.state,
+      resolveAgentName: _resolveAgentDisplayName,
+    );
+  }
+
+  Future<void> _copyTranscriptMarkdown() async {
+    final active = widget.sessionManager.activeSession;
+    if (active == null) return;
+    final md = TranscriptExporter.toMarkdown(
+      active.state,
+      resolveAgentName: _resolveAgentDisplayName,
+    );
+    await Clipboard.setData(ClipboardData(text: md));
   }
 
   void _stopActiveTurn() {
@@ -890,6 +1046,10 @@ final class _AppShellState extends State<AppShell> {
         _openContextTab(ContextPanelTab.changes);
       case 'new':
         _startNewSessionView();
+      case 'export':
+        if (activeSession != null) {
+          unawaited(_openExportDialog());
+        }
       case 'switch':
         if (!_switchByQuery(args, activeSession)) {
           _openSettings(initialTab: SettingsTab.agents);
@@ -1056,6 +1216,8 @@ final class _AppShellState extends State<AppShell> {
         onPreviewSkill: (skill) => _openFileLink(
           FileLinkTarget(path: skill.skillFilePath),
         ),
+        onCopyDiagnostics: _copyRedactedDiagnostics,
+        onOpenLogsFolder: _openLogsFolder,
         workingDirectory: widget.workspaceService.activeWorkspacePath,
         initialTab: initialTab,
       ),
@@ -1069,6 +1231,7 @@ final class _AppShellState extends State<AppShell> {
 
     return <ShortcutActivator, VoidCallback>{
       primary(LogicalKeyboardKey.keyK): _togglePalette,
+      primary(LogicalKeyboardKey.keyF): _toggleInThreadSearch,
       primary(LogicalKeyboardKey.keyN): _startNewSessionView,
       primary(LogicalKeyboardKey.keyB): _toggleSidebar,
       primary(LogicalKeyboardKey.backslash): _toggleSidebar,
@@ -1274,8 +1437,15 @@ final class _AppShellState extends State<AppShell> {
                                   showLogButton: showLogTab,
                                   onOpenLog: _openLogPanel,
                                   onOpenDiffInReview: _openDiffInReview,
-                                  onRetryConnect: () =>
-                                      unawaited(activeSession.connect()),
+                                  onRetryConnect: () => unawaited(
+                                    activeSession.connect(manualRetry: true),
+                                  ),
+                                  onCopyDiagnostics: _copyRedactedDiagnostics,
+                                  isSearchOpen: _transcriptSearchOpen,
+                                  initialSearchQuery: _transcriptSearchQuery,
+                                  jumpToEntryId: _transcriptJumpEntryId,
+                                  searchRequestEpoch: _transcriptSearchEpoch,
+                                  onCloseSearch: _closeInThreadSearch,
                                   onSelectModel: (id) =>
                                       _selectSessionModel(activeSession, id),
                                   onSwitchProviderModel: (agentId, modelId) =>
@@ -1337,6 +1507,12 @@ final class _AppShellState extends State<AppShell> {
                           onSelectSession: (id) {
                             final changed =
                                 widget.sessionManager.activeSessionId != id;
+                            if (changed && _transcriptSearchOpen) {
+                              setState(() {
+                                _transcriptSearchOpen = false;
+                                _transcriptJumpEntryId = null;
+                              });
+                            }
                             widget.sessionManager.selectSession(id);
                             if (floatPanels) {
                               setState(() => _sidebarOpen = false);
@@ -1349,6 +1525,11 @@ final class _AppShellState extends State<AppShell> {
                               });
                             }
                           },
+                          onSelectSearchHit: (hit, query) => _selectSearchHit(
+                            hit,
+                            query,
+                            closeFloatingSidebar: floatPanels,
+                          ),
                           onTogglePinSession:
                               widget.sessionManager.togglePinSession,
                           onCloseSession: (id) => unawaited(
@@ -1364,6 +1545,7 @@ final class _AppShellState extends State<AppShell> {
                           onSelectTab: (tab) =>
                               setState(() => _contextPanelTab = tab),
                           logBuffer: widget.logBuffer,
+                          buildDiagnosticsBundle: _buildRedactedDiagnostics,
                           agentRegistry: widget.agentRegistry,
                           activeSession: activeSession,
                           focusedReviewToolCallId: _focusedReviewToolCallId,
@@ -1560,6 +1742,9 @@ final class _AppShellState extends State<AppShell> {
                       registry: widget.commandRegistry,
                       onDismiss: ({required bool restoreFocus}) =>
                           _dismissPalette(restoreComposerFocus: restoreFocus),
+                      onSearchSessions: widget.sessionManager.searchSessions,
+                      onSelectSearchHit: (hit, query) =>
+                          _selectSearchHit(hit, query),
                     ),
                   ],
                 ),

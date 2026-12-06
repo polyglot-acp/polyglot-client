@@ -11,13 +11,13 @@
 M4 turns Polyglot from a capable multi-provider workbench (`v0.3.0-pre.1`) into a **rock-solid, customizable daily driver** on Windows and macOS.
 
 - **Overall split:** ~**60% Frontend / UI** · ~**40% Backend / Infra / Native Platform** (after pulling Built-in File Previews and Rich Slash Commands into M4 alongside the original M4 roadmap items).
-- **Planned delivery order:** **B+C** *(Done in PR `#2`)* → **A+D** *(Reliability, Crash Recovery, Diagnostics + FTS5 Search & Export)* → **E+F+G+I** *(Localization/CJK, Shortcuts/Clipboard Paste, Quick-Prompt Window, Prompt Queue/Instant Send & Website Chips)* → **H** *(10k-message Performance Budgets & AST caching)*.
+- **Planned delivery order:** **B+C** *(Done in PR `#2`)* → **A+D** *(Done in PR `#3`: Reliability, Crash Recovery, Diagnostics + FTS5 Search & Export)* → **E+F+G+I** *(Localization/CJK, Shortcuts/Clipboard Paste, Quick-Prompt Window, Prompt Queue/Instant Send & Website Chips)* → **H** *(10k-message Performance Budgets & AST caching)*.
 
 ```mermaid
 flowchart LR
-    A["M4-A Reliability & Diagnostics"] --> B["M4-B Built-in File Previews (Done)"]
+    A["M4-A Reliability & Diagnostics (Done)"] --> B["M4-B Built-in File Previews (Done)"]
     A --> C["M4-C Rich Slash Commands (Done)"]
-    A --> D["M4-D Search & Export"]
+    A --> D["M4-D Search & Export (Done)"]
     B --> E["M4-E Localization & CJK"]
     C --> F["M4-F Shortcut Rebinding & Palette"]
     D --> F
@@ -31,7 +31,7 @@ flowchart LR
 
 ## Track-by-Track Breakdown
 
-### M4-A — Reliability, Crash Recovery & Diagnostics
+### M4-A — Reliability, Crash Recovery & Diagnostics *(Implemented in PR `#3`)*
 **Split:** `80% Backend / Infra` · `20% Frontend`
 
 | Scope | Layer | Target Files |
@@ -83,7 +83,7 @@ flowchart LR
 
 ---
 
-### M4-D — Search & Markdown Export
+### M4-D — Search & Markdown Export *(Implemented in PR `#3`)*
 **Split:** `50% Backend (SQLite FTS5)` · `50% Frontend`
 
 | Scope | Layer | Target Files |

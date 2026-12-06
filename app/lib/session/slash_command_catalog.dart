@@ -254,6 +254,17 @@ abstract final class SlashCommandCatalog {
       keywords: ['review', 'branch', 'second opinion', 'handoff'],
     ),
     SlashCommandEntry(
+      name: 'export',
+      section: SlashCommandSection.universal,
+      origin: SlashCommandOrigin.polyglotUniversal,
+      description: 'Export this thread to Markdown (.md)',
+      badgeLabel: 'Polyglot',
+      universalActionId: 'export',
+      footerHint:
+          'Opens Export Transcript dialog to save as .md or copy GitHub-Flavored Markdown.',
+      keywords: ['markdown', 'save', 'download', 'share', 'copy'],
+    ),
+    SlashCommandEntry(
       name: 'usage',
       section: SlashCommandSection.universal,
       origin: SlashCommandOrigin.polyglotUniversal,
@@ -483,11 +494,15 @@ abstract final class SlashCommandCatalog {
       return a.name.toLowerCase().compareTo(b.name.toLowerCase());
     });
 
-    // Omit session-bound `/fork` when no active session exists yet (hero state).
+    // Omit session-bound `/fork` and `/export` when no active session exists yet (hero state).
     final availableUniversal = hasActiveSession
         ? _universalCommands
         : _universalCommands
-              .where((c) => c.universalActionId != 'fork')
+              .where(
+                (c) =>
+                    c.universalActionId != 'fork' &&
+                    c.universalActionId != 'export',
+              )
               .toList(growable: false);
 
     // 4. Filter & fuzzy-rank within each section so grouping remains crisp.

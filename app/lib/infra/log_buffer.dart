@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
+
+import 'rolling_log_sink.dart';
 
 /// Origin category for an entry in [LogBuffer].
 enum LogSource { app, stderr, acpIn, acpOut }
@@ -33,13 +36,20 @@ final class LogEntry {
   }
 }
 
-/// Bounded in-memory log buffer backing the Log tab and diagnostics export.
+/// Bounded in-memory log buffer backing the Log tab, rolling disk logs, and
+/// redacted diagnostics export.
 final class LogBuffer extends ChangeNotifier {
-  LogBuffer({this.maxEntries = 2000, DateTime Function()? clock})
-    : _clock = clock ?? DateTime.now;
+  LogBuffer({
+    this.maxEntries = 2000,
+    DateTime Function()? clock,
+    this.fileSink,
+  }) : _clock = clock ?? DateTime.now;
 
   final int maxEntries;
   final DateTime Function() _clock;
+
+  /// Optional rolling disk sink receiving every appended log line.
+  final RollingFileLogSink? fileSink;
   final ListQueue<LogEntry> _entries = ListQueue<LogEntry>();
 
   /// Snapshot of stored log entries in chronological order.
@@ -55,18 +65,18 @@ final class LogBuffer extends ChangeNotifier {
     if (_entries.length >= maxEntries) {
       _entries.removeFirst();
     }
-    _entries.addLast(
-      LogEntry(
-        timestamp: timestamp ?? _clock(),
-        source: source,
-        message: message,
-        tag: tag,
-      ),
+    final entry = LogEntry(
+      timestamp: timestamp ?? _clock(),
+      source: source,
+      message: message,
+      tag: tag,
     );
+    _entries.addLast(entry);
+    fileSink?.appendLine(entry.formatLine());
     notifyListeners();
   }
 
-  /// Clears all buffered entries.
+  /// Clears all buffered in-memory entries.
   void clear() {
     if (_entries.isEmpty) return;
     _entries.clear();
@@ -74,6 +84,22 @@ final class LogBuffer extends ChangeNotifier {
   }
 
   /// Renders all entries as plain text for diagnostics copy/export.
-  String formatDiagnostics() =>
-      _entries.map((entry) => entry.formatLine()).join('\n');
+  String formatDiagnostics({int? maxLines}) {
+    if (maxLines != null && maxLines > 0 && _entries.length > maxLines) {
+      return _entries
+          .skip(_entries.length - maxLines)
+          .map((entry) => entry.formatLine())
+          .join('\n');
+    }
+    return _entries.map((entry) => entry.formatLine()).join('\n');
+  }
+
+  @override
+  void dispose() {
+    final sink = fileSink;
+    if (sink != null) {
+      unawaited(sink.close());
+    }
+    super.dispose();
+  }
 }

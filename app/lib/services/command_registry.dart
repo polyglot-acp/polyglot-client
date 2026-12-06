@@ -150,6 +150,11 @@ abstract final class DefaultShortcuts {
     macLabel: '⌘L',
     windowsLabel: 'Ctrl+L',
   );
+  static const ShortcutDescriptor findInThread = ShortcutDescriptor(
+    keyId: 'f',
+    macLabel: '⌘F',
+    windowsLabel: 'Ctrl+F',
+  );
   static const ShortcutDescriptor approvePermission = ShortcutDescriptor(
     keyId: 'enter',
     macLabel: '↵',

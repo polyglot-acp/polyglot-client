@@ -3,24 +3,45 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../infra/polyglot_db.dart';
 import '../../../services/command_registry.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
+import '../../design/provider_icon.dart';
+import '../transcript/transcript_search_bar.dart';
 
-/// Floating `⌘K` / `Ctrl+K` command palette backed by [CommandRegistry], with
-/// calibrated entrance/exit motion, keyboard scroll tracking, and focus return.
+sealed class _PaletteItem {
+  const _PaletteItem();
+}
+
+final class _CommandPaletteItem extends _PaletteItem {
+  const _CommandPaletteItem(this.command);
+  final AppCommand command;
+}
+
+final class _SearchHitPaletteItem extends _PaletteItem {
+  const _SearchHitPaletteItem(this.hit);
+  final TranscriptSearchHit hit;
+}
+
+/// Floating `⌘K` / `Ctrl+K` command palette backed by [CommandRegistry] and
+/// cross-session SQLite FTS5 search, with calibrated motion and keyboard focus.
 final class CommandPaletteOverlay extends StatefulWidget {
   const CommandPaletteOverlay({
     super.key,
     required this.isOpen,
     required this.registry,
     required this.onDismiss,
+    this.onSearchSessions,
+    this.onSelectSearchHit,
   });
 
   final bool isOpen;
   final CommandRegistry registry;
   final void Function({required bool restoreFocus}) onDismiss;
+  final List<TranscriptSearchHit> Function(String query)? onSearchSessions;
+  final void Function(TranscriptSearchHit hit, String query)? onSelectSearchHit;
 
   @override
   State<CommandPaletteOverlay> createState() => _CommandPaletteOverlayState();
@@ -29,6 +50,21 @@ final class CommandPaletteOverlay extends StatefulWidget {
 final class _CommandPaletteOverlayState extends State<CommandPaletteOverlay>
     with SingleTickerProviderStateMixin {
   static const double _rowHeight = 36.0;
+
+  List<_PaletteItem> _buildItems(String rawQuery) {
+    final commands = widget.registry.search(rawQuery);
+    final items = <_PaletteItem>[
+      for (final cmd in commands) _CommandPaletteItem(cmd),
+    ];
+    final trimmed = rawQuery.trim();
+    if (trimmed.length >= 2 && widget.onSearchSessions != null) {
+      final hits = widget.onSearchSessions!(trimmed);
+      for (final hit in hits.take(6)) {
+        items.add(_SearchHitPaletteItem(hit));
+      }
+    }
+    return items;
+  }
 
   late final AnimationController _animController;
   final TextEditingController _queryController = TextEditingController();
@@ -119,7 +155,7 @@ final class _CommandPaletteOverlayState extends State<CommandPaletteOverlay>
     if (!widget.isOpen || (!isKeyDown && !isKeyRepeat)) {
       return KeyEventResult.ignored;
     }
-    final items = widget.registry.search(_queryController.text);
+    final items = _buildItems(_queryController.text);
 
     if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
       widget.onDismiss(restoreFocus: true);
@@ -148,15 +184,22 @@ final class _CommandPaletteOverlayState extends State<CommandPaletteOverlay>
             event.logicalKey == LogicalKeyboardKey.numpadEnter) &&
         items.isNotEmpty) {
       final target = items[_selectedIndex.clamp(0, items.length - 1)];
-      _runCommand(target);
+      _runItem(target);
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
   }
 
-  void _runCommand(AppCommand command) {
-    widget.onDismiss(restoreFocus: !command.opensModal);
-    unawaited(Future<void>.sync(command.execute));
+  void _runItem(_PaletteItem item) {
+    switch (item) {
+      case final _CommandPaletteItem cmdItem:
+        widget.onDismiss(restoreFocus: !cmdItem.command.opensModal);
+        unawaited(Future<void>.sync(cmdItem.command.execute));
+      case final _SearchHitPaletteItem hitItem:
+        final query = _queryController.text.trim();
+        widget.onDismiss(restoreFocus: false);
+        widget.onSelectSearchHit?.call(hitItem.hit, query);
+    }
   }
 
   @override
@@ -264,7 +307,7 @@ final class _CommandPaletteOverlayState extends State<CommandPaletteOverlay>
                                   border: InputBorder.none,
                                   contentPadding: EdgeInsets.zero,
                                   hintText:
-                                      'Type a command, action, or workspace…',
+                                      'Search commands, sessions, or messages…',
                                   hintStyle: PolyglotTypography.body(
                                     colors.textMuted,
                                     size: 13.5,
@@ -285,14 +328,12 @@ final class _CommandPaletteOverlayState extends State<CommandPaletteOverlay>
                         child: ListenableBuilder(
                           listenable: widget.registry,
                           builder: (context, _) {
-                            final results = widget.registry.search(
-                              _queryController.text,
-                            );
-                            if (results.isEmpty) {
+                            final items = _buildItems(_queryController.text);
+                            if (items.isEmpty) {
                               return Padding(
                                 padding: const EdgeInsets.all(24),
                                 child: Text(
-                                  'No matching commands.',
+                                  'No matching commands or sessions.',
                                   style: PolyglotTypography.uiLabel(
                                     colors.textMuted,
                                     size: 12.5,
@@ -303,18 +344,170 @@ final class _CommandPaletteOverlayState extends State<CommandPaletteOverlay>
                             }
                             final clamped = _selectedIndex.clamp(
                               0,
-                              results.length - 1,
+                              items.length - 1,
+                            );
+                            final firstHitIdx = items.indexWhere(
+                              (e) => e is _SearchHitPaletteItem,
                             );
                             return ListView.builder(
                               controller: _listController,
                               shrinkWrap: true,
-                              itemExtent: _rowHeight,
                               padding: const EdgeInsets.all(8),
-                              itemCount: results.length,
+                              itemCount: items.length,
                               itemBuilder: (context, index) {
-                                final cmd = results[index];
+                                final item = items[index];
                                 final selected = index == clamped;
-                                return MouseRegion(
+                                final showSessionsHeader =
+                                    index == firstHitIdx && firstHitIdx >= 0;
+
+                                Widget row;
+                                switch (item) {
+                                  case final _CommandPaletteItem cmdItem:
+                                    final cmd = cmdItem.command;
+                                    row = SizedBox(
+                                      height: _rowHeight,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                        ),
+                                        alignment: Alignment.centerLeft,
+                                        decoration: BoxDecoration(
+                                          color: selected
+                                              ? colors.bgAccentSubtle
+                                              : Colors.transparent,
+                                          borderRadius: BorderRadius.circular(7),
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            Expanded(
+                                              child: Row(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.baseline,
+                                                textBaseline:
+                                                    TextBaseline.alphabetic,
+                                                children: [
+                                                  Flexible(
+                                                    child: Text(
+                                                      cmd.title,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style:
+                                                          PolyglotTypography.uiLabel(
+                                                            selected
+                                                                ? colors
+                                                                      .textPrimary
+                                                                : colors
+                                                                      .textSecondary,
+                                                            size: 13,
+                                                            weight: selected
+                                                                ? FontWeight.w500
+                                                                : FontWeight.w400,
+                                                          ),
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 8),
+                                                  Text(
+                                                    cmd.category,
+                                                    style:
+                                                        PolyglotTypography.uiLabel(
+                                                          colors.textMuted,
+                                                          size: 11,
+                                                          weight:
+                                                              FontWeight.w400,
+                                                        ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            if (cmd.shortcut != null)
+                                              KbdBadge(
+                                                label:
+                                                    cmd.shortcut!.platformLabel,
+                                              ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  case final _SearchHitPaletteItem hitItem:
+                                    final hit = hitItem.hit;
+                                    row = Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 7,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: selected
+                                            ? colors.bgAccentSubtle
+                                            : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(7),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              ProviderIcon.forAgentId(
+                                                hit.activeAgentId,
+                                                size: 12,
+                                                branded: true,
+                                              ),
+                                              const SizedBox(width: 7),
+                                              Expanded(
+                                                child: Text(
+                                                  hit.sessionTitle,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style:
+                                                      PolyglotTypography.uiLabel(
+                                                        selected
+                                                            ? colors.textPrimary
+                                                            : colors
+                                                                  .textSecondary,
+                                                        size: 12.5,
+                                                        weight: FontWeight.w500,
+                                                      ),
+                                                ),
+                                              ),
+                                              if (hit.matchCount > 1) ...[
+                                                const SizedBox(width: 6),
+                                                Text(
+                                                  '${hit.matchCount} hits',
+                                                  style: PolyglotTypography.mono(
+                                                    colors.textMuted,
+                                                    size: 10,
+                                                  ),
+                                                ),
+                                              ],
+                                            ],
+                                          ),
+                                          if (hit.snippet.isNotEmpty) ...[
+                                            const SizedBox(height: 3),
+                                            Padding(
+                                              padding: const EdgeInsets.only(
+                                                left: 19,
+                                              ),
+                                              child: HighlightedSnippetText(
+                                                snippet: hit.snippet,
+                                                maxLines: 1,
+                                                baseStyle:
+                                                    PolyglotTypography.uiLabel(
+                                                      colors.textMuted,
+                                                      size: 11,
+                                                      weight: FontWeight.w400,
+                                                    ),
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    );
+                                }
+
+                                final interactive = MouseRegion(
                                   cursor: SystemMouseCursors.click,
                                   onHover: (_) {
                                     if (_ignoreHoverUntilMove) {
@@ -332,69 +525,44 @@ final class _CommandPaletteOverlayState extends State<CommandPaletteOverlay>
                                   },
                                   child: GestureDetector(
                                     behavior: HitTestBehavior.opaque,
-                                    onTap: () => _runCommand(cmd),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
+                                    onTap: () => _runItem(item),
+                                    child: row,
+                                  ),
+                                );
+
+                                if (!showSessionsHeader) return interactive;
+                                return Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (firstHitIdx > 0) ...[
+                                      const SizedBox(height: 4),
+                                      Divider(
+                                        height: 1,
+                                        thickness: 1,
+                                        color: colors.borderSubtle.withValues(
+                                          alpha: 0.7,
+                                        ),
                                       ),
-                                      alignment: Alignment.centerLeft,
-                                      decoration: BoxDecoration(
-                                        color: selected
-                                            ? colors.bgAccentSubtle
-                                            : Colors.transparent,
-                                        borderRadius: BorderRadius.circular(7),
+                                    ],
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        10,
+                                        8,
+                                        10,
+                                        4,
                                       ),
-                                      child: Row(
-                                        children: [
-                                          Expanded(
-                                            child: Row(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.baseline,
-                                              textBaseline:
-                                                  TextBaseline.alphabetic,
-                                              children: [
-                                                Flexible(
-                                                  child: Text(
-                                                    cmd.title,
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style:
-                                                        PolyglotTypography.uiLabel(
-                                                          selected
-                                                              ? colors
-                                                                    .textPrimary
-                                                              : colors
-                                                                    .textSecondary,
-                                                          size: 13,
-                                                          weight: selected
-                                                              ? FontWeight.w500
-                                                              : FontWeight.w400,
-                                                        ),
-                                                  ),
-                                                ),
-                                                const SizedBox(width: 8),
-                                                Text(
-                                                  cmd.category,
-                                                  style:
-                                                      PolyglotTypography.uiLabel(
-                                                        colors.textMuted,
-                                                        size: 11,
-                                                        weight: FontWeight.w400,
-                                                      ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                          if (cmd.shortcut != null)
-                                            KbdBadge(
-                                              label:
-                                                  cmd.shortcut!.platformLabel,
-                                            ),
-                                        ],
+                                      child: Text(
+                                        'SESSIONS & MESSAGES',
+                                        style: PolyglotTypography.monoBadge(
+                                          colors.textMuted,
+                                          size: 9.5,
+                                        ),
                                       ),
                                     ),
-                                  ),
+                                    interactive,
+                                  ],
                                 );
                               },
                             );

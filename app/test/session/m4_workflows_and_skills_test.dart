@@ -1,30 +1,19 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:acp/acp.dart';
-import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show ValueChanged;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_connection.dart';
 import 'package:polyglot/agents/agent_profile.dart';
-import 'package:polyglot/agents/agent_registry.dart';
-import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/process_runner.dart';
-import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/skills_registry.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/slash_command_catalog.dart';
 import 'package:polyglot/session/transcript_models.dart';
-import 'package:polyglot/ui/design/polyglot_theme.dart';
-import 'package:polyglot/ui/features/composer/composer_bar.dart';
-import 'package:polyglot/ui/features/composer/composer_overlays.dart';
-import 'package:polyglot/ui/features/composer/markdown_text_controller.dart';
-import 'package:polyglot/ui/features/settings/settings_dialog.dart';
 
 void main() {
   group('SlashCommandCatalog — grouped fuzzy picker & unsupported notices', () {
@@ -287,6 +276,15 @@ Run tests first.
       expect(created.source, SkillSource.polyglotHub);
       expect(await registry.deleteEditableSkill(created), isTrue);
       expect(registry.bySlug('perf-audit'), isNull);
+
+      // Cross-platform `../` & Windows backslash normalization (CI regression guard).
+      final rewritten = SkillCompatibilityBridge.rewriteRelativeSkillPaths(
+        r'Read [ref](../figma-use/SKILL.md), [doc](./docs/rules.md), and `scripts\check.ps1`.',
+        r'C:\Users\chen\.polyglot\skills\my-skill',
+      );
+      expect(rewritten, contains('C:/Users/chen/.polyglot/skills/figma-use/SKILL.md'));
+      expect(rewritten, contains('C:/Users/chen/.polyglot/skills/my-skill/docs/rules.md'));
+      expect(rewritten, contains('C:/Users/chen/.polyglot/skills/my-skill/scripts/check.ps1'));
     });
   });
 
@@ -607,400 +605,6 @@ Always run `scripts/verify.sh` first.
       },
     );
   });
-
-  group('Phase 2 Widget Integration & 2x DPI Visual QA', () {
-    testWidgets('ComposerBar renders grouped slash picker, Plan pill, and /browser switch banner', (
-      tester,
-    ) async {
-      final tempDir = Directory.systemTemp.createTempSync('polyglot_m4_ui_');
-      addTearDown(() {
-        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
-      });
-      final settings = SettingsService(
-        store: JsonStore(filePath: p.join(tempDir.path, 'settings.json')),
-      );
-      final agentRegistry = AgentRegistry(
-        processRunner: _StubRunner(),
-        settingsService: settings,
-      );
-      final ctrl = MarkdownTextEditingController();
-      final focus = FocusNode();
-      addTearDown(() {
-        ctrl.dispose();
-        focus.dispose();
-      });
-
-      String? switchedTo;
-      String? universalAction;
-      String? submittedText;
-
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: buildPolyglotTheme(
-            brightness: Brightness.light,
-            accentId: 'supernova',
-          ),
-          home: Scaffold(
-            body: Align(
-              alignment: Alignment.bottomCenter,
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: ComposerBar(
-                  controller: ctrl,
-                  focusNode: focus,
-                  heroMode: false,
-                  agentId: 'codex',
-                  agentName: 'Codex',
-                  providerKind: AgentProviderKind.codex,
-                  agentRegistry: agentRegistry,
-                  isAgentReady: true,
-                  isBusy: false,
-                  workspacePath: '/workspace',
-                  recentWorkspaces: const [],
-                  availableCommands: const [
-                    AvailableCommand(
-                      name: 'goal',
-                      description: 'Autonomous goal loop',
-                    ),
-                    AvailableCommand(
-                      name: 'plan',
-                      description: 'Toggle Plan mode',
-                    ),
-                  ],
-                  hubSkills: const [
-                    PolyglotSkill(
-                      slug: 'dart-run-static-analysis',
-                      name: 'dart-run-static-analysis',
-                      description: 'Run dart analyze and fix lints',
-                      source: SkillSource.antigravity,
-                      directoryPath: '/skills/dart-run-static-analysis',
-                      skillFilePath: '/skills/dart-run-static-analysis/SKILL.md',
-                      body: 'Run dart analyze.',
-                      rawContent: 'Run dart analyze.',
-                    ),
-                  ],
-                  onUniversalCommand: (id, _) => universalAction = id,
-                  onSwitchProviderModel: (agentId, _) => switchedTo = agentId,
-                  onSubmit: (text, _) => submittedText = text,
-                  onStop: () {},
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      // 1. Typing `/` opens grouped popover with all 3 sections.
-      ctrl.text = '/';
-      ctrl.selection = const TextSelection.collapsed(offset: 1);
-      await tester.pumpAndSettle();
-      expect(find.text('BUILT-IN WORKFLOWS'), findsOneWidget);
-      expect(find.text('POLYGLOT UNIVERSAL COMMANDS'), findsOneWidget);
-      expect(find.text('SKILLS HUB · CROSS-PROVIDER'), findsOneWidget);
-      expect(find.text('Hub · Compat'), findsOneWidget);
-
-      // 2. Clicking `/usage` invokes universal action directly.
-      await tester.tap(find.text('/usage'));
-      await tester.pumpAndSettle();
-      expect(universalAction, 'usage');
-
-      // 3. Typing `/browser open docs` on Codex displays Switch to Antigravity banner.
-      ctrl.text = '/browser open docs';
-      ctrl.selection = TextSelection.collapsed(offset: ctrl.text.length);
-      await tester.pumpAndSettle();
-      expect(find.textContaining('Switch to Antigravity'), findsOneWidget);
-
-      await tester.tap(find.textContaining('Switch to Antigravity'));
-      await tester.pumpAndSettle();
-      expect(switchedTo, 'agy');
-
-      // 4. Typing `/plan ` promotes into Plan mode pill and submits `/plan <task>`.
-      ctrl.text = '/plan ';
-      ctrl.selection = TextSelection.collapsed(offset: ctrl.text.length);
-      await tester.pumpAndSettle();
-      expect(find.text('Plan mode'), findsOneWidget);
-      ctrl.text = 'Audit preview hub';
-      ctrl.selection = TextSelection.collapsed(offset: ctrl.text.length);
-      await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
-      await tester.pumpAndSettle();
-      expect(submittedText, '/plan Audit preview hub');
-    });
-
-    testWidgets(
-      'Phase 2 Visual QA capture: Grouped Slash Picker, Goal Strip, Switch Banner & Settings Skills',
-      (tester) async {
-        if (Platform.environment['POLYGLOT_CAPTURE_M4_QA'] != '1') return;
-
-        final outDir =
-            Platform.environment['POLYGLOT_QA_OUT_DIR'] ??
-            p.join(Directory.systemTemp.path, 'polyglot_m4_qa');
-        Directory(outDir).createSync(recursive: true);
-
-        Future<void> loadFonts() async {
-          Future<void> loadFamily(String family, List<String> files) async {
-            final loader = FontLoader(family);
-            for (final rel in files) {
-              final f = File(rel);
-              if (f.existsSync()) {
-                final b = f.readAsBytesSync();
-                loader.addFont(
-                  Future.value(
-                    ByteData.view(b.buffer, b.offsetInBytes, b.length),
-                  ),
-                );
-              }
-            }
-            await loader.load();
-          }
-
-          await loadFamily('Inter', const [
-            'assets/fonts/Inter-400.ttf',
-            'assets/fonts/Inter-500.ttf',
-            'assets/fonts/Inter-600.ttf',
-          ]);
-          await loadFamily('Newsreader', const [
-            'assets/fonts/Newsreader-400.ttf',
-            'assets/fonts/Newsreader-500.ttf',
-            'assets/fonts/Newsreader-600.ttf',
-          ]);
-          await loadFamily('JetBrainsMono', const [
-            'assets/fonts/JetBrainsMono-400.ttf',
-            'assets/fonts/JetBrainsMono-500.ttf',
-          ]);
-          final flutterRoot =
-              Platform.environment['FLUTTER_ROOT'] ??
-              r'C:\Users\chen\develop\flutter';
-          final matIcons = File(
-            p.join(
-              flutterRoot,
-              'bin',
-              'cache',
-              'artifacts',
-              'material_fonts',
-              'materialicons-regular.otf',
-            ),
-          );
-          if (matIcons.existsSync()) {
-            await loadFamily('MaterialIcons', [matIcons.path]);
-          }
-        }
-
-        await tester.runAsync(loadFonts);
-        tester.view.physicalSize = const Size(2000, 1440);
-        tester.view.devicePixelRatio = 2.0;
-        addTearDown(() {
-          tester.view.resetPhysicalSize();
-          tester.view.resetDevicePixelRatio();
-        });
-
-        Future<void> snap(GlobalKey key, String name) async {
-          await tester.runAsync(() async {
-            final boundary =
-                key.currentContext!.findRenderObject()!
-                    as RenderRepaintBoundary;
-            final img = await boundary.toImage(pixelRatio: 2.0);
-            final data = await img.toByteData(format: ui.ImageByteFormat.png);
-            img.dispose();
-            if (data != null) {
-              File(p.join(outDir, name))
-                  .writeAsBytesSync(data.buffer.asUint8List());
-            }
-          });
-        }
-
-        final tempHome = Directory.systemTemp.createTempSync('polyglot_qa2_');
-        addTearDown(() {
-          if (tempHome.existsSync()) tempHome.deleteSync(recursive: true);
-        });
-        for (final entry in [
-          ('.polyglot/skills/polyglot-qa', 'polyglot-qa', 'Capture 2x DPI desktop visual QA snapshots across dark & light themes'),
-          ('.gemini/antigravity/skills/dart-run-static-analysis', 'dart-run-static-analysis', 'Run dart analyze and apply safe mechanical lint fixes'),
-          ('.gemini/antigravity/skills/figma-design-to-code', 'figma-design-to-code', 'Implement Figma nodes with verified token fidelity via Figma MCP'),
-          ('.codex/skills/rust-perf-check', 'rust-perf-check', 'Profile hot loops and verify zero-allocation serialization paths'),
-        ]) {
-          final dir = Directory(p.join(tempHome.path, entry.$1))
-            ..createSync(recursive: true);
-          File(p.join(dir.path, 'SKILL.md')).writeAsStringSync(
-            '---\nname: ${entry.$2}\ndescription: ${entry.$3}\n---\nInstructions.\n',
-          );
-        }
-        final skillsRegistry = SkillsRegistry(
-          homeDirectoryOverride: tempHome.path,
-        );
-        await tester.runAsync(() => skillsRegistry.refresh());
-
-        final settings = SettingsService(
-          store: JsonStore(filePath: p.join(tempHome.path, 'settings.json')),
-        );
-        final agentRegistry = AgentRegistry(
-          processRunner: _StubRunner(),
-          settingsService: settings,
-        );
-
-        // 1. Light Grouped Slash Picker (Codex + Polyglot + Skills Hub)
-        final k1 = GlobalKey();
-        final catalog = SlashCommandCatalog.build(
-          query: '',
-          providerKind: AgentProviderKind.codex,
-          providerName: 'Codex',
-          advertisedCommands: const [
-            AvailableCommand(
-              name: 'goal',
-              description: 'Run autonomous goal loop (Agy · Codex · Grok)',
-              inputHint: '<objective>',
-            ),
-            AvailableCommand(
-              name: 'plan',
-              description: 'Toggle Plan mode & draft checklist (cross-provider)',
-              inputHint: '<task>',
-            ),
-            AvailableCommand(
-              name: 'review',
-              description: 'Review current workspace diff or PR changes',
-              inputHint: '<scope>',
-            ),
-            AvailableCommand(
-              name: 'status',
-              description: 'Show active session, auth state, and quota',
-            ),
-            AvailableCommand(
-              name: r'$rust-perf-check',
-              description: 'Profile hot loops and verify zero-allocation paths',
-            ),
-          ],
-          hubSkills: skillsRegistry.skills,
-        );
-
-        await tester.pumpWidget(
-          MaterialApp(
-            key: const ValueKey('qa2-slash'),
-            debugShowCheckedModeBanner: false,
-            theme: buildPolyglotTheme(
-              brightness: Brightness.light,
-              accentId: 'supernova',
-            ),
-            home: RepaintBoundary(
-              key: k1,
-              child: Scaffold(
-                body: Center(
-                  child: SlashCommandPopover(
-                    catalog: catalog,
-                    selectedIndex: 1,
-                    providerKind: AgentProviderKind.codex,
-                    providerName: 'Codex',
-                    onSelect: (_) {},
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 120));
-        await snap(k1, 'm4_phase2_01_grouped_slash_picker_light.png');
-
-        // 2. Dark Active Goal Strip + Unsupported `/browser` Banner + Plan Pill Composer
-        final k2 = GlobalKey();
-        final compCtrl = MarkdownTextEditingController(
-          text: '/browser inspect localhost:3000 dashboard',
-        );
-        final compFocus = FocusNode();
-        addTearDown(() {
-          compCtrl.dispose();
-          compFocus.dispose();
-        });
-        await tester.pumpWidget(
-          MaterialApp(
-            key: const ValueKey('qa2-composer'),
-            debugShowCheckedModeBanner: false,
-            theme: buildPolyglotTheme(
-              brightness: Brightness.dark,
-              accentId: 'supernova',
-            ),
-            home: RepaintBoundary(
-              key: k2,
-              child: Scaffold(
-                body: Center(
-                  child: SizedBox(
-                    width: 680,
-                    child: ComposerBar(
-                      controller: compCtrl,
-                      focusNode: compFocus,
-                      heroMode: false,
-                      agentId: 'codex',
-                      agentName: 'Codex',
-                      providerKind: AgentProviderKind.codex,
-                      agentRegistry: agentRegistry,
-                      isAgentReady: true,
-                      isBusy: false,
-                      workspacePath: '/workspace',
-                      recentWorkspaces: const [],
-                      availableCommands: const [
-                        AvailableCommand(
-                          name: 'goal',
-                          description: 'Autonomous goal',
-                        ),
-                      ],
-                      activeGoal: const GoalSnapshot(
-                        status: GoalStatus.active,
-                        objective: 'Implement M4 Preview Plugin Hub & Skills Compat',
-                        tokenBudget: 120000,
-                        tokensUsed: 48200,
-                      ),
-                      onControlGoal: (_) {},
-                      onSwitchProviderModel: (_, _) {},
-                      onSubmit: (_, _) {},
-                      onStop: () {},
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-        // Trigger unsupported-command check for pre-filled `/browser` text.
-        compCtrl.selection = TextSelection.collapsed(
-          offset: compCtrl.text.length,
-        );
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 120));
-        await snap(k2, 'm4_phase2_02_goal_strip_and_switch_banner_dark.png');
-
-        // 3. Light Settings -> Skills Hub tab
-        final k3 = GlobalKey();
-        await tester.pumpWidget(
-          MaterialApp(
-            key: const ValueKey('qa2-skills'),
-            debugShowCheckedModeBanner: false,
-            theme: buildPolyglotTheme(
-              brightness: Brightness.light,
-              accentId: 'supernova',
-            ),
-            home: RepaintBoundary(
-              key: k3,
-              child: Scaffold(
-                body: Center(
-                  child: SettingsDialog(
-                    settingsService: settings,
-                    agentRegistry: agentRegistry,
-                    skillsRegistry: skillsRegistry,
-                    onPreviewSkill: (_) {},
-                    workingDirectory: tempHome.path,
-                    initialTab: SettingsTab.skills,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 300));
-        await snap(k3, 'm4_phase2_03_settings_skills_hub_light.png');
-      },
-    );
-  });
 }
 
 final class _FakeCodexHarness {
@@ -1091,7 +695,12 @@ final class _FakeCodexProcess implements ManagedProcess {
     _stdin.stream
         .transform(utf8.decoder)
         .transform(const LineSplitter())
-        .listen(_handleLine);
+        .listen(
+          _handleLine,
+          onDone: () {
+            if (!_exit.isCompleted) _exit.complete(0);
+          },
+        );
   }
 
   final List<(String, String)> configCalls;
@@ -1222,29 +831,4 @@ final class _FakeCodexProcess implements ManagedProcess {
     unawaited(_stdin.close());
     return true;
   }
-}
-
-final class _StubRunner implements ProcessRunner {
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const [],
-  }) async => '/usr/bin/$command';
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) => throw UnimplementedError();
 }

@@ -29,6 +29,7 @@ import '../question/question_prompt_card.dart';
 import '../usage/usage_widgets.dart';
 import 'markdown_view.dart';
 import 'tool_call_row.dart';
+import 'transcript_search_bar.dart';
 
 /// Document-style streaming transcript paired with approval bar & docked composer.
 final class TranscriptView extends StatefulWidget {
@@ -57,6 +58,12 @@ final class TranscriptView extends StatefulWidget {
     this.showImageThumbnails = true,
     this.skillsRegistry,
     this.onUniversalCommand,
+    this.isSearchOpen = false,
+    this.initialSearchQuery,
+    this.jumpToEntryId,
+    this.searchRequestEpoch = 0,
+    this.onCloseSearch,
+    this.onCopyDiagnostics,
   });
 
   final SessionController controller;
@@ -83,6 +90,12 @@ final class TranscriptView extends StatefulWidget {
   final bool showImageThumbnails;
   final SkillsRegistry? skillsRegistry;
   final void Function(String actionId, String args)? onUniversalCommand;
+  final bool isSearchOpen;
+  final String? initialSearchQuery;
+  final String? jumpToEntryId;
+  final int searchRequestEpoch;
+  final VoidCallback? onCloseSearch;
+  final Future<void> Function()? onCopyDiagnostics;
 
   @override
   State<TranscriptView> createState() => _TranscriptViewState();
@@ -90,11 +103,21 @@ final class TranscriptView extends StatefulWidget {
 
 final class _TranscriptViewState extends State<TranscriptView> {
   final ScrollController _scrollController = ScrollController();
+  final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode(debugLabel: 'transcript-search');
+  final Map<String, GlobalKey> _entryKeys = <String, GlobalKey>{};
   final Set<String> _knownEntryIds = <String>{};
+  List<InThreadMatch> _searchMatches = const [];
+  int _activeMatchIndex = 0;
   int _lastEntryCount = 0;
   bool _pinnedToBottom = true;
   bool _scrollScheduled = false;
   int _programmaticScrollCount = 0;
+
+  GlobalKey _keyForEntry(String entryId) => _entryKeys.putIfAbsent(
+    entryId,
+    () => GlobalKey(debugLabel: 'transcript-entry-$entryId'),
+  );
 
   @override
   void initState() {
@@ -103,7 +126,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
     _lastEntryCount = entries.length;
     _knownEntryIds.addAll(entries.map((e) => e.id));
     widget.controller.addListener(_onSessionChanged);
-    if (entries.isNotEmpty) {
+    if (widget.isSearchOpen) {
+      _applyIncomingSearchRequest(focusField: true);
+    } else if (entries.isNotEmpty) {
       _scheduleJumpToBottom();
     }
   }
@@ -116,21 +141,167 @@ final class _TranscriptViewState extends State<TranscriptView> {
       widget.controller.addListener(_onSessionChanged);
       final entries = widget.controller.state.entries;
       _lastEntryCount = entries.length;
+      _entryKeys.clear();
       _knownEntryIds
         ..clear()
         ..addAll(entries.map((e) => e.id));
-      _pinnedToBottom = true;
-      if (entries.isNotEmpty) {
+      _pinnedToBottom = !widget.isSearchOpen;
+      if (widget.isSearchOpen) {
+        _applyIncomingSearchRequest(focusField: true);
+      } else if (entries.isNotEmpty) {
         _scheduleJumpToBottom();
       }
+      return;
+    }
+
+    final openedSearch = !oldWidget.isSearchOpen && widget.isSearchOpen;
+    final closedSearch = oldWidget.isSearchOpen && !widget.isSearchOpen;
+    final epochChanged =
+        widget.isSearchOpen &&
+        oldWidget.searchRequestEpoch != widget.searchRequestEpoch;
+    final targetChanged =
+        widget.isSearchOpen &&
+        (oldWidget.initialSearchQuery != widget.initialSearchQuery ||
+            oldWidget.jumpToEntryId != widget.jumpToEntryId);
+
+    if (openedSearch || epochChanged || targetChanged) {
+      _applyIncomingSearchRequest(focusField: true);
+    } else if (closedSearch) {
+      _searchMatches = const [];
+      _activeMatchIndex = 0;
     }
   }
 
   @override
   void dispose() {
     widget.controller.removeListener(_onSessionChanged);
+    _searchController.dispose();
+    _searchFocusNode.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _applyIncomingSearchRequest({required bool focusField}) {
+    final incoming = widget.initialSearchQuery;
+    if (incoming != null && incoming.trim().isNotEmpty) {
+      _searchController.value = TextEditingValue(
+        text: incoming,
+        selection: TextSelection(baseOffset: 0, extentOffset: incoming.length),
+      );
+    }
+    _recomputeSearchMatches(
+      preferredEntryId: widget.jumpToEntryId,
+      scrollToActive: true,
+    );
+    if (focusField) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !widget.isSearchOpen) return;
+        _searchFocusNode.requestFocus();
+      });
+    }
+  }
+
+  void _recomputeSearchMatches({
+    String? preferredEntryId,
+    bool scrollToActive = false,
+  }) {
+    final entries = widget.controller.state.entries;
+    final matches = computeInThreadMatches(entries, _searchController.text);
+    var nextIndex = 0;
+    if (matches.isNotEmpty) {
+      if (preferredEntryId != null) {
+        final idx = matches.indexWhere((m) => m.entryId == preferredEntryId);
+        nextIndex = idx >= 0 ? idx : 0;
+      } else {
+        nextIndex = _activeMatchIndex.clamp(0, matches.length - 1);
+      }
+    }
+    _searchMatches = matches;
+    _activeMatchIndex = nextIndex;
+    if (scrollToActive && matches.isNotEmpty) {
+      _pinnedToBottom = false;
+      final target = matches[nextIndex];
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _scrollToMatch(target);
+      });
+    }
+  }
+
+  void _onSearchQueryChanged(String value) {
+    setState(() {
+      _activeMatchIndex = 0;
+      _recomputeSearchMatches(scrollToActive: true);
+    });
+  }
+
+  void _jumpToNextMatch() {
+    if (_searchMatches.isEmpty) return;
+    setState(() {
+      _activeMatchIndex = (_activeMatchIndex + 1) % _searchMatches.length;
+    });
+    _scrollToMatch(_searchMatches[_activeMatchIndex]);
+  }
+
+  void _jumpToPreviousMatch() {
+    if (_searchMatches.isEmpty) return;
+    setState(() {
+      _activeMatchIndex =
+          (_activeMatchIndex - 1 + _searchMatches.length) %
+          _searchMatches.length;
+    });
+    _scrollToMatch(_searchMatches[_activeMatchIndex]);
+  }
+
+  void _scrollToMatch(InThreadMatch match) {
+    _pinnedToBottom = false;
+    final entryContext = _entryKeys[match.entryId]?.currentContext;
+    if (entryContext != null) {
+      _programmaticScrollCount++;
+      unawaited(
+        Scrollable.ensureVisible(
+          entryContext,
+          duration: PolyglotMotion.normal(context),
+          curve: PolyglotMotion.easeOut,
+          alignment: 0.25,
+        ).whenComplete(() {
+          _programmaticScrollCount = math.max(0, _programmaticScrollCount - 1);
+        }),
+      );
+      return;
+    }
+    if (!_scrollController.hasClients) return;
+    final entries = widget.controller.state.entries;
+    if (entries.isEmpty) return;
+    final maxExtent = _scrollController.position.maxScrollExtent;
+    final ratio = entries.length <= 1
+        ? 0.0
+        : (match.entryIndex / (entries.length - 1)).clamp(0.0, 1.0);
+    _programmaticScrollCount++;
+    try {
+      _scrollController.jumpTo(maxExtent * ratio);
+    } finally {
+      _programmaticScrollCount = math.max(0, _programmaticScrollCount - 1);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = _entryKeys[match.entryId]?.currentContext;
+      if (ctx != null) {
+        _programmaticScrollCount++;
+        unawaited(
+          Scrollable.ensureVisible(
+            ctx,
+            duration: PolyglotMotion.fast(context),
+            curve: PolyglotMotion.easeOut,
+            alignment: 0.25,
+          ).whenComplete(() {
+            _programmaticScrollCount = math.max(
+              0,
+              _programmaticScrollCount - 1,
+            );
+          }),
+        );
+      }
+    });
   }
 
   bool _onScrollNotification(ScrollNotification notification) {
@@ -231,6 +402,10 @@ final class _TranscriptViewState extends State<TranscriptView> {
     final appendedUserPrompt = hasNewEntry && entries.last is UserPromptEntry;
     _lastEntryCount = count;
 
+    if (widget.isSearchOpen && _searchController.text.trim().isNotEmpty) {
+      _recomputeSearchMatches(scrollToActive: false);
+    }
+
     if (appendedUserPrompt) {
       _pinnedToBottom = true;
     }
@@ -260,99 +435,174 @@ final class _TranscriptViewState extends State<TranscriptView> {
         final pending = state.pendingPermission;
         final isMac = Platform.isMacOS;
 
+        final activeMatchedEntryId =
+            widget.isSearchOpen && _searchMatches.isNotEmpty
+            ? _searchMatches[_activeMatchIndex].entryId
+            : null;
+        final matchedEntryIds = widget.isSearchOpen && _searchMatches.isNotEmpty
+            ? _searchMatches.map((m) => m.entryId).toSet()
+            : const <String>{};
+
         final body = Column(
           children: [
             Expanded(
-              child: NotificationListener<ScrollMetricsNotification>(
-                onNotification: _onScrollMetricsNotification,
-                child: NotificationListener<ScrollNotification>(
-                  onNotification: _onScrollNotification,
-                  child: SelectionArea(
-                    child: ListView.builder(
-                      controller: _scrollController,
-                      padding: const EdgeInsets.fromLTRB(32, 26, 32, 24),
-                      itemCount:
-                          entries.length +
-                          (error != null ? 1 : 0) +
-                          (state.isBusy ? 1 : 0),
-                      itemBuilder: (context, index) {
-                        Widget item;
-                        Key revealKey;
-                        var shouldReveal = true;
-                        String? revealEntryId;
-                        var isUserPrompt = false;
-                        if (index < entries.length) {
-                          final entry = entries[index];
-                          isUserPrompt = entry is UserPromptEntry;
-                          item = _buildEntry(
-                            entries,
-                            index,
-                            entry,
-                            state.workspacePath,
-                            isSessionBusy: state.isBusy,
-                            activeGoal: state.activeGoal,
-                          );
-                          revealKey = ValueKey<String>('entry-${entry.id}');
-                          shouldReveal = !_knownEntryIds.contains(entry.id);
-                          revealEntryId = entry.id;
-                        } else if (state.isBusy && index == entries.length) {
-                          item = _StreamingIndicator(
-                            isConnecting:
-                                state.status == SessionStatus.connecting,
-                            isGoalRun:
-                                _isActiveTurnGoalRun(entries) ||
-                                state.activeGoal?.status == GoalStatus.active,
-                            activeGoal: state.activeGoal,
-                          );
-                          revealKey = const ValueKey<String>('__streaming__');
-                        } else {
-                          item = _ErrorBanner(
-                            error: error!,
-                            loginCommand:
-                                widget.controller.profile.loginCommandHint ??
-                                widget.controller.profile.command,
-                            showLogButton: widget.showLogButton,
-                            onSignIn: widget.onAuthenticateAgent,
-                            onRetry: widget.onRetryConnect,
-                            onOpenLog: widget.onOpenLog,
-                          );
-                          revealKey = const ValueKey<String>('__error__');
-                        }
-                        final activeController = widget.controller;
-                        final entryIdToMark = revealEntryId;
-                        final rowChild = shouldReveal
-                            ? _EntryReveal(
-                                key: revealKey,
-                                onDisposed: entryIdToMark != null
-                                    ? () {
-                                        if (widget.controller ==
-                                            activeController) {
-                                          _knownEntryIds.add(entryIdToMark);
-                                        }
-                                      }
-                                    : null,
-                                child: item,
-                              )
-                            : item;
-                        return Center(
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 740),
-                            child: SizedBox(
-                              width: double.infinity,
-                              child: Padding(
-                                padding: EdgeInsets.only(
-                                  top: (index > 0 && isUserPrompt) ? 10 : 0,
-                                  bottom: isUserPrompt ? 18 : 16,
-                                ),
-                                child: rowChild,
-                              ),
-                            ),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  NotificationListener<ScrollMetricsNotification>(
+                    onNotification: _onScrollMetricsNotification,
+                    child: NotificationListener<ScrollNotification>(
+                      onNotification: _onScrollNotification,
+                      child: SelectionArea(
+                        child: ListView.builder(
+                          controller: _scrollController,
+                          padding: EdgeInsets.fromLTRB(
+                            32,
+                            widget.isSearchOpen ? 62 : 26,
+                            32,
+                            24,
                           ),
-                        );
-                      },
+                          itemCount:
+                              entries.length +
+                              (error != null ? 1 : 0) +
+                              (state.isBusy ? 1 : 0),
+                          itemBuilder: (context, index) {
+                            Widget item;
+                            Key revealKey;
+                            var shouldReveal = true;
+                            String? revealEntryId;
+                            var isUserPrompt = false;
+                            if (index < entries.length) {
+                              final entry = entries[index];
+                              isUserPrompt = entry is UserPromptEntry;
+                              item = _buildEntry(
+                                entries,
+                                index,
+                                entry,
+                                state.workspacePath,
+                                isSessionBusy: state.isBusy,
+                                activeGoal: state.activeGoal,
+                              );
+                              final isActiveMatch =
+                                  activeMatchedEntryId == entry.id;
+                              final isMatched = matchedEntryIds.contains(
+                                entry.id,
+                              );
+                              if (isMatched) {
+                                item = AnimatedContainer(
+                                  duration: PolyglotMotion.fast(context),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: colors.accentPrimary.withValues(
+                                      alpha: isActiveMatch ? 0.08 : 0.03,
+                                    ),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: colors.accentPrimary.withValues(
+                                        alpha: isActiveMatch ? 0.65 : 0.25,
+                                      ),
+                                    ),
+                                  ),
+                                  child: item,
+                                );
+                              }
+                              item = KeyedSubtree(
+                                key: _keyForEntry(entry.id),
+                                child: item,
+                              );
+                              revealKey = ValueKey<String>('entry-${entry.id}');
+                              shouldReveal = !_knownEntryIds.contains(entry.id);
+                              revealEntryId = entry.id;
+                            } else if (state.isBusy &&
+                                index == entries.length) {
+                              item = _StreamingIndicator(
+                                isConnecting:
+                                    state.status == SessionStatus.connecting,
+                                isGoalRun:
+                                    _isActiveTurnGoalRun(entries) ||
+                                    state.activeGoal?.status ==
+                                        GoalStatus.active,
+                                activeGoal: state.activeGoal,
+                                recoveryNotice: state.recoveryNotice,
+                              );
+                              revealKey = const ValueKey<String>(
+                                '__streaming__',
+                              );
+                            } else {
+                              item = _ErrorBanner(
+                                error: error!,
+                                loginCommand:
+                                    widget
+                                        .controller
+                                        .profile
+                                        .loginCommandHint ??
+                                    widget.controller.profile.command,
+                                showLogButton: widget.showLogButton,
+                                onSignIn: widget.onAuthenticateAgent,
+                                onRetry: widget.onRetryConnect,
+                                onOpenLog: widget.onOpenLog,
+                                onCopyDiagnostics: widget.onCopyDiagnostics,
+                              );
+                              revealKey = const ValueKey<String>('__error__');
+                            }
+                            final activeController = widget.controller;
+                            final entryIdToMark = revealEntryId;
+                            final rowChild = shouldReveal
+                                ? _EntryReveal(
+                                    key: revealKey,
+                                    onDisposed: entryIdToMark != null
+                                        ? () {
+                                            if (widget.controller ==
+                                                activeController) {
+                                              _knownEntryIds.add(entryIdToMark);
+                                            }
+                                          }
+                                        : null,
+                                    child: item,
+                                  )
+                                : item;
+                            return Center(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 740,
+                                ),
+                                child: SizedBox(
+                                  width: double.infinity,
+                                  child: Padding(
+                                    padding: EdgeInsets.only(
+                                      top: (index > 0 && isUserPrompt) ? 10 : 0,
+                                      bottom: isUserPrompt ? 18 : 16,
+                                    ),
+                                    child: rowChild,
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
                     ),
                   ),
-                ),
+                  if (widget.isSearchOpen)
+                    Positioned(
+                      top: 12,
+                      right: 20,
+                      child: TranscriptSearchBar(
+                        controller: _searchController,
+                        focusNode: _searchFocusNode,
+                        query: _searchController.text,
+                        matchCount: _searchMatches.length,
+                        activeMatchIndex: _activeMatchIndex,
+                        onQueryChanged: _onSearchQueryChanged,
+                        onNext: _jumpToNextMatch,
+                        onPrevious: _jumpToPreviousMatch,
+                        onClose: () => widget.onCloseSearch?.call(),
+                      ),
+                    ),
+                ],
               ),
             ),
             Container(
@@ -1857,13 +2107,17 @@ final class _StreamingIndicator extends StatelessWidget {
     required this.isConnecting,
     this.isGoalRun = false,
     this.activeGoal,
+    this.recoveryNotice,
   });
 
   final bool isConnecting;
   final bool isGoalRun;
   final GoalSnapshot? activeGoal;
+  final String? recoveryNotice;
 
   String _label() {
+    final notice = recoveryNotice?.trim();
+    if (notice != null && notice.isNotEmpty) return notice;
     if (isConnecting) return 'Connecting to agent…';
     final stop = DefaultShortcuts.stopAgent.platformLabel;
     if (isGoalRun) {
@@ -1924,6 +2178,7 @@ final class _ErrorBanner extends StatefulWidget {
     required this.onOpenLog,
     this.showLogButton = false,
     this.onSignIn,
+    this.onCopyDiagnostics,
   });
 
   final AgentError error;
@@ -1932,6 +2187,7 @@ final class _ErrorBanner extends StatefulWidget {
   final VoidCallback? onSignIn;
   final VoidCallback onRetry;
   final VoidCallback onOpenLog;
+  final Future<void> Function()? onCopyDiagnostics;
 
   @override
   State<_ErrorBanner> createState() => _ErrorBannerState();
@@ -1939,6 +2195,7 @@ final class _ErrorBanner extends StatefulWidget {
 
 final class _ErrorBannerState extends State<_ErrorBanner> {
   bool _copied = false;
+  bool _copiedDiagnostics = false;
 
   Future<void> _copyLoginCommand() async {
     await Clipboard.setData(ClipboardData(text: widget.loginCommand));
@@ -1948,9 +2205,25 @@ final class _ErrorBannerState extends State<_ErrorBanner> {
     if (mounted) setState(() => _copied = false);
   }
 
+  Future<void> _copyDiagnostics() async {
+    final fn = widget.onCopyDiagnostics;
+    if (fn == null) return;
+    await fn();
+    if (!mounted) return;
+    setState(() => _copiedDiagnostics = true);
+    await Future<void>.delayed(const Duration(milliseconds: 1600));
+    if (mounted) setState(() => _copiedDiagnostics = false);
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final heading = widget.error.isAuthError
+        ? 'Authentication required'
+        : widget.error.isUnexpectedExit
+        ? 'Agent exited unexpectedly'
+        : 'Agent connection error';
+    final retryLabel = widget.error.isUnexpectedExit ? 'Reconnect' : 'Retry';
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -1969,9 +2242,7 @@ final class _ErrorBannerState extends State<_ErrorBanner> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  widget.error.isAuthError
-                      ? 'Authentication required'
-                      : 'Agent connection error',
+                  heading,
                   style: PolyglotTypography.uiLabel(
                     colors.textPrimary,
                     size: 13,
@@ -2073,7 +2344,7 @@ final class _ErrorBannerState extends State<_ErrorBanner> {
                         : colors.accentPrimary,
                     child: Center(
                       child: Text(
-                        'Retry',
+                        retryLabel,
                         style: PolyglotTypography.uiLabel(
                           widget.error.isAuthError && widget.onSignIn != null
                               ? colors.textPrimary
@@ -2084,6 +2355,40 @@ final class _ErrorBannerState extends State<_ErrorBanner> {
                     ),
                   ),
                 ),
+                if (widget.onCopyDiagnostics != null)
+                  SizedBox(
+                    height: 28,
+                    child: PolyglotChip(
+                      onTap: _copyDiagnostics,
+                      padding: const EdgeInsets.symmetric(horizontal: 11),
+                      borderRadius: 7,
+                      backgroundColor: colors.bgHover,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_copiedDiagnostics) ...[
+                            Icon(
+                              PolyglotIcons.check,
+                              size: 12,
+                              color: colors.statusOk,
+                            ),
+                            const SizedBox(width: 4),
+                          ],
+                          Text(
+                            _copiedDiagnostics
+                                ? 'Copied diagnostics'
+                                : 'Copy diagnostics',
+                            style: PolyglotTypography.uiLabel(
+                              _copiedDiagnostics
+                                  ? colors.statusOk
+                                  : colors.textSecondary,
+                              size: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 if (widget.showLogButton)
                   SizedBox(
                     height: 28,

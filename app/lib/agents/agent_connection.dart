@@ -17,12 +17,16 @@ final class AgentError {
   const AgentError({
     required this.message,
     this.isAuthError = false,
+    this.isUnexpectedExit = false,
+    this.exitCode,
     this.fixHint,
     this.cause,
   });
 
   final String message;
   final bool isAuthError;
+  final bool isUnexpectedExit;
+  final int? exitCode;
   final String? fixHint;
   final Object? cause;
 
@@ -62,15 +66,20 @@ final class AgentConnection extends ChangeNotifier {
           'Agent process exited with code $code.',
           tag: profile.id,
         );
-        if (_status == AgentConnectionStatus.connected) {
+        if (_status == AgentConnectionStatus.connected &&
+            !_intentionalDisconnect) {
           _status = code == 0
               ? AgentConnectionStatus.disconnected
               : AgentConnectionStatus.error;
-          if (code != 0) {
-            _lastError = AgentError(
-              message: '${profile.name} exited unexpectedly (code $code).',
-              fixHint: 'Check the Log tab for stderr output and reconnect.',
-            );
+          _lastError = AgentError(
+            message: '${profile.name} exited unexpectedly (code $code).',
+            isUnexpectedExit: true,
+            exitCode: code,
+            fixHint:
+                'Reconnect to resume via 3-tier session recovery, or copy redacted diagnostics.',
+          );
+          if (!_unexpectedExitController.isClosed) {
+            _unexpectedExitController.add(code);
           }
           notifyListeners();
         }
@@ -293,10 +302,18 @@ final class AgentConnection extends ChangeNotifier {
   final StreamSubscription<AcpWireLogEntry> _wireSub;
   final StreamSubscription<AcpTransportException> _protoErrSub;
 
+  final StreamController<int> _unexpectedExitController =
+      StreamController<int>.broadcast();
+
   AgentConnectionStatus _status;
   AgentError? _lastError;
   int? _exitCode;
   bool _disposed = false;
+  bool _intentionalDisconnect = false;
+
+  /// Emits the process exit code whenever the child agent exits unexpectedly
+  /// while still connected (never fires on intentional [disconnect]).
+  Stream<int> get onUnexpectedExit => _unexpectedExitController.stream;
 
   AgentConnectionStatus get status => _status;
   AgentError? get lastError => _lastError;
@@ -310,12 +327,16 @@ final class AgentConnection extends ChangeNotifier {
   /// Shuts down the ACP client and terminates the child agent process.
   Future<void> disconnect() async {
     if (_disposed) return;
+    _intentionalDisconnect = true;
     _disposed = true;
     _status = AgentConnectionStatus.disconnected;
     await _stderrSub.cancel();
     await _wireSub.cancel();
     await _protoErrSub.cancel();
     await client.close();
+    if (!_unexpectedExitController.isClosed) {
+      await _unexpectedExitController.close();
+    }
     try {
       await _process.exitCode.timeout(const Duration(seconds: 2));
     } on TimeoutException {

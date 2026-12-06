@@ -11,6 +11,41 @@ import '../agents/agent_quota.dart';
 import '../session/agent_state_event.dart';
 import '../session/transcript_models.dart';
 
+/// Highlight delimiters used in [TranscriptSearchHit.snippet] returned by FTS5.
+const String kSearchHighlightStart = '\uE000';
+const String kSearchHighlightEnd = '\uE001';
+
+/// Single cross-session full-text search hit returned by [PolyglotDatabase.searchTranscripts].
+final class TranscriptSearchHit {
+  const TranscriptSearchHit({
+    required this.sessionId,
+    required this.sessionTitle,
+    required this.workspacePath,
+    required this.activeAgentId,
+    required this.entryKind,
+    required this.snippet,
+    required this.updatedAtMs,
+    this.entryId,
+    this.matchCount = 1,
+  });
+
+  final String sessionId;
+  final String sessionTitle;
+  final String workspacePath;
+  final String activeAgentId;
+
+  /// Matching entry ID, or `null` when the hit matched the session title.
+  final String? entryId;
+
+  /// `'title'`, `'user'`, or `'assistant'`.
+  final String entryKind;
+
+  /// Excerpt with matched tokens wrapped in [kSearchHighlightStart]..[kSearchHighlightEnd].
+  final String snippet;
+  final int updatedAtMs;
+  final int matchCount;
+}
+
 /// Developer-only storage telemetry surfaced strictly when `Developer diagnostics` is ON.
 final class PolyglotStorageStats {
   const PolyglotStorageStats({
@@ -56,6 +91,10 @@ final class PolyglotDatabase {
   final Database _db;
   final String path;
   bool _closed = false;
+  bool _fts5Available = false;
+
+  /// Whether SQLite FTS5 full-text search is active on this database.
+  bool get isFts5Available => _fts5Available;
 
   void _configureAndMigrate() {
     if (path != ':memory:') {
@@ -143,6 +182,93 @@ CREATE TABLE IF NOT EXISTS session_provider_sessions (
     } catch (_) {
       // Column already exists.
     }
+
+    // M4-D: FTS5 full-text search virtual table indexing session titles and
+    // user/assistant transcript text, with one-time backfill for existing DBs.
+    try {
+      _db.execute('''
+CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search_fts USING fts5(
+  session_id UNINDEXED,
+  entry_id UNINDEXED,
+  entry_kind UNINDEXED,
+  content,
+  tokenize = 'unicode61 remove_diacritics 2'
+);
+''');
+      _fts5Available = true;
+      _backfillFtsIfNeeded();
+    } catch (_) {
+      _fts5Available = false;
+    }
+  }
+
+  void _backfillFtsIfNeeded() {
+    if (!_fts5Available || _closed) return;
+    final sessionCount =
+        (_db.select('SELECT COUNT(*) AS c FROM sessions;').first['c'] as int?) ??
+        0;
+    if (sessionCount == 0) return;
+    final ftsCount =
+        (_db.select('SELECT COUNT(*) AS c FROM transcript_search_fts;').first['c']
+            as int?) ??
+        0;
+    if (ftsCount > 0) return;
+
+    _db.execute('BEGIN IMMEDIATE;');
+    try {
+      final insertFts = _db.prepare(
+        'INSERT INTO transcript_search_fts (session_id, entry_id, entry_kind, content) '
+        'VALUES (?, ?, ?, ?);',
+      );
+      try {
+        final sessRows = _db.select('SELECT id, title FROM sessions;');
+        for (final row in sessRows) {
+          final sid = row['id'] as String;
+          final title = (row['title'] as String?)?.trim();
+          if (title != null && title.isNotEmpty) {
+            insertFts.execute([sid, '', 'title', title]);
+          }
+        }
+        final entryRows = _db.select(
+          'SELECT id, session_id, kind, payload_json FROM transcript_entries '
+          "WHERE kind IN ('user', 'assistant');",
+        );
+        for (final row in entryRows) {
+          final text = _extractSearchableText(
+            row['kind'] as String,
+            row['payload_json'] as String,
+          );
+          if (text != null && text.isNotEmpty) {
+            insertFts.execute([
+              row['session_id'] as String,
+              row['id'] as String,
+              row['kind'] as String,
+              text,
+            ]);
+          }
+        }
+      } finally {
+        insertFts.close();
+      }
+      _db.execute('COMMIT;');
+    } catch (_) {
+      _db.execute('ROLLBACK;');
+    }
+  }
+
+  static String? _extractSearchableText(String kind, String payloadJson) {
+    if (kind != 'user' && kind != 'assistant') return null;
+    try {
+      final decoded = jsonDecode(payloadJson);
+      if (decoded is Map<Object?, Object?>) {
+        final text = decoded['text'];
+        if (text is String) {
+          final trimmed = text.trim();
+          if (trimmed.isNotEmpty) return trimmed;
+        }
+      }
+    } catch (_) {}
+    return null;
   }
 
   /// Persists [snapshot] and its transcript entries atomically.
@@ -285,6 +411,38 @@ INSERT INTO session_provider_sessions (
         }
       }
 
+      if (_fts5Available) {
+        _db.execute(
+          'DELETE FROM transcript_search_fts WHERE session_id = ?;',
+          [snapshot.id],
+        );
+        final insertFts = _db.prepare(
+          'INSERT INTO transcript_search_fts (session_id, entry_id, entry_kind, content) '
+          'VALUES (?, ?, ?, ?);',
+        );
+        try {
+          final title = snapshot.displayTitle.trim();
+          if (title.isNotEmpty) {
+            insertFts.execute([snapshot.id, '', 'title', title]);
+          }
+          for (final entry in snapshot.entries) {
+            if (entry is UserPromptEntry) {
+              final t = entry.text.trim();
+              if (t.isNotEmpty) {
+                insertFts.execute([snapshot.id, entry.id, 'user', t]);
+              }
+            } else if (entry is AssistantMessageEntry) {
+              final t = entry.text.trim();
+              if (t.isNotEmpty) {
+                insertFts.execute([snapshot.id, entry.id, 'assistant', t]);
+              }
+            }
+          }
+        } finally {
+          insertFts.close();
+        }
+      }
+
       _db.execute('COMMIT;');
     } catch (_) {
       _db.execute('ROLLBACK;');
@@ -402,6 +560,135 @@ INSERT INTO session_provider_sessions (
   void deleteSession(String sessionId) {
     if (_closed) return;
     _db.execute('DELETE FROM sessions WHERE id = ?;', [sessionId]);
+    if (_fts5Available) {
+      _db.execute(
+        'DELETE FROM transcript_search_fts WHERE session_id = ?;',
+        [sessionId],
+      );
+    }
+  }
+
+  /// Full-text search across saved session titles and user/assistant messages,
+  /// returning one top-ranked [TranscriptSearchHit] per matching session with
+  /// highlighted excerpt snippets and per-session match counts.
+  List<TranscriptSearchHit> searchTranscripts(
+    String rawQuery, {
+    int limit = 40,
+  }) {
+    if (_closed) return const [];
+    final trimmed = rawQuery.trim();
+    if (trimmed.isEmpty) return const [];
+
+    if (_fts5Available) {
+      final ftsExpr = _buildSafeFts5Query(trimmed);
+      if (ftsExpr.isEmpty) return const [];
+      try {
+        final rows = _db.select(
+          '''
+SELECT
+  f.session_id,
+  f.entry_id,
+  f.entry_kind,
+  snippet(transcript_search_fts, 3, '$kSearchHighlightStart', '$kSearchHighlightEnd', '…', 14) AS excerpt,
+  s.title,
+  s.workspace_path,
+  s.active_agent_id,
+  s.updated_at_ms
+FROM transcript_search_fts f
+JOIN sessions s ON s.id = f.session_id
+WHERE transcript_search_fts MATCH ?
+ORDER BY bm25(transcript_search_fts) ASC, s.updated_at_ms DESC
+LIMIT ?;
+''',
+          [ftsExpr, limit * 4],
+        );
+        return _dedupeSearchHits(rows, limit: limit);
+      } catch (_) {
+        // Fall through to LIKE search if an exotic token fails FTS5 parsing.
+      }
+    }
+
+    final likePattern = '%${trimmed.replaceAll('%', r'\%').replaceAll('_', r'\_')}%';
+    final rows = _db.select(
+      '''
+SELECT
+  s.id AS session_id,
+  '' AS entry_id,
+  'title' AS entry_kind,
+  COALESCE(s.title, 'New session') AS excerpt,
+  s.title,
+  s.workspace_path,
+  s.active_agent_id,
+  s.updated_at_ms
+FROM sessions s
+WHERE s.title LIKE ? ESCAPE '\\'
+ORDER BY s.updated_at_ms DESC
+LIMIT ?;
+''',
+      [likePattern, limit],
+    );
+    return _dedupeSearchHits(rows, limit: limit);
+  }
+
+  static String _buildSafeFts5Query(String raw) {
+    final tokens = raw
+        .split(RegExp(r'\s+'))
+        .map((t) => t.replaceAll('"', '').trim())
+        .where((t) => t.isNotEmpty)
+        .toList(growable: false);
+    if (tokens.isEmpty) return '';
+    return tokens.map((t) => '"$t"*').join(' ');
+  }
+
+  static List<TranscriptSearchHit> _dedupeSearchHits(
+    ResultSet rows, {
+    required int limit,
+  }) {
+    final bestBySession = <String, TranscriptSearchHit>{};
+    final counts = <String, int>{};
+
+    for (final row in rows) {
+      final sid = row['session_id'] as String;
+      counts[sid] = (counts[sid] ?? 0) + 1;
+      if (bestBySession.containsKey(sid)) continue;
+      final rawEntryId = (row['entry_id'] as String?) ?? '';
+      final rawTitle = (row['title'] as String?)?.trim();
+      final excerpt = ((row['excerpt'] as String?) ?? '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      bestBySession[sid] = TranscriptSearchHit(
+        sessionId: sid,
+        sessionTitle: (rawTitle != null && rawTitle.isNotEmpty)
+            ? rawTitle
+            : 'Session',
+        workspacePath: (row['workspace_path'] as String?) ?? '',
+        activeAgentId: (row['active_agent_id'] as String?) ?? 'agy',
+        entryId: rawEntryId.isEmpty ? null : rawEntryId,
+        entryKind: (row['entry_kind'] as String?) ?? 'assistant',
+        snippet: excerpt,
+        updatedAtMs: (row['updated_at_ms'] as int?) ?? 0,
+      );
+    }
+
+    final result = <TranscriptSearchHit>[];
+    for (final entry in bestBySession.entries) {
+      final hit = entry.value;
+      result.add(
+        TranscriptSearchHit(
+          sessionId: hit.sessionId,
+          sessionTitle: hit.sessionTitle,
+          workspacePath: hit.workspacePath,
+          activeAgentId: hit.activeAgentId,
+          entryId: hit.entryId,
+          entryKind: hit.entryKind,
+          snippet: hit.snippet,
+          updatedAtMs: hit.updatedAtMs,
+          matchCount: counts[entry.key] ?? 1,
+        ),
+      );
+      if (result.length >= limit) break;
+    }
+    return List<TranscriptSearchHit>.unmodifiable(result);
   }
 
   /// Saves or updates a user-added custom ACP [AgentProfile].

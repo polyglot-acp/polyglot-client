@@ -129,12 +129,15 @@ final class SessionController extends ChangeNotifier {
   AgentConnection? _connection;
   StreamSubscription<SessionUpdateEvent>? _updateSub;
   StreamSubscription<ElicitationCompleteEvent>? _elicitationCompleteSub;
+  StreamSubscription<int>? _unexpectedExitSub;
   Completer<PermissionOutcome>? _permissionCompleter;
   Completer<ElicitationResponse>? _elicitationCompleter;
   int _entryCounter = 0;
   bool _disposed = false;
   bool _suppressReplayChunks = false;
   bool _promptRpcInFlight = false;
+  bool _handlingUnexpectedExit = false;
+  int _consecutiveAutoReconnects = 0;
   DateTime? _activeTurnStartedAt;
   DateTime? _autonomousTurnStartedAt;
   Timer? _autonomousTurnSettleTimer;
@@ -174,12 +177,110 @@ final class SessionController extends ChangeNotifier {
     }
   }
 
+  Future<void> _handleUnexpectedExit(
+    AgentConnection exitedConn,
+    int exitCode,
+  ) async {
+    if (_disposed || _handlingUnexpectedExit || _connection != exitedConn) {
+      return;
+    }
+    _handlingUnexpectedExit = true;
+    _cancelAutonomousTurnTimer();
+    try {
+      await _updateSub?.cancel();
+      _updateSub = null;
+      await _elicitationCompleteSub?.cancel();
+      _elicitationCompleteSub = null;
+      await _unexpectedExitSub?.cancel();
+      _unexpectedExitSub = null;
+      _connection = null;
+
+      if (_permissionCompleter != null && !_permissionCompleter!.isCompleted) {
+        _permissionCompleter!.complete(const PermissionCancelled());
+        _permissionCompleter = null;
+      }
+      if (_elicitationCompleter != null && !_elicitationCompleter!.isCompleted) {
+        _elicitationCompleter!.complete(const ElicitationResponse.cancel());
+        _elicitationCompleter = null;
+      }
+
+      // Mark session cold-restored while preserving `acpSessionId` and
+      // `providerSessions` affinity so `connect()` runs 3-tier resume.
+      final exitedSnapshot = _state.copyWith(
+        isColdRestored: true,
+        clearPendingPermission: true,
+        clearPendingQuestion: true,
+      );
+
+      if (_consecutiveAutoReconnects < 1) {
+        _consecutiveAutoReconnects++;
+        _updateState(
+          exitedSnapshot.copyWith(
+            status: SessionStatus.connecting,
+            activityState: AgentActivityState.thinking,
+            clearError: true,
+            recoveryNotice:
+                '${_profile.name} exited unexpectedly (code $exitCode) — reconnecting…',
+          ),
+          persist: false,
+        );
+        try {
+          await connect();
+          return;
+        } catch (reconnectErr) {
+          if (_disposed) return;
+          final base = AgentConnection.classifyError(reconnectErr, _profile);
+          _applyReduceResult(
+            SessionReducer.fail(
+              _state.copyWith(isColdRestored: true),
+              error: AgentError(
+                message:
+                    '${_profile.name} exited unexpectedly (code $exitCode) and automatic reconnect failed: ${base.message}',
+                isAuthError: base.isAuthError,
+                isUnexpectedExit: true,
+                exitCode: exitCode,
+                fixHint:
+                    'Click Reconnect to retry 3-tier resume, or copy redacted diagnostics.',
+                cause: reconnectErr,
+              ),
+              now: _clock(),
+            ),
+            errorDetail: base.message,
+          );
+          _persistNow();
+          return;
+        }
+      }
+
+      _applyReduceResult(
+        SessionReducer.fail(
+          exitedSnapshot,
+          error: AgentError(
+            message: '${_profile.name} exited unexpectedly (code $exitCode).',
+            isUnexpectedExit: true,
+            exitCode: exitCode,
+            fixHint:
+                'Click Reconnect to resume via 3-tier session recovery, or copy redacted diagnostics.',
+          ),
+          now: _clock(),
+        ),
+        errorDetail: '${_profile.name} exited unexpectedly (code $exitCode).',
+      );
+      _persistNow();
+    } finally {
+      _handlingUnexpectedExit = false;
+    }
+  }
+
   /// Launches the agent (if not yet connected) and attaches via 3-tier resume:
   /// 1. Native `session/resume` (if cold-restored & supported)
   /// 2. Native `session/load` (if cold-restored & supported, deduplicating replay)
   /// 3. Fresh `session/new` + SQLite handoff context fallback if prior turns exist
-  Future<void> connect() async {
+  Future<void> connect({bool manualRetry = false}) async {
     if (_disposed) return;
+    if (manualRetry) {
+      _consecutiveAutoReconnects = 0;
+    }
     if (_connection != null && _connection!.isConnected && _state.isConnected) {
       return;
     }
@@ -212,6 +313,7 @@ final class SessionController extends ChangeNotifier {
       // are captured while duplicate replayed history chunks are suppressed.
       await _updateSub?.cancel();
       await _elicitationCompleteSub?.cancel();
+      await _unexpectedExitSub?.cancel();
       conn.client.onElicitationRequest = _handleElicitationRequest;
       _updateSub = conn.client.updates.listen(_handleSessionUpdate);
       _elicitationCompleteSub = conn.client.elicitationCompletions.listen((ev) {
@@ -219,6 +321,10 @@ final class SessionController extends ChangeNotifier {
         if (_state.pendingQuestion?.id == ev.elicitationId) {
           _applyReduceResult(SessionReducer.clearPendingQuestion(_state));
         }
+      });
+      _unexpectedExitSub = conn.onUnexpectedExit.listen((code) {
+        if (_disposed || _connection != conn) return;
+        unawaited(_handleUnexpectedExit(conn, code));
       });
 
       // Attach Polyglot's built-in local loopback Plan MCP server & strict
@@ -876,6 +982,7 @@ final class SessionController extends ChangeNotifier {
           turnDurationMs: turnDurationMs,
         ),
       );
+      _consecutiveAutoReconnects = 0;
       _persistNow();
       unawaited(refreshTouchedFileStatuses());
     } catch (error) {
@@ -885,6 +992,9 @@ final class SessionController extends ChangeNotifier {
       if (handoff != null && handoff.isNotEmpty && _pendingHandoffContext == null) {
         _pendingHandoffContext = handoff;
       }
+      // If unexpected-exit crash recovery is already running or replaced the
+      // dead connection, don't overwrite the recovery state with a stale error.
+      if (_handlingUnexpectedExit || _connection != conn) return;
       final classified = AgentConnection.classifyError(error, _profile);
       _applyReduceResult(
         SessionReducer.fail(_state, error: classified, now: _clock()),
@@ -1092,6 +1202,9 @@ final class SessionController extends ChangeNotifier {
     _updateSub = null;
     await _elicitationCompleteSub?.cancel();
     _elicitationCompleteSub = null;
+    await _unexpectedExitSub?.cancel();
+    _unexpectedExitSub = null;
+    _consecutiveAutoReconnects = 0;
     final oldConn = _connection;
     _connection = null;
     if (oldConn != null) {
@@ -1695,6 +1808,8 @@ final class SessionController extends ChangeNotifier {
     _updateSub = null;
     await _elicitationCompleteSub?.cancel();
     _elicitationCompleteSub = null;
+    await _unexpectedExitSub?.cancel();
+    _unexpectedExitSub = null;
     final conn = _connection;
     _connection = null;
     if (conn != null) {
@@ -1899,6 +2014,99 @@ final class SessionManager extends ChangeNotifier {
       ),
     );
     return reviewController;
+  }
+
+  /// Searches across persisted and live in-memory sessions using SQLite FTS5
+  /// (falling back to live in-memory substring matching when no DB is attached).
+  List<TranscriptSearchHit> searchSessions(String rawQuery, {int limit = 30}) {
+    final trimmed = rawQuery.trim();
+    if (trimmed.isEmpty) return const [];
+
+    final hits = <TranscriptSearchHit>[];
+    final seenSessionIds = <String>{};
+
+    final db = database;
+    if (db != null) {
+      for (final hit in db.searchTranscripts(trimmed, limit: limit)) {
+        if (seenSessionIds.add(hit.sessionId)) {
+          hits.add(hit);
+        }
+      }
+    }
+
+    // Also include any live in-memory sessions not yet persisted or matching
+    // recent unsaved streaming text.
+    final needle = trimmed.toLowerCase();
+    for (final controller in _sessions) {
+      final st = controller.state;
+      if (seenSessionIds.contains(st.id)) continue;
+      final title = st.displayTitle;
+      if (title.toLowerCase().contains(needle)) {
+        seenSessionIds.add(st.id);
+        hits.add(
+          TranscriptSearchHit(
+            sessionId: st.id,
+            sessionTitle: title,
+            workspacePath: st.workspacePath,
+            activeAgentId: st.agentProfileId,
+            entryKind: 'title',
+            snippet: _highlightExcerpt(title, trimmed),
+            updatedAtMs: (st.updatedAt ?? st.createdAt ?? _clock())
+                .millisecondsSinceEpoch,
+          ),
+        );
+        continue;
+      }
+      for (final entry in st.entries) {
+        final (String? text, String kind) = switch (entry) {
+          final UserPromptEntry u => (u.text, 'user'),
+          final AssistantMessageEntry a => (a.text, 'assistant'),
+          _ => (null, ''),
+        };
+        if (text == null) continue;
+        final idx = text.toLowerCase().indexOf(needle);
+        if (idx >= 0) {
+          seenSessionIds.add(st.id);
+          hits.add(
+            TranscriptSearchHit(
+              sessionId: st.id,
+              sessionTitle: title,
+              workspacePath: st.workspacePath,
+              activeAgentId: st.agentProfileId,
+              entryId: entry.id,
+              entryKind: kind,
+              snippet: _highlightExcerpt(text, trimmed, matchIndex: idx),
+              updatedAtMs: (st.updatedAt ?? st.createdAt ?? _clock())
+                  .millisecondsSinceEpoch,
+            ),
+          );
+          break;
+        }
+      }
+      if (hits.length >= limit) break;
+    }
+
+    return List<TranscriptSearchHit>.unmodifiable(hits);
+  }
+
+  static String _highlightExcerpt(
+    String text,
+    String query, {
+    int? matchIndex,
+  }) {
+    final flat = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final idx = matchIndex != null
+        ? flat.toLowerCase().indexOf(query.toLowerCase())
+        : flat.toLowerCase().indexOf(query.toLowerCase());
+    if (idx < 0) return flat.length > 90 ? '${flat.substring(0, 90)}…' : flat;
+    final start = (idx - 32).clamp(0, flat.length);
+    final end = (idx + query.length + 52).clamp(0, flat.length);
+    final prefix = start > 0 ? '…' : '';
+    final suffix = end < flat.length ? '…' : '';
+    final before = flat.substring(start, idx);
+    final matched = flat.substring(idx, (idx + query.length).clamp(0, flat.length));
+    final after = flat.substring((idx + query.length).clamp(0, flat.length), end);
+    return '$prefix$before$kSearchHighlightStart$matched$kSearchHighlightEnd$after$suffix';
   }
 
   /// Toggles the pinned status of [sessionId] and re-sorts the sidebar list.

@@ -584,6 +584,7 @@ final class SessionSnapshot {
     this.pendingQuestion,
     this.lastStopReason,
     this.error,
+    this.recoveryNotice,
     this.isColdRestored = false,
     this.pinned = false,
     this.parentSessionId,
@@ -617,6 +618,9 @@ final class SessionSnapshot {
   final PendingQuestionPrompt? pendingQuestion;
   final StopReason? lastStopReason;
   final AgentError? error;
+
+  /// Transient calm status banner shown during automatic crash recovery.
+  final String? recoveryNotice;
   final bool isColdRestored;
   final bool pinned;
   final String? parentSessionId;
@@ -682,6 +686,27 @@ final class SessionSnapshot {
     final opt = collaborationModeConfigOption;
     if (opt == null) return false;
     return opt.currentValue.toLowerCase().contains('plan');
+  }
+
+  /// Clean display title for lists, search hits, and Markdown exports.
+  String get displayTitle {
+    final trimmed = title?.trim();
+    if (trimmed != null && trimmed.isNotEmpty) return trimmed;
+    for (final entry in entries) {
+      if (entry is UserPromptEntry) {
+        final firstLine = entry.text
+            .trim()
+            .split(RegExp(r'\r?\n'))
+            .first
+            .trim();
+        if (firstLine.isNotEmpty) {
+          return firstLine.length <= 72
+              ? firstLine
+              : '${firstLine.substring(0, 72)}…';
+        }
+      }
+    }
+    return 'Untitled session';
   }
 
   /// Active model value ID if known.
@@ -1289,6 +1314,8 @@ final class SessionSnapshot {
     StopReason? lastStopReason,
     AgentError? error,
     bool clearError = false,
+    String? recoveryNotice,
+    bool clearRecoveryNotice = false,
     bool? isColdRestored,
     bool? pinned,
     String? parentSessionId,
@@ -1324,6 +1351,9 @@ final class SessionSnapshot {
         : (pendingQuestion ?? this.pendingQuestion),
     lastStopReason: lastStopReason ?? this.lastStopReason,
     error: clearError ? null : (error ?? this.error),
+    recoveryNotice: clearRecoveryNotice
+        ? null
+        : (recoveryNotice ?? this.recoveryNotice),
     isColdRestored: isColdRestored ?? this.isColdRestored,
     pinned: pinned ?? this.pinned,
     parentSessionId: parentSessionId ?? this.parentSessionId,
