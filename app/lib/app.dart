@@ -12,6 +12,7 @@ import 'infra/polyglot_db.dart';
 import 'infra/polyglot_plan_mcp_server.dart';
 import 'infra/process_runner.dart';
 import 'infra/rolling_log_sink.dart';
+import 'l10n/l10n.dart';
 import 'services/app_settings.dart';
 import 'services/command_registry.dart';
 import 'services/skills_registry.dart';
@@ -120,7 +121,13 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       planMcpServer: _planMcpServer,
     );
     _commandRegistry = CommandRegistry();
+    _commandRegistry.setCustomShortcuts(_settingsService.settings.customShortcuts);
+    _settingsService.addListener(_syncCustomShortcuts);
     _skillsRegistry = SkillsRegistry();
+  }
+
+  void _syncCustomShortcuts() {
+    _commandRegistry.setCustomShortcuts(_settingsService.settings.customShortcuts);
   }
 
   @override
@@ -132,6 +139,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _agentRegistry.dispose();
     _workspaceService.dispose();
     _logBuffer.dispose();
+    _settingsService.removeListener(_syncCustomShortcuts);
     _commandRegistry.dispose();
     _skillsRegistry.dispose();
     if (_ownsSettingsService) {
@@ -153,11 +161,26 @@ final class _PolyglotAppState extends State<PolyglotApp> {
         ThemePreference.light => ThemeMode.light,
         ThemePreference.dark => ThemeMode.dark,
       };
+      final explicitLocale = switch (settings.localePreference) {
+        LocalePreference.system => null,
+        LocalePreference.en => const Locale('en'),
+        LocalePreference.zhHans => const Locale('zh'),
+      };
       return MaterialApp(
         title: 'Polyglot',
         debugShowCheckedModeBanner: false,
         themeAnimationDuration: Duration.zero,
         themeMode: themeMode,
+        locale: explicitLocale,
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        localeResolutionCallback: (deviceLocale, supported) {
+          if (deviceLocale != null &&
+              deviceLocale.languageCode.toLowerCase() == 'zh') {
+            return const Locale('zh');
+          }
+          return const Locale('en');
+        },
         theme: buildPolyglotTheme(
           brightness: Brightness.light,
           accentId: settings.accentColorId,

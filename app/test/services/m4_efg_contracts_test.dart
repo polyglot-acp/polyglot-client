@@ -1,0 +1,409 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:polyglot/agents/composer_attachment.dart';
+import 'package:polyglot/infra/clipboard_image.dart';
+import 'package:polyglot/infra/json_store.dart';
+import 'package:polyglot/infra/quick_prompt_hotkey.dart';
+import 'package:polyglot/l10n/l10n.dart';
+import 'package:polyglot/services/app_settings.dart';
+import 'package:polyglot/services/command_registry.dart';
+import 'package:polyglot/ui/design/shortcut_key_bridge.dart';
+
+final class _FakeGlobalHotkeyBackend implements GlobalHotkeyBackend {
+  _FakeGlobalHotkeyBackend({
+    this.supported = true,
+    this.failingAccelerators = const {},
+  });
+
+  final bool supported;
+  final Set<String> failingAccelerators;
+  final Map<int, String> registered = <int, String>{};
+  final Map<int, void Function(int)> listeners = <int, void Function(int)>{};
+  int _nextShortcutId = 1;
+  int _nextListenerId = 1;
+
+  @override
+  bool get isSupported => supported;
+
+  @override
+  bool isValidAccelerator(String accelerator) =>
+      accelerator.contains('+') && accelerator.trim().length >= 3;
+
+  @override
+  int? registerGlobal(String accelerator, {required String description}) {
+    if (failingAccelerators.contains(accelerator)) return null;
+    final id = _nextShortcutId++;
+    registered[id] = accelerator;
+    return id;
+  }
+
+  @override
+  bool unregisterById(int shortcutId) => registered.remove(shortcutId) != null;
+
+  @override
+  int? addActivatedListener(void Function(int shortcutId) onActivated) {
+    final id = _nextListenerId++;
+    listeners[id] = onActivated;
+    return id;
+  }
+
+  @override
+  void removeListener(int listenerId) {
+    listeners.remove(listenerId);
+  }
+
+  void emitActivated(int shortcutId) {
+    for (final cb in List<void Function(int)>.of(listeners.values)) {
+      cb(shortcutId);
+    }
+  }
+}
+
+void main() {
+  group('M4-E Localization & Settings Contracts', () {
+    test('LocalePreference wire parsing handles en, zh-Hans, and system', () {
+      expect(LocalePreference.fromWire('en'), LocalePreference.en);
+      expect(LocalePreference.fromWire('zh-Hans'), LocalePreference.zhHans);
+      expect(LocalePreference.fromWire('zh_CN'), LocalePreference.zhHans);
+      expect(LocalePreference.fromWire('zh'), LocalePreference.zhHans);
+      expect(LocalePreference.fromWire('system'), LocalePreference.system);
+      expect(LocalePreference.fromWire(null), LocalePreference.system);
+      expect(LocalePreference.fromWire('fr'), LocalePreference.system);
+    });
+
+    test('resolvePolyglotL10n returns complete English and Chinese bundles', () {
+      final en = resolvePolyglotL10n(const Locale('en'));
+      final zh = resolvePolyglotL10n(const Locale('zh'));
+
+      expect(en.settingsTitle, 'Settings');
+      expect(zh.settingsTitle, '设置');
+      expect(en.settingsTabShortcuts, 'Shortcuts');
+      expect(zh.settingsTabShortcuts, '快捷键');
+      expect(en.quickPromptTitle, 'Quick-Prompt');
+      expect(zh.quickPromptTitle, '快速提问');
+      expect(en.planProgressTooltip(2, 5), contains('2'));
+      expect(zh.planProgressTooltip(2, 5), contains('2'));
+      expect(zh.shortcutsConflictWarning('新建会话'), contains('新建会话'));
+    });
+
+    test(
+      'AppSettings persists localePreference, customShortcuts, and Quick-Prompt fields',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_m4efg_');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+
+        final store = JsonStore(filePath: p.join(tmp.path, 'settings.json'));
+        final service = SettingsService(store: store);
+
+        final customPalette = ShortcutDescriptor.fromChord(
+          keyId: 'p',
+          primaryModifier: true,
+          shift: true,
+        );
+        final customGlobal = ShortcutDescriptor.fromChord(
+          keyId: 'space',
+          control: true,
+          shift: true,
+        );
+
+        await service.setLocalePreference(LocalePreference.zhHans);
+        await service.setCustomShortcut(
+          'palette.toggle',
+          customPalette,
+          defaultShortcut: DefaultShortcuts.commandPalette,
+        );
+        await service.setCustomShortcut(
+          'view.toggle_sidebar',
+          null,
+          defaultShortcut: DefaultShortcuts.toggleSidebar,
+        );
+        await service.setQuickPromptEnabled(false);
+        await service.setQuickPromptHotkey(customGlobal);
+        await service.setQuickPromptTargetMode(
+          QuickPromptTargetMode.newGeneral,
+        );
+
+        final reloaded = SettingsService(store: store);
+        await reloaded.load();
+        final s = reloaded.settings;
+
+        expect(s.localePreference, LocalePreference.zhHans);
+        expect(s.customShortcuts['palette.toggle'], customPalette);
+        expect(s.customShortcuts.containsKey('view.toggle_sidebar'), isTrue);
+        expect(s.customShortcuts['view.toggle_sidebar'], isNull);
+        expect(s.quickPromptEnabled, isFalse);
+        expect(s.quickPromptHotkey, customGlobal);
+        expect(s.quickPromptTargetMode, QuickPromptTargetMode.newGeneral);
+      },
+    );
+  });
+
+  group('M4-F Shortcut Rebinding, Key Bridge & Input Contracts', () {
+    test(
+      'ShortcutDescriptor formats cross-platform labels and native accelerators',
+      () {
+        final chord = ShortcutDescriptor.fromChord(
+          keyId: 'p',
+          primaryModifier: true,
+          shift: true,
+        );
+        expect(chord.windowsLabel, 'Ctrl+Shift+P');
+        expect(chord.macLabel, '⇧⌘P');
+        expect(chord.toNativeAccelerator(isMac: false), 'Ctrl+Shift+P');
+        expect(chord.toNativeAccelerator(isMac: true), 'Cmd+Shift+P');
+
+        expect(
+          DefaultShortcuts.quickPrompt.toNativeAccelerator(isMac: false),
+          'Alt+Space',
+        );
+        expect(
+          DefaultShortcuts.quickPrompt.toNativeAccelerator(isMac: true),
+          'Option+Space',
+        );
+        expect(
+          DefaultShortcuts.openSettings.toNativeAccelerator(isMac: true),
+          'Cmd+Comma',
+        );
+      },
+    );
+
+    test(
+      'CommandRegistry resolves custom overrides, detects conflicts, and searches aliases',
+      () {
+        final registry = CommandRegistry();
+        registry.registerAll([
+          AppCommand(
+            id: 'palette.toggle',
+            title: '打开命令面板',
+            category: '应用',
+            searchAliases: 'command palette',
+            shortcut: DefaultShortcuts.commandPalette,
+            execute: () {},
+          ),
+          AppCommand(
+            id: 'view.toggle_sidebar',
+            title: '切换侧边栏',
+            category: '视图',
+            searchAliases: 'toggle sidebar',
+            shortcut: DefaultShortcuts.toggleSidebar,
+            execute: () {},
+          ),
+          AppCommand(
+            id: 'agent.approve_permission',
+            title: 'Approve',
+            category: 'Agent',
+            shortcut: DefaultShortcuts.approvePermission,
+            rebindable: false,
+            execute: () {},
+          ),
+        ]);
+
+        // Bilingual alias search matches Chinese command using English query.
+        final aliasHits = registry.search('sidebar');
+        expect(aliasHits.map((c) => c.id), ['view.toggle_sidebar']);
+
+        // Conflict detection identifies collision with another rebindable cmd.
+        final conflict = registry.findConflict(
+          DefaultShortcuts.toggleSidebar,
+          excludingCommandId: 'palette.toggle',
+          isMac: false,
+        );
+        expect(conflict?.id, 'view.toggle_sidebar');
+
+        // Rebinding palette.toggle and unbinding view.toggle_sidebar clears conflict.
+        final rebound = ShortcutDescriptor.fromChord(
+          keyId: 'p',
+          primaryModifier: true,
+          shift: true,
+        );
+        registry.setCustomShortcuts({
+          'palette.toggle': rebound,
+          'view.toggle_sidebar': null,
+        });
+        expect(registry.effectiveShortcut('palette.toggle'), rebound);
+        expect(registry.effectiveShortcut('view.toggle_sidebar'), isNull);
+        expect(registry.isCustomized('palette.toggle'), isTrue);
+        expect(
+          registry.findConflict(
+            DefaultShortcuts.toggleSidebar,
+            excludingCommandId: 'palette.toggle',
+            isMac: false,
+          ),
+          isNull,
+        );
+      },
+    );
+
+    test('ShortcutKeyBridge converts descriptors and filters invalid chords', () {
+      final activator = ShortcutKeyBridge.toSingleActivator(
+        ShortcutDescriptor.fromChord(
+          keyId: 'k',
+          primaryModifier: true,
+          shift: true,
+        ),
+        isMac: false,
+      );
+      expect(activator, isNotNull);
+      expect(activator!.trigger, LogicalKeyboardKey.keyK);
+      expect(activator.control, isTrue);
+      expect(activator.shift, isTrue);
+      expect(activator.meta, isFalse);
+
+      // Lone modifier key must be ignored.
+      final loneModifier = ShortcutKeyBridge.descriptorFromKeyEvent(
+        const KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.controlLeft,
+          logicalKey: LogicalKeyboardKey.controlLeft,
+          timeStamp: Duration.zero,
+        ),
+        isMac: false,
+        controlPressed: true,
+        metaPressed: false,
+        shiftPressed: false,
+        altPressed: false,
+      );
+      expect(loneModifier, isNull);
+
+      // Plain letter without Ctrl/Alt/Meta must be ignored when required.
+      final plainA = ShortcutKeyBridge.descriptorFromKeyEvent(
+        const KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.keyA,
+          logicalKey: LogicalKeyboardKey.keyA,
+          timeStamp: Duration.zero,
+        ),
+        isMac: false,
+        controlPressed: false,
+        metaPressed: false,
+        shiftPressed: false,
+        altPressed: false,
+      );
+      expect(plainA, isNull);
+
+      // Alt+Space captures cleanly.
+      final altSpace = ShortcutKeyBridge.descriptorFromKeyEvent(
+        const KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.space,
+          logicalKey: LogicalKeyboardKey.space,
+          timeStamp: Duration.zero,
+        ),
+        isMac: false,
+        controlPressed: false,
+        metaPressed: false,
+        shiftPressed: false,
+        altPressed: true,
+      );
+      expect(altSpace, DefaultShortcuts.quickPrompt);
+    });
+
+    test(
+      'ClipboardImageReader.decodeBase64Image strips data URIs and validates bytes',
+      () {
+        final rawBytes = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D]);
+        final encoded = base64Encode(rawBytes);
+        final decoded = ClipboardImageReader.decodeBase64Image(
+          'data:image/png;base64,$encoded',
+        );
+        expect(decoded, isNotNull);
+        expect(decoded!.mimeType, 'image/png');
+        expect(decoded.bytes, rawBytes);
+
+        expect(ClipboardImageReader.decodeBase64Image(''), isNull);
+        expect(ClipboardImageReader.decodeBase64Image('not@@@valid'), isNull);
+      },
+    );
+
+    test(
+      'ComposerAttachment.fromLocalPaths classifies images, files, and folders',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_drop_');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+
+        final subDir = Directory(p.join(tmp.path, 'src'))..createSync();
+        final codeFile = File(p.join(subDir.path, 'main.dart'))
+          ..writeAsStringSync('void main() {}');
+        final imgFile = File(p.join(tmp.path, 'shot.png'))
+          ..writeAsBytesSync(const [0x89, 0x50, 0x4E, 0x47]);
+
+        var counter = 0;
+        final items = await ComposerAttachment.fromLocalPaths(
+          [subDir.path, codeFile.path, imgFile.path, p.join(tmp.path, 'missing.txt')],
+          nextId: () => 'drop-${++counter}',
+          workspacePath: tmp.path,
+        );
+
+        expect(items.length, 3);
+        expect(items[0].kind, ComposerAttachmentKind.folder);
+        expect(items[0].relativePath, 'src');
+        expect(items[1].kind, ComposerAttachmentKind.file);
+        expect(items[1].relativePath, 'src/main.dart');
+        expect(items[2].kind, ComposerAttachmentKind.image);
+        expect(items[2].mimeType, 'image/png');
+        expect(items[2].bytes, isNotNull);
+      },
+    );
+  });
+
+  group('M4-G Quick-Prompt Global Hotkey Controller Contracts', () {
+    test(
+      'registers, rebinds, reports conflicts, dispatches triggers, and cleans up',
+      () {
+        final backend = _FakeGlobalHotkeyBackend(
+          failingAccelerators: const {'Alt+Space'},
+        );
+        var triggers = 0;
+        final controller = QuickPromptHotkeyController(
+          onTriggered: () => triggers++,
+          backend: backend,
+        );
+
+        // Disabled -> no OS registration.
+        controller.sync(enabled: false, accelerator: 'Alt+Space');
+        expect(controller.status.value, QuickPromptHotkeyState.disabled);
+        expect(backend.registered, isEmpty);
+
+        // Conflicting accelerator -> conflict state.
+        controller.sync(enabled: true, accelerator: 'Alt+Space');
+        expect(controller.status.value, QuickPromptHotkeyState.conflict);
+        expect(backend.registered, isEmpty);
+
+        // Rebind to available chord -> active & fires callback on activation.
+        controller.sync(enabled: true, accelerator: 'Ctrl+Shift+Space');
+        expect(controller.status.value, QuickPromptHotkeyState.active);
+        expect(backend.registered.length, 1);
+        final activeId = backend.registered.keys.single;
+
+        backend.emitActivated(9999);
+        expect(triggers, 0);
+        backend.emitActivated(activeId);
+        expect(triggers, 1);
+
+        // Rebind to another chord -> unregisters old ID cleanly.
+        controller.sync(enabled: true, accelerator: 'Ctrl+Alt+P');
+        expect(controller.status.value, QuickPromptHotkeyState.active);
+        expect(backend.registered.containsKey(activeId), isFalse);
+        expect(backend.registered.values, ['Ctrl+Alt+P']);
+
+        // Dispose cleans up registrations and native listeners.
+        controller.dispose();
+        expect(backend.registered, isEmpty);
+        expect(backend.listeners, isEmpty);
+      },
+    );
+
+    test('reports unsupported when host platform lacks global shortcuts', () {
+      final backend = _FakeGlobalHotkeyBackend(supported: false);
+      final controller = QuickPromptHotkeyController(
+        onTriggered: () {},
+        backend: backend,
+      );
+      controller.sync(enabled: true, accelerator: 'Alt+Space');
+      expect(controller.status.value, QuickPromptHotkeyState.unsupported);
+      controller.dispose();
+    });
+  });
+}

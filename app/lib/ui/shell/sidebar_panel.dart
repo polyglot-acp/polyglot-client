@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../agents/agent_profile.dart';
 import '../../agents/agent_registry.dart';
 import '../../infra/polyglot_db.dart';
+import '../../l10n/l10n.dart';
 import '../../services/command_registry.dart';
 import '../../session/agent_state_event.dart';
 import '../../session/session_controller.dart';
@@ -31,6 +32,7 @@ final class SidebarPanel extends StatefulWidget {
     this.onSelectSearchHit,
     this.onTogglePinSession,
     this.agentRegistry,
+    this.newSessionShortcutLabel,
     this.width = expandedWidth,
     this.isResizing = false,
     this.elevatedOverlay = false,
@@ -49,6 +51,7 @@ final class SidebarPanel extends StatefulWidget {
   final ValueChanged<String>? onTogglePinSession;
   final VoidCallback onOpenSettings;
   final AgentRegistry? agentRegistry;
+  final String? newSessionShortcutLabel;
   final double width;
   final bool isResizing;
   final bool elevatedOverlay;
@@ -116,7 +119,12 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                     children: [
                       Padding(
                         padding: const EdgeInsets.fromLTRB(10, 12, 10, 6),
-                        child: _NewSessionButton(onTap: widget.onNewSession),
+                        child: _NewSessionButton(
+                          shortcutLabel:
+                              widget.newSessionShortcutLabel ??
+                              DefaultShortcuts.newSession.platformLabel,
+                          onTap: widget.onNewSession,
+                        ),
                       ),
                       Padding(
                         padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
@@ -142,7 +150,7 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                   vertical: 14,
                                 ),
                                 child: Text(
-                                  'No sessions yet.',
+                                  context.l10n.sidebarNoSessions,
                                   style: PolyglotTypography.uiLabel(
                                     colors.textMuted,
                                     size: 12,
@@ -231,15 +239,21 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                               ),
                               children: [
                                 if (pinned.isNotEmpty) ...[
-                                  const _SidebarSectionHeader(label: 'PINNED'),
+                                  _SidebarSectionHeader(
+                                    label: context.l10n.sidebarPinned,
+                                  ),
                                   for (final c in pinned) _buildRow(c),
                                 ],
                                 if (today.isNotEmpty) ...[
-                                  const _SidebarSectionHeader(label: 'TODAY'),
+                                  _SidebarSectionHeader(
+                                    label: context.l10n.sidebarToday,
+                                  ),
                                   for (final c in today) _buildRow(c),
                                 ],
                                 if (earlier.isNotEmpty) ...[
-                                  const _SidebarSectionHeader(label: 'EARLIER'),
+                                  _SidebarSectionHeader(
+                                    label: context.l10n.sidebarEarlier,
+                                  ),
                                   for (final c in earlier) _buildRow(c),
                                 ],
                               ],
@@ -472,7 +486,11 @@ final class _SidebarSectionHeader extends StatelessWidget {
 }
 
 final class _NewSessionButton extends StatefulWidget {
-  const _NewSessionButton({required this.onTap});
+  const _NewSessionButton({
+    required this.shortcutLabel,
+    required this.onTap,
+  });
+  final String shortcutLabel;
   final VoidCallback onTap;
 
   @override
@@ -534,7 +552,7 @@ final class _NewSessionButtonState extends State<_NewSessionButton> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'New thread',
+                      context.l10n.sidebarNewThread,
                       style: PolyglotTypography.uiLabel(
                         colors.textPrimary,
                         size: 12.5,
@@ -542,7 +560,7 @@ final class _NewSessionButtonState extends State<_NewSessionButton> {
                     ),
                   ),
                   Text(
-                    DefaultShortcuts.newSession.platformLabel,
+                    widget.shortcutLabel,
                     style: PolyglotTypography.monoBadge(
                       colors.textMuted,
                       size: 10.5,
@@ -1065,7 +1083,7 @@ final class _DeleteThreadConfirmDialog extends StatelessWidget {
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
                       _ConfirmDialogButton(
-                        label: 'Cancel',
+                        label: context.l10n.commonCancel,
                         backgroundColor: colors.bgHover,
                         hoverOverlayColor: colors.textPrimary.withValues(
                           alpha: isDark ? 0.08 : 0.06,
@@ -1078,7 +1096,7 @@ final class _DeleteThreadConfirmDialog extends StatelessWidget {
                       ),
                       const SizedBox(width: 8),
                       _ConfirmDialogButton(
-                        label: 'Delete',
+                        label: context.l10n.commonDelete,
                         backgroundColor: colors.statusDanger,
                         hoverOverlayColor: Colors.black.withValues(
                           alpha: isDark ? 0.16 : 0.12,
@@ -1264,7 +1282,7 @@ final class _SettingsFooterButtonState extends State<_SettingsFooterButton> {
                   ),
                   const SizedBox(width: 8),
                   Text(
-                    'Settings',
+                    context.l10n.sidebarSettings,
                     style: PolyglotTypography.uiLabel(
                       _hovered ? colors.textPrimary : colors.textSecondary,
                       size: 12.5,

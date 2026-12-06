@@ -98,7 +98,7 @@ flowchart LR
 
 ---
 
-### M4-E — Localization (`en` / `zh-Hans`) & CJK Polish
+### M4-E — Localization (`en` / `zh-Hans`) & CJK Polish *(Implemented)*
 **Split:** `85% Frontend` · `15% Services`
 
 | Scope | Layer | Target Files |
@@ -112,7 +112,7 @@ flowchart LR
 
 ---
 
-### M4-F — Shortcut Rebinding, Palette & Input Polish
+### M4-F — Shortcut Rebinding, Palette & Input Polish *(Implemented)*
 **Split:** `70% Frontend` · `30% Services`
 
 | Scope | Layer | Target Files |
@@ -127,7 +127,7 @@ flowchart LR
 
 ---
 
-### M4-G — Quick-Prompt Floating Window
+### M4-G — Quick-Prompt Floating Window *(Implemented)*
 **Split:** `45% Native Platform` · `55% Frontend`
 
 | Scope | Layer | Target Files |

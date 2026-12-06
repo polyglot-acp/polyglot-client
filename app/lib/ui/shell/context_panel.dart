@@ -7,7 +7,9 @@ import 'package:material_ui/material_ui.dart';
 import '../../agents/agent_registry.dart';
 import '../../infra/desktop_window.dart';
 import '../../infra/log_buffer.dart';
+import '../../l10n/l10n.dart';
 import '../../services/app_settings.dart';
+import '../../services/command_registry.dart';
 import '../../session/session_controller.dart';
 import '../../session/transcript_models.dart';
 import '../design/aerospace_icons.dart';
@@ -46,6 +48,7 @@ final class ContextPanel extends StatefulWidget {
     this.onOpenFileLink,
     this.onOpenImageLightbox,
     this.settings,
+    this.commandRegistry,
     this.onOpenAllUsage,
     this.showLogTab = false,
     this.width = expandedWidth,
@@ -73,6 +76,7 @@ final class ContextPanel extends StatefulWidget {
   final void Function(String pathOrUrl, {Uint8List? bytes, String? displayName})?
   onOpenImageLightbox;
   final AppSettings? settings;
+  final CommandRegistry? commandRegistry;
   final VoidCallback? onOpenAllUsage;
 
   /// Controlled by `Settings → Developer diagnostics` (OFF by default).
@@ -241,6 +245,23 @@ final class _ContextPanelState extends State<ContextPanel> {
     final isMac = Platform.isMacOS;
     final mod = isMac ? '⌘' : 'Ctrl+';
 
+    final reviewShortcut =
+        widget.commandRegistry?.effectiveShortcut('view.open_review')?.platformLabel ??
+        '${mod}1';
+    final planShortcut =
+        widget.commandRegistry?.effectiveShortcut('view.open_plan')?.platformLabel ??
+        '${mod}2';
+    final changesShortcut =
+        widget.commandRegistry?.effectiveShortcut('view.open_changes')?.platformLabel ??
+        '${mod}3';
+    final usageShortcut =
+        widget.commandRegistry?.effectiveShortcut('view.open_usage')?.platformLabel ??
+        '${mod}4';
+    final logShortcut =
+        widget.commandRegistry?.effectiveShortcut('view.open_log')?.platformLabel ??
+        (isMac ? '⌘⇧L' : 'Ctrl+Shift+L');
+    final l10n = context.l10n;
+
     final chosen = await showGeneralDialog<ContextPanelTab>(
       context: context,
       barrierDismissible: true,
@@ -294,9 +315,9 @@ final class _ContextPanelState extends State<ContextPanel> {
                       ),
                       _SwitcherRow(
                         tab: ContextPanelTab.review,
-                        label: 'Review',
+                        label: l10n.tabReview,
                         badge: reviewBadge,
-                        shortcut: '${mod}1',
+                        shortcut: reviewShortcut,
                         selected: widget.activeTab == ContextPanelTab.review,
                         onTap: () => Navigator.of(
                           dialogContext,
@@ -304,11 +325,11 @@ final class _ContextPanelState extends State<ContextPanel> {
                       ),
                       _SwitcherRow(
                         tab: ContextPanelTab.plan,
-                        label: 'Plan',
+                        label: l10n.tabPlan,
                         badge: progress.isNotEmpty
                             ? '${progress.completed}/${progress.total}'
                             : null,
-                        shortcut: '${mod}2',
+                        shortcut: planShortcut,
                         selected: widget.activeTab == ContextPanelTab.plan,
                         onTap: () => Navigator.of(
                           dialogContext,
@@ -316,9 +337,9 @@ final class _ContextPanelState extends State<ContextPanel> {
                       ),
                       _SwitcherRow(
                         tab: ContextPanelTab.changes,
-                        label: 'Changes',
+                        label: l10n.tabChanges,
                         badge: changeCount > 0 ? '$changeCount' : null,
-                        shortcut: '${mod}3',
+                        shortcut: changesShortcut,
                         selected: widget.activeTab == ContextPanelTab.changes,
                         onTap: () => Navigator.of(
                           dialogContext,
@@ -326,9 +347,9 @@ final class _ContextPanelState extends State<ContextPanel> {
                       ),
                       _SwitcherRow(
                         tab: ContextPanelTab.usage,
-                        label: 'Usage',
+                        label: l10n.tabUsage,
                         badge: usageBadge,
-                        shortcut: '${mod}4',
+                        shortcut: usageShortcut,
                         selected: widget.activeTab == ContextPanelTab.usage,
                         onTap: () => Navigator.of(
                           dialogContext,
@@ -337,9 +358,9 @@ final class _ContextPanelState extends State<ContextPanel> {
                       if (widget.showLogTab)
                         _SwitcherRow(
                           tab: ContextPanelTab.log,
-                          label: 'Log',
+                          label: l10n.tabLog,
                           badge: logCount > 0 ? '$logCount' : null,
-                          shortcut: isMac ? '⌘⇧L' : 'Ctrl+Shift+L',
+                          shortcut: logShortcut,
                           selected: widget.activeTab == ContextPanelTab.log,
                           onTap: () => Navigator.of(
                             dialogContext,
@@ -474,18 +495,19 @@ final class _ContextPanelState extends State<ContextPanel> {
               ? (widget.previewRequest!.lineRangeLabel ?? '1')
               : null);
 
+    final l10n = context.l10n;
     final (activeLabel, activeBadge) = switch (effectiveTab) {
-      ContextPanelTab.review => ('Review', reviewBadge),
+      ContextPanelTab.review => (l10n.tabReview, reviewBadge),
       ContextPanelTab.plan => (
-        'Plan',
+        l10n.tabPlan,
         progress.isNotEmpty ? '${progress.completed}/${progress.total}' : null,
       ),
       ContextPanelTab.changes => (
-        'Changes',
+        l10n.tabChanges,
         changes.isNotEmpty ? '${changes.length}' : null,
       ),
-      ContextPanelTab.usage => ('Usage', usageBadge),
-      ContextPanelTab.log => ('Log', null),
+      ContextPanelTab.usage => (l10n.tabUsage, usageBadge),
+      ContextPanelTab.log => (l10n.tabLog, null),
     };
 
     final externalRefreshToken = _computeExternalRefreshToken(

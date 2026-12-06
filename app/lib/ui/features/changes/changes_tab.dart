@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../../infra/desktop_window.dart';
+import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/file_icon_theme.dart';
@@ -40,7 +41,7 @@ final class ChangesTab extends StatelessWidget {
               Icon(PolyglotIcons.changes, size: 22, color: colors.textMuted),
               const SizedBox(height: 10),
               Text(
-                'No files changed yet.',
+                context.l10n.changesEmptyTitle,
                 style: PolyglotTypography.uiLabel(
                   colors.textSecondary,
                   size: 12.5,
@@ -48,7 +49,7 @@ final class ChangesTab extends StatelessWidget {
               ),
               const SizedBox(height: 4),
               Text(
-                'Files edited or created during this session will be listed here.',
+                context.l10n.changesEmptySubtitle,
                 textAlign: TextAlign.center,
                 style: PolyglotTypography.uiLabel(
                   colors.textMuted,
@@ -192,7 +193,7 @@ final class _FileChangeRowState extends State<_FileChangeRow> {
                                   borderRadius: BorderRadius.circular(4),
                                 ),
                                 child: Text(
-                                  'Deleted',
+                                  context.l10n.changesDeletedBadge,
                                   style: PolyglotTypography.monoBadge(
                                     colors.statusDanger,
                                     size: 9.5,

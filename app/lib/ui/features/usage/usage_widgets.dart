@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../agents/agent_adapter.dart';
 import '../../../agents/agent_quota.dart';
 import '../../../agents/agent_registry.dart';
+import '../../../l10n/l10n.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/aerospace_icons.dart';
 import '../../design/polyglot_icons.dart';
@@ -78,7 +79,7 @@ final class QuotaBucketRow extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             Text(
-              '${bucket.remainingPercent}% left',
+              context.l10n.usagePercentLeft(bucket.remainingPercent),
               style: PolyglotTypography.mono(
                 barColor,
                 size: 11.5,

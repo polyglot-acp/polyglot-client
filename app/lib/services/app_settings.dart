@@ -1,6 +1,38 @@
 import 'package:flutter/foundation.dart';
 
 import '../infra/json_store.dart';
+import 'command_registry.dart';
+
+/// User interface display language preference persisted in settings.
+enum LocalePreference {
+  system('system'),
+  en('en'),
+  zhHans('zh-Hans');
+
+  const LocalePreference(this.wireValue);
+  final String wireValue;
+
+  static LocalePreference fromWire(String? value) => switch (value) {
+    'en' => LocalePreference.en,
+    'zh' || 'zh-Hans' || 'zh_Hans' || 'zh-CN' || 'zh_CN' =>
+      LocalePreference.zhHans,
+    _ => LocalePreference.system,
+  };
+}
+
+/// Default thread targeted when summoning the Quick-Prompt floating window.
+enum QuickPromptTargetMode {
+  recentSession('recent_session'),
+  newGeneral('new_general');
+
+  const QuickPromptTargetMode(this.wireValue);
+  final String wireValue;
+
+  static QuickPromptTargetMode fromWire(String? value) => switch (value) {
+    'new_general' => QuickPromptTargetMode.newGeneral,
+    _ => QuickPromptTargetMode.recentSession,
+  };
+}
 
 /// User theme preference persisted in settings.
 enum ThemePreference {
@@ -73,6 +105,11 @@ final class AppSettings {
     this.externalEditorCustomCommand,
     this.showImageThumbnails = true,
     this.disabledSkillSources = const [],
+    this.localePreference = LocalePreference.system,
+    this.customShortcuts = const {},
+    this.quickPromptEnabled = true,
+    this.quickPromptHotkey = DefaultShortcuts.quickPrompt,
+    this.quickPromptTargetMode = QuickPromptTargetMode.recentSession,
   });
 
   static const String defaultAccentColorId = 'supernova';
@@ -127,6 +164,26 @@ final class AppSettings {
     final extPreset = json['externalEditorPreset'];
     final extCustomCmd = json['externalEditorCustomCommand'];
     final showThumbnails = json['showImageThumbnails'];
+    final rawLocale = json['localePreference'];
+    final rawQuickPromptEnabled = json['quickPromptEnabled'];
+    final rawQuickPromptHotkey = json['quickPromptHotkey'];
+    final rawQuickPromptTarget = json['quickPromptTargetMode'];
+
+    final parsedCustomShortcuts = <String, ShortcutDescriptor?>{};
+    final rawCustomShortcuts = json['customShortcuts'];
+    if (rawCustomShortcuts is Map<Object?, Object?>) {
+      for (final MapEntry(:key, :value) in rawCustomShortcuts.entries) {
+        if (key is! String || key.trim().isEmpty) continue;
+        if (value == null) {
+          parsedCustomShortcuts[key.trim()] = null;
+        } else {
+          final desc = ShortcutDescriptor.fromJson(value);
+          if (desc != null) {
+            parsedCustomShortcuts[key.trim()] = desc;
+          }
+        }
+      }
+    }
 
     return AppSettings(
       agentExecutablePaths: Map<String, String>.unmodifiable(execPaths),
@@ -203,6 +260,21 @@ final class AppSettings {
                 .where((s) => s.isNotEmpty)
                 .toList(growable: false)
           : const [],
+      localePreference: LocalePreference.fromWire(
+        rawLocale is String ? rawLocale : null,
+      ),
+      customShortcuts: Map<String, ShortcutDescriptor?>.unmodifiable(
+        parsedCustomShortcuts,
+      ),
+      quickPromptEnabled: rawQuickPromptEnabled is bool
+          ? rawQuickPromptEnabled
+          : true,
+      quickPromptHotkey:
+          ShortcutDescriptor.fromJson(rawQuickPromptHotkey) ??
+          DefaultShortcuts.quickPrompt,
+      quickPromptTargetMode: QuickPromptTargetMode.fromWire(
+        rawQuickPromptTarget is String ? rawQuickPromptTarget : null,
+      ),
     );
   }
 
@@ -281,6 +353,21 @@ final class AppSettings {
   /// `grok`, `claude`, `agents`) explicitly disabled in `Settings -> Skills`.
   final List<String> disabledSkillSources;
 
+  /// Display language preference (`system`, `en`, `zh-Hans`).
+  final LocalePreference localePreference;
+
+  /// Persisted custom keybindings keyed by `AppCommand.id` (`null` = unbound).
+  final Map<String, ShortcutDescriptor?> customShortcuts;
+
+  /// Whether the M4-G Quick-Prompt global hotkey & floating window are enabled.
+  final bool quickPromptEnabled;
+
+  /// Global OS hotkey chord that toggles the Quick-Prompt floating window.
+  final ShortcutDescriptor quickPromptHotkey;
+
+  /// Default session targeted when summoning Quick-Prompt.
+  final QuickPromptTargetMode quickPromptTargetMode;
+
   /// Active command template resolved from [externalEditorPreset] and custom override.
   String get effectiveExternalEditorCommand {
     if (externalEditorPreset == ExternalEditorPreset.custom) {
@@ -334,6 +421,11 @@ final class AppSettings {
     bool clearExternalEditorCustomCommand = false,
     bool? showImageThumbnails,
     List<String>? disabledSkillSources,
+    LocalePreference? localePreference,
+    Map<String, ShortcutDescriptor?>? customShortcuts,
+    bool? quickPromptEnabled,
+    ShortcutDescriptor? quickPromptHotkey,
+    QuickPromptTargetMode? quickPromptTargetMode,
   }) => AppSettings(
     agentExecutablePaths: agentExecutablePaths ?? this.agentExecutablePaths,
     defaultWorkspace: clearDefaultWorkspace
@@ -379,6 +471,11 @@ final class AppSettings {
         : (externalEditorCustomCommand ?? this.externalEditorCustomCommand),
     showImageThumbnails: showImageThumbnails ?? this.showImageThumbnails,
     disabledSkillSources: disabledSkillSources ?? this.disabledSkillSources,
+    localePreference: localePreference ?? this.localePreference,
+    customShortcuts: customShortcuts ?? this.customShortcuts,
+    quickPromptEnabled: quickPromptEnabled ?? this.quickPromptEnabled,
+    quickPromptHotkey: quickPromptHotkey ?? this.quickPromptHotkey,
+    quickPromptTargetMode: quickPromptTargetMode ?? this.quickPromptTargetMode,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -411,6 +508,14 @@ final class AppSettings {
     'externalEditorCustomCommand': ?externalEditorCustomCommand,
     'showImageThumbnails': showImageThumbnails,
     'disabledSkillSources': disabledSkillSources,
+    'localePreference': localePreference.wireValue,
+    'customShortcuts': <String, Object?>{
+      for (final MapEntry(:key, :value) in customShortcuts.entries)
+        key: value?.toJson(),
+    },
+    'quickPromptEnabled': quickPromptEnabled,
+    'quickPromptHotkey': quickPromptHotkey.toJson(),
+    'quickPromptTargetMode': quickPromptTargetMode.wireValue,
   };
 }
 
@@ -596,4 +701,67 @@ final class SettingsService extends ChangeNotifier {
       disabledSkillSources: List<String>.unmodifiable(next.toList()..sort()),
     );
   });
+
+  /// Updates the display language preference (`system`, `en`, `zh-Hans`).
+  Future<void> setLocalePreference(LocalePreference preference) =>
+      update((current) => current.copyWith(localePreference: preference));
+
+  /// Persists a custom shortcut binding for [commandId] (or explicit `null` to
+  /// unbind). Optionally clears a conflicting [clearConflictCommandId] in the
+  /// same atomic settings write.
+  Future<void> setCustomShortcut(
+    String commandId,
+    ShortcutDescriptor? shortcut, {
+    ShortcutDescriptor? defaultShortcut,
+    String? clearConflictCommandId,
+  }) => update((current) {
+    final next = Map<String, ShortcutDescriptor?>.of(current.customShortcuts);
+    if (clearConflictCommandId != null && clearConflictCommandId != commandId) {
+      next[clearConflictCommandId] = null;
+    }
+    if (shortcut == defaultShortcut) {
+      next.remove(commandId);
+    } else {
+      next[commandId] = shortcut;
+    }
+    return current.copyWith(
+      customShortcuts: Map<String, ShortcutDescriptor?>.unmodifiable(next),
+    );
+  });
+
+  /// Restores [commandId] to its built-in default shortcut.
+  Future<void> resetCustomShortcut(String commandId) => update((current) {
+    if (!current.customShortcuts.containsKey(commandId)) return current;
+    final next = Map<String, ShortcutDescriptor?>.of(current.customShortcuts)
+      ..remove(commandId);
+    return current.copyWith(
+      customShortcuts: Map<String, ShortcutDescriptor?>.unmodifiable(next),
+    );
+  });
+
+  /// Restores every customized in-app shortcut to its built-in default.
+  Future<void> resetAllCustomShortcuts() => update(
+    (current) => current.copyWith(
+      customShortcuts: const <String, ShortcutDescriptor?>{},
+    ),
+  );
+
+  /// Enables or disables the global Quick-Prompt floating window hotkey.
+  Future<void> setQuickPromptEnabled(bool enabled) =>
+      update((current) => current.copyWith(quickPromptEnabled: enabled));
+
+  /// Updates the global OS hotkey used to toggle Quick-Prompt.
+  Future<void> setQuickPromptHotkey(ShortcutDescriptor hotkey) =>
+      update((current) => current.copyWith(quickPromptHotkey: hotkey));
+
+  /// Resets the global Quick-Prompt hotkey to `Alt+Space` / `⌥Space`.
+  Future<void> resetQuickPromptHotkey() => update(
+    (current) => current.copyWith(
+      quickPromptHotkey: DefaultShortcuts.quickPrompt,
+    ),
+  );
+
+  /// Updates the default target thread mode when opening Quick-Prompt.
+  Future<void> setQuickPromptTargetMode(QuickPromptTargetMode mode) =>
+      update((current) => current.copyWith(quickPromptTargetMode: mode));
 }

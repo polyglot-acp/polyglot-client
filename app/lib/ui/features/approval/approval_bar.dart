@@ -1,6 +1,7 @@
 import 'package:acp/acp.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../l10n/l10n.dart';
 import '../../../services/command_registry.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/file_icon_theme.dart';
@@ -144,7 +145,7 @@ final class ApprovalBar extends StatelessWidget {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Text(
-                                    'Full diff',
+                                    context.l10n.approvalFullDiff,
                                     maxLines: 1,
                                     softWrap: false,
                                     style: PolyglotTypography.uiLabel(
@@ -178,7 +179,7 @@ final class ApprovalBar extends StatelessWidget {
                                     const SizedBox(width: 7),
                                     Flexible(
                                       child: Text(
-                                        'Approval needed',
+                                        context.l10n.approvalNeededTitle,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: PolyglotTypography.uiLabel(
@@ -232,7 +233,7 @@ final class ApprovalBar extends StatelessWidget {
                         shieldIcon,
                         const SizedBox(width: 8),
                         Text(
-                          'Approval needed',
+                          context.l10n.approvalNeededTitle,
                           maxLines: 1,
                           softWrap: false,
                           style: PolyglotTypography.uiLabel(
@@ -353,7 +354,7 @@ final class ApprovalBar extends StatelessWidget {
                             children: [
                               Flexible(
                                 child: Text(
-                                  'Cancel (Esc)',
+                                  context.l10n.approvalCancelEsc,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: PolyglotTypography.uiLabel(

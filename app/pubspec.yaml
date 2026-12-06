@@ -32,7 +32,11 @@ dependencies:
     path: ../packages/acp
   flutter:
     sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  intl: any
   material_ui: ^1.1.0
+  nativeapi: ^0.6.3
   path: ^1.9.1
 
   # The following adds the Cupertino Icons font to your application.
@@ -66,6 +70,7 @@ dev_dependencies:
 
 # The following section is specific to Flutter packages.
 flutter:
+  generate: true
   uses-material-design: true
   assets:
     - assets/icons/providers/

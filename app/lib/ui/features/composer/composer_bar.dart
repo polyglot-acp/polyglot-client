@@ -13,6 +13,8 @@ import '../../../agents/agent_adapter.dart';
 import '../../../agents/agent_profile.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
+import '../../../infra/clipboard_image.dart';
+import '../../../l10n/l10n.dart';
 import '../../../services/skills_registry.dart';
 import '../../../services/workspace_file_indexer.dart';
 import '../../../services/workspace_service.dart';
@@ -81,6 +83,7 @@ final class ComposerBar extends StatefulWidget {
     this.onOpenUsage,
     this.hasPendingPermission = false,
     this.initialAttachments = const [],
+    this.droppedFilesStream,
   });
 
   final TextEditingController controller;
@@ -134,6 +137,9 @@ final class ComposerBar extends StatefulWidget {
   final bool hasPendingPermission;
   final List<ComposerAttachment> initialAttachments;
 
+  /// Optional stream of local paths dropped onto the host window (M4-F).
+  final Stream<List<String>>? droppedFilesStream;
+
   @override
   State<ComposerBar> createState() => _ComposerBarState();
 }
@@ -154,6 +160,7 @@ final class _ComposerBarState extends State<ComposerBar> {
   final List<ComposerAttachment> _attachments = <ComposerAttachment>[];
   int _attCounter = 0;
   bool _focused = false;
+  StreamSubscription<List<String>>? _droppedFilesSub;
 
   // Floating grouped `/` slash-command state
   SlashCommandCatalogResult _slashCatalog = const SlashCommandCatalogResult(
@@ -215,6 +222,56 @@ final class _ComposerBarState extends State<ComposerBar> {
     widget.focusNode.addListener(_onFocusChange);
     _previewFocusNode.addListener(_onFocusChange);
     widget.controller.addListener(_onTextChange);
+    _subscribeDroppedFiles();
+  }
+
+  void _subscribeDroppedFiles() {
+    unawaited(_droppedFilesSub?.cancel());
+    _droppedFilesSub = widget.droppedFilesStream?.listen((paths) {
+      if (!mounted || widget.isBusy || paths.isEmpty) return;
+      unawaited(_attachDroppedPaths(paths));
+    });
+  }
+
+  Future<void> _attachDroppedPaths(List<String> paths) async {
+    final added = await ComposerAttachment.fromLocalPaths(
+      paths,
+      nextId: () => 'att-${++_attCounter}',
+      workspacePath: widget.workspacePath,
+    );
+    if (!mounted || added.isEmpty) return;
+    _addUniqueAttachments(added);
+  }
+
+  Future<void> _pasteClipboardAttachments() async {
+    if (widget.isBusy) return;
+    final payload = await ClipboardImageReader.readNonTextAttachments();
+    if (!mounted || payload == null || payload.isEmpty) return;
+    final added = await ComposerAttachment.fromClipboardPayload(
+      payload,
+      nextId: () => 'att-${++_attCounter}',
+      workspacePath: widget.workspacePath,
+    );
+    if (!mounted || added.isEmpty) return;
+    _addUniqueAttachments(added);
+  }
+
+  void _addUniqueAttachments(List<ComposerAttachment> incoming) {
+    setState(() {
+      for (final att in incoming) {
+        final dup =
+            att.path != null &&
+            _attachments.any(
+              (existing) =>
+                  existing.path != null &&
+                  existing.path == att.path &&
+                  existing.kind == att.kind,
+            );
+        if (!dup) {
+          _attachments.add(att);
+        }
+      }
+    });
   }
 
   @override
@@ -227,6 +284,9 @@ final class _ComposerBarState extends State<ComposerBar> {
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_onTextChange);
       widget.controller.addListener(_onTextChange);
+    }
+    if (oldWidget.droppedFilesStream != widget.droppedFilesStream) {
+      _subscribeDroppedFiles();
     }
     if (oldWidget.isBusy != widget.isBusy) {
       final nextBusy = widget.isBusy;
@@ -253,6 +313,7 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   @override
   void dispose() {
+    unawaited(_droppedFilesSub?.cancel());
     widget.focusNode.removeListener(_onFocusChange);
     _previewFocusNode.removeListener(_onFocusChange);
     _previewFocusNode.dispose();
@@ -630,6 +691,7 @@ final class _ComposerBarState extends State<ComposerBar> {
         modelLabel: widget.modelLabel ?? widget.modelConfigOption?.currentLabel,
         workspacePath: widget.workspacePath,
         attachments: _attachments,
+        onAddAttachments: _addUniqueAttachments,
         onRemoveAttachment: _removeAttachment,
         onTapAttachment: _openAttachmentPreview,
         activeWorkflowMode: _activeWorkflowMode,
@@ -769,6 +831,15 @@ final class _ComposerBarState extends State<ComposerBar> {
     final isKeyRepeat = event is KeyRepeatEvent;
     if (!isKeyDown && !isKeyRepeat) return KeyEventResult.ignored;
 
+    // CJK IME safety (M4-E): while an OS input method is actively composing
+    // (e.g. Windows Microsoft Pinyin / macOS Pinyin), let Enter, Esc, Arrows,
+    // Tab, and Backspace operate exclusively on the IME candidate popup so
+    // popovers, workflow pills, and submission never misfire.
+    final composing = widget.controller.value.composing;
+    if (composing.isValid && !composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+
     // Popover keyboard navigation (↑ / ↓ / Enter / Tab / Esc).
     // Arrow keys accept KeyRepeatEvent so holding ↑/↓ scrolls continuously.
     if (_hasSlashPopover) {
@@ -847,11 +918,19 @@ final class _ComposerBarState extends State<ComposerBar> {
     if (!isKeyDown) return KeyEventResult.ignored;
 
     // Desktop Markdown formatting shortcuts (Ctrl/Cmd+B/I/E, Ctrl/Cmd+Shift+K)
+    // and clipboard screenshot / file-path paste (Ctrl/Cmd+V).
     final primaryDown = Platform.isMacOS
         ? HardwareKeyboard.instance.isMetaPressed
         : HardwareKeyboard.instance.isControlPressed;
     if (primaryDown && !HardwareKeyboard.instance.isAltPressed) {
       final shift = HardwareKeyboard.instance.isShiftPressed;
+      if (!shift && event.logicalKey == LogicalKeyboardKey.keyV) {
+        if (ClipboardImageReader.hasNonTextAttachmentSync()) {
+          unawaited(_pasteClipboardAttachments());
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      }
       if (!shift && event.logicalKey == LogicalKeyboardKey.keyB) {
         if (widget.controller.text.isEmpty) {
           return KeyEventResult.ignored;
@@ -890,12 +969,6 @@ final class _ComposerBarState extends State<ComposerBar> {
         event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter;
     if (!isEnter) return KeyEventResult.ignored;
-
-    // CJK IME safety: let Enter commit candidate text while composing.
-    final composing = widget.controller.value.composing;
-    if (composing.isValid && !composing.isCollapsed) {
-      return KeyEventResult.ignored;
-    }
 
     if (HardwareKeyboard.instance.isControlPressed ||
         HardwareKeyboard.instance.isMetaPressed) {
@@ -977,7 +1050,7 @@ final class _ComposerBarState extends State<ComposerBar> {
               Icon(Icons.image_outlined, size: 15, color: colors.textSecondary),
               const SizedBox(width: 9),
               Text(
-                'Attach image…',
+                context.l10n.composerAttachImage,
                 style: PolyglotTypography.uiLabel(
                   colors.textPrimary,
                   size: 12.5,
@@ -1020,7 +1093,7 @@ final class _ComposerBarState extends State<ComposerBar> {
               Icon(PolyglotIcons.changes, size: 15, color: colors.textSecondary),
               const SizedBox(width: 9),
               Text(
-                'Attach file from disk…',
+                context.l10n.composerAttachFile,
                 style: PolyglotTypography.uiLabel(
                   colors.textPrimary,
                   size: 12.5,
@@ -1036,7 +1109,7 @@ final class _ComposerBarState extends State<ComposerBar> {
               Icon(PolyglotIcons.folder, size: 15, color: colors.textSecondary),
               const SizedBox(width: 9),
               Text(
-                'Attach folder…',
+                context.l10n.composerAttachFolder,
                 style: PolyglotTypography.uiLabel(
                   colors.textPrimary,
                   size: 12.5,

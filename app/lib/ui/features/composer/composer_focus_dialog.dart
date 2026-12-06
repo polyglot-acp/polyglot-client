@@ -9,6 +9,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../agents/agent_profile.dart';
 import '../../../agents/composer_attachment.dart';
+import '../../../infra/clipboard_image.dart';
+import '../../../l10n/l10n.dart';
 import '../../../session/slash_command_catalog.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -35,6 +37,7 @@ final class ComposerFocusDialog extends StatefulWidget {
     this.modelLabel,
     this.workspacePath,
     this.attachments = const [],
+    this.onAddAttachments,
     this.onRemoveAttachment,
     this.onTapAttachment,
     this.activeWorkflowMode,
@@ -51,6 +54,7 @@ final class ComposerFocusDialog extends StatefulWidget {
   final String? modelLabel;
   final String? workspacePath;
   final List<ComposerAttachment> attachments;
+  final ValueChanged<List<ComposerAttachment>>? onAddAttachments;
   final ValueChanged<String>? onRemoveAttachment;
   final ValueChanged<ComposerAttachment>? onTapAttachment;
   final ComposerWorkflowMode? activeWorkflowMode;
@@ -76,6 +80,7 @@ final class ComposerFocusDialog extends StatefulWidget {
     String? modelLabel,
     String? workspacePath,
     List<ComposerAttachment> attachments = const [],
+    ValueChanged<List<ComposerAttachment>>? onAddAttachments,
     ValueChanged<String>? onRemoveAttachment,
     ValueChanged<ComposerAttachment>? onTapAttachment,
     ComposerWorkflowMode? activeWorkflowMode,
@@ -100,6 +105,7 @@ final class ComposerFocusDialog extends StatefulWidget {
         modelLabel: modelLabel,
         workspacePath: workspacePath,
         attachments: attachments,
+        onAddAttachments: onAddAttachments,
         onRemoveAttachment: onRemoveAttachment,
         onTapAttachment: onTapAttachment,
         activeWorkflowMode: activeWorkflowMode,
@@ -146,6 +152,7 @@ final class _ComposerFocusDialogState extends State<ComposerFocusDialog> {
   late ComposerFocusViewMode _mode;
   bool _modeInitialized = false;
   late List<ComposerAttachment> _attachments;
+  int _attCounter = 0;
   ComposerWorkflowMode? _workflowMode;
   late bool _isBusy;
   TextSelection? _lastValidSelection;
@@ -307,6 +314,20 @@ final class _ComposerFocusDialogState extends State<ComposerFocusDialog> {
     widget.onRemoveAttachment?.call(id);
   }
 
+  Future<void> _pasteClipboardAttachments() async {
+    if (_isBusy) return;
+    final payload = await ClipboardImageReader.readNonTextAttachments();
+    if (!mounted || payload == null || payload.isEmpty) return;
+    final added = await ComposerAttachment.fromClipboardPayload(
+      payload,
+      nextId: () => 'focus-att-${++_attCounter}',
+      workspacePath: widget.workspacePath,
+    );
+    if (!mounted || added.isEmpty) return;
+    setState(() => _attachments.addAll(added));
+    widget.onAddAttachments?.call(added);
+  }
+
   void _handleClearWorkflowMode() {
     setState(() => _workflowMode = null);
     widget.onClearWorkflowMode?.call();
@@ -441,6 +462,13 @@ final class _ComposerFocusDialogState extends State<ComposerFocusDialog> {
     }
 
     if (primaryDown && !altDown) {
+      if (!shiftDown && event.logicalKey == LogicalKeyboardKey.keyV) {
+        if (ClipboardImageReader.hasNonTextAttachmentSync()) {
+          unawaited(_pasteClipboardAttachments());
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      }
       if (shiftDown && event.logicalKey == LogicalKeyboardKey.keyE) {
         _collapse();
         return KeyEventResult.handled;
@@ -478,6 +506,11 @@ final class _ComposerFocusDialogState extends State<ComposerFocusDialog> {
 
   KeyEventResult _handleDialogKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
+
+    final composing = widget.controller.value.composing;
+    if (composing.isValid && !composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
 
     if (event.logicalKey == LogicalKeyboardKey.escape) {
       _collapse();
@@ -1199,19 +1232,19 @@ final class _FocusModeSegmentedSwitcher extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           _SegmentPill(
-            label: 'Write',
+            label: context.l10n.composerWriteTab,
             icon: compact ? null : PolyglotIcons.edit,
             selected: mode == ComposerFocusViewMode.write,
             onTap: () => onChanged(ComposerFocusViewMode.write),
           ),
           _SegmentPill(
-            label: 'Split',
+            label: context.l10n.composerSplitTab,
             icon: compact ? null : PolyglotIcons.contextPanel,
             selected: mode == ComposerFocusViewMode.split,
             onTap: () => onChanged(ComposerFocusViewMode.split),
           ),
           _SegmentPill(
-            label: 'Preview',
+            label: context.l10n.composerPreviewTab,
             icon: compact ? null : PolyglotIcons.read,
             selected: mode == ComposerFocusViewMode.preview,
             onTap: () => onChanged(ComposerFocusViewMode.preview),

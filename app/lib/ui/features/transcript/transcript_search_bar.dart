@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../infra/polyglot_db.dart';
+import '../../../l10n/l10n.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -156,11 +157,12 @@ final class TranscriptSearchBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final hasQuery = query.trim().isNotEmpty;
     final counterLabel = !hasQuery
         ? ''
         : (matchCount == 0
-              ? 'No matches'
+              ? l10n.transcriptNoMatches
               : '${activeMatchIndex + 1} / $matchCount');
 
     return SelectionContainer.disabled(
@@ -183,6 +185,11 @@ final class TranscriptSearchBar extends StatelessWidget {
         child: Focus(
           onKeyEvent: (_, event) {
             if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+              return KeyEventResult.ignored;
+            }
+            // CJK IME safety: let Enter/Esc operate on the OS candidate list.
+            final composing = controller.value.composing;
+            if (composing.isValid && !composing.isCollapsed) {
               return KeyEventResult.ignored;
             }
             if (event.logicalKey == LogicalKeyboardKey.escape) {
@@ -229,7 +236,7 @@ final class TranscriptSearchBar extends StatelessWidget {
                     isDense: true,
                     border: InputBorder.none,
                     contentPadding: const EdgeInsets.symmetric(vertical: 4),
-                    hintText: 'Find in thread…',
+                    hintText: l10n.transcriptFindPlaceholder,
                     hintStyle: PolyglotTypography.uiLabel(
                       colors.textMuted,
                       size: 12.5,

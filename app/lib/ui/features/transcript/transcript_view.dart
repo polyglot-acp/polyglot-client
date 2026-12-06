@@ -64,6 +64,7 @@ final class TranscriptView extends StatefulWidget {
     this.searchRequestEpoch = 0,
     this.onCloseSearch,
     this.onCopyDiagnostics,
+    this.droppedFilesStream,
   });
 
   final SessionController controller;
@@ -96,6 +97,7 @@ final class TranscriptView extends StatefulWidget {
   final int searchRequestEpoch;
   final VoidCallback? onCloseSearch;
   final Future<void> Function()? onCopyDiagnostics;
+  final Stream<List<String>>? droppedFilesStream;
 
   @override
   State<TranscriptView> createState() => _TranscriptViewState();
@@ -722,6 +724,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
                         availableCommands: state.availableCommands,
                         hubSkills: widget.skillsRegistry?.skills ?? const [],
                         onUniversalCommand: widget.onUniversalCommand,
+                        droppedFilesStream: widget.droppedFilesStream,
                         activeGoal: state.activeGoal,
                         onControlGoal: (action) => unawaited(
                           widget.controller.controlGoal(action),

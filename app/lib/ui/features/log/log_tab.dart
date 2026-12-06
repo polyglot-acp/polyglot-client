@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../infra/diagnostics_bundle.dart';
 import '../../../infra/log_buffer.dart';
+import '../../../l10n/l10n.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
@@ -121,7 +122,7 @@ final class _LogTabState extends State<LogTab> {
                   ),
                   const SizedBox(width: 7),
                   Text(
-                    'Log',
+                    context.l10n.tabLog,
                     style: PolyglotTypography.uiLabel(
                       colors.textPrimary,
                       size: 12.5,
@@ -151,8 +152,8 @@ final class _LogTabState extends State<LogTab> {
                   PolyglotIconButton(
                     icon: _copied ? PolyglotIcons.check : PolyglotIcons.copy,
                     tooltip: _copied
-                        ? 'Copied redacted diagnostics'
-                        : 'Copy redacted diagnostics',
+                        ? context.l10n.logCopiedDiagnostics
+                        : context.l10n.logCopyDiagnostics,
                     size: 14,
                     color: _copied ? colors.statusOk : null,
                     onPressed: _copyDiagnostics,
@@ -160,7 +161,7 @@ final class _LogTabState extends State<LogTab> {
                   const SizedBox(width: 2),
                   PolyglotIconButton(
                     icon: PolyglotIcons.clear,
-                    tooltip: 'Clear logs',
+                    tooltip: context.l10n.logClearLogs,
                     size: 15,
                     onPressed: widget.logBuffer.clear,
                   ),
@@ -174,8 +175,8 @@ final class _LogTabState extends State<LogTab> {
           padding: EdgeInsets.fromLTRB(12, 8, widget.showHeader ? 12 : 6, 8),
           child: Row(
             children: [
-              for (final (filter, label) in const [
-                (_LogFilter.all, 'All'),
+              for (final (filter, label) in [
+                (_LogFilter.all, context.l10n.logFilterAll),
                 (_LogFilter.acp, 'ACP'),
                 (_LogFilter.stderr, 'stderr'),
               ]) ...[
@@ -191,8 +192,8 @@ final class _LogTabState extends State<LogTab> {
                 PolyglotIconButton(
                   icon: _copied ? PolyglotIcons.check : PolyglotIcons.copy,
                   tooltip: _copied
-                      ? 'Copied redacted diagnostics'
-                      : 'Copy redacted diagnostics',
+                      ? context.l10n.logCopiedDiagnostics
+                      : context.l10n.logCopyDiagnostics,
                   size: 14,
                   padding: const EdgeInsets.all(4),
                   color: _copied ? colors.statusOk : null,
@@ -201,7 +202,7 @@ final class _LogTabState extends State<LogTab> {
                 const SizedBox(width: 2),
                 PolyglotIconButton(
                   icon: PolyglotIcons.clear,
-                  tooltip: 'Clear logs',
+                  tooltip: context.l10n.logClearLogs,
                   size: 15,
                   padding: const EdgeInsets.all(4),
                   onPressed: widget.logBuffer.clear,
@@ -220,7 +221,7 @@ final class _LogTabState extends State<LogTab> {
                   child: Padding(
                     padding: const EdgeInsets.all(24),
                     child: Text(
-                      'Protocol traffic and agent stderr will stream here once connected.',
+                      context.l10n.logEmptySubtitle,
                       textAlign: TextAlign.center,
                       style: PolyglotTypography.uiLabel(
                         colors.textMuted,

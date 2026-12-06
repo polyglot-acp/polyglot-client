@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
+import 'package:nativeapi/nativeapi.dart' as native;
 import 'package:path/path.dart' as p;
 import 'package:window_manager/window_manager.dart';
 
@@ -153,6 +154,24 @@ final class FileLinkTarget {
   }
 }
 
+/// Saved host window state restored when exiting Quick-Prompt floating mode.
+@immutable
+final class QuickPromptWindowSnapshot {
+  const QuickPromptWindowSnapshot({
+    required this.wasVisible,
+    required this.wasMinimized,
+    required this.wasMaximized,
+    required this.wasFocused,
+    required this.bounds,
+  });
+
+  final bool wasVisible;
+  final bool wasMinimized;
+  final bool wasMaximized;
+  final bool wasFocused;
+  final native.Rectangle bounds;
+}
+
 /// Safe facade over `window_manager` and desktop shell file utilities.
 abstract final class DesktopWindow {
   static bool get isSupported =>
@@ -180,6 +199,100 @@ abstract final class DesktopWindow {
       return WindowManager.instance.getCurrent();
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Transitions the host window into compact always-on-top Quick-Prompt mode
+  /// and returns a [QuickPromptWindowSnapshot] for clean restoration later.
+  static QuickPromptWindowSnapshot? enterQuickPromptMode({
+    double width = 660,
+    double height = 250,
+  }) {
+    if (!isSupported) return null;
+    try {
+      final window = WindowManager.instance.getCurrent();
+      if (window == null) return null;
+      final snapshot = QuickPromptWindowSnapshot(
+        wasVisible: window.isVisible,
+        wasMinimized: window.isMinimized,
+        wasMaximized: window.isMaximized,
+        wasFocused: window.isFocused,
+        bounds: window.bounds,
+      );
+      if (snapshot.wasMinimized) {
+        window.restore();
+      }
+      if (snapshot.wasMaximized) {
+        window.unmaximize();
+      }
+      window.minimumSize = const Size(520, 152).toNative();
+      window.setSize(Size(width, height).toNative(), false);
+      window.center();
+      window.isAlwaysOnTop = true;
+      window.show();
+      window.focus();
+      return snapshot;
+    } catch (error) {
+      debugPrint('DesktopWindow.enterQuickPromptMode skipped: $error');
+      return null;
+    }
+  }
+
+  /// Dynamically resizes the Quick-Prompt floating window (e.g., expanding
+  /// vertically while streaming an inline response).
+  static void resizeQuickPromptWindow({
+    double width = 660,
+    required double height,
+  }) {
+    if (!isSupported) return;
+    try {
+      final window = WindowManager.instance.getCurrent();
+      if (window == null) return;
+      final currentBounds = window.bounds;
+      final clampedH = height.clamp(164.0, 560.0);
+      if ((currentBounds.height - clampedH).abs() < 4 &&
+          (currentBounds.width - width).abs() < 4) {
+        return;
+      }
+      window.setSize(Size(width, clampedH).toNative(), false);
+    } catch (error) {
+      debugPrint('DesktopWindow.resizeQuickPromptWindow skipped: $error');
+    }
+  }
+
+  /// Restores the host window from Quick-Prompt compact mode back to normal
+  /// workbench geometry (or minimizes back to background if summoned while
+  /// unfocused/minimized and dismissed without expanding).
+  static void exitQuickPromptMode(
+    QuickPromptWindowSnapshot? snapshot, {
+    required bool expandToMain,
+  }) {
+    if (!isSupported) return;
+    try {
+      final window = WindowManager.instance.getCurrent();
+      if (window == null) return;
+      window.isAlwaysOnTop = false;
+      window.minimumSize = const Size(760, 520).toNative();
+      if (snapshot != null &&
+          snapshot.bounds.width >= 760 &&
+          snapshot.bounds.height >= 520) {
+        window.bounds = snapshot.bounds;
+      } else {
+        window.setSize(const Size(1200, 780).toNative(), false);
+        window.center();
+      }
+      if (snapshot?.wasMaximized == true) {
+        window.maximize();
+      }
+      if (expandToMain) {
+        window.show();
+        window.focus();
+      } else if (snapshot != null &&
+          (snapshot.wasMinimized || !snapshot.wasVisible || !snapshot.wasFocused)) {
+        window.minimize();
+      }
+    } catch (error) {
+      debugPrint('DesktopWindow.exitQuickPromptMode skipped: $error');
     }
   }
 

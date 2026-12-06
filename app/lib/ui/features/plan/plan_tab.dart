@@ -1,6 +1,7 @@
 import 'package:acp/acp.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../l10n/l10n.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/aerospace_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -25,6 +26,7 @@ final class PlanTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     if (entries.isEmpty) {
       return Center(
         child: Padding(
@@ -35,7 +37,7 @@ final class PlanTab extends StatelessWidget {
               PlanRouteIcon(color: colors.textMuted, size: 22),
               const SizedBox(height: 10),
               Text(
-                'No active plan.',
+                l10n.planEmptyTitle,
                 style: PolyglotTypography.uiLabel(
                   colors.textSecondary,
                   size: 12.5,
@@ -43,7 +45,7 @@ final class PlanTab extends StatelessWidget {
               ),
               const SizedBox(height: 4),
               Text(
-                'When the agent publishes step-by-step plan updates, progress will track here.',
+                l10n.planEmptySubtitle,
                 textAlign: TextAlign.center,
                 style: PolyglotTypography.uiLabel(
                   colors.textMuted,
@@ -61,8 +63,8 @@ final class PlanTab extends StatelessWidget {
     final donePad = progress.completed.toString().padLeft(2, '0');
     final totalPad = progress.total.toString().padLeft(2, '0');
     final statusSuffix = allDone
-        ? 'MISSION COMPLETE'
-        : (progress.hasActiveWork ? 'ACTIVE BURN' : 'STANDBY');
+        ? l10n.planMissionComplete
+        : (progress.hasActiveWork ? l10n.planActiveBurn : l10n.planStandby);
     final telemetryHeader = '$donePad / $totalPad · $statusSuffix';
 
     return Column(
@@ -76,7 +78,7 @@ final class PlanTab extends StatelessWidget {
               Row(
                 children: [
                   Text(
-                    'MISSION TRAJECTORY',
+                    l10n.planMissionTrajectory,
                     style: PolyglotTypography.monoBadge(
                       colors.textMuted,
                       size: 9.5,

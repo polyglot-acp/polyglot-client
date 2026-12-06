@@ -5,6 +5,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '../../agents/agent_profile.dart';
 import '../../infra/desktop_window.dart';
+import '../../l10n/l10n.dart';
 import '../../services/command_registry.dart';
 import '../../session/transcript_models.dart';
 import '../design/glow_layer.dart';
@@ -34,6 +35,11 @@ final class PolyglotTitleBar extends StatelessWidget {
     this.planProgress,
     this.onOpenPlan,
     this.onForkReview,
+    this.onOpenQuickPrompt,
+    this.quickPromptShortcutLabel,
+    this.sidebarShortcutLabel,
+    this.contextPanelShortcutLabel,
+    this.paletteShortcutLabel,
   });
 
   static const double height = 40;
@@ -55,14 +61,29 @@ final class PolyglotTitleBar extends StatelessWidget {
   final PlanProgress? planProgress;
   final VoidCallback? onOpenPlan;
   final VoidCallback? onForkReview;
+  final VoidCallback? onOpenQuickPrompt;
+  final String? quickPromptShortcutLabel;
+  final String? sidebarShortcutLabel;
+  final String? contextPanelShortcutLabel;
+  final String? paletteShortcutLabel;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final brightness = Theme.of(context).brightness;
     final isFocused = PolyglotWindowScope.isFocusedOf(context);
     final isMac = !Platform.isWindows && Platform.isMacOS;
     final showWindowsCaptions = DesktopWindow.isSupported && !isMac;
+    final sidebarShortcut =
+        sidebarShortcutLabel ?? DefaultShortcuts.toggleSidebar.platformLabel;
+    final contextShortcut =
+        contextPanelShortcutLabel ??
+        DefaultShortcuts.toggleContextPanel.platformLabel;
+    final paletteShortcut =
+        paletteShortcutLabel ?? DefaultShortcuts.commandPalette.platformLabel;
+    final quickPromptShortcut =
+        quickPromptShortcutLabel ?? DefaultShortcuts.quickPrompt.platformLabel;
 
     return Container(
       height: PolyglotTitleBar.height,
@@ -84,7 +105,8 @@ final class PolyglotTitleBar extends StatelessWidget {
           final rightRailWidth =
               (showWindowsCaptions ? 270.0 : 136.0) +
               (hasPlanPill ? 92.0 : 0.0) +
-              (hasForkButton ? 114.0 : 0.0);
+              (hasForkButton ? 114.0 : 0.0) +
+              (onOpenQuickPrompt != null ? 34.0 : 0.0);
           final leftRailWidth = isMac ? 124.0 : 64.0;
           final symmetricClearance = rightRailWidth > leftRailWidth
               ? rightRailWidth
@@ -123,8 +145,7 @@ final class PolyglotTitleBar extends StatelessWidget {
                   SizedBox(width: isMac ? 74 : 10),
                   PolyglotIconButton(
                     icon: PolyglotIcons.sidebar,
-                    tooltip:
-                        'Toggle sidebar (${DefaultShortcuts.toggleSidebar.platformLabel})',
+                    tooltip: l10n.toggleSidebarTooltip(sidebarShortcut),
                     active: isSidebarOpen,
                     onPressed: onToggleSidebar,
                   ),
@@ -156,15 +177,25 @@ final class PolyglotTitleBar extends StatelessWidget {
                     ),
                     const SizedBox(width: 6),
                   ],
+                  if (onOpenQuickPrompt != null) ...[
+                    PolyglotIconButton(
+                      icon: Icons.bolt_rounded,
+                      tooltip: l10n.quickPromptButtonTooltip(
+                        quickPromptShortcut,
+                      ),
+                      onPressed: onOpenQuickPrompt,
+                    ),
+                    const SizedBox(width: 4),
+                  ],
                   _PalettePillButton(
                     active: isPaletteOpen,
+                    shortcutLabel: paletteShortcut,
                     onTap: onOpenPalette,
                   ),
                   const SizedBox(width: 6),
                   PolyglotIconButton(
                     icon: PolyglotIcons.contextPanel,
-                    tooltip:
-                        'Toggle context panel (${DefaultShortcuts.toggleContextPanel.platformLabel})',
+                    tooltip: l10n.toggleContextPanelTooltip(contextShortcut),
                     active: isContextPanelOpen,
                     onPressed: onToggleContextPanel,
                   ),
@@ -314,7 +345,7 @@ final class _ReviewWithPillButtonState extends State<_ReviewWithPillButton> {
     final colors = context.colors;
     final radius = BorderRadius.circular(6);
     return Tooltip(
-      message: 'Fork & review this thread with another model',
+      message: context.l10n.reviewWithTooltip,
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         onEnter: (_) => setState(() => _hovered = true),
@@ -341,7 +372,7 @@ final class _ReviewWithPillButtonState extends State<_ReviewWithPillButton> {
                 ),
                 const SizedBox(width: 5),
                 Text(
-                  'Review with…',
+                  context.l10n.reviewWithButton,
                   style: PolyglotTypography.uiLabel(
                     _hovered ? colors.textPrimary : colors.textSecondary,
                     size: 11,
@@ -378,8 +409,10 @@ final class _PlanProgressPillState extends State<_PlanProgressPill> {
     final radius = BorderRadius.circular(999);
 
     return Tooltip(
-      message:
-          'Plan: ${widget.progress.completed} of ${widget.progress.total} completed — click to open Plan',
+      message: context.l10n.planProgressTooltip(
+        widget.progress.completed,
+        widget.progress.total,
+      ),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         onEnter: (_) => setState(() => _hovered = true),
@@ -430,7 +463,10 @@ final class _PlanProgressPillState extends State<_PlanProgressPill> {
                       ),
                     const SizedBox(width: 5.5),
                     Text(
-                      'plan ${widget.progress.completed}/${widget.progress.total}',
+                      context.l10n.planPillLabel(
+                        widget.progress.completed,
+                        widget.progress.total,
+                      ),
                       style: PolyglotTypography.monoBadge(accent, size: 10.5),
                     ),
                   ],
@@ -445,9 +481,14 @@ final class _PlanProgressPillState extends State<_PlanProgressPill> {
 }
 
 final class _PalettePillButton extends StatefulWidget {
-  const _PalettePillButton({required this.active, required this.onTap});
+  const _PalettePillButton({
+    required this.active,
+    required this.shortcutLabel,
+    required this.onTap,
+  });
 
   final bool active;
+  final String shortcutLabel;
   final VoidCallback onTap;
 
   @override
@@ -464,8 +505,7 @@ final class _PalettePillButtonState extends State<_PalettePillButton> {
     final showHover = _hovered && !widget.active;
 
     return Tooltip(
-      message:
-          'Command palette (${DefaultShortcuts.commandPalette.platformLabel})',
+      message: context.l10n.commandPaletteTooltip(widget.shortcutLabel),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         onEnter: (_) => setState(() => _hovered = true),
@@ -513,7 +553,7 @@ final class _PalettePillButtonState extends State<_PalettePillButton> {
                     ),
                     const SizedBox(width: 5),
                     Text(
-                      DefaultShortcuts.commandPalette.platformLabel,
+                      widget.shortcutLabel,
                       style: PolyglotTypography.monoBadge(
                         widget.active ? colors.accentPrimary : colors.textMuted,
                         size: 10.5,

@@ -1,0 +1,325 @@
+{
+  "@@locale": "en",
+  "appTitle": "Polyglot",
+  "@appTitle": {
+    "description": "Application display name"
+  },
+  "commonCancel": "Cancel",
+  "commonClose": "Close",
+  "commonSave": "Save",
+  "commonReset": "Reset",
+  "commonDelete": "Delete",
+  "commonClear": "Clear",
+  "commonRefresh": "Refresh",
+  "commonRefreshAll": "Refresh all",
+  "commonChecking": "Checking…",
+  "commonDone": "Done",
+  "commonApply": "Apply",
+  "commonOn": "On",
+  "commonOff": "Off",
+  "commonDefault": "Default",
+  "commonCustom": "Custom",
+  "commonSystem": "System",
+  "commonBrowse": "Browse…",
+  "commonOpen": "Open",
+  "commonCopy": "Copy",
+  "commonCopied": "Copied",
+  "commonSubmit": "Submit",
+  "commonDecline": "Decline",
+  "commonNext": "Next",
+  "commonSend": "Send",
+  "commonStop": "Stop",
+  "toggleSidebarTooltip": "Toggle sidebar ({shortcut})",
+  "@toggleSidebarTooltip": {
+    "placeholders": {
+      "shortcut": {
+        "type": "String"
+      }
+    }
+  },
+  "toggleContextPanelTooltip": "Toggle context panel ({shortcut})",
+  "@toggleContextPanelTooltip": {
+    "placeholders": {
+      "shortcut": {
+        "type": "String"
+      }
+    }
+  },
+  "commandPaletteTooltip": "Command palette ({shortcut})",
+  "@commandPaletteTooltip": {
+    "placeholders": {
+      "shortcut": {
+        "type": "String"
+      }
+    }
+  },
+  "quickPromptButtonTooltip": "Quick-Prompt floating window ({shortcut})",
+  "@quickPromptButtonTooltip": {
+    "placeholders": {
+      "shortcut": {
+        "type": "String"
+      }
+    }
+  },
+  "reviewWithButton": "Review with…",
+  "reviewWithTooltip": "Fork & review this thread with another model",
+  "planProgressTooltip": "Plan: {completed} of {total} completed — click to open Plan",
+  "@planProgressTooltip": {
+    "placeholders": {
+      "completed": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "planPillLabel": "plan {completed}/{total}",
+  "@planPillLabel": {
+    "placeholders": {
+      "completed": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "newSession": "New session",
+  "heroTitlePrefix": "What shall we ",
+  "heroTitleAccent": "chart",
+  "heroTitleSuffix": " today?",
+  "manageAgentsLink": "Manage agents →",
+  "modelsCount": "{count} models",
+  "@modelsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "sidebarNewThread": "New thread",
+  "sidebarNoSessions": "No sessions yet.",
+  "sidebarPinned": "PINNED",
+  "sidebarToday": "TODAY",
+  "sidebarEarlier": "EARLIER",
+  "sidebarSettings": "Settings",
+  "sidebarPinThread": "Pin thread",
+  "sidebarUnpinThread": "Unpin thread",
+  "sidebarCloseThread": "Close thread",
+  "sidebarGeneralThread": "General",
+  "dragResizeSidebarTooltip": "Drag to resize sidebar (double-click to reset)",
+  "dragResizePanelTooltip": "Drag to resize panel (double-click to reset)",
+  "tabReview": "Review",
+  "tabPlan": "Plan",
+  "tabChanges": "Changes",
+  "tabUsage": "Usage",
+  "tabLog": "Log",
+  "planEmptyTitle": "No active plan.",
+  "planEmptySubtitle": "When the agent publishes step-by-step plan updates, progress will track here.",
+  "planMissionTrajectory": "MISSION TRAJECTORY",
+  "planMissionComplete": "MISSION COMPLETE",
+  "planActiveBurn": "ACTIVE BURN",
+  "planStandby": "STANDBY",
+  "changesEmptyTitle": "No files changed yet.",
+  "changesEmptySubtitle": "Files edited or created during this session will be listed here.",
+  "changesDeletedBadge": "Deleted",
+  "logEmptySubtitle": "Protocol traffic and agent stderr will stream here once connected.",
+  "logFilterAll": "All",
+  "logCopyDiagnostics": "Copy redacted diagnostics",
+  "logCopiedDiagnostics": "Copied redacted diagnostics",
+  "logClearLogs": "Clear logs",
+  "composerPlaceholderHero": "Ask anything, / for commands, @ for files…",
+  "composerPlaceholderActive": "Reply to {agentName}…",
+  "@composerPlaceholderActive": {
+    "placeholders": {
+      "agentName": {
+        "type": "String"
+      }
+    }
+  },
+  "composerAttachTooltip": "Attach image or workspace file (@)",
+  "composerAttachImage": "Attach image…",
+  "composerAttachFile": "Attach file…",
+  "composerAttachFolder": "Attach folder…",
+  "composerWriteTab": "Write",
+  "composerSplitTab": "Split",
+  "composerPreviewTab": "Preview",
+  "composerFocusModeTooltip": "Open focused composer ({shortcut})",
+  "@composerFocusModeTooltip": {
+    "placeholders": {
+      "shortcut": {
+        "type": "String"
+      }
+    }
+  },
+  "composerDropOverlayTitle": "Drop files or images to attach",
+  "composerDropOverlaySubtitle": "Images, code files, and folders are added straight to your prompt",
+  "composerPastedImageName": "Clipboard image",
+  "composerNoFolder": "No folder",
+  "composerOpenFolder": "Open folder…",
+  "composerRecentWorkspaces": "RECENT WORKSPACES",
+  "approvalNeededTitle": "Approval needed",
+  "approvalFullDiff": "Full diff",
+  "approvalCancelEsc": "Cancel (Esc)",
+  "approvalNotificationTitle": "Polyglot — Approval needed",
+  "approvalNotificationFallback": "Agent requires permission to continue",
+  "questionTitle": "Question",
+  "questionStepTitle": "Question {current} of {total}",
+  "@questionStepTitle": {
+    "placeholders": {
+      "current": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "questionActionRequired": "Action required",
+  "questionOtherHint": "Other — type your own answer…",
+  "paletteSearchHint": "Search commands, sessions, or messages…",
+  "paletteNoMatchingCommands": "No matching commands or sessions.",
+  "paletteSessionsSection": "SESSIONS & MESSAGES",
+  "cmdFindInThread": "Find in current thread",
+  "cmdExportMarkdown": "Export transcript as Markdown…",
+  "cmdCopyMarkdown": "Copy transcript as Markdown",
+  "cmdCopyDiagnostics": "Copy redacted diagnostics",
+  "transcriptFindPlaceholder": "Find in thread…",
+  "transcriptNoMatches": "No matches",
+  "cmdCatSession": "Session",
+  "cmdCatView": "View",
+  "cmdCatAgent": "Agent",
+  "cmdCatAppearance": "Appearance",
+  "cmdCatWorkspace": "Workspace",
+  "cmdCatSkills": "Skills",
+  "cmdCatApp": "App",
+  "cmdToggleCommandPalette": "Toggle command palette",
+  "cmdNewSession": "New session",
+  "cmdForkReview": "Review with another agent…",
+  "cmdToggleSidebar": "Toggle sidebar",
+  "cmdToggleContextPanel": "Toggle context panel",
+  "cmdOpenReview": "Open Review & Preview",
+  "cmdOpenPlan": "Open Plan tab",
+  "cmdOpenChanges": "Open Changes tab",
+  "cmdOpenUsage": "Open Usage tab",
+  "cmdOpenLog": "Open ACP Log tab",
+  "cmdApproveOnce": "Approve pending action (once)",
+  "cmdApproveAlways": "Approve pending action in workspace / always",
+  "cmdRejectPermission": "Reject pending action",
+  "cmdAddCustomAgent": "Add custom ACP agent…",
+  "cmdRecheckAgents": "Re-detect local agents",
+  "cmdStopAgent": "Stop active turn",
+  "cmdToggleGlow": "Toggle Glow Layer (Optional)",
+  "cmdFocusComposer": "Focus composer",
+  "cmdOpenWorkspace": "Open workspace folder…",
+  "cmdOpenSettings": "Open Settings…",
+  "cmdManageAgents": "Manage ACP agents…",
+  "cmdOpenUsageSettings": "Open Account Usage & Limits…",
+  "cmdOpenSkillsSettings": "Skills Hub: Manage cross-provider skills",
+  "cmdOpenShortcutsSettings": "Customize keyboard shortcuts…",
+  "cmdToggleQuickPrompt": "Toggle Quick-Prompt floating window",
+  "cmdThemeSystem": "Theme: Follow system",
+  "cmdThemeDark": "Theme: Dark (\"Deep Field\")",
+  "cmdThemeLight": "Theme: Light (\"Flight Manual\")",
+  "cmdLanguageSystem": "Language: Follow system",
+  "cmdLanguageEnglish": "Language: English",
+  "cmdLanguageZhHans": "Language: 简体中文",
+  "settingsTitle": "Settings",
+  "settingsTabAppearance": "Appearance",
+  "settingsTabAgents": "Agents",
+  "settingsTabSkills": "Skills",
+  "settingsTabShortcuts": "Shortcuts",
+  "settingsTabUsage": "Usage",
+  "settingsTabWorkspace": "Workspace",
+  "settingsThemeAccentHeading": "Theme & Aerospace Accent",
+  "settingsThemeSystem": "System",
+  "settingsThemeLight": "Light",
+  "settingsThemeDark": "Dark",
+  "settingsLanguageHeading": "Display language",
+  "settingsLanguageSubtitle": "Switch interface copy between English and Simplified Chinese",
+  "settingsLanguageSystem": "System",
+  "settingsLanguageEnglish": "English",
+  "settingsLanguageZhHans": "简体中文",
+  "settingsGlowTitle": "Optional glow layer",
+  "settingsGlowSubtitle": "Subtle bloom on active telemetry icons",
+  "settingsFileIconsTitle": "File icon pack",
+  "settingsFileIconsSubtitle": "Bundled SVGs for @mentions, diffs, and changes",
+  "settingsAcpProvidersHeading": "ACP PROVIDERS",
+  "settingsDeveloperDiagnosticsTitle": "Developer diagnostics",
+  "settingsDeveloperDiagnosticsSubtitle": "Show ACP event log tab, raw protocol frames, and storage metrics",
+  "settingsSubscriptionLimitsHeading": "SUBSCRIPTION LIMITS",
+  "settingsSubscriptionLimitsSubtitle": "Rolling 5-hour and weekly limits across connected providers, refreshed on demand.",
+  "settingsDefaultWorkspaceLabel": "Default workspace",
+  "settingsDefaultWorkspaceHint": "Choose a default project folder…",
+  "settingsDefaultWorkspaceFooter": "Selected automatically when starting a new session",
+  "settingsFilePreviewsHeading": "FILE PREVIEWS & EXTERNAL EDITOR",
+  "settingsOpenFileLinksTitle": "Open clickable file:// links in",
+  "settingsOpenFileLinksSubtitle": "Code, Markdown, and SVG open side-by-side; images open in Lightbox",
+  "settingsBuiltInPreview": "Built-in Preview",
+  "settingsExternalEditor": "External Editor",
+  "settingsDefaultMarkdownViewTitle": "Default Markdown view",
+  "settingsDefaultMarkdownViewSubtitle": "Switch between Markdown, Code & Diff, or Image plugins anytime in Preview",
+  "settingsRendered": "Rendered",
+  "settingsCodeAndDiff": "Code & Diff",
+  "settingsExecutableOverridesHeading": "EXECUTABLE OVERRIDES",
+  "shortcutsSearchHint": "Filter shortcuts by action or key…",
+  "shortcutsResetAll": "Reset all",
+  "shortcutsResetOne": "Reset to default",
+  "shortcutsRecordPrompt": "Press keys…",
+  "shortcutsClickToRecord": "Click to record shortcut",
+  "shortcutsNotBound": "Unbound",
+  "shortcutsConflictWarning": "Already assigned to \"{commandTitle}\".",
+  "@shortcutsConflictWarning": {
+    "placeholders": {
+      "commandTitle": {
+        "type": "String"
+      }
+    }
+  },
+  "shortcutsConflictReassign": "Reassign",
+  "shortcutsInAppHeading": "IN-APP SHORTCUTS",
+  "shortcutsGlobalHeading": "QUICK-PROMPT GLOBAL HOTKEY",
+  "shortcutsQuickPromptEnableTitle": "Quick-Prompt floating window",
+  "shortcutsQuickPromptEnableSubtitle": "Summon a compact always-on-top composer from anywhere on your desktop",
+  "shortcutsQuickPromptHotkeyLabel": "Global trigger hotkey",
+  "shortcutsQuickPromptTargetLabel": "Default target thread",
+  "shortcutsQuickPromptTargetRecent": "Recent session",
+  "shortcutsQuickPromptTargetGeneral": "New General",
+  "shortcutsQuickPromptStatusActive": "Active",
+  "shortcutsQuickPromptStatusDisabled": "Disabled",
+  "shortcutsQuickPromptStatusUnsupported": "Unavailable",
+  "shortcutsQuickPromptStatusConflict": "Registration failed — may be in use by another app",
+  "shortcutsQuickPromptTestOpen": "Open now",
+  "shortcutsCustomizedBadge": "Custom",
+  "shortcutsNoResults": "No matching shortcuts.",
+  "shortcutsRecorderHint": "Include Ctrl/⌘/Alt · Esc cancels",
+  "quickPromptTitle": "Quick-Prompt",
+  "quickPromptPlaceholder": "Ask anything, or paste a screenshot…",
+  "quickPromptTargetRecent": "Recent thread",
+  "quickPromptTargetNewGeneral": "New General",
+  "quickPromptExpandMain": "Expand to main window",
+  "quickPromptDismissTooltip": "Dismiss Quick-Prompt (Esc)",
+  "quickPromptApprovalNotice": "Approval needed — expand to review",
+  "quickPromptQuestionNotice": "Agent asked a question — expand to answer",
+  "quickPromptFooterHint": "Enter send · Shift+Enter newline · {expandShortcut} expand · Esc close",
+  "@quickPromptFooterHint": {
+    "placeholders": {
+      "expandShortcut": {
+        "type": "String"
+      }
+    }
+  },
+  "quickPromptThinking": "Thinking…",
+  "quickPromptWorking": "Working…",
+  "quickPromptNoActiveSession": "Starts a new General thread",
+  "quickPromptSwitchTargetTooltip": "Choose recent session or start a new General thread",
+  "usagePercentLeft": "{percent}% left",
+  "@usagePercentLeft": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  }
+}

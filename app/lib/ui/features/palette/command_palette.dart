@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../infra/polyglot_db.dart';
+import '../../../l10n/l10n.dart';
 import '../../../services/command_registry.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -153,6 +154,12 @@ final class _CommandPaletteOverlayState extends State<CommandPaletteOverlay>
     final isKeyDown = event is KeyDownEvent;
     final isKeyRepeat = event is KeyRepeatEvent;
     if (!widget.isOpen || (!isKeyDown && !isKeyRepeat)) {
+      return KeyEventResult.ignored;
+    }
+    // CJK IME safety: let Enter/Esc/Arrows operate on the IME candidate popup
+    // without dismissing or activating commands prematurely.
+    final composing = _queryController.value.composing;
+    if (composing.isValid && !composing.isCollapsed) {
       return KeyEventResult.ignored;
     }
     final items = _buildItems(_queryController.text);
@@ -306,8 +313,7 @@ final class _CommandPaletteOverlayState extends State<CommandPaletteOverlay>
                                   isDense: true,
                                   border: InputBorder.none,
                                   contentPadding: EdgeInsets.zero,
-                                  hintText:
-                                      'Search commands, sessions, or messages…',
+                                  hintText: context.l10n.paletteSearchHint,
                                   hintStyle: PolyglotTypography.body(
                                     colors.textMuted,
                                     size: 13.5,
@@ -333,7 +339,7 @@ final class _CommandPaletteOverlayState extends State<CommandPaletteOverlay>
                               return Padding(
                                 padding: const EdgeInsets.all(24),
                                 child: Text(
-                                  'No matching commands or sessions.',
+                                  context.l10n.paletteNoMatchingCommands,
                                   style: PolyglotTypography.uiLabel(
                                     colors.textMuted,
                                     size: 12.5,
@@ -364,6 +370,8 @@ final class _CommandPaletteOverlayState extends State<CommandPaletteOverlay>
                                 switch (item) {
                                   case final _CommandPaletteItem cmdItem:
                                     final cmd = cmdItem.command;
+                                    final effectiveShortcut = widget.registry
+                                        .effectiveShortcutFor(cmd);
                                     row = SizedBox(
                                       height: _rowHeight,
                                       child: Container(
@@ -420,10 +428,10 @@ final class _CommandPaletteOverlayState extends State<CommandPaletteOverlay>
                                                 ],
                                               ),
                                             ),
-                                            if (cmd.shortcut != null)
+                                            if (effectiveShortcut != null)
                                               KbdBadge(
-                                                label:
-                                                    cmd.shortcut!.platformLabel,
+                                                label: effectiveShortcut
+                                                    .platformLabel,
                                               ),
                                           ],
                                         ),
@@ -554,7 +562,7 @@ final class _CommandPaletteOverlayState extends State<CommandPaletteOverlay>
                                         4,
                                       ),
                                       child: Text(
-                                        'SESSIONS & MESSAGES',
+                                        context.l10n.paletteSessionsSection,
                                         style: PolyglotTypography.monoBadge(
                                           colors.textMuted,
                                           size: 9.5,

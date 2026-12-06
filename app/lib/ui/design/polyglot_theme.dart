@@ -237,9 +237,13 @@ abstract final class PolyglotTypography {
   static const String monoFamily = 'JetBrainsMono';
 
   static List<String> get cjkFallback {
-    if (Platform.isMacOS) return const ['PingFang SC', 'Hiragino Sans GB'];
-    if (Platform.isWindows) return const ['Microsoft YaHei UI', 'Segoe UI'];
-    return const ['Noto Sans CJK SC', 'sans-serif'];
+    if (Platform.isMacOS) {
+      return const ['PingFang SC', 'Hiragino Sans GB', 'Heiti SC'];
+    }
+    if (Platform.isWindows) {
+      return const ['Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI'];
+    }
+    return const ['Noto Sans CJK SC', 'WenQuanYi Micro Hei', 'sans-serif'];
   }
 
   static TextStyle displayHero(

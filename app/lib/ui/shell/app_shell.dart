@@ -18,6 +18,9 @@ import '../../infra/diagnostics_bundle.dart';
 import '../../infra/file_preview_loader.dart';
 import '../../infra/log_buffer.dart';
 import '../../infra/polyglot_db.dart';
+import '../../infra/quick_prompt_hotkey.dart';
+import '../../infra/window_drop_bridge.dart';
+import '../../l10n/l10n.dart';
 import '../../services/app_settings.dart';
 import '../../services/command_registry.dart';
 import '../../services/skills_registry.dart';
@@ -27,16 +30,19 @@ import '../../session/session_controller.dart';
 import '../../session/transcript_exporter.dart';
 import '../design/glow_layer.dart';
 import '../design/polyglot_theme.dart';
+import '../design/shortcut_key_bridge.dart';
 import '../features/composer/markdown_text_controller.dart';
 import '../features/empty/empty_state_view.dart';
 import '../features/palette/command_palette.dart';
 import '../features/preview/image_lightbox_dialog.dart';
 import '../features/preview/plugins/image_media_preview_plugin.dart';
 import '../features/preview/preview_plugin.dart';
+import '../features/quick_prompt/quick_prompt_window.dart';
 import '../features/review/fork_review_dialog.dart';
 import '../features/settings/agent_auth_dialog.dart';
 import '../features/settings/custom_agent_dialog.dart';
 import '../features/settings/settings_dialog.dart';
+import '../features/settings/shortcuts_settings_tab.dart';
 import '../features/transcript/transcript_export_dialog.dart';
 import '../features/transcript/transcript_view.dart';
 import 'context_panel.dart';
@@ -57,6 +63,7 @@ final class AppShell extends StatefulWidget {
     required this.logBuffer,
     this.skillsRegistry,
     this.autoDetectOnInit = true,
+    this.globalHotkeyBackend,
   });
 
   final SettingsService settingsService;
@@ -67,6 +74,7 @@ final class AppShell extends StatefulWidget {
   final LogBuffer logBuffer;
   final SkillsRegistry? skillsRegistry;
   final bool autoDetectOnInit;
+  final GlobalHotkeyBackend? globalHotkeyBackend;
 
   @override
   State<AppShell> createState() => _AppShellState();
@@ -110,6 +118,12 @@ final class _AppShellState extends State<AppShell> {
   String? _transcriptSearchQuery;
   String? _transcriptJumpEntryId;
   int _transcriptSearchEpoch = 0;
+  bool _quickPromptMode = false;
+  String? _quickPromptInitialSessionId;
+  QuickPromptWindowSnapshot? _quickPromptWindowSnapshot;
+  late final WindowDropBridge _dropBridge;
+  late final QuickPromptHotkeyController _quickPromptHotkey;
+  String? _registeredCommandsLocaleCode;
 
   FocusNode _focusNodeForSession(String sessionId) =>
       _sessionComposerFocusNodes.putIfAbsent(
@@ -175,7 +189,13 @@ final class _AppShellState extends State<AppShell> {
       onPermissionRequested: _handlePermissionNotification,
     );
 
-    _registerCommands();
+    _dropBridge = WindowDropBridge();
+    _quickPromptHotkey = QuickPromptHotkeyController(
+      onTriggered: _toggleQuickPromptMode,
+      backend: widget.globalHotkeyBackend,
+    );
+    widget.commandRegistry.setCustomShortcuts(s.customShortcuts);
+    _registerCommands(resolvePolyglotL10n(null));
     _isMaximized = DesktopWindow.current?.isMaximized ?? false;
     if (DesktopWindow.isSupported) {
       try {
@@ -183,6 +203,12 @@ final class _AppShellState extends State<AppShell> {
       } catch (_) {
         // Ignore in headless/test environments.
       }
+    }
+    if (widget.autoDetectOnInit) {
+      _dropBridge.attach();
+    }
+    if (widget.autoDetectOnInit || widget.globalHotkeyBackend != null) {
+      _syncGlobalQuickPromptHotkey();
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (widget.autoDetectOnInit) {
@@ -194,7 +220,18 @@ final class _AppShellState extends State<AppShell> {
     _lastActiveSessionId = widget.sessionManager.activeSessionId;
     widget.sessionManager.addListener(_onSessionManagerChanged);
     widget.workspaceService.addListener(_onSkillsTriggerChanged);
-    widget.settingsService.addListener(_onSkillsTriggerChanged);
+    widget.settingsService.addListener(_onSettingsChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final locale = Localizations.maybeLocaleOf(context);
+    final code = locale?.languageCode ?? 'en';
+    if (_registeredCommandsLocaleCode != code) {
+      _registeredCommandsLocaleCode = code;
+      _registerCommands(context.l10n);
+    }
   }
 
   @override
@@ -210,10 +247,37 @@ final class _AppShellState extends State<AppShell> {
       widget.workspaceService.addListener(_onSkillsTriggerChanged);
     }
     if (oldWidget.settingsService != widget.settingsService) {
-      oldWidget.settingsService.removeListener(_onSkillsTriggerChanged);
-      widget.settingsService.addListener(_onSkillsTriggerChanged);
+      oldWidget.settingsService.removeListener(_onSettingsChanged);
+      widget.settingsService.addListener(_onSettingsChanged);
+      _onSettingsChanged();
     }
   }
+
+  void _onSettingsChanged() {
+    final s = widget.settingsService.settings;
+    widget.commandRegistry.setCustomShortcuts(s.customShortcuts);
+    if (widget.autoDetectOnInit || widget.globalHotkeyBackend != null) {
+      _syncGlobalQuickPromptHotkey();
+    }
+    _onSkillsTriggerChanged();
+  }
+
+  void _syncGlobalQuickPromptHotkey() {
+    final s = widget.settingsService.settings;
+    _quickPromptHotkey.sync(
+      enabled: s.quickPromptEnabled,
+      accelerator: s.quickPromptHotkey.toNativeAccelerator(),
+    );
+  }
+
+  QuickPromptHotkeyHealth get _quickPromptHealth =>
+      switch (_quickPromptHotkey.status.value) {
+        QuickPromptHotkeyState.active => QuickPromptHotkeyHealth.active,
+        QuickPromptHotkeyState.disabled => QuickPromptHotkeyHealth.disabled,
+        QuickPromptHotkeyState.unsupported =>
+          QuickPromptHotkeyHealth.unsupported,
+        QuickPromptHotkeyState.conflict => QuickPromptHotkeyHealth.conflict,
+      };
 
   void _pruneRetiredFocusNodes() {
     _retiredComposerFocusNodes.removeWhere((node) {
@@ -310,7 +374,9 @@ final class _AppShellState extends State<AppShell> {
     }
     widget.sessionManager.removeListener(_onSessionManagerChanged);
     widget.workspaceService.removeListener(_onSkillsTriggerChanged);
-    widget.settingsService.removeListener(_onSkillsTriggerChanged);
+    widget.settingsService.removeListener(_onSettingsChanged);
+    _quickPromptHotkey.dispose();
+    _dropBridge.dispose();
     if (_ownsSkillsRegistry) {
       _skillsRegistry.dispose();
     }
@@ -327,19 +393,29 @@ final class _AppShellState extends State<AppShell> {
     super.dispose();
   }
 
-  void _registerCommands() {
+  void _registerCommands(AppLocalizations l10n) {
     widget.commandRegistry.registerAll([
       AppCommand(
+        id: 'palette.toggle',
+        title: l10n.cmdToggleCommandPalette,
+        category: l10n.cmdCatApp,
+        searchAliases: 'command palette search actions',
+        shortcut: DefaultShortcuts.commandPalette,
+        execute: _togglePalette,
+      ),
+      AppCommand(
         id: 'session.new',
-        title: 'New session',
-        category: 'Session',
+        title: l10n.cmdNewSession,
+        category: l10n.cmdCatSession,
+        searchAliases: 'new session thread chat',
         shortcut: DefaultShortcuts.newSession,
         execute: _startNewSessionView,
       ),
       AppCommand(
         id: 'session.fork_review',
-        title: 'Review with another agent…',
-        category: 'Session',
+        title: l10n.cmdForkReview,
+        category: l10n.cmdCatSession,
+        searchAliases: 'fork review another agent model',
         opensModal: true,
         isEnabled: () => widget.sessionManager.activeSession != null,
         execute: () {
@@ -349,84 +425,102 @@ final class _AppShellState extends State<AppShell> {
       ),
       AppCommand(
         id: 'transcript.find',
-        title: 'Find in current thread',
-        category: 'Session',
+        title: l10n.cmdFindInThread,
+        category: l10n.cmdCatSession,
+        searchAliases: 'find search thread transcript ctrl+f',
         shortcut: DefaultShortcuts.findInThread,
         isEnabled: () => widget.sessionManager.activeSession != null,
-        execute: () => _openInThreadSearch(),
+        execute: _toggleInThreadSearch,
       ),
       AppCommand(
         id: 'session.export',
-        title: 'Export transcript as Markdown…',
-        category: 'Session',
+        title: l10n.cmdExportMarkdown,
+        category: l10n.cmdCatSession,
+        searchAliases: 'export markdown transcript save md',
         opensModal: true,
         isEnabled: () => widget.sessionManager.activeSession != null,
         execute: () => unawaited(_openExportDialog()),
       ),
       AppCommand(
         id: 'session.copy_markdown',
-        title: 'Copy transcript as Markdown',
-        category: 'Session',
+        title: l10n.cmdCopyMarkdown,
+        category: l10n.cmdCatSession,
+        searchAliases: 'copy markdown transcript',
         isEnabled: () => widget.sessionManager.activeSession != null,
         execute: () => unawaited(_copyTranscriptMarkdown()),
       ),
       AppCommand(
         id: 'diagnostics.copy',
-        title: 'Copy redacted diagnostics',
-        category: 'App',
+        title: l10n.cmdCopyDiagnostics,
+        category: l10n.cmdCatApp,
+        searchAliases: 'copy redacted diagnostics logs bug report',
         execute: () => unawaited(_copyRedactedDiagnostics()),
       ),
       AppCommand(
         id: 'view.toggle_sidebar',
-        title: 'Toggle sidebar',
-        category: 'View',
+        title: l10n.cmdToggleSidebar,
+        category: l10n.cmdCatView,
+        searchAliases: 'toggle sidebar sessions',
         shortcut: DefaultShortcuts.toggleSidebar,
         execute: _toggleSidebar,
       ),
       AppCommand(
         id: 'view.toggle_context_panel',
-        title: 'Toggle context panel',
-        category: 'View',
+        title: l10n.cmdToggleContextPanel,
+        category: l10n.cmdCatView,
+        searchAliases: 'toggle context panel right pane',
         shortcut: DefaultShortcuts.toggleContextPanel,
         execute: _toggleContextPanel,
       ),
       AppCommand(
         id: 'view.open_review',
-        title: 'Open Review & Preview',
-        category: 'View',
+        title: l10n.cmdOpenReview,
+        category: l10n.cmdCatView,
+        searchAliases: 'open review preview diff',
+        shortcut: DefaultShortcuts.openReview,
         execute: () => _openContextTab(ContextPanelTab.review),
       ),
       AppCommand(
         id: 'view.open_plan',
-        title: 'Open Plan tab',
-        category: 'View',
+        title: l10n.cmdOpenPlan,
+        category: l10n.cmdCatView,
+        searchAliases: 'open plan tab trajectory',
+        shortcut: DefaultShortcuts.openPlan,
         execute: () => _openContextTab(ContextPanelTab.plan),
       ),
       AppCommand(
         id: 'view.open_changes',
-        title: 'Open Changes tab',
-        category: 'View',
+        title: l10n.cmdOpenChanges,
+        category: l10n.cmdCatView,
+        searchAliases: 'open changes tab files',
+        shortcut: DefaultShortcuts.openChanges,
         execute: () => _openContextTab(ContextPanelTab.changes),
       ),
       AppCommand(
         id: 'view.open_usage',
-        title: 'Open Usage tab',
-        category: 'View',
+        title: l10n.cmdOpenUsage,
+        category: l10n.cmdCatView,
+        searchAliases: 'open usage quota limits',
+        shortcut: DefaultShortcuts.openUsage,
         execute: () => _openContextTab(ContextPanelTab.usage),
       ),
       AppCommand(
         id: 'view.open_log',
-        title: 'Open ACP Log tab',
-        category: 'View',
+        title: l10n.cmdOpenLog,
+        category: l10n.cmdCatView,
+        searchAliases: 'open acp log diagnostics stderr',
+        shortcut: DefaultShortcuts.openLog,
         isEnabled: () =>
             widget.settingsService.settings.developerDiagnosticsEnabled,
         execute: () => _openContextTab(ContextPanelTab.log),
       ),
       AppCommand(
         id: 'agent.approve_permission',
-        title: 'Approve pending action (once)',
-        category: 'Agent',
+        title: l10n.cmdApproveOnce,
+        category: l10n.cmdCatAgent,
+        searchAliases: 'approve permission allow once',
         shortcut: DefaultShortcuts.approvePermission,
+        rebindable: false,
         isEnabled: () =>
             widget.sessionManager.activeSession?.state.pendingPermission !=
             null,
@@ -434,9 +528,11 @@ final class _AppShellState extends State<AppShell> {
       ),
       AppCommand(
         id: 'agent.approve_permission_always',
-        title: 'Approve pending action in workspace / always',
-        category: 'Agent',
+        title: l10n.cmdApproveAlways,
+        category: l10n.cmdCatAgent,
+        searchAliases: 'approve permission always workspace',
         shortcut: DefaultShortcuts.approvePermissionAlways,
+        rebindable: false,
         isEnabled: () =>
             widget.sessionManager.activeSession?.state.pendingPermission !=
             null,
@@ -444,9 +540,11 @@ final class _AppShellState extends State<AppShell> {
       ),
       AppCommand(
         id: 'agent.reject_permission',
-        title: 'Reject pending action',
-        category: 'Agent',
+        title: l10n.cmdRejectPermission,
+        category: l10n.cmdCatAgent,
+        searchAliases: 'reject deny permission',
         shortcut: DefaultShortcuts.rejectPermission,
+        rebindable: false,
         isEnabled: () =>
             widget.sessionManager.activeSession?.state.pendingPermission !=
             null,
@@ -454,21 +552,24 @@ final class _AppShellState extends State<AppShell> {
       ),
       AppCommand(
         id: 'agent.add_custom',
-        title: 'Add custom ACP agent…',
-        category: 'Agent',
+        title: l10n.cmdAddCustomAgent,
+        category: l10n.cmdCatAgent,
+        searchAliases: 'add custom acp agent provider',
         opensModal: true,
         execute: () => unawaited(_openAddCustomAgent()),
       ),
       AppCommand(
         id: 'agent.recheck',
-        title: 'Re-detect local agents',
-        category: 'Agent',
+        title: l10n.cmdRecheckAgents,
+        category: l10n.cmdCatAgent,
+        searchAliases: 'detect refresh local agents',
         execute: () => widget.agentRegistry.detectAll(),
       ),
       AppCommand(
         id: 'agent.stop',
-        title: 'Stop active turn',
-        category: 'Agent',
+        title: l10n.cmdStopAgent,
+        category: l10n.cmdCatAgent,
+        searchAliases: 'stop cancel active turn',
         shortcut: DefaultShortcuts.stopAgent,
         isEnabled: () =>
             widget.sessionManager.activeSession?.state.isBusy ?? false,
@@ -476,81 +577,218 @@ final class _AppShellState extends State<AppShell> {
       ),
       AppCommand(
         id: 'appearance.toggle_glow',
-        title: 'Toggle Glow Layer (Optional)',
-        category: 'Appearance',
+        title: l10n.cmdToggleGlow,
+        category: l10n.cmdCatAppearance,
+        searchAliases: 'toggle glow layer bloom',
         execute: () => widget.settingsService.setGlowEffectsEnabled(
           !widget.settingsService.settings.glowEffectsEnabled,
         ),
       ),
       AppCommand(
         id: 'composer.focus',
-        title: 'Focus composer',
-        category: 'Session',
+        title: l10n.cmdFocusComposer,
+        category: l10n.cmdCatSession,
+        searchAliases: 'focus composer input prompt',
         shortcut: DefaultShortcuts.focusComposer,
         execute: _focusComposer,
       ),
       AppCommand(
         id: 'workspace.open',
-        title: 'Open workspace folder…',
-        category: 'Workspace',
+        title: l10n.cmdOpenWorkspace,
+        category: l10n.cmdCatWorkspace,
+        searchAliases: 'open workspace folder directory',
         opensModal: true,
         execute: _pickWorkspaceFolder,
       ),
       AppCommand(
+        id: 'app.quick_prompt',
+        title: l10n.cmdToggleQuickPrompt,
+        category: l10n.cmdCatApp,
+        searchAliases: 'quick prompt floating window mini spotlight',
+        execute: _toggleQuickPromptMode,
+      ),
+      AppCommand(
         id: 'app.settings',
-        title: 'Open Settings…',
-        category: 'App',
+        title: l10n.cmdOpenSettings,
+        category: l10n.cmdCatApp,
+        searchAliases: 'open settings preferences',
         opensModal: true,
-        shortcut: const ShortcutDescriptor(
-          keyId: ',',
-          macLabel: '⌘,',
-          windowsLabel: 'Ctrl+,',
-        ),
+        shortcut: DefaultShortcuts.openSettings,
         execute: _openSettings,
       ),
       AppCommand(
+        id: 'app.settings_shortcuts',
+        title: l10n.cmdOpenShortcutsSettings,
+        category: l10n.cmdCatApp,
+        searchAliases: 'shortcuts keybindings hotkey rebind',
+        opensModal: true,
+        execute: () => _openSettings(initialTab: SettingsTab.shortcuts),
+      ),
+      AppCommand(
         id: 'app.settings_agents',
-        title: 'Manage ACP agents…',
-        category: 'App',
+        title: l10n.cmdManageAgents,
+        category: l10n.cmdCatApp,
+        searchAliases: 'manage acp agents providers',
         opensModal: true,
         execute: () => _openSettings(initialTab: SettingsTab.agents),
       ),
       AppCommand(
         id: 'app.settings_usage',
-        title: 'Open Account Usage & Limits…',
-        category: 'App',
+        title: l10n.cmdOpenUsageSettings,
+        category: l10n.cmdCatApp,
+        searchAliases: 'account usage limits quota',
         opensModal: true,
         execute: () => _openSettings(initialTab: SettingsTab.usage),
       ),
       AppCommand(
+        id: 'settings.skills',
+        title: l10n.cmdOpenSkillsSettings,
+        category: l10n.cmdCatSkills,
+        searchAliases: 'skills hub manage cross provider',
+        opensModal: true,
+        execute: () => _openSettings(initialTab: SettingsTab.skills),
+      ),
+      AppCommand(
         id: 'theme.system',
-        title: 'Theme: Follow system',
-        category: 'Appearance',
+        title: l10n.cmdThemeSystem,
+        category: l10n.cmdCatAppearance,
+        searchAliases: 'theme follow system',
         execute: () =>
             widget.settingsService.setThemePreference(ThemePreference.system),
       ),
       AppCommand(
         id: 'theme.dark',
-        title: 'Theme: Dark ("Deep Field")',
-        category: 'Appearance',
+        title: l10n.cmdThemeDark,
+        category: l10n.cmdCatAppearance,
+        searchAliases: 'theme dark deep field',
         execute: () =>
             widget.settingsService.setThemePreference(ThemePreference.dark),
       ),
       AppCommand(
-        id: 'settings.skills',
-        title: 'Skills Hub: Manage cross-provider skills',
-        category: 'Skills',
-        opensModal: true,
-        execute: () => _openSettings(initialTab: SettingsTab.skills),
-      ),
-      AppCommand(
         id: 'theme.light',
-        title: 'Theme: Light ("Flight Manual")',
-        category: 'Appearance',
+        title: l10n.cmdThemeLight,
+        category: l10n.cmdCatAppearance,
+        searchAliases: 'theme light flight manual',
         execute: () =>
             widget.settingsService.setThemePreference(ThemePreference.light),
       ),
+      AppCommand(
+        id: 'language.system',
+        title: l10n.cmdLanguageSystem,
+        category: l10n.cmdCatAppearance,
+        searchAliases: 'language locale system',
+        execute: () => widget.settingsService.setLocalePreference(
+          LocalePreference.system,
+        ),
+      ),
+      AppCommand(
+        id: 'language.en',
+        title: l10n.cmdLanguageEnglish,
+        category: l10n.cmdCatAppearance,
+        searchAliases: 'language english en',
+        execute: () =>
+            widget.settingsService.setLocalePreference(LocalePreference.en),
+      ),
+      AppCommand(
+        id: 'language.zh_hans',
+        title: l10n.cmdLanguageZhHans,
+        category: l10n.cmdCatAppearance,
+        searchAliases: 'language chinese zh-hans 简体中文 中文',
+        execute: () =>
+            widget.settingsService.setLocalePreference(LocalePreference.zhHans),
+      ),
     ]);
+  }
+
+  void _toggleQuickPromptMode() {
+    if (!mounted) return;
+    if (_quickPromptMode) {
+      _exitQuickPromptMode(expandToMain: false);
+      return;
+    }
+    final settings = widget.settingsService.settings;
+    final initialTarget =
+        settings.quickPromptTargetMode == QuickPromptTargetMode.newGeneral
+        ? null
+        : (widget.sessionManager.activeSessionId ??
+              widget.sessionManager.sessions.firstOrNull?.state.id);
+    final snapshot = widget.autoDetectOnInit
+        ? DesktopWindow.enterQuickPromptMode()
+        : null;
+    setState(() {
+      _paletteOpen = false;
+      _quickPromptWindowSnapshot = snapshot;
+      _quickPromptInitialSessionId = initialTarget;
+      _quickPromptMode = true;
+    });
+  }
+
+  void _exitQuickPromptMode({
+    required bool expandToMain,
+    String? selectSessionId,
+  }) {
+    if (!mounted || !_quickPromptMode) return;
+    final snapshot = _quickPromptWindowSnapshot;
+    if (expandToMain && selectSessionId != null) {
+      widget.sessionManager.selectSession(selectSessionId);
+    }
+    setState(() {
+      _quickPromptMode = false;
+      _quickPromptWindowSnapshot = null;
+    });
+    if (widget.autoDetectOnInit) {
+      DesktopWindow.exitQuickPromptMode(snapshot, expandToMain: expandToMain);
+    }
+    if (expandToMain) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_paletteOpen && !_quickPromptMode) {
+          _activeComposerFocusNode.requestFocus();
+        }
+      });
+    }
+  }
+
+  Future<SessionController?> _submitFromQuickPrompt({
+    required String text,
+    required List<ComposerAttachment> attachments,
+    required String? targetSessionId,
+    required String agentId,
+  }) async {
+    SessionController? controller;
+    if (targetSessionId != null) {
+      for (final s in widget.sessionManager.sessions) {
+        if (s.state.id == targetSessionId) {
+          controller = s;
+          break;
+        }
+      }
+    }
+    if (controller == null) {
+      final adapter =
+          widget.agentRegistry.adapterById(agentId) ??
+          widget.agentRegistry.defaultAdapter;
+      final settings = widget.settingsService.settings;
+      controller = widget.sessionManager.createSession(
+        profile: adapter.profile,
+        workspacePath: '',
+        executableOverride: settings.executableOverrideFor(adapter.id),
+        autoCancelPermissions: false,
+        preferredModelId: settings.preferredModelId,
+        preferredThoughtLevel: settings.preferredThoughtLevel,
+        preferredModeId: settings.preferredModeId,
+        onPermissionRequested: _handlePermissionNotification,
+      );
+    } else {
+      widget.sessionManager.selectSession(controller.state.id);
+    }
+    unawaited(
+      controller.sendPrompt(
+        text,
+        attachments: attachments,
+        skillsRegistry: _skillsRegistry,
+      ),
+    );
+    return controller;
   }
 
   void _toggleSidebar() {
@@ -774,13 +1012,14 @@ final class _AppShellState extends State<AppShell> {
 
   void _handlePermissionNotification(PermissionRequest request) {
     if (_isWindowFocused) return;
+    final l10n = mounted ? context.l10n : resolvePolyglotL10n(null);
     final detail =
         request.title ??
         request.commandPreview ??
-        'Agent requires permission to continue';
+        l10n.approvalNotificationFallback;
     unawaited(
       DesktopNotifier.notify(
-        title: 'Polyglot — Approval needed',
+        title: l10n.approvalNotificationTitle,
         body: detail,
       ),
     );
@@ -1213,6 +1452,9 @@ final class _AppShellState extends State<AppShell> {
         settingsService: widget.settingsService,
         agentRegistry: widget.agentRegistry,
         skillsRegistry: _skillsRegistry,
+        commandRegistry: widget.commandRegistry,
+        quickPromptHealth: _quickPromptHealth,
+        onOpenQuickPrompt: _toggleQuickPromptMode,
         onPreviewSkill: (skill) => _openFileLink(
           FileLinkTarget(path: skill.skillFilePath),
         ),
@@ -1226,70 +1468,107 @@ final class _AppShellState extends State<AppShell> {
 
   Map<ShortcutActivator, VoidCallback> _buildShortcuts() {
     final isMac = Platform.isMacOS;
-    SingleActivator primary(LogicalKeyboardKey key) =>
-        SingleActivator(key, meta: isMac, control: !isMac);
+    final bindings = <ShortcutActivator, VoidCallback>{};
+    final claimedSignatures = <String>{};
 
-    return <ShortcutActivator, VoidCallback>{
-      primary(LogicalKeyboardKey.keyK): _togglePalette,
-      primary(LogicalKeyboardKey.keyF): _toggleInThreadSearch,
-      primary(LogicalKeyboardKey.keyN): _startNewSessionView,
-      primary(LogicalKeyboardKey.keyB): _toggleSidebar,
-      primary(LogicalKeyboardKey.backslash): _toggleSidebar,
-      primary(LogicalKeyboardKey.keyJ): _toggleContextPanel,
-      primary(LogicalKeyboardKey.period): _stopActiveTurn,
-      primary(LogicalKeyboardKey.keyL): _focusComposer,
-      primary(LogicalKeyboardKey.comma): _openSettings,
-      primary(LogicalKeyboardKey.digit1): () =>
-          _openContextTab(ContextPanelTab.review),
-      primary(LogicalKeyboardKey.digit2): () =>
-          _openContextTab(ContextPanelTab.plan),
-      primary(LogicalKeyboardKey.digit3): () =>
-          _openContextTab(ContextPanelTab.changes),
-      primary(LogicalKeyboardKey.digit4): () =>
-          _openContextTab(ContextPanelTab.usage),
-      primary(LogicalKeyboardKey.digit5): () =>
-          _openContextTab(ContextPanelTab.review),
-      SingleActivator(
-        LogicalKeyboardKey.keyL,
+    for (final command in widget.commandRegistry.commands) {
+      if (!command.rebindable) continue;
+      final effective = widget.commandRegistry.effectiveShortcutFor(command);
+      if (effective == null) continue;
+      final activator = ShortcutKeyBridge.toSingleActivator(
+        effective,
+        isMac: isMac,
+      );
+      if (activator == null) continue;
+      claimedSignatures.add(effective.chordSignature(isMac: isMac));
+      bindings[activator] = () {
+        if (command.enabled) {
+          unawaited(Future<void>.sync(command.execute));
+        }
+      };
+    }
+
+    // Preserve secondary `Ctrl+\` / `⌘\` sidebar alias when not overridden by
+    // another custom binding.
+    final backslashAlias = ShortcutDescriptor.fromChord(
+      keyId: r'\',
+      primaryModifier: true,
+    );
+    if (!claimedSignatures.contains(
+      backslashAlias.chordSignature(isMac: isMac),
+    )) {
+      bindings[SingleActivator(
+        LogicalKeyboardKey.backslash,
         meta: isMac,
         control: !isMac,
-        shift: true,
-      ): () {
-        if (widget.settingsService.settings.developerDiagnosticsEnabled) {
-          _openContextTab(ContextPanelTab.log);
-        }
-      },
-    };
+      )] = _toggleSidebar;
+    }
+
+    return bindings;
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
 
-    final shellContent = CallbackShortcuts(
-      bindings: _buildShortcuts(),
-      child: Focus(
-        autofocus: true,
-        child: Scaffold(
-          backgroundColor: colors.bgCanvas,
-          body: ListenableBuilder(
-            listenable: Listenable.merge([
-              widget.sessionManager,
-              widget.workspaceService,
-              widget.settingsService,
-              widget.agentRegistry,
-              _skillsRegistry,
-            ]),
-            builder: (context, _) {
-              final activeSession = widget.sessionManager.activeSession;
-              final settings = widget.settingsService.settings;
-              final showLogTab = settings.developerDiagnosticsEnabled;
-              final effectiveContextTab =
-                  !showLogTab && _contextPanelTab == ContextPanelTab.log
-                  ? ContextPanelTab.plan
-                  : _contextPanelTab;
+    final shellContent = ListenableBuilder(
+      listenable: Listenable.merge([
+        widget.sessionManager,
+        widget.workspaceService,
+        widget.settingsService,
+        widget.agentRegistry,
+        widget.commandRegistry,
+        _skillsRegistry,
+      ]),
+      builder: (context, _) {
+        final activeSession = widget.sessionManager.activeSession;
+        final settings = widget.settingsService.settings;
+        final showLogTab = settings.developerDiagnosticsEnabled;
+        final effectiveContextTab =
+            !showLogTab && _contextPanelTab == ContextPanelTab.log
+            ? ContextPanelTab.plan
+            : _contextPanelTab;
 
-              return PolyglotWindowScope(
+        if (_quickPromptMode) {
+          return PolyglotWindowScope(
+            isWindowFocused: _isWindowFocused,
+            glowEnabled: settings.glowEffectsEnabled,
+            fileIconThemeId: settings.fileIconThemeId,
+            accentId: settings.accentColorId,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                QuickPromptWindow(
+                  sessionManager: widget.sessionManager,
+                  agentRegistry: widget.agentRegistry,
+                  settingsService: widget.settingsService,
+                  initialTargetSessionId: _quickPromptInitialSessionId,
+                  droppedFilesStream: _dropBridge.droppedPaths,
+                  onSubmitPrompt: _submitFromQuickPrompt,
+                  onExpandToMain: (sessionId) => _exitQuickPromptMode(
+                    expandToMain: true,
+                    selectSessionId: sessionId,
+                  ),
+                  onDismiss: () => _exitQuickPromptMode(expandToMain: false),
+                  onPreferredHeightChanged: (height) {
+                    if (widget.autoDetectOnInit) {
+                      DesktopWindow.resizeQuickPromptWindow(height: height);
+                    }
+                  },
+                ),
+                _WindowDropOverlay(isDragging: _dropBridge.isDraggingOver),
+              ],
+            ),
+          );
+        }
+
+        return CallbackShortcuts(
+          bindings: _buildShortcuts(),
+          child: Focus(
+            autofocus: true,
+            child: Scaffold(
+              backgroundColor: colors.bgCanvas,
+              body: PolyglotWindowScope(
                 isWindowFocused: _isWindowFocused,
                 glowEnabled: settings.glowEffectsEnabled,
                 fileIconThemeId: settings.fileIconThemeId,
@@ -1417,6 +1696,7 @@ final class _AppShellState extends State<AppShell> {
                                   onAddCustomAgent: () =>
                                       unawaited(_openAddCustomAgent()),
                                   hubSkills: _skillsRegistry.skills,
+                                  droppedFilesStream: _dropBridge.droppedPaths,
                                   onUniversalCommand: (actionId, args) =>
                                       _handleUniversalSlashCommand(
                                         actionId,
@@ -1482,6 +1762,7 @@ final class _AppShellState extends State<AppShell> {
                                   showImageThumbnails:
                                       settings.showImageThumbnails,
                                   skillsRegistry: _skillsRegistry,
+                                  droppedFilesStream: _dropBridge.droppedPaths,
                                   onUniversalCommand: (actionId, args) =>
                                       _handleUniversalSlashCommand(
                                         actionId,
@@ -1495,6 +1776,9 @@ final class _AppShellState extends State<AppShell> {
                           isOpen: effectiveSidebarOpen,
                           sessionManager: widget.sessionManager,
                           agentRegistry: widget.agentRegistry,
+                          newSessionShortcutLabel: widget.commandRegistry
+                              .effectiveShortcut('session.new')
+                              ?.platformLabel,
                           width: sidebarWidth,
                           isResizing: _draggingSidebarWidth != null,
                           elevatedOverlay: floatPanels,
@@ -1556,6 +1840,7 @@ final class _AppShellState extends State<AppShell> {
                           onOpenFileLink: _openFileLink,
                           onOpenImageLightbox: _openSingleImageLightbox,
                           settings: settings,
+                          commandRegistry: widget.commandRegistry,
                           onOpenAllUsage: () =>
                               _openSettings(initialTab: SettingsTab.usage),
                           width: contextPanelWidth,
@@ -1564,8 +1849,7 @@ final class _AppShellState extends State<AppShell> {
                         );
 
                         final sidebarHandle = _PanelResizeHandle(
-                          tooltip:
-                              'Drag to resize sidebar (double-click to reset)',
+                          tooltip: context.l10n.dragResizeSidebarTooltip,
                           onDragStart: () => setState(
                             () => _draggingSidebarWidth = sidebarWidth,
                           ),
@@ -1598,8 +1882,7 @@ final class _AppShellState extends State<AppShell> {
                         );
 
                         final contextHandle = _PanelResizeHandle(
-                          tooltip:
-                              'Drag to resize panel (double-click to reset)',
+                          tooltip: context.l10n.dragResizePanelTooltip,
                           onDragStart: () => setState(
                             () =>
                                 _draggingContextPanelWidth = contextPanelWidth,
@@ -1746,13 +2029,14 @@ final class _AppShellState extends State<AppShell> {
                       onSelectSearchHit: (hit, query) =>
                           _selectSearchHit(hit, query),
                     ),
+                    _WindowDropOverlay(isDragging: _dropBridge.isDraggingOver),
                   ],
                 ),
-              );
-            },
+              ),
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
 
     if (!DesktopWindow.isSupported) return shellContent;
@@ -1769,6 +2053,23 @@ final class _AppShellState extends State<AppShell> {
     required bool isSidebarOpen,
     required bool isContextPanelOpen,
   }) {
+    final sidebarShortcut = widget.commandRegistry
+        .effectiveShortcut('view.toggle_sidebar')
+        ?.platformLabel;
+    final contextShortcut = widget.commandRegistry
+        .effectiveShortcut('view.toggle_context_panel')
+        ?.platformLabel;
+    final paletteShortcut = widget.commandRegistry
+        .effectiveShortcut('palette.toggle')
+        ?.platformLabel;
+    final quickPromptShortcut = widget
+        .settingsService
+        .settings
+        .quickPromptHotkey
+        .platformLabel;
+    final showQuickPromptButton =
+        widget.settingsService.settings.quickPromptEnabled;
+
     if (activeSession == null) {
       return PolyglotTitleBar(
         isSidebarOpen: isSidebarOpen,
@@ -1778,6 +2079,11 @@ final class _AppShellState extends State<AppShell> {
         onToggleSidebar: _toggleSidebar,
         onToggleContextPanel: _toggleContextPanel,
         onOpenPalette: _togglePalette,
+        onOpenQuickPrompt: showQuickPromptButton ? _toggleQuickPromptMode : null,
+        quickPromptShortcutLabel: quickPromptShortcut,
+        sidebarShortcutLabel: sidebarShortcut,
+        contextPanelShortcutLabel: contextShortcut,
+        paletteShortcutLabel: paletteShortcut,
       );
     }
 
@@ -1807,14 +2113,93 @@ final class _AppShellState extends State<AppShell> {
           onToggleSidebar: _toggleSidebar,
           onToggleContextPanel: _toggleContextPanel,
           onOpenPalette: _togglePalette,
+          onOpenQuickPrompt: showQuickPromptButton
+              ? _toggleQuickPromptMode
+              : null,
+          quickPromptShortcutLabel: quickPromptShortcut,
+          sidebarShortcutLabel: sidebarShortcut,
+          contextPanelShortcutLabel: contextShortcut,
+          paletteShortcutLabel: paletteShortcut,
           workspaceLabel: wsLabel,
-          sessionTitle: state.title ?? 'New session',
+          sessionTitle: state.title ?? context.l10n.newSession,
           activeProviderKind: activeSession.profile.providerKind,
           statusColor: statusColor,
           isBusy: state.isBusy,
           planProgress: state.planProgress,
           onOpenPlan: _openPlanPanel,
           onForkReview: () => unawaited(_openForkReview(activeSession)),
+        );
+      },
+    );
+  }
+}
+
+/// Non-blocking Aerospace overlay displayed while dragging files or images
+/// from Explorer / Finder over the Polyglot window (M4-F).
+final class _WindowDropOverlay extends StatelessWidget {
+  const _WindowDropOverlay({required this.isDragging});
+
+  final ValueNotifier<bool> isDragging;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: isDragging,
+      builder: (context, active, _) {
+        if (!active) return const SizedBox.shrink();
+        final colors = context.colors;
+        final l10n = context.l10n;
+        return IgnorePointer(
+          child: Container(
+            color: colors.bgCanvas.withValues(
+              alpha: context.isDark ? 0.78 : 0.82,
+            ),
+            padding: const EdgeInsets.all(24),
+            child: Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 28,
+                  vertical: 22,
+                ),
+                decoration: BoxDecoration(
+                  color: colors.bgElevated,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: colors.accentPrimary.withValues(alpha: 0.75),
+                    width: 1.5,
+                  ),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.file_upload_outlined,
+                      size: 28,
+                      color: colors.accentPrimary,
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      l10n.composerDropOverlayTitle,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 14,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      l10n.composerDropOverlaySubtitle,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 12,
+                        weight: FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
         );
       },
     );

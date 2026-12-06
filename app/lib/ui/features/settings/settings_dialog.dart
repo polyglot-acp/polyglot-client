@@ -8,7 +8,9 @@ import '../../../agents/agent_detector.dart';
 import '../../../agents/agent_profile.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../infra/polyglot_db.dart';
+import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
+import '../../../services/command_registry.dart';
 import '../../../services/skills_registry.dart';
 import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
@@ -17,10 +19,11 @@ import '../../design/provider_icon.dart';
 import '../usage/usage_widgets.dart';
 import 'agent_auth_dialog.dart';
 import 'custom_agent_dialog.dart';
+import 'shortcuts_settings_tab.dart';
 import 'skills_hub_tab.dart';
 
 /// Top-level tabs inside the Settings dialog.
-enum SettingsTab { appearance, agents, skills, usage, workspace }
+enum SettingsTab { appearance, agents, skills, shortcuts, usage, workspace }
 
 /// Calm tonal tabbed M3 Settings dialog (`Appearance` | `Agents` | `Usage` | `Workspace`).
 ///
@@ -34,6 +37,9 @@ final class SettingsDialog extends StatefulWidget {
     required this.settingsService,
     required this.agentRegistry,
     this.skillsRegistry,
+    this.commandRegistry,
+    this.quickPromptHealth = QuickPromptHotkeyHealth.disabled,
+    this.onOpenQuickPrompt,
     this.onPreviewSkill,
     this.onCopyDiagnostics,
     this.onOpenLogsFolder,
@@ -44,6 +50,9 @@ final class SettingsDialog extends StatefulWidget {
   final SettingsService settingsService;
   final AgentRegistry agentRegistry;
   final SkillsRegistry? skillsRegistry;
+  final CommandRegistry? commandRegistry;
+  final QuickPromptHotkeyHealth quickPromptHealth;
+  final VoidCallback? onOpenQuickPrompt;
   final ValueChanged<PolyglotSkill>? onPreviewSkill;
   final Future<void> Function()? onCopyDiagnostics;
   final VoidCallback? onOpenLogsFolder;
@@ -55,6 +64,10 @@ final class SettingsDialog extends StatefulWidget {
     required SettingsService settingsService,
     required AgentRegistry agentRegistry,
     SkillsRegistry? skillsRegistry,
+    CommandRegistry? commandRegistry,
+    QuickPromptHotkeyHealth quickPromptHealth =
+        QuickPromptHotkeyHealth.disabled,
+    VoidCallback? onOpenQuickPrompt,
     ValueChanged<PolyglotSkill>? onPreviewSkill,
     Future<void> Function()? onCopyDiagnostics,
     VoidCallback? onOpenLogsFolder,
@@ -72,6 +85,9 @@ final class SettingsDialog extends StatefulWidget {
         settingsService: settingsService,
         agentRegistry: agentRegistry,
         skillsRegistry: skillsRegistry,
+        commandRegistry: commandRegistry,
+        quickPromptHealth: quickPromptHealth,
+        onOpenQuickPrompt: onOpenQuickPrompt,
         onPreviewSkill: onPreviewSkill,
         onCopyDiagnostics: onCopyDiagnostics,
         onOpenLogsFolder: onOpenLogsFolder,
@@ -247,6 +263,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     return Dialog(
       backgroundColor: Colors.transparent,
       elevation: 0,
@@ -288,7 +305,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                     child: Row(
                       children: [
                         Text(
-                          'Settings',
+                          l10n.settingsTitle,
                           style: PolyglotTypography.displayTitle(
                             colors.textPrimary,
                           ),
@@ -308,7 +325,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                       child: Row(
                         children: [
                           _TabButton(
-                            label: 'Appearance',
+                            label: l10n.settingsTabAppearance,
                             selected: _activeTab == SettingsTab.appearance,
                             onTap: () => setState(
                               () => _activeTab = SettingsTab.appearance,
@@ -316,7 +333,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                           ),
                           const SizedBox(width: 6),
                           _TabButton(
-                            label: 'Agents',
+                            label: l10n.settingsTabAgents,
                             badgeCount: widget.agentRegistry.adapters.length,
                             selected: _activeTab == SettingsTab.agents,
                             onTap: () => setState(
@@ -326,7 +343,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                           if (widget.skillsRegistry != null) ...[
                             const SizedBox(width: 6),
                             _TabButton(
-                              label: 'Skills',
+                              label: l10n.settingsTabSkills,
                               badgeCount: widget.skillsRegistry!.skills.length,
                               selected: _activeTab == SettingsTab.skills,
                               onTap: () => setState(
@@ -334,9 +351,19 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                               ),
                             ),
                           ],
+                          if (widget.commandRegistry != null) ...[
+                            const SizedBox(width: 6),
+                            _TabButton(
+                              label: l10n.settingsTabShortcuts,
+                              selected: _activeTab == SettingsTab.shortcuts,
+                              onTap: () => setState(
+                                () => _activeTab = SettingsTab.shortcuts,
+                              ),
+                            ),
+                          ],
                           const SizedBox(width: 6),
                           _TabButton(
-                            label: 'Usage',
+                            label: l10n.settingsTabUsage,
                             selected: _activeTab == SettingsTab.usage,
                             onTap: () {
                               setState(() => _activeTab = SettingsTab.usage);
@@ -349,7 +376,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                           ),
                           const SizedBox(width: 6),
                           _TabButton(
-                            label: 'Workspace',
+                            label: l10n.settingsTabWorkspace,
                             selected: _activeTab == SettingsTab.workspace,
                             onTap: () => setState(
                               () => _activeTab = SettingsTab.workspace,
@@ -386,6 +413,14 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                     : null,
                               )
                             : const SizedBox.shrink(),
+                        SettingsTab.shortcuts => widget.commandRegistry != null
+                            ? ShortcutsSettingsTab(
+                                settingsService: widget.settingsService,
+                                commandRegistry: widget.commandRegistry!,
+                                quickPromptHealth: widget.quickPromptHealth,
+                                onOpenQuickPrompt: widget.onOpenQuickPrompt,
+                              )
+                            : const SizedBox.shrink(),
                         SettingsTab.usage => _buildUsageTab(colors),
                         SettingsTab.workspace => _buildWorkspaceTab(
                           colors,
@@ -416,7 +451,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
         Row(
           children: [
             Text(
-              'ACP PROVIDERS',
+              context.l10n.settingsAcpProvidersHeading,
               style: PolyglotTypography.uiLabel(
                 colors.textMuted,
                 size: 10.5,
@@ -425,7 +460,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
             ),
             const Spacer(),
             _QuietActionChip(
-              label: 'Refresh all',
+              label: context.l10n.commonRefreshAll,
               onTap: () => unawaited(widget.agentRegistry.detectAll()),
             ),
           ],
@@ -480,7 +515,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Developer diagnostics',
+                    context.l10n.settingsDeveloperDiagnosticsTitle,
                     style: PolyglotTypography.uiLabel(
                       colors.textPrimary,
                       size: 13,
@@ -489,7 +524,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    'Show ACP event log tab, raw protocol frames, and storage metrics',
+                    context.l10n.settingsDeveloperDiagnosticsSubtitle,
                     style: PolyglotTypography.uiLabel(
                       colors.textMuted,
                       size: 11.5,
@@ -529,12 +564,13 @@ final class _SettingsDialogState extends State<SettingsDialog> {
   }
 
   Widget _buildAppearanceTab(PolyglotColors colors, AppSettings settings) {
+    final l10n = context.l10n;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          'Theme & Aerospace Accent',
+          l10n.settingsThemeAccentHeading,
           style: PolyglotTypography.uiLabel(
             colors.textPrimary,
             size: 13,
@@ -546,10 +582,10 @@ final class _SettingsDialogState extends State<SettingsDialog> {
           children: [
             _SegmentedChoice<ThemePreference>(
               value: settings.themePreference,
-              items: const [
-                (ThemePreference.system, 'System'),
-                (ThemePreference.light, 'Light'),
-                (ThemePreference.dark, 'Dark'),
+              items: [
+                (ThemePreference.system, l10n.settingsThemeSystem),
+                (ThemePreference.light, l10n.settingsThemeLight),
+                (ThemePreference.dark, l10n.settingsThemeDark),
               ],
               onChanged: (pref) =>
                   unawaited(widget.settingsService.setThemePreference(pref)),
@@ -569,7 +605,54 @@ final class _SettingsDialogState extends State<SettingsDialog> {
             ],
           ],
         ),
-        const SizedBox(height: 22),
+        const SizedBox(height: 20),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: colors.bgElevated,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      l10n.settingsLanguageHeading,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 13,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      l10n.settingsLanguageSubtitle,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 11.5,
+                        weight: FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              _SegmentedChoice<LocalePreference>(
+                value: settings.localePreference,
+                items: [
+                  (LocalePreference.system, l10n.settingsLanguageSystem),
+                  (LocalePreference.en, l10n.settingsLanguageEnglish),
+                  (LocalePreference.zhHans, l10n.settingsLanguageZhHans),
+                ],
+                onChanged: (pref) =>
+                    unawaited(widget.settingsService.setLocalePreference(pref)),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -584,7 +667,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Optional glow layer',
+                      l10n.settingsGlowTitle,
                       style: PolyglotTypography.uiLabel(
                         colors.textPrimary,
                         size: 13,
@@ -593,7 +676,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                     ),
                     const SizedBox(height: 3),
                     Text(
-                      'Subtle bloom on active telemetry icons',
+                      l10n.settingsGlowSubtitle,
                       style: PolyglotTypography.uiLabel(
                         colors.textMuted,
                         size: 11.5,
@@ -603,7 +686,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                     const SizedBox(height: 10),
                     _SegmentedChoice<bool>(
                       value: settings.glowEffectsEnabled,
-                      items: const [(true, 'On'), (false, 'Off')],
+                      items: [(true, l10n.commonOn), (false, l10n.commonOff)],
                       onChanged: (enabled) => unawaited(
                         widget.settingsService.setGlowEffectsEnabled(enabled),
                       ),
@@ -624,7 +707,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'File icon pack',
+                      l10n.settingsFileIconsTitle,
                       style: PolyglotTypography.uiLabel(
                         colors.textPrimary,
                         size: 13,
@@ -633,7 +716,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                     ),
                     const SizedBox(height: 3),
                     Text(
-                      'Bundled SVGs for @mentions, diffs, and changes',
+                      l10n.settingsFileIconsSubtitle,
                       style: PolyglotTypography.uiLabel(
                         colors.textMuted,
                         size: 11.5,
@@ -662,6 +745,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
   }
 
   Widget _buildUsageTab(PolyglotColors colors) {
+    final l10n = context.l10n;
     final adapters = widget.agentRegistry.adapters;
     final refreshingAny = widget.agentRegistry.isRefreshingAnyQuota;
     return Column(
@@ -671,7 +755,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
         Row(
           children: [
             Text(
-              'SUBSCRIPTION LIMITS',
+              l10n.settingsSubscriptionLimitsHeading,
               style: PolyglotTypography.uiLabel(
                 colors.textMuted,
                 size: 10.5,
@@ -680,7 +764,9 @@ final class _SettingsDialogState extends State<SettingsDialog> {
             ),
             const Spacer(),
             _QuietActionChip(
-              label: refreshingAny ? 'Checking…' : 'Refresh all',
+              label: refreshingAny
+                  ? l10n.commonChecking
+                  : l10n.commonRefreshAll,
               onTap: refreshingAny
                   ? null
                   : () => unawaited(
@@ -694,7 +780,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
         ),
         const SizedBox(height: 6),
         Text(
-          'Rolling 5-hour and weekly limits across connected providers, refreshed on demand.',
+          l10n.settingsSubscriptionLimitsSubtitle,
           style: PolyglotTypography.uiLabel(
             colors.textMuted,
             size: 11.5,
@@ -726,6 +812,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
   }
 
   Widget _buildWorkspaceTab(PolyglotColors colors, AppSettings settings) {
+    final l10n = context.l10n;
     final builtIns = widget.agentRegistry.adapters
         .where((a) => a.isBuiltIn)
         .toList(growable: false);
@@ -736,14 +823,14 @@ final class _SettingsDialogState extends State<SettingsDialog> {
       children: [
         _buildPathSection(
           colors,
-          label: 'Default workspace',
+          label: l10n.settingsDefaultWorkspaceLabel,
           controller: _workspaceController,
           focusNode: _workspaceFocusNode,
-          hintText: 'Choose a default project folder…',
+          hintText: l10n.settingsDefaultWorkspaceHint,
           onCommit: (val) => unawaited(_saveWorkspaceIfChanged(val)),
           onBrowse: _browseWorkspace,
           footer: Text(
-            'Selected automatically when starting a new session',
+            l10n.settingsDefaultWorkspaceFooter,
             style: PolyglotTypography.uiLabel(
               colors.textMuted,
               size: 11.5,
@@ -755,7 +842,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
         _buildPreviewAndEditorSection(colors, settings),
         const SizedBox(height: 22),
         Text(
-          'EXECUTABLE OVERRIDES',
+          l10n.settingsExecutableOverridesHeading,
           style: PolyglotTypography.uiLabel(
             colors.textMuted,
             size: 10.5,
@@ -775,6 +862,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
     PolyglotColors colors,
     AppSettings settings,
   ) {
+    final l10n = context.l10n;
     final preset = settings.externalEditorPreset;
     final commandPreview = settings.effectiveExternalEditorCommand;
     return Container(
@@ -787,7 +875,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            'FILE PREVIEWS & EXTERNAL EDITOR',
+            l10n.settingsFilePreviewsHeading,
             style: PolyglotTypography.uiLabel(
               colors.textMuted,
               size: 10.5,
@@ -803,7 +891,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Open clickable file:// links in',
+                      l10n.settingsOpenFileLinksTitle,
                       style: PolyglotTypography.uiLabel(
                         colors.textPrimary,
                         size: 12.5,
@@ -812,7 +900,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Code, Markdown, and SVG open side-by-side; images open in Lightbox',
+                      l10n.settingsOpenFileLinksSubtitle,
                       style: PolyglotTypography.uiLabel(
                         colors.textMuted,
                         size: 11.5,
@@ -824,8 +912,8 @@ final class _SettingsDialogState extends State<SettingsDialog> {
               ),
               const SizedBox(width: 12),
               _SettingsSegmented(
-                leftLabel: 'Built-in Preview',
-                rightLabel: 'External Editor',
+                leftLabel: l10n.settingsBuiltInPreview,
+                rightLabel: l10n.settingsExternalEditor,
                 leftSelected: settings.openFileLinksInPreview,
                 onSelectLeft: () => unawaited(
                   widget.settingsService.setOpenFileLinksInPreview(true),
@@ -845,7 +933,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Default Markdown view',
+                      l10n.settingsDefaultMarkdownViewTitle,
                       style: PolyglotTypography.uiLabel(
                         colors.textPrimary,
                         size: 12.5,
@@ -854,7 +942,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Switch between Markdown, Code & Diff, or Image plugins anytime in Preview',
+                      l10n.settingsDefaultMarkdownViewSubtitle,
                       style: PolyglotTypography.uiLabel(
                         colors.textMuted,
                         size: 11.5,
@@ -866,8 +954,8 @@ final class _SettingsDialogState extends State<SettingsDialog> {
               ),
               const SizedBox(width: 12),
               _SettingsSegmented(
-                leftLabel: 'Rendered',
-                rightLabel: 'Code & Diff',
+                leftLabel: l10n.settingsRendered,
+                rightLabel: l10n.settingsCodeAndDiff,
                 leftSelected:
                     settings.defaultMarkdownPreviewPluginId != 'code-editor',
                 onSelectLeft: () => unawaited(

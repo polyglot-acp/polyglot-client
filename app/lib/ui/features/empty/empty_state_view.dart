@@ -5,6 +5,7 @@ import '../../../agents/agent_adapter.dart';
 import '../../../agents/agent_detector.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
+import '../../../l10n/l10n.dart';
 import '../../../services/skills_registry.dart';
 import '../../../services/workspace_service.dart';
 import '../../design/atmosphere_backdrop.dart';
@@ -39,6 +40,7 @@ final class EmptyStateView extends StatelessWidget {
     required this.onAddCustomAgent,
     this.hubSkills = const [],
     this.onUniversalCommand,
+    this.droppedFilesStream,
   });
 
   final TextEditingController composerController;
@@ -62,10 +64,13 @@ final class EmptyStateView extends StatelessWidget {
   final VoidCallback onAddCustomAgent;
   final List<PolyglotSkill> hubSkills;
   final void Function(String actionId, String args)? onUniversalCommand;
+  final Stream<List<String>>? droppedFilesStream;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
+    final isZh = Localizations.maybeLocaleOf(context)?.languageCode == 'zh';
 
     return ListenableBuilder(
       listenable: agentRegistry,
@@ -142,20 +147,22 @@ final class EmptyStateView extends StatelessWidget {
                                   TextSpan(
                                     children: [
                                       TextSpan(
-                                        text: 'What shall we ',
+                                        text: l10n.heroTitlePrefix,
                                         style: PolyglotTypography.displayHero(
                                           colors.textPrimary,
                                         ),
                                       ),
                                       TextSpan(
-                                        text: 'chart',
+                                        text: l10n.heroTitleAccent,
                                         style: PolyglotTypography.displayHero(
                                           colors.accentPrimary,
-                                          style: FontStyle.italic,
+                                          style: isZh
+                                              ? FontStyle.normal
+                                              : FontStyle.italic,
                                         ),
                                       ),
                                       TextSpan(
-                                        text: ' today?',
+                                        text: l10n.heroTitleSuffix,
                                         style: PolyglotTypography.displayHero(
                                           colors.textPrimary,
                                         ),
@@ -194,6 +201,7 @@ final class EmptyStateView extends StatelessWidget {
                                       const <AvailableCommand>[],
                                   hubSkills: hubSkills,
                                   onUniversalCommand: onUniversalCommand,
+                                  droppedFilesStream: droppedFilesStream,
                                   onSubmit: onSubmitPrompt,
                                   onStop: () {},
                                 ),
@@ -334,7 +342,7 @@ final class _AgentStatusIconChipState extends State<_AgentStatusIconChip> {
       tooltipParts.add(det.statusDetail!);
     }
     final modelCount = widget.capabilities?.modelCount ?? 0;
-    if (modelCount > 0) tooltipParts.add('$modelCount models');
+    if (modelCount > 0) tooltipParts.add(context.l10n.modelsCount(modelCount));
 
     return Tooltip(
       message: tooltipParts.join(' · '),
@@ -399,7 +407,7 @@ final class _ManageAgentsLinkState extends State<_ManageAgentsLink> {
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
         child: Text(
-          'Manage agents →',
+          context.l10n.manageAgentsLink,
           style: PolyglotTypography.uiLabel(
             _hovered ? colors.accentPrimary : colors.textMuted,
             size: 11.5,

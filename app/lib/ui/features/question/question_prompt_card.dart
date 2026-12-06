@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../l10n/l10n.dart';
 import '../../../session/user_question.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -169,9 +170,15 @@ final class _QuestionPromptCardState extends State<QuestionPromptCard> {
     }
   }
 
+  bool get _isAnyInputComposing => _otherControllers.values.any((c) {
+    final comp = c.value.composing;
+    return comp.isValid && !comp.isCollapsed;
+  });
+
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final questions = widget.prompt.questions;
     final isMultiStep = questions.length > 1;
     final currentQuestion = questions.isNotEmpty
@@ -180,7 +187,12 @@ final class _QuestionPromptCardState extends State<QuestionPromptCard> {
 
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.escape): widget.onDismiss,
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          // CJK IME safety: let Esc close the OS candidate list without
+          // dismissing the question prompt card.
+          if (_isAnyInputComposing) return;
+          widget.onDismiss();
+        },
       },
       child: Container(
         margin: const EdgeInsets.only(bottom: 12),
@@ -227,10 +239,13 @@ final class _QuestionPromptCardState extends State<QuestionPromptCard> {
                       const SizedBox(width: 7),
                       Text(
                         widget.prompt.isUrlPrompt
-                            ? 'Action required'
+                            ? l10n.questionActionRequired
                             : (isMultiStep
-                                  ? 'Question ${_activeIndex + 1} of ${questions.length}'
-                                  : 'Question'),
+                                  ? l10n.questionStepTitle(
+                                      _activeIndex + 1,
+                                      questions.length,
+                                    )
+                                  : l10n.questionTitle),
                         style: PolyglotTypography.uiLabel(
                           colors.textPrimary,
                           size: 12,
@@ -251,7 +266,7 @@ final class _QuestionPromptCardState extends State<QuestionPromptCard> {
                       ],
                       const Spacer(),
                       Tooltip(
-                        message: 'Cancel (Esc)',
+                        message: l10n.approvalCancelEsc,
                         child: MouseRegion(
                           cursor: SystemMouseCursors.click,
                           child: GestureDetector(
@@ -318,8 +333,8 @@ final class _QuestionPromptCardState extends State<QuestionPromptCard> {
                             : 'Decline to answer and let the agent continue',
                         child: _FooterButton(
                           label: widget.prompt.isUrlPrompt
-                              ? 'Cancel'
-                              : 'Decline',
+                              ? l10n.commonCancel
+                              : l10n.commonDecline,
                           onTap: widget.onDecline ?? widget.onDismiss,
                         ),
                       ),
