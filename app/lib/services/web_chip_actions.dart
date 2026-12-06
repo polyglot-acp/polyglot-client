@@ -89,6 +89,15 @@ final class WebChipSiteActionsRegistry {
             FigmaSiteActions(),
             YouTubeSiteActions(),
             RfcSiteActions(),
+            StackOverflowSiteActions(),
+            WikipediaSiteActions(),
+            HackerNewsSiteActions(),
+            NotionSiteActions(),
+            GoogleWorkspaceSiteActions(),
+            MdnSiteActions(),
+            FlutterDocsSiteActions(),
+            RedditSiteActions(),
+            XTwitterSiteActions(),
           ],
     );
     _sort();
@@ -954,6 +963,319 @@ final class RfcSiteActions extends WebChipSiteActionProvider {
         kind: WebChipActionKind.copyText,
         icon: WebChipActionIcon.copy,
         payload: 'RFC $num',
+      ),
+    ];
+  }
+}
+
+final class StackOverflowSiteActions extends WebChipSiteActionProvider {
+  const StackOverflowSiteActions();
+  @override
+  String get id => 'stackoverflow';
+  @override
+  List<WebChipQuickAction>? actionsFor(Uri uri, {String? title}) {
+    final host = _normHost(uri);
+    if (host != 'stackoverflow.com' && !host.endsWith('.stackexchange.com')) {
+      return null;
+    }
+    final segs = _segs(uri);
+    final qId = segs.length >= 2 && segs[0] == 'questions' && _isDigits(segs[1])
+        ? segs[1]
+        : null;
+    return [
+      if (qId != null)
+        WebChipQuickAction(
+          id: 'so_answers',
+          label: 'Answers',
+          tooltip: 'Jump straight to answers for Q#$qId',
+          kind: WebChipActionKind.openUrl,
+          icon: WebChipActionIcon.checks,
+          payload: 'https://$host/questions/$qId#answers',
+        ),
+      WebChipQuickAction(
+        id: 'so_ask',
+        label: 'Ask Agent',
+        tooltip: 'Ask agent to summarize the accepted solution',
+        kind: WebChipActionKind.askAgent,
+        icon: WebChipActionIcon.sparkle,
+        payload: 'Summarize the best solution from [$uri]($uri) ',
+      ),
+      WebChipQuickAction(
+        id: 'so_copy_md',
+        label: 'Copy MD',
+        kind: WebChipActionKind.copyText,
+        icon: WebChipActionIcon.copy,
+        payload: '[${title ?? (qId != null ? 'SO #$qId' : 'Stack Overflow')}]($uri)',
+      ),
+    ];
+  }
+}
+
+final class WikipediaSiteActions extends WebChipSiteActionProvider {
+  const WikipediaSiteActions();
+  @override
+  String get id => 'wikipedia';
+  @override
+  List<WebChipQuickAction>? actionsFor(Uri uri, {String? title}) {
+    final host = _normHost(uri);
+    if (!host.endsWith('.wikipedia.org')) return null;
+    final segs = _segs(uri);
+    final article = segs.length >= 2 && segs[0] == 'wiki' ? segs[1] : null;
+    return [
+      if (article != null)
+        WebChipQuickAction(
+          id: 'wiki_history',
+          label: 'History',
+          tooltip: 'Open revision history',
+          kind: WebChipActionKind.openUrl,
+          icon: WebChipActionIcon.checks,
+          payload: 'https://$host/w/index.php?title=$article&action=history',
+        ),
+      WebChipQuickAction(
+        id: 'wiki_cite',
+        label: 'Copy Cite',
+        tooltip: 'Copy Wikipedia Markdown citation',
+        kind: WebChipActionKind.copyText,
+        icon: WebChipActionIcon.copy,
+        payload: '[${title ?? article?.replaceAll('_', ' ') ?? 'Wikipedia'}]($uri)',
+      ),
+      WebChipQuickAction(
+        id: 'wiki_ask',
+        label: 'Summarize',
+        kind: WebChipActionKind.askAgent,
+        icon: WebChipActionIcon.sparkle,
+        payload: 'Summarize Wikipedia article [$uri]($uri) ',
+      ),
+    ];
+  }
+}
+
+final class HackerNewsSiteActions extends WebChipSiteActionProvider {
+  const HackerNewsSiteActions();
+  @override
+  String get id => 'hackernews';
+  @override
+  List<WebChipQuickAction>? actionsFor(Uri uri, {String? title}) {
+    if (_normHost(uri) != 'news.ycombinator.com') return null;
+    return [
+      WebChipQuickAction(
+        id: 'hn_ask',
+        label: 'Summarize',
+        tooltip: 'Ask agent to distill HN thread takeaways',
+        kind: WebChipActionKind.askAgent,
+        icon: WebChipActionIcon.sparkle,
+        payload: 'Summarize key takeaways from this HN discussion: [$uri]($uri) ',
+      ),
+      WebChipQuickAction(
+        id: 'hn_copy_md',
+        label: 'Copy MD',
+        kind: WebChipActionKind.copyText,
+        icon: WebChipActionIcon.copy,
+        payload: '[${title ?? 'Hacker News'}]($uri)',
+      ),
+    ];
+  }
+}
+
+final class NotionSiteActions extends WebChipSiteActionProvider {
+  const NotionSiteActions();
+  @override
+  String get id => 'notion';
+  @override
+  List<WebChipQuickAction>? actionsFor(Uri uri, {String? title}) {
+    final host = _normHost(uri);
+    if (host != 'notion.so' && host != 'notion.com' && !host.endsWith('.notion.site')) {
+      return null;
+    }
+    return [
+      WebChipQuickAction(
+        id: 'notion_ask',
+        label: 'Summarize',
+        tooltip: 'Ask agent to read & summarize this Notion page',
+        kind: WebChipActionKind.askAgent,
+        icon: WebChipActionIcon.sparkle,
+        payload: 'Summarize Notion doc [$uri]($uri) ',
+      ),
+      WebChipQuickAction(
+        id: 'notion_copy_md',
+        label: 'Copy MD',
+        kind: WebChipActionKind.copyText,
+        icon: WebChipActionIcon.copy,
+        payload: '[${title ?? 'Notion Doc'}]($uri)',
+      ),
+    ];
+  }
+}
+
+final class GoogleWorkspaceSiteActions extends WebChipSiteActionProvider {
+  const GoogleWorkspaceSiteActions();
+  @override
+  String get id => 'google_workspace';
+  @override
+  List<WebChipQuickAction>? actionsFor(Uri uri, {String? title}) {
+    final host = _normHost(uri);
+    if (host != 'docs.google.com' && host != 'drive.google.com') return null;
+    final segs = _segs(uri);
+    String? exportPdfUrl;
+    if (host == 'docs.google.com' &&
+        segs.length >= 3 &&
+        (segs[0] == 'document' || segs[0] == 'spreadsheets' || segs[0] == 'presentation') &&
+        segs[1] == 'd') {
+      exportPdfUrl = 'https://docs.google.com/${segs[0]}/d/${segs[2]}/export?format=pdf';
+    }
+    return [
+      if (exportPdfUrl != null)
+        WebChipQuickAction(
+          id: 'gws_pdf',
+          label: 'Export PDF',
+          tooltip: 'Open/download PDF export',
+          kind: WebChipActionKind.openUrl,
+          icon: WebChipActionIcon.pdf,
+          payload: exportPdfUrl,
+        ),
+      WebChipQuickAction(
+        id: 'gws_copy_md',
+        label: 'Copy MD',
+        kind: WebChipActionKind.copyText,
+        icon: WebChipActionIcon.copy,
+        payload: '[${title ?? 'Google Doc'}]($uri)',
+      ),
+      WebChipQuickAction(
+        id: 'gws_ask',
+        label: 'Ask Agent',
+        kind: WebChipActionKind.askAgent,
+        icon: WebChipActionIcon.sparkle,
+        payload: 'Review Google Workspace doc [$uri]($uri) ',
+      ),
+    ];
+  }
+}
+
+final class MdnSiteActions extends WebChipSiteActionProvider {
+  const MdnSiteActions();
+  @override
+  String get id => 'mdn';
+  @override
+  List<WebChipQuickAction>? actionsFor(Uri uri, {String? title}) {
+    if (_normHost(uri) != 'developer.mozilla.org') return null;
+    final base = uri.removeFragment().toString();
+    return [
+      WebChipQuickAction(
+        id: 'mdn_compat',
+        label: 'Compat',
+        tooltip: 'Jump to Browser Compatibility table',
+        kind: WebChipActionKind.openUrl,
+        icon: WebChipActionIcon.checks,
+        payload: '$base#browser_compatibility',
+      ),
+      WebChipQuickAction(
+        id: 'mdn_specs',
+        label: 'Specs',
+        tooltip: 'Jump to Specifications section',
+        kind: WebChipActionKind.openUrl,
+        icon: WebChipActionIcon.docs,
+        payload: '$base#specifications',
+      ),
+      WebChipQuickAction(
+        id: 'mdn_ask',
+        label: 'Ask Agent',
+        kind: WebChipActionKind.askAgent,
+        icon: WebChipActionIcon.sparkle,
+        payload: 'Explain MDN reference [$uri]($uri) with a concise example ',
+      ),
+    ];
+  }
+}
+
+final class FlutterDocsSiteActions extends WebChipSiteActionProvider {
+  const FlutterDocsSiteActions();
+  @override
+  String get id => 'flutter_docs';
+  @override
+  List<WebChipQuickAction>? actionsFor(Uri uri, {String? title}) {
+    final host = _normHost(uri);
+    if (!host.endsWith('flutter.dev') && !host.endsWith('dart.dev')) return null;
+    return [
+      WebChipQuickAction(
+        id: 'flutter_ask',
+        label: 'Ask Agent',
+        tooltip: 'Ask agent to apply this Flutter/Dart doc',
+        kind: WebChipActionKind.askAgent,
+        icon: WebChipActionIcon.sparkle,
+        payload: 'Use this Flutter/Dart doc as reference: [$uri]($uri) ',
+      ),
+      WebChipQuickAction(
+        id: 'flutter_copy_md',
+        label: 'Copy MD',
+        kind: WebChipActionKind.copyText,
+        icon: WebChipActionIcon.copy,
+        payload: '[${title ?? 'Flutter Docs'}]($uri)',
+      ),
+    ];
+  }
+}
+
+final class RedditSiteActions extends WebChipSiteActionProvider {
+  const RedditSiteActions();
+  @override
+  String get id => 'reddit';
+  @override
+  List<WebChipQuickAction>? actionsFor(Uri uri, {String? title}) {
+    if (_normHost(uri) != 'reddit.com') return null;
+    final oldUrl = uri.replace(host: 'old.reddit.com').toString();
+    return [
+      WebChipQuickAction(
+        id: 'reddit_old',
+        label: 'Old Reddit',
+        tooltip: 'Open compact classic Reddit view',
+        kind: WebChipActionKind.openUrl,
+        icon: WebChipActionIcon.docs,
+        payload: oldUrl,
+      ),
+      WebChipQuickAction(
+        id: 'reddit_ask',
+        label: 'Summarize',
+        kind: WebChipActionKind.askAgent,
+        icon: WebChipActionIcon.sparkle,
+        payload: 'Summarize this Reddit thread: [$uri]($uri) ',
+      ),
+    ];
+  }
+}
+
+final class XTwitterSiteActions extends WebChipSiteActionProvider {
+  const XTwitterSiteActions();
+  @override
+  String get id => 'x_twitter';
+  @override
+  List<WebChipQuickAction>? actionsFor(Uri uri, {String? title}) {
+    final host = _normHost(uri);
+    if (host != 'x.com' && host != 'twitter.com') return null;
+    final segs = _segs(uri);
+    final handle = segs.isNotEmpty ? '@${segs[0]}' : null;
+    return [
+      if (handle != null)
+        WebChipQuickAction(
+          id: 'x_handle',
+          label: handle,
+          tooltip: 'Copy handle `$handle`',
+          kind: WebChipActionKind.copyText,
+          icon: WebChipActionIcon.copy,
+          payload: handle,
+        ),
+      WebChipQuickAction(
+        id: 'x_ask',
+        label: 'Summarize',
+        kind: WebChipActionKind.askAgent,
+        icon: WebChipActionIcon.sparkle,
+        payload: 'Summarize this post: [$uri]($uri) ',
+      ),
+      WebChipQuickAction(
+        id: 'x_copy_md',
+        label: 'Copy MD',
+        kind: WebChipActionKind.copyText,
+        icon: WebChipActionIcon.copy,
+        payload: '[${title ?? handle ?? 'X Post'}]($uri)',
       ),
     ];
   }

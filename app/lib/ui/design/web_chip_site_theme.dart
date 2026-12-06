@@ -84,6 +84,7 @@ final class WebChipCardTheme {
     this.accentColors = const [],
     this.metricsLayout = WebChipMetricsLayout.pills,
     this.serifTitle = false,
+    this.monoTitle = false,
     this.titleBottomRule = false,
     this.uppercaseStatus = false,
     this.isDarkSurface = false,
@@ -145,6 +146,9 @@ final class WebChipCardTheme {
 
   /// Use serif editorial headline styling (arXiv, Wikipedia).
   final bool serifTitle;
+
+  /// Use monospace specification headline styling (IETF RFC).
+  final bool monoTitle;
 
   /// Draw a crisp hairline rule directly under the title (Wikipedia style).
   final bool titleBottomRule;
@@ -447,6 +451,57 @@ final class WebChipSiteThemeRegistry {
       return byPrio != 0 ? byPrio : a.id.compareTo(b.id);
     });
   }
+
+  /// Returns `true` when [uri] is already backed by a static built-in or
+  /// registered theme provider, allowing live services to skip runtime
+  /// stylesheet downloads for maximum performance.
+  bool hasStaticThemeFor(Uri uri) {
+    final host = _hostOf(uri);
+    return _staticKnownHosts.contains(host) ||
+        host.startsWith('gitlab.') ||
+        host.startsWith('jira.') ||
+        host.endsWith('.atlassian.net') ||
+        host.endsWith('.wikipedia.org') ||
+        host.endsWith('.stackexchange.com') ||
+        host.endsWith('.notion.site') ||
+        host.endsWith('.flutter.dev') ||
+        host.endsWith('.dart.dev');
+  }
+
+  static const Set<String> _staticKnownHosts = <String>{
+    'github.com',
+    'gist.github.com',
+    'gitlab.com',
+    'bitbucket.org',
+    'codeberg.org',
+    'huggingface.co',
+    'hf.co',
+    'pub.dev',
+    'npmjs.com',
+    'pypi.org',
+    'crates.io',
+    'docs.rs',
+    'pkg.go.dev',
+    'developer.mozilla.org',
+    'flutter.dev',
+    'dart.dev',
+    'datatracker.ietf.org',
+    'rfc-editor.org',
+    'arxiv.org',
+    'stackoverflow.com',
+    'news.ycombinator.com',
+    'x.com',
+    'twitter.com',
+    'reddit.com',
+    'youtube.com',
+    'youtu.be',
+    'figma.com',
+    'linear.app',
+    'notion.so',
+    'notion.com',
+    'docs.google.com',
+    'drive.google.com',
+  };
 
   WebChipCardTheme resolve({
     required Uri? uri,
@@ -844,36 +899,40 @@ final class _PyPiCardThemeProvider extends WebChipSiteThemeProvider {
   }) {
     if (_hostOf(uri) != 'pypi.org' && pluginId != 'pypi') return null;
 
+    // Directly reproduced from pypi.org styles.css:
+    // Light --color-bg: #ffffff, --color-text: #3a424a, --color-border: #dce0e4,
+    // --color-btn-bg: #0069d6; Dark --color-bg: #1b1b1f, --color-text: #d1d5db,
+    // --color-border: #33363b
     return WebChipCardTheme(
       id: id,
-      surface: isDark ? const Color(0xFF131A22) : const Color(0xFFFFFFFF),
-      headerBg: const Color(0xFF006DAD),
-      footerBg: isDark ? const Color(0xFF18212B) : const Color(0xFFF4F7FA),
-      border: isDark ? const Color(0xFF28425B) : const Color(0xFFC0D6E8),
-      divider: isDark ? const Color(0xFF223548) : const Color(0xFFDCE7F1),
+      surface: isDark ? const Color(0xFF1B1B1F) : const Color(0xFFFFFFFF),
+      headerBg: const Color(0xFF0069D6),
+      footerBg: isDark ? const Color(0xFF222328) : const Color(0xFFF5F7FA),
+      border: isDark ? const Color(0xFF33363B) : const Color(0xFFDCE0E4),
+      divider: isDark ? const Color(0xFF2B2E33) : const Color(0xFFE6EAEE),
       headerText: Colors.white,
       headerMuted: const Color(0xFFC5E3F6),
       headerIconColor: const Color(0xFFFFD43B),
-      bodyTitle: isDark ? const Color(0xFFF0F6FC) : const Color(0xFF1B2B38),
-      bodySubtitle: isDark ? const Color(0xFF94ACC2) : const Color(0xFF53697D),
-      bodyText: isDark ? const Color(0xFFCBD8E6) : const Color(0xFF334657),
-      bodyMuted: isDark ? const Color(0xFF8199B0) : const Color(0xFF657B8F),
-      primaryBg: const Color(0xFF006DAD),
+      bodyTitle: isDark ? const Color(0xFFF0F6FC) : const Color(0xFF20262C),
+      bodySubtitle: isDark ? const Color(0xFF9CA3AF) : const Color(0xFF5A6570),
+      bodyText: isDark ? const Color(0xFFD1D5DB) : const Color(0xFF3A424A),
+      bodyMuted: isDark ? const Color(0xFF8B929E) : const Color(0xFF677483),
+      primaryBg: const Color(0xFF0069D6),
       primaryFg: Colors.white,
-      secondaryBg: isDark ? const Color(0xFF1D2936) : const Color(0xFFFFFFFF),
-      secondaryFg: isDark ? const Color(0xFFD5E6F5) : const Color(0xFF00568A),
-      secondaryBorder: isDark ? const Color(0xFF2D4359) : const Color(0xFFBDD5E8),
+      secondaryBg: isDark ? const Color(0xFF25262C) : const Color(0xFFFFFFFF),
+      secondaryFg: isDark ? const Color(0xFFE2E6EC) : const Color(0xFF0056B3),
+      secondaryBorder: isDark ? const Color(0xFF3B3F46) : const Color(0xFFDCE0E4),
       badgeBg: const Color(0xFFFFD43B).withValues(alpha: 0.24),
       badgeFg: const Color(0xFFFFE57F),
-      metricBg: isDark ? const Color(0xFF17222E) : const Color(0xFFF5F9FC),
-      metricBorder: isDark ? const Color(0xFF283D52) : const Color(0xFFD5E4F0),
-      metricValueColor: isDark ? const Color(0xFF60B6EB) : const Color(0xFF006DAD),
-      metricLabelColor: isDark ? const Color(0xFF8FA7BD) : const Color(0xFF5D7387),
+      metricBg: isDark ? const Color(0xFF22242A) : const Color(0xFFF6F9FC),
+      metricBorder: isDark ? const Color(0xFF33363B) : const Color(0xFFDCE0E4),
+      metricValueColor: isDark ? const Color(0xFF60B6EB) : const Color(0xFF0069D6),
+      metricLabelColor: isDark ? const Color(0xFF9CA3AF) : const Color(0xFF677483),
       statusOkFg: isDark ? const Color(0xFF4ADE80) : const Color(0xFF15803D),
       statusWarnFg: isDark ? const Color(0xFFFFD43B) : const Color(0xFFD97706),
       statusDangerFg: isDark ? const Color(0xFFF87171) : const Color(0xFFDC2626),
-      statusInfoFg: isDark ? const Color(0xFF60B6EB) : const Color(0xFF006DAD),
-      statusNeutralFg: isDark ? const Color(0xFFC5E3F6) : const Color(0xFF53697D),
+      statusInfoFg: isDark ? const Color(0xFF60B6EB) : const Color(0xFF0069D6),
+      statusNeutralFg: isDark ? const Color(0xFF9CA3AF) : const Color(0xFF677483),
       borderRadius: 8,
       buttonRadius: 5,
       metricsLayout: WebChipMetricsLayout.packageScoreboard,
@@ -905,40 +964,42 @@ final class _CratesCardThemeProvider extends WebChipSiteThemeProvider {
       return null;
     }
 
+    // Directly reproduced from rust-lang/crates.io svelte/src/lib/css/global.css:
+    // --header-bg-color: light-dark(hsl(115, 31%, 20%) [#264323], #141413),
+    // --green800: hsl(115, 31%, 31%) [#3B6736], --yellow500: #FFC733,
+    // --orange-700: #C2410C, parchment canvas #F9F7EC
     return WebChipCardTheme(
       id: id,
       surface: isDark ? const Color(0xFF1D1C17) : const Color(0xFFF9F7EC),
-      headerBg: isDark ? const Color(0xFF25231C) : const Color(0xFFF0ECD8),
+      headerBg: isDark ? const Color(0xFF141413) : const Color(0xFF264323),
       footerBg: isDark ? const Color(0xFF22211A) : const Color(0xFFF3F0DF),
       border: isDark ? const Color(0xFF3E3B2F) : const Color(0xFFD6CFAF),
       divider: isDark ? const Color(0xFF343127) : const Color(0xFFE3DEC5),
-      headerText: isDark ? const Color(0xFFF3EFE0) : const Color(0xFF2C2A20),
-      headerMuted: isDark ? const Color(0xFFADA68E) : const Color(0xFF6B6552),
-      headerIconColor: isDark ? const Color(0xFFF0A868) : const Color(0xFFB7410E),
+      headerText: const Color(0xFFF9F7EC),
+      headerMuted: const Color(0xFFB7C9B5),
+      headerIconColor: const Color(0xFFFFC733),
       bodyTitle: isDark ? const Color(0xFFF7F4E8) : const Color(0xFF222018),
       bodySubtitle: isDark ? const Color(0xFFB5AE94) : const Color(0xFF68624D),
       bodyText: isDark ? const Color(0xFFD9D3BD) : const Color(0xFF3E3B2E),
       bodyMuted: isDark ? const Color(0xFF9C957C) : const Color(0xFF746E59),
-      primaryBg: isDark ? const Color(0xFF4C8647) : const Color(0xFF3B6837),
+      primaryBg: isDark ? const Color(0xFF4C8647) : const Color(0xFF3B6736),
       primaryFg: Colors.white,
       secondaryBg: isDark ? const Color(0xFF2A2820) : const Color(0xFFFFFDF4),
       secondaryFg: isDark ? const Color(0xFFE8E2CD) : const Color(0xFF2F2D22),
       secondaryBorder: isDark ? const Color(0xFF454133) : const Color(0xFFD2CBA9),
-      badgeBg: const Color(0xFFB7410E).withValues(alpha: 0.14),
-      badgeFg: isDark ? const Color(0xFFF0A868) : const Color(0xFFA0370B),
+      badgeBg: const Color(0xFFFFC733).withValues(alpha: 0.2),
+      badgeFg: const Color(0xFFFFD86B),
       metricBg: isDark ? const Color(0xFF25241C) : const Color(0xFFFFFDF5),
       metricBorder: isDark ? const Color(0xFF3C392C) : const Color(0xFFDDD6B8),
-      metricValueColor: isDark ? const Color(0xFF8FD189) : const Color(0xFF3B6837),
+      metricValueColor: isDark ? const Color(0xFF8FD189) : const Color(0xFF3B6736),
       metricLabelColor: isDark ? const Color(0xFFADA68E) : const Color(0xFF6E6853),
-      statusOkFg: isDark ? const Color(0xFF8FD189) : const Color(0xFF3B6837),
+      statusOkFg: isDark ? const Color(0xFF8FD189) : const Color(0xFF3B6736),
       statusWarnFg: const Color(0xFFD97706),
-      statusDangerFg: const Color(0xFFDC2626),
-      statusInfoFg: isDark ? const Color(0xFFF0A868) : const Color(0xFFB7410E),
+      statusDangerFg: const Color(0xFFC2410C),
+      statusInfoFg: isDark ? const Color(0xFFFFC733) : const Color(0xFFC2410C),
       statusNeutralFg: isDark ? const Color(0xFFADA68E) : const Color(0xFF6B6552),
-      borderRadius: 8,
+      borderRadius: 6,
       buttonRadius: 5,
-      accentShape: WebChipCardAccentShape.topBar,
-      accentColors: const [Color(0xFF3B6837), Color(0xFF5A9A54)],
       metricsLayout: WebChipMetricsLayout.packageScoreboard,
       isDarkSurface: isDark,
     );
@@ -963,14 +1024,19 @@ final class _PkgGoDevCardThemeProvider extends WebChipSiteThemeProvider {
     String? statusLabel,
   }) {
     if (_hostOf(uri) != 'pkg.go.dev' && pluginId != 'pkg_go_dev') return null;
+    // Directly reproduced from pkg.go.dev/static/frontend/frontend.min.css:
+    // --turq-dark: #007d9c, --turq-light: #5dc9e2, --gray-1: #202224,
+    // --gray-4: #6e7072, --gray-7: #c6c8ca, --gray-10: #f8f8f8, --border-radius: 4px
     return _brandedTopBarTheme(
       id: id,
       isDark: isDark,
       primary: const Color(0xFF007D9C),
-      accentColors: const [Color(0xFF00ADD8), Color(0xFF007D9C)],
-      lightHeaderTint: const Color(0xFFF2FAFC),
+      accentColors: const [Color(0xFF5DC9E2), Color(0xFF007D9C)],
+      lightHeaderTint: const Color(0xFFF8F8F8),
       darkHeaderTint: const Color(0xFF14242B),
       metricsLayout: WebChipMetricsLayout.packageScoreboard,
+      borderRadius: 6,
+      buttonRadius: 4,
     );
   }
 }
@@ -1127,40 +1193,45 @@ final class _JiraCardThemeProvider extends WebChipSiteThemeProvider {
         pluginId != 'jira') {
       return null;
     }
+    // Directly reproduced from Atlassian atlaskit-tokens_light.css & dark.css:
+    // Light: --ds-surface #FFFFFF, --ds-surface-sunken #F8F8F8, --ds-text #292A2E,
+    // --ds-text-subtle #505258, --ds-background-brand-bold #1868DB
+    // Dark: --ds-surface #1D2125, --ds-surface-raised #22272B, --ds-text #B6C2CF,
+    // --ds-text-subtle #9FADBC, --ds-background-brand-bold #579DFF
     return WebChipCardTheme(
       id: id,
       surface: isDark ? const Color(0xFF1D2125) : const Color(0xFFFFFFFF),
-      headerBg: isDark ? const Color(0xFF22272B) : const Color(0xFFF4F5F7),
-      footerBg: isDark ? const Color(0xFF22272B) : const Color(0xFFF7F8F9),
-      border: isDark ? const Color(0xFF38414A) : const Color(0xFFDFE1E6),
+      headerBg: isDark ? const Color(0xFF22272B) : const Color(0xFFF8F8F8),
+      footerBg: isDark ? const Color(0xFF161A1D) : const Color(0xFFF8F8F8),
+      border: isDark ? const Color(0xFF38414A) : const Color(0xFFDADCE0),
       divider: isDark ? const Color(0xFF2C333A) : const Color(0xFFEBECF0),
-      headerText: isDark ? const Color(0xFFB6C2CF) : const Color(0xFF172B4D),
-      headerMuted: isDark ? const Color(0xFF8C9BAB) : const Color(0xFF5E6C84),
-      headerIconColor: isDark ? const Color(0xFF579DFF) : const Color(0xFF0052CC),
-      bodyTitle: isDark ? const Color(0xFFDEE4EA) : const Color(0xFF172B4D),
-      bodySubtitle: isDark ? const Color(0xFF8C9BAB) : const Color(0xFF5E6C84),
-      bodyText: isDark ? const Color(0xFFB6C2CF) : const Color(0xFF42526E),
+      headerText: isDark ? const Color(0xFFB6C2CF) : const Color(0xFF292A2E),
+      headerMuted: isDark ? const Color(0xFF9FADBC) : const Color(0xFF505258),
+      headerIconColor: isDark ? const Color(0xFF579DFF) : const Color(0xFF1868DB),
+      bodyTitle: isDark ? const Color(0xFFDEE4EA) : const Color(0xFF101214),
+      bodySubtitle: isDark ? const Color(0xFF9FADBC) : const Color(0xFF505258),
+      bodyText: isDark ? const Color(0xFFB6C2CF) : const Color(0xFF292A2E),
       bodyMuted: isDark ? const Color(0xFF738496) : const Color(0xFF6B778C),
-      primaryBg: isDark ? const Color(0xFF579DFF) : const Color(0xFF0052CC),
+      primaryBg: isDark ? const Color(0xFF579DFF) : const Color(0xFF1868DB),
       primaryFg: isDark ? const Color(0xFF1D2125) : Colors.white,
       secondaryBg: isDark ? const Color(0xFF282E33) : const Color(0xFFFFFFFF),
-      secondaryFg: isDark ? const Color(0xFFB6C2CF) : const Color(0xFF172B4D),
-      secondaryBorder: isDark ? const Color(0xFF38414A) : const Color(0xFFDFE1E6),
-      badgeBg: isDark ? const Color(0xFF1C2B41) : const Color(0xFFDEEBFF),
-      badgeFg: isDark ? const Color(0xFF579DFF) : const Color(0xFF0052CC),
-      metricBg: isDark ? const Color(0xFF282E33) : const Color(0xFFF4F5F7),
-      metricBorder: isDark ? const Color(0xFF38414A) : const Color(0xFFDFE1E6),
-      metricValueColor: isDark ? const Color(0xFFDEE4EA) : const Color(0xFF172B4D),
-      metricLabelColor: isDark ? const Color(0xFF8C9BAB) : const Color(0xFF5E6C84),
+      secondaryFg: isDark ? const Color(0xFFB6C2CF) : const Color(0xFF292A2E),
+      secondaryBorder: isDark ? const Color(0xFF38414A) : const Color(0xFFDADCE0),
+      badgeBg: isDark ? const Color(0xFF1C2B41) : const Color(0xFFE9F2FF),
+      badgeFg: isDark ? const Color(0xFF579DFF) : const Color(0xFF1868DB),
+      metricBg: isDark ? const Color(0xFF22272B) : const Color(0xFFF8F8F8),
+      metricBorder: isDark ? const Color(0xFF38414A) : const Color(0xFFE4E6EA),
+      metricValueColor: isDark ? const Color(0xFFDEE4EA) : const Color(0xFF101214),
+      metricLabelColor: isDark ? const Color(0xFF9FADBC) : const Color(0xFF505258),
       statusOkFg: isDark ? const Color(0xFF4BCE97) : const Color(0xFF006644),
       statusWarnFg: isDark ? const Color(0xFFF5CD47) : const Color(0xFF974F0C),
       statusDangerFg: isDark ? const Color(0xFFF87168) : const Color(0xFFAE2E24),
-      statusInfoFg: isDark ? const Color(0xFF579DFF) : const Color(0xFF0052CC),
-      statusNeutralFg: isDark ? const Color(0xFF8C9BAB) : const Color(0xFF5E6C84),
+      statusInfoFg: isDark ? const Color(0xFF579DFF) : const Color(0xFF1868DB),
+      statusNeutralFg: isDark ? const Color(0xFF9FADBC) : const Color(0xFF505258),
       borderRadius: 6,
       buttonRadius: 4,
       accentShape: WebChipCardAccentShape.leftRail,
-      accentColors: const [Color(0xFF0052CC), Color(0xFF2684FF)],
+      accentColors: const [Color(0xFF1868DB), Color(0xFF579DFF)],
       uppercaseStatus: true,
       isDarkSurface: isDark,
     );
@@ -1185,11 +1256,13 @@ final class _BitbucketCardThemeProvider extends WebChipSiteThemeProvider {
     return _brandedTopBarTheme(
       id: id,
       isDark: isDark,
-      primary: const Color(0xFF0052CC),
-      accentColors: const [Color(0xFF0052CC), Color(0xFF2684FF)],
-      lightHeaderTint: const Color(0xFFF4F7FC),
-      darkHeaderTint: const Color(0xFF172133),
+      primary: const Color(0xFF1868DB),
+      accentColors: const [Color(0xFF1868DB), Color(0xFF579DFF)],
+      lightHeaderTint: const Color(0xFFF8F8F8),
+      darkHeaderTint: const Color(0xFF22272B),
       metricsLayout: WebChipMetricsLayout.gitlabPipelineBar,
+      borderRadius: 6,
+      buttonRadius: 4,
     );
   }
 }
@@ -1426,40 +1499,45 @@ final class _StackOverflowCardThemeProvider extends WebChipSiteThemeProvider {
         pluginId != 'stackexchange') {
       return null;
     }
+    // Directly reproduced from @stackoverflow/stacks dist/css/stacks.min.css:
+    // Light: --white #fff, --black-100 #f7f6f5, --black-200 #dee0e3,
+    // --black-600 #211d1e, --orange-400 #e86113, --green-500 #4d730b
+    // Dark: --white #141414, --black-100 #262626, --black-200 #575757,
+    // --orange-400 #e6ab8a, --green-500 #cce6a1
     return WebChipCardTheme(
       id: id,
-      surface: isDark ? const Color(0xFF1C1B1A) : const Color(0xFFFFFFFF),
-      headerBg: isDark ? const Color(0xFF242220) : const Color(0xFFFFF8F2),
-      footerBg: isDark ? const Color(0xFF22201E) : const Color(0xFFFAF8F6),
-      border: isDark ? const Color(0xFF3E3833) : const Color(0xFFE3D8CE),
-      divider: isDark ? const Color(0xFF312C28) : const Color(0xFFEEE6DF),
-      headerText: isDark ? const Color(0xFFF3EFEA) : const Color(0xFF232629),
-      headerMuted: isDark ? const Color(0xFFADA49C) : const Color(0xFF6A737C),
-      headerIconColor: const Color(0xFFF48024),
-      bodyTitle: isDark ? const Color(0xFFF5F3F0) : const Color(0xFF1B1E21),
-      bodySubtitle: isDark ? const Color(0xFFADA49C) : const Color(0xFF6A737C),
-      bodyText: isDark ? const Color(0xFFD6CFC8) : const Color(0xFF3B4045),
-      bodyMuted: isDark ? const Color(0xFF968E87) : const Color(0xFF7B848C),
-      primaryBg: const Color(0xFFF48024),
+      surface: isDark ? const Color(0xFF141414) : const Color(0xFFFFFFFF),
+      headerBg: isDark ? const Color(0xFF262626) : const Color(0xFFF7F6F5),
+      footerBg: isDark ? const Color(0xFF1E1E1E) : const Color(0xFFF7F6F5),
+      border: isDark ? const Color(0xFF575757) : const Color(0xFFDEE0E3),
+      divider: isDark ? const Color(0xFF333333) : const Color(0xFFECEAE8),
+      headerText: isDark ? const Color(0xFFFFFFFF) : const Color(0xFF211D1E),
+      headerMuted: isDark ? const Color(0xFFB5B5B5) : const Color(0xFF6A737C),
+      headerIconColor: isDark ? const Color(0xFFE6AB8A) : const Color(0xFFE86113),
+      bodyTitle: isDark ? const Color(0xFFFFFFFF) : const Color(0xFF211D1E),
+      bodySubtitle: isDark ? const Color(0xFFB5B5B5) : const Color(0xFF6A737C),
+      bodyText: isDark ? const Color(0xFFD9D9D9) : const Color(0xFF3B4045),
+      bodyMuted: isDark ? const Color(0xFF9E9E9E) : const Color(0xFF7B848C),
+      primaryBg: const Color(0xFFE86113),
       primaryFg: Colors.white,
-      secondaryBg: isDark ? const Color(0xFF292623) : const Color(0xFFFFFFFF),
-      secondaryFg: isDark ? const Color(0xFFEAE3DC) : const Color(0xFF2F3337),
-      secondaryBorder: isDark ? const Color(0xFF423C36) : const Color(0xFFD6D9DC),
-      badgeBg: const Color(0xFFF48024).withValues(alpha: 0.14),
-      badgeFg: isDark ? const Color(0xFFFF9E52) : const Color(0xFFC25B0A),
-      metricBg: isDark ? const Color(0xFF252220) : const Color(0xFFF8F9F9),
-      metricBorder: isDark ? const Color(0xFF3B3530) : const Color(0xFFE3E6E8),
-      metricValueColor: isDark ? const Color(0xFF4ADE80) : const Color(0xFF2F6F44),
-      metricLabelColor: isDark ? const Color(0xFFADA49C) : const Color(0xFF6A737C),
-      statusOkFg: isDark ? const Color(0xFF4ADE80) : const Color(0xFF2F6F44),
-      statusWarnFg: const Color(0xFFF48024),
+      secondaryBg: isDark ? const Color(0xFF262626) : const Color(0xFFFFFFFF),
+      secondaryFg: isDark ? const Color(0xFFF0F0F0) : const Color(0xFF211D1E),
+      secondaryBorder: isDark ? const Color(0xFF575757) : const Color(0xFFDEE0E3),
+      badgeBg: const Color(0xFFE86113).withValues(alpha: 0.14),
+      badgeFg: isDark ? const Color(0xFFE6AB8A) : const Color(0xFFBF4904),
+      metricBg: isDark ? const Color(0xFF262626) : const Color(0xFFF7F6F5),
+      metricBorder: isDark ? const Color(0xFF424242) : const Color(0xFFDEE0E3),
+      metricValueColor: isDark ? const Color(0xFFCCE6A1) : const Color(0xFF4D730B),
+      metricLabelColor: isDark ? const Color(0xFFB5B5B5) : const Color(0xFF6A737C),
+      statusOkFg: isDark ? const Color(0xFFCCE6A1) : const Color(0xFF4D730B),
+      statusWarnFg: const Color(0xFFE86113),
       statusDangerFg: const Color(0xFFDC2626),
-      statusInfoFg: const Color(0xFF0A95FF),
-      statusNeutralFg: isDark ? const Color(0xFFADA49C) : const Color(0xFF6A737C),
+      statusInfoFg: isDark ? const Color(0xFFCCDDFF) : const Color(0xFF2445B3),
+      statusNeutralFg: isDark ? const Color(0xFFB5B5B5) : const Color(0xFF6A737C),
       borderRadius: 6,
       buttonRadius: 5,
       accentShape: WebChipCardAccentShape.leftRail,
-      accentColors: const [Color(0xFFF48024)],
+      accentColors: const [Color(0xFFE86113)],
       isDarkSurface: isDark,
     );
   }
@@ -1594,33 +1672,38 @@ final class _NotionCardThemeProvider extends WebChipSiteThemeProvider {
     String? statusLabel,
   }) {
     final host = _hostOf(uri);
-    if (host != 'notion.so' && !host.endsWith('.notion.site') && pluginId != 'notion') {
+    if (host != 'notion.so' &&
+        host != 'notion.com' &&
+        !host.endsWith('.notion.site') &&
+        pluginId != 'notion') {
       return null;
     }
+    // Reproduced from notion.com CSS: --text-color-regular #040404,
+    // --text-color-dark #111, --tatami-border-radius-500 8px
     return WebChipCardTheme(
       id: id,
       surface: isDark ? const Color(0xFF191919) : const Color(0xFFFFFFFF),
       headerBg: isDark ? const Color(0xFF202020) : const Color(0xFFFBFBFA),
       footerBg: isDark ? const Color(0xFF202020) : const Color(0xFFF7F6F3),
-      border: isDark ? const Color(0xFF333333) : const Color(0xFFE3E2DE),
+      border: isDark ? const Color(0xFF333333) : const Color(0xFFE6E6E6),
       divider: isDark ? const Color(0xFF2B2B2B) : const Color(0xFFECEBE7),
-      headerText: isDark ? const Color(0xFFEBEBEB) : const Color(0xFF37352F),
+      headerText: isDark ? const Color(0xFFEBEBEB) : const Color(0xFF111111),
       headerMuted: isDark ? const Color(0xFF9B9B9B) : const Color(0xFF787774),
-      headerIconColor: isDark ? const Color(0xFFEBEBEB) : const Color(0xFF37352F),
-      bodyTitle: isDark ? const Color(0xFFF2F2F2) : const Color(0xFF37352F),
+      headerIconColor: isDark ? const Color(0xFFEBEBEB) : const Color(0xFF111111),
+      bodyTitle: isDark ? const Color(0xFFF2F2F2) : const Color(0xFF040404),
       bodySubtitle: isDark ? const Color(0xFF9B9B9B) : const Color(0xFF787774),
-      bodyText: isDark ? const Color(0xFFD0D0D0) : const Color(0xFF4F4D47),
+      bodyText: isDark ? const Color(0xFFD0D0D0) : const Color(0xFF37352F),
       bodyMuted: isDark ? const Color(0xFF8C8C8C) : const Color(0xFF91908C),
-      primaryBg: isDark ? const Color(0xFFEBEBEB) : const Color(0xFF2F3437),
+      primaryBg: isDark ? const Color(0xFFEBEBEB) : const Color(0xFF111111),
       primaryFg: isDark ? const Color(0xFF191919) : Colors.white,
       secondaryBg: isDark ? const Color(0xFF262626) : const Color(0xFFFFFFFF),
-      secondaryFg: isDark ? const Color(0xFFE0E0E0) : const Color(0xFF37352F),
+      secondaryFg: isDark ? const Color(0xFFE0E0E0) : const Color(0xFF111111),
       secondaryBorder: isDark ? const Color(0xFF383838) : const Color(0xFFE0DFDB),
       badgeBg: isDark ? const Color(0xFF2B2B2B) : const Color(0xFFF1F0EC),
       badgeFg: isDark ? const Color(0xFFD0D0D0) : const Color(0xFF5A5852),
       metricBg: isDark ? const Color(0xFF242424) : const Color(0xFFF7F6F3),
       metricBorder: isDark ? const Color(0xFF343434) : const Color(0xFFE6E5E0),
-      metricValueColor: isDark ? const Color(0xFFEBEBEB) : const Color(0xFF37352F),
+      metricValueColor: isDark ? const Color(0xFFEBEBEB) : const Color(0xFF111111),
       metricLabelColor: isDark ? const Color(0xFF9B9B9B) : const Color(0xFF787774),
       statusOkFg: const Color(0xFF0F7B6C),
       statusWarnFg: const Color(0xFFD9730D),
@@ -1632,7 +1715,7 @@ final class _NotionCardThemeProvider extends WebChipSiteThemeProvider {
       accentShape: WebChipCardAccentShape.leftRail,
       accentColors: isDark
           ? const [Color(0xFF5A5A5A)]
-          : const [Color(0xFF37352F)],
+          : const [Color(0xFF111111)],
       isDarkSurface: isDark,
     );
   }
@@ -1668,8 +1751,9 @@ final class _GoogleWorkspaceCardThemeProvider extends WebChipSiteThemeProvider {
       primary = const Color(0xFFD97706);
       tint = const Color(0xFFFFFAF0);
     } else {
-      primary = const Color(0xFF1A73E8);
-      tint = const Color(0xFFF3F8FF);
+      // Reproduced from workspace.google.com Material 3 primary #0B57D0 & #F1F4F8
+      primary = const Color(0xFF0B57D0);
+      tint = const Color(0xFFF1F4F8);
     }
     return _brandedTopBarTheme(
       id: id,
@@ -1700,41 +1784,78 @@ final class _DocsAndRfcCardThemeProvider extends WebChipSiteThemeProvider {
   }) {
     final host = _hostOf(uri);
     if (host == 'developer.mozilla.org' || pluginId == 'mdn') {
+      // Reproduced from developer.mozilla.org styles-global.css:
+      // --color-gray-90 #f7f7f8, --color-gray-10 #212426, --color-blue-50 #0a5dbd
       return _brandedTopBarTheme(
         id: 'mdn',
         isDark: isDark,
-        primary: isDark ? const Color(0xFF8CB4FF) : const Color(0xFF1B1B1B),
+        primary: isDark ? const Color(0xFF8CB4FF) : const Color(0xFF0A5DBD),
         primaryFg: isDark ? const Color(0xFF121212) : Colors.white,
-        accentColors: const [Color(0xFF1B1B1B), Color(0xFF5B9BFF)],
-        lightHeaderTint: const Color(0xFFF4F6FA),
-        darkHeaderTint: const Color(0xFF1B1F27),
+        accentColors: const [Color(0xFF212426), Color(0xFF0A5DBD)],
+        lightHeaderTint: const Color(0xFFF7F7F8),
+        darkHeaderTint: const Color(0xFF212426),
+        borderRadius: 4,
+        buttonRadius: 4,
       );
     }
     if (host.endsWith('flutter.dev') ||
         host.endsWith('dart.dev') ||
         pluginId == 'flutter_dart_docs') {
+      // Reproduced from docs.flutter.dev/assets/css/main.css:
+      // --site-primary-color #0468D7, --site-accent-color #833ef2,
+      // --site-inset-bgColor #F6F7F8, --site-radius 0.35rem (~6px)
       return _brandedTopBarTheme(
         id: 'flutter',
         isDark: isDark,
-        primary: const Color(0xFF027DFD),
-        accentColors: const [Color(0xFF54C5F8), Color(0xFF027DFD)],
-        lightHeaderTint: const Color(0xFFF2F8FF),
+        primary: const Color(0xFF0468D7),
+        accentColors: const [Color(0xFF0468D7), Color(0xFF833EF2)],
+        lightHeaderTint: const Color(0xFFF6F7F8),
         darkHeaderTint: const Color(0xFF132030),
+        borderRadius: 6,
+        buttonRadius: 6,
       );
     }
     if (host == 'datatracker.ietf.org' ||
         host == 'rfc-editor.org' ||
         pluginId == 'rfc_ietf') {
-      return _brandedTopBarTheme(
+      // Reproduced from datatracker.ietf.org: monochrome spec card + mono title
+      return WebChipCardTheme(
         id: 'rfc',
-        isDark: isDark,
-        primary: const Color(0xFF334155),
-        accentColors: const [Color(0xFF334155)],
-        lightHeaderTint: const Color(0xFFF5F7FA),
-        darkHeaderTint: const Color(0xFF1A2029),
-        metricsLayout: WebChipMetricsLayout.editorialStrip,
+        surface: isDark ? const Color(0xFF16191E) : const Color(0xFFFFFFFF),
+        headerBg: isDark ? const Color(0xFF1E242D) : const Color(0xFFF5F7FA),
+        footerBg: isDark ? const Color(0xFF1B2028) : const Color(0xFFF8F9FB),
+        border: isDark ? const Color(0xFF313946) : const Color(0xFFCBD5E1),
+        divider: isDark ? const Color(0xFF282F3A) : const Color(0xFFE2E8F0),
+        headerText: isDark ? const Color(0xFFF1F5F9) : const Color(0xFF0F172A),
+        headerMuted: isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569),
+        headerIconColor: isDark ? const Color(0xFF94A3B8) : const Color(0xFF334155),
+        bodyTitle: isDark ? const Color(0xFFF8FAFC) : const Color(0xFF0F172A),
+        bodySubtitle: isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569),
+        bodyText: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155),
+        bodyMuted: isDark ? const Color(0xFF8291A5) : const Color(0xFF64748B),
+        primaryBg: const Color(0xFF334155),
+        primaryFg: Colors.white,
+        secondaryBg: isDark ? const Color(0xFF222933) : const Color(0xFFFFFFFF),
+        secondaryFg: isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1E293B),
+        secondaryBorder: isDark ? const Color(0xFF384252) : const Color(0xFFCBD5E1),
+        badgeBg: const Color(0xFF334155).withValues(alpha: isDark ? 0.35 : 0.12),
+        badgeFg: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155),
+        metricBg: isDark ? const Color(0xFF1E242D) : const Color(0xFFF8FAFC),
+        metricBorder: isDark ? const Color(0xFF313946) : const Color(0xFFE2E8F0),
+        metricValueColor: isDark ? const Color(0xFFF1F5F9) : const Color(0xFF0F172A),
+        metricLabelColor: isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569),
+        statusOkFg: isDark ? const Color(0xFF4ADE80) : const Color(0xFF15803D),
+        statusWarnFg: const Color(0xFFD97706),
+        statusDangerFg: const Color(0xFFDC2626),
+        statusInfoFg: isDark ? const Color(0xFF94A3B8) : const Color(0xFF334155),
+        statusNeutralFg: isDark ? const Color(0xFF94A3B8) : const Color(0xFF475569),
         borderRadius: 4,
         buttonRadius: 4,
+        accentShape: WebChipCardAccentShape.topBar,
+        accentColors: const [Color(0xFF334155)],
+        metricsLayout: WebChipMetricsLayout.editorialStrip,
+        monoTitle: true,
+        isDarkSurface: isDark,
       );
     }
     return null;

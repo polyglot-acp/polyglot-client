@@ -78,6 +78,57 @@ abstract final class WebChipCssExtractor {
   /// Maximum bytes scanned from HTML or CSS to keep extraction sub-millisecond.
   static const int maxScanBytes = 160 * 1024;
 
+  /// Returns `true` when [uri] already has a statically baked site-native card
+  /// theme (all 25 built-in websites), allowing runtime enrichment to skip
+  /// live CSS parsing & external stylesheet fetches for instant performance.
+  static bool hasStaticBuiltInTheme(Uri uri) {
+    final host = uri.host.trim().toLowerCase().replaceFirst(RegExp(r'^www\.'), '');
+    return _staticThemedHosts.contains(host) ||
+        host.startsWith('gitlab.') ||
+        host.startsWith('jira.') ||
+        host.endsWith('.atlassian.net') ||
+        host.endsWith('.wikipedia.org') ||
+        host.endsWith('.stackexchange.com') ||
+        host.endsWith('.notion.site') ||
+        host.endsWith('.flutter.dev') ||
+        host.endsWith('.dart.dev');
+  }
+
+  static const Set<String> _staticThemedHosts = <String>{
+    'github.com',
+    'gist.github.com',
+    'gitlab.com',
+    'bitbucket.org',
+    'codeberg.org',
+    'huggingface.co',
+    'hf.co',
+    'pub.dev',
+    'npmjs.com',
+    'pypi.org',
+    'crates.io',
+    'docs.rs',
+    'pkg.go.dev',
+    'developer.mozilla.org',
+    'flutter.dev',
+    'dart.dev',
+    'datatracker.ietf.org',
+    'rfc-editor.org',
+    'arxiv.org',
+    'stackoverflow.com',
+    'news.ycombinator.com',
+    'x.com',
+    'twitter.com',
+    'reddit.com',
+    'youtube.com',
+    'youtu.be',
+    'figma.com',
+    'linear.app',
+    'notion.so',
+    'notion.com',
+    'docs.google.com',
+    'drive.google.com',
+  };
+
   /// Extracts visual tokens from raw [html] plus optional external [cssText].
   static WebChipExtractedCssTokens? extract({
     required Uri pageUri,

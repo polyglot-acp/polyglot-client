@@ -785,6 +785,58 @@ void main() {
         expect(pub.metricsLayout, WebChipMetricsLayout.packageScoreboard);
         expect(lin.surface, const Color(0xFF0F1011));
         expect(lin.primaryBg, const Color(0xFF5E6AD2));
+
+        // Verify all 25 built-in sites hit the zero-network static fast-path
+        // and resolve distinct non-default static themes + contextual actions.
+        final builtInSampleUrls = <String>[
+          'https://github.com/eicc27/polyglot/pull/7',
+          'https://gitlab.com/polyglot/desktop/-/merge_requests/19',
+          'https://bitbucket.org/acme/app/pull-requests/4',
+          'https://codeberg.org/forgejo/forgejo',
+          'https://huggingface.co/meta-llama/Llama-3.3-70B',
+          'https://pub.dev/packages/http',
+          'https://www.npmjs.com/package/react',
+          'https://pypi.org/project/requests/',
+          'https://crates.io/crates/serde',
+          'https://pkg.go.dev/net/http',
+          'https://developer.mozilla.org/en-US/docs/Web/CSS',
+          'https://docs.flutter.dev/ui/layout',
+          'https://datatracker.ietf.org/doc/html/rfc9110',
+          'https://arxiv.org/abs/2303.08774',
+          'https://stackoverflow.com/questions/11227809/sorted-array',
+          'https://en.wikipedia.org/wiki/Flutter_(software)',
+          'https://news.ycombinator.com/item?id=42000000',
+          'https://x.com/flutterdev/status/123',
+          'https://www.reddit.com/r/FlutterDev/comments/abc/guide',
+          'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          'https://www.figma.com/design/abc/Polyglot?node-id=1-2',
+          'https://linear.app/polyglot/issue/ENG-412/test',
+          'https://acme.atlassian.net/browse/ENG-99',
+          'https://www.notion.so/Polyglot-Roadmap-1234',
+          'https://docs.google.com/document/d/1abc/edit',
+        ];
+        for (final raw in builtInSampleUrls) {
+          final u = Uri.parse(raw);
+          expect(
+            WebChipCssExtractor.hasStaticBuiltInTheme(u),
+            isTrue,
+            reason: 'Expected static fast-path for $raw',
+          );
+          final resolvedTheme = WebChipSiteThemeRegistry.shared.resolve(
+            uri: u,
+            isDark: false,
+            appColors: appColors,
+          );
+          expect(
+            resolvedTheme.id,
+            isNot('default'),
+            reason: 'Expected curated site theme for $raw',
+          );
+          final resolvedActions = WebChipSiteActionsRegistry.shared.resolve(u);
+          expect(resolvedActions, isNotEmpty, reason: 'Actions missing for $raw');
+        }
+        expect(WebChipCssExtractor.hasStaticBuiltInTheme(uri), isFalse);
+        expect(WebChipSiteActionsRegistry.shared.providers.length, 25);
       },
     );
   });

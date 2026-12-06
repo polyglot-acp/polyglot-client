@@ -1162,6 +1162,10 @@ final class AuthenticatedWebPageEnricher extends WebChipLiveEnricherPlugin {
     required String html,
     required WebChipLiveContext context,
   }) async {
+    // Fast path: all 25 built-in sites already ship static CSS-verified themes,
+    // so skip runtime CSS parsing & external stylesheet fetches completely.
+    if (WebChipCssExtractor.hasStaticBuiltInTheme(uri)) return null;
+
     final origin = '${uri.scheme}://${uri.host.toLowerCase()}';
     final cached = _originCssCache[origin];
     if (cached != null && DateTime.now().difference(cached.at) < _cssCacheTtl) {

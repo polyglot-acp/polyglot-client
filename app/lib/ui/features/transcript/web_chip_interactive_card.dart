@@ -378,9 +378,11 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                 overrideColor: theme.headerIconColor,
               ),
               const SizedBox(width: 7),
-              if (d?.kindBadge != null) ...[
+              if (d?.kindBadge != null &&
+                  d!.kindBadge!.trim().toLowerCase() !=
+                      d.siteName.trim().toLowerCase()) ...[
                 _SmallPill(
-                  text: d!.kindBadge!,
+                  text: d.kindBadge!,
                   bg: theme.badgeBg,
                   fg: theme.badgeFg,
                 ),
@@ -496,11 +498,17 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                           height: 1.25,
                           color: theme.bodyTitle,
                         )
-                      : PolyglotTypography.uiLabel(
-                          theme.bodyTitle,
-                          size: 13.5,
-                          weight: FontWeight.w600,
-                        ),
+                      : (theme.monoTitle
+                            ? PolyglotTypography.mono(
+                                theme.bodyTitle,
+                                size: 13,
+                                weight: FontWeight.w600,
+                              )
+                            : PolyglotTypography.uiLabel(
+                                theme.bodyTitle,
+                                size: 13.5,
+                                weight: FontWeight.w600,
+                              )),
                 ),
                 if (theme.titleBottomRule) ...[
                   const SizedBox(height: 5),
@@ -1138,10 +1146,19 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
       theme.headerBg.toARGB32(),
     );
     if (contrastOnHeader < 3.6) {
-      final pillFg = theme.headerIsDark ? Colors.white : const Color(0xFF111111);
+      final whiteRatio = WebChipCssExtractor.contrastRatio(
+        0xFFFFFFFF,
+        theme.headerBg.toARGB32(),
+      );
+      final darkRatio = WebChipCssExtractor.contrastRatio(
+        0xFF111111,
+        theme.headerBg.toARGB32(),
+      );
+      final useWhite = whiteRatio >= darkRatio;
+      final pillFg = useWhite ? Colors.white : const Color(0xFF111111);
       return _SmallPill(
         text: displayText,
-        bg: pillFg.withValues(alpha: theme.headerIsDark ? 0.2 : 0.14),
+        bg: pillFg.withValues(alpha: useWhite ? 0.2 : 0.14),
         fg: pillFg,
       );
     }
