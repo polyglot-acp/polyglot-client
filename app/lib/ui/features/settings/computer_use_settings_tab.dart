@@ -502,13 +502,23 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                           variant: SettingsButtonVariant.primary,
                           onTap: cu.clearStopAndResume,
                         )
-                      else
+                      else ...[
+                        if (cu.runState == ComputerUseRunState.active) ...[
+                          SettingsButton(
+                            label: 'Release Control',
+                            icon: Icons.check_circle_outline_rounded,
+                            variant: SettingsButtonVariant.secondary,
+                            onTap: () => unawaited(cu.releaseActiveControl()),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
                         SettingsButton(
                           label: 'Emergency Stop',
                           icon: Icons.stop_circle_outlined,
                           variant: SettingsButtonVariant.danger,
                           onTap: () => cu.emergencyStop(),
                         ),
+                      ],
                     ],
                   ),
                 ],

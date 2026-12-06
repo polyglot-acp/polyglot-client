@@ -199,9 +199,9 @@ final class ComputerUseBackendRegistry {
         ComputerUseBackendPreset(
           id: ComputerUseBackendId.cua,
           name: 'CUA',
-          roleLabel: 'Cross-Platform · Background & Sandboxes',
+          roleLabel: 'Cross-Platform · Sandboxes & Opt-In Host',
           tagline:
-              'trycua/cua CLI & MCP server (180+ tools) for background desktop control and isolated Lume / Cua Sandbox VMs.',
+              'Sandbox-first MCP server (180+ tools). Create a sandbox (`cua sb create linux --name dev`) or grant local host consent (`cua do-host-consent && cua do switch host`). Use Terminator for instant Windows host control.',
           license: 'MIT',
           supportedPlatforms: <String>['windows', 'macos'],
           binaryCandidates: <String>['cua', 'cua-driver', 'cua-mcp-server'],

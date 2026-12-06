@@ -74,6 +74,7 @@ final class ComputerUseService extends ChangeNotifier
     GlobalHotkeyBackend? killSwitchHotkeyBackend,
     this.approvalHandler,
     this.proxyIdleTimeout = const Duration(minutes: 5),
+    this.activeGuardHoldDuration = Duration.zero,
     bool? isMacOverride,
   }) : _processRunner =
            processRunner ?? engine?.processRunner ?? const IoProcessRunner(),
@@ -114,6 +115,13 @@ final class ComputerUseService extends ChangeNotifier
   ComputerUseApprovalHandler? approvalHandler;
   final Duration proxyIdleTimeout;
 
+  /// How long active guardrails (click-through screen border overlay and
+  /// OS-global kill-switch hotkey) stay steadily engaged between consecutive
+  /// Computer Use actions so multi-step agent sequences do not blink on/off
+  /// on every individual tool call. Set to [Duration.zero] for immediate
+  /// per-call release in deterministic unit tests.
+  final Duration activeGuardHoldDuration;
+
   ComputerUseReadinessReport? _readiness;
   List<ComputerUseBackendDetection> _detectedBackends =
       const <ComputerUseBackendDetection>[];
@@ -125,6 +133,8 @@ final class ComputerUseService extends ChangeNotifier
   final List<ComputerUseAuditEntry> _auditLog = <ComputerUseAuditEntry>[];
   ({int x, int y, DateTime at})? _lastProgrammaticCursor;
   int _activeGuardDepth = 0;
+  bool _guardrailsEngaged = false;
+  Timer? _guardReleaseTimer;
 
   StdioMcpProxyClient? _proxy;
   ComputerUseLaunchSpec? _proxyLaunchSpec;
@@ -300,6 +310,9 @@ final class ComputerUseService extends ChangeNotifier
   /// Immediately halts all Computer Use input/inspection actions (kill-switch)
   /// and hard-kills any running external `stdio` MCP backend process.
   void emergencyStop({String reason = 'Triggered by user kill-switch'}) {
+    _guardReleaseTimer?.cancel();
+    _guardReleaseTimer = null;
+    _guardrailsEngaged = false;
     _runState = ComputerUseRunState.emergencyStopped;
     _lastProgrammaticCursor = null;
     _killSwitchHotkey.disarm();
@@ -314,10 +327,29 @@ final class ComputerUseService extends ChangeNotifier
     notifyListeners();
   }
 
+  /// Releases the steady active-control hold lease immediately (hiding the
+  /// border overlay and disarming the kill-switch hotkey) without locking out
+  /// future actions.
+  Future<void> releaseActiveControl() async {
+    _guardReleaseTimer?.cancel();
+    _guardReleaseTimer = null;
+    if (!_guardrailsEngaged && _runState != ComputerUseRunState.active) return;
+    _guardrailsEngaged = false;
+    _killSwitchHotkey.disarm();
+    await _overlay.hide();
+    if (_runState == ComputerUseRunState.active) {
+      _runState = ComputerUseRunState.idle;
+    }
+    notifyListeners();
+  }
+
   /// Pauses Computer Use (e.g. when physical user mouse movement is detected).
   void pauseForUserTakeover() {
     if (_runState == ComputerUseRunState.active ||
         _runState == ComputerUseRunState.idle) {
+      _guardReleaseTimer?.cancel();
+      _guardReleaseTimer = null;
+      _guardrailsEngaged = false;
       _runState = ComputerUseRunState.pausedByUser;
       _lastProgrammaticCursor = null;
       _killSwitchHotkey.disarm();
@@ -424,8 +456,11 @@ final class ComputerUseService extends ChangeNotifier
   Future<Map<String, Object?>> _runWithActiveGuardrails(
     Future<Map<String, Object?>> Function() action,
   ) async {
+    _guardReleaseTimer?.cancel();
+    _guardReleaseTimer = null;
     _activeGuardDepth++;
-    if (_activeGuardDepth == 1) {
+    if (!_guardrailsEngaged) {
+      _guardrailsEngaged = true;
       _runState = ComputerUseRunState.active;
       _killSwitchHotkey.arm();
       await _overlay.show();
@@ -436,18 +471,35 @@ final class ComputerUseService extends ChangeNotifier
     } finally {
       _activeGuardDepth = (_activeGuardDepth - 1).clamp(0, 1000);
       if (_activeGuardDepth == 0) {
-        _killSwitchHotkey.disarm();
-        await _overlay.hide();
-        if (_runState == ComputerUseRunState.active) {
-          _runState = ComputerUseRunState.idle;
+        if (activeGuardHoldDuration <= Duration.zero ||
+            _runState != ComputerUseRunState.active) {
+          _guardReleaseTimer?.cancel();
+          _guardReleaseTimer = null;
+          _guardrailsEngaged = false;
+          _killSwitchHotkey.disarm();
+          await _overlay.hide();
+          if (_runState == ComputerUseRunState.active) {
+            _runState = ComputerUseRunState.idle;
+          }
+          notifyListeners();
+        } else {
+          // Hold active control steadily across consecutive agent actions so
+          // the screen border and kill-switch do not blink between steps.
+          _guardReleaseTimer = Timer(activeGuardHoldDuration, () {
+            if (_activeGuardDepth == 0) {
+              unawaited(releaseActiveControl());
+            }
+          });
         }
-        notifyListeners();
       }
     }
   }
 
   @override
   void dispose() {
+    _guardReleaseTimer?.cancel();
+    _guardReleaseTimer = null;
+    _guardrailsEngaged = false;
     settingsService.removeListener(_onSettingsChanged);
     _killSwitchHotkey.dispose();
     unawaited(_overlay.hide());
@@ -610,6 +662,11 @@ final class ComputerUseService extends ChangeNotifier
     'xpiaGuard': xpiaWarningBanner,
     'untrustedDataBoundary': '[UNTRUSTED_DESKTOP_UI_DATA]',
   };
+
+  bool _shouldUseWindowsElevatedHelper(DesktopWindowInfo? fg) =>
+      fg == null ||
+      fg.isElevated ||
+      settingsService.settings.computerUseTier == ComputerUseTier.elevated;
 
   /// Whether an elevated Windows foreground window requires routing directly
   /// through Polyglot's signed Tier-2 `uiAccess` helper instead of a standard-
@@ -905,7 +962,7 @@ final class ComputerUseService extends ChangeNotifier
         y,
         button: button,
         doubleClick: doubleClick,
-        useElevatedHelper: true,
+        useElevatedHelper: _shouldUseWindowsElevatedHelper(policy.foreground),
       );
       if (result.ok) {
         _lastProgrammaticCursor = (x: x, y: y, at: DateTime.now());
@@ -999,7 +1056,7 @@ final class ComputerUseService extends ChangeNotifier
         fromY: fromY,
         toX: toX,
         toY: toY,
-        useElevatedHelper: true,
+        useElevatedHelper: _shouldUseWindowsElevatedHelper(policy.foreground),
       );
       if (result.ok) {
         _lastProgrammaticCursor = (x: toX, y: toY, at: DateTime.now());
@@ -1073,7 +1130,10 @@ final class ComputerUseService extends ChangeNotifier
         }
       }
 
-      final result = await _engine.typeText(text, useElevatedHelper: true);
+      final result = await _engine.typeText(
+        text,
+        useElevatedHelper: _shouldUseWindowsElevatedHelper(policy.foreground),
+      );
       _recordAudit('cu_type', result.summary, allowed: result.ok);
       return <String, Object?>{
         ...result.toJson(),

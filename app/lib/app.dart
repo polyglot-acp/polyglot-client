@@ -143,6 +143,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       settingsService: _settingsService,
       paths: _paths,
       processRunner: _processRunner,
+      activeGuardHoldDuration: const Duration(seconds: 12),
     );
     _computerUseMcpServer = PolyglotComputerUseMcpServer(
       delegate: _computerUseService,

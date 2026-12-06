@@ -1108,5 +1108,95 @@ void main() {
         );
       },
     );
+
+    test(
+      'falls back cleanly to Tier-1 Win32 SendInput when uiAccess helper throws Windows errno 740 elevation error, and holds active guardrails steadily without blinking across consecutive actions',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_cu_hold_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final helperExe = File(p.join(tmp.path, 'polyglot-cu-helper.exe'))
+          ..writeAsStringSync('stub');
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        await settingsService.setComputerUseEnabled(true);
+        await settingsService.setComputerUseRequireApproval(false);
+        await settingsService.setComputerUseTier(ComputerUseTier.elevated);
+        await settingsService.setComputerUseBackend(ComputerUseBackendId.builtin);
+
+        var tier1TypeCalls = 0;
+        final runner = _FakeProcessRunner((exe, args) async {
+          if (exe == helperExe.path) {
+            throw ProcessException(
+              helperExe.path,
+              args,
+              'The requested operation requires elevation.',
+              740,
+            );
+          }
+          final joined = args.join(' ');
+          if (joined.contains('PolyglotWinFg')) {
+            return CommandOutput(
+              exitCode: 0,
+              stdout: jsonEncode(const <String, Object?>{
+                'title': 'Run',
+                'processName': 'explorer',
+                'pid': 1024,
+                'isElevated': false,
+              }),
+              stderr: '',
+            );
+          }
+          if (joined.contains('PolyglotWinUnicodeType')) {
+            tier1TypeCalls++;
+          }
+          return const CommandOutput(exitCode: 0, stdout: '', stderr: '');
+        });
+
+        final overlay = _FakeOverlayBridge();
+        final hotkeys = _FakeGlobalHotkeyBackend();
+        final cuService = ComputerUseService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmp.path),
+          processRunner: runner,
+          engine: ComputerUseEngine(
+            processRunner: runner,
+            platformOverride: 'windows',
+            windowsHelperPathOverride: helperExe.path,
+          ),
+          overlayBridge: overlay,
+          killSwitchHotkeyBackend: hotkeys,
+          activeGuardHoldDuration: const Duration(milliseconds: 250),
+          isMacOverride: false,
+        );
+        addTearDown(cuService.dispose);
+
+        // 1. Even though polyglot-cu-helper.exe throws errno 740, cu_type falls back cleanly to Tier-1 SendInput!
+        final typeRes = await cuService.mcpTypeText('notepad');
+        expect(typeRes['ok'], isTrue);
+        expect(tier1TypeCalls, 1);
+
+        // 2. Active control stays steadily engaged (NO blink!) across back-to-back calls!
+        expect(overlay.visible, isTrue);
+        expect(overlay.showCount, 1);
+        expect(overlay.hideCount, 0);
+        expect(hotkeys.active, isNotEmpty);
+
+        final hotkeyRes = await cuService.mcpHotkey('Enter');
+        expect(hotkeyRes['ok'], isTrue);
+        expect(overlay.visible, isTrue);
+        expect(overlay.showCount, 1); // Did NOT hide & re-show!
+        expect(overlay.hideCount, 0);
+
+        // 3. After hold duration expires with no activity -> cleanly hides & disarms (0% idle CPU).
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        expect(overlay.visible, isFalse);
+        expect(overlay.hideCount, 1);
+        expect(hotkeys.active, isEmpty);
+        expect(cuService.runState, ComputerUseRunState.idle);
+      },
+    );
   });
 }

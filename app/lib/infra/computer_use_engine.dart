@@ -147,25 +147,32 @@ final class ComputerUseEngine {
     bool useElevatedHelper = true,
   }) async {
     if (_platform == 'windows') {
-      final CommandOutput out;
+      CommandOutput? out;
       if (useElevatedHelper && hasElevatedWindowsHelper) {
-        out = await _runner.run(
-          windowsHelperExePath,
-          const <String>['--cursor'],
-          timeout: const Duration(seconds: 3),
-        );
-      } else {
-        out = await _runner.run(
-          'powershell.exe',
-          const <String>[
-            '-NoProfile',
-            '-NonInteractive',
-            '-Command',
-            r'Add-Type -AssemblyName System.Windows.Forms; $p = [System.Windows.Forms.Cursor]::Position; Write-Output "$($p.X),$($p.Y)"',
-          ],
-          timeout: const Duration(seconds: 4),
-        );
+        try {
+          final helperOut = await _runner.run(
+            windowsHelperExePath,
+            const <String>['--cursor'],
+            timeout: const Duration(seconds: 3),
+          );
+          if (helperOut.succeeded) {
+            out = helperOut;
+          }
+        } catch (_) {
+          // Fall back seamlessly to Tier-1 cursor read (e.g. Windows errno 740
+          // ERROR_ELEVATION_REQUIRED when CreateProcess launches uiAccess exe).
+        }
       }
+      out ??= await _runner.run(
+        'powershell.exe',
+        const <String>[
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          r'Add-Type -AssemblyName System.Windows.Forms; $p = [System.Windows.Forms.Cursor]::Position; Write-Output "$($p.X),$($p.Y)"',
+        ],
+        timeout: const Duration(seconds: 4),
+      );
       if (!out.succeeded) return null;
       final parts = out.stdout.trim().split(',');
       if (parts.length != 2) return null;
@@ -778,17 +785,23 @@ final class ComputerUseEngine {
           if (button == 'right') '--right',
           if (doubleClick) '--double',
         ];
-        final out = await _runner.run(
-          windowsHelperExePath,
-          args,
-          timeout: const Duration(seconds: 6),
-        );
-        return ComputerUseActionResult(
-          ok: out.succeeded,
-          summary: 'Clicked $button at ($x, $y) via uiAccess helper',
-          data: const <String, Object?>{'dispatchedVia': 'uiAccess'},
-          error: out.succeeded ? null : out.stderr.trim(),
-        );
+        try {
+          final out = await _runner.run(
+            windowsHelperExePath,
+            args,
+            timeout: const Duration(seconds: 6),
+          );
+          if (out.succeeded) {
+            return ComputerUseActionResult(
+              ok: true,
+              summary: 'Clicked $button at ($x, $y) via uiAccess helper',
+              data: const <String, Object?>{'dispatchedVia': 'uiAccess'},
+            );
+          }
+        } catch (_) {
+          // Gracefully fall back to Tier-1 Win32 input if helper cannot launch
+          // directly via CreateProcess (e.g. Windows errno 740 elevation error).
+        }
       }
       final downFlag = button == 'right' ? '0x0008' : '0x0002';
       final upFlag = button == 'right' ? '0x0010' : '0x0004';
@@ -869,17 +882,23 @@ final class ComputerUseEngine {
   }) async {
     if (_platform == 'windows') {
       if (useElevatedHelper && hasElevatedWindowsHelper) {
-        final out = await _runner.run(
-          windowsHelperExePath,
-          <String>['--drag', '$fromX', '$fromY', '$toX', '$toY'],
-          timeout: const Duration(seconds: 6),
-        );
-        return ComputerUseActionResult(
-          ok: out.succeeded,
-          summary: 'Dragged ($fromX, $fromY) → ($toX, $toY) via uiAccess helper',
-          data: const <String, Object?>{'dispatchedVia': 'uiAccess'},
-          error: out.succeeded ? null : out.stderr.trim(),
-        );
+        try {
+          final out = await _runner.run(
+            windowsHelperExePath,
+            <String>['--drag', '$fromX', '$fromY', '$toX', '$toY'],
+            timeout: const Duration(seconds: 6),
+          );
+          if (out.succeeded) {
+            return ComputerUseActionResult(
+              ok: true,
+              summary:
+                  'Dragged ($fromX, $fromY) → ($toX, $toY) via uiAccess helper',
+              data: const <String, Object?>{'dispatchedVia': 'uiAccess'},
+            );
+          }
+        } catch (_) {
+          // Fall back to Tier-1 Win32 drag if uiAccess helper fails to launch.
+        }
       }
       final out = await _runner.run(
         'powershell.exe',
@@ -955,17 +974,23 @@ final class ComputerUseEngine {
     if (_platform == 'windows') {
       final b64 = base64Encode(utf8.encode(text));
       if (useElevatedHelper && hasElevatedWindowsHelper) {
-        final out = await _runner.run(
-          windowsHelperExePath,
-          <String>['--type-b64', b64],
-          timeout: const Duration(seconds: 6),
-        );
-        return ComputerUseActionResult(
-          ok: out.succeeded,
-          summary: 'Typed ${text.length} characters via uiAccess helper',
-          data: const <String, Object?>{'dispatchedVia': 'uiAccess'},
-          error: out.succeeded ? null : out.stderr.trim(),
-        );
+        try {
+          final out = await _runner.run(
+            windowsHelperExePath,
+            <String>['--type-b64', b64],
+            timeout: const Duration(seconds: 6),
+          );
+          if (out.succeeded) {
+            return ComputerUseActionResult(
+              ok: true,
+              summary: 'Typed ${text.length} characters via uiAccess helper',
+              data: const <String, Object?>{'dispatchedVia': 'uiAccess'},
+            );
+          }
+        } catch (_) {
+          // Fall back to Tier-1 Win32 KEYEVENTF_UNICODE SendInput if helper
+          // throws Windows errno 740 (ERROR_ELEVATION_REQUIRED).
+        }
       }
       final out = await _runner.run(
         'powershell.exe',

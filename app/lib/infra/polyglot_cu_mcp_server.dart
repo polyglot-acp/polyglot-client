@@ -141,6 +141,11 @@ final class PolyglotComputerUseMcpServer {
         await request.response.close();
         return;
       }
+      if (request.method == 'DELETE') {
+        request.response.statusCode = HttpStatus.noContent;
+        await request.response.close();
+        return;
+      }
       if (request.method != 'POST') {
         request.response
           ..statusCode = HttpStatus.methodNotAllowed
