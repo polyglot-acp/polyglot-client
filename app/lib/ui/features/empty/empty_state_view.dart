@@ -8,6 +8,7 @@ import '../../../agents/composer_attachment.dart';
 import '../../../l10n/l10n.dart';
 import '../../../services/skills_registry.dart';
 import '../../../services/workspace_service.dart';
+import '../../../session/transcript_models.dart';
 import '../../design/atmosphere_backdrop.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -99,6 +100,8 @@ final class EmptyStateView extends StatelessWidget {
             ? rawThoughtOpt.copyWith(currentValue: selectedThoughtLevel)
             : rawThoughtOpt;
 
+        final isBypassSelected =
+            selectedModeId == SessionSnapshot.bypassPermissionsModeId;
         final rawModeOpt = cached?.optionForSlot(AgentConfigSlot.mode);
         final modeOpt =
             (rawModeOpt != null &&
@@ -192,8 +195,13 @@ final class EmptyStateView extends StatelessWidget {
                                   onAddCustomAgent: onAddCustomAgent,
                                   thoughtLevelConfigOption: thoughtOpt,
                                   onSelectThoughtLevel: onSelectThoughtLevel,
-                                  modeLabel: modeOpt?.currentLabel,
-                                  currentModeId: modeOpt?.currentValue,
+                                  modeLabel: isBypassSelected
+                                      ? SessionSnapshot
+                                            .bypassPermissionsModeLabel
+                                      : modeOpt?.currentLabel,
+                                  currentModeId: isBypassSelected
+                                      ? SessionSnapshot.bypassPermissionsModeId
+                                      : modeOpt?.currentValue,
                                   availableModes: availableModes,
                                   onSelectMode: onSelectMode,
                                   availableCommands:

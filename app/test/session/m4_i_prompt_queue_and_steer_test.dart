@@ -38,6 +38,7 @@ final class _FakeAcpProcess implements ManagedProcess {
 
   final List<({Object id, String promptText})> pendingPrompts = [];
   final List<({Object id, String steerText})> steeredPrompts = [];
+  final Map<Object, Map<String, Object?>> clientResponses = {};
   int cancelCount = 0;
 
   @override
@@ -67,6 +68,11 @@ final class _FakeAcpProcess implements ManagedProcess {
 
     if (method == 'session/cancel') {
       cancelCount++;
+      return;
+    }
+    if (method == null && id != null && msg['result'] is Map<Object?, Object?>) {
+      clientResponses[id] = (msg['result']! as Map<Object?, Object?>)
+          .cast<String, Object?>();
       return;
     }
     if (id == null || method == null) return;
@@ -680,6 +686,106 @@ void main() {
         await tester.pumpAndSettle();
         expect(textController.text, 'Second queued prompt');
         expect(queued.map((q) => q.text), ['First queued prompt']);
+      },
+    );
+
+    test(
+      'SessionController Bypass permissions auto-approves pending & subsequent permission requests and restores prompting on exit',
+      () async {
+        final fakeProc = _FakeAcpProcess();
+        final session = _makeController(fakeProc);
+        addTearDown(session.dispose);
+
+        await session.connect();
+
+        // 1. In default mode, permission request pauses and waits for user.
+        fakeProc.sendPermissionRequest('perm-1');
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(session.state.pendingPermission, isNotNull);
+        expect(fakeProc.clientResponses.containsKey('perm-1'), isFalse);
+
+        // 2. Switching to Bypass permissions immediately approves pending prompt!
+        await session.selectMode(SessionSnapshot.bypassPermissionsModeId);
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(session.state.bypassPermissions, isTrue);
+        expect(
+          session.state.currentModeId,
+          SessionSnapshot.bypassPermissionsModeId,
+        );
+        expect(
+          session.state.currentModeLabel,
+          SessionSnapshot.bypassPermissionsModeLabel,
+        );
+        expect(session.state.pendingPermission, isNull);
+        expect(fakeProc.clientResponses.containsKey('perm-1'), isTrue);
+
+        // 3. Subsequent permission requests auto-approve immediately without prompting!
+        fakeProc.sendPermissionRequest('perm-2');
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(session.state.pendingPermission, isNull);
+        expect(fakeProc.clientResponses.containsKey('perm-2'), isTrue);
+
+        // 4. Switching back to default restores interactive permission prompting.
+        await session.selectMode('default');
+        expect(session.state.bypassPermissions, isFalse);
+        fakeProc.sendPermissionRequest('perm-3');
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(session.state.pendingPermission, isNotNull);
+        expect(fakeProc.clientResponses.containsKey('perm-3'), isFalse);
+      },
+    );
+
+    testWidgets(
+      'ComposerBar shows Bypass permissions in Approval Level menu and lets users switch even while waiting on a permission prompt',
+      (tester) async {
+        final textController = MarkdownTextEditingController();
+        final focusNode = FocusNode();
+        addTearDown(() {
+          textController.dispose();
+          focusNode.dispose();
+        });
+
+        String? selectedMode;
+        await tester.pumpWidget(
+          _wrapComposer(
+            ComposerBar(
+              controller: textController,
+              focusNode: focusNode,
+              heroMode: false,
+              agentId: 'agy',
+              agentName: 'Antigravity',
+              providerKind: AgentProviderKind.antigravity,
+              isAgentReady: true,
+              isBusy: true,
+              hasPendingPermission: true,
+              workspacePath: '/repo',
+              recentWorkspaces: const [],
+              currentModeId: 'accept-edits',
+              modeLabel: 'Accept edits',
+              availableModes: const [
+                ModeInfo(id: 'default', name: 'Default'),
+                ModeInfo(id: 'accept-edits', name: 'Accept edits'),
+                ModeInfo(id: 'auto', name: 'Auto'),
+                ModeInfo(id: 'plan', name: 'Plan'),
+              ],
+              onSelectMode: (m) => selectedMode = m,
+              onSubmit: (_, _) {},
+              onStop: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Trigger stays interactive while waiting on a pending permission!
+        await tester.tap(find.text('Accept edits'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('APPROVAL LEVEL'), findsOneWidget);
+        expect(find.text('Bypass permissions'), findsOneWidget);
+
+        await tester.tap(find.text('Bypass permissions'));
+        await tester.pumpAndSettle();
+        expect(selectedMode, SessionSnapshot.bypassPermissionsModeId);
       },
     );
   });

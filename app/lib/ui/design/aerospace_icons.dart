@@ -248,18 +248,21 @@ final class _LunarPhasePainter extends CustomPainter {
 }
 
 /// Semantic category for ACP session modes (permission levels vs. Plan workflow).
-enum ApprovalModeKind { ask, acceptEdits, auto, plan }
+enum ApprovalModeKind { ask, acceptEdits, auto, bypass, plan }
 
 ApprovalModeKind approvalModeKindForId(String? modeId) {
   final lower = (modeId ?? 'default').toLowerCase().trim();
   if (lower == 'plan' || lower.contains('plan')) {
     return ApprovalModeKind.plan;
   }
-  if (lower == 'auto' ||
-      lower.contains('auto') ||
-      lower.contains('full') ||
-      lower.contains('yolo') ||
-      lower.contains('bypass')) {
+  if (lower == 'bypass-permissions' ||
+      lower.contains('bypass') ||
+      lower.contains('full-access') ||
+      lower.contains('full_access') ||
+      lower.contains('yolo')) {
+    return ApprovalModeKind.bypass;
+  }
+  if (lower == 'auto' || lower.contains('auto') || lower.contains('full')) {
     return ApprovalModeKind.auto;
   }
   if (lower.contains('accept') ||
@@ -496,6 +499,16 @@ final class _ApprovalModeIconPainter extends CustomPainter {
         ..lineTo(12.8 * s, 12.6 * s)
         ..lineTo(11.2 * s, 16.4 * s);
       canvas.drawPath(_extractProgress(bolt, progress), strokePaint);
+    } else if (kind == ApprovalModeKind.bypass) {
+      // Double fast-forward chevron (`>>`) inside shield for Bypass permissions.
+      final chevrons = Path()
+        ..moveTo(8.5 * s, 9.5 * s)
+        ..lineTo(11.3 * s, 12.2 * s)
+        ..lineTo(8.5 * s, 14.9 * s)
+        ..moveTo(12.6 * s, 9.5 * s)
+        ..lineTo(15.4 * s, 12.2 * s)
+        ..lineTo(12.6 * s, 14.9 * s);
+      canvas.drawPath(_extractProgress(chevrons, progress), strokePaint);
     }
   }
 

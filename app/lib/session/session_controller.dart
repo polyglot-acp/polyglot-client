@@ -59,7 +59,7 @@ final class SessionController extends ChangeNotifier {
     this.autoCancelPermissions = false,
     this._preferredModelId,
     this._preferredThoughtLevel,
-    this._preferredModeId,
+    String? preferredModeId,
     this.onPermissionRequested,
     this.onLiveCapabilities,
     this.database,
@@ -75,6 +75,7 @@ final class SessionController extends ChangeNotifier {
     String? parentSessionId,
     DateTime Function()? clock,
   }) : _profile = profile,
+       _preferredModeId = preferredModeId,
        _clock = clock ?? DateTime.now,
        _state = SessionSnapshot(
          id: id,
@@ -83,6 +84,8 @@ final class SessionController extends ChangeNotifier {
          title: initialTitle,
          parentSessionId: parentSessionId,
          participatingAgentIds: [profile.id],
+         bypassPermissions:
+             preferredModeId == SessionSnapshot.bypassPermissionsModeId,
          configOptions: cachedCapabilities?.configOptions ?? const [],
          availableCommands: cachedCapabilities?.commands ?? const [],
          activeTierLabel: cachedCapabilities?.tierLabel,
@@ -482,6 +485,9 @@ final class SessionController extends ChangeNotifier {
       // systemPrompt whenever the agent advertises HTTP MCP support (e.g. Codex
       // or Custom ACP servers) so every provider can stream live Plan steps.
       final caps = conn.capabilities;
+      final canAttachHttpMcp = AgentAdapterFactory.forProfile(
+        _profile,
+      ).supportsHttpMcp(caps);
       final sessionMcpServers = <Map<String, Object?>>[];
       Object? sessionSystemPrompt;
       final mcp = planMcpServer;
@@ -502,7 +508,7 @@ final class SessionController extends ChangeNotifier {
       }
       final browserMcp = browserMcpServer;
       if (browserMcp != null &&
-          caps.mcpCapabilities.http &&
+          canAttachHttpMcp &&
           (shouldAttachBrowserMcp?.call() ?? false)) {
         try {
           await browserMcp.ensureStarted();
@@ -514,7 +520,7 @@ final class SessionController extends ChangeNotifier {
       }
       final cuMcp = computerUseMcpServer;
       if (cuMcp != null &&
-          caps.mcpCapabilities.http &&
+          canAttachHttpMcp &&
           (shouldAttachComputerUseMcp?.call() ?? false)) {
         try {
           await cuMcp.ensureStarted();
@@ -2059,7 +2065,9 @@ final class SessionController extends ChangeNotifier {
     if (configId == _state.thoughtLevelConfigOption?.id) {
       _preferredThoughtLevel = value;
     }
-    if (configId == _state.modeConfigOption?.id) _preferredModeId = value;
+    if (configId == _state.modeConfigOption?.id && !_state.bypassPermissions) {
+      _preferredModeId = value;
+    }
     var nextState = _state.copyWith(configOptions: updated);
     if (isModel) {
       nextState = SessionReducer.updatePendingHandoffModel(
@@ -2161,10 +2169,86 @@ final class SessionController extends ChangeNotifier {
     }
   }
 
+  static PermissionOption? _pickBypassAllowOption(
+    List<PermissionOption> options,
+  ) {
+    for (final opt in options) {
+      if (opt.kind == 'allow_always') return opt;
+    }
+    for (final opt in options) {
+      if (opt.kind == 'allow_once') return opt;
+    }
+    for (final opt in options) {
+      final id = opt.optionId.toLowerCase();
+      final name = opt.name.toLowerCase();
+      if ((id.contains('allow') ||
+              id.contains('approve') ||
+              name.contains('allow') ||
+              name.contains('approve')) &&
+          !id.contains('reject') &&
+          !id.contains('deny')) {
+        return opt;
+      }
+    }
+    return null;
+  }
+
+  String? _mostPermissiveAgentModeId() {
+    final ids = <String>[
+      for (final m in _state.availableModes) m.id,
+    ];
+    if (ids.isEmpty) return null;
+    const priorityTokens = <String>[
+      'full-access',
+      'full_access',
+      'yolo',
+      'bypass',
+      'auto',
+      'accept-edits',
+      'acceptedits',
+    ];
+    for (final token in priorityTokens) {
+      for (final id in ids) {
+        final lower = id.toLowerCase();
+        if (lower == token || lower.contains(token)) {
+          return id;
+        }
+      }
+    }
+    return null;
+  }
+
   /// Switches the active execution mode (`default`, `accept-edits`, `auto`,
-  /// `plan`, `read-only`, `auto-review`, `full-access`, ...).
+  /// `bypass-permissions`, `plan`, `read-only`, `auto-review`, `full-access`, ...).
   Future<void> selectMode(String modeId) async {
     _preferredModeId = modeId;
+
+    if (modeId == SessionSnapshot.bypassPermissionsModeId) {
+      if (!_state.bypassPermissions) {
+        _updateState(_state.copyWith(bypassPermissions: true), persist: false);
+      }
+      final pending = _state.pendingPermission;
+      if (pending != null) {
+        final allow = _pickBypassAllowOption(pending.request.options);
+        if (allow != null) {
+          respondToPermission(PermissionSelected(allow.optionId));
+        }
+      }
+      final agentMode = _mostPermissiveAgentModeId();
+      if (agentMode != null) {
+        await _sendUnderlyingModeToAgent(agentMode);
+      }
+      return;
+    }
+
+    if (_state.bypassPermissions) {
+      _updateState(_state.copyWith(bypassPermissions: false), persist: false);
+    }
+
+    await _sendUnderlyingModeToAgent(modeId);
+  }
+
+  Future<void> _sendUnderlyingModeToAgent(String modeId) async {
     final modeOption = _state.modeConfigOption;
     if (modeOption != null &&
         modeOption.options.any((choice) => choice.value == modeId)) {
@@ -2174,7 +2258,10 @@ final class SessionController extends ChangeNotifier {
 
     final conn = _connection;
     final acpSessionId = _state.acpSessionId;
-    if (conn == null || acpSessionId == null || !_state.isConnected || _disposed) {
+    if (conn == null ||
+        acpSessionId == null ||
+        !_state.isConnected ||
+        _disposed) {
       return;
     }
 
@@ -2221,7 +2308,9 @@ final class SessionController extends ChangeNotifier {
       }
     }
     final prefMode = _preferredModeId;
-    if (prefMode != null && prefMode.isNotEmpty) {
+    if (prefMode == SessionSnapshot.bypassPermissionsModeId) {
+      await selectMode(SessionSnapshot.bypassPermissionsModeId);
+    } else if (prefMode != null && prefMode.isNotEmpty) {
       final modeOpt = _state.modeConfigOption;
       if (modeOpt != null &&
           modeOpt.currentValue != prefMode &&
@@ -2245,6 +2334,12 @@ final class SessionController extends ChangeNotifier {
   ) async {
     if (_disposed || autoCancelPermissions) {
       return const PermissionCancelled();
+    }
+    if (_state.bypassPermissions) {
+      final allow = _pickBypassAllowOption(request.options);
+      if (allow != null) {
+        return PermissionSelected(allow.optionId);
+      }
     }
     final completer = Completer<PermissionOutcome>();
     _permissionCompleter = completer;

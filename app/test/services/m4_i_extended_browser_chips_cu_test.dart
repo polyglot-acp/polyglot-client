@@ -1537,8 +1537,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Polyglot Desktop Browser'), findsOneWidget);
-      expect(find.text('Cross-Platform Computer Use'), findsOneWidget);
-      expect(find.text('Windows UI Automation (UIA)'), findsOneWidget);
+      expect(find.text('Computer Use'), findsOneWidget);
+      expect(find.text('Read buttons & menus'), findsOneWidget);
       expect(find.text('Emergency Stop'), findsOneWidget);
       expect(find.byType(Switch), findsNothing);
     });

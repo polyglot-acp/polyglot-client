@@ -2010,20 +2010,37 @@ final class _ComposerBarState extends State<ComposerBar> {
   Future<void> _showModeMenu() async {
     final onSelect = widget.onSelectMode;
     final modes = widget.availableModes;
-    if (onSelect == null || modes.isEmpty) return;
+    if (onSelect == null) return;
 
     final renderBox = _modeKey.currentContext?.findRenderObject() as RenderBox?;
     if (renderBox == null) return;
     final colors = context.colors;
+    final bypassColor = context.isDark
+        ? const Color(0xFFF59E0B)
+        : const Color(0xFFD97706);
 
     final approvalModes = <ModeInfo>[];
     final workflowModes = <ModeInfo>[];
+    var hasBypassMode = false;
     for (final mode in modes) {
+      if (mode.id == SessionSnapshot.bypassPermissionsModeId) {
+        hasBypassMode = true;
+      }
       if (approvalModeKindForId(mode.id) == ApprovalModeKind.plan) {
         workflowModes.add(mode);
       } else {
         approvalModes.add(mode);
       }
+    }
+    if (!hasBypassMode) {
+      approvalModes.add(
+        const ModeInfo(
+          id: SessionSnapshot.bypassPermissionsModeId,
+          name: SessionSnapshot.bypassPermissionsModeLabel,
+          description:
+              'Auto-approve all edits, commands, and computer use actions without asking.',
+        ),
+      );
     }
     final hasSeparateCollabPlan =
         widget.collaborationModeConfigOption != null &&
@@ -2032,11 +2049,14 @@ final class _ComposerBarState extends State<ComposerBar> {
     Widget buildModeRow(ModeInfo mode) {
       final isSelected = mode.id == widget.currentModeId;
       final kind = approvalModeKindForId(mode.id);
-      final iconColor = isSelected
-          ? colors.accentPrimary
-          : (kind == ApprovalModeKind.plan
-                ? colors.accentSecondary
-                : colors.textSecondary);
+      final isBypass = kind == ApprovalModeKind.bypass;
+      final iconColor = isBypass
+          ? bypassColor
+          : (isSelected
+                ? colors.accentPrimary
+                : (kind == ApprovalModeKind.plan
+                      ? colors.accentSecondary
+                      : colors.textSecondary));
       return _AnchoredMenuItem(
         selected: isSelected,
         onTap: () => Navigator.of(context).pop<String>(mode.id),
@@ -2049,8 +2069,8 @@ final class _ComposerBarState extends State<ComposerBar> {
                 kind: kind,
                 color: iconColor,
                 size: 15,
-                glowActive: isSelected,
-                glowIntensity: 0.85,
+                glowActive: isSelected || isBypass,
+                glowIntensity: isSelected ? 0.9 : 0.6,
               ),
             ),
             const SizedBox(width: 10),
@@ -2064,7 +2084,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.uiLabel(
-                      colors.textPrimary,
+                      isBypass && isSelected ? bypassColor : colors.textPrimary,
                       size: 12.5,
                       weight: isSelected ? FontWeight.w600 : FontWeight.w500,
                     ),
@@ -2939,12 +2959,18 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   /// Borderless animated Approval Level / Plan Workflow trigger.
   Widget _buildInlineModeControl(PolyglotColors colors) {
-    final interactive = widget.onSelectMode != null && !widget.isBusy;
+    final interactive =
+        widget.onSelectMode != null &&
+        (!widget.isBusy || widget.hasPendingPermission);
     String? matchedModeName;
-    for (final m in widget.availableModes) {
-      if (m.id == widget.currentModeId) {
-        matchedModeName = m.name;
-        break;
+    if (widget.currentModeId == SessionSnapshot.bypassPermissionsModeId) {
+      matchedModeName = SessionSnapshot.bypassPermissionsModeLabel;
+    } else {
+      for (final m in widget.availableModes) {
+        if (m.id == widget.currentModeId) {
+          matchedModeName = m.name;
+          break;
+        }
       }
     }
     final label =
@@ -2952,16 +2978,25 @@ final class _ComposerBarState extends State<ComposerBar> {
     final kind = approvalModeKindForId(widget.currentModeId);
     final isPlan =
         kind == ApprovalModeKind.plan || widget.isCollaborationPlanEnabled;
+    final isBypass = !isPlan && kind == ApprovalModeKind.bypass;
     final isElevated =
         !isPlan &&
+        !isBypass &&
         (kind == ApprovalModeKind.auto || kind == ApprovalModeKind.acceptEdits);
 
+    final bypassColor = context.isDark
+        ? const Color(0xFFF59E0B)
+        : const Color(0xFFD97706);
     final fg = isPlan
         ? colors.accentPrimary
-        : (isElevated ? colors.statusOk : colors.textSecondary);
+        : (isBypass
+              ? bypassColor
+              : (isElevated ? colors.statusOk : colors.textSecondary));
     final iconColor = isPlan
         ? colors.accentPrimary
-        : (isElevated ? colors.statusOk : colors.textMuted);
+        : (isBypass
+              ? bypassColor
+              : (isElevated ? colors.statusOk : colors.textMuted));
 
     return _GhostInlineTrigger(
       key: _modeKey,
@@ -2969,7 +3004,11 @@ final class _ComposerBarState extends State<ComposerBar> {
       tooltip: isPlan ? 'Workflow: Plan ($label)' : 'Approval level: $label',
       restingBackground: isPlan
           ? colors.bgAccentSubtle
-          : (isElevated ? colors.statusOkSubtle.withValues(alpha: 0.75) : null),
+          : (isBypass
+                ? bypassColor.withValues(alpha: context.isDark ? 0.16 : 0.12)
+                : (isElevated
+                      ? colors.statusOkSubtle.withValues(alpha: 0.75)
+                      : null)),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -2978,7 +3017,9 @@ final class _ComposerBarState extends State<ComposerBar> {
             color: iconColor,
             size: 13.5,
             glowActive: true,
-            glowIntensity: isPlan ? 1.0 : (isElevated ? 0.92 : 0.65),
+            glowIntensity: isPlan || isBypass
+                ? 1.0
+                : (isElevated ? 0.92 : 0.65),
           ),
           const SizedBox(width: 5),
           Flexible(
@@ -2991,7 +3032,9 @@ final class _ComposerBarState extends State<ComposerBar> {
                 style: PolyglotTypography.uiLabel(
                   fg,
                   size: 11.5,
-                  weight: isPlan ? FontWeight.w600 : FontWeight.w500,
+                  weight: isPlan || isBypass
+                      ? FontWeight.w600
+                      : FontWeight.w500,
                 ),
               ),
             ),
@@ -3001,7 +3044,9 @@ final class _ComposerBarState extends State<ComposerBar> {
             Icon(
               PolyglotIcons.chevronDown,
               size: 13.5,
-              color: isPlan ? colors.accentPrimary : colors.textMuted,
+              color: isPlan
+                  ? colors.accentPrimary
+                  : (isBypass ? bypassColor : colors.textMuted),
             ),
           ],
         ],
