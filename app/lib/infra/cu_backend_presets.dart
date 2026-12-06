@@ -201,18 +201,19 @@ final class ComputerUseBackendRegistry {
           name: 'CUA',
           roleLabel: 'Cross-Platform · Background & Sandboxes',
           tagline:
-              'trycua/cua Driver & MCP server for non-cursor-hijacking background execution and isolated Lume / Cua Sandbox VMs.',
+              'trycua/cua CLI & MCP server (180+ tools) for background desktop control and isolated Lume / Cua Sandbox VMs.',
           license: 'MIT',
           supportedPlatforms: <String>['windows', 'macos'],
-          binaryCandidates: <String>['cua-driver', 'cua-mcp-server', 'cua'],
+          binaryCandidates: <String>['cua', 'cua-driver', 'cua-mcp-server'],
           binaryArgsMap: <String, List<String>>{
+            'cua': <String>['mcp'],
             'cua-driver': <String>['mcp'],
             'cua-mcp-server': <String>[],
-            'cua': <String>['mcp'],
           },
-          installCommandWindows: 'irm https://cua.ai/driver/install.ps1 | iex',
-          installCommandMacOs:
-              '/bin/bash -c "\$(curl -fsSL https://cua.ai/driver/install.sh)"',
+          npxPackage: '@trycua/cua',
+          npxArgs: <String>['mcp'],
+          installCommandWindows: 'npm install -g @trycua/cua',
+          installCommandMacOs: 'npm install -g @trycua/cua',
           docsUrl: 'https://github.com/trycua/cua',
         ),
       ];
@@ -472,10 +473,77 @@ final class ComputerUseToolMapper {
     return const <String>{};
   }
 
+  static Set<String> _schemaRequired(McpToolDescriptor tool) {
+    final req = tool.inputSchema['required'];
+    if (req is List<Object?>) {
+      return req.whereType<String>().toSet();
+    }
+    return const <String>{};
+  }
+
+  /// Populates Terminator's required safety/verification defaults whenever the
+  /// discovered upstream tool schema explicitly requires them.
+  static void _fillTerminatorRequiredDefaults(
+    McpToolDescriptor tool,
+    Map<String, Object?> args, {
+    String? processName,
+  }) {
+    final req = _schemaRequired(tool);
+    if (req.contains('process') && !args.containsKey('process')) {
+      args['process'] = (processName != null && processName.trim().isNotEmpty)
+          ? processName.trim()
+          : 'explorer';
+    }
+    if (req.contains('verify_element_exists')) {
+      args.putIfAbsent('verify_element_exists', () => '');
+    }
+    if (req.contains('verify_element_not_exists')) {
+      args.putIfAbsent('verify_element_not_exists', () => '');
+    }
+    if (req.contains('highlight_before_action')) {
+      args.putIfAbsent('highlight_before_action', () => false);
+    }
+    if (req.contains('ui_diff_before_after')) {
+      args.putIfAbsent('ui_diff_before_after', () => false);
+    }
+    if (req.contains('include_tree_after_action')) {
+      args.putIfAbsent('include_tree_after_action', () => false);
+    }
+    if (req.contains('clear_before_typing')) {
+      args.putIfAbsent('clear_before_typing', () => false);
+    }
+  }
+
+  static MappedMcpToolCall? mapListWindows({
+    required ComputerUseBackendId backendId,
+    required List<McpToolDescriptor> tools,
+  }) {
+    final candidates = switch (backendId) {
+      ComputerUseBackendId.terminator => const <String>[
+        'get_applications_and_windows_list',
+      ],
+      ComputerUseBackendId.peekaboo => const <String>['list'],
+      ComputerUseBackendId.cua => const <String>['computer_window_list'],
+      _ => const <String>[
+        'cu_list_windows',
+        'get_applications_and_windows_list',
+        'computer_window_list',
+        'list_windows',
+      ],
+    };
+    final tool = _matchTool(tools, candidates);
+    if (tool == null) return null;
+    return MappedMcpToolCall(
+      toolName: tool.name,
+      arguments: const <String, Object?>{},
+    );
+  }
+
   static MappedMcpToolCall? mapInspectUiTree({
     required ComputerUseBackendId backendId,
     required List<McpToolDescriptor> tools,
     String? windowTitle,
+    String? processName,
   }) {
     final candidates = switch (backendId) {
       ComputerUseBackendId.terminator => const <String>[
@@ -485,6 +553,7 @@ final class ComputerUseToolMapper {
       ],
       ComputerUseBackendId.peekaboo => const <String>['see', 'ui_tree'],
       ComputerUseBackendId.cua => const <String>[
+        'computer_get_accessibility_tree',
         'get_accessibility_tree',
         'screen_snapshot',
         'snapshot',
@@ -493,6 +562,7 @@ final class ComputerUseToolMapper {
       _ => const <String>[
         'cu_ui_tree',
         'get_window_tree',
+        'computer_get_accessibility_tree',
         'get_accessibility_tree',
         'see',
         'snapshot',
@@ -508,22 +578,30 @@ final class ComputerUseToolMapper {
     if (trimmed != null && trimmed.isNotEmpty) {
       if (props.contains('windowTitle')) {
         args['windowTitle'] = trimmed;
-      } else if (props.contains('app')) {
-        args['app'] = trimmed;
       } else if (props.contains('title')) {
         args['title'] = trimmed;
+      } else if (props.contains('window_id')) {
+        args['window_id'] = trimmed;
+      } else if (props.contains('app')) {
+        args['app'] = trimmed;
       } else if (props.contains('process')) {
         args['process'] = trimmed;
       } else if (props.isEmpty) {
         args['windowTitle'] = trimmed;
       }
     }
+    _fillTerminatorRequiredDefaults(
+      tool,
+      args,
+      processName: processName ?? trimmed,
+    );
     return MappedMcpToolCall(toolName: tool.name, arguments: args);
   }
 
   static MappedMcpToolCall? mapScreenshot({
     required ComputerUseBackendId backendId,
     required List<McpToolDescriptor> tools,
+    String? processName,
   }) {
     final candidates = switch (backendId) {
       ComputerUseBackendId.terminator => const <String>[
@@ -532,12 +610,14 @@ final class ComputerUseToolMapper {
       ],
       ComputerUseBackendId.peekaboo => const <String>['image', 'screenshot'],
       ComputerUseBackendId.cua => const <String>[
+        'computer_screenshot',
         'screenshot',
         'capture_screenshot',
         'screen_capture',
       ],
       _ => const <String>[
         'cu_screenshot',
+        'computer_screenshot',
         'capture_screenshot',
         'screenshot',
         'image',
@@ -545,10 +625,9 @@ final class ComputerUseToolMapper {
     };
     final tool = _matchTool(tools, candidates);
     if (tool == null) return null;
-    return MappedMcpToolCall(
-      toolName: tool.name,
-      arguments: const <String, Object?>{},
-    );
+    final args = <String, Object?>{};
+    _fillTerminatorRequiredDefaults(tool, args, processName: processName);
+    return MappedMcpToolCall(toolName: tool.name, arguments: args);
   }
 
   static MappedMcpToolCall? mapClick({
@@ -557,27 +636,51 @@ final class ComputerUseToolMapper {
     int? x,
     int? y,
     String? elementId,
+    String? processName,
     String button = 'left',
     bool doubleClick = false,
   }) {
     final hasElement = elementId != null && elementId.trim().isNotEmpty;
     final candidates = switch (backendId) {
-      ComputerUseBackendId.terminator => hasElement
-          ? const <String>['click_element', 'mouse_click', 'click']
-          : const <String>['mouse_click', 'click_element', 'click'],
-      ComputerUseBackendId.peekaboo => const <String>['click'],
-      ComputerUseBackendId.cua => const <String>[
-        'click',
-        'left_click',
+      ComputerUseBackendId.terminator => const <String>[
         'click_element',
+        'mouse_click',
+        'click',
       ],
-      _ => const <String>['cu_click', 'click_element', 'mouse_click', 'click'],
+      ComputerUseBackendId.peekaboo => const <String>['click'],
+      ComputerUseBackendId.cua => hasElement
+          ? const <String>[
+              'computer_accessibility_act',
+              'computer_click',
+              'click',
+            ]
+          : (doubleClick
+                ? const <String>[
+                    'computer_double_click',
+                    'computer_click',
+                    'click',
+                  ]
+                : const <String>['computer_click', 'click', 'left_click']),
+      _ => const <String>[
+        'cu_click',
+        'computer_click',
+        'click_element',
+        'mouse_click',
+        'click',
+      ],
     };
     final tool = _matchTool(tools, candidates);
     if (tool == null) return null;
 
     final props = _schemaProps(tool);
     final args = <String, Object?>{};
+    if (tool.name == 'computer_accessibility_act' && hasElement) {
+      args['element_id'] = elementId.trim();
+      args['action'] = doubleClick
+          ? 'double_click'
+          : (button == 'right' ? 'right_click' : 'click');
+      return MappedMcpToolCall(toolName: tool.name, arguments: args);
+    }
     if (hasElement) {
       final cleanId = elementId.trim();
       if (props.contains('selector')) {
@@ -598,16 +701,23 @@ final class ComputerUseToolMapper {
         args['y'] = y;
       }
     }
-    if (button != 'left' && (props.isEmpty || props.contains('button'))) {
-      args['button'] = button;
-    }
-    if (doubleClick) {
-      if (props.contains('double')) {
-        args['double'] = true;
-      } else if (props.isEmpty || props.contains('doubleClick')) {
-        args['doubleClick'] = true;
+    if (props.contains('click_type')) {
+      args['click_type'] = doubleClick
+          ? 'double'
+          : (button == 'right' ? 'right' : 'left');
+    } else {
+      if (button != 'left' && (props.isEmpty || props.contains('button'))) {
+        args['button'] = button;
+      }
+      if (doubleClick && tool.name != 'computer_double_click') {
+        if (props.contains('double')) {
+          args['double'] = true;
+        } else if (props.isEmpty || props.contains('doubleClick')) {
+          args['doubleClick'] = true;
+        }
       }
     }
+    _fillTerminatorRequiredDefaults(tool, args, processName: processName);
     return MappedMcpToolCall(toolName: tool.name, arguments: args);
   }
 
@@ -618,6 +728,7 @@ final class ComputerUseToolMapper {
     required int fromY,
     required int toX,
     required int toY,
+    String? processName,
   }) {
     final candidates = switch (backendId) {
       ComputerUseBackendId.terminator => const <String>[
@@ -626,33 +737,32 @@ final class ComputerUseToolMapper {
         'drag',
       ],
       ComputerUseBackendId.peekaboo => const <String>['drag'],
-      ComputerUseBackendId.cua => const <String>['drag', 'mouse_drag'],
-      _ => const <String>['cu_drag', 'mouse_drag', 'drag'],
+      ComputerUseBackendId.cua => const <String>[
+        'computer_drag',
+        'drag',
+        'mouse_drag',
+      ],
+      _ => const <String>['cu_drag', 'computer_drag', 'mouse_drag', 'drag'],
     };
     final tool = _matchTool(tools, candidates);
     if (tool == null) return null;
 
     final props = _schemaProps(tool);
-    if (props.contains('start_x')) {
-      return MappedMcpToolCall(
-        toolName: tool.name,
-        arguments: <String, Object?>{
-          'start_x': fromX,
-          'start_y': fromY,
-          'end_x': toX,
-          'end_y': toY,
-        },
-      );
-    }
-    return MappedMcpToolCall(
-      toolName: tool.name,
-      arguments: <String, Object?>{
-        'fromX': fromX,
-        'fromY': fromY,
-        'toX': toX,
-        'toY': toY,
-      },
-    );
+    final args = props.contains('start_x')
+        ? <String, Object?>{
+            'start_x': fromX,
+            'start_y': fromY,
+            'end_x': toX,
+            'end_y': toY,
+          }
+        : <String, Object?>{
+            'fromX': fromX,
+            'fromY': fromY,
+            'toX': toX,
+            'toY': toY,
+          };
+    _fillTerminatorRequiredDefaults(tool, args, processName: processName);
+    return MappedMcpToolCall(toolName: tool.name, arguments: args);
   }
 
   static MappedMcpToolCall? mapTypeText({
@@ -660,18 +770,40 @@ final class ComputerUseToolMapper {
     required List<McpToolDescriptor> tools,
     required String text,
     String? elementId,
+    String? processName,
   }) {
     final hasElement = elementId != null && elementId.trim().isNotEmpty;
     final candidates = switch (backendId) {
-      ComputerUseBackendId.terminator => hasElement
-          ? const <String>['type_into_element', 'type_text', 'type']
-          : const <String>['type_text', 'type_into_element', 'type'],
+      ComputerUseBackendId.terminator => const <String>[
+        'type_into_element',
+        'type_text',
+        'type',
+      ],
       ComputerUseBackendId.peekaboo => const <String>['type'],
-      ComputerUseBackendId.cua => const <String>['type', 'type_text'],
-      _ => const <String>['cu_type', 'type_into_element', 'type_text', 'type'],
+      ComputerUseBackendId.cua => hasElement
+          ? const <String>['computer_accessibility_act', 'computer_type']
+          : const <String>['computer_type', 'type_text', 'type'],
+      _ => const <String>[
+        'cu_type',
+        'computer_type',
+        'type_into_element',
+        'type_text',
+        'type',
+      ],
     };
     final tool = _matchTool(tools, candidates);
     if (tool == null) return null;
+
+    if (tool.name == 'computer_accessibility_act' && hasElement) {
+      return MappedMcpToolCall(
+        toolName: tool.name,
+        arguments: <String, Object?>{
+          'element_id': elementId.trim(),
+          'action': 'set_value',
+          'value': text,
+        },
+      );
+    }
 
     final props = _schemaProps(tool);
     final args = <String, Object?>{
@@ -687,6 +819,7 @@ final class ComputerUseToolMapper {
         args['elementId'] = cleanId;
       }
     }
+    _fillTerminatorRequiredDefaults(tool, args, processName: processName);
     return MappedMcpToolCall(toolName: tool.name, arguments: args);
   }
 
@@ -694,20 +827,30 @@ final class ComputerUseToolMapper {
     required ComputerUseBackendId backendId,
     required List<McpToolDescriptor> tools,
     required String keys,
+    String? processName,
   }) {
     final candidates = switch (backendId) {
       ComputerUseBackendId.terminator => const <String>[
-        'press_key',
         'press_key_global',
+        'press_key',
         'hotkey',
       ],
       ComputerUseBackendId.peekaboo => const <String>['hotkey', 'press'],
       ComputerUseBackendId.cua => const <String>[
+        'computer_hotkey',
+        'computer_key',
         'hotkey',
         'key',
-        'press_key',
       ],
-      _ => const <String>['cu_hotkey', 'hotkey', 'press_key', 'press', 'key'],
+      _ => const <String>[
+        'cu_hotkey',
+        'computer_hotkey',
+        'press_key_global',
+        'hotkey',
+        'press_key',
+        'press',
+        'key',
+      ],
     };
     final tool = _matchTool(tools, candidates);
     if (tool == null) return null;
@@ -719,6 +862,7 @@ final class ComputerUseToolMapper {
     } else {
       args['keys'] = keys;
     }
+    _fillTerminatorRequiredDefaults(tool, args, processName: processName);
     return MappedMcpToolCall(toolName: tool.name, arguments: args);
   }
 
@@ -729,8 +873,23 @@ final class ComputerUseToolMapper {
     int deltaX = 0,
     int? x,
     int? y,
+    String? processName,
   }) {
-    final tool = _matchTool(tools, const <String>['cu_scroll', 'scroll']);
+    final candidates = switch (backendId) {
+      ComputerUseBackendId.terminator => const <String>[
+        'scroll_element',
+        'scroll',
+      ],
+      ComputerUseBackendId.peekaboo => const <String>['scroll'],
+      ComputerUseBackendId.cua => const <String>['computer_scroll', 'scroll'],
+      _ => const <String>[
+        'cu_scroll',
+        'computer_scroll',
+        'scroll_element',
+        'scroll',
+      ],
+    };
+    final tool = _matchTool(tools, candidates);
     if (tool == null) return null;
 
     final props = _schemaProps(tool);
@@ -747,10 +906,11 @@ final class ComputerUseToolMapper {
       args['deltaY'] = deltaY;
       if (deltaX != 0) args['deltaX'] = deltaX;
     }
-    if (x != null && y != null) {
+    if (x != null && y != null && props.contains('x') && props.contains('y')) {
       args['x'] = x;
       args['y'] = y;
     }
+    _fillTerminatorRequiredDefaults(tool, args, processName: processName);
     return MappedMcpToolCall(toolName: tool.name, arguments: args);
   }
 
@@ -768,8 +928,18 @@ final class ComputerUseToolMapper {
         'open_application',
       ],
       ComputerUseBackendId.peekaboo => const <String>['window', 'focus'],
-      ComputerUseBackendId.cua => const <String>['focus_window', 'focus'],
-      _ => const <String>['cu_focus_window', 'focus_window', 'focus'],
+      ComputerUseBackendId.cua => const <String>[
+        'computer_window_focus',
+        'focus_window',
+        'focus',
+      ],
+      _ => const <String>[
+        'cu_focus_window',
+        'computer_window_focus',
+        'activate_element',
+        'focus_window',
+        'focus',
+      ],
     };
     final tool = _matchTool(tools, candidates);
     if (tool == null) return null;
@@ -779,7 +949,9 @@ final class ComputerUseToolMapper {
     final title = windowTitle?.trim();
     final proc = processName?.trim();
     if (title != null && title.isNotEmpty) {
-      if (props.contains('windowTitle')) {
+      if (props.contains('window_id')) {
+        args['window_id'] = title;
+      } else if (props.contains('windowTitle')) {
         args['windowTitle'] = title;
       } else if (props.contains('title')) {
         args['title'] = title;
@@ -790,17 +962,22 @@ final class ComputerUseToolMapper {
       }
     }
     if (proc != null && proc.isNotEmpty) {
-      if (props.contains('processName')) {
+      if (props.contains('process')) {
+        args['process'] = proc;
+      } else if (props.contains('processName')) {
         args['processName'] = proc;
       } else if (props.contains('app') && !args.containsKey('app')) {
         args['app'] = proc;
-      } else {
-        args['processName'] = proc;
       }
     }
     if (pid != null && (props.isEmpty || props.contains('pid'))) {
       args['pid'] = pid;
     }
+    _fillTerminatorRequiredDefaults(
+      tool,
+      args,
+      processName: proc ?? title,
+    );
     return MappedMcpToolCall(toolName: tool.name, arguments: args);
   }
 }

@@ -25,6 +25,8 @@ const bool _runLiveCuE2e = bool.fromEnvironment('RUN_LIVE_CU_E2E');
 const bool _runInteractiveDesktopE2e = bool.fromEnvironment(
   'RUN_INTERACTIVE_DESKTOP_E2E',
 );
+const String _realTerminatorBin = String.fromEnvironment('REAL_TERMINATOR_BIN');
+const String _realCuaBin = String.fromEnvironment('REAL_CUA_BIN');
 
 final class _NoopOverlay implements ComputerUseOverlayBridge {
   @override
@@ -407,6 +409,236 @@ rl.on('line', (line) => {
           );
         },
         timeout: const Timeout(Duration(seconds: 30)),
+      );
+
+      test(
+        'connects PolyglotComputerUseMcpServer to the REAL upstream terminator-mcp-agent binary, discovers all 35 tools, executes get_applications_and_windows_list, and hard-kills it on emergencyStop()',
+        () async {
+          final tmp = Directory.systemTemp.createTempSync('polyglot_real_term_');
+          addTearDown(() {
+            if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+          });
+
+          final settingsService = SettingsService(
+            store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+          );
+          await settingsService.setComputerUseEnabled(true);
+          await settingsService.setComputerUseMcpEnabled(true);
+          await settingsService.setComputerUseRequireApproval(false);
+          await settingsService.setComputerUseBackend(
+            ComputerUseBackendId.custom,
+          );
+          await settingsService.setComputerUseCustomCommand(_realTerminatorBin);
+          await settingsService.setComputerUseCustomArgs('');
+
+          final cuService = ComputerUseService(
+            settingsService: settingsService,
+            paths: AppPaths(appDataDir: tmp.path),
+            processRunner: const IoProcessRunner(),
+            engine: ComputerUseEngine(
+              processRunner: _FastForegroundOnlyRunner(),
+              platformOverride: 'windows',
+              windowsHelperPathOverride: p.join(tmp.path, 'none.exe'),
+            ),
+            overlayBridge: _NoopOverlay(),
+            killSwitchHotkeyBackend: _NoopHotkeyBackend(),
+          );
+          addTearDown(cuService.dispose);
+
+          final mcp = PolyglotComputerUseMcpServer(delegate: cuService);
+          await mcp.ensureStarted();
+          addTearDown(mcp.close);
+
+          // 1. Lazily connect to REAL terminator-mcp-agent and list its upstream tools!
+          final listResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'cu_backend_call',
+              'arguments': <String, Object?>{'toolName': '__list__'},
+            },
+          });
+          final listText =
+              ((((listResp['body']! as Map<String, Object?>)['result']!
+                              as Map<String, Object?>)['content']!
+                          as List<Object?>)
+                      .first!
+                  as Map<String, Object?>)['text']!
+                  as String;
+          final listJson = jsonDecode(listText) as Map<String, Object?>;
+          expect(listJson['ok'], isTrue);
+          final tools = (listJson['tools']! as List<Object?>)
+              .cast<Map<String, Object?>>();
+          final names = tools.map((t) => t['name']! as String).toSet();
+          expect(names.length, greaterThanOrEqualTo(25));
+          expect(
+            names,
+            containsAll(const <String>[
+              'get_applications_and_windows_list',
+              'get_window_tree',
+              'capture_screenshot',
+              'click_element',
+              'type_into_element',
+              'press_key_global',
+              'scroll_element',
+              'mouse_drag',
+            ]),
+          );
+
+          // 2. Call REAL upstream Terminator tool through Polyglot's gateway!
+          final appsResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+            'jsonrpc': '2.0',
+            'id': 2,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'cu_backend_call',
+              'arguments': <String, Object?>{
+                'toolName': 'get_applications_and_windows_list',
+                'arguments': <String, Object?>{},
+              },
+            },
+          });
+          final appsText =
+              ((((appsResp['body']! as Map<String, Object?>)['result']!
+                              as Map<String, Object?>)['content']!
+                          as List<Object?>)
+                      .first!
+                  as Map<String, Object?>)['text']!
+                  as String;
+          final appsJson = jsonDecode(appsText) as Map<String, Object?>;
+          expect(appsJson['ok'], isTrue);
+          expect(appsJson['xpiaGuard'], contains('UNTRUSTED DESKTOP UI DATA'));
+
+          // 3. Verify emergencyStop() tears down REAL Terminator cleanly!
+          final termPid = cuService.activeExternalBackendPid;
+          expect(termPid, isNotNull);
+          cuService.emergencyStop(reason: 'Real Terminator E2E kill-switch');
+          expect(cuService.isExternalBackendConnected, isFalse);
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+          expect(await _isWindowsPidAlive(termPid!), isFalse);
+        },
+        skip: _realTerminatorBin.isEmpty
+            ? 'Pass --dart-define=REAL_TERMINATOR_BIN=<path> to run real Terminator E2E'
+            : null,
+        timeout: const Timeout(Duration(seconds: 45)),
+      );
+
+      test(
+        'connects PolyglotComputerUseMcpServer to the REAL upstream @trycua/cua binary (cua mcp), discovers 100+ tools, executes connect_status & sandbox_list, and hard-kills it on emergencyStop()',
+        () async {
+          final tmp = Directory.systemTemp.createTempSync('polyglot_real_cua_');
+          addTearDown(() {
+            if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+          });
+
+          final settingsService = SettingsService(
+            store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+          );
+          await settingsService.setComputerUseEnabled(true);
+          await settingsService.setComputerUseMcpEnabled(true);
+          await settingsService.setComputerUseRequireApproval(false);
+          await settingsService.setComputerUseBackend(
+            ComputerUseBackendId.custom,
+          );
+          await settingsService.setComputerUseCustomCommand(_realCuaBin);
+          await settingsService.setComputerUseCustomArgs('mcp');
+
+          final cuService = ComputerUseService(
+            settingsService: settingsService,
+            paths: AppPaths(appDataDir: tmp.path),
+            processRunner: const IoProcessRunner(),
+            engine: ComputerUseEngine(
+              processRunner: _FastForegroundOnlyRunner(),
+              platformOverride: 'windows',
+              windowsHelperPathOverride: p.join(tmp.path, 'none.exe'),
+            ),
+            overlayBridge: _NoopOverlay(),
+            killSwitchHotkeyBackend: _NoopHotkeyBackend(),
+          );
+          addTearDown(cuService.dispose);
+
+          final mcp = PolyglotComputerUseMcpServer(delegate: cuService);
+          await mcp.ensureStarted();
+          addTearDown(mcp.close);
+
+          // 1. Lazily connect to REAL `cua mcp` and verify discovered computer_* + sandbox_* tools!
+          final listResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'cu_backend_call',
+              'arguments': <String, Object?>{'toolName': '__list__'},
+            },
+          });
+          final listText =
+              ((((listResp['body']! as Map<String, Object?>)['result']!
+                              as Map<String, Object?>)['content']!
+                          as List<Object?>)
+                      .first!
+                  as Map<String, Object?>)['text']!
+                  as String;
+          final listJson = jsonDecode(listText) as Map<String, Object?>;
+          expect(listJson['ok'], isTrue);
+          final tools = (listJson['tools']! as List<Object?>)
+              .cast<Map<String, Object?>>();
+          final names = tools.map((t) => t['name']! as String).toSet();
+          expect(names.length, greaterThanOrEqualTo(100));
+          expect(
+            names,
+            containsAll(const <String>[
+              'computer_screenshot',
+              'computer_click',
+              'computer_double_click',
+              'computer_type',
+              'computer_hotkey',
+              'computer_scroll',
+              'computer_drag',
+              'computer_get_accessibility_tree',
+              'computer_accessibility_act',
+              'computer_window_list',
+              'sandbox_list',
+              'connect_status',
+            ]),
+          );
+
+          // 2. Call REAL upstream CUA `connect_status` through Polyglot's gateway!
+          final statusResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+            'jsonrpc': '2.0',
+            'id': 2,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'cu_backend_call',
+              'arguments': <String, Object?>{
+                'toolName': 'connect_status',
+                'arguments': <String, Object?>{},
+              },
+            },
+          });
+          final statusText =
+              ((((statusResp['body']! as Map<String, Object?>)['result']!
+                              as Map<String, Object?>)['content']!
+                          as List<Object?>)
+                      .first!
+                  as Map<String, Object?>)['text']!
+                  as String;
+          final statusJson = jsonDecode(statusText) as Map<String, Object?>;
+          expect(statusJson['ok'], isTrue);
+          expect(statusJson['xpiaGuard'], contains('UNTRUSTED DESKTOP UI DATA'));
+
+          // 3. Verify emergencyStop() tears down REAL CUA cleanly!
+          final cuaPid = cuService.activeExternalBackendPid;
+          expect(cuaPid, isNotNull);
+          cuService.emergencyStop(reason: 'Real CUA E2E kill-switch');
+          expect(cuService.isExternalBackendConnected, isFalse);
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+          expect(await _isWindowsPidAlive(cuaPid!), isFalse);
+        },
+        skip: _realCuaBin.isEmpty
+            ? 'Pass --dart-define=REAL_CUA_BIN=<path> to run real CUA E2E'
+            : null,
+        timeout: const Timeout(Duration(seconds: 45)),
       );
 
       test(

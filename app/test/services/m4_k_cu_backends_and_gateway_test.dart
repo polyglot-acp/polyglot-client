@@ -417,12 +417,45 @@ void main() {
         });
 
         const cuaTools = <McpToolDescriptor>[
-          McpToolDescriptor(name: 'get_accessibility_tree'),
-          McpToolDescriptor(name: 'screenshot'),
+          McpToolDescriptor(name: 'computer_get_accessibility_tree'),
+          McpToolDescriptor(name: 'computer_screenshot'),
           McpToolDescriptor(
-            name: 'key',
+            name: 'computer_click',
             inputSchema: <String, Object?>{
-              'properties': <String, Object?>{'key': <String, Object?>{}},
+              'required': <String>['x', 'y'],
+              'properties': <String, Object?>{
+                'x': <String, Object?>{'type': 'integer'},
+                'y': <String, Object?>{'type': 'integer'},
+                'button': <String, Object?>{'type': 'string'},
+              },
+            },
+          ),
+          McpToolDescriptor(
+            name: 'computer_double_click',
+            inputSchema: <String, Object?>{
+              'required': <String>['x', 'y'],
+              'properties': <String, Object?>{
+                'x': <String, Object?>{'type': 'integer'},
+                'y': <String, Object?>{'type': 'integer'},
+              },
+            },
+          ),
+          McpToolDescriptor(
+            name: 'computer_accessibility_act',
+            inputSchema: <String, Object?>{
+              'required': <String>['element_id'],
+              'properties': <String, Object?>{
+                'element_id': <String, Object?>{'type': 'string'},
+                'action': <String, Object?>{'type': 'string'},
+                'value': <String, Object?>{'type': 'string'},
+              },
+            },
+          ),
+          McpToolDescriptor(
+            name: 'computer_hotkey',
+            inputSchema: <String, Object?>{
+              'required': <String>['keys'],
+              'properties': <String, Object?>{'keys': <String, Object?>{}},
             },
           ),
         ];
@@ -431,8 +464,98 @@ void main() {
           tools: cuaTools,
           keys: 'Ctrl+S',
         );
-        expect(cKey?.toolName, 'key');
-        expect(cKey?.arguments, const <String, Object?>{'key': 'Ctrl+S'});
+        expect(cKey?.toolName, 'computer_hotkey');
+        expect(cKey?.arguments, const <String, Object?>{'keys': 'Ctrl+S'});
+
+        final cElemClick = ComputerUseToolMapper.mapClick(
+          backendId: ComputerUseBackendId.cua,
+          tools: cuaTools,
+          elementId: 'ax_42',
+          doubleClick: true,
+        );
+        expect(cElemClick?.toolName, 'computer_accessibility_act');
+        expect(cElemClick?.arguments, const <String, Object?>{
+          'element_id': 'ax_42',
+          'action': 'double_click',
+        });
+
+        final cDblClick = ComputerUseToolMapper.mapClick(
+          backendId: ComputerUseBackendId.cua,
+          tools: cuaTools,
+          x: 120,
+          y: 240,
+          doubleClick: true,
+        );
+        expect(cDblClick?.toolName, 'computer_double_click');
+        expect(cDblClick?.arguments, const <String, Object?>{'x': 120, 'y': 240});
+
+        // Verified real terminator-mcp-agent@0.24.28 required schema defaults!
+        const terminatorTools = <McpToolDescriptor>[
+          McpToolDescriptor(
+            name: 'click_element',
+            inputSchema: <String, Object?>{
+              'required': <String>[
+                'verify_element_exists',
+                'verify_element_not_exists',
+                'highlight_before_action',
+                'ui_diff_before_after',
+              ],
+              'properties': <String, Object?>{
+                'process': <String, Object?>{'type': 'string'},
+                'selector': <String, Object?>{'type': 'string'},
+                'x': <String, Object?>{'type': 'number'},
+                'y': <String, Object?>{'type': 'number'},
+                'click_type': <String, Object?>{'default': 'left'},
+                'verify_element_exists': <String, Object?>{'type': 'string'},
+                'verify_element_not_exists': <String, Object?>{'type': 'string'},
+                'highlight_before_action': <String, Object?>{'type': 'boolean'},
+                'ui_diff_before_after': <String, Object?>{'type': 'boolean'},
+              },
+            },
+          ),
+          McpToolDescriptor(
+            name: 'scroll_element',
+            inputSchema: <String, Object?>{
+              'required': <String>[
+                'process',
+                'verify_element_exists',
+                'verify_element_not_exists',
+                'highlight_before_action',
+                'ui_diff_before_after',
+              ],
+              'properties': <String, Object?>{
+                'direction': <String, Object?>{'type': 'string'},
+                'amount': <String, Object?>{'type': 'number'},
+                'process': <String, Object?>{'type': 'string'},
+              },
+            },
+          ),
+        ];
+        final tClick = ComputerUseToolMapper.mapClick(
+          backendId: ComputerUseBackendId.terminator,
+          tools: terminatorTools,
+          x: 50,
+          y: 80,
+          button: 'right',
+          processName: 'notepad',
+        );
+        expect(tClick?.toolName, 'click_element');
+        expect(tClick?.arguments['click_type'], 'right');
+        expect(tClick?.arguments['verify_element_exists'], '');
+        expect(tClick?.arguments['verify_element_not_exists'], '');
+        expect(tClick?.arguments['highlight_before_action'], isFalse);
+        expect(tClick?.arguments['ui_diff_before_after'], isFalse);
+
+        final tScroll = ComputerUseToolMapper.mapScroll(
+          backendId: ComputerUseBackendId.terminator,
+          tools: terminatorTools,
+          deltaY: 4,
+          processName: 'notepad',
+        );
+        expect(tScroll?.toolName, 'scroll_element');
+        expect(tScroll?.arguments['direction'], 'down');
+        expect(tScroll?.arguments['amount'], 4);
+        expect(tScroll?.arguments['process'], 'notepad');
       },
     );
   });

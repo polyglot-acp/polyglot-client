@@ -699,6 +699,7 @@ final class ComputerUseService extends ChangeNotifier
           backendId: _proxyLaunchSpec!.backendId,
           tools: proxy.discoveredTools,
           windowTitle: windowTitle,
+          processName: policy.foreground?.processName,
         );
         if (mapped != null) {
           final resp = await proxy.callTool(mapped.toolName, mapped.arguments);
@@ -752,6 +753,7 @@ final class ComputerUseService extends ChangeNotifier
         final mapped = ComputerUseToolMapper.mapScreenshot(
           backendId: _proxyLaunchSpec!.backendId,
           tools: proxy.discoveredTools,
+          processName: policy.foreground?.processName,
         );
         if (mapped != null) {
           final resp = await proxy.callTool(mapped.toolName, mapped.arguments);
@@ -863,6 +865,7 @@ final class ComputerUseService extends ChangeNotifier
             x: x,
             y: y,
             elementId: elementId,
+            processName: policy.foreground?.processName,
             button: button,
             doubleClick: doubleClick,
           );
@@ -967,6 +970,7 @@ final class ComputerUseService extends ChangeNotifier
             fromY: fromY,
             toX: toX,
             toY: toY,
+            processName: policy.foreground?.processName,
           );
           if (mapped != null) {
             final resp = await proxy.callTool(
@@ -1046,6 +1050,7 @@ final class ComputerUseService extends ChangeNotifier
             tools: proxy.discoveredTools,
             text: text,
             elementId: elementId,
+            processName: policy.foreground?.processName,
           );
           if (mapped != null) {
             final resp = await proxy.callTool(
@@ -1104,6 +1109,7 @@ final class ComputerUseService extends ChangeNotifier
           backendId: _proxyLaunchSpec!.backendId,
           tools: proxy.discoveredTools,
           keys: keys,
+          processName: policy.foreground?.processName,
         );
         if (mapped != null) {
           final resp = await proxy.callTool(mapped.toolName, mapped.arguments);
@@ -1179,6 +1185,7 @@ final class ComputerUseService extends ChangeNotifier
           deltaX: deltaX,
           x: x,
           y: y,
+          processName: policy.foreground?.processName,
         );
         if (mapped != null) {
           final resp = await proxy.callTool(mapped.toolName, mapped.arguments);
