@@ -64,6 +64,10 @@ abstract base class WebChipSiteActionProvider {
   /// Returns up to 3 concise contextual hot-path actions for [uri], or `null`
   /// if this provider does not handle [uri].
   List<WebChipQuickAction>? actionsFor(Uri uri, {String? title});
+
+  /// Returns up to 3 concise contextual hot-path actions for [uri] assuming its
+  /// host was already matched via a user-configured self-hosted preset alias.
+  List<WebChipQuickAction>? actionsForAliased(Uri uri, {String? title}) => null;
 }
 
 /// Priority-ordered registry resolving per-site hot-path actions for
@@ -124,7 +128,27 @@ final class WebChipSiteActionsRegistry {
   }
 
   /// Resolves up to 3 concise contextual hot-path actions for [uri].
-  List<WebChipQuickAction> resolve(Uri uri, {String? title}) {
+  ///
+  /// When [presetId] matches a registered site action provider (e.g. from a
+  /// user-configured self-hosted GitLab/GitHub/Jira host alias), that provider
+  /// is tried first with `forceMatch: true`.
+  List<WebChipQuickAction> resolve(
+    Uri uri, {
+    String? title,
+    String? presetId,
+  }) {
+    final normalizedPreset = presetId?.trim().toLowerCase();
+    if (normalizedPreset != null && normalizedPreset.isNotEmpty) {
+      for (final provider in _providers) {
+        if (provider.id == normalizedPreset) {
+          final matched = provider.actionsForAliased(uri, title: title);
+          if (matched != null && matched.isNotEmpty) {
+            return List<WebChipQuickAction>.unmodifiable(matched.take(3));
+          }
+          break;
+        }
+      }
+    }
     for (final provider in _providers) {
       final matched = provider.actionsFor(uri, title: title);
       if (matched != null && matched.isNotEmpty) {
@@ -158,6 +182,14 @@ final class WebChipSiteActionsRegistry {
 String _normHost(Uri uri) =>
     uri.host.trim().toLowerCase().replaceFirst(RegExp(r'^www\.'), '');
 
+String _originOf(Uri uri) {
+  final scheme = uri.scheme.toLowerCase();
+  if ((scheme == 'http' || scheme == 'https') && uri.host.isNotEmpty) {
+    return uri.origin;
+  }
+  return '${uri.scheme}://${uri.host}';
+}
+
 List<String> _segs(Uri uri) =>
     uri.pathSegments.where((s) => s.isNotEmpty).toList(growable: false);
 
@@ -176,13 +208,26 @@ final class GitHubSiteActions extends WebChipSiteActionProvider {
   @override
   List<WebChipQuickAction>? actionsFor(Uri uri, {String? title}) {
     if (_normHost(uri) != 'github.com') return null;
+    return _buildActions(uri, title: title);
+  }
+
+  @override
+  List<WebChipQuickAction>? actionsForAliased(Uri uri, {String? title}) =>
+      _buildActions(uri, title: title);
+
+  List<WebChipQuickAction>? _buildActions(Uri uri, {String? title}) {
+    final host = _normHost(uri);
     final segs = _segs(uri);
     if (segs.length < 2) return null;
-    final base = 'https://github.com/${segs[0]}/${segs[1]}';
+    final isDotCom = host == 'github.com';
+    final base = '${_originOf(uri)}/${segs[0]}/${segs[1]}';
 
     // Pull Request
     if (segs.length >= 4 && segs[2] == 'pull' && _isDigits(segs[3])) {
       final pr = segs[3];
+      final checkoutCmd = isDotCom
+          ? 'gh pr checkout $pr'
+          : 'gh pr checkout $base/pull/$pr';
       return [
         WebChipQuickAction(
           id: 'gh_pr_files',
@@ -203,10 +248,10 @@ final class GitHubSiteActions extends WebChipSiteActionProvider {
         WebChipQuickAction(
           id: 'gh_pr_checkout',
           label: 'Checkout',
-          tooltip: 'Copy `gh pr checkout $pr`',
+          tooltip: 'Copy `$checkoutCmd`',
           kind: WebChipActionKind.copyText,
           icon: WebChipActionIcon.terminal,
-          payload: 'gh pr checkout $pr',
+          payload: checkoutCmd,
         ),
       ];
     }
@@ -268,7 +313,9 @@ final class GitHubSiteActions extends WebChipSiteActionProvider {
           tooltip: 'Open raw file contents',
           kind: WebChipActionKind.openUrl,
           icon: WebChipActionIcon.docs,
-          payload: 'https://raw.githubusercontent.com/${segs[0]}/${segs[1]}/$rest',
+          payload: isDotCom
+              ? 'https://raw.githubusercontent.com/${segs[0]}/${segs[1]}/$rest'
+              : '$base/raw/$rest',
         ),
       ];
     }
@@ -342,22 +389,60 @@ final class GitLabSiteActions extends WebChipSiteActionProvider {
   @override
   int get priority => 80;
 
+  static const Set<String> _legacySections = <String>{
+    'merge_requests',
+    'issues',
+    'commit',
+    'blob',
+    'tree',
+    'pipelines',
+  };
+
   @override
   List<WebChipQuickAction>? actionsFor(Uri uri, {String? title}) {
     final host = _normHost(uri);
-    if (host != 'gitlab.com' && !host.startsWith('gitlab.')) return null;
+    if (host != 'gitlab.com' && !host.startsWith('gitlab.')) {
+      return null;
+    }
+    return _buildActions(uri, title: title);
+  }
+
+  @override
+  List<WebChipQuickAction>? actionsForAliased(Uri uri, {String? title}) =>
+      _buildActions(uri, title: title);
+
+  List<WebChipQuickAction>? _buildActions(Uri uri, {String? title}) {
     final segs = _segs(uri);
     if (segs.length < 2) return null;
 
     final dashIdx = segs.indexOf('-');
-    final projectSegs = dashIdx >= 2 ? segs.sublist(0, dashIdx) : segs.take(2).toList();
-    final base = '${uri.scheme}://${uri.host}/${projectSegs.join('/')}';
+    late final List<String> projectSegs;
+    String? section;
+    String? target;
+    if (dashIdx >= 2) {
+      projectSegs = segs.sublist(0, dashIdx);
+      if (dashIdx + 1 < segs.length) section = segs[dashIdx + 1];
+      if (dashIdx + 2 < segs.length) target = segs[dashIdx + 2];
+    } else {
+      var legacyIdx = -1;
+      for (var i = 2; i < segs.length; i++) {
+        if (_legacySections.contains(segs[i])) {
+          legacyIdx = i;
+          break;
+        }
+      }
+      if (legacyIdx >= 2) {
+        projectSegs = segs.sublist(0, legacyIdx);
+        section = segs[legacyIdx];
+        if (legacyIdx + 1 < segs.length) target = segs[legacyIdx + 1];
+      } else {
+        projectSegs = segs;
+      }
+    }
+    final base = '${_originOf(uri)}/${projectSegs.join('/')}';
 
-    if (dashIdx >= 2 &&
-        dashIdx + 2 < segs.length &&
-        segs[dashIdx + 1] == 'merge_requests' &&
-        _isDigits(segs[dashIdx + 2])) {
-      final mr = segs[dashIdx + 2];
+    if (section == 'merge_requests' && target != null && _isDigits(target)) {
+      final mr = target;
       return [
         WebChipQuickAction(
           id: 'gl_mr_diffs',
@@ -422,17 +507,35 @@ final class BitbucketSiteActions extends WebChipSiteActionProvider {
   @override
   List<WebChipQuickAction>? actionsFor(Uri uri, {String? title}) {
     if (_normHost(uri) != 'bitbucket.org') return null;
+    return _buildActions(uri, title: title);
+  }
+
+  @override
+  List<WebChipQuickAction>? actionsForAliased(Uri uri, {String? title}) =>
+      _buildActions(uri, title: title);
+
+  List<WebChipQuickAction>? _buildActions(Uri uri, {String? title}) {
     final segs = _segs(uri);
     if (segs.length < 2) return null;
-    final base = 'https://bitbucket.org/${segs[0]}/${segs[1]}';
-    if (segs.length >= 4 && segs[2] == 'pull-requests' && _isDigits(segs[3])) {
+    final origin = _originOf(uri);
+
+    // Bitbucket Server / Data Center: /projects/<KEY>/repos/<slug>/...
+    final isServer =
+        segs.length >= 4 && segs[0] == 'projects' && segs[2] == 'repos';
+    final base = isServer
+        ? '$origin/projects/${segs[1]}/repos/${segs[3]}'
+        : '$origin/${segs[0]}/${segs[1]}';
+    final sectionIdx = isServer ? 4 : 2;
+    if (segs.length >= sectionIdx + 2 &&
+        segs[sectionIdx] == 'pull-requests' &&
+        _isDigits(segs[sectionIdx + 1])) {
       return [
         WebChipQuickAction(
           id: 'bb_pr_diff',
           label: 'Diff',
           kind: WebChipActionKind.openUrl,
           icon: WebChipActionIcon.diff,
-          payload: '$base/pull-requests/${segs[3]}/diff',
+          payload: '$base/pull-requests/${segs[sectionIdx + 1]}/diff',
         ),
         WebChipQuickAction(
           id: 'bb_pipes',
@@ -483,9 +586,17 @@ final class CodebergSiteActions extends WebChipSiteActionProvider {
   @override
   List<WebChipQuickAction>? actionsFor(Uri uri, {String? title}) {
     if (_normHost(uri) != 'codeberg.org') return null;
+    return _buildActions(uri, title: title);
+  }
+
+  @override
+  List<WebChipQuickAction>? actionsForAliased(Uri uri, {String? title}) =>
+      _buildActions(uri, title: title);
+
+  List<WebChipQuickAction>? _buildActions(Uri uri, {String? title}) {
     final segs = _segs(uri);
     if (segs.length < 2) return null;
-    final base = 'https://codeberg.org/${segs[0]}/${segs[1]}';
+    final base = '${_originOf(uri)}/${segs[0]}/${segs[1]}';
     return [
       WebChipQuickAction(
         id: 'cb_prs',
@@ -832,11 +943,29 @@ final class JiraSiteActions extends WebChipSiteActionProvider {
   String get id => 'jira';
   @override
   List<WebChipQuickAction>? actionsFor(Uri uri, {String? title}) {
-    if (!_normHost(uri).endsWith('.atlassian.net')) return null;
+    final host = _normHost(uri);
+    if (!host.endsWith('.atlassian.net') && !host.startsWith('jira.')) {
+      return null;
+    }
+    return _buildActions(uri, title: title);
+  }
+
+  @override
+  List<WebChipQuickAction>? actionsForAliased(Uri uri, {String? title}) =>
+      _buildActions(uri, title: title);
+
+  List<WebChipQuickAction>? _buildActions(Uri uri, {String? title}) {
     final segs = _segs(uri);
     final idx = segs.indexOf('browse');
-    if (idx < 0 || idx + 1 >= segs.length) return null;
-    final key = segs[idx + 1].toUpperCase();
+    String? key;
+    if (idx >= 0 && idx + 1 < segs.length) {
+      key = segs[idx + 1].toUpperCase();
+    } else {
+      key = uri.queryParameters['selectedIssue']?.toUpperCase();
+    }
+    if (key == null || !RegExp(r'^[A-Z][A-Z0-9]+-\d+$').hasMatch(key)) {
+      return null;
+    }
     return [
       WebChipQuickAction(
         id: 'jira_copy_key',

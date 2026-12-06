@@ -453,6 +453,12 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
     }
   }
 
+  String? _effectivePluginId(Uri? uri) =>
+      widget.descriptor?.pluginId ??
+      (uri != null
+          ? widget.settingsService.settings.resolveAliasedWebChipPresetId(uri)
+          : null);
+
   List<WebChipQuickAction> _resolveActions(Uri? uri) {
     final liveActions = _info?.actions;
     final raw = (liveActions != null && liveActions.isNotEmpty)
@@ -461,6 +467,7 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
               ? WebChipSiteActionsRegistry.shared.resolve(
                   uri,
                   title: _info?.title ?? widget.descriptor?.label,
+                  presetId: _effectivePluginId(uri),
                 )
               : const <WebChipQuickAction>[]);
     return raw
@@ -500,11 +507,12 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
     final siteActions = _resolveActions(uri);
     final builtInEnabled = widget.settingsService.settings.builtInBrowserEnabled;
 
+    final effectivePluginId = _effectivePluginId(uri);
     final theme = WebChipSiteThemeRegistry.shared.resolve(
       uri: uri,
       isDark: isDark,
       appColors: appColors,
-      pluginId: d?.pluginId,
+      pluginId: effectivePluginId,
       statusLabel: info?.statusLabel,
       extractedCss: info?.extractedCss,
     );

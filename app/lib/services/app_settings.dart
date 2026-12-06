@@ -165,12 +165,19 @@ enum ComputerUseTier {
 
 /// User-authored custom website chip preset rule persisted in `settings.json`
 /// and registered into `WebChipPresetRegistry` as a first-class plugin.
+///
+/// A rule can either define a custom regex/template matcher (`presetId == null`)
+/// or bind a self-hosted / enterprise domain pattern to a built-in preset
+/// (`presetId` such as `'gitlab'`, `'github'`, `'bitbucket'`, `'codeberg'`, or
+/// `'jira'`) so matching URLs inherit full native chip formatting, card theme,
+/// quick actions, and live metadata enrichment.
 @immutable
 final class WebChipCustomRuleConfig {
   const WebChipCustomRuleConfig({
     required this.id,
     required this.name,
     required this.hostPattern,
+    this.presetId,
     this.pathPattern,
     this.siteLabel,
     this.kindBadge,
@@ -182,6 +189,7 @@ final class WebChipCustomRuleConfig {
     final id = (json['id'] as String?)?.trim() ?? '';
     final name = (json['name'] as String?)?.trim() ?? '';
     final host = (json['hostPattern'] as String?)?.trim() ?? '';
+    final rawPreset = (json['presetId'] as String?)?.trim().toLowerCase();
     final path = (json['pathPattern'] as String?)?.trim();
     final site = (json['siteLabel'] as String?)?.trim();
     final badge = (json['kindBadge'] as String?)?.trim();
@@ -190,6 +198,7 @@ final class WebChipCustomRuleConfig {
       id: id.isEmpty ? 'custom-${host.hashCode.abs()}' : id,
       name: name.isEmpty ? host : name,
       hostPattern: host,
+      presetId: rawPreset != null && rawPreset.isNotEmpty ? rawPreset : null,
       pathPattern: path != null && path.isNotEmpty ? path : null,
       siteLabel: site != null && site.isNotEmpty ? site : null,
       kindBadge: badge != null && badge.isNotEmpty ? badge : null,
@@ -201,15 +210,124 @@ final class WebChipCustomRuleConfig {
   final String id;
   final String name;
   final String hostPattern;
+
+  /// Optional built-in preset plugin ID (`'gitlab'`, `'github'`, `'bitbucket'`,
+  /// `'codeberg'`, `'jira'`) that this host pattern aliases to.
+  final String? presetId;
   final String? pathPattern;
   final String? siteLabel;
   final String? kindBadge;
   final String? labelTemplate;
   final bool enabled;
 
+  /// Whether this rule aliases a self-hosted/custom domain to a built-in preset.
+  bool get isPresetAlias => presetId != null && presetId!.isNotEmpty;
+
+  /// Normalizes a hostname for case-insensitive comparison, stripping trailing
+  /// dots and leading `www.` on 3+ label domains.
+  static String normalizeHost(String rawHost) {
+    var h = rawHost.trim().toLowerCase();
+    while (h.endsWith('.')) {
+      h = h.substring(0, h.length - 1);
+    }
+    if (h.startsWith('www.') && h.split('.').length >= 3) {
+      h = h.substring(4);
+    }
+    return h;
+  }
+
+  /// Normalizes a user-entered host pattern or pasted URL into a canonical
+  /// `host` or `host:port` pattern (preserving wildcard `*` / `*.` syntax).
+  static String normalizeHostPattern(String rawPattern) {
+    var value = rawPattern.trim().toLowerCase();
+    if (value.isEmpty) return '';
+    String? scheme;
+    if (value.startsWith('https://')) {
+      scheme = 'https';
+      value = value.substring(8);
+    } else if (value.startsWith('http://')) {
+      scheme = 'http';
+      value = value.substring(7);
+    }
+    final authority = value.split(RegExp(r'[/?#]')).first;
+    final atIdx = authority.lastIndexOf('@');
+    var hostPort = atIdx >= 0 ? authority.substring(atIdx + 1) : authority;
+
+    String? portStr;
+    final portMatch = RegExp(r':(\d+)$').firstMatch(hostPort);
+    if (portMatch != null) {
+      final parsedPort = int.tryParse(portMatch.group(1)!);
+      hostPort = hostPort.substring(0, portMatch.start);
+      if (parsedPort != null && parsedPort > 0 && parsedPort <= 65535) {
+        final isDefaultPort =
+            (scheme == 'https' && parsedPort == 443) ||
+            (scheme == 'http' && parsedPort == 80);
+        if (!isDefaultPort) {
+          portStr = '$parsedPort';
+        }
+      }
+    }
+
+    while (hostPort.endsWith('.')) {
+      hostPort = hostPort.substring(0, hostPort.length - 1);
+    }
+    if (!hostPort.startsWith('*.') &&
+        hostPort.startsWith('www.') &&
+        hostPort.split('.').length >= 3) {
+      hostPort = hostPort.substring(4);
+    }
+    if (hostPort.isEmpty) return '';
+    return portStr != null ? '$hostPort:$portStr' : hostPort;
+  }
+
+  /// Returns whether [rawHost] (and optional [port]) matches [rawPattern].
+  static bool matchesHostPattern(
+    String rawHost,
+    String rawPattern, {
+    int? port,
+  }) {
+    final normalizedHost = normalizeHost(rawHost);
+    if (normalizedHost.isEmpty) return false;
+    final pattern = normalizeHostPattern(rawPattern);
+    if (pattern.isEmpty) return false;
+
+    String patternHost = pattern;
+    int? patternPort;
+    final portMatch = RegExp(r':(\d+)$').firstMatch(pattern);
+    if (portMatch != null) {
+      patternPort = int.tryParse(portMatch.group(1)!);
+      patternHost = pattern.substring(0, portMatch.start);
+    }
+    if (patternPort != null && port != patternPort) {
+      return false;
+    }
+    if (patternHost.isEmpty) return false;
+    if (patternHost.startsWith('*.')) {
+      final suffix = patternHost.substring(2);
+      return normalizedHost == suffix || normalizedHost.endsWith('.$suffix');
+    }
+    if (patternHost.contains('*')) {
+      final escaped = RegExp.escape(patternHost).replaceAll(r'\*', '.*');
+      return RegExp('^$escaped\$').hasMatch(normalizedHost);
+    }
+    return normalizedHost == patternHost ||
+        normalizedHost.endsWith('.$patternHost');
+  }
+
+  /// Returns `true` when this rule is enabled and [uri] matches [hostPattern].
+  bool matchesUri(Uri uri) {
+    if (!enabled) return false;
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') return false;
+    if (uri.host.trim().isEmpty) return false;
+    return matchesHostPattern(uri.host, hostPattern, port: uri.port);
+  }
+
   WebChipCustomRuleConfig copyWith({
     String? name,
     String? hostPattern,
+    String? presetId,
+    bool clearPresetId = false,
     String? pathPattern,
     bool clearPathPattern = false,
     String? siteLabel,
@@ -223,6 +341,7 @@ final class WebChipCustomRuleConfig {
     id: id,
     name: name ?? this.name,
     hostPattern: hostPattern ?? this.hostPattern,
+    presetId: clearPresetId ? null : (presetId ?? this.presetId),
     pathPattern: clearPathPattern ? null : (pathPattern ?? this.pathPattern),
     siteLabel: clearSiteLabel ? null : (siteLabel ?? this.siteLabel),
     kindBadge: clearKindBadge ? null : (kindBadge ?? this.kindBadge),
@@ -236,6 +355,7 @@ final class WebChipCustomRuleConfig {
     'id': id,
     'name': name,
     'hostPattern': hostPattern,
+    'presetId': ?presetId,
     'pathPattern': ?pathPattern,
     'siteLabel': ?siteLabel,
     'kindBadge': ?kindBadge,
@@ -249,6 +369,7 @@ final class WebChipCustomRuleConfig {
       other.id == id &&
       other.name == name &&
       other.hostPattern == hostPattern &&
+      other.presetId == presetId &&
       other.pathPattern == pathPattern &&
       other.siteLabel == siteLabel &&
       other.kindBadge == kindBadge &&
@@ -260,6 +381,7 @@ final class WebChipCustomRuleConfig {
     id,
     name,
     hostPattern,
+    presetId,
     pathPattern,
     siteLabel,
     kindBadge,
@@ -798,6 +920,21 @@ final class AppSettings {
   String? executableOverrideFor(String agentId) =>
       agentExecutablePaths[agentId];
 
+  /// Returns the built-in website chip preset ID (e.g. `'gitlab'`, `'github'`,
+  /// `'jira'`) explicitly bound to [uri] via an enabled self-hosted alias rule,
+  /// or `null` if none applies.
+  String? resolveAliasedWebChipPresetId(Uri uri) {
+    if (!webChipPresetsEnabled) return null;
+    for (final rule in customWebChipRules) {
+      final targetPreset = rule.presetId;
+      if (targetPreset == null || targetPreset.isEmpty) continue;
+      if (!rule.enabled) continue;
+      if (disabledWebChipPlugins.contains(targetPreset)) continue;
+      if (rule.matchesUri(uri)) return targetPreset;
+    }
+    return null;
+  }
+
   AppSettings copyWith({
     Map<String, String>? agentExecutablePaths,
     String? defaultWorkspace,
@@ -1319,6 +1456,63 @@ final class SettingsService extends ChangeNotifier {
       ),
     ),
   );
+
+  /// Binds a self-hosted or custom domain [hostPattern] (e.g. `git.corp.dev`,
+  /// `*.corp.dev`, or a pasted URL) to a built-in preset [presetId] such as
+  /// `'gitlab'`, `'github'`, `'bitbucket'`, `'codeberg'`, or `'jira'`.
+  ///
+  /// Re-adding the same normalized host pattern for the same preset updates and
+  /// re-enables the existing rule instead of creating duplicates.
+  Future<void> addSelfHostedWebChipDomain({
+    required String presetId,
+    required String hostPattern,
+    required String presetDisplayName,
+    String? siteLabel,
+  }) {
+    final normalizedPreset = presetId.trim().toLowerCase();
+    final normalizedHost = WebChipCustomRuleConfig.normalizeHostPattern(
+      hostPattern,
+    );
+    if (normalizedPreset.isEmpty || normalizedHost.isEmpty) {
+      return Future<void>.value();
+    }
+    final trimmedLabel = siteLabel?.trim();
+    final explicitSiteLabel = trimmedLabel != null && trimmedLabel.isNotEmpty
+        ? trimmedLabel
+        : null;
+    return update((current) {
+      final list = List<WebChipCustomRuleConfig>.of(current.customWebChipRules);
+      final existingIdx = list.indexWhere(
+        (r) =>
+            r.presetId == normalizedPreset &&
+            WebChipCustomRuleConfig.normalizeHostPattern(r.hostPattern) ==
+                normalizedHost,
+      );
+      if (existingIdx >= 0) {
+        list[existingIdx] = list[existingIdx].copyWith(
+          name: explicitSiteLabel ?? presetDisplayName,
+          hostPattern: normalizedHost,
+          siteLabel: explicitSiteLabel,
+          clearSiteLabel: explicitSiteLabel == null,
+          enabled: true,
+        );
+      } else {
+        list.add(
+          WebChipCustomRuleConfig(
+            id: 'alias-$normalizedPreset-${DateTime.now().microsecondsSinceEpoch}',
+            name: explicitSiteLabel ?? presetDisplayName,
+            hostPattern: normalizedHost,
+            presetId: normalizedPreset,
+            siteLabel: explicitSiteLabel,
+            enabled: true,
+          ),
+        );
+      }
+      return current.copyWith(
+        customWebChipRules: List<WebChipCustomRuleConfig>.unmodifiable(list),
+      );
+    });
+  }
 
   Future<void> setInteractiveWebChipsEnabled(bool enabled) => update(
     (current) => current.copyWith(interactiveWebChipsEnabled: enabled),

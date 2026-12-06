@@ -452,10 +452,14 @@ final class WebChipSiteThemeRegistry {
     });
   }
 
-  /// Returns `true` when [uri] is already backed by a static built-in or
-  /// registered theme provider, allowing live services to skip runtime
-  /// stylesheet downloads for maximum performance.
-  bool hasStaticThemeFor(Uri uri) {
+  /// Returns `true` when [uri] (or its resolved built-in [pluginId]) is already
+  /// backed by a static built-in or registered theme provider, allowing live
+  /// services to skip runtime stylesheet downloads for maximum performance.
+  bool hasStaticThemeFor(Uri uri, {String? pluginId}) {
+    if (pluginId != null &&
+        WebChipCssExtractor.hasStaticBuiltInTheme(uri, presetId: pluginId)) {
+      return true;
+    }
     final host = _hostOf(uri);
     return _staticKnownHosts.contains(host) ||
         host.startsWith('gitlab.') ||

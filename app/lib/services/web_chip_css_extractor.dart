@@ -78,10 +78,15 @@ abstract final class WebChipCssExtractor {
   /// Maximum bytes scanned from HTML or CSS to keep extraction sub-millisecond.
   static const int maxScanBytes = 160 * 1024;
 
-  /// Returns `true` when [uri] already has a statically baked site-native card
-  /// theme (all 25 built-in websites), allowing runtime enrichment to skip
-  /// live CSS parsing & external stylesheet fetches for instant performance.
-  static bool hasStaticBuiltInTheme(Uri uri) {
+  /// Returns `true` when [uri] (or its resolved built-in [presetId]) already
+  /// has a statically baked site-native card theme (all 25 built-in websites),
+  /// allowing runtime enrichment to skip live CSS parsing & external stylesheet
+  /// fetches for instant performance.
+  static bool hasStaticBuiltInTheme(Uri uri, {String? presetId}) {
+    if (presetId != null &&
+        _staticThemedPresetIds.contains(presetId.trim().toLowerCase())) {
+      return true;
+    }
     final host = uri.host.trim().toLowerCase().replaceFirst(RegExp(r'^www\.'), '');
     return _staticThemedHosts.contains(host) ||
         host.startsWith('gitlab.') ||
@@ -93,6 +98,37 @@ abstract final class WebChipCssExtractor {
         host.endsWith('.flutter.dev') ||
         host.endsWith('.dart.dev');
   }
+
+  static const Set<String> _staticThemedPresetIds = <String>{
+    'github',
+    'gitlab',
+    'bitbucket',
+    'codeberg',
+    'huggingface',
+    'pub-dev',
+    'pub_dev',
+    'npm',
+    'pypi',
+    'crates-io',
+    'crates_io',
+    'pkg-go-dev',
+    'pkg_go_dev',
+    'mdn',
+    'flutter-dart-docs',
+    'rfc-ietf',
+    'arxiv',
+    'stackoverflow',
+    'wikipedia',
+    'hackernews',
+    'x-twitter',
+    'reddit',
+    'youtube',
+    'figma',
+    'linear',
+    'jira',
+    'notion',
+    'google-workspace',
+  };
 
   static const Set<String> _staticThemedHosts = <String>{
     'github.com',

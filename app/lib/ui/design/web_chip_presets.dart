@@ -100,8 +100,16 @@ abstract class WebChipPresetPlugin {
   /// Whether this plugin was created from a user-defined custom rule.
   bool get isCustom => false;
 
+  /// Whether this built-in plugin supports user-configured self-hosted or
+  /// enterprise domain aliases in Settings → Web Chips.
+  bool get supportsSelfHostedAliases => false;
+
   /// Attempts to classify and format [uri] into a [WebChipDescriptor].
   WebChipDescriptor? match(Uri uri);
+
+  /// Attempts to classify and format [uri] assuming its host was already
+  /// matched by a user-configured self-hosted alias for this preset.
+  WebChipDescriptor? matchAliased(Uri uri, {String? customSiteName}) => null;
 }
 
 /// Central pluggable hub resolving web URIs through prioritized
@@ -205,7 +213,14 @@ final class WebChipPresetRegistry extends ChangeNotifier {
     if (!_presetsEnabled) return false;
     if (_disabledPluginIds.contains(pluginId)) return false;
     for (final custom in _customRulePlugins) {
-      if (custom.id == pluginId) return custom.config.enabled;
+      if (custom.id == pluginId) {
+        if (!custom.config.enabled) return false;
+        final targetPreset = custom.config.presetId;
+        if (targetPreset != null && _disabledPluginIds.contains(targetPreset)) {
+          return false;
+        }
+        return true;
+      }
     }
     return true;
   }
@@ -263,6 +278,16 @@ final class WebChipPresetRegistry extends ChangeNotifier {
     }
   }
 
+  WebChipPresetPlugin? _findTargetPresetPlugin(String pluginId) {
+    for (final p in _externalPlugins) {
+      if (p.id == pluginId) return p;
+    }
+    for (final p in _builtInPlugins) {
+      if (p.id == pluginId) return p;
+    }
+    return null;
+  }
+
   bool _syncCustomRulePlugins(
     List<WebChipCustomRuleConfig> rules, {
     bool notify = true,
@@ -275,7 +300,14 @@ final class WebChipPresetRegistry extends ChangeNotifier {
 
     _customRulePlugins
       ..clear()
-      ..addAll(nextConfigs.map(CustomRuleWebChipPlugin.new));
+      ..addAll(
+        nextConfigs.map(
+          (config) => CustomRuleWebChipPlugin(
+            config,
+            resolvePreset: _findTargetPresetPlugin,
+          ),
+        ),
+      );
     _invalidateCaches();
     if (notify) notifyListeners();
     return true;
@@ -385,9 +417,13 @@ final class WebChipRegistryScope
 /// Adapts a persisted [WebChipCustomRuleConfig] into a high-priority
 /// [WebChipPresetPlugin] so user rules participate cleanly in the registry.
 final class CustomRuleWebChipPlugin extends WebChipPresetPlugin {
-  CustomRuleWebChipPlugin(this.config);
+  CustomRuleWebChipPlugin(
+    this.config, {
+    this.resolvePreset,
+  });
 
   final WebChipCustomRuleConfig config;
+  final WebChipPresetPlugin? Function(String id)? resolvePreset;
 
   @override
   String get id => 'custom:${config.id}';
@@ -396,18 +432,32 @@ final class CustomRuleWebChipPlugin extends WebChipPresetPlugin {
   String get displayName => config.name;
 
   @override
-  String get description => config.pathPattern != null
-      ? '${config.hostPattern} (${config.pathPattern})'
-      : config.hostPattern;
+  String get description {
+    if (config.isPresetAlias) {
+      final presetName =
+          resolvePreset?.call(config.presetId!)?.displayName ??
+          config.presetId!;
+      return '${config.hostPattern} → $presetName';
+    }
+    return config.pathPattern != null
+        ? '${config.hostPattern} (${config.pathPattern})'
+        : config.hostPattern;
+  }
 
   @override
   WebChipCategory get category => WebChipCategory.custom;
 
   @override
-  int get priority => 90;
+  int get priority => config.isPresetAlias ? 85 : 90;
 
   @override
-  String get brandIconId => 'custom';
+  String get brandIconId {
+    if (config.isPresetAlias) {
+      return resolvePreset?.call(config.presetId!)?.brandIconId ??
+          config.presetId!;
+    }
+    return 'custom';
+  }
 
   @override
   List<String> get sampleDomains => [config.hostPattern];
@@ -418,9 +468,15 @@ final class CustomRuleWebChipPlugin extends WebChipPresetPlugin {
   @override
   WebChipDescriptor? match(Uri uri) {
     if (!config.enabled) return null;
-    final host = _normalizeHost(uri.host);
-    if (!_matchesHostPattern(host, config.hostPattern)) return null;
+    if (!config.matchesUri(uri)) return null;
 
+    if (config.isPresetAlias) {
+      final target = resolvePreset?.call(config.presetId!);
+      if (target == null) return null;
+      return target.matchAliased(uri, customSiteName: config.siteLabel);
+    }
+
+    final host = _normalizeHost(uri.host);
     RegExpMatch? pathMatch;
     final rawPathPattern = config.pathPattern?.trim();
     if (rawPathPattern != null && rawPathPattern.isNotEmpty) {
@@ -469,26 +525,6 @@ final class CustomRuleWebChipPlugin extends WebChipPresetPlugin {
       brandIconId: 'custom',
       tooltipSubtitle: 'Custom preset · ${config.name}',
     );
-  }
-
-  static bool _matchesHostPattern(String normalizedHost, String rawPattern) {
-    final pattern = rawPattern
-        .trim()
-        .toLowerCase()
-        .replaceFirst(RegExp(r'^https?://'), '')
-        .split('/')
-        .first
-        .replaceFirst(RegExp(r'^www\.'), '');
-    if (pattern.isEmpty) return false;
-    if (pattern.startsWith('*.')) {
-      final suffix = pattern.substring(2);
-      return normalizedHost == suffix || normalizedHost.endsWith('.$suffix');
-    }
-    if (pattern.contains('*')) {
-      final escaped = RegExp.escape(pattern).replaceAll(r'\*', '.*');
-      return RegExp('^$escaped\$').hasMatch(normalizedHost);
-    }
-    return normalizedHost == pattern || normalizedHost.endsWith('.$pattern');
   }
 
   static String _expandTemplate(
@@ -540,54 +576,108 @@ final class GitHubWebChipPlugin extends WebChipPresetPlugin {
   String get brandIconId => 'github';
   @override
   List<String> get sampleDomains => const ['github.com', 'gist.github.com'];
+  @override
+  bool get supportsSelfHostedAliases => true;
 
   @override
   WebChipDescriptor? match(Uri uri) {
     final host = _normalizeHost(uri.host);
-    final segs = _nonEmptySegments(uri);
-
     if (host == 'gist.github.com') {
-      if (segs.length >= 2) {
-        final shortId = segs[1].length > 8 ? segs[1].substring(0, 8) : segs[1];
-        return WebChipDescriptor(
-          pluginId: id,
-          siteName: 'GitHub Gist',
-          label: '${segs[0]}/$shortId',
-          compactBadge: 'Gist',
-          kindBadge: 'Gist',
-          category: category,
-          brandIconId: brandIconId,
-          tooltipSubtitle: 'GitHub Gist · ${segs[0]}',
-        );
-      }
-      return const WebChipDescriptor(
-        pluginId: 'github',
-        siteName: 'GitHub Gist',
-        label: 'GitHub Gist',
+      return _matchGist(uri, siteName: 'GitHub');
+    }
+    if (host != 'github.com') return null;
+    return _matchPath(uri);
+  }
+
+  @override
+  WebChipDescriptor? matchAliased(Uri uri, {String? customSiteName}) {
+    final host = _normalizeHost(uri.host);
+    final site =
+        (customSiteName != null && customSiteName.trim().isNotEmpty)
+        ? customSiteName.trim()
+        : 'GitHub';
+    if (host.startsWith('gist.')) {
+      return _matchGist(uri, siteName: site);
+    }
+    return _matchPath(uri, siteNameOverride: site, aliased: true);
+  }
+
+  WebChipDescriptor _matchGist(Uri uri, {required String siteName}) {
+    final segs = _nonEmptySegments(uri);
+    if (segs.length >= 2) {
+      final shortId = segs[1].length > 8 ? segs[1].substring(0, 8) : segs[1];
+      return WebChipDescriptor(
+        pluginId: id,
+        siteName: '$siteName Gist',
+        label: '${segs[0]}/$shortId',
         compactBadge: 'Gist',
         kindBadge: 'Gist',
-        category: WebChipCategory.codeHosting,
-        brandIconId: 'github',
+        category: category,
+        brandIconId: brandIconId,
+        tooltipSubtitle: '$siteName Gist · ${segs[0]}',
       );
     }
+    return WebChipDescriptor(
+      pluginId: id,
+      siteName: '$siteName Gist',
+      label: '$siteName Gist',
+      compactBadge: 'Gist',
+      kindBadge: 'Gist',
+      category: category,
+      brandIconId: brandIconId,
+    );
+  }
 
-    if (host != 'github.com') return null;
+  WebChipDescriptor? _matchPath(
+    Uri uri, {
+    String? siteNameOverride,
+    bool aliased = false,
+  }) {
+    final host = _normalizeHost(uri.host);
+    final site =
+        (siteNameOverride != null && siteNameOverride.trim().isNotEmpty)
+        ? siteNameOverride.trim()
+        : 'GitHub';
+    final segs = _nonEmptySegments(uri);
+
     if (segs.length < 2) {
       if (segs.length == 1 && !_githubReservedTop.contains(segs[0])) {
         return WebChipDescriptor(
           pluginId: id,
-          siteName: 'GitHub',
+          siteName: site,
           label: '@${segs[0]}',
-          compactBadge: 'GitHub',
+          compactBadge: site,
           category: category,
           brandIconId: brandIconId,
+        );
+      }
+      if (aliased) {
+        return WebChipDescriptor(
+          pluginId: id,
+          siteName: site,
+          label: segs.isNotEmpty ? segs.first : host,
+          compactBadge: site,
+          category: category,
+          brandIconId: brandIconId,
+          tooltipSubtitle: '$site · $host',
         );
       }
       return null;
     }
 
     final owner = segs[0];
-    if (_githubReservedTop.contains(owner.toLowerCase())) return null;
+    if (_githubReservedTop.contains(owner.toLowerCase())) {
+      if (!aliased) return null;
+      return WebChipDescriptor(
+        pluginId: id,
+        siteName: site,
+        label: _truncate(segs.join('/'), 46),
+        compactBadge: site,
+        category: category,
+        brandIconId: brandIconId,
+        tooltipSubtitle: '$site · $host',
+      );
+    }
     final repo = segs[1];
     final slug = '$owner/$repo';
 
@@ -597,50 +687,50 @@ final class GitHubWebChipPlugin extends WebChipPresetPlugin {
       if (section == 'pull' && _isDigits(target)) {
         return WebChipDescriptor(
           pluginId: id,
-          siteName: 'GitHub',
+          siteName: site,
           label: '$slug#$target',
-          compactBadge: 'GitHub PR #$target',
+          compactBadge: '$site PR #$target',
           kindBadge: 'PR',
           category: category,
           brandIconId: brandIconId,
-          tooltipSubtitle: 'GitHub Pull Request · $slug #$target',
+          tooltipSubtitle: '$site Pull Request · $slug #$target',
         );
       }
       if (section == 'issues' && _isDigits(target)) {
         return WebChipDescriptor(
           pluginId: id,
-          siteName: 'GitHub',
+          siteName: site,
           label: '$slug#$target',
-          compactBadge: 'GitHub #$target',
+          compactBadge: '$site #$target',
           kindBadge: 'Issue',
           category: category,
           brandIconId: brandIconId,
-          tooltipSubtitle: 'GitHub Issue · $slug #$target',
+          tooltipSubtitle: '$site Issue · $slug #$target',
         );
       }
       if (section == 'discussions' && _isDigits(target)) {
         return WebChipDescriptor(
           pluginId: id,
-          siteName: 'GitHub',
+          siteName: site,
           label: '$slug#$target',
           compactBadge: 'Discussion #$target',
           kindBadge: 'Discuss',
           category: category,
           brandIconId: brandIconId,
-          tooltipSubtitle: 'GitHub Discussion · $slug #$target',
+          tooltipSubtitle: '$site Discussion · $slug #$target',
         );
       }
       if (section == 'commit' && target.length >= 7) {
         final sha = target.substring(0, 7);
         return WebChipDescriptor(
           pluginId: id,
-          siteName: 'GitHub',
+          siteName: site,
           label: '$slug@$sha',
           compactBadge: 'Commit $sha',
           kindBadge: 'Commit',
           category: category,
           brandIconId: brandIconId,
-          tooltipSubtitle: 'GitHub Commit · $slug@$sha',
+          tooltipSubtitle: '$site Commit · $slug@$sha',
         );
       }
       if ((section == 'blob' || section == 'tree') && segs.length >= 5) {
@@ -650,51 +740,51 @@ final class GitHubWebChipPlugin extends WebChipPresetPlugin {
         final suffix = lines != null ? '#$lines' : '';
         return WebChipDescriptor(
           pluginId: id,
-          siteName: 'GitHub',
+          siteName: site,
           label: _truncate('$repo/$fileName$suffix', 48),
-          compactBadge: lines != null ? '$fileName#$lines' : 'GitHub $fileName',
+          compactBadge: lines != null ? '$fileName#$lines' : '$site $fileName',
           kindBadge: section == 'blob' ? 'Blob' : 'Tree',
           category: category,
           brandIconId: brandIconId,
-          tooltipSubtitle: 'GitHub · $slug/$filePath$suffix',
+          tooltipSubtitle: '$site · $slug/$filePath$suffix',
         );
       }
       if (section == 'releases' && target == 'tag' && segs.length >= 5) {
         final tag = Uri.decodeComponent(segs.sublist(4).join('/'));
         return WebChipDescriptor(
           pluginId: id,
-          siteName: 'GitHub',
+          siteName: site,
           label: '$repo $tag',
           compactBadge: 'Release $tag',
           kindBadge: 'Release',
           category: category,
           brandIconId: brandIconId,
-          tooltipSubtitle: 'GitHub Release · $slug $tag',
+          tooltipSubtitle: '$site Release · $slug $tag',
         );
       }
       if (section == 'actions' && target == 'runs' && segs.length >= 5) {
         return WebChipDescriptor(
           pluginId: id,
-          siteName: 'GitHub',
+          siteName: site,
           label: '$repo · Run #${segs[4]}',
           compactBadge: 'Actions',
           kindBadge: 'CI',
           category: category,
           brandIconId: brandIconId,
-          tooltipSubtitle: 'GitHub Actions · $slug',
+          tooltipSubtitle: '$site Actions · $slug',
         );
       }
     }
 
     return WebChipDescriptor(
       pluginId: id,
-      siteName: 'GitHub',
+      siteName: site,
       label: slug,
-      compactBadge: 'GitHub · $repo',
+      compactBadge: '$site · $repo',
       kindBadge: 'Repo',
       category: category,
       brandIconId: brandIconId,
-      tooltipSubtitle: 'GitHub Repository · $slug',
+      tooltipSubtitle: '$site Repository · $slug',
     );
   }
 
@@ -745,83 +835,179 @@ final class GitLabWebChipPlugin extends WebChipPresetPlugin {
   String get brandIconId => 'gitlab';
   @override
   List<String> get sampleDomains => const ['gitlab.com'];
+  @override
+  bool get supportsSelfHostedAliases => true;
+
+  static const Set<String> _gitlabSections = <String>{
+    'merge_requests',
+    'issues',
+    'commit',
+    'blob',
+    'tree',
+    'pipelines',
+  };
 
   @override
   WebChipDescriptor? match(Uri uri) {
     final host = _normalizeHost(uri.host);
     if (host != 'gitlab.com' && !host.startsWith('gitlab.')) return null;
+    return _matchPath(uri);
+  }
+
+  @override
+  WebChipDescriptor? matchAliased(Uri uri, {String? customSiteName}) =>
+      _matchPath(uri, siteNameOverride: customSiteName, aliased: true);
+
+  WebChipDescriptor? _matchPath(
+    Uri uri, {
+    String? siteNameOverride,
+    bool aliased = false,
+  }) {
+    final host = _normalizeHost(uri.host);
+    final site =
+        (siteNameOverride != null && siteNameOverride.trim().isNotEmpty)
+        ? siteNameOverride.trim()
+        : 'GitLab';
     final segs = _nonEmptySegments(uri);
-    if (segs.length < 2) return null;
+    if (segs.isEmpty) {
+      if (!aliased) return null;
+      return WebChipDescriptor(
+        pluginId: id,
+        siteName: site,
+        label: host,
+        compactBadge: site,
+        category: category,
+        brandIconId: brandIconId,
+        tooltipSubtitle: '$site · $host',
+      );
+    }
+    if (segs.length == 1) {
+      if (!aliased) return null;
+      return WebChipDescriptor(
+        pluginId: id,
+        siteName: site,
+        label: segs.first,
+        compactBadge: '$site · ${segs.first}',
+        kindBadge: 'Group',
+        category: category,
+        brandIconId: brandIconId,
+        tooltipSubtitle: '$site · ${segs.first}',
+      );
+    }
 
     final dashIdx = segs.indexOf('-');
-    final projectPath = dashIdx > 0
-        ? segs.sublist(0, dashIdx).join('/')
-        : segs.take(2).join('/');
-    final projectName = dashIdx > 0 ? segs[dashIdx - 1] : segs[1];
+    late final List<String> projectSegs;
+    String? section;
+    String? target;
+    List<String> restAfterSection = const <String>[];
 
-    if (dashIdx > 0 && dashIdx + 2 < segs.length) {
-      final section = segs[dashIdx + 1];
-      final target = segs[dashIdx + 2];
+    if (dashIdx > 0) {
+      projectSegs = segs.sublist(0, dashIdx);
+      if (dashIdx + 1 < segs.length) section = segs[dashIdx + 1];
+      if (dashIdx + 2 < segs.length) {
+        target = segs[dashIdx + 2];
+        restAfterSection = segs.sublist(dashIdx + 2);
+      }
+    } else {
+      var legacyIdx = -1;
+      for (var i = 2; i < segs.length; i++) {
+        if (_gitlabSections.contains(segs[i])) {
+          legacyIdx = i;
+          break;
+        }
+      }
+      if (legacyIdx >= 2) {
+        projectSegs = segs.sublist(0, legacyIdx);
+        section = segs[legacyIdx];
+        if (legacyIdx + 1 < segs.length) {
+          target = segs[legacyIdx + 1];
+          restAfterSection = segs.sublist(legacyIdx + 1);
+        }
+      } else {
+        projectSegs = segs;
+      }
+    }
+
+    final projectPath = projectSegs.join('/');
+    final projectName = projectSegs.last;
+
+    if (section != null && target != null) {
       if (section == 'merge_requests' && _isDigits(target)) {
         return WebChipDescriptor(
           pluginId: id,
-          siteName: 'GitLab',
+          siteName: site,
           label: '$projectPath!$target',
-          compactBadge: 'GitLab !$target',
+          compactBadge: '$site !$target',
           kindBadge: 'MR',
           category: category,
           brandIconId: brandIconId,
-          tooltipSubtitle: 'GitLab Merge Request · $projectPath !$target',
+          tooltipSubtitle: '$site Merge Request · $projectPath !$target',
         );
       }
       if (section == 'issues' && _isDigits(target)) {
         return WebChipDescriptor(
           pluginId: id,
-          siteName: 'GitLab',
+          siteName: site,
           label: '$projectPath#$target',
-          compactBadge: 'GitLab #$target',
+          compactBadge: '$site #$target',
           kindBadge: 'Issue',
           category: category,
           brandIconId: brandIconId,
-          tooltipSubtitle: 'GitLab Issue · $projectPath #$target',
+          tooltipSubtitle: '$site Issue · $projectPath #$target',
         );
       }
       if (section == 'commit' && target.length >= 7) {
         final sha = target.substring(0, 7);
         return WebChipDescriptor(
           pluginId: id,
-          siteName: 'GitLab',
+          siteName: site,
           label: '$projectName@$sha',
           compactBadge: 'Commit $sha',
           kindBadge: 'Commit',
           category: category,
           brandIconId: brandIconId,
+          tooltipSubtitle: '$site Commit · $projectPath@$sha',
         );
       }
-      if (section == 'blob' && dashIdx + 3 < segs.length) {
-        final fileName = segs.last;
+      if ((section == 'blob' || section == 'tree') &&
+          restAfterSection.length >= 2) {
+        final fileName = restAfterSection.last;
         final lineMatch = RegExp(r'^L(\d+(?:-\d+)?)$').firstMatch(uri.fragment);
         final suffix = lineMatch != null ? '#L${lineMatch.group(1)}' : '';
         return WebChipDescriptor(
           pluginId: id,
-          siteName: 'GitLab',
-          label: '$projectName/$fileName$suffix',
-          compactBadge: 'GitLab $fileName',
-          kindBadge: 'Blob',
+          siteName: site,
+          label: _truncate('$projectName/$fileName$suffix', 48),
+          compactBadge: '$site $fileName',
+          kindBadge: section == 'blob' ? 'Blob' : 'Tree',
           category: category,
           brandIconId: brandIconId,
+          tooltipSubtitle: '$site · $projectPath/$fileName$suffix',
+        );
+      }
+      if (section == 'pipelines' && _isDigits(target)) {
+        return WebChipDescriptor(
+          pluginId: id,
+          siteName: site,
+          label: '$projectName · Pipeline #$target',
+          compactBadge: '$site CI #$target',
+          kindBadge: 'CI',
+          category: category,
+          brandIconId: brandIconId,
+          tooltipSubtitle: '$site Pipeline · $projectPath #$target',
         );
       }
     }
 
     return WebChipDescriptor(
       pluginId: id,
-      siteName: 'GitLab',
+      siteName: site,
       label: _truncate(projectPath, 46),
-      compactBadge: 'GitLab · $projectName',
+      compactBadge: '$site · $projectName',
       kindBadge: 'Repo',
       category: category,
       brandIconId: brandIconId,
+      tooltipSubtitle: '$site Repository · $projectPath',
     );
   }
 }
@@ -844,30 +1030,70 @@ final class BitbucketWebChipPlugin extends WebChipPresetPlugin {
   String get brandIconId => 'bitbucket';
   @override
   List<String> get sampleDomains => const ['bitbucket.org'];
+  @override
+  bool get supportsSelfHostedAliases => true;
 
   @override
   WebChipDescriptor? match(Uri uri) {
     if (_normalizeHost(uri.host) != 'bitbucket.org') return null;
+    return _matchPath(uri);
+  }
+
+  @override
+  WebChipDescriptor? matchAliased(Uri uri, {String? customSiteName}) =>
+      _matchPath(uri, siteNameOverride: customSiteName, aliased: true);
+
+  WebChipDescriptor? _matchPath(
+    Uri uri, {
+    String? siteNameOverride,
+    bool aliased = false,
+  }) {
+    final host = _normalizeHost(uri.host);
+    final site =
+        (siteNameOverride != null && siteNameOverride.trim().isNotEmpty)
+        ? siteNameOverride.trim()
+        : 'Bitbucket';
     final segs = _nonEmptySegments(uri);
-    if (segs.length < 2) return null;
-    final slug = '${segs[0]}/${segs[1]}';
-    if (segs.length >= 4) {
-      if (segs[2] == 'pull-requests' && _isDigits(segs[3])) {
+    if (segs.length < 2) {
+      if (!aliased) return null;
+      return WebChipDescriptor(
+        pluginId: id,
+        siteName: site,
+        label: segs.isNotEmpty ? segs.first : host,
+        compactBadge: site,
+        category: category,
+        brandIconId: brandIconId,
+        tooltipSubtitle: '$site · $host',
+      );
+    }
+
+    // Bitbucket Server / Data Center: /projects/<KEY>/repos/<slug>/...
+    final isServer =
+        segs.length >= 4 && segs[0] == 'projects' && segs[2] == 'repos';
+    final owner = isServer ? segs[1] : segs[0];
+    final repo = isServer ? segs[3] : segs[1];
+    final slug = '$owner/$repo';
+    final sectionIdx = isServer ? 4 : 2;
+
+    if (segs.length >= sectionIdx + 2) {
+      final section = segs[sectionIdx];
+      final target = segs[sectionIdx + 1];
+      if (section == 'pull-requests' && _isDigits(target)) {
         return WebChipDescriptor(
           pluginId: id,
-          siteName: 'Bitbucket',
-          label: '$slug#${segs[3]}',
-          compactBadge: 'Bitbucket PR #${segs[3]}',
+          siteName: site,
+          label: '$slug#$target',
+          compactBadge: '$site PR #$target',
           kindBadge: 'PR',
           category: category,
           brandIconId: brandIconId,
         );
       }
-      if (segs[2] == 'commits' && segs[3].length >= 7) {
-        final sha = segs[3].substring(0, 7);
+      if (section == 'commits' && target.length >= 7) {
+        final sha = target.substring(0, 7);
         return WebChipDescriptor(
           pluginId: id,
-          siteName: 'Bitbucket',
+          siteName: site,
           label: '$slug@$sha',
           compactBadge: 'Commit $sha',
           kindBadge: 'Commit',
@@ -875,13 +1101,14 @@ final class BitbucketWebChipPlugin extends WebChipPresetPlugin {
           brandIconId: brandIconId,
         );
       }
-      if (segs[2] == 'src' && segs.length >= 5) {
+      if ((section == 'src' || section == 'browse') &&
+          segs.length >= sectionIdx + 2) {
         final fileName = segs.last;
         return WebChipDescriptor(
           pluginId: id,
-          siteName: 'Bitbucket',
-          label: '${segs[1]}/$fileName',
-          compactBadge: 'Bitbucket $fileName',
+          siteName: site,
+          label: '$repo/$fileName',
+          compactBadge: '$site $fileName',
           kindBadge: 'Src',
           category: category,
           brandIconId: brandIconId,
@@ -890,9 +1117,9 @@ final class BitbucketWebChipPlugin extends WebChipPresetPlugin {
     }
     return WebChipDescriptor(
       pluginId: id,
-      siteName: 'Bitbucket',
+      siteName: site,
       label: slug,
-      compactBadge: 'Bitbucket',
+      compactBadge: site,
       kindBadge: 'Repo',
       category: category,
       brandIconId: brandIconId,
@@ -900,7 +1127,7 @@ final class BitbucketWebChipPlugin extends WebChipPresetPlugin {
   }
 }
 
-/// Codeberg PRs, Issues, Commits, and Repositories.
+/// Codeberg (and self-hosted Forgejo / Gitea) PRs, Issues, Commits, and Repos.
 final class CodebergWebChipPlugin extends WebChipPresetPlugin {
   const CodebergWebChipPlugin();
 
@@ -909,7 +1136,8 @@ final class CodebergWebChipPlugin extends WebChipPresetPlugin {
   @override
   String get displayName => 'Codeberg';
   @override
-  String get description => 'Pull requests, issues, commits & repositories';
+  String get description =>
+      'Pull requests, issues, commits & repos (Codeberg / Forgejo / Gitea)';
   @override
   WebChipCategory get category => WebChipCategory.codeHosting;
   @override
@@ -918,19 +1146,49 @@ final class CodebergWebChipPlugin extends WebChipPresetPlugin {
   String get brandIconId => 'codeberg';
   @override
   List<String> get sampleDomains => const ['codeberg.org'];
+  @override
+  bool get supportsSelfHostedAliases => true;
 
   @override
   WebChipDescriptor? match(Uri uri) {
     if (_normalizeHost(uri.host) != 'codeberg.org') return null;
+    return _matchPath(uri);
+  }
+
+  @override
+  WebChipDescriptor? matchAliased(Uri uri, {String? customSiteName}) =>
+      _matchPath(uri, siteNameOverride: customSiteName, aliased: true);
+
+  WebChipDescriptor? _matchPath(
+    Uri uri, {
+    String? siteNameOverride,
+    bool aliased = false,
+  }) {
+    final host = _normalizeHost(uri.host);
+    final site =
+        (siteNameOverride != null && siteNameOverride.trim().isNotEmpty)
+        ? siteNameOverride.trim()
+        : 'Codeberg';
     final segs = _nonEmptySegments(uri);
-    if (segs.length < 2) return null;
+    if (segs.length < 2) {
+      if (!aliased) return null;
+      return WebChipDescriptor(
+        pluginId: id,
+        siteName: site,
+        label: segs.isNotEmpty ? segs.first : host,
+        compactBadge: site,
+        category: category,
+        brandIconId: brandIconId,
+        tooltipSubtitle: '$site · $host',
+      );
+    }
     final slug = '${segs[0]}/${segs[1]}';
     if (segs.length >= 4 && segs[2] == 'pulls' && _isDigits(segs[3])) {
       return WebChipDescriptor(
         pluginId: id,
-        siteName: 'Codeberg',
+        siteName: site,
         label: '$slug#${segs[3]}',
-        compactBadge: 'Codeberg PR #${segs[3]}',
+        compactBadge: '$site PR #${segs[3]}',
         kindBadge: 'PR',
         category: category,
         brandIconId: brandIconId,
@@ -939,19 +1197,43 @@ final class CodebergWebChipPlugin extends WebChipPresetPlugin {
     if (segs.length >= 4 && segs[2] == 'issues' && _isDigits(segs[3])) {
       return WebChipDescriptor(
         pluginId: id,
-        siteName: 'Codeberg',
+        siteName: site,
         label: '$slug#${segs[3]}',
-        compactBadge: 'Codeberg #${segs[3]}',
+        compactBadge: '$site #${segs[3]}',
         kindBadge: 'Issue',
+        category: category,
+        brandIconId: brandIconId,
+      );
+    }
+    if (segs.length >= 4 && segs[2] == 'commit' && segs[3].length >= 7) {
+      final sha = segs[3].substring(0, 7);
+      return WebChipDescriptor(
+        pluginId: id,
+        siteName: site,
+        label: '$slug@$sha',
+        compactBadge: 'Commit $sha',
+        kindBadge: 'Commit',
+        category: category,
+        brandIconId: brandIconId,
+      );
+    }
+    if (segs.length >= 5 && segs[2] == 'src') {
+      final fileName = segs.last;
+      return WebChipDescriptor(
+        pluginId: id,
+        siteName: site,
+        label: '${segs[1]}/$fileName',
+        compactBadge: '$site $fileName',
+        kindBadge: 'Src',
         category: category,
         brandIconId: brandIconId,
       );
     }
     return WebChipDescriptor(
       pluginId: id,
-      siteName: 'Codeberg',
+      siteName: site,
       label: slug,
-      compactBadge: 'Codeberg',
+      compactBadge: site,
       kindBadge: 'Repo',
       category: category,
       brandIconId: brandIconId,
@@ -1948,6 +2230,8 @@ final class JiraWebChipPlugin extends WebChipPresetPlugin {
   String get brandIconId => 'jira';
   @override
   List<String> get sampleDomains => const ['*.atlassian.net'];
+  @override
+  bool get supportsSelfHostedAliases => true;
 
   @override
   WebChipDescriptor? match(Uri uri) {
@@ -1955,6 +2239,23 @@ final class JiraWebChipPlugin extends WebChipPresetPlugin {
     if (!host.endsWith('.atlassian.net') && !host.startsWith('jira.')) {
       return null;
     }
+    return _matchPath(uri);
+  }
+
+  @override
+  WebChipDescriptor? matchAliased(Uri uri, {String? customSiteName}) =>
+      _matchPath(uri, siteNameOverride: customSiteName, aliased: true);
+
+  WebChipDescriptor? _matchPath(
+    Uri uri, {
+    String? siteNameOverride,
+    bool aliased = false,
+  }) {
+    final host = _normalizeHost(uri.host);
+    final site =
+        (siteNameOverride != null && siteNameOverride.trim().isNotEmpty)
+        ? siteNameOverride.trim()
+        : 'Jira';
     final segs = _nonEmptySegments(uri);
     String? ticket;
     final browseIdx = segs.indexOf('browse');
@@ -1966,13 +2267,23 @@ final class JiraWebChipPlugin extends WebChipPresetPlugin {
     }
     ticket ??= uri.queryParameters['selectedIssue']?.toUpperCase();
     if (ticket == null || !RegExp(r'^[A-Z][A-Z0-9]+-\d+$').hasMatch(ticket)) {
-      return null;
+      if (!aliased) return null;
+      return WebChipDescriptor(
+        pluginId: id,
+        siteName: site,
+        label: segs.isNotEmpty ? _truncate(_humanizeSlug(segs.last), 44) : host,
+        compactBadge: site,
+        kindBadge: 'Jira',
+        category: category,
+        brandIconId: brandIconId,
+        tooltipSubtitle: '$site · $host',
+      );
     }
     return WebChipDescriptor(
       pluginId: id,
-      siteName: 'Jira',
+      siteName: site,
       label: ticket,
-      compactBadge: 'Jira $ticket',
+      compactBadge: '$site $ticket',
       kindBadge: 'Jira',
       category: category,
       brandIconId: brandIconId,

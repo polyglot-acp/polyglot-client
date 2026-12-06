@@ -92,7 +92,23 @@ abstract base class WebChipLiveEnricherPlugin {
 
   String get id;
   int get priority => 50;
+
+  /// Optional built-in preset plugin ID handled by this enricher (e.g.
+  /// `'gitlab'`, `'github'`). Enables user-configured self-hosted host aliases
+  /// in Settings → Web Chips to route directly into this enricher.
+  String? get presetPluginId => null;
+
   bool canEnrich(Uri uri);
+
+  /// Checks whether this enricher handles [uri] directly or via an enabled
+  /// self-hosted host alias in `context.settings`.
+  bool canEnrichWithContext(Uri uri, WebChipLiveContext context) {
+    if (canEnrich(uri)) return true;
+    final targetPreset = presetPluginId;
+    if (targetPreset == null) return false;
+    return context.settings.resolveAliasedWebChipPresetId(uri) == targetPreset;
+  }
+
   Future<WebChipLiveInfo?> enrich(Uri uri, WebChipLiveContext context);
 }
 
@@ -131,7 +147,9 @@ final class WebChipLiveService extends ChangeNotifier {
           ],
     );
     _sortPlugins();
+    _syncSettingsSnapshot(settingsService.settings);
     browserService.addListener(_onBrowserSessionChanged);
+    settingsService.addListener(_onSettingsChanged);
   }
 
   final BuiltInBrowserService browserService;
@@ -143,6 +161,9 @@ final class WebChipLiveService extends ChangeNotifier {
   final Map<String, WebChipLiveInfo> _cache = {};
   final Map<String, Future<WebChipLiveInfo>> _inFlight = {};
   DateTime? _lastObservedCookiesAt;
+  bool _lastPresetsEnabled = true;
+  List<String> _lastDisabledPlugins = const [];
+  List<WebChipCustomRuleConfig> _lastCustomRules = const [];
 
   List<WebChipLiveEnricherPlugin> get plugins =>
       List<WebChipLiveEnricherPlugin>.unmodifiable(_plugins);
@@ -180,6 +201,26 @@ final class WebChipLiveService extends ChangeNotifier {
       _cache.clear();
       notifyListeners();
     }
+  }
+
+  void _syncSettingsSnapshot(AppSettings settings) {
+    _lastPresetsEnabled = settings.webChipPresetsEnabled;
+    _lastDisabledPlugins = settings.disabledWebChipPlugins;
+    _lastCustomRules = settings.customWebChipRules;
+  }
+
+  void _onSettingsChanged() {
+    final next = settingsService.settings;
+    final changed =
+        _lastPresetsEnabled != next.webChipPresetsEnabled ||
+        !listEquals(_lastDisabledPlugins, next.disabledWebChipPlugins) ||
+        !listEquals(_lastCustomRules, next.customWebChipRules);
+    if (!changed) return;
+    _syncSettingsSnapshot(next);
+    // Invalidate cached results when self-hosted aliases or plugin toggles
+    // change so cards immediately upgrade to the matching site enricher.
+    _cache.clear();
+    notifyListeners();
   }
 
   /// Returns cached live metadata for [url] if present and fresh.
@@ -254,9 +295,10 @@ final class WebChipLiveService extends ChangeNotifier {
       settings: settings,
       processRunner: _processRunner,
     );
+    final aliasedPresetId = settings.resolveAliasedWebChipPresetId(uri);
 
     for (final plugin in _plugins) {
-      if (!plugin.canEnrich(uri)) continue;
+      if (!plugin.canEnrichWithContext(uri, ctx)) continue;
       try {
         final info = await plugin.enrich(uri, ctx);
         if (info != null) {
@@ -274,6 +316,7 @@ final class WebChipLiveService extends ChangeNotifier {
                   actions: WebChipSiteActionsRegistry.shared.resolve(
                     uri,
                     title: info.title,
+                    presetId: aliasedPresetId,
                   ),
                   extractedCss: info.extractedCss,
                   authenticated: info.authenticated,
@@ -297,7 +340,10 @@ final class WebChipLiveService extends ChangeNotifier {
       url: url,
       title: uri.host,
       subtitle: uri.path.isEmpty ? null : uri.path,
-      actions: WebChipSiteActionsRegistry.shared.resolve(uri),
+      actions: WebChipSiteActionsRegistry.shared.resolve(
+        uri,
+        presetId: aliasedPresetId,
+      ),
       fetchedAt: now,
       providerId: 'fallback',
     );
@@ -309,6 +355,7 @@ final class WebChipLiveService extends ChangeNotifier {
   @override
   void dispose() {
     browserService.removeListener(_onBrowserSessionChanged);
+    settingsService.removeListener(_onSettingsChanged);
     super.dispose();
   }
 }
@@ -329,6 +376,9 @@ final class GitHubLiveChipEnricher extends WebChipLiveEnricherPlugin {
   int get priority => 85;
 
   @override
+  String? get presetPluginId => 'github';
+
+  @override
   bool canEnrich(Uri uri) {
     final host = uri.host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '');
     return host == 'github.com' && uri.pathSegments.length >= 2;
@@ -340,6 +390,8 @@ final class GitHubLiveChipEnricher extends WebChipLiveEnricherPlugin {
     if (segs.length < 2) return null;
     final owner = segs[0];
     final repo = segs[1];
+    final host = uri.host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '');
+    final isDotCom = host == 'github.com';
 
     String? apiPath;
     String kind = 'repo';
@@ -367,9 +419,14 @@ final class GitHubLiveChipEnricher extends WebChipLiveEnricherPlugin {
       try {
         final ghExe = await context.processRunner.findExecutable('gh');
         if (ghExe != null) {
+          final ghArgs = <String>[
+            'api',
+            if (!isDotCom) ...<String>['--hostname', uri.host],
+            apiPath,
+          ];
           final out = await context.processRunner.run(
             ghExe,
-            <String>['api', apiPath],
+            ghArgs,
             timeout: const Duration(seconds: 5),
           );
           if (out.succeeded && out.stdout.trim().startsWith('{')) {
@@ -386,7 +443,9 @@ final class GitHubLiveChipEnricher extends WebChipLiveEnricherPlugin {
 
     // 2. Fall back to GitHub REST API via session fetcher (or public API).
     if (json == null) {
-      final apiUri = Uri.parse('https://api.github.com/$apiPath');
+      final apiUri = isDotCom
+          ? Uri.parse('https://api.github.com/$apiPath')
+          : Uri.parse('${_originOf(uri)}/api/v3/$apiPath');
       final fetched = await context.browserService.fetchWithSession(apiUri);
       if (fetched.isOk && fetched.body.trim().startsWith('{')) {
         try {
@@ -522,6 +581,17 @@ final class GitLabLiveChipEnricher extends WebChipLiveEnricherPlugin {
   String get id => 'gitlab_live';
   @override
   int get priority => 84;
+  @override
+  String? get presetPluginId => 'gitlab';
+
+  static const Set<String> _legacySections = <String>{
+    'merge_requests',
+    'issues',
+    'commit',
+    'blob',
+    'tree',
+    'pipelines',
+  };
 
   @override
   bool canEnrich(Uri uri) {
@@ -533,30 +603,55 @@ final class GitLabLiveChipEnricher extends WebChipLiveEnricherPlugin {
   @override
   Future<WebChipLiveInfo?> enrich(Uri uri, WebChipLiveContext context) async {
     final segs = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    if (segs.length < 2) return null;
+
     final dashIdx = segs.indexOf('-');
-    final projectPath = (dashIdx >= 2 ? segs.sublist(0, dashIdx) : segs.take(2))
-        .join('/');
+    late final List<String> projectSegs;
+    String? section;
+    String? target;
+    if (dashIdx >= 2) {
+      projectSegs = segs.sublist(0, dashIdx);
+      if (dashIdx + 1 < segs.length) section = segs[dashIdx + 1];
+      if (dashIdx + 2 < segs.length) target = segs[dashIdx + 2];
+    } else if (dashIdx >= 0) {
+      return null;
+    } else {
+      var legacyIdx = -1;
+      for (var i = 2; i < segs.length; i++) {
+        if (_legacySections.contains(segs[i])) {
+          legacyIdx = i;
+          break;
+        }
+      }
+      if (legacyIdx >= 2) {
+        projectSegs = segs.sublist(0, legacyIdx);
+        section = segs[legacyIdx];
+        if (legacyIdx + 1 < segs.length) target = segs[legacyIdx + 1];
+      } else {
+        projectSegs = segs;
+      }
+    }
+
+    final projectPath = projectSegs.join('/');
     final encodedProject = Uri.encodeComponent(projectPath);
-    final baseApi = '${uri.scheme}://${uri.host}/api/v4/projects/$encodedProject';
+    final baseApi = '${_originOf(uri)}/api/v4/projects/$encodedProject';
 
     String apiUrl = baseApi;
     String kind = 'project';
     String? iid;
-    if (dashIdx >= 2 &&
-        dashIdx + 2 < segs.length &&
-        segs[dashIdx + 1] == 'merge_requests' &&
-        RegExp(r'^\d+$').hasMatch(segs[dashIdx + 2])) {
+    if (section == 'merge_requests' &&
+        target != null &&
+        RegExp(r'^\d+$').hasMatch(target)) {
       kind = 'mr';
-      iid = segs[dashIdx + 2];
+      iid = target;
       apiUrl = '$baseApi/merge_requests/$iid';
-    } else if (dashIdx >= 2 &&
-        dashIdx + 2 < segs.length &&
-        segs[dashIdx + 1] == 'issues' &&
-        RegExp(r'^\d+$').hasMatch(segs[dashIdx + 2])) {
+    } else if (section == 'issues' &&
+        target != null &&
+        RegExp(r'^\d+$').hasMatch(target)) {
       kind = 'issue';
-      iid = segs[dashIdx + 2];
+      iid = target;
       apiUrl = '$baseApi/issues/$iid';
-    } else if (dashIdx >= 0) {
+    } else if (section != null) {
       return null;
     }
 
@@ -1162,9 +1257,16 @@ final class AuthenticatedWebPageEnricher extends WebChipLiveEnricherPlugin {
     required String html,
     required WebChipLiveContext context,
   }) async {
-    // Fast path: all 25 built-in sites already ship static CSS-verified themes,
-    // so skip runtime CSS parsing & external stylesheet fetches completely.
-    if (WebChipCssExtractor.hasStaticBuiltInTheme(uri)) return null;
+    // Fast path: all 25 built-in sites (and self-hosted hosts aliased to them)
+    // already ship static CSS-verified themes, so skip runtime CSS parsing &
+    // external stylesheet fetches completely.
+    final aliasedPresetId = context.settings.resolveAliasedWebChipPresetId(uri);
+    if (WebChipCssExtractor.hasStaticBuiltInTheme(
+      uri,
+      presetId: aliasedPresetId,
+    )) {
+      return null;
+    }
 
     final origin = '${uri.scheme}://${uri.host.toLowerCase()}';
     final cached = _originCssCache[origin];
@@ -1278,6 +1380,14 @@ String? _cleanSnippet(String? raw) {
   if (cleaned.isEmpty) return null;
   if (cleaned.length <= 220) return cleaned;
   return '${cleaned.substring(0, 219)}…';
+}
+
+String _originOf(Uri uri) {
+  final scheme = uri.scheme.toLowerCase();
+  if ((scheme == 'http' || scheme == 'https') && uri.host.isNotEmpty) {
+    return uri.origin;
+  }
+  return '${uri.scheme}://${uri.host}';
 }
 
 String _formatCount(int n) {

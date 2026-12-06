@@ -314,6 +314,13 @@ void main() {
             kindBadge: 'Doc',
             labelTemplate: '{site} #{g1}',
           ),
+          WebChipCustomRuleConfig(
+            id: 'r2',
+            name: 'Acme GitLab',
+            hostPattern: 'git.acme.internal:8443',
+            presetId: 'gitlab',
+            siteLabel: 'Acme GitLab',
+          ),
         ],
       );
       final restored = AppSettings.fromJson(original.toJson());
@@ -329,7 +336,184 @@ void main() {
       );
       expect(restored.disabledWebChipPlugins, equals(['reddit', 'x-twitter']));
       expect(restored.customWebChipRules, equals(original.customWebChipRules));
+      expect(restored.customWebChipRules[1].presetId, 'gitlab');
+      expect(restored.customWebChipRules[1].isPresetAlias, isTrue);
     });
+
+    test(
+      'aliases self-hosted GitLab, GitHub Enterprise, Bitbucket Server, Forgejo & Jira domains to built-in presets',
+      () {
+        expect(
+          WebChipCustomRuleConfig.normalizeHostPattern(
+            'https://git.acme.internal/org/repo/-/merge_requests/1',
+          ),
+          'git.acme.internal',
+        );
+        expect(
+          WebChipCustomRuleConfig.normalizeHostPattern(
+            'https://git.acme.internal:8443/team/app',
+          ),
+          'git.acme.internal:8443',
+        );
+        expect(
+          WebChipCustomRuleConfig.normalizeHostPattern(
+            'https://git.acme.internal:443/',
+          ),
+          'git.acme.internal',
+        );
+
+        final settings = const AppSettings(
+          customWebChipRules: [
+            WebChipCustomRuleConfig(
+              id: 'gl-self',
+              name: 'Acme GitLab',
+              hostPattern: 'git.acme.internal',
+              presetId: 'gitlab',
+              siteLabel: 'Acme GitLab',
+            ),
+            WebChipCustomRuleConfig(
+              id: 'gl-port',
+              name: 'Local GitLab',
+              hostPattern: 'localhost:8080',
+              presetId: 'gitlab',
+            ),
+            WebChipCustomRuleConfig(
+              id: 'ghe-self',
+              name: 'Corp GitHub',
+              hostPattern: '*.ghe.corp.dev',
+              presetId: 'github',
+            ),
+            WebChipCustomRuleConfig(
+              id: 'bb-server',
+              name: 'Corp Stash',
+              hostPattern: 'stash.corp.dev',
+              presetId: 'bitbucket',
+            ),
+            WebChipCustomRuleConfig(
+              id: 'forge-self',
+              name: 'Forgejo',
+              hostPattern: 'forge.corp.dev',
+              presetId: 'codeberg',
+              siteLabel: 'Forgejo',
+            ),
+            WebChipCustomRuleConfig(
+              id: 'jira-self',
+              name: 'Corp Jira',
+              hostPattern: 'issues.corp.dev',
+              presetId: 'jira',
+            ),
+            WebChipCustomRuleConfig(
+              id: 'gl-rfc-override',
+              name: 'GitLab RFC',
+              hostPattern: 'git.acme.internal',
+              pathPattern: r'^/rfcs/(\d+)',
+              siteLabel: 'RFC',
+              kindBadge: 'RFC',
+              labelTemplate: 'RFC #{g1}',
+            ),
+          ],
+        );
+        registry.syncFromSettings(settings);
+
+        // Self-hosted GitLab MR, Issue, Blob, Pipeline, nested subgroup repo & root.
+        final glMr = registry.resolveUrl(
+          'https://git.acme.internal/platform/core/api/-/merge_requests/42',
+        );
+        expect(glMr?.pluginId, 'gitlab');
+        expect(glMr?.brandIconId, 'gitlab');
+        expect(glMr?.siteName, 'Acme GitLab');
+        expect(glMr?.kindBadge, 'MR');
+        expect(glMr?.label, 'platform/core/api!42');
+
+        final glLegacyIssue = registry.resolveUrl(
+          'https://git.acme.internal/platform/api/issues/18',
+        );
+        expect(glLegacyIssue?.pluginId, 'gitlab');
+        expect(glLegacyIssue?.kindBadge, 'Issue');
+        expect(glLegacyIssue?.label, 'platform/api#18');
+
+        final glPipeline = registry.resolveUrl(
+          'https://git.acme.internal/platform/api/-/pipelines/9001',
+        );
+        expect(glPipeline?.pluginId, 'gitlab');
+        expect(glPipeline?.kindBadge, 'CI');
+        expect(glPipeline?.label, 'api · Pipeline #9001');
+
+        final glRoot = registry.resolveUrl('https://git.acme.internal/');
+        expect(glRoot?.pluginId, 'gitlab');
+        expect(glRoot?.brandIconId, 'gitlab');
+        expect(glRoot?.label, 'git.acme.internal');
+
+        // Explicit custom port rule matches only that port.
+        final glLocalPort = registry.resolveUrl(
+          'http://localhost:8080/team/web/-/merge_requests/7',
+        );
+        expect(glLocalPort?.pluginId, 'gitlab');
+        expect(glLocalPort?.label, 'team/web!7');
+        expect(
+          registry.resolveUrl(
+            'http://localhost:3000/team/web/-/merge_requests/7',
+          ),
+          isNull,
+        );
+
+        // Specific custom path pattern (priority 90) overrides preset alias (85).
+        final rfcOverride = registry.resolveUrl(
+          'https://git.acme.internal/rfcs/12',
+        );
+        expect(rfcOverride?.pluginId, 'custom:gl-rfc-override');
+        expect(rfcOverride?.label, 'RFC #12');
+
+        // GitHub Enterprise wildcard alias.
+        final ghePr = registry.resolveUrl(
+          'https://code.ghe.corp.dev/eng/desktop/pull/104',
+        );
+        expect(ghePr?.pluginId, 'github');
+        expect(ghePr?.brandIconId, 'github');
+        expect(ghePr?.kindBadge, 'PR');
+        expect(ghePr?.label, 'eng/desktop#104');
+
+        // Bitbucket Server / Data Center path layout.
+        final bbPr = registry.resolveUrl(
+          'https://stash.corp.dev/projects/ENG/repos/backend/pull-requests/15',
+        );
+        expect(bbPr?.pluginId, 'bitbucket');
+        expect(bbPr?.kindBadge, 'PR');
+        expect(bbPr?.label, 'ENG/backend#15');
+
+        // Self-hosted Forgejo/Gitea via Codeberg preset.
+        final forgePr = registry.resolveUrl(
+          'https://forge.corp.dev/infra/runner/pulls/9',
+        );
+        expect(forgePr?.pluginId, 'codeberg');
+        expect(forgePr?.siteName, 'Forgejo');
+        expect(forgePr?.kindBadge, 'PR');
+        expect(forgePr?.label, 'infra/runner#9');
+
+        // Self-hosted Jira.
+        final jiraTicket = registry.resolveUrl(
+          'https://issues.corp.dev/browse/OPS-321',
+        );
+        expect(jiraTicket?.pluginId, 'jira');
+        expect(jiraTicket?.brandIconId, 'jira');
+        expect(jiraTicket?.label, 'OPS-321');
+
+        // Disabling the built-in GitLab plugin disables self-hosted GitLab aliases too.
+        registry.syncFromSettings(
+          settings.copyWith(disabledWebChipPlugins: const ['gitlab']),
+        );
+        expect(
+          registry.resolveUrl(
+            'https://git.acme.internal/platform/core/api/-/merge_requests/42',
+          ),
+          isNull,
+        );
+        expect(
+          registry.resolveUrl('https://code.ghe.corp.dev/eng/desktop/pull/104'),
+          isNotNull,
+        );
+      },
+    );
   });
 
   group('Website chips widget integration (Markdown, ToolCallRow, Settings)', () {
@@ -452,6 +636,60 @@ void main() {
         expect(
           registry.resolveUrl('https://portal.acme.dev/docs/onboarding')?.kindBadge,
           'Portal',
+        );
+
+        // Add a self-hosted GitLab domain via Custom URL Rules -> Self-Hosted Preset.
+        await tester.ensureVisible(find.text('Add Rule'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Add Rule'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Self-Hosted Preset'));
+        await tester.pumpAndSettle();
+
+        final aliasFields = find.byType(TextField);
+        // aliasFields[0] is live sandbox; [1] is Host or URL, [2] is Display name.
+        await tester.enterText(
+          aliasFields.at(1),
+          'https://git.acme.internal/platform/api',
+        );
+        await tester.enterText(aliasFields.at(2), 'Acme GitLab');
+        await tester.ensureVisible(find.text('Save Custom Rule'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Save Custom Rule'));
+        await tester.pumpAndSettle();
+
+        expect(settingsService.settings.customWebChipRules, hasLength(2));
+        final savedAlias = settingsService.settings.customWebChipRules.last;
+        expect(savedAlias.presetId, 'gitlab');
+        expect(savedAlias.hostPattern, 'git.acme.internal');
+        expect(find.text('GITLAB STYLE'), findsOneWidget);
+
+        // Verify live sandbox resolves self-hosted GitLab URLs in GitLab style.
+        await tester.ensureVisible(find.byType(TextField).first);
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byType(TextField).first,
+          'https://git.acme.internal/platform/api/-/merge_requests/42',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('platform/api!42'), findsOneWidget);
+        expect(find.text('PLUGIN: GITLAB'), findsOneWidget);
+
+        // Also add a self-hosted Jira domain directly from the Jira plugin row.
+        final jiraHostButton = find.byTooltip('Add self-hosted Jira domain');
+        await tester.ensureVisible(jiraHostButton);
+        await tester.pumpAndSettle();
+        await tester.tap(jiraHostButton);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(find.byType(TextField).last, 'issues.acme.internal');
+        await tester.tap(find.text('Add'));
+        await tester.pumpAndSettle();
+
+        expect(
+          registry.resolveUrl('https://issues.acme.internal/browse/OPS-77')?.pluginId,
+          'jira',
         );
       },
     );

@@ -837,6 +837,190 @@ void main() {
     });
 
     test(
+      'enriches self-hosted GitLab & GitHub Enterprise aliases with native API, actions, Pajamas theme & cache invalidation',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_selfhosted_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        final requestedUris = <Uri>[];
+        final browserService = BuiltInBrowserService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmp.path),
+          backend: _FakeBrowserBackend(),
+          httpFetcher: (uri, headers) async {
+            requestedUris.add(uri);
+            if (uri.path.startsWith('/api/v4/projects/')) {
+              return BrowserFetchResult(
+                requestedUri: uri,
+                finalUri: uri,
+                statusCode: 200,
+                body: jsonEncode(<String, Object?>{
+                  'title': 'Support self-hosted GitLab style',
+                  'state': 'opened',
+                  'source_branch': 'feat/self-hosted',
+                  'target_branch': 'main',
+                  'author': <String, Object?>{'username': 'chen'},
+                  'head_pipeline': <String, Object?>{'status': 'success'},
+                }),
+                usedAuthCookies: true,
+                authSourceLabel: 'Built-in Browser',
+              );
+            }
+            if (uri.path.startsWith('/api/v3/repos/')) {
+              return BrowserFetchResult(
+                requestedUri: uri,
+                finalUri: uri,
+                statusCode: 200,
+                body: jsonEncode(<String, Object?>{
+                  'title': 'Enterprise PR',
+                  'state': 'open',
+                  'additions': 42,
+                  'deletions': 10,
+                  'changed_files': 3,
+                  'user': <String, Object?>{'login': 'octocat'},
+                }),
+                usedAuthCookies: true,
+                authSourceLabel: 'Built-in Browser',
+              );
+            }
+            return BrowserFetchResult(
+              requestedUri: uri,
+              finalUri: uri,
+              statusCode: 200,
+              body: '<html><head><title>Generic HTML Page</title></head></html>',
+              usedAuthCookies: false,
+            );
+          },
+        );
+        final ghCalls = <List<String>>[];
+        final live = WebChipLiveService(
+          browserService: browserService,
+          settingsService: settingsService,
+          processRunner: _FakeProcessRunner(
+            (exe, args) async {
+              ghCalls.add(args);
+              return const CommandOutput(exitCode: 1, stdout: '', stderr: 'no auth');
+            },
+            executables: const {'gh': '/usr/bin/gh'},
+          ),
+        );
+        addTearDown(live.dispose);
+
+        const mrUrl =
+            'https://git.acme.internal:8443/platform/core/-/merge_requests/19';
+
+        // Before adding the self-hosted GitLab alias, falls back to generic HTML meta.
+        final beforeAlias = await live.resolveLiveInfo(mrUrl);
+        expect(beforeAlias.providerId, 'authenticated_html_meta');
+        expect(beforeAlias.title, 'Generic HTML Page');
+
+        // Adding the self-hosted GitLab alias invalidates cache & upgrades to GitLab API v4.
+        await settingsService.addSelfHostedWebChipDomain(
+          presetId: 'gitlab',
+          hostPattern: 'https://git.acme.internal:8443/platform/core',
+          presetDisplayName: 'GitLab',
+        );
+        final afterAlias = await live.resolveLiveInfo(mrUrl);
+        expect(afterAlias.providerId, 'gitlab_live');
+        expect(afterAlias.title, 'Support self-hosted GitLab style');
+        expect(afterAlias.statusLabel, 'Open');
+        expect(
+          afterAlias.metrics.any(
+            (m) => m.label == 'Branch' && m.value == 'feat/self-hosted → main',
+          ),
+          isTrue,
+        );
+        expect(
+          afterAlias.metrics.any(
+            (m) => m.label == 'Pipeline' && m.value == 'success',
+          ),
+          isTrue,
+        );
+        expect(
+          afterAlias.actions.map((a) => a.label),
+          ['Diffs', 'Pipelines', 'Project'],
+        );
+        expect(
+          afterAlias.actions.first.payload,
+          'https://git.acme.internal:8443/platform/core/-/merge_requests/19/diffs',
+        );
+        expect(
+          requestedUris.any(
+            (u) =>
+                u.toString() ==
+                'https://git.acme.internal:8443/api/v4/projects/platform%2Fcore/merge_requests/19',
+          ),
+          isTrue,
+        );
+
+        // Card theme & static-theme fast path resolve to GitLab Pajamas.
+        final appColors = buildPolyglotTheme(
+          brightness: Brightness.dark,
+          accentId: 'supernova',
+        ).extension<PolyglotColors>()!;
+        final mrUri = Uri.parse(mrUrl);
+        final resolvedPreset =
+            settingsService.settings.resolveAliasedWebChipPresetId(mrUri);
+        expect(resolvedPreset, 'gitlab');
+        expect(
+          WebChipCssExtractor.hasStaticBuiltInTheme(
+            mrUri,
+            presetId: resolvedPreset,
+          ),
+          isTrue,
+        );
+        final glTheme = WebChipSiteThemeRegistry.shared.resolve(
+          uri: mrUri,
+          isDark: true,
+          appColors: appColors,
+          pluginId: resolvedPreset,
+        );
+        expect(glTheme.id, 'gitlab');
+        expect(glTheme.metricsLayout, WebChipMetricsLayout.gitlabPipelineBar);
+
+        // Self-hosted GitHub Enterprise passes --hostname to gh CLI and falls back to /api/v3.
+        await settingsService.addSelfHostedWebChipDomain(
+          presetId: 'github',
+          hostPattern: 'ghe.acme.internal',
+          presetDisplayName: 'GitHub',
+        );
+        final ghePr = await live.resolveLiveInfo(
+          'https://ghe.acme.internal/eng/app/pull/8',
+        );
+        expect(ghePr.providerId, 'github_live');
+        expect(ghePr.title, 'Enterprise PR');
+        expect(
+          ghCalls.any(
+            (args) =>
+                args.contains('--hostname') &&
+                args.contains('ghe.acme.internal'),
+          ),
+          isTrue,
+        );
+        expect(
+          requestedUris.any(
+            (u) =>
+                u.toString() ==
+                'https://ghe.acme.internal/api/v3/repos/eng/app/pulls/8',
+          ),
+          isTrue,
+        );
+        expect(
+          ghePr.actions.first.payload,
+          'https://ghe.acme.internal/eng/app/pull/8/files',
+        );
+        expect(
+          ghePr.actions.last.payload,
+          'gh pr checkout https://ghe.acme.internal/eng/app/pull/8',
+        );
+      },
+    );
+
+    test(
       'extracts live CSS tokens from arbitrary websites and reproduces safe site-native themes',
       () {
         const sampleHtml = '''
