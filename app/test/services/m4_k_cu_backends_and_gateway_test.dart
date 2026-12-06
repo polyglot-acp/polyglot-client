@@ -37,6 +37,10 @@ final class _FakeProcessRunner implements ProcessRunner {
   final Future<CommandOutput> Function(String exe, List<String> args) _onRun;
   final Map<String, String> executables;
   final Future<ManagedProcess> Function(String exe, List<String> args)? onStart;
+  final List<(String exe, List<String> args, Map<String, String>? env)>
+  recordedRuns = <(String, List<String>, Map<String, String>?)>[];
+  final List<(String exe, List<String> args, Map<String, String>? env)>
+  recordedStarts = <(String, List<String>, Map<String, String>?)>[];
 
   @override
   Future<String?> findExecutable(
@@ -51,7 +55,10 @@ final class _FakeProcessRunner implements ProcessRunner {
     String? workingDirectory,
     Map<String, String>? environment,
     Duration? timeout,
-  }) => _onRun(executable, arguments);
+  }) {
+    recordedRuns.add((executable, List<String>.of(arguments), environment));
+    return _onRun(executable, arguments);
+  }
 
   @override
   Future<ManagedProcess> start(
@@ -60,6 +67,7 @@ final class _FakeProcessRunner implements ProcessRunner {
     String? workingDirectory,
     Map<String, String>? environment,
   }) {
+    recordedStarts.add((executable, List<String>.of(arguments), environment));
     final handler = onStart;
     if (handler != null) {
       return handler(executable, arguments);
@@ -1196,6 +1204,405 @@ void main() {
         expect(overlay.hideCount, 1);
         expect(hotkeys.active, isEmpty);
         expect(cuService.runState, ComputerUseRunState.idle);
+      },
+    );
+
+    test(
+      'CUA dual-mode (Sandbox & Direct): resolves launch flags/env without leaking tokens in CLI args, maps sandbox targets, and round-trips AppSettings',
+      () {
+        final cuaPreset = ComputerUseBackendRegistry.presets.firstWhere(
+          (p) => p.id == ComputerUseBackendId.cua,
+        );
+        final cuaDetection = ComputerUseBackendDetection(
+          preset: cuaPreset,
+          status: ComputerUseBackendStatus.installed,
+          detail: 'Installed at /usr/local/bin/cua',
+          resolvedExecutable: '/usr/local/bin/cua',
+          resolvedArguments: const <String>['mcp'],
+        );
+        final registry = ComputerUseBackendRegistry(
+          processRunner: _FakeProcessRunner(
+            (_, _) async => const CommandOutput(exitCode: 0, stdout: '', stderr: ''),
+          ),
+          platformOverride: 'windows',
+        );
+
+        // 1. Sandbox mode: passes --sandbox & CUA_SANDBOX, no --daemon.
+        const sandboxCfg = CuaBackendConfig(
+          mode: CuaConnectionMode.sandbox,
+          sandboxName: 'dev',
+          directUrl: 'http://127.0.0.1:8000',
+          directTarget: 'local-host',
+          directToken: 'super-secret-cua-token',
+        );
+        expect(sandboxCfg.effectiveTarget, 'dev');
+        final sandboxSpec = registry.resolveLaunchSpec(
+          selected: ComputerUseBackendId.cua,
+          detections: <ComputerUseBackendDetection>[cuaDetection],
+          cuaConfig: sandboxCfg,
+        )!;
+        expect(sandboxSpec.label, 'CUA (Sandbox: dev)');
+        expect(sandboxSpec.arguments, const <String>['mcp', '--sandbox', 'dev']);
+        expect(sandboxSpec.environment, const <String, String>{
+          'CUA_SANDBOX': 'dev',
+        });
+
+        // 2. Direct mode: passes --daemon + --sandbox, and token strictly in env only!
+        const directCfg = CuaBackendConfig(
+          mode: CuaConnectionMode.direct,
+          sandboxName: 'dev',
+          directUrl: 'http://127.0.0.1:8000',
+          directTarget: 'local-host',
+          directToken: 'super-secret-cua-token',
+        );
+        expect(directCfg.effectiveTarget, 'local-host');
+        final directSpec = registry.resolveLaunchSpec(
+          selected: ComputerUseBackendId.cua,
+          detections: <ComputerUseBackendDetection>[cuaDetection],
+          cuaConfig: directCfg,
+        )!;
+        expect(directSpec.label, 'CUA (Direct: local-host)');
+        expect(directSpec.arguments, const <String>[
+          'mcp',
+          '--daemon',
+          'http://127.0.0.1:8000',
+          '--sandbox',
+          'local-host',
+        ]);
+        expect(
+          directSpec.arguments.join(' '),
+          isNot(contains('super-secret-cua-token')),
+        );
+        expect(directSpec.environment, const <String, String>{
+          'CUA_DAEMON': 'http://127.0.0.1:8000',
+          'CUA_DAEMON_TOKEN': 'super-secret-cua-token',
+          'CUA_ENV_TOKEN': 'super-secret-cua-token',
+          'CUA_SANDBOX': 'local-host',
+        });
+
+        // 3. Tool mapper injects sandbox parameter on CUA computer_* tools.
+        const cuaTools = <McpToolDescriptor>[
+          McpToolDescriptor(
+            name: 'computer_screenshot',
+            inputSchema: <String, Object?>{
+              'properties': <String, Object?>{'sandbox': <String, Object?>{}},
+            },
+          ),
+          McpToolDescriptor(
+            name: 'computer_click',
+            inputSchema: <String, Object?>{
+              'properties': <String, Object?>{
+                'sandbox': <String, Object?>{},
+                'x': <String, Object?>{},
+                'y': <String, Object?>{},
+              },
+            },
+          ),
+          McpToolDescriptor(
+            name: 'computer_type',
+            inputSchema: <String, Object?>{
+              'properties': <String, Object?>{
+                'sandbox': <String, Object?>{},
+                'text': <String, Object?>{},
+              },
+            },
+          ),
+        ];
+        final shotCall = ComputerUseToolMapper.mapScreenshot(
+          backendId: ComputerUseBackendId.cua,
+          tools: cuaTools,
+          cuaSandbox: 'dev',
+        )!;
+        expect(shotCall.toolName, 'computer_screenshot');
+        expect(shotCall.arguments['sandbox'], 'dev');
+
+        final clickCall = ComputerUseToolMapper.mapClick(
+          backendId: ComputerUseBackendId.cua,
+          tools: cuaTools,
+          x: 120,
+          y: 240,
+          cuaSandbox: 'local-host',
+        )!;
+        expect(clickCall.toolName, 'computer_click');
+        expect(clickCall.arguments['sandbox'], 'local-host');
+
+        final typeCall = ComputerUseToolMapper.mapTypeText(
+          backendId: ComputerUseBackendId.cua,
+          tools: cuaTools,
+          text: 'hello',
+          cuaSandbox: 'local-host',
+        )!;
+        expect(typeCall.toolName, 'computer_type');
+        expect(typeCall.arguments['sandbox'], 'local-host');
+
+        // 4. AppSettings JSON round-trip preserves all 5 CUA dual-mode fields.
+        const settings = AppSettings(
+          computerUseBackend: ComputerUseBackendId.cua,
+          computerUseCuaMode: CuaConnectionMode.direct,
+          computerUseCuaSandboxName: 'linux-dev',
+          computerUseCuaDirectUrl: 'http://127.0.0.1:8000',
+          computerUseCuaDirectTarget: 'local-host',
+          computerUseCuaDirectToken: 'tok-abc-123',
+        );
+        final roundTripped = AppSettings.fromJson(settings.toJson());
+        expect(roundTripped.computerUseBackend, ComputerUseBackendId.cua);
+        expect(roundTripped.computerUseCuaMode, CuaConnectionMode.direct);
+        expect(roundTripped.computerUseCuaSandboxName, 'linux-dev');
+        expect(roundTripped.computerUseCuaDirectUrl, 'http://127.0.0.1:8000');
+        expect(roundTripped.computerUseCuaDirectTarget, 'local-host');
+        expect(roundTripped.computerUseCuaDirectToken, 'tok-abc-123');
+        expect(roundTripped.cuaBackendConfig.effectiveTarget, 'local-host');
+      },
+    );
+
+    test(
+      'ComputerUseService recycles CUA proxy cleanly when switching Sandbox <-> Direct, redacts direct token in cu_status, and discovers targets via cua sb ls --json',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_cua_dual_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        await settingsService.setComputerUseEnabled(true);
+        await settingsService.setComputerUseRequireApproval(false);
+        await settingsService.setComputerUseBackend(ComputerUseBackendId.cua);
+        await settingsService.setComputerUseCuaMode(CuaConnectionMode.sandbox);
+        await settingsService.setComputerUseCuaSandboxName('dev');
+
+        final spawnedProcs = <_FakeStdioMcpProcess>[];
+        final runner = _FakeProcessRunner(
+          (exe, args) async {
+            if (args.contains('sb') && args.contains('ls')) {
+              return CommandOutput(
+                exitCode: 0,
+                stdout: jsonEncode(const <Map<String, Object?>>[
+                  <String, Object?>{'name': 'dev', 'location': 'local'},
+                  <String, Object?>{'name': 'local-host', 'location': 'direct'},
+                ]),
+                stderr: '',
+              );
+            }
+            final joined = args.join(' ');
+            if (joined.contains('PolyglotWinFg')) {
+              return CommandOutput(
+                exitCode: 0,
+                stdout: jsonEncode(const <String, Object?>{
+                  'title': 'Notepad',
+                  'processName': 'notepad',
+                  'pid': 123,
+                  'isElevated': false,
+                }),
+                stderr: '',
+              );
+            }
+            return const CommandOutput(exitCode: 0, stdout: '100,200', stderr: '');
+          },
+          executables: const <String, String>{'cua': r'C:\tools\cua.exe'},
+          onStart: (exe, args) async {
+            final proc = _FakeStdioMcpProcess(
+              serverName: 'cua-mcp',
+              tools: const <Map<String, Object?>>[
+                <String, Object?>{
+                  'name': 'computer_screenshot',
+                  'inputSchema': <String, Object?>{
+                    'properties': <String, Object?>{'sandbox': <String, Object?>{}},
+                  },
+                },
+                <String, Object?>{
+                  'name': 'computer_click',
+                  'inputSchema': <String, Object?>{
+                    'properties': <String, Object?>{
+                      'sandbox': <String, Object?>{},
+                      'x': <String, Object?>{},
+                      'y': <String, Object?>{},
+                    },
+                  },
+                },
+              ],
+              onToolCall: (name, callArgs) async {
+                if (name == 'computer_screenshot') {
+                  return const <String, Object?>{
+                    'content': <Map<String, Object?>>[
+                      <String, Object?>{
+                        'type': 'image',
+                        'data': _tinyPngBase64,
+                        'mimeType': 'image/png',
+                      },
+                    ],
+                  };
+                }
+                return <String, Object?>{
+                  'content': <Map<String, Object?>>[
+                    <String, Object?>{
+                      'type': 'text',
+                      'text': 'ok:$name:${jsonEncode(callArgs)}',
+                    },
+                  ],
+                };
+              },
+            );
+            spawnedProcs.add(proc);
+            return proc;
+          },
+        );
+
+        final cuService = ComputerUseService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmp.path),
+          processRunner: runner,
+          engine: ComputerUseEngine(
+            processRunner: runner,
+            platformOverride: 'windows',
+            windowsHelperPathOverride: p.join(tmp.path, 'missing_helper.exe'),
+          ),
+          overlayBridge: _FakeOverlayBridge(),
+          killSwitchHotkeyBackend: _FakeGlobalHotkeyBackend(),
+          isMacOverride: false,
+        );
+        addTearDown(cuService.dispose);
+
+        // 1. Sandbox mode lazy spawn & sandbox argument injection.
+        final shotRes = await cuService.mcpScreenshot();
+        expect(shotRes['ok'], isTrue);
+        expect(spawnedProcs, hasLength(1));
+        expect(runner.recordedStarts[0].$2, const <String>['mcp', '--sandbox', 'dev']);
+        expect(runner.recordedStarts[0].$3?['CUA_SANDBOX'], 'dev');
+        expect(spawnedProcs[0].recordedToolCalls.single.$2['sandbox'], 'dev');
+
+        // 2. Switching to Direct mode disconnects/recycles the warm Sandbox proxy!
+        await settingsService.setComputerUseCuaDirectTarget('local-host');
+        await settingsService.setComputerUseCuaDirectUrl('http://127.0.0.1:8000');
+        await settingsService.setComputerUseCuaDirectToken('top-secret-token-xyz');
+        await settingsService.setComputerUseCuaMode(CuaConnectionMode.direct);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(cuService.isExternalBackendConnected, isFalse);
+        expect(spawnedProcs[0].killed, isTrue);
+
+        // 3. Next call spawns a fresh Direct-mode CUA proxy with env-only secrets!
+        final clickRes = await cuService.mcpClick(x: 120, y: 240);
+        expect(clickRes['ok'], isTrue);
+        expect(spawnedProcs, hasLength(2));
+        expect(runner.recordedStarts[1].$2, const <String>[
+          'mcp',
+          '--daemon',
+          'http://127.0.0.1:8000',
+          '--sandbox',
+          'local-host',
+        ]);
+        expect(
+          runner.recordedStarts[1].$2.join(' '),
+          isNot(contains('top-secret-token-xyz')),
+        );
+        expect(
+          runner.recordedStarts[1].$3?['CUA_DAEMON_TOKEN'],
+          'top-secret-token-xyz',
+        );
+        expect(
+          runner.recordedStarts[1].$3?['CUA_ENV_TOKEN'],
+          'top-secret-token-xyz',
+        );
+        expect(spawnedProcs[1].recordedToolCalls.single.$2['sandbox'], 'local-host');
+
+        // 4. cu_status reports redacted Direct metadata & NEVER leaks raw token!
+        final status = await cuService.mcpStatus();
+        expect(status['cuaMode'], 'direct');
+        expect(status['cuaTarget'], 'local-host');
+        expect(status['cuaDirectUrlConfigured'], isTrue);
+        expect(status['cuaHasDirectToken'], isTrue);
+        expect(jsonEncode(status), isNot(contains('top-secret-token-xyz')));
+
+        // 5. discoverCuaTargets() runs `cua sb ls --json` with Direct env & parses names.
+        final targets = await cuService.discoverCuaTargets();
+        expect(targets, const <String>['dev', 'local-host']);
+        expect(cuService.discoveredCuaTargets, const <String>['dev', 'local-host']);
+        final sbLsRun = runner.recordedRuns.last;
+        expect(sbLsRun.$2, const <String>['sb', 'ls', '--json']);
+        expect(sbLsRun.$3?['CUA_DAEMON'], 'http://127.0.0.1:8000');
+        expect(sbLsRun.$3?['CUA_DAEMON_TOKEN'], 'top-secret-token-xyz');
+      },
+    );
+
+    testWidgets(
+      'ComputerUseSettingsTab renders CUA dual-mode switcher (Sandbox <-> Direct) with masked direct token input',
+      (tester) async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_cua_ui_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        await settingsService.setComputerUseBackend(ComputerUseBackendId.cua);
+
+        final runner = _FakeProcessRunner(
+          (_, _) async => const CommandOutput(
+            exitCode: 0,
+            stdout: '{"uia":true,"cert":false}',
+            stderr: '',
+          ),
+          executables: const <String, String>{'cua': r'C:\tools\cua.exe'},
+        );
+        final cuService = ComputerUseService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmp.path),
+          processRunner: runner,
+          engine: ComputerUseEngine(
+            processRunner: runner,
+            platformOverride: 'windows',
+            windowsHelperPathOverride: p.join(tmp.path, 'missing_helper.exe'),
+          ),
+          overlayBridge: _FakeOverlayBridge(),
+          killSwitchHotkeyBackend: _FakeGlobalHotkeyBackend(),
+          isMacOverride: false,
+        );
+        addTearDown(cuService.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'supernova',
+            ),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: ComputerUseSettingsTab(
+                  settingsService: settingsService,
+                  computerUseService: cuService,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Default CUA mode is Sandbox.
+        expect(find.text('CUA Connection Mode'), findsOneWidget);
+        expect(find.text('Sandbox'), findsOneWidget);
+        expect(find.text('Direct'), findsOneWidget);
+        expect(find.text('List Sandboxes'), findsOneWidget);
+        expect(find.text('Copy Create Sandbox Cmd'), findsOneWidget);
+
+        // Switch to Direct mode -> reveals direct host/daemon fields & masked token.
+        await tester.ensureVisible(find.text('Direct'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Direct'));
+        await tester.pumpAndSettle();
+        expect(
+          settingsService.settings.computerUseCuaMode,
+          CuaConnectionMode.direct,
+        );
+        expect(find.text('List Targets'), findsOneWidget);
+        expect(find.text('Copy Direct Host Setup'), findsOneWidget);
+        expect(find.text('Copy Register Target Cmd'), findsOneWidget);
+        expect(find.text('Copy Host Consent Cmd'), findsOneWidget);
+
+        final tokenField = tester.widgetList<TextField>(find.byType(TextField)).where(
+          (tf) => tf.obscureText,
+        );
+        expect(tokenField, hasLength(1));
       },
     );
   });

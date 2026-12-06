@@ -329,6 +329,11 @@ final class AppSettings {
     this.computerUseBackend = ComputerUseBackendId.auto,
     this.computerUseCustomCommand = '',
     this.computerUseCustomArgs = '',
+    this.computerUseCuaMode = CuaConnectionMode.sandbox,
+    this.computerUseCuaSandboxName = '',
+    this.computerUseCuaDirectUrl = '',
+    this.computerUseCuaDirectTarget = '',
+    this.computerUseCuaDirectToken = '',
     this.computerUseRequireApproval = true,
     this.computerUsePauseOnMouseMove = true,
     this.computerUseMcpEnabled = true,
@@ -605,6 +610,23 @@ final class AppSettings {
       computerUseCustomArgs: json['computerUseCustomArgs'] is String
           ? (json['computerUseCustomArgs']! as String).trim()
           : '',
+      computerUseCuaMode: CuaConnectionMode.fromWire(
+        json['computerUseCuaMode'] is String
+            ? json['computerUseCuaMode']! as String
+            : null,
+      ),
+      computerUseCuaSandboxName: json['computerUseCuaSandboxName'] is String
+          ? (json['computerUseCuaSandboxName']! as String).trim()
+          : '',
+      computerUseCuaDirectUrl: json['computerUseCuaDirectUrl'] is String
+          ? (json['computerUseCuaDirectUrl']! as String).trim()
+          : '',
+      computerUseCuaDirectTarget: json['computerUseCuaDirectTarget'] is String
+          ? (json['computerUseCuaDirectTarget']! as String).trim()
+          : '',
+      computerUseCuaDirectToken: json['computerUseCuaDirectToken'] is String
+          ? (json['computerUseCuaDirectToken']! as String).trim()
+          : '',
       computerUseRequireApproval: json['computerUseRequireApproval'] is bool
           ? json['computerUseRequireApproval']! as bool
           : true,
@@ -791,6 +813,30 @@ final class AppSettings {
   /// Whitespace-separated CLI arguments when [computerUseBackend] is [ComputerUseBackendId.custom].
   final String computerUseCustomArgs;
 
+  /// Connection mode for CUA (`sandbox` VM/container vs `direct` host/remote).
+  final CuaConnectionMode computerUseCuaMode;
+
+  /// Target CUA sandbox name (e.g. `dev`) in [CuaConnectionMode.sandbox] mode.
+  final String computerUseCuaSandboxName;
+
+  /// Optional `cua-spacesd` / daemon loopback or LAN URL in [CuaConnectionMode.direct] mode.
+  final String computerUseCuaDirectUrl;
+
+  /// Target direct host alias/name (e.g. `local-host` or `host`) in [CuaConnectionMode.direct] mode.
+  final String computerUseCuaDirectTarget;
+
+  /// Optional auth token for direct CUA daemon/spacesd connections (passed via env vars only).
+  final String computerUseCuaDirectToken;
+
+  /// Structured view of the active CUA dual-mode configuration.
+  CuaBackendConfig get cuaBackendConfig => CuaBackendConfig(
+    mode: computerUseCuaMode,
+    sandboxName: computerUseCuaSandboxName,
+    directUrl: computerUseCuaDirectUrl,
+    directTarget: computerUseCuaDirectTarget,
+    directToken: computerUseCuaDirectToken,
+  );
+
   /// Whether Computer Use actions require explicit user approval before running.
   final bool computerUseRequireApproval;
 
@@ -885,6 +931,11 @@ final class AppSettings {
     ComputerUseBackendId? computerUseBackend,
     String? computerUseCustomCommand,
     String? computerUseCustomArgs,
+    CuaConnectionMode? computerUseCuaMode,
+    String? computerUseCuaSandboxName,
+    String? computerUseCuaDirectUrl,
+    String? computerUseCuaDirectTarget,
+    String? computerUseCuaDirectToken,
     bool? computerUseRequireApproval,
     bool? computerUsePauseOnMouseMove,
     bool? computerUseMcpEnabled,
@@ -975,6 +1026,15 @@ final class AppSettings {
     computerUseCustomCommand:
         computerUseCustomCommand ?? this.computerUseCustomCommand,
     computerUseCustomArgs: computerUseCustomArgs ?? this.computerUseCustomArgs,
+    computerUseCuaMode: computerUseCuaMode ?? this.computerUseCuaMode,
+    computerUseCuaSandboxName:
+        computerUseCuaSandboxName ?? this.computerUseCuaSandboxName,
+    computerUseCuaDirectUrl:
+        computerUseCuaDirectUrl ?? this.computerUseCuaDirectUrl,
+    computerUseCuaDirectTarget:
+        computerUseCuaDirectTarget ?? this.computerUseCuaDirectTarget,
+    computerUseCuaDirectToken:
+        computerUseCuaDirectToken ?? this.computerUseCuaDirectToken,
     computerUseRequireApproval:
         computerUseRequireApproval ?? this.computerUseRequireApproval,
     computerUsePauseOnMouseMove:
@@ -1048,6 +1108,11 @@ final class AppSettings {
     'computerUseBackend': computerUseBackend.wireValue,
     'computerUseCustomCommand': computerUseCustomCommand,
     'computerUseCustomArgs': computerUseCustomArgs,
+    'computerUseCuaMode': computerUseCuaMode.wireValue,
+    'computerUseCuaSandboxName': computerUseCuaSandboxName,
+    'computerUseCuaDirectUrl': computerUseCuaDirectUrl,
+    'computerUseCuaDirectTarget': computerUseCuaDirectTarget,
+    'computerUseCuaDirectToken': computerUseCuaDirectToken,
     'computerUseRequireApproval': computerUseRequireApproval,
     'computerUsePauseOnMouseMove': computerUsePauseOnMouseMove,
     'computerUseMcpEnabled': computerUseMcpEnabled,
@@ -1425,6 +1490,25 @@ final class SettingsService extends ChangeNotifier {
 
   Future<void> setComputerUseCustomArgs(String args) => update(
     (current) => current.copyWith(computerUseCustomArgs: args.trim()),
+  );
+
+  Future<void> setComputerUseCuaMode(CuaConnectionMode mode) =>
+      update((current) => current.copyWith(computerUseCuaMode: mode));
+
+  Future<void> setComputerUseCuaSandboxName(String name) => update(
+    (current) => current.copyWith(computerUseCuaSandboxName: name.trim()),
+  );
+
+  Future<void> setComputerUseCuaDirectUrl(String url) => update(
+    (current) => current.copyWith(computerUseCuaDirectUrl: url.trim()),
+  );
+
+  Future<void> setComputerUseCuaDirectTarget(String target) => update(
+    (current) => current.copyWith(computerUseCuaDirectTarget: target.trim()),
+  );
+
+  Future<void> setComputerUseCuaDirectToken(String token) => update(
+    (current) => current.copyWith(computerUseCuaDirectToken: token.trim()),
   );
 
   Future<void> setComputerUseRequireApproval(bool required) => update(

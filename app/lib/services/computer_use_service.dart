@@ -127,9 +127,11 @@ final class ComputerUseService extends ChangeNotifier
       const <ComputerUseBackendDetection>[];
   bool _isChecking = false;
   bool _isDetectingBackends = false;
+  bool _isDiscoveringCuaTargets = false;
   bool _isRunningSelfTest = false;
   ComputerUseRunState _runState = ComputerUseRunState.idle;
   List<DesktopWindowInfo> _lastDiscoveredWindows = const <DesktopWindowInfo>[];
+  List<String> _discoveredCuaTargets = const <String>[];
   final List<ComputerUseAuditEntry> _auditLog = <ComputerUseAuditEntry>[];
   ({int x, int y, DateTime at})? _lastProgrammaticCursor;
   int _activeGuardDepth = 0;
@@ -151,9 +153,11 @@ final class ComputerUseService extends ChangeNotifier
   List<ComputerUseBackendDetection> get detectedBackends => _detectedBackends;
   bool get isChecking => _isChecking;
   bool get isDetectingBackends => _isDetectingBackends;
+  bool get isDiscoveringCuaTargets => _isDiscoveringCuaTargets;
   bool get isRunningSelfTest => _isRunningSelfTest;
   ComputerUseRunState get runState => _runState;
   List<DesktopWindowInfo> get lastDiscoveredWindows => _lastDiscoveredWindows;
+  List<String> get discoveredCuaTargets => _discoveredCuaTargets;
   List<ComputerUseAuditEntry> get auditLog =>
       List<ComputerUseAuditEntry>.unmodifiable(_auditLog);
 
@@ -182,6 +186,7 @@ final class ComputerUseService extends ChangeNotifier
         detections: _detectedBackends,
         customCommand: settingsService.settings.computerUseCustomCommand,
         customArgs: settingsService.settings.computerUseCustomArgs,
+        cuaConfig: settingsService.settings.cuaBackendConfig,
       );
 
   /// Human-readable label of the effective active backend.
@@ -201,7 +206,12 @@ final class ComputerUseService extends ChangeNotifier
     final s = settingsService.settings;
     return '${s.computerUseBackend.wireValue}|'
         '${s.computerUseCustomCommand}|'
-        '${s.computerUseCustomArgs}';
+        '${s.computerUseCustomArgs}|'
+        '${s.computerUseCuaMode.wireValue}|'
+        '${s.computerUseCuaSandboxName}|'
+        '${s.computerUseCuaDirectUrl}|'
+        '${s.computerUseCuaDirectTarget}|'
+        '${s.computerUseCuaDirectToken}';
   }
 
   void _onSettingsChanged() {
@@ -259,6 +269,85 @@ final class ComputerUseService extends ChangeNotifier
       return report;
     } finally {
       _isChecking = false;
+      notifyListeners();
+    }
+  }
+
+  /// Discovers existing local & direct CUA sandboxes/targets via `cua sb ls --json`
+  /// so Settings can offer 1-click target selection for both Sandbox and Direct modes.
+  Future<List<String>> discoverCuaTargets() async {
+    _isDiscoveringCuaTargets = true;
+    notifyListeners();
+    try {
+      if (_detectedBackends.isEmpty) {
+        _detectedBackends = await _backendRegistry.detectAll();
+      }
+      final cuaDet = _detectedBackends
+          .where((d) => d.preset.id == ComputerUseBackendId.cua)
+          .firstOrNull;
+      final exe = cuaDet?.resolvedExecutable;
+      if (exe == null || !cuaDet!.isRunnable) {
+        _discoveredCuaTargets = const <String>[];
+        return _discoveredCuaTargets;
+      }
+
+      final cfg = settingsService.settings.cuaBackendConfig;
+      final baseArgs = cuaDet.resolvedArguments
+          .where((a) => a != 'mcp')
+          .toList(growable: true);
+      baseArgs.addAll(<String>['sb', 'ls', '--json']);
+      final env = <String, String>{};
+      if (cfg.mode == CuaConnectionMode.direct) {
+        if (cfg.directUrl.trim().isNotEmpty) {
+          env['CUA_DAEMON'] = cfg.directUrl.trim();
+        }
+        if (cfg.directToken.trim().isNotEmpty) {
+          env['CUA_DAEMON_TOKEN'] = cfg.directToken.trim();
+          env['CUA_ENV_TOKEN'] = cfg.directToken.trim();
+        }
+      }
+
+      final out = await _processRunner.run(
+        exe,
+        baseArgs,
+        environment: env.isEmpty ? null : env,
+        timeout: const Duration(seconds: 8),
+      );
+      if (!out.succeeded) {
+        _discoveredCuaTargets = const <String>[];
+        return _discoveredCuaTargets;
+      }
+
+      final names = <String>[];
+      final trimmed = out.stdout.trim();
+      if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+        try {
+          final decoded = jsonDecode(trimmed);
+          final items = decoded is List<Object?>
+              ? decoded
+              : (decoded is Map<String, Object?> &&
+                        decoded['sandboxes'] is List<Object?>
+                    ? decoded['sandboxes']! as List<Object?>
+                    : const <Object?>[]);
+          for (final item in items) {
+            if (item is String && item.trim().isNotEmpty) {
+              names.add(item.trim());
+            } else if (item is Map<Object?, Object?>) {
+              final n = item['name'] ?? item['id'];
+              if (n is String && n.trim().isNotEmpty) {
+                names.add(n.trim());
+              }
+            }
+          }
+        } catch (_) {}
+      }
+      _discoveredCuaTargets = List<String>.unmodifiable(names.toSet());
+      return _discoveredCuaTargets;
+    } catch (_) {
+      _discoveredCuaTargets = const <String>[];
+      return _discoveredCuaTargets;
+    } finally {
+      _isDiscoveringCuaTargets = false;
       notifyListeners();
     }
   }
@@ -393,7 +482,8 @@ final class ComputerUseService extends ChangeNotifier
         existing.isConnected &&
         existingSpec != null &&
         existingSpec.executable == spec.executable &&
-        listEquals(existingSpec.arguments, spec.arguments)) {
+        listEquals(existingSpec.arguments, spec.arguments) &&
+        mapEquals(existingSpec.environment, spec.environment)) {
       return existing;
     }
 
@@ -407,6 +497,7 @@ final class ComputerUseService extends ChangeNotifier
       executable: spec.executable,
       arguments: spec.arguments,
       processRunner: _processRunner,
+      environment: spec.environment.isEmpty ? null : spec.environment,
       idleTimeout: proxyIdleTimeout,
     );
     try {
@@ -682,12 +773,19 @@ final class ComputerUseService extends ChangeNotifier
   // ComputerUseMcpDelegate implementation
   // --------------------------------------------------------------------------
 
+  String? get _activeCuaSandbox {
+    if (_proxyLaunchSpec?.backendId != ComputerUseBackendId.cua) return null;
+    final target = settingsService.settings.cuaBackendConfig.effectiveTarget;
+    return target.isEmpty ? null : target;
+  }
+
   @override
   Future<Map<String, Object?>> mcpStatus() async {
     final report = _readiness ?? await refreshReadiness();
     if (_detectedBackends.isEmpty) {
       _detectedBackends = await _backendRegistry.detectAll();
     }
+    final cuaCfg = settingsService.settings.cuaBackendConfig;
     return <String, Object?>{
       'ok': true,
       'enabled': settingsService.settings.computerUseEnabled,
@@ -697,6 +795,10 @@ final class ComputerUseService extends ChangeNotifier
       'effectiveBackend': effectiveBackendId.wireValue,
       'effectiveBackendLabel': effectiveBackendLabel,
       'externalBackendConnected': isExternalBackendConnected,
+      'cuaMode': cuaCfg.mode.wireValue,
+      'cuaTarget': cuaCfg.effectiveTarget,
+      'cuaDirectUrlConfigured': cuaCfg.directUrl.isNotEmpty,
+      'cuaHasDirectToken': cuaCfg.directToken.isNotEmpty,
       'externalBackendTools': activeBackendTools
           .map((t) => t.name)
           .toList(growable: false),
@@ -757,6 +859,7 @@ final class ComputerUseService extends ChangeNotifier
           tools: proxy.discoveredTools,
           windowTitle: windowTitle,
           processName: policy.foreground?.processName,
+          cuaSandbox: _activeCuaSandbox,
         );
         if (mapped != null) {
           final resp = await proxy.callTool(mapped.toolName, mapped.arguments);
@@ -811,6 +914,7 @@ final class ComputerUseService extends ChangeNotifier
           backendId: _proxyLaunchSpec!.backendId,
           tools: proxy.discoveredTools,
           processName: policy.foreground?.processName,
+          cuaSandbox: _activeCuaSandbox,
         );
         if (mapped != null) {
           final resp = await proxy.callTool(mapped.toolName, mapped.arguments);
@@ -923,6 +1027,7 @@ final class ComputerUseService extends ChangeNotifier
             y: y,
             elementId: elementId,
             processName: policy.foreground?.processName,
+            cuaSandbox: _activeCuaSandbox,
             button: button,
             doubleClick: doubleClick,
           );
@@ -1028,6 +1133,7 @@ final class ComputerUseService extends ChangeNotifier
             toX: toX,
             toY: toY,
             processName: policy.foreground?.processName,
+            cuaSandbox: _activeCuaSandbox,
           );
           if (mapped != null) {
             final resp = await proxy.callTool(
@@ -1108,6 +1214,7 @@ final class ComputerUseService extends ChangeNotifier
             text: text,
             elementId: elementId,
             processName: policy.foreground?.processName,
+            cuaSandbox: _activeCuaSandbox,
           );
           if (mapped != null) {
             final resp = await proxy.callTool(
@@ -1170,6 +1277,7 @@ final class ComputerUseService extends ChangeNotifier
           tools: proxy.discoveredTools,
           keys: keys,
           processName: policy.foreground?.processName,
+          cuaSandbox: _activeCuaSandbox,
         );
         if (mapped != null) {
           final resp = await proxy.callTool(mapped.toolName, mapped.arguments);
@@ -1246,6 +1354,7 @@ final class ComputerUseService extends ChangeNotifier
           x: x,
           y: y,
           processName: policy.foreground?.processName,
+          cuaSandbox: _activeCuaSandbox,
         );
         if (mapped != null) {
           final resp = await proxy.callTool(mapped.toolName, mapped.arguments);
@@ -1319,6 +1428,7 @@ final class ComputerUseService extends ChangeNotifier
           windowTitle: windowTitle,
           processName: processName,
           pid: pid,
+          cuaSandbox: _activeCuaSandbox,
         );
         if (mapped != null) {
           final resp = await proxy.callTool(mapped.toolName, mapped.arguments);

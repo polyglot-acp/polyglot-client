@@ -644,6 +644,92 @@ rl.on('line', (line) => {
       );
 
       test(
+        'runs REAL @trycua/cua preset in both Sandbox and Direct modes, recycles proxy on mode switch, redacts direct token, and runs real cua sb ls --json discovery',
+        () async {
+          final tmp = Directory.systemTemp.createTempSync(
+            'polyglot_real_cua_dual_',
+          );
+          addTearDown(() {
+            if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+          });
+
+          final settingsService = SettingsService(
+            store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+          );
+          await settingsService.setComputerUseEnabled(true);
+          await settingsService.setComputerUseMcpEnabled(true);
+          await settingsService.setComputerUseRequireApproval(false);
+          await settingsService.setComputerUseBackend(ComputerUseBackendId.cua);
+          await settingsService.setComputerUseCuaMode(
+            CuaConnectionMode.sandbox,
+          );
+          await settingsService.setComputerUseCuaSandboxName('dev');
+
+          final cuService = ComputerUseService(
+            settingsService: settingsService,
+            paths: AppPaths(appDataDir: tmp.path),
+            processRunner: _RealCuaOverrideProcessRunner(_realCuaBin),
+            engine: ComputerUseEngine(
+              processRunner: _FastForegroundOnlyRunner(),
+              platformOverride: 'windows',
+              windowsHelperPathOverride: p.join(tmp.path, 'none.exe'),
+            ),
+            overlayBridge: _NoopOverlay(),
+            killSwitchHotkeyBackend: _NoopHotkeyBackend(),
+          );
+          addTearDown(cuService.dispose);
+
+          // 1. Sandbox mode: detect + launch REAL `cua mcp --sandbox dev`!
+          await cuService.refreshBackends();
+          expect(cuService.effectiveBackendLabel, 'CUA (Sandbox: dev)');
+          final sbList = await cuService.mcpBackendCall(toolName: '__list__');
+          expect(sbList['ok'], isTrue);
+          expect(cuService.isExternalBackendConnected, isTrue);
+          final sbPid = cuService.activeExternalBackendPid!;
+
+          // 2. Real `cua sb ls --json` executes cleanly with zero crashes.
+          final discovered = await cuService.discoverCuaTargets();
+          expect(discovered, isA<List<String>>());
+
+          // 3. Switch to Direct mode -> recycles warm Sandbox CUA process & relaunches Direct!
+          await settingsService.setComputerUseCuaDirectTarget('local-host');
+          await settingsService.setComputerUseCuaDirectToken(
+            'live-e2e-direct-secret-999',
+          );
+          await settingsService.setComputerUseCuaMode(CuaConnectionMode.direct);
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          expect(cuService.isExternalBackendConnected, isFalse);
+          expect(cuService.effectiveBackendLabel, 'CUA (Direct: local-host)');
+
+          final directList = await cuService.mcpBackendCall(
+            toolName: '__list__',
+          );
+          expect(directList['ok'], isTrue);
+          expect(cuService.isExternalBackendConnected, isTrue);
+          final directPid = cuService.activeExternalBackendPid!;
+          expect(directPid, isNot(sbPid));
+
+          // 4. cu_status reports Direct metadata & NEVER exposes the secret token!
+          final status = await cuService.mcpStatus();
+          expect(status['cuaMode'], 'direct');
+          expect(status['cuaTarget'], 'local-host');
+          expect(status['cuaHasDirectToken'], isTrue);
+          expect(
+            jsonEncode(status),
+            isNot(contains('live-e2e-direct-secret-999')),
+          );
+
+          await cuService.disconnectExternalBackend(
+            reason: 'End of live CUA dual-mode E2E',
+          );
+        },
+        skip: _realCuaBin.isEmpty
+            ? 'Pass --dart-define=REAL_CUA_BIN=<path> to run real CUA dual-mode E2E'
+            : null,
+        timeout: const Timeout(Duration(seconds: 60)),
+      );
+
+      test(
         'live Codex ACP agent + PolyglotComputerUseMcpServer + REAL Terminator: agent discovers and invokes cu_status and get_applications_and_windows_list end-to-end',
         () async {
           final tmp = Directory.systemTemp.createTempSync('polyglot_agent_cu_');
@@ -1040,4 +1126,48 @@ final class _FastForegroundOnlyRunner implements ProcessRunner {
     String? workingDirectory,
     Map<String, String>? environment,
   }) => throw UnimplementedError();
+}
+
+final class _RealCuaOverrideProcessRunner implements ProcessRunner {
+  _RealCuaOverrideProcessRunner(this._cuaBin);
+
+  final String _cuaBin;
+  final IoProcessRunner _inner = const IoProcessRunner();
+
+  @override
+  Future<String?> findExecutable(
+    String command, {
+    List<String> extraSearchPaths = const <String>[],
+  }) async {
+    if (command == 'cua') return _cuaBin;
+    return _inner.findExecutable(command, extraSearchPaths: extraSearchPaths);
+  }
+
+  @override
+  Future<CommandOutput> run(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    Duration? timeout,
+  }) => _inner.run(
+    executable,
+    arguments,
+    workingDirectory: workingDirectory,
+    environment: environment,
+    timeout: timeout,
+  );
+
+  @override
+  Future<ManagedProcess> start(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+  }) => _inner.start(
+    executable,
+    arguments,
+    workingDirectory: workingDirectory,
+    environment: environment,
+  );
 }

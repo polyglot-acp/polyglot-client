@@ -31,6 +31,52 @@ enum ComputerUseBackendId {
   };
 }
 
+/// Connection target mode for the CUA (`trycua/cua`) backend preset.
+enum CuaConnectionMode {
+  /// Connects `cua mcp` to a local or cloud CUA Sandbox (container / QEMU / Lume VM).
+  sandbox('sandbox', 'Sandbox'),
+
+  /// Connects `cua mcp` to an existing host/remote desktop via `cua-spacesd`
+  /// (`cua host setup`, `direct:<addr>`, or `cua do switch host`).
+  direct('direct', 'Direct Host / Remote');
+
+  const CuaConnectionMode(this.wireValue, this.label);
+
+  final String wireValue;
+  final String label;
+
+  static CuaConnectionMode fromWire(String? value) => switch (value) {
+    'direct' => CuaConnectionMode.direct,
+    _ => CuaConnectionMode.sandbox,
+  };
+}
+
+/// Persisted connection configuration for the CUA (`trycua/cua`) preset,
+/// supporting both isolated **Sandbox** targets and **Direct** host/remote
+/// connections cleanly.
+@immutable
+final class CuaBackendConfig {
+  const CuaBackendConfig({
+    this.mode = CuaConnectionMode.sandbox,
+    this.sandboxName = '',
+    this.directUrl = '',
+    this.directTarget = '',
+    this.directToken = '',
+  });
+
+  final CuaConnectionMode mode;
+  final String sandboxName;
+  final String directUrl;
+  final String directTarget;
+  final String directToken;
+
+  /// Effective `sandbox` / target identifier passed to `cua mcp --sandbox`
+  /// and `computer_*` tool calls, if configured.
+  String get effectiveTarget => mode == CuaConnectionMode.direct
+      ? directTarget.trim()
+      : sandboxName.trim();
+}
+
 /// Availability status of an external Computer Use MCP preset on this machine.
 enum ComputerUseBackendStatus {
   installed,
@@ -120,12 +166,14 @@ final class ComputerUseLaunchSpec {
     required this.label,
     required this.executable,
     required this.arguments,
+    this.environment = const <String, String>{},
   });
 
   final ComputerUseBackendId backendId;
   final String label;
   final String executable;
   final List<String> arguments;
+  final Map<String, String> environment;
 }
 
 /// Mapped upstream MCP tool invocation produced by [ComputerUseToolMapper].
@@ -343,6 +391,7 @@ final class ComputerUseBackendRegistry {
     required List<ComputerUseBackendDetection> detections,
     String customCommand = '',
     String customArgs = '',
+    CuaBackendConfig cuaConfig = const CuaBackendConfig(),
   }) {
     if (selected == ComputerUseBackendId.builtin) return null;
 
@@ -372,11 +421,10 @@ final class ComputerUseBackendRegistry {
         if (det != null &&
             det.isInstalled &&
             det.resolvedExecutable != null) {
-          return ComputerUseLaunchSpec(
-            backendId: id,
-            label: det.preset.name,
-            executable: det.resolvedExecutable!,
-            arguments: det.resolvedArguments,
+          return _buildPresetLaunchSpec(
+            id: id,
+            detection: det,
+            cuaConfig: cuaConfig,
           );
         }
       }
@@ -385,14 +433,66 @@ final class ComputerUseBackendRegistry {
 
     final det = _findDetection(detections, selected);
     if (det != null && det.isRunnable && det.resolvedExecutable != null) {
-      return ComputerUseLaunchSpec(
-        backendId: selected,
-        label: det.preset.name,
-        executable: det.resolvedExecutable!,
-        arguments: det.resolvedArguments,
+      return _buildPresetLaunchSpec(
+        id: selected,
+        detection: det,
+        cuaConfig: cuaConfig,
       );
     }
     return null;
+  }
+
+  ComputerUseLaunchSpec _buildPresetLaunchSpec({
+    required ComputerUseBackendId id,
+    required ComputerUseBackendDetection detection,
+    required CuaBackendConfig cuaConfig,
+  }) {
+    if (id != ComputerUseBackendId.cua) {
+      return ComputerUseLaunchSpec(
+        backendId: id,
+        label: detection.preset.name,
+        executable: detection.resolvedExecutable!,
+        arguments: detection.resolvedArguments,
+      );
+    }
+
+    final args = List<String>.of(detection.resolvedArguments);
+    final env = <String, String>{};
+    final target = cuaConfig.effectiveTarget;
+
+    if (cuaConfig.mode == CuaConnectionMode.direct) {
+      final url = cuaConfig.directUrl.trim();
+      if (url.isNotEmpty) {
+        args.addAll(<String>['--daemon', url]);
+        env['CUA_DAEMON'] = url;
+      }
+      final token = cuaConfig.directToken.trim();
+      if (token.isNotEmpty) {
+        // Pass secrets strictly via environment variables (never CLI args).
+        env['CUA_DAEMON_TOKEN'] = token;
+        env['CUA_ENV_TOKEN'] = token;
+      }
+    }
+
+    if (target.isNotEmpty) {
+      args.addAll(<String>['--sandbox', target]);
+      env['CUA_SANDBOX'] = target;
+    }
+
+    final modeTag = cuaConfig.mode == CuaConnectionMode.direct
+        ? 'Direct'
+        : 'Sandbox';
+    final label = target.isNotEmpty
+        ? 'CUA ($modeTag: $target)'
+        : 'CUA ($modeTag)';
+
+    return ComputerUseLaunchSpec(
+      backendId: ComputerUseBackendId.cua,
+      label: label,
+      executable: detection.resolvedExecutable!,
+      arguments: List<String>.unmodifiable(args),
+      environment: Map<String, String>.unmodifiable(env),
+    );
   }
 
   ComputerUseBackendDetection? _findDetection(
@@ -514,9 +614,22 @@ final class ComputerUseToolMapper {
     }
   }
 
+  static void _attachCuaSandboxIfPresent(
+    McpToolDescriptor tool,
+    Map<String, Object?> args,
+    String? cuaSandbox,
+  ) {
+    final target = cuaSandbox?.trim();
+    if (target == null || target.isEmpty) return;
+    if (_schemaProps(tool).contains('sandbox')) {
+      args.putIfAbsent('sandbox', () => target);
+    }
+  }
+
   static MappedMcpToolCall? mapListWindows({
     required ComputerUseBackendId backendId,
     required List<McpToolDescriptor> tools,
+    String? cuaSandbox,
   }) {
     final candidates = switch (backendId) {
       ComputerUseBackendId.terminator => const <String>[
@@ -533,10 +646,9 @@ final class ComputerUseToolMapper {
     };
     final tool = _matchTool(tools, candidates);
     if (tool == null) return null;
-    return MappedMcpToolCall(
-      toolName: tool.name,
-      arguments: const <String, Object?>{},
-    );
+    final args = <String, Object?>{};
+    _attachCuaSandboxIfPresent(tool, args, cuaSandbox);
+    return MappedMcpToolCall(toolName: tool.name, arguments: args);
   }
 
   static MappedMcpToolCall? mapInspectUiTree({
@@ -544,6 +656,7 @@ final class ComputerUseToolMapper {
     required List<McpToolDescriptor> tools,
     String? windowTitle,
     String? processName,
+    String? cuaSandbox,
   }) {
     final candidates = switch (backendId) {
       ComputerUseBackendId.terminator => const <String>[
@@ -595,6 +708,7 @@ final class ComputerUseToolMapper {
       args,
       processName: processName ?? trimmed,
     );
+    _attachCuaSandboxIfPresent(tool, args, cuaSandbox);
     return MappedMcpToolCall(toolName: tool.name, arguments: args);
   }
 
@@ -602,6 +716,7 @@ final class ComputerUseToolMapper {
     required ComputerUseBackendId backendId,
     required List<McpToolDescriptor> tools,
     String? processName,
+    String? cuaSandbox,
   }) {
     final candidates = switch (backendId) {
       ComputerUseBackendId.terminator => const <String>[
@@ -627,6 +742,7 @@ final class ComputerUseToolMapper {
     if (tool == null) return null;
     final args = <String, Object?>{};
     _fillTerminatorRequiredDefaults(tool, args, processName: processName);
+    _attachCuaSandboxIfPresent(tool, args, cuaSandbox);
     return MappedMcpToolCall(toolName: tool.name, arguments: args);
   }
 
@@ -637,6 +753,7 @@ final class ComputerUseToolMapper {
     int? y,
     String? elementId,
     String? processName,
+    String? cuaSandbox,
     String button = 'left',
     bool doubleClick = false,
   }) {
@@ -679,6 +796,7 @@ final class ComputerUseToolMapper {
       args['action'] = doubleClick
           ? 'double_click'
           : (button == 'right' ? 'right_click' : 'click');
+      _attachCuaSandboxIfPresent(tool, args, cuaSandbox);
       return MappedMcpToolCall(toolName: tool.name, arguments: args);
     }
     if (hasElement) {
@@ -718,6 +836,7 @@ final class ComputerUseToolMapper {
       }
     }
     _fillTerminatorRequiredDefaults(tool, args, processName: processName);
+    _attachCuaSandboxIfPresent(tool, args, cuaSandbox);
     return MappedMcpToolCall(toolName: tool.name, arguments: args);
   }
 
@@ -729,6 +848,7 @@ final class ComputerUseToolMapper {
     required int toX,
     required int toY,
     String? processName,
+    String? cuaSandbox,
   }) {
     final candidates = switch (backendId) {
       ComputerUseBackendId.terminator => const <String>[
@@ -762,6 +882,7 @@ final class ComputerUseToolMapper {
             'toY': toY,
           };
     _fillTerminatorRequiredDefaults(tool, args, processName: processName);
+    _attachCuaSandboxIfPresent(tool, args, cuaSandbox);
     return MappedMcpToolCall(toolName: tool.name, arguments: args);
   }
 
@@ -771,6 +892,7 @@ final class ComputerUseToolMapper {
     required String text,
     String? elementId,
     String? processName,
+    String? cuaSandbox,
   }) {
     final hasElement = elementId != null && elementId.trim().isNotEmpty;
     final candidates = switch (backendId) {
@@ -795,14 +917,13 @@ final class ComputerUseToolMapper {
     if (tool == null) return null;
 
     if (tool.name == 'computer_accessibility_act' && hasElement) {
-      return MappedMcpToolCall(
-        toolName: tool.name,
-        arguments: <String, Object?>{
-          'element_id': elementId.trim(),
-          'action': 'set_value',
-          'value': text,
-        },
-      );
+      final actArgs = <String, Object?>{
+        'element_id': elementId.trim(),
+        'action': 'set_value',
+        'value': text,
+      };
+      _attachCuaSandboxIfPresent(tool, actArgs, cuaSandbox);
+      return MappedMcpToolCall(toolName: tool.name, arguments: actArgs);
     }
 
     final props = _schemaProps(tool);
@@ -820,6 +941,7 @@ final class ComputerUseToolMapper {
       }
     }
     _fillTerminatorRequiredDefaults(tool, args, processName: processName);
+    _attachCuaSandboxIfPresent(tool, args, cuaSandbox);
     return MappedMcpToolCall(toolName: tool.name, arguments: args);
   }
 
@@ -828,6 +950,7 @@ final class ComputerUseToolMapper {
     required List<McpToolDescriptor> tools,
     required String keys,
     String? processName,
+    String? cuaSandbox,
   }) {
     final candidates = switch (backendId) {
       ComputerUseBackendId.terminator => const <String>[
@@ -863,6 +986,7 @@ final class ComputerUseToolMapper {
       args['keys'] = keys;
     }
     _fillTerminatorRequiredDefaults(tool, args, processName: processName);
+    _attachCuaSandboxIfPresent(tool, args, cuaSandbox);
     return MappedMcpToolCall(toolName: tool.name, arguments: args);
   }
 
@@ -874,6 +998,7 @@ final class ComputerUseToolMapper {
     int? x,
     int? y,
     String? processName,
+    String? cuaSandbox,
   }) {
     final candidates = switch (backendId) {
       ComputerUseBackendId.terminator => const <String>[
@@ -911,6 +1036,7 @@ final class ComputerUseToolMapper {
       args['y'] = y;
     }
     _fillTerminatorRequiredDefaults(tool, args, processName: processName);
+    _attachCuaSandboxIfPresent(tool, args, cuaSandbox);
     return MappedMcpToolCall(toolName: tool.name, arguments: args);
   }
 
@@ -920,6 +1046,7 @@ final class ComputerUseToolMapper {
     String? windowTitle,
     String? processName,
     int? pid,
+    String? cuaSandbox,
   }) {
     final candidates = switch (backendId) {
       ComputerUseBackendId.terminator => const <String>[
@@ -978,6 +1105,7 @@ final class ComputerUseToolMapper {
       args,
       processName: proc ?? title,
     );
+    _attachCuaSandboxIfPresent(tool, args, cuaSandbox);
     return MappedMcpToolCall(toolName: tool.name, arguments: args);
   }
 }

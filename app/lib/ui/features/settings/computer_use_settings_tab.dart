@@ -33,6 +33,10 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
   final TextEditingController _blockedAppController = TextEditingController();
   late final TextEditingController _customCmdController;
   late final TextEditingController _customArgsController;
+  late final TextEditingController _cuaSandboxController;
+  late final TextEditingController _cuaDirectTargetController;
+  late final TextEditingController _cuaDirectUrlController;
+  late final TextEditingController _cuaDirectTokenController;
   bool _showWindowsScriptPreview = false;
   String? _notice;
   SettingsTone _noticeTone = SettingsTone.accent;
@@ -46,6 +50,18 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
     );
     _customArgsController = TextEditingController(
       text: s.computerUseCustomArgs,
+    );
+    _cuaSandboxController = TextEditingController(
+      text: s.computerUseCuaSandboxName,
+    );
+    _cuaDirectTargetController = TextEditingController(
+      text: s.computerUseCuaDirectTarget,
+    );
+    _cuaDirectUrlController = TextEditingController(
+      text: s.computerUseCuaDirectUrl,
+    );
+    _cuaDirectTokenController = TextEditingController(
+      text: s.computerUseCuaDirectToken,
     );
     if (widget.computerUseService.readiness == null &&
         !widget.computerUseService.isChecking) {
@@ -61,7 +77,43 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
     _blockedAppController.dispose();
     _customCmdController.dispose();
     _customArgsController.dispose();
+    _cuaSandboxController.dispose();
+    _cuaDirectTargetController.dispose();
+    _cuaDirectUrlController.dispose();
+    _cuaDirectTokenController.dispose();
     super.dispose();
+  }
+
+  Future<void> _saveCuaConfig() async {
+    await widget.settingsService.setComputerUseCuaSandboxName(
+      _cuaSandboxController.text,
+    );
+    await widget.settingsService.setComputerUseCuaDirectTarget(
+      _cuaDirectTargetController.text,
+    );
+    await widget.settingsService.setComputerUseCuaDirectUrl(
+      _cuaDirectUrlController.text,
+    );
+    await widget.settingsService.setComputerUseCuaDirectToken(
+      _cuaDirectTokenController.text,
+    );
+    if (!mounted) return;
+    final mode = widget.settingsService.settings.computerUseCuaMode;
+    setState(() {
+      _noticeTone = SettingsTone.success;
+      _notice = mode == CuaConnectionMode.direct
+          ? 'Saved CUA Direct connection settings (token passed via env only).'
+          : 'Saved CUA Sandbox target settings.';
+    });
+  }
+
+  Future<void> _copyCuaCommand(String cmd, String label) async {
+    await Clipboard.setData(ClipboardData(text: cmd));
+    if (!mounted) return;
+    setState(() {
+      _noticeTone = SettingsTone.accent;
+      _notice = 'Copied $label command: $cmd';
+    });
   }
 
   Future<void> _copyBackendInstall(ComputerUseBackendPreset preset) async {
@@ -342,6 +394,240 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                       isWindowsPlatform: isWindowsPlatform,
                       isLast: i == ComputerUseBackendRegistry.presets.length - 1,
                     ),
+                  if (settings.computerUseBackend ==
+                      ComputerUseBackendId.cua) ...[
+                    const SettingsCardDivider(),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'CUA Connection Mode',
+                                style: PolyglotTypography.uiLabel(
+                                  colors.textPrimary,
+                                  size: 12,
+                                  weight: FontWeight.w500,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Switch cleanly between isolated CUA Sandboxes (containers / VMs) and Direct host/remote cua-spacesd or daemon connections.',
+                                style: PolyglotTypography.uiLabel(
+                                  colors.textMuted,
+                                  size: 11,
+                                  weight: FontWeight.w400,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        SettingsSegmentedControl<CuaConnectionMode>(
+                          value: settings.computerUseCuaMode,
+                          items: const [
+                            (CuaConnectionMode.sandbox, 'Sandbox'),
+                            (CuaConnectionMode.direct, 'Direct'),
+                          ],
+                          onChanged: (mode) => unawaited(
+                            widget.settingsService.setComputerUseCuaMode(mode),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    if (settings.computerUseCuaMode ==
+                        CuaConnectionMode.sandbox) ...[
+                      Row(
+                        children: [
+                          Expanded(
+                            child: SettingsTextField(
+                              controller: _cuaSandboxController,
+                              hintText: 'Sandbox name (e.g. dev)',
+                              leadingIcon: Icons.inventory_2_outlined,
+                              mono: true,
+                              onSubmitted: (_) => unawaited(_saveCuaConfig()),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          SettingsButton(
+                            label: cu.isDiscoveringCuaTargets
+                                ? 'Listing…'
+                                : 'List Sandboxes',
+                            icon: Icons.search_rounded,
+                            variant: SettingsButtonVariant.secondary,
+                            loading: cu.isDiscoveringCuaTargets,
+                            onTap: cu.isDiscoveringCuaTargets
+                                ? null
+                                : () => unawaited(cu.discoverCuaTargets()),
+                          ),
+                          const SizedBox(width: 8),
+                          SettingsButton(
+                            label: 'Save',
+                            icon: Icons.check_rounded,
+                            variant: SettingsButtonVariant.primary,
+                            onTap: () => unawaited(_saveCuaConfig()),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          SettingsButton(
+                            label: 'Copy Create Sandbox Cmd',
+                            icon: PolyglotIcons.copy,
+                            variant: SettingsButtonVariant.secondary,
+                            compact: true,
+                            onTap: () => unawaited(
+                              _copyCuaCommand(
+                                'cua sb create linux --name dev',
+                                'CUA create sandbox',
+                              ),
+                            ),
+                          ),
+                          for (final target in cu.discoveredCuaTargets)
+                            SettingsFilterChip(
+                              label: target,
+                              mono: true,
+                              selected:
+                                  settings.computerUseCuaSandboxName == target,
+                              onTap: () {
+                                _cuaSandboxController.text = target;
+                                unawaited(
+                                  widget.settingsService
+                                      .setComputerUseCuaSandboxName(target),
+                                );
+                              },
+                            ),
+                        ],
+                      ),
+                    ] else ...[
+                      Row(
+                        children: [
+                          Expanded(
+                            flex: 2,
+                            child: SettingsTextField(
+                              controller: _cuaDirectTargetController,
+                              hintText: 'Direct target alias (e.g. local-host)',
+                              leadingIcon: Icons.computer_rounded,
+                              mono: true,
+                              onSubmitted: (_) => unawaited(_saveCuaConfig()),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            flex: 3,
+                            child: SettingsTextField(
+                              controller: _cuaDirectUrlController,
+                              hintText:
+                                  'CUA Daemon URL (optional, e.g. http://127.0.0.1:8000)',
+                              leadingIcon: Icons.link_rounded,
+                              mono: true,
+                              onSubmitted: (_) => unawaited(_saveCuaConfig()),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: SettingsTextField(
+                              controller: _cuaDirectTokenController,
+                              hintText:
+                                  'Direct daemon/spacesd token (optional · passed via env only)',
+                              leadingIcon: Icons.key_rounded,
+                              mono: true,
+                              obscureText: true,
+                              onSubmitted: (_) => unawaited(_saveCuaConfig()),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          SettingsButton(
+                            label: cu.isDiscoveringCuaTargets
+                                ? 'Listing…'
+                                : 'List Targets',
+                            icon: Icons.search_rounded,
+                            variant: SettingsButtonVariant.secondary,
+                            loading: cu.isDiscoveringCuaTargets,
+                            onTap: cu.isDiscoveringCuaTargets
+                                ? null
+                                : () => unawaited(cu.discoverCuaTargets()),
+                          ),
+                          const SizedBox(width: 8),
+                          SettingsButton(
+                            label: 'Save',
+                            icon: Icons.check_rounded,
+                            variant: SettingsButtonVariant.primary,
+                            onTap: () => unawaited(_saveCuaConfig()),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          SettingsButton(
+                            label: 'Copy Direct Host Setup',
+                            icon: PolyglotIcons.copy,
+                            variant: SettingsButtonVariant.secondary,
+                            compact: true,
+                            onTap: () => unawaited(
+                              _copyCuaCommand(
+                                'cua host setup --direct 127.0.0.1:3211 --share desktop',
+                                'CUA direct host setup',
+                              ),
+                            ),
+                          ),
+                          SettingsButton(
+                            label: 'Copy Register Target Cmd',
+                            icon: PolyglotIcons.copy,
+                            variant: SettingsButtonVariant.secondary,
+                            compact: true,
+                            onTap: () => unawaited(
+                              _copyCuaCommand(
+                                'cua sb create --on direct:127.0.0.1:3211 --name local-host',
+                                'CUA direct target registration',
+                              ),
+                            ),
+                          ),
+                          SettingsButton(
+                            label: 'Copy Host Consent Cmd',
+                            icon: PolyglotIcons.copy,
+                            variant: SettingsButtonVariant.secondary,
+                            compact: true,
+                            onTap: () => unawaited(
+                              _copyCuaCommand(
+                                'cua do-host-consent; cua do switch host',
+                                'CUA host consent',
+                              ),
+                            ),
+                          ),
+                          for (final target in cu.discoveredCuaTargets)
+                            SettingsFilterChip(
+                              label: target,
+                              mono: true,
+                              selected:
+                                  settings.computerUseCuaDirectTarget == target,
+                              onTap: () {
+                                _cuaDirectTargetController.text = target;
+                                unawaited(
+                                  widget.settingsService
+                                      .setComputerUseCuaDirectTarget(target),
+                                );
+                              },
+                            ),
+                        ],
+                      ),
+                    ],
+                  ],
                   if (settings.computerUseBackend ==
                       ComputerUseBackendId.custom) ...[
                     const SettingsCardDivider(),
