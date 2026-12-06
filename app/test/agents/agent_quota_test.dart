@@ -177,6 +177,69 @@ void main() {
       expect(buckets[1].formattedReset(now), 'Resets 13:06 on 12月11日');
     });
 
+    test(
+      'parses Grok _x.ai/billing JSON with Proto3 omitted-zero (100% left) and non-zero creditUsagePercent',
+      () {
+        final now = DateTime.utc(2026, 12, 6, 4, 20);
+        // Recorded live SuperGrok response at 0% used (creditUsagePercent omitted)
+        final freshSnap = AgentQuotaSnapshot.parseGrokBillingJson(
+          const {
+            'config': {
+              'currentPeriod': {
+                'type': 'USAGE_PERIOD_TYPE_WEEKLY',
+                'start': '2026-11-30T06:40:26.843390+00:00',
+                'end': '2026-12-07T06:40:26.843390+00:00',
+              },
+              'onDemandCap': {'val': 0},
+              'onDemandUsed': {'val': 0},
+              'prepaidBalance': {'val': 0},
+              'isUnifiedBillingUser': true,
+            },
+            'subscription_tier': 'SuperGrok',
+          },
+          accountEmail: 'dev@example.com',
+          now: now,
+        );
+
+        expect(freshSnap, isNotNull);
+        expect(freshSnap!.agentId, 'grok');
+        expect(freshSnap.tierLabel, 'SuperGrok');
+        expect(freshSnap.accountEmail, 'dev@example.com');
+        expect(freshSnap.groups.single.buckets.single.window, 'weekly');
+        expect(freshSnap.groups.single.buckets.single.remainingPercent, 100);
+        expect(
+          freshSnap.groups.single.buckets.single.formattedReset(now),
+          'Resets in 1d 2h',
+        );
+
+        // Non-zero usage with productUsage breakdown
+        final usedSnap = AgentQuotaSnapshot.parseGrokBillingJson(
+          const {
+            'config': {
+              'creditUsagePercent': 51.0,
+              'currentPeriod': {
+                'type': 'USAGE_PERIOD_TYPE_WEEKLY',
+                'end': '2026-12-07T06:40:26.843390+00:00',
+              },
+              'productUsage': [
+                {'product': 'GrokBuild', 'usagePercent': 49.0},
+                {'product': 'GrokChat', 'usagePercent': 2.0},
+              ],
+              'isUnifiedBillingUser': true,
+            },
+            'subscription_tier': 'SuperGrok',
+          },
+          now: now,
+        );
+        expect(usedSnap, isNotNull);
+        expect(usedSnap!.groups.single.buckets.single.remainingPercent, 49);
+        expect(
+          usedSnap.groups.single.modelsSummary,
+          'Used: GrokBuild 49% · GrokChat 2%',
+        );
+      },
+    );
+
     test('JSON round-trip and SQLite agent_quota_cache persistence', () {
       final now = DateTime.utc(2026, 12, 6, 2, 0);
       final agySnap = AgentQuotaSnapshot.parseAgyUsageJson(
@@ -263,9 +326,16 @@ void main() {
         expect(codexSnap, isNotNull);
         expect(codexSnap!.hasBuckets, isTrue);
 
+        final grokAdapter = AgentAdapterFactory.forProfile(
+          defaults.firstWhere((p) => p.id == 'grok'),
+        );
+        final grokSnap = await grokAdapter.fetchUsageQuota(runner);
+        expect(grokSnap, isNotNull);
+        expect(grokSnap!.hasBuckets, isTrue);
+
         // Print concise telemetry for verification logs.
         final now = DateTime.now();
-        for (final snap in [agySnap, codexSnap]) {
+        for (final snap in [agySnap, codexSnap, grokSnap]) {
           stdout.writeln(
             'LIVE_QUOTA[${snap.agentId}] tier=${snap.tierLabel} groups=${snap.groups.length}',
           );

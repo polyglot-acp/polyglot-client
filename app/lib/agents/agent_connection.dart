@@ -87,6 +87,7 @@ final class AgentConnection extends ChangeNotifier {
     LogBuffer? logBuffer,
     PermissionRequestHandler? onPermissionRequest,
     ElicitationRequestHandler? onElicitationRequest,
+    ValueChanged<String>? onStderrLine,
     ClientInfo clientInfo = const ClientInfo(
       name: 'polyglot',
       version: '0.1.0',
@@ -149,6 +150,7 @@ final class AgentConnection extends ChangeNotifier {
             startupStderr.add(line);
           }
           logBuffer?.add(LogSource.stderr, line, tag: profile.id);
+          onStderrLine?.call(line);
         });
     final wireSub = client.wireLogs.listen((entry) {
       logBuffer?.add(

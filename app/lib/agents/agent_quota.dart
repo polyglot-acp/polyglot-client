@@ -384,4 +384,152 @@ final class AgentQuotaSnapshot {
       ],
     );
   }
+
+  /// Parses live Grok Build `_x.ai/billing` JSON response into a structured
+  /// [AgentQuotaSnapshot] (zero LLM tokens consumed).
+  ///
+  /// Handles Proto3 JSON omission of default zero values (`creditUsagePercent`
+  /// omitted at 0% usage → `100% left`) as well as non-zero usage percentages,
+  /// `productUsage` breakdowns, and weekly/daily/monthly period reset timestamps.
+  static AgentQuotaSnapshot? parseGrokBillingJson(
+    Map<String, Object?> billingJson, {
+    String agentId = 'grok',
+    String? accountEmail,
+    String? fallbackTierLabel,
+    DateTime? now,
+  }) {
+    final rawConfig = billingJson['config'];
+    final config = rawConfig is Map<Object?, Object?>
+        ? rawConfig
+        : billingJson;
+
+    final rawTier = billingJson['subscription_tier'] ??
+        billingJson['subscriptionTier'] ??
+        config['subscription_tier'] ??
+        config['subscriptionTier'];
+    final tierLabel = (rawTier is String && rawTier.trim().isNotEmpty)
+        ? rawTier.trim()
+        : fallbackTierLabel;
+
+    final rawPeriod = config['currentPeriod'] ?? config['current_period'];
+    final period = rawPeriod is Map<Object?, Object?> ? rawPeriod : null;
+    final isUnified = config['isUnifiedBillingUser'] == true ||
+        config['is_unified_billing_user'] == true;
+
+    const percentKeys = [
+      'creditUsagePercent',
+      'credit_usage_percent',
+      'usagePercent',
+      'usage_percent',
+      'usedPercent',
+      'used_percent',
+    ];
+    double? usedPercent = _readPercent(config, percentKeys) ??
+        (period != null ? _readPercent(period, percentKeys) : null);
+
+    // Optional per-product usage breakdown (`GrokBuild`, `GrokChat`, etc.)
+    final productSummaryParts = <String>[];
+    double productPercentSum = 0;
+    var hasProductPercent = false;
+    final rawProducts = config['productUsage'] ?? config['product_usage'];
+    if (rawProducts is List<Object?>) {
+      for (final item in rawProducts) {
+        if (item is! Map<Object?, Object?>) continue;
+        final name = (item['product'] ?? item['name'])?.toString().trim();
+        final pct = _readPercent(item, const [
+          'usagePercent',
+          'usage_percent',
+          'percent',
+        ]);
+        if (pct != null) {
+          productPercentSum += pct;
+          hasProductPercent = true;
+          if (name != null && name.isNotEmpty) {
+            productSummaryParts.add('$name ${pct.round()}%');
+          }
+        }
+      }
+    }
+
+    if (usedPercent == null) {
+      if (hasProductPercent) {
+        usedPercent = productPercentSum;
+      } else if (period != null || isUnified) {
+        // Proto3 JSON drops default zero values: omitted creditUsagePercent
+        // alongside an active currentPeriod means 0% used (100% remaining).
+        usedPercent = 0.0;
+      } else {
+        return null;
+      }
+    }
+
+    final rawType = (period?['type']?.toString() ?? '').toUpperCase();
+    final (window, label) = switch (rawType) {
+      final t when t.contains('5_HOUR') || t.contains('5H') => (
+        '5h',
+        '5-hour limit',
+      ),
+      final t when t.contains('DAILY') || t.contains('DAY') => (
+        'daily',
+        'Daily limit',
+      ),
+      final t when t.contains('MONTHLY') || t.contains('MONTH') => (
+        'monthly',
+        'Monthly limit',
+      ),
+      final t when t.contains('WEEKLY') || t.contains('WEEK') => (
+        'weekly',
+        'Weekly limit',
+      ),
+      _ => ('weekly', 'Weekly limit'),
+    };
+
+    final rawEnd =
+        period?['end'] ??
+        config['billingPeriodEnd'] ??
+        config['billing_period_end'];
+    final resetAt = rawEnd is String ? DateTime.tryParse(rawEnd.trim()) : null;
+    final remainingFraction = ((100.0 - usedPercent) / 100.0).clamp(0.0, 1.0);
+
+    final buckets = <AgentQuotaBucket>[
+      AgentQuotaBucket(
+        id: 'grok-$window',
+        label: label,
+        window: window,
+        remainingFraction: remainingFraction,
+        resetAt: resetAt,
+      ),
+    ];
+
+    final modelsSummary = productSummaryParts.isNotEmpty
+        ? 'Used: ${productSummaryParts.join(' · ')}'
+        : 'Shared across Grok Build & Grok models';
+
+    return AgentQuotaSnapshot(
+      agentId: agentId,
+      tierLabel: tierLabel,
+      accountEmail: accountEmail,
+      source: 'grok_billing',
+      fetchedAt: now ?? DateTime.now(),
+      groups: [
+        AgentQuotaGroup(
+          name: 'Grok Models',
+          modelsSummary: modelsSummary,
+          buckets: List<AgentQuotaBucket>.unmodifiable(buckets),
+        ),
+      ],
+    );
+  }
+
+  static double? _readPercent(Map<Object?, Object?> map, List<String> keys) {
+    for (final key in keys) {
+      final raw = map[key];
+      if (raw is num) return raw.toDouble();
+      if (raw is String) {
+        final parsed = double.tryParse(raw.trim());
+        if (parsed != null) return parsed;
+      }
+    }
+    return null;
+  }
 }

@@ -136,5 +136,58 @@ void main() {
       expect(scrollable().position.pixels, 0.0);
       expect(find.text('/cmd_0'), findsOneWidget);
     });
+
+    testWidgets(
+      'SlashCommandPopover ellipsizes long Grok inputHint and names without overflow',
+      (tester) async {
+        const commands = [
+          AvailableCommand(
+            name: 'execute-plan',
+            description: 'Execute a multi-step engineering plan with parallel workers',
+            inputHint:
+                '<design-doc-path> [--effort N] [--concurrency N] [--dry-run] [--resume] [--branch <name>]',
+          ),
+          AvailableCommand(
+            name: 'very-long-custom-skill-command-name-that-would-overflow',
+            description: 'Runs a very long custom skill',
+            inputHint: '<target-file> [--strict] [--verbose] [--format json]',
+          ),
+          AvailableCommand(
+            name: 'design',
+            description: '',
+            inputHint:
+                '<description of what to design> [--publish] [--template architecture] [--output path]',
+          ),
+        ];
+
+        for (final width in [520.0, 280.0]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: buildPolyglotTheme(
+                brightness: Brightness.light,
+                accentId: 'orbit',
+              ),
+              home: Scaffold(
+                body: Center(
+                  child: SizedBox(
+                    width: width,
+                    child: SlashCommandPopover(
+                      commands: commands,
+                      selectedIndex: 0,
+                      providerKind: AgentProviderKind.grok,
+                      providerName: 'Grok',
+                      onSelect: (_) {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(find.text('/execute-plan'), findsOneWidget);
+        }
+      },
+    );
   });
 }

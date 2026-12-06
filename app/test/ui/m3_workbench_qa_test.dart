@@ -844,6 +844,28 @@ void main() {
             ],
           ),
         );
+        registry.recordQuotaSnapshot(
+          AgentQuotaSnapshot(
+            agentId: 'grok',
+            tierLabel: 'SuperGrok',
+            accountEmail: 'builder@polyglot.dev',
+            fetchedAt: now.subtract(const Duration(minutes: 1)),
+            groups: [
+              AgentQuotaGroup(
+                name: 'Grok Models',
+                buckets: [
+                  AgentQuotaBucket(
+                    id: 'grok-weekly',
+                    label: 'Weekly limit',
+                    window: 'weekly',
+                    remainingFraction: 0.91,
+                    resetAt: now.toUtc().add(const Duration(days: 1, hours: 2)),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
 
         // 09 Dark Settings -> Usage tab
         final settingsUsageKey = GlobalKey();
@@ -873,9 +895,11 @@ void main() {
         expect(find.text('SUBSCRIPTION LIMITS'), findsOneWidget);
         expect(find.text('Gemini Models'), findsOneWidget);
         expect(find.text('Claude and GPT models'), findsOneWidget);
+        expect(find.text('SuperGrok'), findsOneWidget);
         expect(find.text('84% left'), findsOneWidget);
         expect(find.text('28% left'), findsOneWidget);
         expect(find.text('98% left'), findsOneWidget);
+        expect(find.text('91% left'), findsOneWidget);
         expect(find.text('Goose ACP'), findsOneWidget);
 
         await _captureIfRequested(

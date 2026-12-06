@@ -541,9 +541,12 @@ final class _SidebarSessionRowState extends State<_SidebarSessionRow> {
         .map(
           (id) =>
               widget.agentRegistry?.adapterById(id)?.name ??
-              (id == 'codex'
-                  ? 'Codex'
-                  : (id == 'agy' ? 'Antigravity' : id)),
+              switch (id) {
+                'codex' => 'Codex',
+                'grok' => 'Grok',
+                'agy' => 'Antigravity',
+                _ => id,
+              },
         )
         .join(' + ');
     final model = state.currentModelLabel;

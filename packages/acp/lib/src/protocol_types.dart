@@ -320,6 +320,18 @@ final class InitializeResult {
   final AgentInfo? agentInfo;
   final List<AuthMethod> authMethods;
   final Map<String, Object?>? meta;
+
+  /// Best available agent version string, falling back to `_meta.agentVersion`
+  /// for ACP servers (such as Grok Build) that omit top-level `agentInfo`.
+  String? get resolvedVersion {
+    final direct = agentInfo?.version?.trim();
+    if (direct != null && direct.isNotEmpty) return direct;
+    final fromMeta = meta?['agentVersion'];
+    if (fromMeta is String && fromMeta.trim().isNotEmpty) {
+      return fromMeta.trim();
+    }
+    return null;
+  }
 }
 
 /// Model entry reported in `session/new` (`models.availableModels`).

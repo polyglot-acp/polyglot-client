@@ -5,8 +5,8 @@ import '../../agents/agent_profile.dart';
 import 'polyglot_icons.dart';
 import 'polyglot_theme.dart';
 
-/// Official MIT `@lobehub/icons` provider mark for Antigravity & OpenAI/Codex,
-/// and a clean neutral terminal-plug glyph for Custom ACP agents.
+/// Official MIT `@lobehub/icons` provider mark for Antigravity, OpenAI/Codex,
+/// and Grok, plus a clean neutral terminal-plug glyph for Custom ACP agents.
 final class ProviderIcon extends StatelessWidget {
   const ProviderIcon({
     super.key,
@@ -35,13 +35,16 @@ final class ProviderIcon extends StatelessWidget {
   final Color? color;
 
   /// When `true`, uses signature subtle brand tint (warm vermilion for
-  /// Antigravity, Soyuz teal for Codex) instead of monochrome ink.
+  /// Antigravity, Soyuz teal for Codex, astral monochrome for Grok) instead of
+  /// monochrome ink.
   final bool branded;
 
   static const Color _antigravityDark = Color(0xFFF05A28);
   static const Color _antigravityLight = Color(0xFFDF4619);
   static const Color _codexDark = Color(0xFF10A37F);
   static const Color _codexLight = Color(0xFF0E8A6C);
+  static const Color _grokDark = Color(0xFFE6E8EE);
+  static const Color _grokLight = Color(0xFF1B1D24);
 
   @override
   Widget build(BuildContext context) {
@@ -51,6 +54,7 @@ final class ProviderIcon extends StatelessWidget {
     final asset = switch (kind) {
       AgentProviderKind.antigravity => 'assets/icons/providers/antigravity.svg',
       AgentProviderKind.codex => 'assets/icons/providers/openai.svg',
+      AgentProviderKind.grok => 'assets/icons/providers/grok.svg',
       AgentProviderKind.custom => null,
     };
 
@@ -85,6 +89,7 @@ final class ProviderIcon extends StatelessWidget {
       AgentProviderKind.antigravity =>
         isDark ? _antigravityDark : _antigravityLight,
       AgentProviderKind.codex => isDark ? _codexDark : _codexLight,
+      AgentProviderKind.grok => isDark ? _grokDark : _grokLight,
       AgentProviderKind.custom => colors.textSecondary,
     };
   }

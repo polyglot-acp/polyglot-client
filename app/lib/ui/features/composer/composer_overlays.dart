@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:acp/acp.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -534,67 +536,92 @@ final class _SlashCommandPopoverState extends State<SlashCommandPopover> {
             ),
           ),
           Flexible(
-            child: ListView.builder(
-              controller: _scrollController,
-              padding: EdgeInsets.zero,
-              shrinkWrap: true,
-              itemExtent: _rowHeight,
-              itemCount: widget.commands.length,
-              itemBuilder: (context, index) {
-                final cmd = widget.commands[index];
-                final active = index == widget.selectedIndex;
-                final argHint = GoalPromptFormat.slashCommandHint(
-                  cmd.name,
-                  advertisedHint: cmd.inputHint,
-                );
-                return _TonalPopoverRow(
-                  selected: active,
-                  onTap: () => widget.onSelect(cmd),
-                  child: Row(
-                    children: [
-                      Text(
-                        '/${cmd.name}',
-                        style: PolyglotTypography.mono(
-                          active ? colors.accentPrimary : colors.textPrimary,
-                          size: 11.5,
-                          weight: FontWeight.w600,
-                        ),
-                      ),
-                      if (argHint != null) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: colors.bgSubtle,
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            argHint,
-                            style: PolyglotTypography.mono(
-                              colors.textMuted,
-                              size: 9.5,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final available = constraints.maxWidth.isFinite
+                    ? constraints.maxWidth
+                    : 506.0;
+                // Subtract _TonalPopoverRow horizontal padding (9 * 2) and row gaps (6 + 10).
+                final innerWidth = math.max(0.0, available - 18.0);
+                final usable = math.max(0.0, innerWidth - 16.0);
+                final maxNameWidth = math.min(200.0, usable * 0.44);
+                final maxHintWidth = math.min(180.0, usable * 0.36);
+
+                return ListView.builder(
+                  controller: _scrollController,
+                  padding: EdgeInsets.zero,
+                  shrinkWrap: true,
+                  itemExtent: _rowHeight,
+                  itemCount: widget.commands.length,
+                  itemBuilder: (context, index) {
+                    final cmd = widget.commands[index];
+                    final active = index == widget.selectedIndex;
+                    final argHint = GoalPromptFormat.slashCommandHint(
+                      cmd.name,
+                      advertisedHint: cmd.inputHint,
+                    );
+                    final hasDesc = cmd.description.trim().isNotEmpty;
+                    return _TonalPopoverRow(
+                      selected: active,
+                      onTap: () => widget.onSelect(cmd),
+                      child: Row(
+                        children: [
+                          ConstrainedBox(
+                            constraints: BoxConstraints(maxWidth: maxNameWidth),
+                            child: Text(
+                              '/${cmd.name}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: PolyglotTypography.mono(
+                                active
+                                    ? colors.accentPrimary
+                                    : colors.textPrimary,
+                                size: 11.5,
+                                weight: FontWeight.w600,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          cmd.description,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: PolyglotTypography.uiLabel(
-                            active ? colors.textPrimary : colors.textSecondary,
-                            size: 11.5,
-                            weight: FontWeight.w400,
-                          ),
-                        ),
+                          if (argHint != null) ...[
+                            const SizedBox(width: 6),
+                            if (hasDesc)
+                              ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: maxHintWidth,
+                                ),
+                                child: _SlashArgHintPill(
+                                  text: argHint,
+                                  colors: colors,
+                                ),
+                              )
+                            else
+                              Flexible(
+                                child: _SlashArgHintPill(
+                                  text: argHint,
+                                  colors: colors,
+                                ),
+                              ),
+                          ],
+                          if (hasDesc) ...[
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                cmd.description,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: PolyglotTypography.uiLabel(
+                                  active
+                                      ? colors.textPrimary
+                                      : colors.textSecondary,
+                                  size: 11.5,
+                                  weight: FontWeight.w400,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
-                    ],
-                  ),
+                    );
+                  },
                 );
               },
             ),
@@ -854,6 +881,30 @@ void _scrollIndexIntoView(
       pos.maxScrollExtent,
     );
     controller.jumpTo(target);
+  }
+}
+
+final class _SlashArgHintPill extends StatelessWidget {
+  const _SlashArgHintPill({required this.text, required this.colors});
+
+  final String text;
+  final PolyglotColors colors;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+      decoration: BoxDecoration(
+        color: colors.bgSubtle,
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: PolyglotTypography.mono(colors.textMuted, size: 9.5),
+      ),
+    );
   }
 }
 

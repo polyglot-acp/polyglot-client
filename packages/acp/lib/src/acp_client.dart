@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'json_helpers.dart';
 import 'json_rpc.dart';
 import 'protocol_types.dart';
 import 'session_updates.dart';
@@ -46,6 +47,10 @@ final class AcpClient {
     _peer.registerRequestHandler(
       'elicitation/create',
       _handleElicitationRequest,
+    );
+    _peer.registerRequestHandler(
+      '_x.ai/ask_user_question',
+      _handleGrokAskUserQuestion,
     );
     _notificationSub = _peer.notifications.listen(
       _handleNotification,
@@ -272,6 +277,13 @@ final class AcpClient {
     });
   }
 
+  /// Sends a provider-specific ACP extension RPC request (e.g. `_x.ai/billing`,
+  /// `_x.ai/auth/info`).
+  Future<Map<String, Object?>> sendExtensionRequest(
+    String method, [
+    Map<String, Object?> params = const <String, Object?>{},
+  ]) => _peer.sendRequest(method, params);
+
   void _handleNotification(JsonRpcNotification notification) {
     if (notification.method == 'elicitation/complete') {
       final params = notification.params;
@@ -353,6 +365,115 @@ final class AcpClient {
     }
     final outcome = await handler(parsed);
     return outcome.toResponseJson();
+  }
+
+  /// Bridges Grok Build's `_x.ai/ask_user_question` client RPC onto Polyglot's
+  /// standard [ElicitationRequestHandler] and translates the user's response
+  /// back into Grok's `{outcome: "accepted", answers: {question: answer}}`
+  /// wire schema.
+  Future<Map<String, Object?>> _handleGrokAskUserQuestion(
+    JsonRpcIncomingRequest request,
+  ) async {
+    final params = request.params;
+    if (params == null) {
+      throw const JsonRpcError(
+        code: AcpErrorCodes.invalidParams,
+        message: 'Missing params for _x.ai/ask_user_question.',
+      );
+    }
+    final handler = _onElicitationRequest;
+    if (handler == null) {
+      return const <String, Object?>{'outcome': 'cancelled'};
+    }
+
+    final rawQuestions = params['questions'];
+    final properties = <String, Object?>{};
+    final questionKeys = <String>[];
+
+    if (rawQuestions is List<Object?>) {
+      for (var i = 0; i < rawQuestions.length; i++) {
+        final rawQ = rawQuestions[i];
+        if (rawQ is! Map<Object?, Object?>) continue;
+        final questionText = (rawQ['question'] as String?)?.trim();
+        if (questionText == null || questionText.isEmpty) continue;
+
+        final header = (rawQ['header'] as String?)?.trim();
+        final multiSelect =
+            rawQ['multiSelect'] == true || rawQ['multi_select'] == true;
+        final rawOptions = rawQ['options'];
+        final oneOf = <Map<String, Object?>>[];
+        if (rawOptions is List<Object?>) {
+          for (final rawOpt in rawOptions) {
+            if (rawOpt is String && rawOpt.trim().isNotEmpty) {
+              final label = rawOpt.trim();
+              oneOf.add(<String, Object?>{'const': label, 'title': label});
+            } else if (rawOpt is Map<Object?, Object?>) {
+              final label =
+                  (rawOpt['label'] as String?)?.trim() ??
+                  (rawOpt['value'] as String?)?.trim();
+              if (label == null || label.isEmpty) continue;
+              final desc = (rawOpt['description'] as String?)?.trim();
+              oneOf.add(<String, Object?>{
+                'const': label,
+                'title': label,
+                if (desc != null && desc.isNotEmpty) 'description': desc,
+              });
+            }
+          }
+        }
+
+        final prop = <String, Object?>{
+          'title': questionText,
+          if (header != null && header.isNotEmpty) 'description': header,
+        };
+        if (multiSelect) {
+          prop['type'] = 'array';
+          prop['items'] = <String, Object?>{
+            'type': 'string',
+            if (oneOf.isNotEmpty) 'oneOf': oneOf,
+          };
+        } else {
+          prop['type'] = 'string';
+          if (oneOf.isNotEmpty) prop['oneOf'] = oneOf;
+        }
+        properties[questionText] = prop;
+        questionKeys.add(questionText);
+      }
+    }
+
+    final parsed = ElicitationRequest(
+      mode: 'form',
+      message: '',
+      sessionId: optionalString(params, 'sessionId'),
+      toolCallId: optionalString(params, 'toolCallId'),
+      elicitationId: optionalString(params, 'toolCallId'),
+      requestedSchema: <String, Object?>{
+        'type': 'object',
+        'properties': properties,
+      },
+      meta: const <String, Object?>{'x.ai/ask_user_question': true},
+    );
+
+    final outcome = await handler(parsed);
+    if (outcome.action != ElicitationAction.accept) {
+      return const <String, Object?>{'outcome': 'cancelled'};
+    }
+
+    final answers = <String, String>{};
+    final content = outcome.content ?? const <String, Object?>{};
+    for (final key in questionKeys) {
+      final rawVal = content[key];
+      if (rawVal is String && rawVal.trim().isNotEmpty) {
+        answers[key] = rawVal.trim();
+      } else if (rawVal is List<Object?>) {
+        final joined = rawVal
+            .map((e) => e?.toString().trim() ?? '')
+            .where((s) => s.isNotEmpty)
+            .join(', ');
+        if (joined.isNotEmpty) answers[key] = joined;
+      }
+    }
+    return <String, Object?>{'outcome': 'accepted', 'answers': answers};
   }
 
   void _emitParseError(AcpTransportException error) {

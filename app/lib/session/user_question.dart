@@ -23,22 +23,30 @@ final class UserQuestionOption {
     this.isRecommended = false,
   });
 
-  /// Parses an option label, extracting leading `(Recommended)` into a clean
-  /// semantic badge instead of cluttering the display label.
+  /// Parses an option label, extracting leading or trailing `(Recommended)`
+  /// into a clean semantic badge instead of cluttering the display label.
   factory UserQuestionOption.fromRawLabel(
     String raw, {
     String? value,
     String? description,
   }) {
     final trimmed = raw.trim();
-    final recPattern = RegExp(
+    final leadingRec = RegExp(
       r'^\(\s*recommended\s*\)\s*[-:—]?\s*',
       caseSensitive: false,
     );
-    final isRec = recPattern.hasMatch(trimmed);
-    final cleaned = isRec
-        ? trimmed.replaceFirst(recPattern, '').trim()
-        : trimmed;
+    final trailingRec = RegExp(
+      r'\s*\(\s*recommended\s*\)\s*$',
+      caseSensitive: false,
+    );
+    final isRec = leadingRec.hasMatch(trimmed) || trailingRec.hasMatch(trimmed);
+    var cleaned = trimmed;
+    if (leadingRec.hasMatch(cleaned)) {
+      cleaned = cleaned.replaceFirst(leadingRec, '').trim();
+    }
+    if (trailingRec.hasMatch(cleaned)) {
+      cleaned = cleaned.replaceFirst(trailingRec, '').trim();
+    }
     return UserQuestionOption(
       value: value ?? trimmed,
       label: cleaned.isNotEmpty ? cleaned : trimmed,

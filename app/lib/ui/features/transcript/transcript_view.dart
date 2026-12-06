@@ -505,9 +505,12 @@ final class _TranscriptViewState extends State<TranscriptView> {
     final colors = context.colors;
     final providerName =
         widget.agentRegistry?.adapterById(message.agentId!)?.name ??
-        (message.agentId == 'codex'
-            ? 'Codex'
-            : (message.agentId == 'agy' ? 'Antigravity' : message.agentId!));
+        switch (message.agentId) {
+          'codex' => 'Codex',
+          'grok' => 'Grok',
+          'agy' => 'Antigravity',
+          _ => message.agentId!,
+        };
     final modelText = message.modelLabel;
 
     return Column(

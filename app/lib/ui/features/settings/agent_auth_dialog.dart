@@ -86,6 +86,20 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
         'Sign in to ChatGPT by opening a verification page and entering a one-time code.',
   );
 
+  static const List<AuthMethod> _grokAuthMethods = [
+    AuthMethod(
+      id: GrokAgentAdapter.browserAuthMethodId,
+      name: 'Grok Subscription (Browser)',
+      description: 'Sign in with your Grok / X account in the browser.',
+    ),
+    AuthMethod(
+      id: GrokAgentAdapter.deviceAuthMethodId,
+      name: 'Grok (device code)',
+      description:
+          'Sign in to Grok by opening a verification page and entering a one-time code.',
+    ),
+  ];
+
   @override
   void initState() {
     super.initState();
@@ -94,6 +108,13 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
   }
 
   List<AuthMethod> _resolveInitialMethods() {
+    // Grok's live `initialize` advertises a single `grok.com` method whose
+    // transport is selected via `_meta` (browser OIDC loopback vs device code).
+    // Always present both native interactive methods symmetrically like Codex.
+    if (widget.adapter.providerKind == AgentProviderKind.grok) {
+      return _grokAuthMethods;
+    }
+
     final cached = widget.agentRegistry.capabilitiesFor(widget.adapter.id);
     if (cached != null && cached.authMethods.isNotEmpty) {
       final list = List<AuthMethod>.of(cached.authMethods);
@@ -110,19 +131,30 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
       }
       return list;
     }
-    return const [
+
+    if (widget.adapter.providerKind == AgentProviderKind.codex) {
+      return const [
+        AuthMethod(
+          id: 'chat-gpt',
+          name: 'ChatGPT Subscription (OAuth)',
+          description:
+              'Sign in with your ChatGPT Plus / Pro account in the browser.',
+        ),
+        _codexDeviceCodeFallback,
+        AuthMethod(
+          id: 'api-key',
+          name: 'OpenAI API Key',
+          description:
+              'Use a pay-as-you-go OPENAI_API_KEY from your environment or input.',
+        ),
+      ];
+    }
+
+    return [
       AuthMethod(
-        id: 'chat-gpt',
-        name: 'ChatGPT Subscription (OAuth)',
-        description:
-            'Sign in with your ChatGPT Plus / Pro account in the browser.',
-      ),
-      _codexDeviceCodeFallback,
-      AuthMethod(
-        id: 'api-key',
-        name: 'OpenAI API Key',
-        description:
-            'Use a pay-as-you-go OPENAI_API_KEY from your environment or input.',
+        id: 'default',
+        name: 'Sign in with ${widget.adapter.name}',
+        description: 'Authenticate via ACP.',
       ),
     ];
   }
@@ -199,12 +231,26 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
     }
   }
 
+  String? get _deviceCodeFallbackMethodId {
+    if (_selectedId == 'chat-gpt' &&
+        _methods.any((m) => m.id == 'chat-gpt-device-code')) {
+      return 'chat-gpt-device-code';
+    }
+    if (_selectedId == GrokAgentAdapter.browserAuthMethodId &&
+        _methods.any((m) => m.id == GrokAgentAdapter.deviceAuthMethodId)) {
+      return GrokAgentAdapter.deviceAuthMethodId;
+    }
+    return null;
+  }
+
   Future<void> _switchToDeviceCode() async {
+    final fallbackId = _deviceCodeFallbackMethodId;
+    if (fallbackId == null) return;
     _cancelInFlight?.call();
     _cancelInFlight = null;
     await Future<void>.delayed(const Duration(milliseconds: 120));
     if (!mounted) return;
-    await _continue(overrideMethodId: 'chat-gpt-device-code');
+    await _continue(overrideMethodId: fallbackId);
   }
 
   void _cancelOrClose() {
@@ -232,12 +278,18 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
     });
   }
 
-  static String? _extractDeviceCode(String message) {
+  static String? _extractDeviceCode(String message, {String? url}) {
     final match = RegExp(
       r'code[:\s]+([A-Z0-9]{3,}(?:-[A-Z0-9]{3,})+)',
       caseSensitive: false,
     ).firstMatch(message);
-    return match?.group(1)?.toUpperCase();
+    if (match != null) return match.group(1)?.toUpperCase();
+    if (url != null && url.isNotEmpty) {
+      final parsed = Uri.tryParse(url);
+      final q = parsed?.queryParameters['user_code']?.trim();
+      if (q != null && q.isNotEmpty) return q.toUpperCase();
+    }
+    return null;
   }
 
   @override
@@ -245,14 +297,12 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
     final colors = context.colors;
     final tier = widget.agentRegistry.tierLabelFor(widget.adapter.id);
     final signedIn = _isAlreadySignedIn;
-    final hasDeviceCodeOption = _methods.any(
-      (m) => m.id == 'chat-gpt-device-code',
-    );
+    final fallbackId = _deviceCodeFallbackMethodId;
+    final fallbackMethod = fallbackId == null
+        ? null
+        : _methods.where((m) => m.id == fallbackId).firstOrNull;
     final canFallbackToDeviceCode =
-        _running &&
-        _urlPrompt == null &&
-        _selectedId == 'chat-gpt' &&
-        hasDeviceCodeOption;
+        _running && _urlPrompt == null && fallbackMethod != null;
 
     return Dialog(
       backgroundColor: Colors.transparent,
@@ -489,7 +539,7 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
                           child: GestureDetector(
                             onTap: () => unawaited(_switchToDeviceCode()),
                             child: Text(
-                              'Browser didn’t open? Switch to ChatGPT (device code) →',
+                              'Browser didn’t open? Switch to ${fallbackMethod.name} →',
                               style: PolyglotTypography.uiLabel(
                                 colors.accentPrimary,
                                 size: 11.5,
@@ -596,7 +646,7 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
     PolyglotColors colors,
     ElicitationRequest req,
   ) {
-    final code = _extractDeviceCode(req.message);
+    final code = _extractDeviceCode(req.message, url: req.url);
     final url = req.url ?? '';
     return Container(
       padding: const EdgeInsets.all(13),

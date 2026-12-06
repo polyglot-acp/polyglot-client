@@ -8,6 +8,7 @@ import '../infra/app_paths.dart';
 enum AgentProviderKind {
   antigravity('antigravity'),
   codex('codex'),
+  grok('grok'),
   custom('custom');
 
   const AgentProviderKind(this.wireValue);
@@ -16,6 +17,7 @@ enum AgentProviderKind {
   static AgentProviderKind fromWire(String? value) => switch (value) {
     'antigravity' || 'agy' => AgentProviderKind.antigravity,
     'codex' || 'openai' => AgentProviderKind.codex,
+    'grok' || 'grok-build' || 'xai' => AgentProviderKind.grok,
     _ => AgentProviderKind.custom,
   };
 }
@@ -61,11 +63,7 @@ final class AgentProfile {
     final kindRaw = json['providerKind'];
     final kind = kindRaw is String
         ? AgentProviderKind.fromWire(kindRaw)
-        : (id == 'agy'
-              ? AgentProviderKind.antigravity
-              : (id == 'codex'
-                    ? AgentProviderKind.codex
-                    : AgentProviderKind.custom));
+        : AgentProviderKind.fromWire(id);
     return AgentProfile(
       id: id,
       name: name,
@@ -170,11 +168,29 @@ abstract final class AgentPresets {
     );
   }
 
-  /// Built-in M3 presets (Antigravity + Codex; Gemini CLI intentionally deferred).
+  /// Built-in preset for xAI Grok Build (`grok agent stdio`).
+  static AgentProfile grok({Map<String, String>? environment}) {
+    final env = environment ?? Platform.environment;
+    return AgentProfile(
+      id: 'grok',
+      name: 'Grok',
+      command: 'grok',
+      args: const ['agent', 'stdio'],
+      versionArgs: const ['--version'],
+      authCheckArgs: const [],
+      loginCommandHint: 'grok login',
+      fallbackSearchPaths: _grokFallbackPaths(env),
+      isBuiltIn: true,
+      providerKind: AgentProviderKind.grok,
+    );
+  }
+
+  /// Built-in presets (Antigravity + Codex + Grok).
   static List<AgentProfile> defaults({Map<String, String>? environment}) =>
       List<AgentProfile>.unmodifiable([
         agy(environment: environment),
         codex(environment: environment),
+        grok(environment: environment),
       ]);
 
   static List<String> _agyFallbackPaths(Map<String, String> env) {
@@ -217,6 +233,32 @@ abstract final class AgentPresets {
       }
       paths.add('/opt/homebrew/bin/npx');
       paths.add('/usr/local/bin/npx');
+    }
+    return List<String>.unmodifiable(paths);
+  }
+
+  static List<String> _grokFallbackPaths(Map<String, String> env) {
+    final paths = <String>[];
+    final home = AppPaths.userHomeDir(environment: env);
+    if (Platform.isWindows) {
+      if (home != null) {
+        paths.add(p.join(home, '.grok', 'bin', 'grok.exe'));
+        paths.add(p.join(home, 'AppData', 'Roaming', 'npm', 'grok.cmd'));
+        paths.add(p.join(home, 'AppData', 'Local', 'grok', 'bin', 'grok.exe'));
+      }
+      final appData = env['APPDATA'];
+      if (appData != null && appData.isNotEmpty) {
+        paths.add(p.join(appData, 'npm', 'grok.cmd'));
+      }
+    } else {
+      if (home != null) {
+        paths.add(p.join(home, '.grok', 'bin', 'grok'));
+        paths.add(p.join(home, '.local', 'bin', 'grok'));
+        paths.add(p.join(home, '.nvm', 'current', 'bin', 'grok'));
+        paths.add(p.join(home, '.volta', 'bin', 'grok'));
+      }
+      paths.add('/opt/homebrew/bin/grok');
+      paths.add('/usr/local/bin/grok');
     }
     return List<String>.unmodifiable(paths);
   }

@@ -721,5 +721,15 @@ void main() {
       await tester.pumpAndSettle();
       expect(dismissed, isTrue);
     });
+
+    test('UserQuestionOption.fromRawLabel parses trailing (Recommended) while keeping raw wire value', () {
+      final opt = UserQuestionOption.fromRawLabel(
+        'Option A (Recommended)',
+        value: 'Option A (Recommended)',
+      );
+      expect(opt.isRecommended, isTrue);
+      expect(opt.label, 'Option A');
+      expect(opt.value, 'Option A (Recommended)');
+    });
   });
 }
