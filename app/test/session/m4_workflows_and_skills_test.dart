@@ -286,6 +286,33 @@ Run tests first.
       expect(rewritten, contains('C:/Users/chen/.polyglot/skills/my-skill/docs/rules.md'));
       expect(rewritten, contains('C:/Users/chen/.polyglot/skills/my-skill/scripts/check.ps1'));
     });
+
+    test('refresh succeeds in isolate even when listener holds unsendable Completer', () async {
+      final tempHome = Directory.systemTemp.createTempSync('polyglot_sk_iso_');
+      addTearDown(() {
+        if (tempHome.existsSync()) tempHome.deleteSync(recursive: true);
+      });
+
+      final registry = SkillsRegistry(homeDirectoryOverride: tempHome.path);
+      addTearDown(registry.dispose);
+
+      // Simulate a Flutter widget listener holding an unsendable _AsyncCompleter.
+      final unsendable = Completer<void>();
+      var notifications = 0;
+      void listener() {
+        if (!unsendable.isCompleted) notifications++;
+      }
+
+      registry.addListener(listener);
+      addTearDown(() => registry.removeListener(listener));
+
+      final skills = await registry.refresh(
+        disabledSourceIds: const {'codex'},
+        force: true,
+      );
+      expect(skills, isEmpty);
+      expect(notifications, greaterThan(0));
+    });
   });
 
   group('SessionController — Codex /plan bridge, compat skill & goal RPC', () {

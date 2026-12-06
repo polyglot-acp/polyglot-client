@@ -413,14 +413,12 @@ final class SkillsRegistry extends ChangeNotifier {
 
     final future = () async {
       try {
-        final scanned = await Isolate.run(
-          () => _scanAllRootsSync(
-            homeDirectory: home,
-            canonicalHubDir: hubDir,
-            sharedAgentsSkillsDir: sharedDir,
-            workspacePath: effectiveWorkspace,
-            disabledSources: disabledCopy,
-          ),
+        final scanned = await _scanInIsolate(
+          homeDirectory: home,
+          canonicalHubDir: hubDir,
+          sharedAgentsSkillsDir: sharedDir,
+          workspacePath: effectiveWorkspace,
+          disabledSources: disabledCopy,
         );
         if (epoch == _refreshEpoch) {
           _skills = List<PolyglotSkill>.unmodifiable(scanned);
@@ -441,6 +439,25 @@ final class SkillsRegistry extends ChangeNotifier {
     _inFlightRefresh = future;
     return future;
   }
+
+  /// Runs [_scanAllRootsSync] in a background isolate from a `static` scope so
+  /// the spawned closure cannot transitively capture `this` (`ChangeNotifier`
+  /// listeners holding unsendable Flutter UI/Completer references).
+  static Future<List<PolyglotSkill>> _scanInIsolate({
+    required String homeDirectory,
+    required String canonicalHubDir,
+    required String sharedAgentsSkillsDir,
+    required String? workspacePath,
+    required Set<String> disabledSources,
+  }) => Isolate.run(
+    () => _scanAllRootsSync(
+      homeDirectory: homeDirectory,
+      canonicalHubDir: canonicalHubDir,
+      sharedAgentsSkillsDir: sharedAgentsSkillsDir,
+      workspacePath: workspacePath,
+      disabledSources: disabledSources,
+    ),
+  );
 
   /// Copies a read-only federated or workspace skill into `~/.polyglot/skills/`
   /// (and optionally mirrors it into `~/.agents/skills/` for Tier 2 native
