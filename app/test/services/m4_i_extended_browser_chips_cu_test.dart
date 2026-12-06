@@ -16,9 +16,11 @@ import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/built_in_browser_service.dart';
 import 'package:polyglot/services/computer_use_service.dart';
 import 'package:polyglot/services/web_chip_actions.dart';
+import 'package:polyglot/services/web_chip_css_extractor.dart';
 import 'package:polyglot/services/web_chip_live_service.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/design/web_chip_presets.dart';
+import 'package:polyglot/ui/design/web_chip_site_theme.dart';
 import 'package:polyglot/ui/features/settings/browser_settings_tab.dart';
 import 'package:polyglot/ui/features/settings/computer_use_settings_tab.dart';
 import 'package:polyglot/ui/features/transcript/markdown_view.dart';
@@ -558,6 +560,12 @@ void main() {
           find.byKey(const ValueKey<String>('web-chip-interactive-card')),
           findsOneWidget,
         );
+        // Verify zero unwanted drop shadows on the rendered interactive card.
+        final cardContainer = tester.widget<Container>(
+          find.byKey(const ValueKey<String>('web-chip-interactive-card')),
+        );
+        final cardDeco = cardContainer.decoration! as BoxDecoration;
+        expect(cardDeco.boxShadow, isNull);
         expect(find.text('v0.4.3'), findsOneWidget);
         // Decluttered single-row footer: compact Open + pub.dev hot paths!
         expect(find.text('Open'), findsOneWidget);
@@ -684,6 +692,101 @@ void main() {
       expect(hn.statusLabel, '412 pts');
       expect(hn.author, '@eicc27');
     });
+
+    test(
+      'extracts live CSS tokens from arbitrary websites and reproduces safe site-native themes',
+      () {
+        const sampleHtml = '''
+          <html>
+            <head>
+              <meta name="theme-color" content="#635bff" media="(prefers-color-scheme: light)">
+              <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">
+              <link rel="stylesheet" href="/assets/app.css">
+              <style>
+                :root {
+                  --color-bg-primary: #0a2540;
+                  --color-brand-bg: var(--stripe-purple, #635bff);
+                  --stripe-purple: #635bff;
+                  --border-radius: 12px;
+                }
+                h1 { font-family: Georgia, serif; }
+              </style>
+            </head>
+            <body></body>
+          </html>
+        ''';
+        final uri = Uri.parse('https://stripe.com/docs/api');
+        final cssUri = WebChipCssExtractor.findPrimaryStylesheetUri(uri, sampleHtml);
+        expect(cssUri.toString(), 'https://stripe.com/assets/app.css');
+
+        final tokens = WebChipCssExtractor.extract(
+          pageUri: uri,
+          html: sampleHtml,
+        );
+        expect(tokens, isNotNull);
+        expect(tokens!.themeColorLightArgb, 0xFF635BFF);
+        expect(tokens.accentArgb, 0xFF635BFF);
+        expect(tokens.backgroundArgb, 0xFF0A2540);
+        expect(tokens.isNaturallyDark, isTrue);
+        expect(tokens.prefersSerifTitle, isTrue);
+        expect(tokens.borderRadiusPx, 12.0);
+
+        final appColors = buildPolyglotTheme(
+          brightness: Brightness.light,
+          accentId: 'supernova',
+        ).extension<PolyglotColors>()!;
+
+        // Arbitrary site dynamically synthesized from live extracted CSS
+        final dynamicTheme = WebChipSiteThemeRegistry.shared.resolve(
+          uri: uri,
+          isDark: false,
+          appColors: appColors,
+          extractedCss: tokens,
+        );
+        expect(dynamicTheme.id, 'css:https://stripe.com');
+        expect(dynamicTheme.isDarkSurface, isTrue);
+        expect(dynamicTheme.serifTitle, isTrue);
+        expect(
+          WebChipCssExtractor.contrastRatio(
+            dynamicTheme.bodyTitle.toARGB32(),
+            dynamicTheme.surface.toARGB32(),
+          ),
+          greaterThanOrEqualTo(4.5),
+        );
+
+        // Calibrated production CSS presets are visually distinct per site
+        final gh = WebChipSiteThemeRegistry.shared.resolve(
+          uri: Uri.parse('https://github.com/eicc27/polyglot/pull/7'),
+          isDark: false,
+          appColors: appColors,
+          statusLabel: 'Open',
+        );
+        final gl = WebChipSiteThemeRegistry.shared.resolve(
+          uri: Uri.parse('https://gitlab.com/polyglot/desktop/-/merge_requests/19'),
+          isDark: false,
+          appColors: appColors,
+        );
+        final pub = WebChipSiteThemeRegistry.shared.resolve(
+          uri: Uri.parse('https://pub.dev/packages/desktop_webview_window'),
+          isDark: false,
+          appColors: appColors,
+        );
+        final lin = WebChipSiteThemeRegistry.shared.resolve(
+          uri: Uri.parse('https://linear.app/polyglot/issue/ENG-412/test'),
+          isDark: false,
+          appColors: appColors,
+        );
+        expect(gh.primaryBg, const Color(0xFF1F883D));
+        expect(gh.metricsLayout, WebChipMetricsLayout.githubDiffBar);
+        expect(gl.headerBg, const Color(0xFFF1F0F6));
+        expect(gl.accentShape, WebChipCardAccentShape.topBar);
+        expect(pub.headerBg, const Color(0xFF1C2834));
+        expect(pub.primaryBg, const Color(0xFF1967D2));
+        expect(pub.metricsLayout, WebChipMetricsLayout.packageScoreboard);
+        expect(lin.surface, const Color(0xFF0F1011));
+        expect(lin.primaryBg, const Color(0xFF5E6AD2));
+      },
+    );
   });
 
   group('M4-K — Cross-Platform Computer Use Engine, Safety & MCP', () {

@@ -7,6 +7,7 @@ import '../infra/process_runner.dart';
 import 'app_settings.dart';
 import 'built_in_browser_service.dart';
 import 'web_chip_actions.dart';
+import 'web_chip_css_extractor.dart';
 
 /// Semantic status tone for an interactive website chip's live status pill.
 enum WebChipLiveTone { ok, warn, danger, info, neutral }
@@ -35,6 +36,7 @@ final class WebChipLiveInfo {
     this.excerpt,
     this.metrics = const [],
     this.actions = const [],
+    this.extractedCss,
     this.authenticated = false,
     this.authSourceLabel,
     this.requiresSignIn = false,
@@ -51,6 +53,11 @@ final class WebChipLiveInfo {
   final String? excerpt;
   final List<WebChipMetric> metrics;
   final List<WebChipQuickAction> actions;
+
+  /// Optional CSS visual tokens extracted directly from the live page /
+  /// stylesheet so arbitrary & custom websites can be rendered in their own
+  /// native visual style safely without executing JavaScript.
+  final WebChipExtractedCssTokens? extractedCss;
 
   /// True when fetched using authenticated built-in browser cookies, CDP, or CLI auth.
   final bool authenticated;
@@ -268,6 +275,7 @@ final class WebChipLiveService extends ChangeNotifier {
                     uri,
                     title: info.title,
                   ),
+                  extractedCss: info.extractedCss,
                   authenticated: info.authenticated,
                   authSourceLabel: info.authSourceLabel,
                   requiresSignIn: info.requiresSignIn,
@@ -1121,6 +1129,11 @@ final class AuthenticatedWebPageEnricher extends WebChipLiveEnricherPlugin {
     final meta = _extractHtmlMeta(fetched.body);
     final title = meta.ogTitle ?? meta.title ?? uri.host;
     final excerpt = _cleanSnippet(meta.ogDescription ?? meta.description);
+    final extractedCss = await _extractOrReuseCss(
+      uri: uri,
+      html: fetched.body,
+      context: context,
+    );
 
     return WebChipLiveInfo(
       url: uri.toString(),
@@ -1132,11 +1145,57 @@ final class AuthenticatedWebPageEnricher extends WebChipLiveEnricherPlugin {
           : WebChipLiveTone.info,
       author: meta.author,
       excerpt: excerpt,
+      extractedCss: extractedCss,
       authenticated: fetched.usedAuthCookies,
       authSourceLabel: fetched.authSourceLabel ?? 'Public page',
       fetchedAt: now,
       providerId: id,
     );
+  }
+
+  static final Map<String, ({WebChipExtractedCssTokens tokens, DateTime at})>
+  _originCssCache = {};
+  static const Duration _cssCacheTtl = Duration(minutes: 30);
+
+  static Future<WebChipExtractedCssTokens?> _extractOrReuseCss({
+    required Uri uri,
+    required String html,
+    required WebChipLiveContext context,
+  }) async {
+    final origin = '${uri.scheme}://${uri.host.toLowerCase()}';
+    final cached = _originCssCache[origin];
+    if (cached != null && DateTime.now().difference(cached.at) < _cssCacheTtl) {
+      return cached.tokens;
+    }
+
+    var tokens = WebChipCssExtractor.extract(pageUri: uri, html: html);
+    final needsStylesheet =
+        tokens == null ||
+        (tokens.accentArgb == null && tokens.backgroundArgb == null);
+
+    if (needsStylesheet) {
+      final cssUri = WebChipCssExtractor.findPrimaryStylesheetUri(uri, html);
+      if (cssUri != null) {
+        try {
+          final cssResp = await context.browserService.fetchWithSession(cssUri);
+          if (cssResp.isOk && cssResp.body.isNotEmpty) {
+            final enriched = WebChipCssExtractor.extract(
+              pageUri: uri,
+              html: html,
+              cssText: cssResp.body,
+            );
+            if (enriched != null) tokens = enriched;
+          }
+        } catch (_) {
+          // Non-fatal: keep inline CSS / theme-color tokens if any.
+        }
+      }
+    }
+
+    if (tokens != null) {
+      _originCssCache[origin] = (tokens: tokens, at: DateTime.now());
+    }
+    return tokens;
   }
 }
 

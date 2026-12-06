@@ -7,11 +7,13 @@ import '../../../infra/platform_browser.dart';
 import '../../../services/app_settings.dart';
 import '../../../services/built_in_browser_service.dart';
 import '../../../services/web_chip_actions.dart';
+import '../../../services/web_chip_css_extractor.dart';
 import '../../../services/web_chip_live_service.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/web_chip_brand_icons.dart';
 import '../../design/web_chip_presets.dart';
+import '../../design/web_chip_site_theme.dart';
 
 /// Inherited scope exposing live interactive website chip enrichment,
 /// Polyglot's built-in browser service, and optional composer-insert hooks
@@ -83,8 +85,9 @@ void handleWebsiteChipTap(
   unawaited(PlatformBrowser.openUrl(url));
 }
 
-/// Presents an Aerospace interactive preview & site-contextual hot-path popover
-/// for a website chip, loading authenticated live metadata via [WebChipLiveService].
+/// Presents a flat, border-defined, site-native interactive preview & hot-path
+/// popover for a website chip, loading authenticated live metadata via
+/// [WebChipLiveService].
 Future<void> showWebChipInteractivePopover(
   BuildContext context, {
   required String url,
@@ -137,6 +140,8 @@ Future<void> showWebChipInteractivePopover(
             width: cardWidth,
             child: Material(
               color: Colors.transparent,
+              elevation: 0,
+              shadowColor: Colors.transparent,
               child: WebChipInteractiveCard(
                 url: url,
                 descriptor: descriptor,
@@ -171,13 +176,13 @@ Future<void> showWebChipInteractivePopover(
 
 /// Interactive rich preview card for a website chip (`M4-I` Phase 2).
 ///
-/// Layout discipline:
-/// - Quiet utility icon buttons (`Copy URL`, `Open External`, `Refresh`, `Close`)
-///   live cleanly in the top header strip.
-/// - The bottom footer is a single calm row tailored to the target website's
-///   hot paths (e.g. GitHub PR `Files / Checks / Checkout`, GitLab MR
-///   `Diffs / Pipelines / Project`, Linear `ENG-412 / Branch / Ask Agent`,
-///   pub.dev `pub add / Changelog / API Docs`, arXiv `PDF / HTML / Copy Cite`).
+/// Design discipline:
+/// - **Zero drop shadows**: flat, crisp 1px border hierarchy.
+/// - **Site-native styling**: resolves authentic CSS-reproduced themes via
+///   [WebChipSiteThemeRegistry] (calibrated from live production stylesheets for
+///   major sites + live CSS token extraction for arbitrary/custom domains).
+/// - **Single-row contextual hot-path bar**: primary `Open` button + up to 3
+///   site-specific workflow shortcuts; quiet utility icons live in the header.
 final class WebChipInteractiveCard extends StatefulWidget {
   const WebChipInteractiveCard({
     super.key,
@@ -328,7 +333,7 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.colors;
+    final appColors = context.colors;
     final isDark = context.isDark;
     final d = widget.descriptor;
     final info = _info;
@@ -337,347 +342,767 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
     final siteActions = _resolveActions(uri);
     final builtInEnabled = widget.settingsService.settings.builtInBrowserEnabled;
 
-    return Container(
-      key: const ValueKey<String>('web-chip-interactive-card'),
-      decoration: BoxDecoration(
-        color: colors.bgCanvas,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: colors.borderStrong),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.45 : 0.16),
-            offset: const Offset(0, 12),
-            blurRadius: 28,
-            spreadRadius: -4,
-          ),
-        ],
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Header strip (identity + status pill + quiet utility icons)
-          Container(
-            padding: const EdgeInsets.fromLTRB(13, 10, 8, 9),
-            color: colors.bgElevated,
-            child: Row(
-              children: [
-                WebChipIcon(
-                  urlOrHost: widget.url,
-                  brandIconId: d?.brandIconId,
-                  size: 15.5,
-                  iconPreference: widget.iconPreference,
-                  fallbackColor: colors.textMuted,
+    final theme = WebChipSiteThemeRegistry.shared.resolve(
+      uri: uri,
+      isDark: isDark,
+      appColors: appColors,
+      pluginId: d?.pluginId,
+      statusLabel: info?.statusLabel,
+      extractedCss: info?.extractedCss,
+    );
+
+    final hasLeftRail =
+        theme.accentShape == WebChipCardAccentShape.leftRail &&
+        theme.accentColors.isNotEmpty;
+    final hasTopBar =
+        theme.accentShape == WebChipCardAccentShape.topBar &&
+        theme.accentColors.isNotEmpty;
+
+    final contentColumn = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (hasTopBar) _buildAccentStrip(theme.accentColors, horizontal: true),
+        // Header strip (site chrome + identity + status pill + quiet utilities)
+        Container(
+          padding: const EdgeInsets.fromLTRB(13, 9.5, 8, 9),
+          color: theme.headerBg,
+          child: Row(
+            children: [
+              WebChipIcon(
+                urlOrHost: widget.url,
+                brandIconId: d?.brandIconId,
+                size: 15.5,
+                iconPreference: widget.iconPreference,
+                fallbackColor: theme.headerMuted,
+                overrideColor: theme.headerIconColor,
+              ),
+              const SizedBox(width: 7),
+              if (d?.kindBadge != null) ...[
+                _SmallPill(
+                  text: d!.kindBadge!,
+                  bg: theme.badgeBg,
+                  fg: theme.badgeFg,
                 ),
-                const SizedBox(width: 7),
-                if (d?.kindBadge != null) ...[
-                  _SmallPill(
-                    text: d!.kindBadge!,
-                    bg: colors.bgAccentSubtle,
-                    fg: colors.accentPrimary,
+                const SizedBox(width: 6),
+              ],
+              Expanded(
+                child: Text(
+                  d?.siteName ?? (uri?.host ?? widget.url),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    theme.headerText,
+                    size: 12,
+                    weight: FontWeight.w600,
                   ),
-                  const SizedBox(width: 6),
+                ),
+              ),
+              if (info?.statusLabel != null &&
+                  !_loading &&
+                  info!.statusLabel!.trim().toLowerCase() !=
+                      d?.kindBadge?.trim().toLowerCase()) ...[
+                const SizedBox(width: 6),
+                _statusPill(theme, info.statusLabel!, info.statusTone),
+              ],
+              const SizedBox(width: 4),
+              _IconAction(
+                icon: _copiedActionId == '__url'
+                    ? PolyglotIcons.check
+                    : PolyglotIcons.copy,
+                color: _copiedActionId == '__url'
+                    ? theme.statusOkFg
+                    : theme.headerMuted,
+                tooltip: _copiedActionId == '__url' ? 'Copied URL' : 'Copy URL',
+                onTap: () => _copy('__url', widget.url),
+              ),
+              _IconAction(
+                icon: Icons.north_east_rounded,
+                color: theme.headerMuted,
+                tooltip: 'Open in system browser',
+                onTap: () {
+                  unawaited(PlatformBrowser.openUrl(widget.url));
+                  widget.onClose?.call();
+                },
+              ),
+              _IconAction(
+                icon: Icons.refresh_rounded,
+                color: theme.headerMuted,
+                tooltip: 'Refresh live info',
+                onTap: () => _load(forceRefresh: true),
+              ),
+              if (widget.onClose != null)
+                _IconAction(
+                  icon: PolyglotIcons.close,
+                  color: theme.headerMuted,
+                  tooltip: 'Close',
+                  onTap: widget.onClose!,
+                ),
+            ],
+          ),
+        ),
+        Divider(height: 1, thickness: 1, color: theme.divider),
+        // Body
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 11),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_loading) ...[
+                Row(
+                  children: [
+                    SizedBox(
+                      width: 13,
+                      height: 13,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.8,
+                        color: theme.primaryBg,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      hasSession
+                          ? 'Fetching live details with built-in browser session…'
+                          : 'Fetching live preview…',
+                      style: PolyglotTypography.uiLabel(
+                        theme.bodyMuted,
+                        size: 11.5,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  d?.label ?? widget.url,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.mono(
+                    theme.bodySubtitle,
+                    size: 11,
+                  ),
+                ),
+              ] else if (info != null) ...[
+                Text(
+                  info.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.serifTitle
+                      ? TextStyle(
+                          fontFamily: 'Newsreader',
+                          fontFamilyFallback: const ['Georgia', 'Times New Roman', 'serif'],
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          height: 1.25,
+                          color: theme.bodyTitle,
+                        )
+                      : PolyglotTypography.uiLabel(
+                          theme.bodyTitle,
+                          size: 13.5,
+                          weight: FontWeight.w600,
+                        ),
+                ),
+                if (theme.titleBottomRule) ...[
+                  const SizedBox(height: 5),
+                  Divider(height: 1, thickness: 1, color: theme.divider),
                 ],
-                Expanded(
-                  child: Text(
-                    d?.siteName ?? (uri?.host ?? widget.url),
+                if (info.subtitle != null || info.author != null) ...[
+                  const SizedBox(height: 3.5),
+                  Text(
+                    [
+                      if (info.subtitle != null) info.subtitle!,
+                      if (info.author != null) info.author!,
+                    ].join(' · '),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: PolyglotTypography.uiLabel(
-                      colors.textSecondary,
-                      size: 12,
-                      weight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                if (info?.statusLabel != null && !_loading) ...[
-                  const SizedBox(width: 6),
-                  _statusPill(colors, isDark, info!.statusLabel!, info.statusTone),
-                ],
-                const SizedBox(width: 4),
-                _IconAction(
-                  icon: _copiedActionId == '__url'
-                      ? PolyglotIcons.check
-                      : PolyglotIcons.copy,
-                  color: _copiedActionId == '__url' ? colors.statusOk : null,
-                  tooltip: _copiedActionId == '__url' ? 'Copied URL' : 'Copy URL',
-                  onTap: () => _copy('__url', widget.url),
-                ),
-                _IconAction(
-                  icon: Icons.north_east_rounded,
-                  tooltip: 'Open in system browser',
-                  onTap: () {
-                    unawaited(PlatformBrowser.openUrl(widget.url));
-                    widget.onClose?.call();
-                  },
-                ),
-                _IconAction(
-                  icon: Icons.refresh_rounded,
-                  tooltip: 'Refresh live info',
-                  onTap: () => _load(forceRefresh: true),
-                ),
-                if (widget.onClose != null)
-                  _IconAction(
-                    icon: PolyglotIcons.close,
-                    tooltip: 'Close',
-                    onTap: widget.onClose!,
-                  ),
-              ],
-            ),
-          ),
-          Divider(height: 1, thickness: 1, color: colors.borderSubtle),
-          // Body
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 11),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (_loading) ...[
-                  Row(
-                    children: [
-                      SizedBox(
-                        width: 13,
-                        height: 13,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 1.8,
-                          color: colors.accentPrimary,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        hasSession
-                            ? 'Fetching live details with built-in browser session…'
-                            : 'Fetching live preview…',
-                        style: PolyglotTypography.uiLabel(
-                          colors.textMuted,
-                          size: 11.5,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    d?.label ?? widget.url,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.mono(
-                      colors.textSecondary,
-                      size: 11,
+                      theme.bodySubtitle,
+                      size: 10.5,
                     ),
                   ),
-                ] else if (info != null) ...[
+                ],
+                if (info.excerpt != null && info.excerpt!.isNotEmpty) ...[
+                  const SizedBox(height: 7),
                   Text(
-                    info.title,
-                    maxLines: 2,
+                    info.excerpt!,
+                    maxLines: 3,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.uiLabel(
-                      colors.textPrimary,
-                      size: 13.5,
-                      weight: FontWeight.w600,
+                      theme.bodyText,
+                      size: 12,
                     ),
                   ),
-                  if (info.subtitle != null || info.author != null) ...[
-                    const SizedBox(height: 3),
-                    Text(
-                      [
-                        if (info.subtitle != null) info.subtitle!,
-                        if (info.author != null) info.author!,
-                      ].join(' · '),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.mono(
-                        colors.textMuted,
-                        size: 10.5,
+                ],
+                if (info.metrics.isNotEmpty) ...[
+                  const SizedBox(height: 9),
+                  _buildMetricsSection(theme, info.metrics),
+                ],
+                if (info.requiresSignIn || info.botChallenge) ...[
+                  const SizedBox(height: 9),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: theme.primaryBg.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(theme.buttonRadius),
+                      border: Border.all(
+                        color: theme.primaryBg.withValues(alpha: 0.35),
                       ),
                     ),
-                  ],
-                  if (info.excerpt != null && info.excerpt!.isNotEmpty) ...[
-                    const SizedBox(height: 7),
-                    Text(
-                      info.excerpt!,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: PolyglotTypography.uiLabel(
-                        colors.textSecondary,
-                        size: 12,
-                      ),
-                    ),
-                  ],
-                  if (info.metrics.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
+                    child: Row(
                       children: [
-                        for (final m in info.metrics)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 2.5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: colors.bgSubtle,
-                              borderRadius: BorderRadius.circular(5),
-                              border: Border.all(
-                                color: colors.borderSubtle.withValues(alpha: 0.7),
-                              ),
-                            ),
-                            child: Text(
-                              '${m.label}: ${m.value}',
-                              style: PolyglotTypography.monoBadge(
-                                colors.textSecondary,
-                                size: 10,
-                                weight: FontWeight.w500,
-                              ),
+                        Icon(
+                          Icons.lock_open_rounded,
+                          size: 14,
+                          color: theme.primaryBg,
+                        ),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            info.botChallenge
+                                ? 'Complete verification in Built-in Browser.'
+                                : 'Sign in once in Built-in Browser for live details.',
+                            style: PolyglotTypography.uiLabel(
+                              theme.bodyTitle,
+                              size: 11.5,
                             ),
                           ),
+                        ),
+                        const SizedBox(width: 8),
+                        _ActionChip(
+                          label: 'Sign in',
+                          icon: Icons.open_in_browser_rounded,
+                          primary: true,
+                          theme: theme,
+                          onTap: () => _openTargetUrl(widget.url),
+                        ),
                       ],
                     ),
-                  ],
-                  if (info.requiresSignIn || info.botChallenge) ...[
-                    const SizedBox(height: 9),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: colors.bgAccentSubtle.withValues(alpha: 0.5),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: colors.accentPrimary.withValues(alpha: 0.35),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.lock_open_rounded,
-                            size: 14,
-                            color: colors.accentPrimary,
-                          ),
-                          const SizedBox(width: 7),
-                          Expanded(
-                            child: Text(
-                              info.botChallenge
-                                  ? 'Complete verification in Built-in Browser.'
-                                  : 'Sign in once in Built-in Browser for live details.',
-                              style: PolyglotTypography.uiLabel(
-                                colors.textPrimary,
-                                size: 11.5,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          _ActionChip(
-                            label: 'Sign in',
-                            icon: Icons.open_in_browser_rounded,
-                            primary: true,
-                            onTap: () => _openTargetUrl(widget.url),
-                          ),
-                        ],
+                  ),
+                ],
+                const SizedBox(height: 9),
+                // Subtle auth provenance & URL footer line
+                Row(
+                  children: [
+                    Icon(
+                      info.authenticated
+                          ? Icons.verified_user_outlined
+                          : Icons.public_rounded,
+                      size: 11.5,
+                      color: info.authenticated
+                          ? theme.statusOkFg
+                          : theme.bodyMuted,
+                    ),
+                    const SizedBox(width: 4.5),
+                    Text(
+                      info.authSourceLabel ??
+                          (info.authenticated ? 'Built-in Browser' : 'Public'),
+                      style: PolyglotTypography.monoBadge(
+                        info.authenticated ? theme.statusOkFg : theme.bodyMuted,
+                        size: 9.5,
                       ),
                     ),
-                  ],
-                  const SizedBox(height: 9),
-                  // Subtle auth provenance & URL footer line
-                  Row(
-                    children: [
-                      Icon(
-                        info.authenticated
-                            ? Icons.verified_user_outlined
-                            : Icons.public_rounded,
-                        size: 11.5,
-                        color: info.authenticated
-                            ? colors.statusOk
-                            : colors.textMuted,
-                      ),
-                      const SizedBox(width: 4.5),
-                      Text(
-                        info.authSourceLabel ??
-                            (info.authenticated ? 'Built-in Browser' : 'Public'),
-                        style: PolyglotTypography.monoBadge(
-                          info.authenticated ? colors.statusOk : colors.textMuted,
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        widget.url,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.right,
+                        style: PolyglotTypography.mono(
+                          theme.bodyMuted,
                           size: 9.5,
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          widget.url,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.right,
-                          style: PolyglotTypography.mono(
-                            colors.textMuted,
-                            size: 9.5,
-                          ),
-                        ),
-                      ),
-                    ],
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+        Divider(height: 1, thickness: 1, color: theme.divider),
+        // Calm single-row site-contextual hot-path bar
+        Container(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+          color: theme.footerBg,
+          child: Row(
+            children: [
+              _ActionChip(
+                label: 'Open',
+                tooltip: builtInEnabled
+                    ? 'Open in Polyglot Built-in Browser'
+                    : 'Open in system browser',
+                icon: builtInEnabled
+                    ? Icons.web_rounded
+                    : Icons.north_east_rounded,
+                primary: true,
+                theme: theme,
+                onTap: () => _openTargetUrl(widget.url),
+              ),
+              if (siteActions.isNotEmpty) ...[
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 7),
+                  child: Container(
+                    width: 1,
+                    height: 14,
+                    color: theme.divider,
                   ),
-                ],
+                ),
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (var i = 0; i < siteActions.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 6),
+                          Builder(
+                            builder: (_) {
+                              final action = siteActions[i];
+                              final isCopied = _copiedActionId == action.id;
+                              return _ActionChip(
+                                label: isCopied ? 'Copied' : action.label,
+                                tooltip: action.tooltip,
+                                icon: isCopied
+                                    ? PolyglotIcons.check
+                                    : _iconForAction(action.icon),
+                                theme: theme,
+                                accentTint: isCopied ? theme.statusOkFg : null,
+                                onTap: () => _runQuickAction(action),
+                              );
+                            },
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+
+    // Strictly FLAT, shadowless container defined solely by crisp 1px borders.
+    return Container(
+      key: const ValueKey<String>('web-chip-interactive-card'),
+      decoration: BoxDecoration(
+        color: theme.surface,
+        borderRadius: BorderRadius.circular(theme.borderRadius),
+        border: Border.all(color: theme.border, width: 1),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: hasLeftRail
+          ? Stack(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(left: 3),
+                  child: contentColumn,
+                ),
+                Positioned(
+                  left: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: 3,
+                  child: _buildAccentStrip(
+                    theme.accentColors,
+                    horizontal: false,
+                  ),
+                ),
+              ],
+            )
+          : contentColumn,
+    );
+  }
+
+  Widget _buildAccentStrip(List<Color> colors, {required bool horizontal}) {
+    final decoration = colors.length == 1
+        ? BoxDecoration(color: colors.first)
+        : BoxDecoration(
+            gradient: LinearGradient(
+              begin: horizontal ? Alignment.centerLeft : Alignment.topCenter,
+              end: horizontal ? Alignment.centerRight : Alignment.bottomCenter,
+              colors: colors,
+            ),
+          );
+    return Container(
+      height: horizontal ? 3 : null,
+      width: horizontal ? null : 3,
+      decoration: decoration,
+    );
+  }
+
+  /// Renders metrics using each target website's signature information layout.
+  Widget _buildMetricsSection(
+    WebChipCardTheme theme,
+    List<WebChipMetric> metrics,
+  ) {
+    return switch (theme.metricsLayout) {
+      WebChipMetricsLayout.githubDiffBar => _buildGitHubDiffMetrics(theme, metrics),
+      WebChipMetricsLayout.gitlabPipelineBar => _buildGitLabMetrics(theme, metrics),
+      WebChipMetricsLayout.packageScoreboard => _buildPackageScoreboard(theme, metrics),
+      WebChipMetricsLayout.editorialStrip => _buildEditorialStrip(theme, metrics),
+      WebChipMetricsLayout.pills => _buildPillMetrics(theme, metrics),
+    };
+  }
+
+  Widget _buildGitHubDiffMetrics(
+    WebChipCardTheme theme,
+    List<WebChipMetric> metrics,
+  ) {
+    final diffAddColor = theme.isDarkSurface
+        ? const Color(0xFF3FB950)
+        : const Color(0xFF1A7F37);
+    final diffDelColor = theme.isDarkSurface
+        ? const Color(0xFFF85149)
+        : const Color(0xFFCF222E);
+    final diffNeutralColor = theme.isDarkSurface
+        ? const Color(0xFF30363D)
+        : const Color(0xFFD1D9E0);
+
+    final widgets = <Widget>[];
+    for (final m in metrics) {
+      final diffMatch = RegExp(r'\+(\d+)\s*/?\s*-(\d+)').firstMatch(m.value);
+      if (diffMatch != null) {
+        final adds = int.tryParse(diffMatch.group(1)!) ?? 0;
+        final dels = int.tryParse(diffMatch.group(2)!) ?? 0;
+        final total = adds + dels;
+        final greenBlocks = total == 0
+            ? 0
+            : ((adds / total) * 5).round().clamp(adds > 0 ? 1 : 0, 5);
+        final redBlocks = total == 0
+            ? 0
+            : (5 - greenBlocks).clamp(dels > 0 ? 1 : 0, 5 - greenBlocks);
+        final neutralBlocks = (5 - greenBlocks - redBlocks).clamp(0, 5);
+
+        widgets.add(
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+            decoration: BoxDecoration(
+              color: theme.metricBg,
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(color: theme.metricBorder),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '+$adds',
+                  style: PolyglotTypography.monoBadge(
+                    diffAddColor,
+                    size: 10.5,
+                    weight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  '-$dels',
+                  style: PolyglotTypography.monoBadge(
+                    diffDelColor,
+                    size: 10.5,
+                    weight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                for (var i = 0; i < greenBlocks; i++)
+                  _diffBlock(diffAddColor),
+                for (var i = 0; i < redBlocks; i++)
+                  _diffBlock(diffDelColor),
+                for (var i = 0; i < neutralBlocks; i++)
+                  _diffBlock(diffNeutralColor),
               ],
             ),
           ),
-          Divider(height: 1, thickness: 1, color: colors.borderSubtle),
-          // Calm single-row site-contextual hot-path bar
+        );
+      } else {
+        widgets.add(
           Container(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-            color: colors.bgSubtle.withValues(alpha: 0.65),
-            child: Row(
-              children: [
-                _ActionChip(
-                  label: 'Open',
-                  tooltip: builtInEnabled
-                      ? 'Open in Polyglot Built-in Browser'
-                      : 'Open in system browser',
-                  icon: builtInEnabled
-                      ? Icons.web_rounded
-                      : Icons.north_east_rounded,
-                  primary: true,
-                  onTap: () => _openTargetUrl(widget.url),
-                ),
-                if (siteActions.isNotEmpty) ...[
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 7),
-                    child: Container(
-                      width: 1,
-                      height: 14,
-                      color: colors.borderSubtle,
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+            decoration: BoxDecoration(
+              color: theme.metricBg,
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(color: theme.metricBorder),
+            ),
+            child: RichText(
+              text: TextSpan(
+                children: [
+                  TextSpan(
+                    text: '${m.value} ',
+                    style: PolyglotTypography.monoBadge(
+                      theme.metricValueColor,
+                      size: 10,
+                      weight: FontWeight.w600,
                     ),
                   ),
-                  Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          for (var i = 0; i < siteActions.length; i++) ...[
-                            if (i > 0) const SizedBox(width: 6),
-                            Builder(
-                              builder: (_) {
-                                final action = siteActions[i];
-                                final isCopied = _copiedActionId == action.id;
-                                return _ActionChip(
-                                  label: isCopied ? 'Copied' : action.label,
-                                  tooltip: action.tooltip,
-                                  icon: isCopied
-                                      ? PolyglotIcons.check
-                                      : _iconForAction(action.icon),
-                                  quiet: true,
-                                  accentTint: isCopied ? colors.statusOk : null,
-                                  onTap: () => _runQuickAction(action),
-                                );
-                              },
-                            ),
-                          ],
-                        ],
-                      ),
+                  TextSpan(
+                    text: m.label.toLowerCase(),
+                    style: PolyglotTypography.monoBadge(
+                      theme.metricLabelColor,
+                      size: 10,
+                      weight: FontWeight.w400,
                     ),
                   ),
                 ],
-              ],
+              ),
+            ),
+          ),
+        );
+      }
+    }
+    return Wrap(spacing: 6, runSpacing: 6, children: widgets);
+  }
+
+  Widget _diffBlock(Color color) => Container(
+    width: 6,
+    height: 6,
+    margin: const EdgeInsets.only(right: 1.5),
+    decoration: BoxDecoration(
+      color: color,
+      borderRadius: BorderRadius.circular(1.5),
+    ),
+  );
+
+  Widget _buildGitLabMetrics(
+    WebChipCardTheme theme,
+    List<WebChipMetric> metrics,
+  ) {
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final m in metrics)
+          if (m.label.toLowerCase() == 'pipeline')
+            _gitlabPipelinePill(theme, m.value)
+          else if (m.label.toLowerCase() == 'branch')
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                color: theme.badgeBg.withValues(alpha: 0.65),
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(color: theme.metricBorder),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.fork_right_rounded,
+                    size: 11,
+                    color: theme.badgeFg,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    m.value,
+                    style: PolyglotTypography.monoBadge(
+                      theme.metricValueColor,
+                      size: 10,
+                      weight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            _singlePillMetric(theme, m),
+      ],
+    );
+  }
+
+  Widget _gitlabPipelinePill(WebChipCardTheme theme, String status) {
+    final lower = status.toLowerCase();
+    final isPassed = lower == 'passed' || lower == 'success';
+    final isFailed = lower == 'failed' || lower == 'canceled';
+    final color = isPassed
+        ? theme.statusOkFg
+        : (isFailed ? theme.statusDangerFg : theme.statusInfoFg);
+    final icon = isPassed
+        ? Icons.check_circle_outline_rounded
+        : (isFailed ? Icons.cancel_outlined : Icons.timelapse_rounded);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.4)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 11.5, color: color),
+          const SizedBox(width: 4),
+          Text(
+            'Pipeline: $status',
+            style: PolyglotTypography.monoBadge(
+              color,
+              size: 10,
+              weight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPackageScoreboard(
+    WebChipCardTheme theme,
+    List<WebChipMetric> metrics,
+  ) {
+    final shown = metrics.take(3).toList(growable: false);
+    return Container(
+      decoration: BoxDecoration(
+        color: theme.metricBg,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: theme.metricBorder),
+      ),
+      padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 6),
+      child: Row(
+        children: [
+          for (var i = 0; i < shown.length; i++) ...[
+            if (i > 0)
+              Container(
+                width: 1,
+                height: 24,
+                color: theme.metricBorder,
+              ),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      shown[i].value,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.monoBadge(
+                        theme.metricValueColor,
+                        size: 12,
+                        weight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      shown[i].label.toUpperCase(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.monoBadge(
+                        theme.metricLabelColor,
+                        size: 8.5,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEditorialStrip(
+    WebChipCardTheme theme,
+    List<WebChipMetric> metrics,
+  ) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(
+        color: theme.metricBg,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: theme.metricBorder),
+      ),
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 4,
+        children: [
+          for (final m in metrics)
+            RichText(
+              text: TextSpan(
+                children: [
+                  TextSpan(
+                    text: '${m.label}: ',
+                    style: PolyglotTypography.monoBadge(
+                      theme.metricLabelColor,
+                      size: 10,
+                      weight: FontWeight.w500,
+                    ),
+                  ),
+                  TextSpan(
+                    text: m.value,
+                    style: PolyglotTypography.monoBadge(
+                      theme.metricValueColor,
+                      size: 10,
+                      weight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPillMetrics(
+    WebChipCardTheme theme,
+    List<WebChipMetric> metrics,
+  ) {
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final m in metrics) _singlePillMetric(theme, m),
+      ],
+    );
+  }
+
+  Widget _singlePillMetric(WebChipCardTheme theme, WebChipMetric m) {
+    final isPriority = m.label.toLowerCase() == 'priority';
+    final dotColor = isPriority
+        ? (m.value.toLowerCase().contains('urgent') ||
+                  m.value.toLowerCase().contains('high')
+              ? theme.statusWarnFg
+              : theme.statusInfoFg)
+        : null;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: theme.metricBg,
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(color: theme.metricBorder),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (dotColor != null) ...[
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                color: dotColor,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 5),
+          ],
+          Text(
+            '${m.label}: ',
+            style: PolyglotTypography.monoBadge(
+              theme.metricLabelColor,
+              size: 10,
+              weight: FontWeight.w500,
+            ),
+          ),
+          Text(
+            m.value,
+            style: PolyglotTypography.monoBadge(
+              theme.metricValueColor,
+              size: 10,
+              weight: FontWeight.w600,
             ),
           ),
         ],
@@ -686,36 +1111,67 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
   }
 
   Widget _statusPill(
-    PolyglotColors colors,
-    bool isDark,
+    WebChipCardTheme theme,
     String label,
     WebChipLiveTone tone,
   ) {
+    final displayText = theme.uppercaseStatus ? label.toUpperCase() : label;
     final fg = switch (tone) {
-      WebChipLiveTone.ok => colors.statusOk,
-      WebChipLiveTone.warn =>
-        isDark ? const Color(0xFFF59E0B) : const Color(0xFFD97706),
-      WebChipLiveTone.danger => colors.statusDanger,
-      WebChipLiveTone.info => colors.accentPrimary,
-      WebChipLiveTone.neutral => colors.textMuted,
+      WebChipLiveTone.ok => theme.statusOkFg,
+      WebChipLiveTone.warn => theme.statusWarnFg,
+      WebChipLiveTone.danger => theme.statusDangerFg,
+      WebChipLiveTone.info => theme.statusInfoFg,
+      WebChipLiveTone.neutral => theme.statusNeutralFg,
     };
-    return _SmallPill(text: label, bg: fg.withValues(alpha: 0.14), fg: fg);
+    if (theme.solidStatusPill) {
+      return _SmallPill(
+        text: displayText,
+        bg: fg,
+        fg: Colors.white,
+        radius: 10,
+      );
+    }
+    // On colored/dark header banners (pub.dev navy, arXiv crimson, HN orange,
+    // Stripe navy), ensure the header status badge always meets crisp contrast.
+    final contrastOnHeader = WebChipCssExtractor.contrastRatio(
+      fg.toARGB32(),
+      theme.headerBg.toARGB32(),
+    );
+    if (contrastOnHeader < 3.6) {
+      final pillFg = theme.headerIsDark ? Colors.white : const Color(0xFF111111);
+      return _SmallPill(
+        text: displayText,
+        bg: pillFg.withValues(alpha: theme.headerIsDark ? 0.2 : 0.14),
+        fg: pillFg,
+      );
+    }
+    return _SmallPill(
+      text: displayText,
+      bg: fg.withValues(alpha: 0.16),
+      fg: fg,
+    );
   }
 }
 
 final class _SmallPill extends StatelessWidget {
-  const _SmallPill({required this.text, required this.bg, required this.fg});
+  const _SmallPill({
+    required this.text,
+    required this.bg,
+    required this.fg,
+    this.radius = 4,
+  });
 
   final String text;
   final Color bg;
   final Color fg;
+  final double radius;
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+    padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 2),
     decoration: BoxDecoration(
       color: bg,
-      borderRadius: BorderRadius.circular(4),
+      borderRadius: BorderRadius.circular(radius),
     ),
     child: Text(
       text,
@@ -729,17 +1185,16 @@ final class _IconAction extends StatelessWidget {
     required this.icon,
     required this.tooltip,
     required this.onTap,
-    this.color,
+    required this.color,
   });
 
   final IconData icon;
   final String tooltip;
   final VoidCallback onTap;
-  final Color? color;
+  final Color color;
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.colors;
     return Tooltip(
       message: tooltip,
       child: InkWell(
@@ -747,7 +1202,7 @@ final class _IconAction extends StatelessWidget {
         borderRadius: BorderRadius.circular(5),
         child: Padding(
           padding: const EdgeInsets.all(4),
-          child: Icon(icon, size: 13.5, color: color ?? colors.textMuted),
+          child: Icon(icon, size: 13.5, color: color),
         ),
       ),
     );
@@ -759,44 +1214,35 @@ final class _ActionChip extends StatelessWidget {
     required this.label,
     required this.icon,
     required this.onTap,
+    required this.theme,
     this.tooltip,
     this.primary = false,
-    this.quiet = false,
     this.accentTint,
   });
 
   final String label;
   final IconData icon;
   final VoidCallback onTap;
+  final WebChipCardTheme theme;
   final String? tooltip;
   final bool primary;
-  final bool quiet;
   final Color? accentTint;
 
   @override
   Widget build(BuildContext context) {
-    final colors = context.colors;
-    final fg = primary
-        ? Colors.white
-        : (accentTint ?? (quiet ? colors.textSecondary : colors.textPrimary));
+    final fg = primary ? theme.primaryFg : (accentTint ?? theme.secondaryFg);
     final chip = InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(6),
+      borderRadius: BorderRadius.circular(theme.buttonRadius),
       child: Container(
         padding: EdgeInsets.symmetric(
-          horizontal: primary ? 9.5 : 8,
+          horizontal: primary ? 10 : 8,
           vertical: 4.5,
         ),
         decoration: BoxDecoration(
-          color: primary
-              ? colors.accentPrimary
-              : (quiet ? colors.bgCanvas.withValues(alpha: 0.72) : colors.bgCanvas),
-          borderRadius: BorderRadius.circular(6),
-          border: primary
-              ? null
-              : Border.all(
-                  color: colors.borderSubtle.withValues(alpha: quiet ? 0.75 : 1),
-                ),
+          color: primary ? theme.primaryBg : theme.secondaryBg,
+          borderRadius: BorderRadius.circular(theme.buttonRadius),
+          border: primary ? null : Border.all(color: theme.secondaryBorder),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
