@@ -1064,20 +1064,23 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        expect(find.text('Execution Engine & Presets'), findsOneWidget);
+        expect(find.text('How Agents Control Your Screen'), findsOneWidget);
+        expect(find.text('Automatic'), findsOneWidget);
         expect(find.text('Terminator'), findsWidgets);
-        expect(find.text('Peekaboo'), findsWidgets);
+        expect(find.text('Peekaboo'), findsNothing); // Hidden on Windows
         expect(find.text('CUA'), findsWidgets);
-        expect(find.text('INSTALLED'), findsOneWidget);
+        expect(find.text('READY'), findsWidgets);
         expect(
-          find.text('Require approval for desktop input actions'),
+          find.text('Ask me before clicking or typing'),
           findsOneWidget,
         );
 
-        // Select Custom MCP -> reveals executable & arguments fields.
-        await tester.tap(find.text('Custom MCP'));
+        // Select Custom -> reveals custom tool program & options fields.
+        await tester.ensureVisible(find.text('Custom'));
         await tester.pumpAndSettle();
-        expect(find.text('Custom stdio MCP Server'), findsOneWidget);
+        await tester.tap(find.text('Custom'));
+        await tester.pumpAndSettle();
+        expect(find.text('Custom desktop tool'), findsOneWidget);
         expect(
           settingsService.settings.computerUseBackend,
           ComputerUseBackendId.custom,
@@ -1587,13 +1590,13 @@ void main() {
         expect(tester.takeException(), isNull);
 
         // Default CUA mode is Sandbox.
-        expect(find.text('CUA Connection Mode'), findsOneWidget);
+        expect(find.text('Where CUA Runs'), findsOneWidget);
         expect(find.text('Sandbox'), findsOneWidget);
         expect(find.text('Direct'), findsOneWidget);
-        expect(find.text('List Sandboxes'), findsOneWidget);
-        expect(find.text('Copy Create Sandbox Cmd'), findsOneWidget);
+        expect(find.text('Find Sandboxes'), findsOneWidget);
+        expect(find.text('Copy Command to Create Sandbox'), findsOneWidget);
 
-        // Switch to Direct mode -> reveals direct host/daemon fields & masked token.
+        // Switch to Direct mode -> reveals direct host fields & masked token.
         await tester.ensureVisible(find.text('Direct'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Direct'));
@@ -1602,10 +1605,10 @@ void main() {
           settingsService.settings.computerUseCuaMode,
           CuaConnectionMode.direct,
         );
-        expect(find.text('List Targets'), findsOneWidget);
-        expect(find.text('Copy Direct Host Setup'), findsOneWidget);
-        expect(find.text('Copy Register Target Cmd'), findsOneWidget);
-        expect(find.text('Copy Host Consent Cmd'), findsOneWidget);
+        expect(find.text('Find Targets'), findsOneWidget);
+        expect(find.text('1. Copy Desktop Host Setup'), findsOneWidget);
+        expect(find.text('2. Copy Link Computer Command'), findsOneWidget);
+        expect(find.text('Copy Local Approval Command'), findsOneWidget);
 
         final tokenField = tester.widgetList<TextField>(find.byType(TextField)).where(
           (tf) => tf.obscureText,
