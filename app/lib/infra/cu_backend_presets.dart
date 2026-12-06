@@ -70,11 +70,41 @@ final class CuaBackendConfig {
   final String directTarget;
   final String directToken;
 
+  /// Default loopback `cua-spacesd` target used when Direct mode is selected
+  /// with no custom host specified (`cua host setup --direct 127.0.0.1:3211`).
+  static const String defaultLocalDirectTarget = 'direct:127.0.0.1:3211';
+
   /// Effective `sandbox` / target identifier passed to `cua mcp --sandbox`
   /// and `computer_*` tool calls, if configured.
-  String get effectiveTarget => mode == CuaConnectionMode.direct
-      ? directTarget.trim()
-      : sandboxName.trim();
+  ///
+  /// In [CuaConnectionMode.direct], leaving [directTarget] blank automatically
+  /// targets this local computer (`direct:127.0.0.1:3211`), and bare
+  /// `host:port` or `http(s)://host:port` values are normalized to
+  /// `direct:<host:port>` as required by `cua mcp`.
+  String get effectiveTarget {
+    if (mode != CuaConnectionMode.direct) {
+      return sandboxName.trim();
+    }
+    final raw = directTarget.trim();
+    if (raw.isEmpty) {
+      return defaultLocalDirectTarget;
+    }
+    if (raw.startsWith('http://') || raw.startsWith('https://')) {
+      final stripped = raw
+          .replaceFirst(RegExp(r'^https?://'), '')
+          .replaceAll(RegExp(r'/+$'), '');
+      return stripped.isEmpty ? defaultLocalDirectTarget : 'direct:$stripped';
+    }
+    if (raw.startsWith('direct:') ||
+        raw.startsWith('local:') ||
+        raw.startsWith('relay:')) {
+      return raw;
+    }
+    if (raw.contains(':')) {
+      return 'direct:$raw';
+    }
+    return raw;
+  }
 }
 
 /// Availability status of an external Computer Use MCP preset on this machine.
@@ -482,9 +512,11 @@ final class ComputerUseBackendRegistry {
     final modeTag = cuaConfig.mode == CuaConnectionMode.direct
         ? 'Direct'
         : 'Sandbox';
-    final label = target.isNotEmpty
-        ? 'CUA ($modeTag: $target)'
-        : 'CUA ($modeTag)';
+    final label =
+        cuaConfig.mode == CuaConnectionMode.direct &&
+            cuaConfig.directTarget.trim().isEmpty
+        ? 'CUA (Direct: This PC)'
+        : (target.isNotEmpty ? 'CUA ($modeTag: $target)' : 'CUA ($modeTag)');
 
     return ComputerUseLaunchSpec(
       backendId: ComputerUseBackendId.cua,

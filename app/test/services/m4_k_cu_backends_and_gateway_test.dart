@@ -1254,7 +1254,43 @@ void main() {
           'CUA_SANDBOX': 'dev',
         });
 
-        // 2. Direct mode: passes --daemon + --sandbox, and token strictly in env only!
+        // 2a. Direct mode with blank fields automatically targets This PC!
+        const blankDirectCfg = CuaBackendConfig(
+          mode: CuaConnectionMode.direct,
+        );
+        expect(blankDirectCfg.effectiveTarget, 'direct:127.0.0.1:3211');
+        final blankDirectSpec = registry.resolveLaunchSpec(
+          selected: ComputerUseBackendId.cua,
+          detections: <ComputerUseBackendDetection>[cuaDetection],
+          cuaConfig: blankDirectCfg,
+        )!;
+        expect(blankDirectSpec.label, 'CUA (Direct: This PC)');
+        expect(blankDirectSpec.arguments, const <String>[
+          'mcp',
+          '--sandbox',
+          'direct:127.0.0.1:3211',
+        ]);
+        expect(blankDirectSpec.environment, const <String, String>{
+          'CUA_SANDBOX': 'direct:127.0.0.1:3211',
+        });
+
+        // 2b. Direct mode normalizes bare host:port & http:// URLs into direct:<host:port>.
+        expect(
+          const CuaBackendConfig(
+            mode: CuaConnectionMode.direct,
+            directTarget: '192.168.1.20:3211',
+          ).effectiveTarget,
+          'direct:192.168.1.20:3211',
+        );
+        expect(
+          const CuaBackendConfig(
+            mode: CuaConnectionMode.direct,
+            directTarget: 'http://192.168.1.20:3211/',
+          ).effectiveTarget,
+          'direct:192.168.1.20:3211',
+        );
+
+        // 2c. Direct mode: passes --daemon + --sandbox, and token strictly in env only!
         const directCfg = CuaBackendConfig(
           mode: CuaConnectionMode.direct,
           sandboxName: 'dev',
@@ -1605,10 +1641,12 @@ void main() {
           settingsService.settings.computerUseCuaMode,
           CuaConnectionMode.direct,
         );
+        expect(
+          find.text('Target computer (optional — leave blank for this PC)'),
+          findsOneWidget,
+        );
+        expect(find.text('Copy 1-Time Local Setup Command'), findsOneWidget);
         expect(find.text('Find Targets'), findsOneWidget);
-        expect(find.text('1. Copy Desktop Host Setup'), findsOneWidget);
-        expect(find.text('2. Copy Link Computer Command'), findsOneWidget);
-        expect(find.text('Copy Local Approval Command'), findsOneWidget);
 
         final tokenField = tester.widgetList<TextField>(find.byType(TextField)).where(
           (tf) => tf.obscureText,

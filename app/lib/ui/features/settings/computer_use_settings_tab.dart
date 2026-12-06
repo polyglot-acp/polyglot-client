@@ -38,7 +38,6 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
   late final TextEditingController _customArgsController;
   late final TextEditingController _cuaSandboxController;
   late final TextEditingController _cuaDirectTargetController;
-  late final TextEditingController _cuaDirectUrlController;
   late final TextEditingController _cuaDirectTokenController;
   bool _showWindowsScriptPreview = false;
   String? _notice;
@@ -59,9 +58,6 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
     );
     _cuaDirectTargetController = TextEditingController(
       text: s.computerUseCuaDirectTarget,
-    );
-    _cuaDirectUrlController = TextEditingController(
-      text: s.computerUseCuaDirectUrl,
     );
     _cuaDirectTokenController = TextEditingController(
       text: s.computerUseCuaDirectToken,
@@ -85,7 +81,6 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
     _customArgsController.dispose();
     _cuaSandboxController.dispose();
     _cuaDirectTargetController.dispose();
-    _cuaDirectUrlController.dispose();
     _cuaDirectTokenController.dispose();
     super.dispose();
   }
@@ -97,18 +92,18 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
     await widget.settingsService.setComputerUseCuaDirectTarget(
       _cuaDirectTargetController.text,
     );
-    await widget.settingsService.setComputerUseCuaDirectUrl(
-      _cuaDirectUrlController.text,
-    );
     await widget.settingsService.setComputerUseCuaDirectToken(
       _cuaDirectTokenController.text,
     );
     if (!mounted) return;
     final mode = widget.settingsService.settings.computerUseCuaMode;
+    final directBlank = _cuaDirectTargetController.text.trim().isEmpty;
     setState(() {
       _noticeTone = SettingsTone.success;
       _notice = mode == CuaConnectionMode.direct
-          ? 'Saved CUA Direct connection settings. Your access token stays private and is never logged.'
+          ? (directBlank
+                ? 'Saved — CUA Direct will target this computer (127.0.0.1:3211).'
+                : 'Saved — CUA Direct will target ${_cuaDirectTargetController.text.trim()}.')
           : 'Saved CUA Sandbox settings. Agents will use this virtual desktop on the next action.';
     });
   }
@@ -1020,7 +1015,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
           icon: isSandbox ? Icons.inventory_2_outlined : Icons.computer_rounded,
           message: isSandbox
               ? 'Sandbox — Agents work inside a separate container or VM desktop without moving your mouse or interrupting your apps.'
-              : 'Direct — Agents control this computer or another machine on your network directly, with no cloud account required.',
+              : 'Direct — Controls this computer by default (leave target blank). Run the 1-time local setup command below so CUA can accept desktop actions on this PC.',
         ),
         const SizedBox(height: 10),
         if (isSandbox) ...[
@@ -1091,56 +1086,44 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
             ],
           ),
         ] else ...[
-          Row(
-            children: [
-              Expanded(
-                flex: 2,
-                child: SettingsTextField(
-                  controller: _cuaDirectTargetController,
-                  hintText: 'Computer name (e.g. local-host)',
-                  leadingIcon: Icons.computer_rounded,
-                  mono: true,
-                  onSubmitted: (_) => unawaited(_saveCuaConfig()),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                flex: 3,
-                child: SettingsTextField(
-                  controller: _cuaDirectUrlController,
-                  hintText:
-                      'Server address (optional, e.g. http://127.0.0.1:8000)',
-                  leadingIcon: Icons.link_rounded,
-                  mono: true,
-                  onSubmitted: (_) => unawaited(_saveCuaConfig()),
-                ),
-              ),
-            ],
+          Text(
+            'Target computer (optional — leave blank for this PC)',
+            style: PolyglotTypography.uiLabel(
+              colors.textSecondary,
+              size: 11,
+              weight: FontWeight.w500,
+            ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 5),
+          SettingsTextField(
+            controller: _cuaDirectTargetController,
+            hintText:
+                'Leave blank for this PC (127.0.0.1:3211), or enter another machine\'s IP:port',
+            leadingIcon: Icons.computer_rounded,
+            mono: true,
+            onSubmitted: (_) => unawaited(_saveCuaConfig()),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'Access token (optional — paste only if CUA setup prints one)',
+            style: PolyglotTypography.uiLabel(
+              colors.textSecondary,
+              size: 11,
+              weight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 5),
           Row(
             children: [
               Expanded(
                 child: SettingsTextField(
                   controller: _cuaDirectTokenController,
-                  hintText: 'Access token (optional · kept private)',
+                  hintText: 'Paste token here if shown (kept private)',
                   leadingIcon: Icons.key_rounded,
                   mono: true,
                   obscureText: true,
                   onSubmitted: (_) => unawaited(_saveCuaConfig()),
                 ),
-              ),
-              const SizedBox(width: 8),
-              SettingsButton(
-                label: cu.isDiscoveringCuaTargets
-                    ? 'Searching…'
-                    : 'Find Targets',
-                icon: Icons.search_rounded,
-                variant: SettingsButtonVariant.secondary,
-                loading: cu.isDiscoveringCuaTargets,
-                onTap: cu.isDiscoveringCuaTargets
-                    ? null
-                    : () => unawaited(cu.discoverCuaTargets()),
               ),
               const SizedBox(width: 8),
               SettingsButton(
@@ -1151,47 +1134,35 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           Wrap(
             spacing: 6,
             runSpacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               SettingsButton(
-                label: '1. Copy Desktop Host Setup',
+                label: 'Copy 1-Time Local Setup Command',
                 icon: PolyglotIcons.copy,
                 variant: SettingsButtonVariant.secondary,
                 compact: true,
                 onTap: () => unawaited(
                   _copyCommand(
                     'cua host setup --direct 127.0.0.1:3211 --share desktop',
-                    'step 1 (share this desktop)',
+                    '1-time local CUA setup command (paste token above if printed)',
                   ),
                 ),
               ),
               SettingsButton(
-                label: '2. Copy Link Computer Command',
-                icon: PolyglotIcons.copy,
-                variant: SettingsButtonVariant.secondary,
-                compact: true,
-                onTap: () => unawaited(
-                  _copyCommand(
-                    'cua sb create --on direct:127.0.0.1:3211 --name local-host',
-                    'step 2 (link computer name)',
-                  ),
-                ),
-              ),
-              SettingsButton(
-                label: 'Copy Local Approval Command',
-                icon: PolyglotIcons.copy,
+                label: cu.isDiscoveringCuaTargets
+                    ? 'Searching…'
+                    : 'Find Targets',
+                icon: Icons.search_rounded,
                 variant: SettingsButtonVariant.quiet,
                 compact: true,
-                onTap: () => unawaited(
-                  _copyCommand(
-                    'cua do-host-consent; cua do switch host',
-                    'local host approval command',
-                  ),
-                ),
+                loading: cu.isDiscoveringCuaTargets,
+                onTap: cu.isDiscoveringCuaTargets
+                    ? null
+                    : () => unawaited(cu.discoverCuaTargets()),
               ),
               for (final target in cu.discoveredCuaTargets)
                 SettingsFilterChip(
