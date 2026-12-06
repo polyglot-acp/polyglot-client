@@ -27,6 +27,10 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
+  quick_prompt_window_ = std::make_unique<QuickPromptWindow>(
+      GetHandle(), flutter_controller_->engine()->messenger());
+  quick_prompt_window_->RegisterMainChannel();
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -40,6 +44,10 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (quick_prompt_window_) {
+    quick_prompt_window_->Destroy();
+    quick_prompt_window_.reset();
+  }
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

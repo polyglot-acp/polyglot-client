@@ -6,6 +6,7 @@
 
 #include <memory>
 
+#include "quick_prompt_window.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -28,6 +29,9 @@ class FlutterWindow : public Win32Window {
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  // Dedicated frameless transparent floating Quick-Prompt window.
+  std::unique_ptr<QuickPromptWindow> quick_prompt_window_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

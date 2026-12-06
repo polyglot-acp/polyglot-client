@@ -1,0 +1,961 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../agents/composer_attachment.dart';
+import '../../../infra/clipboard_image.dart';
+import '../../../infra/quick_prompt_bridge.dart';
+import '../../../l10n/l10n.dart';
+import '../../../services/command_registry.dart';
+import '../../design/glow_layer.dart';
+import '../../design/polyglot_icons.dart';
+import '../../design/polyglot_theme.dart';
+import '../../design/primitives.dart';
+import '../../design/provider_icon.dart';
+import '../composer/composer_overlays.dart';
+import '../transcript/markdown_view.dart';
+
+/// Standalone root widget for the dedicated, frameless, transparent floating
+/// Quick-Prompt OS window launched via `@pragma('vm:entry-point') quickPromptMain`.
+///
+/// Runs as a feather-light thin UI isolate synchronized in-process with the
+/// main Polyglot isolate (which retains sole ownership of `SessionManager`,
+/// ACP subprocesses, and SQLite).
+final class QuickPromptPanelApp extends StatefulWidget {
+  const QuickPromptPanelApp({super.key, this.bridge});
+
+  final QuickPromptPanelBridge? bridge;
+
+  @override
+  State<QuickPromptPanelApp> createState() => _QuickPromptPanelAppState();
+}
+
+final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
+  late final QuickPromptPanelBridge _bridge;
+  late final bool _ownsBridge;
+
+  final TextEditingController _inputController = TextEditingController();
+  final FocusNode _inputFocusNode = FocusNode(
+    debugLabel: 'floating-quick-prompt-input',
+  );
+  final ScrollController _responseScrollController = ScrollController();
+
+  QuickPromptStatePayload _state = const QuickPromptStatePayload();
+  final List<ComposerAttachment> _attachments = <ComposerAttachment>[];
+  int _attCounter = 0;
+  bool _hasSubmittedSinceShown = false;
+  double _lastReportedHeight = QuickPromptStatePayload.compactHeight;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.bridge != null) {
+      _bridge = widget.bridge!;
+      _ownsBridge = false;
+    } else {
+      _bridge = QuickPromptPanelBridge(
+        onState: _handleRemoteState,
+        onShown: _handleShown,
+        onDroppedFiles: (paths) => unawaited(_attachLocalPaths(paths)),
+      );
+      _ownsBridge = true;
+    }
+    _inputController.addListener(_onInputChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_bridge.notifyReady());
+    });
+  }
+
+  @override
+  void dispose() {
+    if (_ownsBridge) {
+      _bridge.dispose();
+    }
+    _inputController
+      ..removeListener(_onInputChanged)
+      ..dispose();
+    _inputFocusNode.dispose();
+    _responseScrollController.dispose();
+    super.dispose();
+  }
+
+  void _onInputChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _handleRemoteState(QuickPromptStatePayload next) {
+    if (!mounted) return;
+    final wasBusy = _state.isBusy;
+    setState(() {
+      _state = next;
+    });
+    _syncPreferredWindowHeight(next);
+    if (next.isBusy || (wasBusy && !next.isBusy)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _responseScrollController.hasClients) {
+          _responseScrollController.jumpTo(
+            _responseScrollController.position.maxScrollExtent,
+          );
+        }
+      });
+    }
+  }
+
+  void _handleShown() {
+    if (!mounted) return;
+    _hasSubmittedSinceShown = false;
+    _lastReportedHeight = _state.preferredHeight;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _inputFocusNode.requestFocus();
+      }
+    });
+  }
+
+  void _syncPreferredWindowHeight(QuickPromptStatePayload payload) {
+    final desired =
+        (_hasSubmittedSinceShown || payload.hasResponsePane)
+        ? QuickPromptStatePayload.expandedHeight
+        : QuickPromptStatePayload.compactHeight;
+    if ((desired - _lastReportedHeight).abs() < 10) return;
+    _lastReportedHeight = desired;
+    // Native runner handles resize asynchronously via PostMessage / main.async.
+    unawaited(_bridge.resize(height: desired));
+  }
+
+  Future<void> _attachLocalPaths(List<String> paths) async {
+    final added = await ComposerAttachment.fromLocalPaths(
+      paths,
+      nextId: () => 'fqp-att-${++_attCounter}',
+      workspacePath: _state.targetSession?.workspacePath,
+    );
+    if (!mounted || added.isEmpty) return;
+    setState(() {
+      for (final att in added) {
+        final dup =
+            att.path != null &&
+            _attachments.any(
+              (existing) =>
+                  existing.path != null &&
+                  existing.path == att.path &&
+                  existing.kind == att.kind,
+            );
+        if (!dup) _attachments.add(att);
+      }
+    });
+  }
+
+  Future<void> _pasteClipboardAttachments() async {
+    final payload = await ClipboardImageReader.readNonTextAttachments();
+    if (!mounted || payload == null || payload.isEmpty) return;
+    final added = await ComposerAttachment.fromClipboardPayload(
+      payload,
+      nextId: () => 'fqp-att-${++_attCounter}',
+      workspacePath: _state.targetSession?.workspacePath,
+    );
+    if (!mounted || added.isEmpty) return;
+    setState(() => _attachments.addAll(added));
+  }
+
+  Future<void> _submit() async {
+    if (_state.isBusy) return;
+    final text = _inputController.text.trim();
+    if (text.isEmpty && _attachments.isEmpty) return;
+
+    final dtoAttachments = _attachments
+        .map(
+          (a) => QuickPromptAttachmentDto(
+            id: a.id,
+            kind: a.kind.name,
+            displayName: a.displayName,
+            path: a.path,
+            relativePath: a.relativePath,
+            mimeType: a.mimeType,
+            bytesBase64: a.bytes != null ? base64Encode(a.bytes!) : null,
+            byteSize: a.byteSize,
+          ),
+        )
+        .toList(growable: false);
+
+    _inputController.clear();
+    setState(() {
+      _attachments.clear();
+      _hasSubmittedSinceShown = true;
+    });
+    _syncPreferredWindowHeight(_state);
+
+    await _bridge.submit(
+      QuickPromptSubmitRequest(
+        text: text,
+        agentId: _state.selectedAgentId,
+        targetSessionId: _state.targetSessionId,
+        attachments: dtoAttachments,
+      ),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _inputFocusNode.requestFocus();
+    });
+  }
+
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+
+    // CJK IME safety: never dismiss or submit while composing Pinyin/Kanji.
+    final composing = _inputController.value.composing;
+    if (composing.isValid && !composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      unawaited(_bridge.dismiss());
+      return KeyEventResult.handled;
+    }
+
+    final primaryDown = Platform.isMacOS
+        ? HardwareKeyboard.instance.isMetaPressed
+        : HardwareKeyboard.instance.isControlPressed;
+    final shiftDown = HardwareKeyboard.instance.isShiftPressed;
+    final altDown = HardwareKeyboard.instance.isAltPressed;
+
+    if (primaryDown &&
+        !altDown &&
+        !shiftDown &&
+        event.logicalKey == LogicalKeyboardKey.keyV) {
+      if (ClipboardImageReader.hasNonTextAttachmentSync()) {
+        unawaited(_pasteClipboardAttachments());
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+
+    final isEnter =
+        event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter;
+    if (isEnter && primaryDown && !altDown) {
+      unawaited(_bridge.expandToMain(_state.targetSessionId));
+      return KeyEventResult.handled;
+    }
+    if (isEnter && !shiftDown && !primaryDown && !altDown) {
+      unawaited(_submit());
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final brightness = _state.isDark ? Brightness.dark : Brightness.light;
+    final baseTheme = buildPolyglotTheme(
+      brightness: brightness,
+      accentId: _state.accentId,
+    );
+    final transparentTheme = baseTheme.copyWith(
+      scaffoldBackgroundColor: Colors.transparent,
+      canvasColor: Colors.transparent,
+    );
+    final locale = _state.localeCode.toLowerCase().startsWith('zh')
+        ? const Locale('zh')
+        : const Locale('en');
+
+    return MaterialApp(
+      title: 'Polyglot Quick-Prompt',
+      debugShowCheckedModeBanner: false,
+      themeAnimationDuration: Duration.zero,
+      locale: locale,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      theme: transparentTheme,
+      home: PolyglotWindowScope(
+        isWindowFocused: true,
+        glowEnabled: _state.glowEnabled,
+        fileIconThemeId: _state.fileIconThemeId,
+        accentId: _state.accentId,
+        child: Builder(builder: _buildSurface),
+      ),
+    );
+  }
+
+  Widget _buildSurface(BuildContext context) {
+    final colors = context.colors;
+    final l10n = context.l10n;
+    final showResponsePane =
+        _hasSubmittedSinceShown || _state.hasResponsePane;
+    final canSend =
+        !_state.isBusy &&
+        (_inputController.text.trim().isNotEmpty || _attachments.isNotEmpty);
+
+    // Match Windows 11 DWM rounded corner radius (8dp) and macOS panel (12dp).
+    final radius = BorderRadius.circular(Platform.isWindows ? 8 : 12);
+    // Translucent surface lets Windows 11 DWM Acrylic / macOS clear backdrop
+    // shine subtly through while preserving crisp text contrast everywhere.
+    final surfaceColor = colors.bgCanvas.withValues(
+      alpha: _state.isDark ? 0.92 : 0.95,
+    );
+
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: ClipRRect(
+        borderRadius: radius,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: surfaceColor,
+            borderRadius: radius,
+            border: Border.all(
+              color: colors.borderStrong.withValues(alpha: 0.78),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildHeaderBar(context, colors, l10n),
+              Divider(
+                height: 1,
+                thickness: 1,
+                color: colors.borderSubtle.withValues(alpha: 0.55),
+              ),
+              if (showResponsePane) ...[
+                Expanded(child: _buildResponseViewport(colors, l10n)),
+                Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: colors.borderSubtle.withValues(alpha: 0.5),
+                ),
+              ] else
+                const Spacer(),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (_attachments.isNotEmpty)
+                      ComposerAttachmentStrip(
+                        attachments: _attachments,
+                        onRemove: (id) => setState(
+                          () => _attachments.removeWhere((a) => a.id == id),
+                        ),
+                      ),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Expanded(
+                          child: Focus(
+                            onKeyEvent: _handleKeyEvent,
+                            child: TextField(
+                              controller: _inputController,
+                              focusNode: _inputFocusNode,
+                              minLines: showResponsePane ? 1 : 2,
+                              maxLines: 5,
+                              keyboardType: TextInputType.multiline,
+                              textInputAction: TextInputAction.newline,
+                              style: PolyglotTypography.body(
+                                colors.textPrimary,
+                                size: 14,
+                              ),
+                              decoration: InputDecoration(
+                                isDense: true,
+                                border: InputBorder.none,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  vertical: 6,
+                                ),
+                                hintText: l10n.quickPromptPlaceholder,
+                                hintStyle: PolyglotTypography.body(
+                                  colors.textMuted,
+                                  size: 14,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        _FloatingSendButton(
+                          enabled: canSend,
+                          isBusy: _state.isBusy,
+                          label: l10n.commonSend,
+                          onTap: _submit,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      l10n.quickPromptFooterHint(
+                        DefaultShortcuts.expandQuickPrompt.platformLabel,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 11,
+                        weight: FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeaderBar(
+    BuildContext context,
+    PolyglotColors colors,
+    AppLocalizations l10n,
+  ) {
+    final target = _state.targetSession;
+    final targetLabel = target != null
+        ? (target.title.isNotEmpty ? target.title : l10n.quickPromptTargetRecent)
+        : l10n.quickPromptTargetNewGeneral;
+    final activeAgentId = target?.agentId ?? _state.selectedAgentId;
+    final activeAgent = _state.agents.firstWhere(
+      (a) => a.id == activeAgentId,
+      orElse: () => QuickPromptAgentItem(id: activeAgentId, name: activeAgentId),
+    );
+
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onPanStart: (_) => unawaited(_bridge.startDrag()),
+      child: Container(
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        color: colors.bgSubtle.withValues(alpha: 0.72),
+        child: Row(
+          children: [
+            Icon(Icons.bolt_rounded, size: 15, color: colors.accentPrimary),
+            const SizedBox(width: 6),
+            Text(
+              l10n.quickPromptTitle,
+              style: PolyglotTypography.uiLabel(
+                colors.textPrimary,
+                size: 12.5,
+                weight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Flexible(
+              child: _TargetSelectorChip(
+                label: targetLabel,
+                isActiveSession: target != null,
+                onTap: () => _showTargetMenu(context, l10n),
+              ),
+            ),
+            const SizedBox(width: 8),
+            _AgentBadgeChip(
+              agentId: activeAgent.id,
+              name: activeAgent.name,
+              interactive: target == null && _state.agents.length > 1,
+              onTap: target == null && _state.agents.length > 1
+                  ? () => _showAgentMenu(context)
+                  : null,
+            ),
+            const Spacer(),
+            Tooltip(
+              message:
+                  '${l10n.quickPromptExpandMain} (${DefaultShortcuts.expandQuickPrompt.platformLabel})',
+              child: _HeaderIconButton(
+                icon: Icons.open_in_full_rounded,
+                onTap: () => unawaited(
+                  _bridge.expandToMain(_state.targetSessionId),
+                ),
+              ),
+            ),
+            const SizedBox(width: 2),
+            Tooltip(
+              message: l10n.commonClose,
+              child: _HeaderIconButton(
+                icon: PolyglotIcons.close,
+                onTap: () => unawaited(_bridge.dismiss()),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showTargetMenu(
+    BuildContext context,
+    AppLocalizations l10n,
+  ) async {
+    final colors = context.colors;
+    const newGeneralSentinel = '__new_general__';
+    final selected = await showMenu<String>(
+      context: context,
+      color: colors.bgElevated,
+      position: const RelativeRect.fromLTRB(92, 42, 200, 0),
+      items: <PopupMenuEntry<String>>[
+        PopupMenuItem<String>(
+          value: newGeneralSentinel,
+          height: 32,
+          child: Row(
+            children: [
+              Icon(
+                PolyglotIcons.newSession,
+                size: 14,
+                color: _state.targetSessionId == null
+                    ? colors.accentPrimary
+                    : colors.textMuted,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                l10n.quickPromptTargetNewGeneral,
+                style: PolyglotTypography.uiLabel(
+                  colors.textPrimary,
+                  size: 12,
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (_state.sessions.isNotEmpty) const PopupMenuDivider(height: 8),
+        for (final session in _state.sessions.take(8))
+          PopupMenuItem<String>(
+            value: session.id,
+            height: 32,
+            child: Row(
+              children: [
+                ProviderIcon.forAgentId(
+                  session.agentId,
+                  size: 13,
+                  branded: true,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    session.title.isNotEmpty
+                        ? session.title
+                        : l10n.quickPromptTargetRecent,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      session.id == _state.targetSessionId
+                          ? colors.accentPrimary
+                          : colors.textPrimary,
+                      size: 12,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+    if (!mounted || selected == null) return;
+    final nextId = selected == newGeneralSentinel ? null : selected;
+    setState(() {
+      _hasSubmittedSinceShown = false;
+    });
+    await _bridge.selectTarget(nextId);
+  }
+
+  Future<void> _showAgentMenu(BuildContext context) async {
+    final colors = context.colors;
+    final picked = await showMenu<String>(
+      context: context,
+      color: colors.bgElevated,
+      position: const RelativeRect.fromLTRB(260, 42, 40, 0),
+      items: [
+        for (final agent in _state.agents)
+          PopupMenuItem<String>(
+            value: agent.id,
+            height: 32,
+            child: Row(
+              children: [
+                ProviderIcon.forAgentId(agent.id, size: 13, branded: true),
+                const SizedBox(width: 8),
+                Text(
+                  agent.name,
+                  style: PolyglotTypography.uiLabel(
+                    agent.id == _state.selectedAgentId
+                        ? colors.accentPrimary
+                        : colors.textPrimary,
+                    size: 12,
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+    if (!mounted || picked == null) return;
+    await _bridge.selectAgent(picked);
+  }
+
+  Widget _buildResponseViewport(PolyglotColors colors, AppLocalizations l10n) {
+    final markdown = _state.latestAssistantMarkdown?.trim() ?? '';
+    return SingleChildScrollView(
+      controller: _responseScrollController,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_state.hasPendingPermission || _state.hasPendingQuestion) ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              margin: const EdgeInsets.only(bottom: 10),
+              decoration: BoxDecoration(
+                color: colors.bgAccentSubtle,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: colors.accentPrimary.withValues(alpha: 0.4),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    PolyglotIcons.shield,
+                    size: 15,
+                    color: colors.accentPrimary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _state.hasPendingPermission
+                          ? l10n.quickPromptApprovalNotice
+                          : l10n.quickPromptQuestionNotice,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 12,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  PolyglotChip(
+                    backgroundColor: colors.accentPrimary,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    onTap: () => unawaited(
+                      _bridge.expandToMain(_state.targetSessionId),
+                    ),
+                    child: Text(
+                      l10n.quickPromptExpandMain,
+                      style: PolyglotTypography.uiLabel(
+                        colors.accentOnPrimary,
+                        size: 11.5,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (_state.errorMessage != null &&
+              _state.errorMessage!.trim().isNotEmpty) ...[
+            Text(
+              _state.errorMessage!,
+              style: PolyglotTypography.body(colors.statusDanger, size: 12.5),
+            ),
+          ] else if (markdown.isNotEmpty) ...[
+            PolyglotMarkdownView(
+              data: markdown,
+              isStreaming: _state.isBusy,
+            ),
+          ] else if (_state.isBusy) ...[
+            Row(
+              children: [
+                SizedBox(
+                  width: 13,
+                  height: 13,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 1.8,
+                    color: colors.accentPrimary,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  l10n.quickPromptWorking,
+                  style: PolyglotTypography.uiLabel(
+                    colors.textSecondary,
+                    size: 12,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+final class _TargetSelectorChip extends StatefulWidget {
+  const _TargetSelectorChip({
+    required this.label,
+    required this.isActiveSession,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool isActiveSession;
+  final VoidCallback onTap;
+
+  @override
+  State<_TargetSelectorChip> createState() => _TargetSelectorChipState();
+}
+
+final class _TargetSelectorChipState extends State<_TargetSelectorChip> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: Container(
+          height: 24,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: BoxDecoration(
+            color: _hovered ? colors.bgHover : colors.bgElevated,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: colors.borderSubtle),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(
+                  color: widget.isActiveSession
+                      ? colors.statusOk
+                      : colors.accentPrimary,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  widget.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    colors.textSecondary,
+                    size: 11.5,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(
+                PolyglotIcons.chevronDown,
+                size: 13,
+                color: colors.textMuted,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _AgentBadgeChip extends StatefulWidget {
+  const _AgentBadgeChip({
+    required this.agentId,
+    required this.name,
+    required this.interactive,
+    this.onTap,
+  });
+
+  final String agentId;
+  final String name;
+  final bool interactive;
+  final VoidCallback? onTap;
+
+  @override
+  State<_AgentBadgeChip> createState() => _AgentBadgeChipState();
+}
+
+final class _AgentBadgeChipState extends State<_AgentBadgeChip> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return MouseRegion(
+      cursor: widget.interactive
+          ? SystemMouseCursors.click
+          : SystemMouseCursors.basic,
+      onEnter: (_) {
+        if (widget.interactive) setState(() => _hovered = true);
+      },
+      onExit: (_) {
+        if (_hovered) setState(() => _hovered = false);
+      },
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: Container(
+          height: 24,
+          padding: const EdgeInsets.symmetric(horizontal: 7),
+          decoration: BoxDecoration(
+            color: _hovered ? colors.bgHover : colors.bgElevated,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: colors.borderSubtle),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ProviderIcon.forAgentId(
+                widget.agentId,
+                size: 12,
+                branded: true,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                widget.name,
+                style: PolyglotTypography.uiLabel(
+                  colors.textSecondary,
+                  size: 11.5,
+                ),
+              ),
+              if (widget.interactive) ...[
+                const SizedBox(width: 3),
+                Icon(
+                  PolyglotIcons.chevronDown,
+                  size: 12,
+                  color: colors.textMuted,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _HeaderIconButton extends StatefulWidget {
+  const _HeaderIconButton({required this.icon, required this.onTap});
+
+  final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  State<_HeaderIconButton> createState() => _HeaderIconButtonState();
+}
+
+final class _HeaderIconButtonState extends State<_HeaderIconButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: Container(
+          width: 26,
+          height: 26,
+          decoration: BoxDecoration(
+            color: _hovered ? colors.bgHover : Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          alignment: Alignment.center,
+          child: Icon(
+            widget.icon,
+            size: 14,
+            color: _hovered ? colors.textPrimary : colors.textSecondary,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _FloatingSendButton extends StatefulWidget {
+  const _FloatingSendButton({
+    required this.enabled,
+    required this.isBusy,
+    required this.label,
+    required this.onTap,
+  });
+
+  final bool enabled;
+  final bool isBusy;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  State<_FloatingSendButton> createState() => _FloatingSendButtonState();
+}
+
+final class _FloatingSendButtonState extends State<_FloatingSendButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return MouseRegion(
+      cursor: widget.enabled
+          ? SystemMouseCursors.click
+          : SystemMouseCursors.basic,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.enabled ? widget.onTap : null,
+        child: Container(
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: widget.enabled
+                ? (_hovered
+                      ? colors.accentPrimary.withValues(alpha: 0.88)
+                      : colors.accentPrimary)
+                : colors.bgElevated,
+            borderRadius: BorderRadius.circular(7),
+            border: Border.all(
+              color: widget.enabled
+                  ? colors.accentPrimary
+                  : colors.borderSubtle,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.isBusy)
+                SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 1.6,
+                    color: colors.textMuted,
+                  ),
+                )
+              else
+                Icon(
+                  PolyglotIcons.send,
+                  size: 13,
+                  color: widget.enabled
+                      ? colors.accentOnPrimary
+                      : colors.textMuted,
+                ),
+              const SizedBox(width: 5),
+              Text(
+                widget.label,
+                style: PolyglotTypography.uiLabel(
+                  widget.enabled ? colors.accentOnPrimary : colors.textMuted,
+                  size: 12,
+                  weight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

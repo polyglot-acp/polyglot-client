@@ -1,7 +1,368 @@
 import Cocoa
 import FlutterMacOS
 
+/// Borderless floating NSPanel that can accept keyboard focus for typing.
+private final class QuickPromptPanel: NSPanel {
+  override var canBecomeKey: Bool { true }
+  override var canBecomeMain: Bool { false }
+}
+
+/// Transparent NSView container adding native Finder file drag-and-drop on top
+/// of the embedded FlutterViewController inside QuickPromptPanel.
+private final class QuickPromptDropContainerView: NSView {
+  var onDroppedFiles: (([String]) -> Void)?
+
+  override init(frame frameRect: NSRect) {
+    super.init(frame: frameRect)
+    registerForDraggedTypes([.fileURL])
+  }
+
+  required init?(coder: NSCoder) {
+    super.init(coder: coder)
+    registerForDraggedTypes([.fileURL])
+  }
+
+  override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    return .copy
+  }
+
+  override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    guard
+      let urls = sender.draggingPasteboard.readObjects(
+        forClasses: [NSURL.self],
+        options: [.urlReadingFileURLsOnly: true]
+      ) as? [URL]
+    else {
+      return false
+    }
+    let paths = urls.map { $0.path }.filter { !$0.isEmpty }
+    if !paths.isEmpty {
+      onDroppedFiles?(paths)
+      return true
+    }
+    return false
+  }
+}
+
+/// Hosts a dedicated, frameless, transparent, always-on-top Quick-Prompt
+/// NSPanel powered by a lightweight secondary FlutterEngine (`quickPromptMain`),
+/// keeping the main Polyglot workbench window completely untouched.
+final class QuickPromptHostController {
+  private weak var mainWindow: NSWindow?
+  private var mainChannel: FlutterMethodChannel?
+
+  private var panel: QuickPromptPanel?
+  private var panelEngine: FlutterEngine?
+  private var panelViewController: FlutterViewController?
+  private var panelChannel: FlutterMethodChannel?
+
+  private var panelReady = false
+  private var pendingShow = false
+  private var isVisible = false
+  private var logicalWidth: CGFloat = 660
+  private var logicalHeight: CGFloat = 250
+  private var latestStateJson: String = ""
+
+  init(mainWindow: NSWindow, mainMessenger: FlutterBinaryMessenger) {
+    self.mainWindow = mainWindow
+    let channel = FlutterMethodChannel(
+      name: "polyglot/quick_prompt_host",
+      binaryMessenger: mainMessenger
+    )
+    channel.setMethodCallHandler { [weak self] call, result in
+      self?.handleMainMethodCall(call, result: result)
+    }
+    self.mainChannel = channel
+  }
+
+  func tearDown() {
+    mainChannel?.setMethodCallHandler(nil)
+    panelChannel?.setMethodCallHandler(nil)
+    panel?.orderOut(nil)
+    panel?.close()
+    panel = nil
+    panelViewController = nil
+    panelEngine?.shutDownEngine()
+    panelEngine = nil
+    panelChannel = nil
+    mainChannel = nil
+    isVisible = false
+    panelReady = false
+    pendingShow = false
+  }
+
+  private func ensureCreated(width: CGFloat, height: CGFloat) -> Bool {
+    if panel != nil && panelEngine != nil {
+      return true
+    }
+    let clampedW = max(520, min(920, width))
+    let clampedH = max(164, min(560, height))
+    logicalWidth = clampedW
+    logicalHeight = clampedH
+
+    let engine = FlutterEngine(name: "polyglot_quick_prompt", project: nil)
+    guard engine.run(withEntrypoint: "quickPromptMain") else {
+      return false
+    }
+    let vc = FlutterViewController(engine: engine, nibName: nil, bundle: nil)
+    vc.view.wantsLayer = true
+    vc.view.layer?.isOpaque = false
+    vc.view.layer?.backgroundColor = NSColor.clear.cgColor
+
+    let initialFrame = computeSpotlightFrame(width: clampedW, height: clampedH)
+    let floatingPanel = QuickPromptPanel(
+      contentRect: initialFrame,
+      styleMask: [.borderless],
+      backing: .buffered,
+      defer: false
+    )
+    floatingPanel.isOpaque = false
+    floatingPanel.backgroundColor = .clear
+    floatingPanel.hasShadow = true
+    floatingPanel.level = .floating
+    floatingPanel.hidesOnDeactivate = false
+    floatingPanel.isReleasedWhenClosed = false
+    floatingPanel.collectionBehavior = [
+      .canJoinAllSpaces,
+      .fullScreenAuxiliary,
+      .transient,
+    ]
+
+    let container = QuickPromptDropContainerView(
+      frame: NSRect(origin: .zero, size: initialFrame.size)
+    )
+    container.autoresizingMask = [.width, .height]
+    vc.view.frame = container.bounds
+    vc.view.autoresizingMask = [.width, .height]
+    container.addSubview(vc.view)
+    container.onDroppedFiles = { [weak self] paths in
+      guard let self = self, self.panelReady else { return }
+      self.panelChannel?.invokeMethod("onDroppedFiles", arguments: paths)
+    }
+
+    floatingPanel.contentView = container
+
+    let channel = FlutterMethodChannel(
+      name: "polyglot/quick_prompt_panel",
+      binaryMessenger: engine.binaryMessenger
+    )
+    channel.setMethodCallHandler { [weak self] call, result in
+      self?.handlePanelMethodCall(call, result: result)
+    }
+
+    self.panelEngine = engine
+    self.panelViewController = vc
+    self.panel = floatingPanel
+    self.panelChannel = channel
+    return true
+  }
+
+  private func computeSpotlightFrame(width: CGFloat, height: CGFloat) -> NSRect {
+    let mouse = NSEvent.mouseLocation
+    let targetScreen =
+      NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
+      ?? NSScreen.main
+      ?? NSScreen.screens.first
+    guard let screen = targetScreen else {
+      return NSRect(x: 200, y: 200, width: width, height: height)
+    }
+    let work = screen.visibleFrame
+    let anchorH = min(work.height, max(height, 470))
+    let x = work.origin.x + max(0, (work.width - width) / 2.0)
+    // AppKit origin is bottom-left; keep top edge anchored ~34% down from top.
+    let topOffset = max(24, (work.height - anchorH) * 0.34)
+    let topY = work.maxY - topOffset
+    let y = max(work.minY, topY - height)
+    return NSRect(x: x, y: y, width: width, height: height)
+  }
+
+  private func showNow(width: CGFloat, height: CGFloat) {
+    guard let floatingPanel = panel else { return }
+    pendingShow = false
+    logicalWidth = max(520, min(920, width))
+    logicalHeight = max(164, min(560, height))
+
+    let targetFrame = computeSpotlightFrame(
+      width: logicalWidth,
+      height: logicalHeight
+    )
+    floatingPanel.setFrame(targetFrame, display: true)
+    NSApp.activate(ignoringOtherApps: true)
+    floatingPanel.makeKeyAndOrderFront(nil)
+    isVisible = true
+    if panelReady {
+      panelChannel?.invokeMethod("onShown", arguments: nil)
+    }
+  }
+
+  private func hideNow() {
+    pendingShow = false
+    let wasVisible = isVisible
+    isVisible = false
+    panel?.orderOut(nil)
+    if wasVisible {
+      mainChannel?.invokeMethod("onDismissed", arguments: nil)
+    }
+  }
+
+  private func resizeNow(width: CGFloat, height: CGFloat) {
+    guard let floatingPanel = panel else { return }
+    let clampedW = max(520, min(920, width))
+    let clampedH = max(164, min(560, height))
+    logicalWidth = clampedW
+    logicalHeight = clampedH
+
+    var frame = floatingPanel.frame
+    if abs(frame.size.width - clampedW) < 4 && abs(frame.size.height - clampedH) < 4 {
+      return
+    }
+    // Keep top edge anchored while expanding/shrinking downward.
+    let topY = frame.maxY
+    frame.size.width = clampedW
+    frame.size.height = clampedH
+    frame.origin.y = topY - clampedH
+    floatingPanel.setFrame(frame, display: true, animate: false)
+  }
+
+  private func focusMainWindow() {
+    hideNow()
+    guard let main = mainWindow else { return }
+    if main.isMiniaturized {
+      main.deminiaturize(nil)
+    }
+    NSApp.activate(ignoringOtherApps: true)
+    main.makeKeyAndOrderFront(nil)
+  }
+
+  private func handleMainMethodCall(
+    _ call: FlutterMethodCall,
+    result: @escaping FlutterResult
+  ) {
+    switch call.method {
+    case "isSupported":
+      result(true)
+    case "isVisible":
+      result(isVisible)
+    case "prewarm":
+      result(ensureCreated(width: logicalWidth, height: logicalHeight))
+    case "show":
+      let args = call.arguments as? [String: Any] ?? [:]
+      let w = CGFloat((args["width"] as? NSNumber)?.doubleValue ?? 660)
+      let h = CGFloat((args["height"] as? NSNumber)?.doubleValue ?? 250)
+      let stateJson = args["stateJson"] as? String ?? ""
+      guard ensureCreated(width: w, height: h) else {
+        result(false)
+        return
+      }
+      if !stateJson.isEmpty {
+        latestStateJson = stateJson
+        if panelReady {
+          panelChannel?.invokeMethod("onState", arguments: stateJson)
+        }
+      }
+      logicalWidth = max(520, min(920, w))
+      logicalHeight = max(164, min(560, h))
+      if panelReady {
+        DispatchQueue.main.async { [weak self] in
+          guard let self = self else { return }
+          self.showNow(width: self.logicalWidth, height: self.logicalHeight)
+        }
+      } else {
+        pendingShow = true
+      }
+      result(true)
+    case "hide":
+      DispatchQueue.main.async { [weak self] in
+        self?.hideNow()
+      }
+      result(true)
+    case "pushState":
+      if let args = call.arguments as? [String: Any],
+         let stateJson = args["stateJson"] as? String,
+         !stateJson.isEmpty {
+        latestStateJson = stateJson
+        if panelReady {
+          panelChannel?.invokeMethod("onState", arguments: stateJson)
+        }
+      }
+      result(nil)
+    case "resize":
+      let args = call.arguments as? [String: Any] ?? [:]
+      let w = CGFloat((args["width"] as? NSNumber)?.doubleValue ?? Double(logicalWidth))
+      let h = CGFloat((args["height"] as? NSNumber)?.doubleValue ?? Double(logicalHeight))
+      DispatchQueue.main.async { [weak self] in
+        self?.resizeNow(width: w, height: h)
+      }
+      result(nil)
+    case "focusMainWindow":
+      DispatchQueue.main.async { [weak self] in
+        self?.focusMainWindow()
+      }
+      result(nil)
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  private func handlePanelMethodCall(
+    _ call: FlutterMethodCall,
+    result: @escaping FlutterResult
+  ) {
+    switch call.method {
+    case "ready":
+      panelReady = true
+      if !latestStateJson.isEmpty {
+        panelChannel?.invokeMethod("onState", arguments: latestStateJson)
+      }
+      if pendingShow {
+        DispatchQueue.main.async { [weak self] in
+          guard let self = self else { return }
+          self.showNow(width: self.logicalWidth, height: self.logicalHeight)
+        }
+      }
+      result(true)
+    case "resize":
+      let args = call.arguments as? [String: Any] ?? [:]
+      let w = CGFloat((args["width"] as? NSNumber)?.doubleValue ?? Double(logicalWidth))
+      let h = CGFloat((args["height"] as? NSNumber)?.doubleValue ?? Double(logicalHeight))
+      DispatchQueue.main.async { [weak self] in
+        self?.resizeNow(width: w, height: h)
+      }
+      result(nil)
+    case "startDrag":
+      if let floatingPanel = panel, let event = NSApp.currentEvent {
+        floatingPanel.performDrag(with: event)
+      }
+      result(nil)
+    case "dismiss":
+      DispatchQueue.main.async { [weak self] in
+        self?.hideNow()
+      }
+      result(nil)
+    case "expandToMain":
+      DispatchQueue.main.async { [weak self] in
+        self?.focusMainWindow()
+      }
+      mainChannel?.invokeMethod("onExpandToMain", arguments: call.arguments)
+      result(nil)
+    case "submit":
+      mainChannel?.invokeMethod("onSubmit", arguments: call.arguments)
+      result(nil)
+    case "selectTarget":
+      mainChannel?.invokeMethod("onSelectTarget", arguments: call.arguments)
+      result(nil)
+    case "selectAgent":
+      mainChannel?.invokeMethod("onSelectAgent", arguments: call.arguments)
+      result(nil)
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+}
+
 class MainFlutterWindow: NSWindow {
+  private var quickPromptHost: QuickPromptHostController?
+
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
     let windowFrame = self.frame
@@ -10,6 +371,17 @@ class MainFlutterWindow: NSWindow {
 
     RegisterGeneratedPlugins(registry: flutterViewController)
 
+    self.quickPromptHost = QuickPromptHostController(
+      mainWindow: self,
+      mainMessenger: flutterViewController.engine.binaryMessenger
+    )
+
     super.awakeFromNib()
+  }
+
+  override func close() {
+    quickPromptHost?.tearDown()
+    quickPromptHost = nil
+    super.close()
   }
 }

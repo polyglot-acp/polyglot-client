@@ -31,6 +31,32 @@ import '../transcript/markdown_view.dart';
 /// OS drag-and-drop, and 1-key `Ctrl+Enter` / `⌘↵` expansion into the full
 /// Polyglot main window.
 final class QuickPromptWindow extends StatefulWidget {
+  static const double compactHeight = 250.0;
+  static const double expandedHeight = 470.0;
+
+  /// Whether [state] already has live or historical content that warrants the
+  /// expanded response viewport on initial open.
+  static bool shouldShowResponsePane(SessionSnapshot? state) {
+    if (state == null) return false;
+    if (state.isBusy ||
+        state.pendingPermission != null ||
+        state.pendingQuestion != null) {
+      return true;
+    }
+    for (var i = state.entries.length - 1; i >= 0; i--) {
+      final entry = state.entries[i];
+      if (entry is AssistantMessageEntry && entry.text.trim().isNotEmpty) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Preferred window height for [state] so the host window can open directly
+  /// at the right size without an extra post-mount resize.
+  static double preferredHeightFor(SessionSnapshot? state) =>
+      shouldShowResponsePane(state) ? expandedHeight : compactHeight;
+
   const QuickPromptWindow({
     super.key,
     required this.sessionManager,
@@ -40,6 +66,7 @@ final class QuickPromptWindow extends StatefulWidget {
     required this.onExpandToMain,
     required this.onDismiss,
     this.initialTargetSessionId,
+    this.initialWindowHeight = compactHeight,
     this.droppedFilesStream,
     this.onPreferredHeightChanged,
   });
@@ -67,6 +94,9 @@ final class QuickPromptWindow extends StatefulWidget {
   /// Optional initial session ID (`null` means new folderless General thread).
   final String? initialTargetSessionId;
 
+  /// Initial height already applied to the host window before mounting.
+  final double initialWindowHeight;
+
   /// Optional stream of local paths dropped onto the floating window.
   final Stream<List<String>>? droppedFilesStream;
 
@@ -88,7 +118,8 @@ final class _QuickPromptWindowState extends State<QuickPromptWindow> {
   String? _targetSessionId;
   late String _selectedAgentId;
   bool _hasSubmittedInSession = false;
-  double _lastReportedHeight = 250;
+  late double _lastReportedHeight;
+  Timer? _heightResizeTimer;
   StreamSubscription<List<String>>? _droppedFilesSub;
 
   SessionController? get _targetSession {
@@ -104,6 +135,7 @@ final class _QuickPromptWindowState extends State<QuickPromptWindow> {
   void initState() {
     super.initState();
     _targetSessionId = widget.initialTargetSessionId;
+    _lastReportedHeight = widget.initialWindowHeight;
     _selectedAgentId = widget.settingsService.settings.defaultAgentId;
     _inputController.addListener(_onInputChanged);
     _droppedFilesSub = widget.droppedFilesStream?.listen((paths) {
@@ -129,6 +161,8 @@ final class _QuickPromptWindowState extends State<QuickPromptWindow> {
 
   @override
   void dispose() {
+    _heightResizeTimer?.cancel();
+    _heightResizeTimer = null;
     unawaited(_droppedFilesSub?.cancel());
     _inputController
       ..removeListener(_onInputChanged)
@@ -207,11 +241,19 @@ final class _QuickPromptWindowState extends State<QuickPromptWindow> {
   }
 
   void _syncPreferredWindowHeight({required bool showResponse}) {
-    final desired = showResponse ? 470.0 : 250.0;
-    if ((desired - _lastReportedHeight).abs() >= 10) {
-      _lastReportedHeight = desired;
+    final desired = showResponse
+        ? QuickPromptWindow.expandedHeight
+        : QuickPromptWindow.compactHeight;
+    if ((desired - _lastReportedHeight).abs() < 10) return;
+    _lastReportedHeight = desired;
+    // Defer strictly to a fresh event-loop turn (SchedulerPhase.idle) so
+    // native Win32 SetWindowPos never re-enters SchedulerBinding.handleDrawFrame.
+    _heightResizeTimer?.cancel();
+    _heightResizeTimer = Timer(Duration.zero, () {
+      _heightResizeTimer = null;
+      if (!mounted) return;
       widget.onPreferredHeightChanged?.call(desired);
-    }
+    });
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
@@ -280,6 +322,7 @@ final class _QuickPromptWindowState extends State<QuickPromptWindow> {
       builder: (context, _) {
         final target = _targetSession;
         if (target == null) {
+          _syncPreferredWindowHeight(showResponse: false);
           return _buildFrame(context, colors, l10n, target: null, state: null);
         }
         return ListenableBuilder(
@@ -293,15 +336,16 @@ final class _QuickPromptWindowState extends State<QuickPromptWindow> {
                 state.pendingPermission != null ||
                 state.pendingQuestion != null ||
                 latestReply != null;
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (!mounted) return;
-              _syncPreferredWindowHeight(showResponse: showResponse);
-              if (state.isBusy && _responseScrollController.hasClients) {
-                _responseScrollController.jumpTo(
-                  _responseScrollController.position.maxScrollExtent,
-                );
-              }
-            });
+            _syncPreferredWindowHeight(showResponse: showResponse);
+            if (state.isBusy) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted && _responseScrollController.hasClients) {
+                  _responseScrollController.jumpTo(
+                    _responseScrollController.position.maxScrollExtent,
+                  );
+                }
+              });
+            }
             return _buildFrame(
               context,
               colors,

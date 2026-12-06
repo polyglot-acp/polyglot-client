@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:nativeapi/nativeapi.dart' as native;
 import 'package:path/path.dart' as p;
 import 'package:window_manager/window_manager.dart';
@@ -202,98 +205,236 @@ abstract final class DesktopWindow {
     }
   }
 
-  /// Transitions the host window into compact always-on-top Quick-Prompt mode
-  /// and returns a [QuickPromptWindowSnapshot] for clean restoration later.
-  static QuickPromptWindowSnapshot? enterQuickPromptMode({
-    double width = 660,
-    double height = 250,
-  }) {
+  static Timer? _pendingResizeTimer;
+
+  /// Runs [action] strictly outside any active Flutter frame phase.
+  ///
+  /// On Windows, synchronous Win32 `SetWindowPos` calls (from `window.setSize`,
+  /// `window.bounds =`, `maximize`, `minimize`, etc.) pump `WM_SIZE`/`WM_PAINT`
+  /// synchronously, which causes Flutter's embedder to invoke
+  /// `SchedulerBinding.handleDrawFrame` immediately. Calling those inside
+  /// `postFrameCallbacks` or `persistentCallbacks` re-enters `handleDrawFrame`
+  /// and trips `_schedulerPhase == SchedulerPhase.midFrameMicrotasks`, aborting
+  /// the resize paint and leaving stale/black swapchain regions.
+  static void _runOutsideFrame(VoidCallback action) {
+    SchedulerPhase phase;
+    try {
+      phase = SchedulerBinding.instance.schedulerPhase;
+    } catch (_) {
+      phase = SchedulerPhase.idle;
+    }
+    if (phase == SchedulerPhase.idle) {
+      action();
+    } else {
+      Timer.run(action);
+    }
+  }
+
+  /// Captures the current window state read-only before entering Quick-Prompt
+  /// mode (without mutating Win32 geometry or triggering synchronous repaints).
+  static QuickPromptWindowSnapshot? captureQuickPromptSnapshot() {
     if (!isSupported) return null;
     try {
       final window = WindowManager.instance.getCurrent();
       if (window == null) return null;
-      final snapshot = QuickPromptWindowSnapshot(
+      return QuickPromptWindowSnapshot(
         wasVisible: window.isVisible,
         wasMinimized: window.isMinimized,
         wasMaximized: window.isMaximized,
         wasFocused: window.isFocused,
         bounds: window.bounds,
       );
-      if (snapshot.wasMinimized) {
-        window.restore();
-      }
-      if (snapshot.wasMaximized) {
-        window.unmaximize();
-      }
-      window.minimumSize = const Size(520, 152).toNative();
-      window.setSize(Size(width, height).toNative(), false);
-      window.center();
-      window.isAlwaysOnTop = true;
-      window.show();
-      window.focus();
-      return snapshot;
     } catch (error) {
-      debugPrint('DesktopWindow.enterQuickPromptMode skipped: $error');
+      debugPrint('DesktopWindow.captureQuickPromptSnapshot skipped: $error');
       return null;
     }
   }
 
+  static native.Rectangle? _computeQuickPromptBounds({
+    required double width,
+    required double height,
+    native.Rectangle? referenceBounds,
+  }) {
+    try {
+      final displays = native.DisplayManager.instance.getAll();
+      native.Display? targetDisplay;
+      if (displays.isNotEmpty) {
+        // Spotlight/Raycast style: prefer the display currently under the
+        // cursor, falling back to the window's display, then primary.
+        final cursor = native.DisplayManager.instance.getCursorPosition();
+        for (final display in displays) {
+          final wa = display.workArea;
+          if (cursor.x >= wa.x &&
+              cursor.x < wa.x + wa.width &&
+              cursor.y >= wa.y &&
+              cursor.y < wa.y + wa.height) {
+            targetDisplay = display;
+            break;
+          }
+        }
+        if (targetDisplay == null && referenceBounds != null) {
+          final cx = referenceBounds.x + referenceBounds.width / 2;
+          final cy = referenceBounds.y + referenceBounds.height / 2;
+          for (final display in displays) {
+            final wa = display.workArea;
+            if (cx >= wa.x &&
+                cx < wa.x + wa.width &&
+                cy >= wa.y &&
+                cy < wa.y + wa.height) {
+              targetDisplay = display;
+              break;
+            }
+          }
+        }
+      }
+      targetDisplay ??= native.DisplayManager.instance.getPrimary();
+      if (targetDisplay == null) return null;
+      final wa = targetDisplay.workArea;
+      if (wa.width < width || wa.height < height) return null;
+      final x = wa.x + (wa.width - width) / 2;
+      // Anchor slightly above vertical center using the expanded height so
+      // compact -> expanded growth never jumps or clips behind the taskbar.
+      final anchorHeight = math.max(height, 470.0).clamp(height, wa.height);
+      final maxOffsetY = math.max(0.0, wa.height - height);
+      final y =
+          wa.y +
+          ((wa.height - anchorHeight) * 0.34).clamp(
+            math.min(24.0, maxOffsetY),
+            maxOffsetY,
+          );
+      return native.Rectangle(x: x, y: y, width: width, height: height);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Transitions the host window into compact always-on-top Quick-Prompt mode
+  /// and returns a [QuickPromptWindowSnapshot] for clean restoration later.
+  ///
+  /// Prefer calling [captureQuickPromptSnapshot] + `setState` first so Flutter
+  /// paints `QuickPromptWindow` (never the full workbench) on the very first
+  /// synchronous resize frame.
+  static QuickPromptWindowSnapshot? enterQuickPromptMode({
+    QuickPromptWindowSnapshot? snapshot,
+    double width = 660,
+    double height = 250,
+  }) {
+    if (!isSupported) return null;
+    final snap = snapshot ?? captureQuickPromptSnapshot();
+    if (snap == null) return null;
+    _pendingResizeTimer?.cancel();
+    _pendingResizeTimer = null;
+
+    _runOutsideFrame(() {
+      try {
+        final window = WindowManager.instance.getCurrent();
+        if (window == null) return;
+        final clampedH = height.clamp(164.0, 560.0);
+        window.minimumSize = const Size(520, 152).toNative();
+        // `window.bounds = ...` performs restore/unmaximize + move + resize in
+        // a single DPI-aware Win32 SetWindowPos instead of 4 separate redraws.
+        final targetBounds = _computeQuickPromptBounds(
+          width: width,
+          height: clampedH,
+          referenceBounds: snap.bounds,
+        );
+        if (targetBounds != null) {
+          window.bounds = targetBounds;
+        } else {
+          if (snap.wasMinimized) {
+            window.restore();
+          }
+          if (snap.wasMaximized) {
+            window.unmaximize();
+          }
+          window.setSize(Size(width, clampedH).toNative(), false);
+          window.center();
+        }
+        window.isAlwaysOnTop = true;
+        if (!snap.wasVisible) {
+          window.show();
+        }
+        window.focus();
+      } catch (error) {
+        debugPrint('DesktopWindow.enterQuickPromptMode skipped: $error');
+      }
+    });
+    return snap;
+  }
+
   /// Dynamically resizes the Quick-Prompt floating window (e.g., expanding
   /// vertically while streaming an inline response).
+  ///
+  /// Always deferred and coalesced via a zero-delay timer so Win32
+  /// `SetWindowPos` never runs re-entrantly inside a Flutter draw frame.
   static void resizeQuickPromptWindow({
     double width = 660,
     required double height,
   }) {
     if (!isSupported) return;
-    try {
-      final window = WindowManager.instance.getCurrent();
-      if (window == null) return;
-      final currentBounds = window.bounds;
-      final clampedH = height.clamp(164.0, 560.0);
-      if ((currentBounds.height - clampedH).abs() < 4 &&
-          (currentBounds.width - width).abs() < 4) {
-        return;
-      }
-      window.setSize(Size(width, clampedH).toNative(), false);
-    } catch (error) {
-      debugPrint('DesktopWindow.resizeQuickPromptWindow skipped: $error');
-    }
+    final clampedH = height.clamp(164.0, 560.0);
+    _pendingResizeTimer?.cancel();
+    _pendingResizeTimer = Timer(Duration.zero, () {
+      _pendingResizeTimer = null;
+      _runOutsideFrame(() {
+        try {
+          final window = WindowManager.instance.getCurrent();
+          if (window == null) return;
+          final currentBounds = window.bounds;
+          if ((currentBounds.height - clampedH).abs() < 4 &&
+              (currentBounds.width - width).abs() < 4) {
+            return;
+          }
+          window.setSize(Size(width, clampedH).toNative(), false);
+        } catch (error) {
+          debugPrint('DesktopWindow.resizeQuickPromptWindow skipped: $error');
+        }
+      });
+    });
   }
 
   /// Restores the host window from Quick-Prompt compact mode back to normal
-  /// workbench geometry (or minimizes back to background if summoned while
-  /// unfocused/minimized and dismissed without expanding).
+  /// workbench geometry (or returns focus/minimizes if summoned from another
+  /// app and dismissed without expanding).
   static void exitQuickPromptMode(
     QuickPromptWindowSnapshot? snapshot, {
     required bool expandToMain,
   }) {
     if (!isSupported) return;
-    try {
-      final window = WindowManager.instance.getCurrent();
-      if (window == null) return;
-      window.isAlwaysOnTop = false;
-      window.minimumSize = const Size(760, 520).toNative();
-      if (snapshot != null &&
-          snapshot.bounds.width >= 760 &&
-          snapshot.bounds.height >= 520) {
-        window.bounds = snapshot.bounds;
-      } else {
-        window.setSize(const Size(1200, 780).toNative(), false);
-        window.center();
+    _pendingResizeTimer?.cancel();
+    _pendingResizeTimer = null;
+    _runOutsideFrame(() {
+      try {
+        final window = WindowManager.instance.getCurrent();
+        if (window == null) return;
+        window.isAlwaysOnTop = false;
+        window.minimumSize = const Size(760, 520).toNative();
+        if (snapshot != null &&
+            snapshot.bounds.width >= 760 &&
+            snapshot.bounds.height >= 520) {
+          window.bounds = snapshot.bounds;
+        } else {
+          window.setSize(const Size(1200, 780).toNative(), false);
+          window.center();
+        }
+        if (snapshot?.wasMaximized == true) {
+          window.maximize();
+        }
+        if (expandToMain) {
+          if (!window.isVisible) {
+            window.show();
+          }
+          window.focus();
+        } else if (snapshot != null &&
+            (snapshot.wasMinimized || !snapshot.wasVisible)) {
+          window.minimize();
+        } else if (snapshot != null && !snapshot.wasFocused) {
+          window.blur();
+        }
+      } catch (error) {
+        debugPrint('DesktopWindow.exitQuickPromptMode skipped: $error');
       }
-      if (snapshot?.wasMaximized == true) {
-        window.maximize();
-      }
-      if (expandToMain) {
-        window.show();
-        window.focus();
-      } else if (snapshot != null &&
-          (snapshot.wasMinimized || !snapshot.wasVisible || !snapshot.wasFocused)) {
-        window.minimize();
-      }
-    } catch (error) {
-      debugPrint('DesktopWindow.exitQuickPromptMode skipped: $error');
-    }
+    });
   }
 
   /// Normalizes ACP file paths (handling case-insensitive `file://` URIs,

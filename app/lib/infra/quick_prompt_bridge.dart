@@ -1,0 +1,527 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+/// Compact summary of a recent session displayed in the floating Quick-Prompt
+/// target selector dropdown.
+@immutable
+final class QuickPromptSessionItem {
+  const QuickPromptSessionItem({
+    required this.id,
+    required this.title,
+    required this.agentId,
+    this.workspacePath = '',
+    this.isBusy = false,
+  });
+
+  factory QuickPromptSessionItem.fromJson(Map<Object?, Object?> json) =>
+      QuickPromptSessionItem(
+        id: (json['id'] as String?) ?? '',
+        title: (json['title'] as String?) ?? '',
+        agentId: (json['agentId'] as String?) ?? 'antigravity',
+        workspacePath: (json['workspacePath'] as String?) ?? '',
+        isBusy: json['isBusy'] == true,
+      );
+
+  final String id;
+  final String title;
+  final String agentId;
+  final String workspacePath;
+  final bool isBusy;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'title': title,
+    'agentId': agentId,
+    'workspacePath': workspacePath,
+    'isBusy': isBusy,
+  };
+}
+
+/// Compact summary of an available ACP agent displayed in Quick-Prompt.
+@immutable
+final class QuickPromptAgentItem {
+  const QuickPromptAgentItem({required this.id, required this.name});
+
+  factory QuickPromptAgentItem.fromJson(Map<Object?, Object?> json) =>
+      QuickPromptAgentItem(
+        id: (json['id'] as String?) ?? 'antigravity',
+        name: (json['name'] as String?) ?? 'Agent',
+      );
+
+  final String id;
+  final String name;
+
+  Map<String, Object?> toJson() => <String, Object?>{'id': id, 'name': name};
+}
+
+/// Wire DTO for an attachment submitted from the floating Quick-Prompt isolate
+/// back to the main Polyglot isolate.
+@immutable
+final class QuickPromptAttachmentDto {
+  const QuickPromptAttachmentDto({
+    required this.id,
+    required this.kind,
+    required this.displayName,
+    this.path,
+    this.relativePath,
+    this.mimeType,
+    this.bytesBase64,
+    this.byteSize,
+  });
+
+  factory QuickPromptAttachmentDto.fromJson(Map<Object?, Object?> json) =>
+      QuickPromptAttachmentDto(
+        id: (json['id'] as String?) ?? '',
+        kind: (json['kind'] as String?) ?? 'file',
+        displayName: (json['displayName'] as String?) ?? 'attachment',
+        path: json['path'] as String?,
+        relativePath: json['relativePath'] as String?,
+        mimeType: json['mimeType'] as String?,
+        bytesBase64: json['bytesBase64'] as String?,
+        byteSize: json['byteSize'] is int ? json['byteSize']! as int : null,
+      );
+
+  final String id;
+  final String kind; // 'file' | 'folder' | 'image'
+  final String displayName;
+  final String? path;
+  final String? relativePath;
+  final String? mimeType;
+  final String? bytesBase64;
+  final int? byteSize;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'kind': kind,
+    'displayName': displayName,
+    'path': ?path,
+    'relativePath': ?relativePath,
+    'mimeType': ?mimeType,
+    'bytesBase64': ?bytesBase64,
+    'byteSize': ?byteSize,
+  };
+}
+
+/// Request sent from the floating Quick-Prompt isolate when the user presses
+/// Enter to submit a prompt.
+@immutable
+final class QuickPromptSubmitRequest {
+  const QuickPromptSubmitRequest({
+    required this.text,
+    required this.agentId,
+    this.targetSessionId,
+    this.attachments = const <QuickPromptAttachmentDto>[],
+  });
+
+  factory QuickPromptSubmitRequest.fromJson(Map<Object?, Object?> json) {
+    final rawAttachments = json['attachments'];
+    final attachments = <QuickPromptAttachmentDto>[];
+    if (rawAttachments is List<Object?>) {
+      for (final item in rawAttachments) {
+        if (item is Map<Object?, Object?>) {
+          attachments.add(QuickPromptAttachmentDto.fromJson(item));
+        }
+      }
+    }
+    final rawTarget = json['targetSessionId'] as String?;
+    return QuickPromptSubmitRequest(
+      text: (json['text'] as String?) ?? '',
+      agentId: (json['agentId'] as String?) ?? 'antigravity',
+      targetSessionId: (rawTarget != null && rawTarget.isNotEmpty)
+          ? rawTarget
+          : null,
+      attachments: List<QuickPromptAttachmentDto>.unmodifiable(attachments),
+    );
+  }
+
+  final String text;
+  final String agentId;
+  final String? targetSessionId;
+  final List<QuickPromptAttachmentDto> attachments;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'text': text,
+    'agentId': agentId,
+    'targetSessionId': targetSessionId,
+    'attachments': attachments.map((a) => a.toJson()).toList(growable: false),
+  };
+}
+
+/// Complete immutable snapshot pushed from the main Polyglot isolate to the
+/// lightweight floating Quick-Prompt window isolate.
+@immutable
+final class QuickPromptStatePayload {
+  static const double compactHeight = 250.0;
+  static const double expandedHeight = 470.0;
+
+  const QuickPromptStatePayload({
+    this.isDark = true,
+    this.accentId = 'supernova',
+    this.localeCode = 'en',
+    this.fileIconThemeId = 'catppuccin',
+    this.glowEnabled = true,
+    this.targetSessionId,
+    this.selectedAgentId = 'antigravity',
+    this.sessions = const <QuickPromptSessionItem>[],
+    this.agents = const <QuickPromptAgentItem>[],
+    this.latestAssistantMarkdown,
+    this.isBusy = false,
+    this.hasPendingPermission = false,
+    this.hasPendingQuestion = false,
+    this.errorMessage,
+  });
+
+  factory QuickPromptStatePayload.fromJson(Map<Object?, Object?> json) {
+    final rawSessions = json['sessions'];
+    final sessions = <QuickPromptSessionItem>[];
+    if (rawSessions is List<Object?>) {
+      for (final item in rawSessions) {
+        if (item is Map<Object?, Object?>) {
+          sessions.add(QuickPromptSessionItem.fromJson(item));
+        }
+      }
+    }
+    final rawAgents = json['agents'];
+    final agents = <QuickPromptAgentItem>[];
+    if (rawAgents is List<Object?>) {
+      for (final item in rawAgents) {
+        if (item is Map<Object?, Object?>) {
+          agents.add(QuickPromptAgentItem.fromJson(item));
+        }
+      }
+    }
+    final rawTarget = json['targetSessionId'] as String?;
+    return QuickPromptStatePayload(
+      isDark: json['isDark'] is bool ? json['isDark']! as bool : true,
+      accentId: (json['accentId'] as String?) ?? 'supernova',
+      localeCode: (json['localeCode'] as String?) ?? 'en',
+      fileIconThemeId: (json['fileIconThemeId'] as String?) ?? 'catppuccin',
+      glowEnabled: json['glowEnabled'] is bool
+          ? json['glowEnabled']! as bool
+          : true,
+      targetSessionId: (rawTarget != null && rawTarget.isNotEmpty)
+          ? rawTarget
+          : null,
+      selectedAgentId: (json['selectedAgentId'] as String?) ?? 'antigravity',
+      sessions: List<QuickPromptSessionItem>.unmodifiable(sessions),
+      agents: List<QuickPromptAgentItem>.unmodifiable(agents),
+      latestAssistantMarkdown: json['latestAssistantMarkdown'] as String?,
+      isBusy: json['isBusy'] == true,
+      hasPendingPermission: json['hasPendingPermission'] == true,
+      hasPendingQuestion: json['hasPendingQuestion'] == true,
+      errorMessage: json['errorMessage'] as String?,
+    );
+  }
+
+  static QuickPromptStatePayload? tryDecode(String raw) {
+    if (raw.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<Object?, Object?>) {
+        return QuickPromptStatePayload.fromJson(decoded);
+      }
+    } catch (_) {
+      // Ignore malformed payloads.
+    }
+    return null;
+  }
+
+  final bool isDark;
+  final String accentId;
+  final String localeCode;
+  final String fileIconThemeId;
+  final bool glowEnabled;
+  final String? targetSessionId;
+  final String selectedAgentId;
+  final List<QuickPromptSessionItem> sessions;
+  final List<QuickPromptAgentItem> agents;
+  final String? latestAssistantMarkdown;
+  final bool isBusy;
+  final bool hasPendingPermission;
+  final bool hasPendingQuestion;
+  final String? errorMessage;
+
+  bool get hasResponsePane =>
+      isBusy ||
+      hasPendingPermission ||
+      hasPendingQuestion ||
+      (latestAssistantMarkdown != null &&
+          latestAssistantMarkdown!.trim().isNotEmpty) ||
+      (errorMessage != null && errorMessage!.trim().isNotEmpty);
+
+  double get preferredHeight =>
+      hasResponsePane ? expandedHeight : compactHeight;
+
+  QuickPromptSessionItem? get targetSession {
+    final id = targetSessionId;
+    if (id == null) return null;
+    for (final s in sessions) {
+      if (s.id == id) return s;
+    }
+    return null;
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'isDark': isDark,
+    'accentId': accentId,
+    'localeCode': localeCode,
+    'fileIconThemeId': fileIconThemeId,
+    'glowEnabled': glowEnabled,
+    'targetSessionId': targetSessionId,
+    'selectedAgentId': selectedAgentId,
+    'sessions': sessions.map((s) => s.toJson()).toList(growable: false),
+    'agents': agents.map((a) => a.toJson()).toList(growable: false),
+    'latestAssistantMarkdown': latestAssistantMarkdown,
+    'isBusy': isBusy,
+    'hasPendingPermission': hasPendingPermission,
+    'hasPendingQuestion': hasPendingQuestion,
+    'errorMessage': errorMessage,
+  };
+
+  String encode() => jsonEncode(toJson());
+}
+
+/// Main-isolate controller talking to the native Windows/macOS Quick-Prompt
+/// host window over `polyglot/quick_prompt_host`.
+final class QuickPromptHostBridge {
+  QuickPromptHostBridge({
+    this.onSubmit,
+    this.onExpandToMain,
+    this.onDismissed,
+    this.onSelectTarget,
+    this.onSelectAgent,
+    MethodChannel? channel,
+  }) : _channel = channel ?? const MethodChannel('polyglot/quick_prompt_host') {
+    _channel.setMethodCallHandler(_handleIncoming);
+  }
+
+  final MethodChannel _channel;
+  final void Function(QuickPromptSubmitRequest request)? onSubmit;
+  final void Function(String? sessionId)? onExpandToMain;
+  final VoidCallback? onDismissed;
+  final void Function(String? sessionId)? onSelectTarget;
+  final void Function(String agentId)? onSelectAgent;
+
+  Future<Object?> _handleIncoming(MethodCall call) async {
+    switch (call.method) {
+      case 'onSubmit':
+        final args = call.arguments;
+        if (args is Map<Object?, Object?>) {
+          onSubmit?.call(QuickPromptSubmitRequest.fromJson(args));
+        }
+      case 'onExpandToMain':
+        final args = call.arguments;
+        String? sessionId;
+        if (args is Map<Object?, Object?>) {
+          final raw = args['sessionId'] as String?;
+          if (raw != null && raw.isNotEmpty) sessionId = raw;
+        }
+        onExpandToMain?.call(sessionId);
+      case 'onDismissed':
+        onDismissed?.call();
+      case 'onSelectTarget':
+        final args = call.arguments;
+        String? sessionId;
+        if (args is Map<Object?, Object?>) {
+          final raw = args['sessionId'] as String?;
+          if (raw != null && raw.isNotEmpty) sessionId = raw;
+        }
+        onSelectTarget?.call(sessionId);
+      case 'onSelectAgent':
+        final args = call.arguments;
+        if (args is Map<Object?, Object?>) {
+          final agentId = args['agentId'] as String?;
+          if (agentId != null && agentId.isNotEmpty) {
+            onSelectAgent?.call(agentId);
+          }
+        }
+    }
+    return null;
+  }
+
+  Future<bool> isSupported() async {
+    try {
+      return (await _channel.invokeMethod<bool>('isSupported')) ?? false;
+    } on MissingPluginException {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> prewarm() async {
+    try {
+      return (await _channel.invokeMethod<bool>('prewarm')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> isVisible() async {
+    try {
+      return (await _channel.invokeMethod<bool>('isVisible')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> show({
+    required QuickPromptStatePayload state,
+    double width = 660,
+    double? height,
+  }) async {
+    try {
+      return (await _channel.invokeMethod<bool>('show', <String, Object?>{
+            'width': width,
+            'height': height ?? state.preferredHeight,
+            'stateJson': state.encode(),
+          })) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> hide() async {
+    try {
+      await _channel.invokeMethod<void>('hide');
+    } catch (_) {}
+  }
+
+  Future<void> pushState(QuickPromptStatePayload state) async {
+    try {
+      await _channel.invokeMethod<void>('pushState', <String, Object?>{
+        'stateJson': state.encode(),
+      });
+    } catch (_) {}
+  }
+
+  Future<void> resize({double width = 660, required double height}) async {
+    try {
+      await _channel.invokeMethod<void>('resize', <String, Object?>{
+        'width': width,
+        'height': height,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> focusMainWindow() async {
+    try {
+      await _channel.invokeMethod<void>('focusMainWindow');
+    } catch (_) {}
+  }
+
+  void dispose() {
+    _channel.setMethodCallHandler(null);
+  }
+}
+
+/// Secondary-isolate bridge used by the dedicated floating Quick-Prompt window
+/// (`quickPromptMain`) over `polyglot/quick_prompt_panel`.
+final class QuickPromptPanelBridge {
+  QuickPromptPanelBridge({
+    this.onState,
+    this.onShown,
+    this.onDroppedFiles,
+    MethodChannel? channel,
+  }) : _channel = channel ?? const MethodChannel('polyglot/quick_prompt_panel') {
+    _channel.setMethodCallHandler(_handleIncoming);
+  }
+
+  final MethodChannel _channel;
+  final void Function(QuickPromptStatePayload state)? onState;
+  final VoidCallback? onShown;
+  final void Function(List<String> paths)? onDroppedFiles;
+
+  Future<Object?> _handleIncoming(MethodCall call) async {
+    switch (call.method) {
+      case 'onState':
+        final raw = call.arguments;
+        if (raw is String) {
+          final parsed = QuickPromptStatePayload.tryDecode(raw);
+          if (parsed != null) {
+            onState?.call(parsed);
+          }
+        }
+      case 'onShown':
+        onShown?.call();
+      case 'onDroppedFiles':
+        final raw = call.arguments;
+        if (raw is List<Object?>) {
+          final paths = raw
+              .whereType<String>()
+              .map((s) => s.trim())
+              .where((s) => s.isNotEmpty)
+              .toList(growable: false);
+          if (paths.isNotEmpty) {
+            onDroppedFiles?.call(paths);
+          }
+        }
+    }
+    return null;
+  }
+
+  Future<void> notifyReady() async {
+    try {
+      await _channel.invokeMethod<void>('ready');
+    } catch (_) {}
+  }
+
+  Future<void> submit(QuickPromptSubmitRequest request) async {
+    try {
+      await _channel.invokeMethod<void>('submit', request.toJson());
+    } catch (_) {}
+  }
+
+  Future<void> expandToMain(String? sessionId) async {
+    try {
+      await _channel.invokeMethod<void>('expandToMain', <String, Object?>{
+        'sessionId': sessionId,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> dismiss() async {
+    try {
+      await _channel.invokeMethod<void>('dismiss');
+    } catch (_) {}
+  }
+
+  Future<void> resize({double width = 660, required double height}) async {
+    try {
+      await _channel.invokeMethod<void>('resize', <String, Object?>{
+        'width': width,
+        'height': height,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> startDrag() async {
+    try {
+      await _channel.invokeMethod<void>('startDrag');
+    } catch (_) {}
+  }
+
+  Future<void> selectTarget(String? sessionId) async {
+    try {
+      await _channel.invokeMethod<void>('selectTarget', <String, Object?>{
+        'sessionId': sessionId,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> selectAgent(String agentId) async {
+    try {
+      await _channel.invokeMethod<void>('selectAgent', <String, Object?>{
+        'agentId': agentId,
+      });
+    } catch (_) {}
+  }
+
+  void dispose() {
+    _channel.setMethodCallHandler(null);
+  }
+}

@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/composer_attachment.dart';
 import 'package:polyglot/infra/clipboard_image.dart';
 import 'package:polyglot/infra/json_store.dart';
+import 'package:polyglot/infra/quick_prompt_bridge.dart';
 import 'package:polyglot/infra/quick_prompt_hotkey.dart';
 import 'package:polyglot/l10n/l10n.dart';
 import 'package:polyglot/services/app_settings.dart';
@@ -405,5 +406,81 @@ void main() {
       expect(controller.status.value, QuickPromptHotkeyState.unsupported);
       controller.dispose();
     });
+
+    test(
+      'QuickPromptStatePayload and QuickPromptSubmitRequest round-trip JSON cleanly',
+      () {
+        const emptyPayload = QuickPromptStatePayload(
+          isDark: true,
+          accentId: 'orbit',
+          localeCode: 'zh',
+          selectedAgentId: 'grok',
+        );
+        expect(emptyPayload.hasResponsePane, isFalse);
+        expect(emptyPayload.preferredHeight, QuickPromptStatePayload.compactHeight);
+
+        const richPayload = QuickPromptStatePayload(
+          isDark: false,
+          accentId: 'supernova',
+          localeCode: 'zh',
+          fileIconThemeId: 'catppuccin',
+          glowEnabled: false,
+          targetSessionId: 's-1',
+          selectedAgentId: 'codex',
+          sessions: [
+            QuickPromptSessionItem(
+              id: 's-1',
+              title: '快速提问验证',
+              agentId: 'codex',
+              workspacePath: r'C:\repo',
+              isBusy: true,
+            ),
+          ],
+          agents: [
+            QuickPromptAgentItem(id: 'codex', name: 'Codex'),
+            QuickPromptAgentItem(id: 'grok', name: 'Grok'),
+          ],
+          latestAssistantMarkdown: 'Hello from **Quick-Prompt**',
+          isBusy: true,
+          hasPendingPermission: true,
+        );
+        expect(richPayload.hasResponsePane, isTrue);
+        expect(
+          richPayload.preferredHeight,
+          QuickPromptStatePayload.expandedHeight,
+        );
+
+        final decoded = QuickPromptStatePayload.tryDecode(richPayload.encode());
+        expect(decoded, isNotNull);
+        expect(decoded!.isDark, isFalse);
+        expect(decoded.accentId, 'supernova');
+        expect(decoded.localeCode, 'zh');
+        expect(decoded.glowEnabled, isFalse);
+        expect(decoded.targetSession?.title, '快速提问验证');
+        expect(decoded.agents.length, 2);
+        expect(decoded.latestAssistantMarkdown, 'Hello from **Quick-Prompt**');
+        expect(decoded.hasPendingPermission, isTrue);
+
+        const req = QuickPromptSubmitRequest(
+          text: 'Inspect error',
+          agentId: 'codex',
+          targetSessionId: 's-1',
+          attachments: [
+            QuickPromptAttachmentDto(
+              id: 'att-1',
+              kind: 'image',
+              displayName: 'clip.png',
+              mimeType: 'image/png',
+              bytesBase64: 'AQID',
+              byteSize: 3,
+            ),
+          ],
+        );
+        final decodedReq = QuickPromptSubmitRequest.fromJson(req.toJson());
+        expect(decodedReq.text, 'Inspect error');
+        expect(decodedReq.targetSessionId, 's-1');
+        expect(decodedReq.attachments.single.bytesBase64, 'AQID');
+      },
+    );
   });
 }
