@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../infra/platform_browser.dart';
 import '../../../services/app_settings.dart';
 import '../../../services/built_in_browser_service.dart';
+import '../../../services/web_chip_actions.dart';
 import '../../../services/web_chip_live_service.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -82,8 +83,8 @@ void handleWebsiteChipTap(
   unawaited(PlatformBrowser.openUrl(url));
 }
 
-/// Presents an Aerospace interactive preview & quick-action dialog/popover for
-/// a website chip, loading authenticated live metadata via [WebChipLiveService].
+/// Presents an Aerospace interactive preview & site-contextual hot-path popover
+/// for a website chip, loading authenticated live metadata via [WebChipLiveService].
 Future<void> showWebChipInteractivePopover(
   BuildContext context, {
   required String url,
@@ -107,13 +108,16 @@ Future<void> showWebChipInteractivePopover(
     transitionDuration: PolyglotMotion.fast(context),
     pageBuilder: (dialogCtx, _, _) {
       final media = MediaQuery.sizeOf(dialogCtx);
-      const cardWidth = 420.0;
-      const estimatedHeight = 290.0;
+      const cardWidth = 428.0;
+      const estimatedHeight = 276.0;
 
       double left = (media.width - cardWidth) / 2;
       double top = (media.height - estimatedHeight) / 2;
       if (anchorOffset != null && anchorSize != null) {
-        left = anchorOffset.dx.clamp(16.0, (media.width - cardWidth - 16).clamp(16.0, media.width));
+        left = anchorOffset.dx.clamp(
+          16.0,
+          (media.width - cardWidth - 16).clamp(16.0, media.width),
+        );
         final below = anchorOffset.dy + anchorSize.height + 8;
         if (below + estimatedHeight <= media.height - 16) {
           top = below;
@@ -167,11 +171,13 @@ Future<void> showWebChipInteractivePopover(
 
 /// Interactive rich preview card for a website chip (`M4-I` Phase 2).
 ///
-/// Renders live basic info fetched via Polyglot's built-in browser session
-/// cookies (or opt-in local CLI / public APIs), shows auth provenance, prompts
-/// 1-click Built-in Browser sign-in when unauthenticated, and exposes quick
-/// interactive actions (`Built-in Browser`, `External`, `Copy Link`, `Copy MD`,
-/// `Ask Agent`, `Refresh`).
+/// Layout discipline:
+/// - Quiet utility icon buttons (`Copy URL`, `Open External`, `Refresh`, `Close`)
+///   live cleanly in the top header strip.
+/// - The bottom footer is a single calm row tailored to the target website's
+///   hot paths (e.g. GitHub PR `Files / Checks / Checkout`, GitLab MR
+///   `Diffs / Pipelines / Project`, Linear `ENG-412 / Branch / Ask Agent`,
+///   pub.dev `pub add / Changelog / API Docs`, arXiv `PDF / HTML / Copy Cite`).
 final class WebChipInteractiveCard extends StatefulWidget {
   const WebChipInteractiveCard({
     super.key,
@@ -201,7 +207,7 @@ final class WebChipInteractiveCard extends StatefulWidget {
 final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
   WebChipLiveInfo? _info;
   bool _loading = true;
-  String? _copiedKind;
+  String? _copiedActionId;
 
   @override
   void initState() {
@@ -247,21 +253,78 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
     });
   }
 
-  Future<void> _copy(String kind, String text) async {
+  Future<void> _copy(String actionId, String text) async {
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
-    setState(() => _copiedKind = kind);
+    setState(() => _copiedActionId = actionId);
     await Future<void>.delayed(const Duration(milliseconds: 1200));
-    if (mounted && _copiedKind == kind) {
-      setState(() => _copiedKind = null);
+    if (mounted && _copiedActionId == actionId) {
+      setState(() => _copiedActionId = null);
     }
   }
 
-  Future<void> _openInBuiltInBrowser() async {
-    final brightness = Theme.of(context).brightness;
-    await widget.browserService.openUrl(widget.url, brightness: brightness);
+  Future<void> _openTargetUrl(String targetUrl) async {
+    final useBuiltIn = widget.settingsService.settings.builtInBrowserEnabled;
+    if (useBuiltIn) {
+      final brightness = Theme.of(context).brightness;
+      await widget.browserService.openUrl(targetUrl, brightness: brightness);
+    } else {
+      await PlatformBrowser.openUrl(targetUrl);
+    }
     if (mounted) widget.onClose?.call();
   }
+
+  Future<void> _runQuickAction(WebChipQuickAction action) async {
+    switch (action.kind) {
+      case WebChipActionKind.openUrl:
+        await _openTargetUrl(action.payload);
+      case WebChipActionKind.copyText:
+        await _copy(action.id, action.payload);
+      case WebChipActionKind.askAgent:
+        if (widget.onInsertIntoComposer != null) {
+          widget.onInsertIntoComposer!(action.payload);
+          widget.onClose?.call();
+        } else {
+          await _copy(action.id, action.payload);
+        }
+    }
+  }
+
+  List<WebChipQuickAction> _resolveActions(Uri? uri) {
+    final liveActions = _info?.actions;
+    final raw = (liveActions != null && liveActions.isNotEmpty)
+        ? liveActions
+        : (uri != null
+              ? WebChipSiteActionsRegistry.shared.resolve(
+                  uri,
+                  title: _info?.title ?? widget.descriptor?.label,
+                )
+              : const <WebChipQuickAction>[]);
+    return raw
+        .where(
+          (a) =>
+              a.kind != WebChipActionKind.askAgent ||
+              widget.onInsertIntoComposer != null,
+        )
+        .take(3)
+        .toList(growable: false);
+  }
+
+  static IconData _iconForAction(WebChipActionIcon icon) => switch (icon) {
+    WebChipActionIcon.open => Icons.web_rounded,
+    WebChipActionIcon.diff => Icons.difference_outlined,
+    WebChipActionIcon.checks => Icons.fact_check_outlined,
+    WebChipActionIcon.pipelines => Icons.account_tree_outlined,
+    WebChipActionIcon.repo => Icons.folder_outlined,
+    WebChipActionIcon.issues => Icons.adjust_rounded,
+    WebChipActionIcon.docs => Icons.description_outlined,
+    WebChipActionIcon.pdf => Icons.picture_as_pdf_outlined,
+    WebChipActionIcon.copy => PolyglotIcons.copy,
+    WebChipActionIcon.terminal => Icons.terminal_rounded,
+    WebChipActionIcon.branch => Icons.fork_right_rounded,
+    WebChipActionIcon.play => Icons.play_arrow_rounded,
+    WebChipActionIcon.sparkle => Icons.auto_awesome_rounded,
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -271,6 +334,8 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
     final info = _info;
     final uri = Uri.tryParse(widget.url);
     final hasSession = uri != null && widget.browserService.hasSessionForUri(uri);
+    final siteActions = _resolveActions(uri);
+    final builtInEnabled = widget.settingsService.settings.builtInBrowserEnabled;
 
     return Container(
       key: const ValueKey<String>('web-chip-interactive-card'),
@@ -292,20 +357,20 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Header strip
+          // Header strip (identity + status pill + quiet utility icons)
           Container(
-            padding: const EdgeInsets.fromLTRB(14, 11, 10, 10),
+            padding: const EdgeInsets.fromLTRB(13, 10, 8, 9),
             color: colors.bgElevated,
             child: Row(
               children: [
                 WebChipIcon(
                   urlOrHost: widget.url,
                   brandIconId: d?.brandIconId,
-                  size: 16,
+                  size: 15.5,
                   iconPreference: widget.iconPreference,
                   fallbackColor: colors.textMuted,
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 7),
                 if (d?.kindBadge != null) ...[
                   _SmallPill(
                     text: d!.kindBadge!,
@@ -332,6 +397,22 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                 ],
                 const SizedBox(width: 4),
                 _IconAction(
+                  icon: _copiedActionId == '__url'
+                      ? PolyglotIcons.check
+                      : PolyglotIcons.copy,
+                  color: _copiedActionId == '__url' ? colors.statusOk : null,
+                  tooltip: _copiedActionId == '__url' ? 'Copied URL' : 'Copy URL',
+                  onTap: () => _copy('__url', widget.url),
+                ),
+                _IconAction(
+                  icon: Icons.north_east_rounded,
+                  tooltip: 'Open in system browser',
+                  onTap: () {
+                    unawaited(PlatformBrowser.openUrl(widget.url));
+                    widget.onClose?.call();
+                  },
+                ),
+                _IconAction(
                   icon: Icons.refresh_rounded,
                   tooltip: 'Refresh live info',
                   onTap: () => _load(forceRefresh: true),
@@ -348,7 +429,7 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
           Divider(height: 1, thickness: 1, color: colors.borderSubtle),
           // Body
           Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 11),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
@@ -413,7 +494,7 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                     ),
                   ],
                   if (info.excerpt != null && info.excerpt!.isNotEmpty) ...[
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 7),
                     Text(
                       info.excerpt!,
                       maxLines: 3,
@@ -425,7 +506,7 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                     ),
                   ],
                   if (info.metrics.isNotEmpty) ...[
-                    const SizedBox(height: 9),
+                    const SizedBox(height: 8),
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
@@ -434,7 +515,7 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                           Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 7,
-                              vertical: 3,
+                              vertical: 2.5,
                             ),
                             decoration: BoxDecoration(
                               color: colors.bgSubtle,
@@ -456,9 +537,12 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                     ),
                   ],
                   if (info.requiresSignIn || info.botChallenge) ...[
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 9),
                     Container(
-                      padding: const EdgeInsets.all(9),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
                       decoration: BoxDecoration(
                         color: colors.bgAccentSubtle.withValues(alpha: 0.5),
                         borderRadius: BorderRadius.circular(8),
@@ -470,15 +554,15 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                         children: [
                           Icon(
                             Icons.lock_open_rounded,
-                            size: 15,
+                            size: 14,
                             color: colors.accentPrimary,
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: 7),
                           Expanded(
                             child: Text(
                               info.botChallenge
                                   ? 'Complete verification in Built-in Browser.'
-                                  : 'Sign in once in Built-in Browser to load private details.',
+                                  : 'Sign in once in Built-in Browser for live details.',
                               style: PolyglotTypography.uiLabel(
                                 colors.textPrimary,
                                 size: 11.5,
@@ -490,26 +574,26 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                             label: 'Sign in',
                             icon: Icons.open_in_browser_rounded,
                             primary: true,
-                            onTap: _openInBuiltInBrowser,
+                            onTap: () => _openTargetUrl(widget.url),
                           ),
                         ],
                       ),
                     ),
                   ],
                   const SizedBox(height: 9),
-                  // Auth provenance & URL bar
+                  // Subtle auth provenance & URL footer line
                   Row(
                     children: [
                       Icon(
                         info.authenticated
                             ? Icons.verified_user_outlined
                             : Icons.public_rounded,
-                        size: 12,
+                        size: 11.5,
                         color: info.authenticated
                             ? colors.statusOk
                             : colors.textMuted,
                       ),
-                      const SizedBox(width: 5),
+                      const SizedBox(width: 4.5),
                       Text(
                         info.authSourceLabel ??
                             (info.authenticated ? 'Built-in Browser' : 'Public'),
@@ -538,54 +622,61 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
             ),
           ),
           Divider(height: 1, thickness: 1, color: colors.borderSubtle),
-          // Quick Action Bar
+          // Calm single-row site-contextual hot-path bar
           Container(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 9),
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
             color: colors.bgSubtle.withValues(alpha: 0.65),
-            child: Wrap(
-              spacing: 6,
-              runSpacing: 6,
+            child: Row(
               children: [
-                if (widget.settingsService.settings.builtInBrowserEnabled)
-                  _ActionChip(
-                    label: 'Built-in Browser',
-                    icon: Icons.web_rounded,
-                    primary: true,
-                    onTap: _openInBuiltInBrowser,
+                _ActionChip(
+                  label: 'Open',
+                  tooltip: builtInEnabled
+                      ? 'Open in Polyglot Built-in Browser'
+                      : 'Open in system browser',
+                  icon: builtInEnabled
+                      ? Icons.web_rounded
+                      : Icons.north_east_rounded,
+                  primary: true,
+                  onTap: () => _openTargetUrl(widget.url),
+                ),
+                if (siteActions.isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 7),
+                    child: Container(
+                      width: 1,
+                      height: 14,
+                      color: colors.borderSubtle,
+                    ),
                   ),
-                _ActionChip(
-                  label: 'External',
-                  icon: Icons.north_east_rounded,
-                  onTap: () {
-                    unawaited(PlatformBrowser.openUrl(widget.url));
-                    widget.onClose?.call();
-                  },
-                ),
-                _ActionChip(
-                  label: _copiedKind == 'url' ? 'Copied' : 'Copy URL',
-                  icon: _copiedKind == 'url'
-                      ? PolyglotIcons.check
-                      : PolyglotIcons.copy,
-                  onTap: () => _copy('url', widget.url),
-                ),
-                _ActionChip(
-                  label: _copiedKind == 'md' ? 'Copied MD' : 'Copy MD',
-                  icon: Icons.code_rounded,
-                  onTap: () {
-                    final title = info?.title ?? d?.label ?? widget.url;
-                    _copy('md', '[$title](${widget.url})');
-                  },
-                ),
-                if (widget.onInsertIntoComposer != null)
-                  _ActionChip(
-                    label: 'Ask Agent',
-                    icon: Icons.auto_awesome_rounded,
-                    onTap: () {
-                      final title = info?.title ?? d?.label ?? widget.url;
-                      widget.onInsertIntoComposer!('[$title](${widget.url}) ');
-                      widget.onClose?.call();
-                    },
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          for (var i = 0; i < siteActions.length; i++) ...[
+                            if (i > 0) const SizedBox(width: 6),
+                            Builder(
+                              builder: (_) {
+                                final action = siteActions[i];
+                                final isCopied = _copiedActionId == action.id;
+                                return _ActionChip(
+                                  label: isCopied ? 'Copied' : action.label,
+                                  tooltip: action.tooltip,
+                                  icon: isCopied
+                                      ? PolyglotIcons.check
+                                      : _iconForAction(action.icon),
+                                  quiet: true,
+                                  accentTint: isCopied ? colors.statusOk : null,
+                                  onTap: () => _runQuickAction(action),
+                                );
+                              },
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
                   ),
+                ],
               ],
             ),
           ),
@@ -638,11 +729,13 @@ final class _IconAction extends StatelessWidget {
     required this.icon,
     required this.tooltip,
     required this.onTap,
+    this.color,
   });
 
   final IconData icon;
   final String tooltip;
   final VoidCallback onTap;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
@@ -654,7 +747,7 @@ final class _IconAction extends StatelessWidget {
         borderRadius: BorderRadius.circular(5),
         child: Padding(
           padding: const EdgeInsets.all(4),
-          child: Icon(icon, size: 14, color: colors.textMuted),
+          child: Icon(icon, size: 13.5, color: color ?? colors.textMuted),
         ),
       ),
     );
@@ -666,40 +759,54 @@ final class _ActionChip extends StatelessWidget {
     required this.label,
     required this.icon,
     required this.onTap,
+    this.tooltip,
     this.primary = false,
+    this.quiet = false,
+    this.accentTint,
   });
 
   final String label;
   final IconData icon;
   final VoidCallback onTap;
+  final String? tooltip;
   final bool primary;
+  final bool quiet;
+  final Color? accentTint;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    return InkWell(
+    final fg = primary
+        ? Colors.white
+        : (accentTint ?? (quiet ? colors.textSecondary : colors.textPrimary));
+    final chip = InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(6),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4.5),
+        padding: EdgeInsets.symmetric(
+          horizontal: primary ? 9.5 : 8,
+          vertical: 4.5,
+        ),
         decoration: BoxDecoration(
-          color: primary ? colors.accentPrimary : colors.bgCanvas,
+          color: primary
+              ? colors.accentPrimary
+              : (quiet ? colors.bgCanvas.withValues(alpha: 0.72) : colors.bgCanvas),
           borderRadius: BorderRadius.circular(6),
-          border: primary ? null : Border.all(color: colors.borderSubtle),
+          border: primary
+              ? null
+              : Border.all(
+                  color: colors.borderSubtle.withValues(alpha: quiet ? 0.75 : 1),
+                ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              icon,
-              size: 12,
-              color: primary ? Colors.white : colors.textSecondary,
-            ),
-            const SizedBox(width: 5),
+            Icon(icon, size: 12, color: fg),
+            const SizedBox(width: 4.5),
             Text(
               label,
               style: PolyglotTypography.uiLabel(
-                primary ? Colors.white : colors.textPrimary,
+                fg,
                 size: 11,
                 weight: primary ? FontWeight.w600 : FontWeight.w500,
               ),
@@ -708,5 +815,7 @@ final class _ActionChip extends StatelessWidget {
         ),
       ),
     );
+    if (tooltip == null || tooltip!.isEmpty) return chip;
+    return Tooltip(message: tooltip!, child: chip);
   }
 }

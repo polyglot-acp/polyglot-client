@@ -15,6 +15,7 @@ import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/built_in_browser_service.dart';
 import 'package:polyglot/services/computer_use_service.dart';
+import 'package:polyglot/services/web_chip_actions.dart';
 import 'package:polyglot/services/web_chip_live_service.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/design/web_chip_presets.dart';
@@ -553,19 +554,136 @@ void main() {
         await tester.tap(find.text('desktop_webview_window'));
         await tester.pumpAndSettle();
 
-        expect(find.byKey(const ValueKey<String>('web-chip-interactive-card')), findsOneWidget);
-        expect(find.text('v0.4.3'), findsOneWidget);
-        expect(find.text('Built-in Browser'), findsOneWidget);
-        expect(find.text('Ask Agent'), findsOneWidget);
-
-        await tester.tap(find.text('Ask Agent'));
-        await tester.pumpAndSettle();
         expect(
-          insertedText,
-          contains('https://pub.dev/packages/desktop_webview_window'),
+          find.byKey(const ValueKey<String>('web-chip-interactive-card')),
+          findsOneWidget,
         );
+        expect(find.text('v0.4.3'), findsOneWidget);
+        // Decluttered single-row footer: compact Open + pub.dev hot paths!
+        expect(find.text('Open'), findsOneWidget);
+        expect(find.text('pub add'), findsOneWidget);
+        expect(find.text('Changelog'), findsOneWidget);
+        expect(find.text('API Docs'), findsOneWidget);
+
+        // Verify site-contextual hot paths across GitHub, GitLab, Linear, Figma, arXiv.
+        final ghPrActions = WebChipSiteActionsRegistry.shared.resolve(
+          Uri.parse('https://github.com/eicc27/polyglot/pull/7'),
+        );
+        expect(ghPrActions.map((a) => a.label), ['Files', 'Checks', 'Checkout']);
+
+        final glMrActions = WebChipSiteActionsRegistry.shared.resolve(
+          Uri.parse('https://gitlab.com/polyglot/desktop/-/merge_requests/19'),
+        );
+        expect(glMrActions.map((a) => a.label), ['Diffs', 'Pipelines', 'Project']);
+
+        final linearActions = WebChipSiteActionsRegistry.shared.resolve(
+          Uri.parse('https://linear.app/polyglot/issue/ENG-412/prompt-queue-design'),
+        );
+        expect(linearActions.map((a) => a.label), ['ENG-412', 'Branch', 'Ask Agent']);
+
+        final figmaActions = WebChipSiteActionsRegistry.shared.resolve(
+          Uri.parse('https://www.figma.com/design/abc/Polyglot?node-id=10-20'),
+        );
+        expect(figmaActions.map((a) => a.label), ['Present', 'Node ID', 'Implement']);
+
+        final arxivActions = WebChipSiteActionsRegistry.shared.resolve(
+          Uri.parse('https://arxiv.org/abs/2401.12345'),
+        );
+        expect(arxivActions.map((a) => a.label), ['PDF', 'HTML', 'Copy Cite']);
+        expect(insertedText, isNull);
       },
     );
+
+    test('enriches GitLab MR, crates.io, PyPI, and Hacker News live metadata', () async {
+      final tmp = Directory.systemTemp.createTempSync('polyglot_more_live_');
+      addTearDown(() {
+        if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+      });
+      final settingsService = SettingsService(
+        store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+      );
+      final browserService = BuiltInBrowserService(
+        settingsService: settingsService,
+        paths: AppPaths(appDataDir: tmp.path),
+        backend: _FakeBrowserBackend(),
+        httpFetcher: (uri, headers) async {
+          if (uri.host == 'gitlab.com') {
+            return BrowserFetchResult(
+              requestedUri: uri,
+              finalUri: uri,
+              statusCode: 200,
+              body: jsonEncode(<String, Object?>{
+                'title': 'Add interactive browser chips',
+                'state': 'opened',
+                'source_branch': 'feat/chips',
+                'target_branch': 'main',
+                'author': <String, Object?>{'username': 'chen'},
+                'head_pipeline': <String, Object?>{'status': 'success'},
+              }),
+              usedAuthCookies: true,
+              authSourceLabel: 'Built-in Browser',
+            );
+          }
+          if (uri.host == 'crates.io') {
+            return BrowserFetchResult(
+              requestedUri: uri,
+              finalUri: uri,
+              statusCode: 200,
+              body: jsonEncode(<String, Object?>{
+                'crate': <String, Object?>{
+                  'name': 'tokio',
+                  'newest_version': '1.44.0',
+                  'downloads': 320000000,
+                  'description': 'Async runtime for Rust',
+                },
+              }),
+              usedAuthCookies: false,
+            );
+          }
+          if (uri.host == 'hacker-news.firebaseio.com') {
+            return BrowserFetchResult(
+              requestedUri: uri,
+              finalUri: uri,
+              statusCode: 200,
+              body: jsonEncode(<String, Object?>{
+                'title': 'Show HN: Polyglot ACP Desktop',
+                'score': 412,
+                'descendants': 89,
+                'by': 'eicc27',
+              }),
+              usedAuthCookies: false,
+            );
+          }
+          return BrowserFetchResult(
+            requestedUri: uri,
+            finalUri: uri,
+            statusCode: 404,
+            body: '',
+            usedAuthCookies: false,
+          );
+        },
+      );
+      final live = WebChipLiveService(
+        browserService: browserService,
+        settingsService: settingsService,
+      );
+      addTearDown(live.dispose);
+
+      final gl = await live.resolveLiveInfo(
+        'https://gitlab.com/polyglot/desktop/-/merge_requests/19',
+      );
+      expect(gl.statusLabel, 'Open');
+      expect(gl.metrics.any((m) => m.label == 'Pipeline' && m.value == 'success'), isTrue);
+      expect(gl.actions.map((a) => a.label), ['Diffs', 'Pipelines', 'Project']);
+
+      final crate = await live.resolveLiveInfo('https://crates.io/crates/tokio');
+      expect(crate.statusLabel, 'v1.44.0');
+      expect(crate.actions.first.label, 'cargo add');
+
+      final hn = await live.resolveLiveInfo('https://news.ycombinator.com/item?id=42000000');
+      expect(hn.statusLabel, '412 pts');
+      expect(hn.author, '@eicc27');
+    });
   });
 
   group('M4-K — Cross-Platform Computer Use Engine, Safety & MCP', () {

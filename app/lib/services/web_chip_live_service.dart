@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../infra/process_runner.dart';
 import 'app_settings.dart';
 import 'built_in_browser_service.dart';
+import 'web_chip_actions.dart';
 
 /// Semantic status tone for an interactive website chip's live status pill.
 enum WebChipLiveTone { ok, warn, danger, info, neutral }
@@ -33,6 +34,7 @@ final class WebChipLiveInfo {
     this.author,
     this.excerpt,
     this.metrics = const [],
+    this.actions = const [],
     this.authenticated = false,
     this.authSourceLabel,
     this.requiresSignIn = false,
@@ -48,6 +50,7 @@ final class WebChipLiveInfo {
   final String? author;
   final String? excerpt;
   final List<WebChipMetric> metrics;
+  final List<WebChipQuickAction> actions;
 
   /// True when fetched using authenticated built-in browser cookies, CDP, or CLI auth.
   final bool authenticated;
@@ -108,9 +111,15 @@ final class WebChipLiveService extends ChangeNotifier {
       initialPlugins ??
           const <WebChipLiveEnricherPlugin>[
             GitHubLiveChipEnricher(),
+            GitLabLiveChipEnricher(),
             PubDevLiveChipEnricher(),
             NpmLiveChipEnricher(),
+            PyPiLiveChipEnricher(),
+            CratesIoLiveChipEnricher(),
+            HuggingFaceLiveChipEnricher(),
             ArxivLiveChipEnricher(),
+            WikipediaLiveChipEnricher(),
+            HackerNewsLiveChipEnricher(),
             AuthenticatedWebPageEnricher(),
           ],
     );
@@ -244,9 +253,32 @@ final class WebChipLiveService extends ChangeNotifier {
       try {
         final info = await plugin.enrich(uri, ctx);
         if (info != null) {
-          _cache[url] = info;
+          final withActions = info.actions.isNotEmpty
+              ? info
+              : WebChipLiveInfo(
+                  url: info.url,
+                  title: info.title,
+                  subtitle: info.subtitle,
+                  statusLabel: info.statusLabel,
+                  statusTone: info.statusTone,
+                  author: info.author,
+                  excerpt: info.excerpt,
+                  metrics: info.metrics,
+                  actions: WebChipSiteActionsRegistry.shared.resolve(
+                    uri,
+                    title: info.title,
+                  ),
+                  authenticated: info.authenticated,
+                  authSourceLabel: info.authSourceLabel,
+                  requiresSignIn: info.requiresSignIn,
+                  botChallenge: info.botChallenge,
+                  fetchedAt: info.fetchedAt,
+                  providerId: info.providerId,
+                  error: info.error,
+                );
+          _cache[url] = withActions;
           notifyListeners();
-          return info;
+          return withActions;
         }
       } catch (_) {
         // Fall through to lower-priority enricher.
@@ -257,6 +289,7 @@ final class WebChipLiveService extends ChangeNotifier {
       url: url,
       title: uri.host,
       subtitle: uri.path.isEmpty ? null : uri.path,
+      actions: WebChipSiteActionsRegistry.shared.resolve(uri),
       fetchedAt: now,
       providerId: 'fallback',
     );
@@ -468,6 +501,368 @@ final class GitHubLiveChipEnricher extends WebChipLiveEnricherPlugin {
       authenticated: authenticated,
       authSourceLabel: authSource,
       fetchedAt: now,
+      providerId: id,
+    );
+  }
+}
+
+/// Live metadata enricher for GitLab Merge Requests, Issues & Projects.
+final class GitLabLiveChipEnricher extends WebChipLiveEnricherPlugin {
+  const GitLabLiveChipEnricher();
+
+  @override
+  String get id => 'gitlab_live';
+  @override
+  int get priority => 84;
+
+  @override
+  bool canEnrich(Uri uri) {
+    final host = uri.host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '');
+    return (host == 'gitlab.com' || host.startsWith('gitlab.')) &&
+        uri.pathSegments.length >= 2;
+  }
+
+  @override
+  Future<WebChipLiveInfo?> enrich(Uri uri, WebChipLiveContext context) async {
+    final segs = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    final dashIdx = segs.indexOf('-');
+    final projectPath = (dashIdx >= 2 ? segs.sublist(0, dashIdx) : segs.take(2))
+        .join('/');
+    final encodedProject = Uri.encodeComponent(projectPath);
+    final baseApi = '${uri.scheme}://${uri.host}/api/v4/projects/$encodedProject';
+
+    String apiUrl = baseApi;
+    String kind = 'project';
+    String? iid;
+    if (dashIdx >= 2 &&
+        dashIdx + 2 < segs.length &&
+        segs[dashIdx + 1] == 'merge_requests' &&
+        RegExp(r'^\d+$').hasMatch(segs[dashIdx + 2])) {
+      kind = 'mr';
+      iid = segs[dashIdx + 2];
+      apiUrl = '$baseApi/merge_requests/$iid';
+    } else if (dashIdx >= 2 &&
+        dashIdx + 2 < segs.length &&
+        segs[dashIdx + 1] == 'issues' &&
+        RegExp(r'^\d+$').hasMatch(segs[dashIdx + 2])) {
+      kind = 'issue';
+      iid = segs[dashIdx + 2];
+      apiUrl = '$baseApi/issues/$iid';
+    } else if (dashIdx >= 0) {
+      return null;
+    }
+
+    final fetched = await context.browserService.fetchWithSession(
+      Uri.parse(apiUrl),
+    );
+    if (fetched.looksLikeLoginWall) {
+      return WebChipLiveInfo(
+        url: uri.toString(),
+        title: projectPath,
+        subtitle: 'Private GitLab resource',
+        statusLabel: 'Sign in needed',
+        statusTone: WebChipLiveTone.warn,
+        requiresSignIn: true,
+        fetchedAt: DateTime.now(),
+        providerId: id,
+      );
+    }
+    if (!fetched.isOk || !fetched.body.trim().startsWith('{')) return null;
+    final json = jsonDecode(fetched.body);
+    if (json is! Map<String, Object?>) return null;
+
+    if (kind == 'mr') {
+      final state = (json['state'] as String?)?.toLowerCase() ?? 'opened';
+      final draft = json['draft'] == true || json['work_in_progress'] == true;
+      final statusLabel = state == 'merged'
+          ? 'Merged'
+          : (draft ? 'Draft' : (state == 'closed' ? 'Closed' : 'Open'));
+      final tone = state == 'merged'
+          ? WebChipLiveTone.info
+          : (state == 'opened' ? WebChipLiveTone.ok : WebChipLiveTone.danger);
+      final author = json['author'] is Map<String, Object?>
+          ? (json['author']! as Map<String, Object?>)['username'] as String?
+          : null;
+      final sourceBranch = json['source_branch'] as String?;
+      final targetBranch = json['target_branch'] as String?;
+      final pipelineStatus = json['head_pipeline'] is Map<String, Object?>
+          ? (json['head_pipeline']! as Map<String, Object?>)['status'] as String?
+          : null;
+      return WebChipLiveInfo(
+        url: uri.toString(),
+        title: (json['title'] as String?) ?? '$projectPath!$iid',
+        subtitle: '$projectPath · MR !$iid',
+        statusLabel: statusLabel,
+        statusTone: tone,
+        author: author != null ? '@$author' : null,
+        excerpt: _cleanSnippet(json['description'] as String?),
+        metrics: <WebChipMetric>[
+          if (sourceBranch != null && targetBranch != null)
+            WebChipMetric(label: 'Branch', value: '$sourceBranch → $targetBranch'),
+          if (pipelineStatus != null)
+            WebChipMetric(label: 'Pipeline', value: pipelineStatus),
+        ],
+        authenticated: fetched.usedAuthCookies,
+        authSourceLabel: fetched.authSourceLabel ?? 'GitLab API',
+        fetchedAt: DateTime.now(),
+        providerId: id,
+      );
+    }
+
+    if (kind == 'issue') {
+      final state = (json['state'] as String?)?.toLowerCase() ?? 'opened';
+      return WebChipLiveInfo(
+        url: uri.toString(),
+        title: (json['title'] as String?) ?? '$projectPath#$iid',
+        subtitle: '$projectPath · Issue #$iid',
+        statusLabel: state == 'opened' ? 'Open' : 'Closed',
+        statusTone: state == 'opened' ? WebChipLiveTone.ok : WebChipLiveTone.info,
+        excerpt: _cleanSnippet(json['description'] as String?),
+        authenticated: fetched.usedAuthCookies,
+        authSourceLabel: fetched.authSourceLabel ?? 'GitLab API',
+        fetchedAt: DateTime.now(),
+        providerId: id,
+      );
+    }
+
+    final stars = (json['star_count'] as num?)?.toInt();
+    return WebChipLiveInfo(
+      url: uri.toString(),
+      title: (json['path_with_namespace'] as String?) ?? projectPath,
+      subtitle: 'GitLab Project',
+      statusLabel: (json['visibility'] as String?) ?? 'Project',
+      statusTone: WebChipLiveTone.ok,
+      excerpt: _cleanSnippet(json['description'] as String?),
+      metrics: <WebChipMetric>[
+        if (stars != null) WebChipMetric(label: 'Stars', value: _formatCount(stars)),
+      ],
+      authenticated: fetched.usedAuthCookies,
+      authSourceLabel: fetched.authSourceLabel ?? 'GitLab API',
+      fetchedAt: DateTime.now(),
+      providerId: id,
+    );
+  }
+}
+
+/// Live metadata enricher for PyPI Python packages.
+final class PyPiLiveChipEnricher extends WebChipLiveEnricherPlugin {
+  const PyPiLiveChipEnricher();
+  @override
+  String get id => 'pypi_live';
+  @override
+  int get priority => 80;
+  @override
+  bool canEnrich(Uri uri) =>
+      uri.host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '') == 'pypi.org' &&
+      uri.pathSegments.length >= 2 &&
+      uri.pathSegments[0] == 'project';
+
+  @override
+  Future<WebChipLiveInfo?> enrich(Uri uri, WebChipLiveContext context) async {
+    final pkg = uri.pathSegments[1];
+    final fetched = await context.browserService.fetchWithSession(
+      Uri.parse('https://pypi.org/pypi/${Uri.encodeComponent(pkg)}/json'),
+    );
+    if (!fetched.isOk) return null;
+    final decoded = jsonDecode(fetched.body);
+    if (decoded is! Map<String, Object?>) return null;
+    final info = decoded['info'] is Map<String, Object?>
+        ? decoded['info']! as Map<String, Object?>
+        : null;
+    if (info == null) return null;
+    final version = info['version'] as String?;
+    final requiresPython = info['requires_python'] as String?;
+    return WebChipLiveInfo(
+      url: uri.toString(),
+      title: (info['name'] as String?) ?? pkg,
+      subtitle: 'PyPI package',
+      statusLabel: version != null ? 'v$version' : 'PyPI',
+      statusTone: WebChipLiveTone.ok,
+      excerpt: _cleanSnippet(info['summary'] as String?),
+      metrics: <WebChipMetric>[
+        if (version != null) WebChipMetric(label: 'Latest', value: version),
+        if (requiresPython != null && requiresPython.isNotEmpty)
+          WebChipMetric(label: 'Python', value: requiresPython),
+      ],
+      authSourceLabel: 'PyPI API',
+      fetchedAt: DateTime.now(),
+      providerId: id,
+    );
+  }
+}
+
+/// Live metadata enricher for crates.io Rust crates.
+final class CratesIoLiveChipEnricher extends WebChipLiveEnricherPlugin {
+  const CratesIoLiveChipEnricher();
+  @override
+  String get id => 'crates_io_live';
+  @override
+  int get priority => 80;
+  @override
+  bool canEnrich(Uri uri) =>
+      uri.host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '') == 'crates.io' &&
+      uri.pathSegments.length >= 2 &&
+      uri.pathSegments[0] == 'crates';
+
+  @override
+  Future<WebChipLiveInfo?> enrich(Uri uri, WebChipLiveContext context) async {
+    final name = uri.pathSegments[1];
+    final fetched = await context.browserService.fetchWithSession(
+      Uri.parse('https://crates.io/api/v1/crates/${Uri.encodeComponent(name)}'),
+    );
+    if (!fetched.isOk) return null;
+    final decoded = jsonDecode(fetched.body);
+    if (decoded is! Map<String, Object?>) return null;
+    final crate = decoded['crate'] is Map<String, Object?>
+        ? decoded['crate']! as Map<String, Object?>
+        : null;
+    if (crate == null) return null;
+    final version = crate['newest_version'] as String?;
+    final downloads = (crate['downloads'] as num?)?.toInt();
+    return WebChipLiveInfo(
+      url: uri.toString(),
+      title: (crate['name'] as String?) ?? name,
+      subtitle: 'Rust crate',
+      statusLabel: version != null ? 'v$version' : 'Crate',
+      statusTone: WebChipLiveTone.ok,
+      excerpt: _cleanSnippet(crate['description'] as String?),
+      metrics: <WebChipMetric>[
+        if (version != null) WebChipMetric(label: 'Latest', value: version),
+        if (downloads != null)
+          WebChipMetric(label: 'Downloads', value: _formatCount(downloads)),
+      ],
+      authSourceLabel: 'crates.io API',
+      fetchedAt: DateTime.now(),
+      providerId: id,
+    );
+  }
+}
+
+/// Live metadata enricher for Hugging Face Models & Datasets.
+final class HuggingFaceLiveChipEnricher extends WebChipLiveEnricherPlugin {
+  const HuggingFaceLiveChipEnricher();
+  @override
+  String get id => 'huggingface_live';
+  @override
+  int get priority => 80;
+  @override
+  bool canEnrich(Uri uri) {
+    final host = uri.host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '');
+    return (host == 'huggingface.co' || host == 'hf.co') &&
+        uri.pathSegments.length >= 2;
+  }
+
+  @override
+  Future<WebChipLiveInfo?> enrich(Uri uri, WebChipLiveContext context) async {
+    final segs = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    final isDataset = segs[0] == 'datasets' && segs.length >= 3;
+    final isSpace = segs[0] == 'spaces' && segs.length >= 3;
+    if (isSpace) return null;
+    final repoId = isDataset ? '${segs[1]}/${segs[2]}' : '${segs[0]}/${segs[1]}';
+    final kind = isDataset ? 'datasets' : 'models';
+    final fetched = await context.browserService.fetchWithSession(
+      Uri.parse('https://huggingface.co/api/$kind/$repoId'),
+    );
+    if (!fetched.isOk) return null;
+    final json = jsonDecode(fetched.body);
+    if (json is! Map<String, Object?>) return null;
+    final downloads = (json['downloads'] as num?)?.toInt();
+    final likes = (json['likes'] as num?)?.toInt();
+    final task = json['pipeline_tag'] as String?;
+    return WebChipLiveInfo(
+      url: uri.toString(),
+      title: repoId,
+      subtitle: isDataset ? 'Hugging Face Dataset' : 'Hugging Face Model',
+      statusLabel: task ?? (isDataset ? 'Dataset' : 'Model'),
+      statusTone: WebChipLiveTone.info,
+      metrics: <WebChipMetric>[
+        if (downloads != null)
+          WebChipMetric(label: 'Downloads', value: _formatCount(downloads)),
+        if (likes != null) WebChipMetric(label: 'Likes', value: _formatCount(likes)),
+      ],
+      authenticated: fetched.usedAuthCookies,
+      authSourceLabel: fetched.authSourceLabel ?? 'Hugging Face API',
+      fetchedAt: DateTime.now(),
+      providerId: id,
+    );
+  }
+}
+
+/// Live metadata enricher for Wikipedia articles via REST summary endpoint.
+final class WikipediaLiveChipEnricher extends WebChipLiveEnricherPlugin {
+  const WikipediaLiveChipEnricher();
+  @override
+  String get id => 'wikipedia_live';
+  @override
+  int get priority => 80;
+  @override
+  bool canEnrich(Uri uri) =>
+      uri.host.toLowerCase().endsWith('.wikipedia.org') &&
+      uri.pathSegments.length >= 2 &&
+      uri.pathSegments[0] == 'wiki';
+
+  @override
+  Future<WebChipLiveInfo?> enrich(Uri uri, WebChipLiveContext context) async {
+    final slug = uri.pathSegments[1];
+    final fetched = await context.browserService.fetchWithSession(
+      Uri.parse('https://${uri.host}/api/rest_v1/page/summary/$slug'),
+    );
+    if (!fetched.isOk) return null;
+    final json = jsonDecode(fetched.body);
+    if (json is! Map<String, Object?>) return null;
+    return WebChipLiveInfo(
+      url: uri.toString(),
+      title: (json['title'] as String?) ?? slug.replaceAll('_', ' '),
+      subtitle: (json['description'] as String?) ?? 'Wikipedia',
+      statusLabel: 'Wiki',
+      statusTone: WebChipLiveTone.info,
+      excerpt: _cleanSnippet(json['extract'] as String?),
+      authSourceLabel: 'Wikipedia API',
+      fetchedAt: DateTime.now(),
+      providerId: id,
+    );
+  }
+}
+
+/// Live metadata enricher for Hacker News items via Firebase HN API.
+final class HackerNewsLiveChipEnricher extends WebChipLiveEnricherPlugin {
+  const HackerNewsLiveChipEnricher();
+  @override
+  String get id => 'hackernews_live';
+  @override
+  int get priority => 80;
+  @override
+  bool canEnrich(Uri uri) =>
+      uri.host.toLowerCase() == 'news.ycombinator.com' &&
+      uri.queryParameters['id'] != null;
+
+  @override
+  Future<WebChipLiveInfo?> enrich(Uri uri, WebChipLiveContext context) async {
+    final itemId = uri.queryParameters['id']!;
+    if (!RegExp(r'^\d+$').hasMatch(itemId)) return null;
+    final fetched = await context.browserService.fetchWithSession(
+      Uri.parse('https://hacker-news.firebaseio.com/v0/item/$itemId.json'),
+    );
+    if (!fetched.isOk) return null;
+    final json = jsonDecode(fetched.body);
+    if (json is! Map<String, Object?>) return null;
+    final score = (json['score'] as num?)?.toInt();
+    final descendants = (json['descendants'] as num?)?.toInt();
+    final by = json['by'] as String?;
+    return WebChipLiveInfo(
+      url: uri.toString(),
+      title: (json['title'] as String?) ?? 'HN #$itemId',
+      subtitle: 'Hacker News · #$itemId',
+      statusLabel: score != null ? '$score pts' : 'HN',
+      statusTone: WebChipLiveTone.info,
+      author: by != null ? '@$by' : null,
+      metrics: <WebChipMetric>[
+        if (score != null) WebChipMetric(label: 'Points', value: '$score'),
+        if (descendants != null)
+          WebChipMetric(label: 'Comments', value: '$descendants'),
+      ],
+      authSourceLabel: 'HN API',
+      fetchedAt: DateTime.now(),
       providerId: id,
     );
   }
