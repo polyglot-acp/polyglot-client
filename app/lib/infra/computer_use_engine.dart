@@ -1109,13 +1109,36 @@ final class ComputerUseEngine {
     }
 
     if (_platform == 'macos') {
-      final escaped = text.replaceAll(r'\', r'\\').replaceAll('"', r'\"');
+      final isPurePrintableAscii = RegExp(r'^[\x20-\x7E]+$').hasMatch(text);
+      final script = isPurePrintableAscii
+          ? '''
+on run argv
+  tell application "System Events" to keystroke (item 1 of argv)
+end run
+'''
+          : '''
+on run argv
+  set txt to item 1 of argv
+  set hadClip to false
+  set prevClip to ""
+  try
+    set prevClip to (the clipboard as «class utf8»)
+    set hadClip to true
+  end try
+  set the clipboard to txt
+  delay 0.03
+  tell application "System Events" to keystroke "v" using command down
+  delay 0.12
+  if hadClip then
+    try
+      set the clipboard to prevClip
+    end try
+  end if
+end run
+''';
       final out = await _runner.run(
         '/usr/bin/osascript',
-        <String>[
-          '-e',
-          'tell application "System Events" to keystroke "$escaped"',
-        ],
+        <String>['-e', script, '--', text],
         timeout: const Duration(seconds: 6),
       );
       return ComputerUseActionResult(

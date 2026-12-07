@@ -42,6 +42,10 @@ final class AppPaths {
   /// diagnostic exports.
   String get computerUseDirPath => p.join(appDataDir, 'computer_use');
 
+  /// Discovery metadata file (`0600` on POSIX) written while the loopback
+  /// Local Control API server is running (`{host, port, baseUrl, mcpUrl, token}`).
+  String get localApiDiscoveryFilePath => p.join(appDataDir, 'api.json');
+
   /// Ensures [appDataDir] exists on disk.
   Future<Directory> ensureAppDataDir() =>
       Directory(appDataDir).create(recursive: true);

@@ -17,6 +17,7 @@ import '../infra/platform_browser.dart';
 import '../infra/polyglot_browser_mcp_server.dart';
 import '../infra/polyglot_cu_mcp_server.dart';
 import '../infra/polyglot_db.dart';
+import '../infra/polyglot_local_api_server.dart';
 import '../infra/polyglot_plan_mcp_server.dart';
 import '../infra/process_runner.dart';
 import '../services/skills_registry.dart';
@@ -70,6 +71,8 @@ final class SessionController extends ChangeNotifier {
     this.extraBrowserMcpConfigs,
     this.computerUseMcpServer,
     this.shouldAttachComputerUseMcp,
+    this.localApiServer,
+    this.shouldAttachLocalApiMcp,
     this.shouldPersistQueue,
     this.defaultSkillsRegistry,
     AgentCapabilityProfile? cachedCapabilities,
@@ -112,6 +115,8 @@ final class SessionController extends ChangeNotifier {
     this.extraBrowserMcpConfigs,
     this.computerUseMcpServer,
     this.shouldAttachComputerUseMcp,
+    this.localApiServer,
+    this.shouldAttachLocalApiMcp,
     this.shouldPersistQueue,
     this.defaultSkillsRegistry,
     DateTime Function()? clock,
@@ -153,6 +158,8 @@ final class SessionController extends ChangeNotifier {
   final Future<List<Map<String, Object?>>> Function()? extraBrowserMcpConfigs;
   final PolyglotComputerUseMcpServer? computerUseMcpServer;
   final bool Function()? shouldAttachComputerUseMcp;
+  final PolyglotLocalApiServer? localApiServer;
+  final bool Function()? shouldAttachLocalApiMcp;
   final bool Function()? shouldPersistQueue;
   final SkillsRegistry? defaultSkillsRegistry;
   final AgentStateEventBus _eventBus;
@@ -773,6 +780,18 @@ final class SessionController extends ChangeNotifier {
         if (cfg != null) sessionMcpServers.add(cfg);
       } catch (error) {
         debugPrint('PolyglotComputerUseMcpServer setup skipped: $error');
+      }
+    }
+    final appApiMcp = localApiServer;
+    if (appApiMcp != null &&
+        canAttachHttpMcp &&
+        (shouldAttachLocalApiMcp?.call() ?? true)) {
+      try {
+        await appApiMcp.ensureStarted();
+        final cfg = appApiMcp.mcpServerConfig();
+        if (cfg != null) sessionMcpServers.add(cfg);
+      } catch (error) {
+        debugPrint('PolyglotLocalApiServer MCP setup skipped: $error');
       }
     }
     final signature = jsonEncode(sessionMcpServers);
@@ -2706,6 +2725,43 @@ final class SessionController extends ChangeNotifier {
     database?.setSessionPinned(_state.id, pinned);
   }
 
+  /// Renames this session's display title in memory & SQLite.
+  void rename(String title) {
+    if (_disposed) return;
+    final trimmed = title.trim();
+    final now = _clock();
+    _updateState(
+      _state.copyWith(
+        title: trimmed.isEmpty ? null : trimmed,
+        clearTitle: trimmed.isEmpty,
+        updatedAt: now,
+      ),
+      persist: false,
+    );
+    database?.setSessionTitle(
+      _state.id,
+      trimmed,
+      updatedAtMs: now.millisecondsSinceEpoch,
+    );
+  }
+
+  /// Associates this session with [workspacePath] (empty string clears folder).
+  void setWorkspacePath(String workspacePath) {
+    if (_disposed) return;
+    final normalized = workspacePath.trim();
+    if (_state.workspacePath == normalized) return;
+    final now = _clock();
+    _updateState(
+      _state.copyWith(workspacePath: normalized, updatedAt: now),
+      persist: false,
+    );
+    database?.setSessionWorkspacePath(
+      _state.id,
+      normalized,
+      updatedAtMs: now.millisecondsSinceEpoch,
+    );
+  }
+
   Future<void> _applyPreferredDefaults() async {
     final prefModel = _preferredModelId;
     if (prefModel != null && prefModel.isNotEmpty) {
@@ -2956,6 +3012,8 @@ final class SessionManager extends ChangeNotifier {
     this.extraBrowserMcpConfigs,
     this.computerUseMcpServer,
     this.shouldAttachComputerUseMcp,
+    this.localApiServer,
+    this.shouldAttachLocalApiMcp,
     this.shouldPersistQueue,
     this.defaultSkillsRegistry,
     AgentConnectionFactory? connectionFactory,
@@ -2987,6 +3045,8 @@ final class SessionManager extends ChangeNotifier {
   final Future<List<Map<String, Object?>>> Function()? extraBrowserMcpConfigs;
   final PolyglotComputerUseMcpServer? computerUseMcpServer;
   final bool Function()? shouldAttachComputerUseMcp;
+  final PolyglotLocalApiServer? localApiServer;
+  final bool Function()? shouldAttachLocalApiMcp;
   final bool Function()? shouldPersistQueue;
   final SkillsRegistry? defaultSkillsRegistry;
   final AgentConnectionFactory _connectionFactory;
@@ -3054,6 +3114,8 @@ final class SessionManager extends ChangeNotifier {
         extraBrowserMcpConfigs: extraBrowserMcpConfigs,
         computerUseMcpServer: computerUseMcpServer,
         shouldAttachComputerUseMcp: shouldAttachComputerUseMcp,
+        localApiServer: localApiServer,
+        shouldAttachLocalApiMcp: shouldAttachLocalApiMcp,
         shouldPersistQueue: shouldPersistQueue,
         defaultSkillsRegistry: defaultSkillsRegistry,
         clock: _clock,
@@ -3064,7 +3126,7 @@ final class SessionManager extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Creates and selects a new session for [profile] in [workspacePath].
+  /// Creates and optionally selects a new session for [profile] in [workspacePath].
   SessionController createSession({
     required AgentProfile profile,
     required String workspacePath,
@@ -3075,6 +3137,7 @@ final class SessionManager extends ChangeNotifier {
     String? preferredModeId,
     String? initialTitle,
     String? parentSessionId,
+    bool select = true,
     ValueChanged<PermissionRequest>? onPermissionRequested,
   }) {
     final nowMs = _clock().millisecondsSinceEpoch;
@@ -3103,13 +3166,17 @@ final class SessionManager extends ChangeNotifier {
       extraBrowserMcpConfigs: extraBrowserMcpConfigs,
       computerUseMcpServer: computerUseMcpServer,
       shouldAttachComputerUseMcp: shouldAttachComputerUseMcp,
+      localApiServer: localApiServer,
+      shouldAttachLocalApiMcp: shouldAttachLocalApiMcp,
       shouldPersistQueue: shouldPersistQueue,
       defaultSkillsRegistry: defaultSkillsRegistry,
       clock: _clock,
     );
     _sessions.insert(0, controller);
     _sortSessions();
-    _activeSessionId = id;
+    if (select) {
+      _activeSessionId = id;
+    }
     database?.saveSession(controller.state);
     notifyListeners();
     return controller;
@@ -3262,14 +3329,49 @@ final class SessionManager extends ChangeNotifier {
     return '$prefix$before$kSearchHighlightStart$matched$kSearchHighlightEnd$after$suffix';
   }
 
+  /// Finds an open or cold-restored [SessionController] by [sessionId].
+  SessionController? sessionById(String sessionId) {
+    for (final session in _sessions) {
+      if (session.state.id == sessionId) return session;
+    }
+    return null;
+  }
+
   /// Toggles the pinned status of [sessionId] and re-sorts the sidebar list.
   void togglePinSession(String sessionId) {
-    final idx = _sessions.indexWhere((s) => s.state.id == sessionId);
-    if (idx < 0) return;
-    final session = _sessions[idx];
-    session.setPinned(!session.state.pinned);
+    final session = sessionById(sessionId);
+    if (session == null) return;
+    setSessionPinned(sessionId, !session.state.pinned);
+  }
+
+  /// Explicitly sets the pinned status of [sessionId] and re-sorts the sidebar.
+  bool setSessionPinned(String sessionId, bool pinned) {
+    final session = sessionById(sessionId);
+    if (session == null) return false;
+    session.setPinned(pinned);
     _sortSessions();
     notifyListeners();
+    return true;
+  }
+
+  /// Updates the display title of [sessionId].
+  bool renameSession(String sessionId, String title) {
+    final session = sessionById(sessionId);
+    if (session == null) return false;
+    session.rename(title);
+    _sortSessions();
+    notifyListeners();
+    return true;
+  }
+
+  /// Moves [sessionId] to [workspacePath] (empty string makes it folderless).
+  bool moveSessionToWorkspace(String sessionId, String workspacePath) {
+    final session = sessionById(sessionId);
+    if (session == null) return false;
+    session.setWorkspacePath(workspacePath);
+    _sortSessions();
+    notifyListeners();
+    return true;
   }
 
   /// Switches the active session by [sessionId].

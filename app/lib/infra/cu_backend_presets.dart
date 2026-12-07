@@ -839,11 +839,21 @@ final class ComputerUseToolMapper {
     final args = <String, Object?>{};
     // Peekaboo's `image` tool saves to a temporary file unless `format: "data"`
     // is explicitly requested, which returns an inline MCP image block.
+    // Request logical 1x scaling capped at 1440px when supported so inline
+    // captures stay compact instead of overflowing client inline limits.
     if (props.contains('format')) {
       final formatEnum = _schemaPropEnum(tool, 'format');
       if (formatEnum.contains('data') ||
           (backendId == ComputerUseBackendId.peekaboo && formatEnum.isEmpty)) {
         args['format'] = 'data';
+        if (backendId == ComputerUseBackendId.peekaboo) {
+          if (props.contains('scale')) {
+            args['scale'] = 'logical';
+          }
+          if (props.contains('max_dimension')) {
+            args['max_dimension'] = 1440;
+          }
+        }
       }
     }
     final hasExactWindowId = windowId != null && props.contains('window_id');
@@ -946,6 +956,13 @@ final class ComputerUseToolMapper {
     if (x != null && y != null) {
       if (props.contains('coords') && !props.contains('x')) {
         args['coords'] = '$x,$y';
+        // Peekaboo 4.9+ requires either a fresh exact-window snapshot or
+        // `foreground: true` for raw global-point coordinate clicks.
+        if (backendId == ComputerUseBackendId.peekaboo &&
+            !hasElement &&
+            props.contains('foreground')) {
+          args['foreground'] = true;
+        }
       } else {
         args['x'] = x;
         args['y'] = y;

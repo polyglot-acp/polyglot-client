@@ -972,6 +972,43 @@ INNER JOIN (
     );
   }
 
+  /// Updates the display title for [sessionId] and refreshes its FTS5 title row.
+  void setSessionTitle(String sessionId, String title, {int? updatedAtMs}) {
+    if (_closed) return;
+    final trimmed = title.trim();
+    final nowMs = updatedAtMs ?? DateTime.now().millisecondsSinceEpoch;
+    _db.execute(
+      'UPDATE sessions SET title = ?, updated_at_ms = ? WHERE id = ?;',
+      [trimmed.isEmpty ? null : trimmed, nowMs, sessionId],
+    );
+    if (_fts5Available) {
+      _db.execute(
+        "DELETE FROM transcript_search_fts WHERE session_id = ? AND entry_kind = 'title';",
+        [sessionId],
+      );
+      if (trimmed.isNotEmpty) {
+        _db.execute(
+          "INSERT INTO transcript_search_fts (session_id, entry_id, entry_kind, content) VALUES (?, '', 'title', ?);",
+          [sessionId, trimmed],
+        );
+      }
+    }
+  }
+
+  /// Updates the workspace directory path for [sessionId].
+  void setSessionWorkspacePath(
+    String sessionId,
+    String workspacePath, {
+    int? updatedAtMs,
+  }) {
+    if (_closed) return;
+    final nowMs = updatedAtMs ?? DateTime.now().millisecondsSinceEpoch;
+    _db.execute(
+      'UPDATE sessions SET workspace_path = ?, updated_at_ms = ? WHERE id = ?;',
+      [workspacePath, nowMs, sessionId],
+    );
+  }
+
   /// Permanently removes [sessionId] and its cascaded transcript entries.
   void deleteSession(String sessionId) {
     if (_closed) return;

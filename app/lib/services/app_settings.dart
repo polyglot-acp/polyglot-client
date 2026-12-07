@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 
 import '../infra/cu_backend_presets.dart';
 import '../infra/json_store.dart';
@@ -417,6 +418,89 @@ final class WebChipCustomRuleConfig {
 }
 
 /// Immutable user settings persisted locally as JSON.
+/// A persistent project directory shown in Polyglot's sidebar `Projects`
+/// section and managed via both the UI and Polyglot's Local Control API.
+final class ProjectFolder {
+  const ProjectFolder({
+    required this.id,
+    required this.path,
+    this.name,
+    this.pinned = false,
+    this.createdAtMs = 0,
+  });
+
+  factory ProjectFolder.fromJson(Map<String, Object?> json) {
+    final rawPath = json['path'];
+    final normalizedPath = rawPath is String && rawPath.trim().isNotEmpty
+        ? p.normalize(rawPath.trim())
+        : '';
+    final rawId = json['id'];
+    final id = rawId is String && rawId.trim().isNotEmpty
+        ? rawId.trim()
+        : normalizedPath;
+    final rawName = json['name'];
+    final name = rawName is String && rawName.trim().isNotEmpty
+        ? rawName.trim()
+        : null;
+    final rawPinned = json['pinned'];
+    final rawCreated = json['createdAtMs'];
+    return ProjectFolder(
+      id: id,
+      path: normalizedPath,
+      name: name,
+      pinned: rawPinned is bool ? rawPinned : false,
+      createdAtMs: rawCreated is num ? rawCreated.toInt() : 0,
+    );
+  }
+
+  /// Stable identifier for this project entry.
+  final String id;
+
+  /// Normalized absolute path to the project directory on disk.
+  final String path;
+
+  /// Optional custom display name overriding the folder basename.
+  final String? name;
+
+  /// Whether this project folder is pinned to the top of the `Projects` list.
+  final bool pinned;
+
+  /// Creation timestamp in milliseconds since Unix epoch.
+  final int createdAtMs;
+
+  /// User-visible label: custom [name] when set, otherwise the directory basename.
+  String get displayName {
+    final custom = name?.trim();
+    if (custom != null && custom.isNotEmpty) return custom;
+    final normalized = p.normalize(path);
+    final base = p.basename(normalized);
+    return base.isNotEmpty ? base : normalized;
+  }
+
+  ProjectFolder copyWith({
+    String? id,
+    String? path,
+    String? name,
+    bool clearName = false,
+    bool? pinned,
+    int? createdAtMs,
+  }) => ProjectFolder(
+    id: id ?? this.id,
+    path: path ?? this.path,
+    name: clearName ? null : (name ?? this.name),
+    pinned: pinned ?? this.pinned,
+    createdAtMs: createdAtMs ?? this.createdAtMs,
+  );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'path': path,
+    'name': ?name,
+    'pinned': pinned,
+    'createdAtMs': createdAtMs,
+  };
+}
+
 final class AppSettings {
   const AppSettings({
     this.agentExecutablePaths = const {},
@@ -424,6 +508,8 @@ final class AppSettings {
     this.accentColorId = defaultAccentColorId,
     this.themePreference = ThemePreference.system,
     this.recentWorkspaces = const [],
+    this.projectFolders = const [],
+    this.localApiEnabled = true,
     this.hasCompletedFirstRun = false,
     this.preferredModelId,
     this.preferredThoughtLevel,
@@ -529,6 +615,21 @@ final class AppSettings {
               .toList(growable: false)
         : const <String>[];
 
+    final parsedProjects = <ProjectFolder>[];
+    final seenProjectPaths = <String>{};
+    final rawProjects = json['projectFolders'];
+    if (rawProjects is List<Object?>) {
+      for (final item in rawProjects) {
+        if (item is! Map<Object?, Object?>) continue;
+        final folder = ProjectFolder.fromJson(item.cast<String, Object?>());
+        if (folder.path.isEmpty) continue;
+        final dedupKey = folder.path.toLowerCase();
+        if (!seenProjectPaths.add(dedupKey)) continue;
+        parsedProjects.add(folder);
+      }
+    }
+    final rawLocalApiEnabled = json['localApiEnabled'];
+
     final defaultWs = json['defaultWorkspace'];
     final accent = json['accentColorId'];
     final theme = json['themePreference'];
@@ -586,6 +687,8 @@ final class AppSettings {
           : defaultAccentColorId,
       themePreference: ThemePreference.fromWire(theme is String ? theme : null),
       recentWorkspaces: List<String>.unmodifiable(recents),
+      projectFolders: List<ProjectFolder>.unmodifiable(parsedProjects),
+      localApiEnabled: rawLocalApiEnabled is bool ? rawLocalApiEnabled : true,
       hasCompletedFirstRun: firstRun is bool ? firstRun : false,
       preferredModelId: prefModel is String && prefModel.trim().isNotEmpty
           ? prefModel.trim()
@@ -844,6 +947,13 @@ final class AppSettings {
 
   /// Most-recently-used workspace paths (most recent first).
   final List<String> recentWorkspaces;
+
+  /// Persistent project folders shown in the sidebar `Projects` list.
+  final List<ProjectFolder> projectFolders;
+
+  /// Whether Polyglot's loopback Local Control API (`127.0.0.1` REST + MCP)
+  /// is enabled.
+  final bool localApiEnabled;
 
   /// Whether the first-run Agents card has been dismissed/completed.
   final bool hasCompletedFirstRun;
@@ -1111,6 +1221,8 @@ final class AppSettings {
     String? accentColorId,
     ThemePreference? themePreference,
     List<String>? recentWorkspaces,
+    List<ProjectFolder>? projectFolders,
+    bool? localApiEnabled,
     bool? hasCompletedFirstRun,
     String? preferredModelId,
     String? preferredThoughtLevel,
@@ -1190,6 +1302,8 @@ final class AppSettings {
     accentColorId: accentColorId ?? this.accentColorId,
     themePreference: themePreference ?? this.themePreference,
     recentWorkspaces: recentWorkspaces ?? this.recentWorkspaces,
+    projectFolders: projectFolders ?? this.projectFolders,
+    localApiEnabled: localApiEnabled ?? this.localApiEnabled,
     hasCompletedFirstRun: hasCompletedFirstRun ?? this.hasCompletedFirstRun,
     preferredModelId: preferredModelId ?? this.preferredModelId,
     preferredThoughtLevel: preferredThoughtLevel ?? this.preferredThoughtLevel,
@@ -1304,6 +1418,10 @@ final class AppSettings {
     'accentColorId': accentColorId,
     'themePreference': themePreference.wireValue,
     'recentWorkspaces': recentWorkspaces,
+    'projectFolders': projectFolders
+        .map((folder) => folder.toJson())
+        .toList(growable: false),
+    'localApiEnabled': localApiEnabled,
     'hasCompletedFirstRun': hasCompletedFirstRun,
     'preferredModelId': ?preferredModelId,
     'preferredThoughtLevel': ?preferredThoughtLevel,
@@ -1883,6 +2001,15 @@ final class SettingsService extends ChangeNotifier {
       computerUseBlockedApps: List<String>.unmodifiable(
         apps.map((a) => a.trim()).where((a) => a.isNotEmpty),
       ),
+    ),
+  );
+
+  Future<void> setLocalApiEnabled(bool enabled) =>
+      update((current) => current.copyWith(localApiEnabled: enabled));
+
+  Future<void> setProjectFolders(List<ProjectFolder> folders) => update(
+    (current) => current.copyWith(
+      projectFolders: List<ProjectFolder>.unmodifiable(folders),
     ),
   );
 }

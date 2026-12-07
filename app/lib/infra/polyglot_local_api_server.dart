@@ -1,0 +1,1008 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+
+/// Structured response returned by [PolyglotLocalApiDelegate] methods and
+/// translated into either HTTP+JSON REST responses or MCP tool results.
+final class LocalApiResponse {
+  const LocalApiResponse({
+    required this.statusCode,
+    required this.body,
+  });
+
+  const LocalApiResponse.ok(Map<String, Object?> payload)
+    : statusCode = HttpStatus.ok,
+      body = payload;
+
+  const LocalApiResponse.created(Map<String, Object?> payload)
+    : statusCode = HttpStatus.created,
+      body = payload;
+
+  factory LocalApiResponse.error(int statusCode, String message) =>
+      LocalApiResponse(
+        statusCode: statusCode,
+        body: <String, Object?>{'ok': false, 'error': message},
+      );
+
+  final int statusCode;
+  final Map<String, Object?> body;
+
+  bool get isSuccess => statusCode >= 200 && statusCode < 300;
+}
+
+/// Service-layer bridge implemented by `PolyglotLocalApiService` so the
+/// loopback server never imports Services, Session, or UI layers (ADR 0003).
+abstract interface class PolyglotLocalApiDelegate {
+  String get appVersion;
+
+  Future<LocalApiResponse> listFolders();
+
+  Future<LocalApiResponse> addFolder({
+    required String path,
+    String? name,
+    bool createIfMissing = false,
+    bool selectActive = false,
+    bool pinned = false,
+  });
+
+  Future<LocalApiResponse> updateFolder({
+    required String idOrPath,
+    String? name,
+    bool clearName = false,
+    bool? pinned,
+  });
+
+  Future<LocalApiResponse> removeFolder({required String idOrPath});
+
+  Future<LocalApiResponse> listSessions({
+    String? folderPath,
+    bool? pinned,
+    int? limit,
+  });
+
+  Future<LocalApiResponse> getSession({required String sessionId});
+
+  Future<LocalApiResponse> createSession({
+    String? folderPath,
+    String? agentId,
+    String? title,
+    bool select = true,
+    bool createFolderIfMissing = false,
+  });
+
+  Future<LocalApiResponse> updateSession({
+    required String sessionId,
+    String? title,
+    bool? pinned,
+    String? folderPath,
+    bool? select,
+  });
+
+  Future<LocalApiResponse> deleteSession({required String sessionId});
+}
+
+/// Unified local loopback control server (`127.0.0.1:0`) exposing:
+/// 1. Authenticated HTTP+JSON REST endpoints (`/v1/health`, `/v1/folders`,
+///    `/v1/sessions`) discoverable by external scripts and agents via a
+///    user-only (`0600`) `api.json` file in Polyglot's app data directory.
+/// 2. Streamable HTTP MCP endpoint (`/mcp`, server name `polyglot_app`)
+///    attached directly to ACP sessions running inside Polyglot.
+///
+/// Security:
+/// - Listens strictly on `127.0.0.1` (ephemeral loopback port, never exposed).
+/// - Requires a per-launch cryptographically random Bearer token on every
+///   REST and MCP request (constant-time token check).
+/// - Writes discovery metadata atomically with `0600` POSIX permissions and
+///   removes it on shutdown.
+final class PolyglotLocalApiServer {
+  PolyglotLocalApiServer({
+    required this.delegate,
+    this.discoveryFilePath,
+  });
+
+  static const String mcpServerName = 'polyglot_app';
+
+  final PolyglotLocalApiDelegate delegate;
+
+  /// Optional path where `{version, pid, host, port, baseUrl, mcpUrl, token}`
+  /// is written while the server is running (e.g. `AppPaths.localApiDiscoveryFilePath`).
+  final String? discoveryFilePath;
+
+  HttpServer? _server;
+  String? _authToken;
+  Future<void>? _starting;
+  bool _closed = false;
+  bool _wroteDiscoveryFile = false;
+
+  bool get isRunning => _server != null && !_closed;
+  int? get port => _server?.port;
+  String? get authToken => _authToken;
+
+  String? get baseUrl {
+    final p = _server?.port;
+    return (p != null && !_closed) ? 'http://127.0.0.1:$p' : null;
+  }
+
+  /// ACP `mcpServers` entry for `session/new` / `session/resume`.
+  Map<String, Object?>? mcpServerConfig() {
+    final server = _server;
+    final token = _authToken;
+    if (server == null || token == null || _closed) return null;
+    return <String, Object?>{
+      'type': 'http',
+      'name': mcpServerName,
+      'url': 'http://127.0.0.1:${server.port}/mcp',
+      'headers': <Map<String, Object?>>[
+        <String, Object?>{'name': 'Authorization', 'value': 'Bearer $token'},
+      ],
+    };
+  }
+
+  /// Lazily binds `127.0.0.1:0`, writes `api.json` (if configured), and starts
+  /// serving REST and MCP requests.
+  Future<void> ensureStarted() {
+    if (_closed) return Future<void>.value();
+    if (_server != null) return Future<void>.value();
+    return _starting ??= _start();
+  }
+
+  Future<void> _start() async {
+    try {
+      final rng = Random.secure();
+      final bytes = List<int>.generate(24, (_) => rng.nextInt(256));
+      _authToken = base64UrlEncode(bytes);
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      if (_closed) {
+        await server.close(force: true);
+        return;
+      }
+      _server = server;
+      server.listen(
+        _handleHttpRequest,
+        onError: (Object error) {
+          debugPrint('PolyglotLocalApiServer error: $error');
+        },
+      );
+      await _writeDiscoveryFile(server.port, _authToken!);
+    } catch (error) {
+      debugPrint('PolyglotLocalApiServer failed to start: $error');
+    } finally {
+      _starting = null;
+    }
+  }
+
+  Future<void> _writeDiscoveryFile(int boundPort, String token) async {
+    final targetPath = discoveryFilePath;
+    if (targetPath == null || targetPath.trim().isEmpty) return;
+    try {
+      final dir = Directory(p.dirname(targetPath));
+      if (!dir.existsSync()) {
+        await dir.create(recursive: true);
+      }
+      final payload = jsonEncode(<String, Object?>{
+        'version': 1,
+        'app': 'polyglot',
+        'appVersion': delegate.appVersion,
+        'pid': pid,
+        'host': '127.0.0.1',
+        'port': boundPort,
+        'baseUrl': 'http://127.0.0.1:$boundPort',
+        'mcpUrl': 'http://127.0.0.1:$boundPort/mcp',
+        'token': token,
+        'startedAt': DateTime.now().toUtc().toIso8601String(),
+      });
+      final tmpFile = File('$targetPath.$pid.tmp');
+      await tmpFile.writeAsString('$payload\n', flush: true);
+      if (!Platform.isWindows) {
+        try {
+          await Process.run('/bin/chmod', <String>['600', tmpFile.path]);
+        } catch (_) {
+          // Best-effort POSIX permission hardening.
+        }
+      }
+      await tmpFile.rename(targetPath);
+      _wroteDiscoveryFile = true;
+    } catch (error) {
+      debugPrint('PolyglotLocalApiServer failed to write discovery file: $error');
+    }
+  }
+
+  Future<void> _removeDiscoveryFile() async {
+    if (!_wroteDiscoveryFile) return;
+    _wroteDiscoveryFile = false;
+    final targetPath = discoveryFilePath;
+    if (targetPath == null || targetPath.trim().isEmpty) return;
+    try {
+      final file = File(targetPath);
+      if (!file.existsSync()) return;
+      final raw = await file.readAsString();
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<Object?, Object?> && decoded['pid'] == pid) {
+        await file.delete();
+      }
+    } catch (_) {
+      // Ignore cleanup errors on shutdown.
+    }
+  }
+
+  static bool _constantTimeEquals(String a, String b) {
+    final aBytes = utf8.encode(a);
+    final bBytes = utf8.encode(b);
+    if (aBytes.length != bBytes.length) return false;
+    var diff = 0;
+    for (var i = 0; i < aBytes.length; i++) {
+      diff |= aBytes[i] ^ bBytes[i];
+    }
+    return diff == 0;
+  }
+
+  Future<void> _handleHttpRequest(HttpRequest request) async {
+    try {
+      final token = _authToken;
+      final expectedAuth = token != null ? 'Bearer $token' : null;
+      final providedAuth = request.headers.value(HttpHeaders.authorizationHeader);
+      if (expectedAuth == null ||
+          providedAuth == null ||
+          !_constantTimeEquals(providedAuth, expectedAuth)) {
+        await _writeJson(
+          request.response,
+          <String, Object?>{'ok': false, 'error': 'Unauthorized'},
+          statusCode: HttpStatus.unauthorized,
+        );
+        return;
+      }
+
+      final segments = request.uri.pathSegments;
+      if (segments.isNotEmpty && segments.first == 'mcp') {
+        await _handleMcpRequest(request);
+        return;
+      }
+
+      if (segments.length >= 2 && segments.first == 'v1') {
+        await _handleRestRequest(request, segments.sublist(1));
+        return;
+      }
+
+      await _writeJson(
+        request.response,
+        <String, Object?>{
+          'ok': false,
+          'error': 'Unknown route: ${request.uri.path}',
+        },
+        statusCode: HttpStatus.notFound,
+      );
+    } catch (error) {
+      try {
+        await _writeJson(
+          request.response,
+          <String, Object?>{'ok': false, 'error': error.toString()},
+          statusCode: HttpStatus.internalServerError,
+        );
+      } catch (_) {
+        // Ignore broken client socket.
+      }
+      debugPrint('PolyglotLocalApiServer request failed: $error');
+    }
+  }
+
+  Future<Map<String, Object?>?> _readOptionalJsonBody(
+    HttpRequest request,
+  ) async {
+    final raw = await utf8.decoder.bind(request).join();
+    if (raw.trim().isEmpty) return const <String, Object?>{};
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map<Object?, Object?>) return null;
+    return decoded.cast<String, Object?>();
+  }
+
+  Future<void> _handleRestRequest(
+    HttpRequest request,
+    List<String> restSegments,
+  ) async {
+    final resource = restSegments.first;
+    final method = request.method.toUpperCase();
+
+    if (resource == 'health' && restSegments.length == 1) {
+      if (method != 'GET') {
+        await _writeJson(
+          request.response,
+          <String, Object?>{'ok': false, 'error': 'Method not allowed'},
+          statusCode: HttpStatus.methodNotAllowed,
+        );
+        return;
+      }
+      await _writeJson(request.response, <String, Object?>{
+        'ok': true,
+        'app': 'polyglot',
+        'version': delegate.appVersion,
+        'pid': pid,
+        'endpoints': const <String, String>{
+          'rest': '/v1',
+          'mcp': '/mcp',
+        },
+      });
+      return;
+    }
+
+    if (resource == 'folders') {
+      if (restSegments.length == 1) {
+        if (method == 'GET') {
+          final resp = await delegate.listFolders();
+          await _writeJson(request.response, resp.body, statusCode: resp.statusCode);
+          return;
+        }
+        if (method == 'POST') {
+          final body = await _readOptionalJsonBody(request);
+          if (body == null) {
+            await _writeJson(
+              request.response,
+              <String, Object?>{'ok': false, 'error': 'Expected JSON object body'},
+              statusCode: HttpStatus.badRequest,
+            );
+            return;
+          }
+          final path = body['path'];
+          if (path is! String || path.trim().isEmpty) {
+            await _writeJson(
+              request.response,
+              <String, Object?>{'ok': false, 'error': 'Missing required string field "path"'},
+              statusCode: HttpStatus.badRequest,
+            );
+            return;
+          }
+          final resp = await delegate.addFolder(
+            path: path,
+            name: body['name'] is String ? body['name']! as String : null,
+            createIfMissing: body['createIfMissing'] == true,
+            selectActive: body['selectActive'] == true,
+            pinned: body['pinned'] == true,
+          );
+          await _writeJson(request.response, resp.body, statusCode: resp.statusCode);
+          return;
+        }
+        await _writeJson(
+          request.response,
+          <String, Object?>{'ok': false, 'error': 'Method not allowed'},
+          statusCode: HttpStatus.methodNotAllowed,
+        );
+        return;
+      }
+
+      if (restSegments.length == 2) {
+        final id = Uri.decodeComponent(restSegments[1]);
+        if (method == 'PATCH') {
+          final body = await _readOptionalJsonBody(request);
+          if (body == null) {
+            await _writeJson(
+              request.response,
+              <String, Object?>{'ok': false, 'error': 'Expected JSON object body'},
+              statusCode: HttpStatus.badRequest,
+            );
+            return;
+          }
+          final hasNameKey = body.containsKey('name');
+          final rawName = body['name'];
+          final resp = await delegate.updateFolder(
+            idOrPath: id,
+            name: rawName is String ? rawName : null,
+            clearName: hasNameKey && (rawName == null || (rawName is String && rawName.trim().isEmpty)),
+            pinned: body['pinned'] is bool ? body['pinned']! as bool : null,
+          );
+          await _writeJson(request.response, resp.body, statusCode: resp.statusCode);
+          return;
+        }
+        if (method == 'DELETE') {
+          final resp = await delegate.removeFolder(idOrPath: id);
+          await _writeJson(request.response, resp.body, statusCode: resp.statusCode);
+          return;
+        }
+        await _writeJson(
+          request.response,
+          <String, Object?>{'ok': false, 'error': 'Method not allowed'},
+          statusCode: HttpStatus.methodNotAllowed,
+        );
+        return;
+      }
+    }
+
+    if (resource == 'sessions') {
+      if (restSegments.length == 1) {
+        if (method == 'GET') {
+          final qp = request.uri.queryParameters;
+          final rawPinned = qp['pinned'];
+          final pinned = rawPinned == null
+              ? null
+              : (rawPinned.toLowerCase() == 'true'
+                    ? true
+                    : (rawPinned.toLowerCase() == 'false' ? false : null));
+          final limit = qp['limit'] != null ? int.tryParse(qp['limit']!) : null;
+          final resp = await delegate.listSessions(
+            folderPath: qp['folderPath'],
+            pinned: pinned,
+            limit: limit,
+          );
+          await _writeJson(request.response, resp.body, statusCode: resp.statusCode);
+          return;
+        }
+        if (method == 'POST') {
+          final body = await _readOptionalJsonBody(request);
+          if (body == null) {
+            await _writeJson(
+              request.response,
+              <String, Object?>{'ok': false, 'error': 'Expected JSON object body'},
+              statusCode: HttpStatus.badRequest,
+            );
+            return;
+          }
+          final resp = await delegate.createSession(
+            folderPath: body['folderPath'] is String
+                ? body['folderPath']! as String
+                : null,
+            agentId: body['agentId'] is String ? body['agentId']! as String : null,
+            title: body['title'] is String ? body['title']! as String : null,
+            select: body['select'] is bool ? body['select']! as bool : true,
+            createFolderIfMissing: body['createFolderIfMissing'] == true,
+          );
+          await _writeJson(request.response, resp.body, statusCode: resp.statusCode);
+          return;
+        }
+        await _writeJson(
+          request.response,
+          <String, Object?>{'ok': false, 'error': 'Method not allowed'},
+          statusCode: HttpStatus.methodNotAllowed,
+        );
+        return;
+      }
+
+      if (restSegments.length == 2) {
+        final sessionId = Uri.decodeComponent(restSegments[1]);
+        if (method == 'GET') {
+          final resp = await delegate.getSession(sessionId: sessionId);
+          await _writeJson(request.response, resp.body, statusCode: resp.statusCode);
+          return;
+        }
+        if (method == 'PATCH') {
+          final body = await _readOptionalJsonBody(request);
+          if (body == null) {
+            await _writeJson(
+              request.response,
+              <String, Object?>{'ok': false, 'error': 'Expected JSON object body'},
+              statusCode: HttpStatus.badRequest,
+            );
+            return;
+          }
+          final resp = await delegate.updateSession(
+            sessionId: sessionId,
+            title: body['title'] is String ? body['title']! as String : null,
+            pinned: body['pinned'] is bool ? body['pinned']! as bool : null,
+            folderPath: body['folderPath'] is String
+                ? body['folderPath']! as String
+                : null,
+            select: body['select'] is bool ? body['select']! as bool : null,
+          );
+          await _writeJson(request.response, resp.body, statusCode: resp.statusCode);
+          return;
+        }
+        if (method == 'DELETE') {
+          final resp = await delegate.deleteSession(sessionId: sessionId);
+          await _writeJson(request.response, resp.body, statusCode: resp.statusCode);
+          return;
+        }
+        await _writeJson(
+          request.response,
+          <String, Object?>{'ok': false, 'error': 'Method not allowed'},
+          statusCode: HttpStatus.methodNotAllowed,
+        );
+        return;
+      }
+    }
+
+    await _writeJson(
+      request.response,
+      <String, Object?>{
+        'ok': false,
+        'error': 'Unknown route: ${request.uri.path}',
+      },
+      statusCode: HttpStatus.notFound,
+    );
+  }
+
+  Future<void> _handleMcpRequest(HttpRequest request) async {
+    if (request.method == 'DELETE') {
+      request.response.statusCode = HttpStatus.noContent;
+      await request.response.close();
+      return;
+    }
+    if (request.method != 'POST') {
+      request.response.statusCode = HttpStatus.methodNotAllowed;
+      await request.response.close();
+      return;
+    }
+
+    final body = await utf8.decoder.bind(request).join();
+    if (body.trim().isEmpty) {
+      request.response.statusCode = HttpStatus.accepted;
+      await request.response.close();
+      return;
+    }
+
+    final decoded = jsonDecode(body);
+    if (decoded is! Map<Object?, Object?>) {
+      await _writeJson(request.response, <String, Object?>{
+        'jsonrpc': '2.0',
+        'id': null,
+        'error': const <String, Object?>{
+          'code': -32600,
+          'message': 'Invalid Request',
+        },
+      });
+      return;
+    }
+
+    final msg = decoded.cast<String, Object?>();
+    final id = msg['id'];
+    final method = msg['method'] as String?;
+
+    if (id == null) {
+      request.response.statusCode = HttpStatus.accepted;
+      await request.response.close();
+      return;
+    }
+
+    final params = msg['params'] is Map<Object?, Object?>
+        ? (msg['params']! as Map<Object?, Object?>).cast<String, Object?>()
+        : const <String, Object?>{};
+
+    final response = await _dispatchMcpRpc(
+      id: id,
+      method: method,
+      params: params,
+    );
+    await _writeJson(request.response, response);
+  }
+
+  Future<Map<String, Object?>> _dispatchMcpRpc({
+    required Object id,
+    required String? method,
+    required Map<String, Object?> params,
+  }) async {
+    switch (method) {
+      case 'initialize':
+        final requestedVersion = params['protocolVersion'];
+        return <String, Object?>{
+          'jsonrpc': '2.0',
+          'id': id,
+          'result': <String, Object?>{
+            'protocolVersion': requestedVersion is String
+                ? requestedVersion
+                : '2025-06-18',
+            'capabilities': const <String, Object?>{
+              'tools': <String, Object?>{'listChanged': false},
+            },
+            'serverInfo': <String, Object?>{
+              'name': mcpServerName,
+              'version': delegate.appVersion,
+            },
+          },
+        };
+
+      case 'ping':
+        return <String, Object?>{
+          'jsonrpc': '2.0',
+          'id': id,
+          'result': const <String, Object?>{},
+        };
+
+      case 'tools/list':
+        return <String, Object?>{
+          'jsonrpc': '2.0',
+          'id': id,
+          'result': <String, Object?>{'tools': _mcpToolDefinitions},
+        };
+
+      case 'tools/call':
+        final toolName = params['name'] as String?;
+        final rawArgs = params['arguments'];
+        final args = rawArgs is Map<Object?, Object?>
+            ? rawArgs.cast<String, Object?>()
+            : const <String, Object?>{};
+        return _handleMcpToolCall(id: id, toolName: toolName, args: args);
+
+      default:
+        return <String, Object?>{
+          'jsonrpc': '2.0',
+          'id': id,
+          'error': <String, Object?>{
+            'code': -32601,
+            'message': 'Method not found: $method',
+          },
+        };
+    }
+  }
+
+  Future<Map<String, Object?>> _handleMcpToolCall({
+    required Object id,
+    required String? toolName,
+    required Map<String, Object?> args,
+  }) async {
+    late final LocalApiResponse resp;
+    switch (toolName) {
+      case 'polyglot_list_folders':
+        resp = await delegate.listFolders();
+      case 'polyglot_add_folder':
+        final path = args['path'];
+        if (path is! String || path.trim().isEmpty) {
+          resp = LocalApiResponse.error(
+            HttpStatus.badRequest,
+            'Missing required string argument "path".',
+          );
+        } else {
+          resp = await delegate.addFolder(
+            path: path,
+            name: args['name'] is String ? args['name']! as String : null,
+            createIfMissing: args['createIfMissing'] == true,
+            selectActive: args['selectActive'] == true,
+            pinned: args['pinned'] == true,
+          );
+        }
+      case 'polyglot_update_folder':
+        final idOrPath = args['id'] ?? args['path'];
+        if (idOrPath is! String || idOrPath.trim().isEmpty) {
+          resp = LocalApiResponse.error(
+            HttpStatus.badRequest,
+            'Missing required string argument "id" (or "path").',
+          );
+        } else {
+          final hasName = args.containsKey('name');
+          final rawName = args['name'];
+          resp = await delegate.updateFolder(
+            idOrPath: idOrPath,
+            name: rawName is String ? rawName : null,
+            clearName:
+                hasName &&
+                (rawName == null || (rawName is String && rawName.trim().isEmpty)),
+            pinned: args['pinned'] is bool ? args['pinned']! as bool : null,
+          );
+        }
+      case 'polyglot_remove_folder':
+        final idOrPath = args['id'] ?? args['path'];
+        if (idOrPath is! String || idOrPath.trim().isEmpty) {
+          resp = LocalApiResponse.error(
+            HttpStatus.badRequest,
+            'Missing required string argument "id" (or "path").',
+          );
+        } else {
+          resp = await delegate.removeFolder(idOrPath: idOrPath);
+        }
+      case 'polyglot_list_sessions':
+        final rawLimit = args['limit'];
+        resp = await delegate.listSessions(
+          folderPath: args['folderPath'] is String
+              ? args['folderPath']! as String
+              : null,
+          pinned: args['pinned'] is bool ? args['pinned']! as bool : null,
+          limit: rawLimit is num ? rawLimit.toInt() : null,
+        );
+      case 'polyglot_create_session':
+        resp = await delegate.createSession(
+          folderPath: args['folderPath'] is String
+              ? args['folderPath']! as String
+              : null,
+          agentId: args['agentId'] is String ? args['agentId']! as String : null,
+          title: args['title'] is String ? args['title']! as String : null,
+          select: args['select'] is bool ? args['select']! as bool : true,
+          createFolderIfMissing: args['createFolderIfMissing'] == true,
+        );
+      case 'polyglot_update_session':
+        final sessionId = args['id'];
+        if (sessionId is! String || sessionId.trim().isEmpty) {
+          resp = LocalApiResponse.error(
+            HttpStatus.badRequest,
+            'Missing required string argument "id".',
+          );
+        } else {
+          resp = await delegate.updateSession(
+            sessionId: sessionId,
+            title: args['title'] is String ? args['title']! as String : null,
+            pinned: args['pinned'] is bool ? args['pinned']! as bool : null,
+            folderPath: args['folderPath'] is String
+                ? args['folderPath']! as String
+                : null,
+            select: args['select'] is bool ? args['select']! as bool : null,
+          );
+        }
+      case 'polyglot_delete_session':
+        final sessionId = args['id'];
+        if (sessionId is! String || sessionId.trim().isEmpty) {
+          resp = LocalApiResponse.error(
+            HttpStatus.badRequest,
+            'Missing required string argument "id".',
+          );
+        } else {
+          resp = await delegate.deleteSession(sessionId: sessionId);
+        }
+      default:
+        return <String, Object?>{
+          'jsonrpc': '2.0',
+          'id': id,
+          'error': <String, Object?>{
+            'code': -32602,
+            'message': 'Unknown tool: $toolName',
+          },
+        };
+    }
+
+    return <String, Object?>{
+      'jsonrpc': '2.0',
+      'id': id,
+      'result': <String, Object?>{
+        'isError': !resp.isSuccess,
+        'content': <Map<String, Object?>>[
+          <String, Object?>{
+            'type': 'text',
+            'text': jsonEncode(resp.body),
+          },
+        ],
+      },
+    };
+  }
+
+  static const List<Map<String, Object?>> _mcpToolDefinitions =
+      <Map<String, Object?>>[
+        <String, Object?>{
+          'name': 'polyglot_list_folders',
+          'description':
+              'List all project folders registered in Polyglot\'s sidebar Projects list along with the active workspace path and per-folder session counts.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': true,
+            'destructiveHint': false,
+            'idempotentHint': true,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{},
+          },
+        },
+        <String, Object?>{
+          'name': 'polyglot_add_folder',
+          'description':
+              'Register an existing directory in Polyglot\'s sidebar Projects list, or create the directory on disk first when createIfMissing is true.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': false,
+            'destructiveHint': false,
+            'idempotentHint': true,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'required': <String>['path'],
+            'properties': <String, Object?>{
+              'path': <String, Object?>{
+                'type': 'string',
+                'description':
+                    'Absolute directory path (leading ~ is expanded to the user home directory).',
+              },
+              'name': <String, Object?>{
+                'type': 'string',
+                'description': 'Optional display name alias shown in the sidebar.',
+              },
+              'createIfMissing': <String, Object?>{
+                'type': 'boolean',
+                'description':
+                    'When true, create the directory on disk if it does not already exist.',
+              },
+              'selectActive': <String, Object?>{
+                'type': 'boolean',
+                'description': 'When true, also set this folder as the active workspace.',
+              },
+              'pinned': <String, Object?>{
+                'type': 'boolean',
+                'description': 'When true, pin this project folder to the top of Projects.',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'polyglot_update_folder',
+          'description':
+              'Rename a registered project folder\'s display alias or toggle its pinned state.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': false,
+            'destructiveHint': false,
+            'idempotentHint': true,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'required': <String>['id'],
+            'properties': <String, Object?>{
+              'id': <String, Object?>{
+                'type': 'string',
+                'description': 'Project folder id (or normalized path).',
+              },
+              'name': <String, Object?>{
+                'type': 'string',
+                'description': 'New display name (pass empty string to reset to folder basename).',
+              },
+              'pinned': <String, Object?>{
+                'type': 'boolean',
+                'description': 'Pin or unpin the project folder.',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'polyglot_remove_folder',
+          'description':
+              'Remove a project folder from Polyglot\'s sidebar Projects list without deleting files on disk.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': false,
+            'destructiveHint': false,
+            'idempotentHint': true,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'required': <String>['id'],
+            'properties': <String, Object?>{
+              'id': <String, Object?>{
+                'type': 'string',
+                'description': 'Project folder id (or normalized path).',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'polyglot_list_sessions',
+          'description':
+              'List Polyglot sessions with optional folderPath, pinned, and limit filters.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': true,
+            'destructiveHint': false,
+            'idempotentHint': true,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'folderPath': <String, Object?>{
+                'type': 'string',
+                'description': 'Optional directory path filter.',
+              },
+              'pinned': <String, Object?>{
+                'type': 'boolean',
+                'description': 'Optional pinned status filter.',
+              },
+              'limit': <String, Object?>{
+                'type': 'integer',
+                'description': 'Maximum number of sessions to return.',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'polyglot_create_session',
+          'description':
+              'Create and optionally select a new Polyglot session attached to an optional project folder.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': false,
+            'destructiveHint': false,
+            'idempotentHint': false,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'folderPath': <String, Object?>{
+                'type': 'string',
+                'description': 'Optional workspace folder path for the new session.',
+              },
+              'agentId': <String, Object?>{
+                'type': 'string',
+                'description': 'Optional ACP agent profile id (defaults to Polyglot default agent).',
+              },
+              'title': <String, Object?>{
+                'type': 'string',
+                'description': 'Optional initial session title.',
+              },
+              'select': <String, Object?>{
+                'type': 'boolean',
+                'description': 'Whether to make the created session active in the UI (default true).',
+              },
+              'createFolderIfMissing': <String, Object?>{
+                'type': 'boolean',
+                'description':
+                    'When true and folderPath is provided, create and register the directory if missing.',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'polyglot_update_session',
+          'description':
+              'Update a Polyglot session\'s title, pinned status, workspace folder path, or active selection.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': false,
+            'destructiveHint': false,
+            'idempotentHint': true,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'required': <String>['id'],
+            'properties': <String, Object?>{
+              'id': <String, Object?>{
+                'type': 'string',
+                'description': 'Session ID to update.',
+              },
+              'title': <String, Object?>{
+                'type': 'string',
+                'description': 'New display title.',
+              },
+              'pinned': <String, Object?>{
+                'type': 'boolean',
+                'description': 'Pin or unpin the session.',
+              },
+              'folderPath': <String, Object?>{
+                'type': 'string',
+                'description': 'Workspace folder path to associate with the session (empty string clears folder).',
+              },
+              'select': <String, Object?>{
+                'type': 'boolean',
+                'description': 'When true, switch the active UI view to this session.',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'polyglot_delete_session',
+          'description': 'Close and delete a Polyglot session by ID.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': false,
+            'destructiveHint': true,
+            'idempotentHint': true,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'required': <String>['id'],
+            'properties': <String, Object?>{
+              'id': <String, Object?>{
+                'type': 'string',
+                'description': 'Session ID to delete.',
+              },
+            },
+          },
+        },
+      ];
+
+  Future<void> _writeJson(
+    HttpResponse response,
+    Map<String, Object?> payload, {
+    int statusCode = HttpStatus.ok,
+  }) async {
+    final encoded = utf8.encode(jsonEncode(payload));
+    response
+      ..statusCode = statusCode
+      ..headers.contentType = ContentType.json
+      ..headers.contentLength = encoded.length
+      ..add(encoded);
+    await response.close();
+  }
+
+  /// Shuts down the loopback server and removes `api.json`.
+  Future<void> close() async {
+    _closed = true;
+    final server = _server;
+    _server = null;
+    if (server != null) {
+      await server.close(force: true);
+    }
+    await _removeDiscoveryFile();
+  }
+}

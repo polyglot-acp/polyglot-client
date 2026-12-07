@@ -2,6 +2,21 @@
 
 All notable changes to Polyglot are documented in this file.
 
+## [1.0.0-rc.6] — 2026-12-07
+
+Persistent sidebar **Projects** folders, unified loopback **Local Control API** (HTTP+JSON REST + built-in `polyglot_app` MCP), and macOS Computer Use polish following `v1.0.0-rc.5`.
+
+### Added
+- **Sidebar Projects Folders:** Persistent disk-backed `ProjectFolder` management in `WorkspaceService` & `SidebarPanel` with collapsible per-folder session grouping, optional custom display aliases, pinning, 1-click new session inside any folder, and an **Add or Create Project Folder** dialog (`createIfMissing` disk creation).
+- **Unified Local Control API (`PolyglotLocalApiServer`):** Authenticated loopback server (`127.0.0.1:0`) publishing `0600` discovery metadata at `api.json` (`~/Library/Application Support/Polyglot/api.json` on macOS). Exposes `/v1/health`, `/v1/folders` CRUD, and `/v1/sessions` CRUD over HTTP+JSON REST alongside an identical Streamable HTTP MCP endpoint (`/mcp`, server `polyglot_app`) automatically attached to ACP sessions.
+
+### Fixed
+- **macOS CJK / Unicode / Multiline `cu_type`:** Pass text via `osascript` `argv` and use clipboard save → UTF-8 `Cmd+V` paste → restore for non-ASCII or multiline strings, preventing ASCII-only `keystroke` from mangling CJK input.
+- **macOS Computer Use Overlay & Native AX Bridge:** Set `window.sharingType = .none` on the CU border overlay window so ScreenCaptureKit / window candidate matching ignores it, titled helper windows, and activated native macOS `AXEnhancedUserInterface` + guarded `FlutterEngine` `semanticsEnabled` when Computer Use is enabled.
+- **Peekaboo 4.9.10 Screenshot & Coordinate Click Mapping:** Pass `scale: "logical"` and `max_dimension: 1440` on Peekaboo `image(format: "data")` captures and `foreground: true` on raw-coordinate `click` calls when declared by the backend tool schema.
+
+---
+
 ## [1.0.0-rc.5] — 2026-12-07
 
 Targeted scroll and localized macOS Peekaboo fixes following `v1.0.0-rc.4` testing.

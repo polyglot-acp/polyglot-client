@@ -1487,10 +1487,12 @@ final class SessionSnapshot {
 
   SessionSnapshot copyWith({
     String? agentProfileId,
+    String? workspacePath,
     String? acpSessionId,
     bool clearAcpSessionId = false,
     Map<String, ProviderSessionAffinity>? providerSessions,
     String? title,
+    bool clearTitle = false,
     SessionStatus? status,
     AgentActivityState? activityState,
     List<TranscriptEntry>? entries,
@@ -1530,12 +1532,12 @@ final class SessionSnapshot {
     final next = SessionSnapshot(
       id: id,
       agentProfileId: agentProfileId ?? this.agentProfileId,
-      workspacePath: workspacePath,
+      workspacePath: workspacePath ?? this.workspacePath,
       acpSessionId: clearAcpSessionId
           ? null
           : (acpSessionId ?? this.acpSessionId),
       providerSessions: providerSessions ?? this.providerSessions,
-      title: title ?? this.title,
+      title: clearTitle ? null : (title ?? this.title),
       status: status ?? this.status,
       activityState: activityState ?? this.activityState,
       entries: entries ?? this.entries,

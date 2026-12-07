@@ -2134,5 +2134,117 @@ void main() {
         expect(shotBlocks.first['data'], _tinyPngBase64);
       },
     );
+
+    test(
+      'macOS ComputerUseEngine.typeText uses clipboard Cmd+V for CJK/Unicode and argv keystroke for ASCII',
+      () async {
+        final runner = _FakeProcessRunner(
+          (exe, args) async => const CommandOutput(
+            exitCode: 0,
+            stdout: '',
+            stderr: '',
+          ),
+        );
+        final engine = ComputerUseEngine(
+          processRunner: runner,
+          platformOverride: 'macos',
+        );
+
+        final asciiResult = await engine.typeText('hello "world"');
+        expect(asciiResult.ok, isTrue);
+        expect(runner.recordedRuns.length, 1);
+        final asciiRun = runner.recordedRuns.first;
+        expect(asciiRun.$1, '/usr/bin/osascript');
+        expect(asciiRun.$2.last, 'hello "world"');
+        expect(asciiRun.$2[1], contains('keystroke (item 1 of argv)'));
+        expect(asciiRun.$2[1], isNot(contains('the clipboard')));
+
+        final cjkResult = await engine.typeText('工作');
+        expect(cjkResult.ok, isTrue);
+        expect(runner.recordedRuns.length, 2);
+        final cjkRun = runner.recordedRuns[1];
+        expect(cjkRun.$1, '/usr/bin/osascript');
+        expect(cjkRun.$2.last, '工作');
+        expect(cjkRun.$2[1], contains('set the clipboard to txt'));
+        expect(cjkRun.$2[1], contains('keystroke "v" using command down'));
+      },
+    );
+
+    test(
+      'Peekaboo 4.9.10 full-schema mapScreenshot sets logical scale/max_dimension and mapClick sets foreground for raw coords',
+      () {
+        const fullPeekabooTools = <McpToolDescriptor>[
+          McpToolDescriptor(
+            name: 'image',
+            description: 'Capture image',
+            inputSchema: <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                'format': <String, Object?>{
+                  'type': 'string',
+                  'enum': <String>['png', 'jpg', 'data'],
+                },
+                'app_target': <String, Object?>{'type': 'string'},
+                'window_id': <String, Object?>{'type': 'integer'},
+                'scale': <String, Object?>{
+                  'type': 'string',
+                  'enum': <String>['logical', 'native'],
+                },
+                'max_dimension': <String, Object?>{'type': 'integer'},
+              },
+            },
+          ),
+          McpToolDescriptor(
+            name: 'click',
+            description: 'Click element or coordinates',
+            inputSchema: <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                'coords': <String, Object?>{'type': 'string'},
+                'on': <String, Object?>{'type': 'string'},
+                'foreground': <String, Object?>{'type': 'boolean'},
+                'right': <String, Object?>{'type': 'boolean'},
+              },
+            },
+          ),
+        ];
+
+        final shot = ComputerUseToolMapper.mapScreenshot(
+          backendId: ComputerUseBackendId.peekaboo,
+          tools: fullPeekabooTools,
+          windowTitle: 'Finder',
+          windowId: 708,
+        );
+        expect(shot?.toolName, 'image');
+        expect(shot?.arguments, const <String, Object?>{
+          'format': 'data',
+          'scale': 'logical',
+          'max_dimension': 1440,
+          'window_id': 708,
+        });
+
+        final coordClick = ComputerUseToolMapper.mapClick(
+          backendId: ComputerUseBackendId.peekaboo,
+          tools: fullPeekabooTools,
+          x: 420,
+          y: 310,
+        );
+        expect(coordClick?.toolName, 'click');
+        expect(coordClick?.arguments, const <String, Object?>{
+          'coords': '420,310',
+          'foreground': true,
+        });
+
+        final elemClick = ComputerUseToolMapper.mapClick(
+          backendId: ComputerUseBackendId.peekaboo,
+          tools: fullPeekabooTools,
+          elementId: 'btn-save',
+        );
+        expect(elemClick?.toolName, 'click');
+        expect(elemClick?.arguments, const <String, Object?>{
+          'on': 'btn-save',
+        });
+      },
+    );
   });
 }

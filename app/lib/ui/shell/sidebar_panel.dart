@@ -5,7 +5,9 @@ import '../../agents/agent_profile.dart';
 import '../../agents/agent_registry.dart';
 import '../../infra/polyglot_db.dart';
 import '../../l10n/l10n.dart';
+import '../../services/app_settings.dart';
 import '../../services/command_registry.dart';
+import '../../services/workspace_service.dart';
 import '../../session/agent_state_event.dart';
 import '../../session/session_controller.dart';
 import '../../session/transcript_models.dart';
@@ -31,6 +33,12 @@ final class SidebarPanel extends StatefulWidget {
     required this.onOpenSettings,
     this.onSelectSearchHit,
     this.onTogglePinSession,
+    this.workspaceService,
+    this.onAddProjectFolder,
+    this.onNewSessionInFolder,
+    this.onRenameProjectFolder,
+    this.onTogglePinProjectFolder,
+    this.onRemoveProjectFolder,
     this.agentRegistry,
     this.newSessionShortcutLabel,
     this.width = expandedWidth,
@@ -49,6 +57,12 @@ final class SidebarPanel extends StatefulWidget {
   final void Function(TranscriptSearchHit hit, String query)? onSelectSearchHit;
   final ValueChanged<String> onCloseSession;
   final ValueChanged<String>? onTogglePinSession;
+  final WorkspaceService? workspaceService;
+  final VoidCallback? onAddProjectFolder;
+  final ValueChanged<String>? onNewSessionInFolder;
+  final ValueChanged<ProjectFolder>? onRenameProjectFolder;
+  final ValueChanged<ProjectFolder>? onTogglePinProjectFolder;
+  final ValueChanged<ProjectFolder>? onRemoveProjectFolder;
   final VoidCallback onOpenSettings;
   final AgentRegistry? agentRegistry;
   final String? newSessionShortcutLabel;
@@ -62,6 +76,7 @@ final class SidebarPanel extends StatefulWidget {
 
 final class _SidebarPanelState extends State<SidebarPanel> {
   final TextEditingController _searchController = TextEditingController();
+  final Set<String> _collapsedProjectIds = <String>{};
   late bool _everOpened;
 
   @override
@@ -159,25 +174,17 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                       ),
                       Expanded(
                         child: ListenableBuilder(
-                          listenable: widget.sessionManager,
+                          listenable: widget.workspaceService != null
+                              ? Listenable.merge(<Listenable>[
+                                  widget.sessionManager,
+                                  widget.workspaceService!,
+                                ])
+                              : widget.sessionManager,
                           builder: (context, _) {
                             final sessions = widget.sessionManager.sessions;
-                            if (sessions.isEmpty) {
-                              return Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 20,
-                                  vertical: 14,
-                                ),
-                                child: Text(
-                                  context.l10n.sidebarNoSessions,
-                                  style: PolyglotTypography.uiLabel(
-                                    colors.textMuted,
-                                    size: 12,
-                                    weight: FontWeight.w400,
-                                  ),
-                                ),
-                              );
-                            }
+                            final projects =
+                                widget.workspaceService?.projectFolders ??
+                                const <ProjectFolder>[];
 
                             if (query.isNotEmpty) {
                               final hits = widget.sessionManager.searchSessions(
@@ -226,6 +233,24 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                               );
                             }
 
+                            if (sessions.isEmpty &&
+                                widget.workspaceService == null) {
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 20,
+                                  vertical: 14,
+                                ),
+                                child: Text(
+                                  context.l10n.sidebarNoSessions,
+                                  style: PolyglotTypography.uiLabel(
+                                    colors.textMuted,
+                                    size: 12,
+                                    weight: FontWeight.w400,
+                                  ),
+                                ),
+                              );
+                            }
+
                             final now = DateTime.now();
                             final startOfToday = DateTime(
                               now.year,
@@ -234,20 +259,44 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                             );
 
                             final pinned = <SessionController>[];
+                            final sessionsByProjectId =
+                                <String, List<SessionController>>{
+                                  for (final folder in projects)
+                                    folder.id: <SessionController>[],
+                                };
                             final today = <SessionController>[];
                             final earlier = <SessionController>[];
+
                             for (final controller in sessions) {
                               final st = controller.state;
                               if (st.pinned) {
                                 pinned.add(controller);
-                              } else {
-                                final ts = st.updatedAt ?? st.createdAt ?? now;
-                                if (!st.isColdRestored ||
-                                    !ts.isBefore(startOfToday)) {
-                                  today.add(controller);
-                                } else {
-                                  earlier.add(controller);
+                                continue;
+                              }
+                              ProjectFolder? matchedProject;
+                              if (st.hasWorkspace && projects.isNotEmpty) {
+                                for (final folder in projects) {
+                                  if (WorkspaceService.samePath(
+                                    st.workspacePath,
+                                    folder.path,
+                                  )) {
+                                    matchedProject = folder;
+                                    break;
+                                  }
                                 }
+                              }
+                              if (matchedProject != null) {
+                                sessionsByProjectId[matchedProject.id]!.add(
+                                  controller,
+                                );
+                                continue;
+                              }
+                              final ts = st.updatedAt ?? st.createdAt ?? now;
+                              if (!st.isColdRestored ||
+                                  !ts.isBefore(startOfToday)) {
+                                today.add(controller);
+                              } else {
+                                earlier.add(controller);
                               }
                             }
 
@@ -263,6 +312,119 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                   ),
                                   for (final c in pinned) _buildRow(c),
                                 ],
+                                if (widget.workspaceService != null) ...[
+                                  _SidebarSectionHeader(
+                                    label: 'PROJECTS',
+                                    trailing: widget.onAddProjectFolder != null
+                                        ? _SidebarHeaderIconButton(
+                                            icon: PolyglotIcons.newSession,
+                                            tooltip:
+                                                'Add or create project folder',
+                                            onTap: widget.onAddProjectFolder!,
+                                          )
+                                        : null,
+                                  ),
+                                  if (projects.isEmpty)
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        10,
+                                        2,
+                                        10,
+                                        6,
+                                      ),
+                                      child: GestureDetector(
+                                        onTap: widget.onAddProjectFolder,
+                                        child: MouseRegion(
+                                          cursor:
+                                              widget.onAddProjectFolder != null
+                                              ? SystemMouseCursors.click
+                                              : MouseCursor.defer,
+                                          child: Text(
+                                            'No folders yet — click + to add or create one',
+                                            style: PolyglotTypography.uiLabel(
+                                              colors.textMuted,
+                                              size: 11,
+                                              weight: FontWeight.w400,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    )
+                                  else
+                                    for (final folder in projects) ...[
+                                      _ProjectFolderRow(
+                                        folder: folder,
+                                        sessionCount:
+                                            sessionsByProjectId[folder.id]!
+                                                .length,
+                                        isExpanded: !_collapsedProjectIds
+                                            .contains(folder.id),
+                                        isActiveWorkspace:
+                                            widget
+                                                    .workspaceService
+                                                    ?.activeWorkspacePath !=
+                                                null &&
+                                            WorkspaceService.samePath(
+                                              widget
+                                                  .workspaceService!
+                                                  .activeWorkspacePath!,
+                                              folder.path,
+                                            ),
+                                        onToggleExpand: () {
+                                          setState(() {
+                                            if (_collapsedProjectIds.contains(
+                                              folder.id,
+                                            )) {
+                                              _collapsedProjectIds.remove(
+                                                folder.id,
+                                              );
+                                            } else {
+                                              _collapsedProjectIds.add(
+                                                folder.id,
+                                              );
+                                            }
+                                          });
+                                        },
+                                        onNewSession:
+                                            widget.onNewSessionInFolder != null
+                                            ? () => widget.onNewSessionInFolder!(
+                                                folder.path,
+                                              )
+                                            : null,
+                                        onRename:
+                                            widget.onRenameProjectFolder != null
+                                            ? () => widget.onRenameProjectFolder!(
+                                                folder,
+                                              )
+                                            : null,
+                                        onTogglePin:
+                                            widget.onTogglePinProjectFolder !=
+                                                null
+                                            ? () => widget
+                                                  .onTogglePinProjectFolder!(
+                                                folder,
+                                              )
+                                            : null,
+                                        onRemove:
+                                            widget.onRemoveProjectFolder != null
+                                            ? () => widget.onRemoveProjectFolder!(
+                                                folder,
+                                              )
+                                            : null,
+                                      ),
+                                      if (!_collapsedProjectIds.contains(
+                                        folder.id,
+                                      ))
+                                        for (final c
+                                            in sessionsByProjectId[folder.id]!)
+                                          Padding(
+                                            padding: const EdgeInsets.only(
+                                              left: 12,
+                                            ),
+                                            child: _buildRow(c),
+                                          ),
+                                    ],
+                                ],
                                 if (today.isNotEmpty) ...[
                                   _SidebarSectionHeader(
                                     label: context.l10n.sidebarToday,
@@ -275,6 +437,21 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                   ),
                                   for (final c in earlier) _buildRow(c),
                                 ],
+                                if (sessions.isEmpty && projects.isEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 12,
+                                    ),
+                                    child: Text(
+                                      context.l10n.sidebarNoSessions,
+                                      style: PolyglotTypography.uiLabel(
+                                        colors.textMuted,
+                                        size: 12,
+                                        weight: FontWeight.w400,
+                                      ),
+                                    ),
+                                  ),
                               ],
                             );
                           },
@@ -487,23 +664,295 @@ final class _SidebarSearchHitRowState extends State<_SidebarSearchHitRow> {
 }
 
 final class _SidebarSectionHeader extends StatelessWidget {
-  const _SidebarSectionHeader({required this.label});
+  const _SidebarSectionHeader({required this.label, this.trailing});
   final String label;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(10, 10, 10, 4),
-    child: Text(
-      label,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: PolyglotTypography.monoBadge(
-        context.colors.textMuted,
-        size: 10,
-        weight: FontWeight.w500,
-      ),
+    padding: const EdgeInsets.fromLTRB(10, 10, 6, 4),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: PolyglotTypography.monoBadge(
+              context.colors.textMuted,
+              size: 10,
+              weight: FontWeight.w500,
+            ),
+          ),
+        ),
+        ?trailing,
+      ],
     ),
   );
+}
+
+final class _SidebarHeaderIconButton extends StatefulWidget {
+  const _SidebarHeaderIconButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  State<_SidebarHeaderIconButton> createState() =>
+      _SidebarHeaderIconButtonState();
+}
+
+final class _SidebarHeaderIconButtonState
+    extends State<_SidebarHeaderIconButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Tooltip(
+      message: widget.tooltip,
+      waitDuration: const Duration(milliseconds: 400),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: SizedBox(
+            width: 20,
+            height: 20,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Positioned.fill(
+                  child: AnimatedOpacity(
+                    opacity: _hovered ? 1.0 : 0.0,
+                    duration: PolyglotMotion.fast(context),
+                    curve: PolyglotMotion.easeOut,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: colors.bgHover,
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                    ),
+                  ),
+                ),
+                Icon(
+                  widget.icon,
+                  size: 13.5,
+                  color: _hovered ? colors.textPrimary : colors.textMuted,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _ProjectFolderRow extends StatefulWidget {
+  const _ProjectFolderRow({
+    required this.folder,
+    required this.sessionCount,
+    required this.isExpanded,
+    required this.isActiveWorkspace,
+    required this.onToggleExpand,
+    this.onNewSession,
+    this.onRename,
+    this.onTogglePin,
+    this.onRemove,
+  });
+
+  final ProjectFolder folder;
+  final int sessionCount;
+  final bool isExpanded;
+  final bool isActiveWorkspace;
+  final VoidCallback onToggleExpand;
+  final VoidCallback? onNewSession;
+  final VoidCallback? onRename;
+  final VoidCallback? onTogglePin;
+  final VoidCallback? onRemove;
+
+  @override
+  State<_ProjectFolderRow> createState() => _ProjectFolderRowState();
+}
+
+final class _ProjectFolderRowState extends State<_ProjectFolderRow> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final folder = widget.folder;
+    final radius = BorderRadius.circular(7);
+    final showActions = _hovered;
+
+    return Tooltip(
+      message: folder.path,
+      waitDuration: const Duration(milliseconds: 650),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onToggleExpand,
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 2),
+            child: Stack(
+              fit: StackFit.passthrough,
+              children: [
+                if (widget.isActiveWorkspace)
+                  Positioned.fill(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: colors.bgAccentSubtle.withValues(alpha: 0.35),
+                        borderRadius: radius,
+                      ),
+                    ),
+                  ),
+                Positioned.fill(
+                  child: AnimatedOpacity(
+                    opacity: _hovered ? 1.0 : 0.0,
+                    duration: PolyglotMotion.fast(context),
+                    curve: PolyglotMotion.easeOut,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: colors.bgHover.withValues(alpha: 0.6),
+                        borderRadius: radius,
+                      ),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 5,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        widget.isExpanded
+                            ? PolyglotIcons.chevronDown
+                            : PolyglotIcons.chevronRight,
+                        size: 14,
+                        color: colors.textMuted,
+                      ),
+                      const SizedBox(width: 3),
+                      Icon(
+                        widget.isExpanded
+                            ? PolyglotIcons.folderOpen
+                            : PolyglotIcons.folder,
+                        size: 13.5,
+                        color: folder.pinned
+                            ? colors.accentPrimary
+                            : colors.accentSecondary,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          folder.displayName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textPrimary,
+                            size: 12,
+                            weight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      if (widget.sessionCount > 0 && !showActions)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 4, right: 2),
+                          child: Text(
+                            '${widget.sessionCount}',
+                            style: PolyglotTypography.monoBadge(
+                              colors.textMuted,
+                              size: 10,
+                            ),
+                          ),
+                        ),
+                      if (showActions && widget.onNewSession != null)
+                        _SidebarHeaderIconButton(
+                          icon: PolyglotIcons.newSession,
+                          tooltip: 'New session in ${folder.displayName}',
+                          onTap: widget.onNewSession!,
+                        ),
+                      if (showActions &&
+                          (widget.onRename != null ||
+                              widget.onTogglePin != null ||
+                              widget.onRemove != null))
+                        PopupMenuButton<String>(
+                          tooltip: 'Folder actions',
+                          padding: EdgeInsets.zero,
+                          iconSize: 14,
+                          splashRadius: 12,
+                          constraints: const BoxConstraints(
+                            minWidth: 20,
+                            minHeight: 20,
+                          ),
+                          color: colors.bgElevated,
+                          icon: Icon(
+                            Icons.more_horiz_rounded,
+                            size: 14,
+                            color: colors.textMuted,
+                          ),
+                          onSelected: (action) {
+                            switch (action) {
+                              case 'new_session':
+                                widget.onNewSession?.call();
+                              case 'rename':
+                                widget.onRename?.call();
+                              case 'pin':
+                                widget.onTogglePin?.call();
+                              case 'remove':
+                                widget.onRemove?.call();
+                            }
+                          },
+                          itemBuilder: (context) => <PopupMenuEntry<String>>[
+                            if (widget.onNewSession != null)
+                              const PopupMenuItem<String>(
+                                value: 'new_session',
+                                height: 32,
+                                child: Text('New session'),
+                              ),
+                            if (widget.onRename != null)
+                              const PopupMenuItem<String>(
+                                value: 'rename',
+                                height: 32,
+                                child: Text('Rename'),
+                              ),
+                            if (widget.onTogglePin != null)
+                              PopupMenuItem<String>(
+                                value: 'pin',
+                                height: 32,
+                                child: Text(folder.pinned ? 'Unpin' : 'Pin'),
+                              ),
+                            if (widget.onRemove != null)
+                              const PopupMenuItem<String>(
+                                value: 'remove',
+                                height: 32,
+                                child: Text('Remove from Projects'),
+                              ),
+                          ],
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 final class _NewSessionButton extends StatefulWidget {

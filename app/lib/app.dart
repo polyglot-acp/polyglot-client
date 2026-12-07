@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'agents/agent_registry.dart';
@@ -12,6 +13,7 @@ import 'infra/log_buffer.dart';
 import 'infra/polyglot_browser_mcp_server.dart';
 import 'infra/polyglot_cu_mcp_server.dart';
 import 'infra/polyglot_db.dart';
+import 'infra/polyglot_local_api_server.dart';
 import 'infra/polyglot_plan_mcp_server.dart';
 import 'infra/process_runner.dart';
 import 'infra/rolling_log_sink.dart';
@@ -20,6 +22,7 @@ import 'services/app_settings.dart';
 import 'services/built_in_browser_service.dart';
 import 'services/command_registry.dart';
 import 'services/computer_use_service.dart';
+import 'services/local_api_service.dart';
 import 'services/skills_registry.dart';
 import 'services/web_chip_live_service.dart';
 import 'services/workspace_service.dart';
@@ -64,6 +67,8 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late final PolyglotBrowserMcpServer _browserMcpServer;
   late final ComputerUseService _computerUseService;
   late final PolyglotComputerUseMcpServer _computerUseMcpServer;
+  late final PolyglotLocalApiService _localApiService;
+  late final PolyglotLocalApiServer _localApiServer;
   late final SessionManager _sessionManager;
   late final CommandRegistry _commandRegistry;
   late final SkillsRegistry _skillsRegistry;
@@ -157,6 +162,18 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _computerUseMcpServer = PolyglotComputerUseMcpServer(
       delegate: _computerUseService,
     );
+    _localApiService = PolyglotLocalApiService(
+      workspaceService: _workspaceService,
+      settingsService: _settingsService,
+      agentRegistry: _agentRegistry,
+      getSessionManager: () => _sessionManager,
+    );
+    _localApiServer = PolyglotLocalApiServer(
+      delegate: _localApiService,
+      discoveryFilePath: attachRollingLogs
+          ? _paths.localApiDiscoveryFilePath
+          : null,
+    );
     _skillsRegistry = SkillsRegistry();
     _webChipRegistry = WebChipPresetRegistry();
     _syncWebChipRegistry();
@@ -181,9 +198,14 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       shouldAttachComputerUseMcp: () =>
           _settingsService.settings.computerUseEnabled &&
           _settingsService.settings.computerUseMcpEnabled,
+      localApiServer: _localApiServer,
+      shouldAttachLocalApiMcp: () => _settingsService.settings.localApiEnabled,
       shouldPersistQueue: () => _settingsService.settings.persistPromptQueue,
       defaultSkillsRegistry: _skillsRegistry,
     );
+    if (attachRollingLogs && _settingsService.settings.localApiEnabled) {
+      unawaited(_localApiServer.ensureStarted());
+    }
     _commandRegistry = CommandRegistry();
     _commandRegistry.setCustomShortcuts(_settingsService.settings.customShortcuts);
     _settingsService.addListener(_syncCustomShortcuts);
@@ -215,23 +237,36 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     );
   }
 
+  static const MethodChannel _macPermissionsChannel = MethodChannel(
+    'polyglot/macos_permissions',
+  );
+
   /// On macOS, Flutter does not populate `AXUIElement` accessibility trees
-  /// until VoiceOver or an explicit [SemanticsHandle] requests semantics.
-  /// Enable semantics on demand while Computer Use is turned on so macOS
-  /// backends (e.g. Peekaboo) can inspect Polyglot's own controls too.
+  /// until VoiceOver or an explicit [SemanticsHandle] + native AX bridge
+  /// activation requests semantics. Enable both on demand while Computer Use
+  /// is turned on so macOS backends (e.g. Peekaboo) can inspect Polyglot's
+  /// own controls too.
   void _syncComputerUseSemantics() {
     if (kIsWeb ||
         !Platform.isMacOS ||
         Platform.environment.containsKey('FLUTTER_TEST')) {
       return;
     }
-    if (_settingsService.settings.computerUseEnabled) {
+    final enabled = _settingsService.settings.computerUseEnabled;
+    if (enabled) {
       _computerUseSemanticsHandle ??=
           SemanticsBinding.instance.ensureSemantics();
     } else {
       _computerUseSemanticsHandle?.dispose();
       _computerUseSemanticsHandle = null;
     }
+    unawaited(
+      _macPermissionsChannel
+          .invokeMethod<bool>('setAccessibilityBridgeEnabled', <String, Object?>{
+            'enabled': enabled,
+          })
+          .catchError((Object _) => false),
+    );
   }
 
   void _onAppAppearanceSettingsChanged() {
@@ -270,6 +305,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     unawaited(_planMcpServer.close());
     unawaited(_browserMcpServer.close());
     unawaited(_computerUseMcpServer.close());
+    unawaited(_localApiServer.close());
     unawaited(_browserService.closeWindow());
     _webChipLiveService.dispose();
     _browserService.dispose();
