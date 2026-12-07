@@ -1150,5 +1150,90 @@ void main() {
         expect(engine.deviceScaleFactor, 1.5);
       },
     );
+
+    test(
+      'ManagedCdpBrowserEngine detects Windows lockfile without DevToolsActivePort and reclaims orphaned CDP instance via Browser.close',
+      () async {
+        final prevOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        final tmp = Directory.systemTemp.createTempSync('pg_win_lockfile_');
+        final orphanServer = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        var serverClosed = false;
+        var receivedBrowserClose = false;
+        addTearDown(() async {
+          HttpOverrides.global = prevOverrides;
+          if (!serverClosed) {
+            await orphanServer.close(force: true);
+          }
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+
+        // Simulate Windows Edge 158+ leaving `lockfile` with NO `SingletonLock`
+        // and NO `DevToolsActivePort`.
+        final lockFile = File(p.join(tmp.path, 'lockfile'));
+        lockFile.writeAsStringSync('');
+
+        orphanServer.listen((HttpRequest req) async {
+          if (req.uri.path == '/json/version') {
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(
+              jsonEncode({
+                'Browser': 'Edg/158.0.4370.61',
+                'webSocketDebuggerUrl':
+                    'ws://127.0.0.1:${orphanServer.port}/devtools/browser/orphan',
+              }),
+            );
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/json/list') {
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(jsonEncode(const <Object?>[]));
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/devtools/browser/orphan' &&
+              WebSocketTransformer.isUpgradeRequest(req)) {
+            final ws = await WebSocketTransformer.upgrade(req);
+            ws.listen((dynamic raw) async {
+              final msg = jsonDecode(raw as String) as Map<String, Object?>;
+              if (msg['method'] == 'Browser.close') {
+                receivedBrowserClose = true;
+                ws.add(
+                  jsonEncode({
+                    'id': msg['id'],
+                    'result': const <String, Object?>{},
+                  }),
+                );
+                await ws.close();
+                if (!serverClosed) {
+                  serverClosed = true;
+                  await orphanServer.close(force: true);
+                }
+              }
+            });
+            return;
+          }
+          req.response.statusCode = 404;
+          await req.response.close();
+        });
+
+        final engine = ManagedCdpBrowserEngine(
+          userDataDir: tmp.path,
+          preferredPort: orphanServer.port,
+        );
+        addTearDown(engine.dispose);
+
+        final reused = await engine.reclaimProfileInstanceForTesting();
+        expect(reused, isNull);
+        expect(receivedBrowserClose, isTrue);
+        if (Platform.isWindows) {
+          expect(lockFile.existsSync(), isFalse);
+        }
+      },
+    );
   });
 }

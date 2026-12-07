@@ -583,6 +583,10 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
         environment: launchEnv,
       );
       _managedProcess = proc;
+      // Drain child pipes so verbose Chromium logs never fill OS buffers and
+      // stall the browser process on Windows.
+      unawaited(proc.stdout.drain<void>());
+      unawaited(proc.stderr.drain<void>());
       unawaited(
         proc.exitCode.then((_) {
           if (identical(_managedProcess, proc) && !_disposed) {
@@ -642,20 +646,35 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
   }
 
   /// Detects an orphaned headless Chromium process still holding
-  /// [userDataDir]'s `SingletonLock` (e.g. after an app upgrade or abrupt
-  /// termination) via `DevToolsActivePort`, POSIX `SingletonLock` PID lookup,
-  /// or [preferredPort].
+  /// [userDataDir]'s profile lock (`SingletonLock` on macOS/Linux or `lockfile`
+  /// on Windows) via `DevToolsActivePort`, OS orphan inspection, or
+  /// [preferredPort].
   ///
-  /// Attempts a graceful CDP `Browser.close` (and POSIX `SIGTERM` for verified
-  /// same-profile orphans) so the fresh launch inherits the latest flags (e.g.
-  /// Retina DPR, proxy settings), and removes dangling `Singleton*` locks left
-  /// behind by dead processes. If a live orphan still refuses to exit, attaches
-  /// to its CDP endpoint directly instead of timing out.
+  /// Attempts a graceful CDP `Browser.close` (and OS termination for verified
+  /// same-profile headless orphans) so the fresh launch inherits the latest
+  /// flags (e.g. HiDPI DPR, proxy settings), and removes dangling lock files
+  /// left behind by dead processes. If a live orphan still refuses to exit,
+  /// attaches to its CDP endpoint directly instead of timing out.
+  /// Visible for unit tests verifying Windows `lockfile` / POSIX
+  /// `SingletonLock` orphan reclamation without launching a real browser.
+  @visibleForTesting
+  Future<String?> reclaimProfileInstanceForTesting() =>
+      _reclaimOrReuseExistingProfileInstance();
+
   Future<String?> _reclaimOrReuseExistingProfileInstance() async {
-    final lockPath = p.join(userDataDir, 'SingletonLock');
     final hasSingletonLock =
-        FileSystemEntity.typeSync(lockPath, followLinks: false) !=
+        FileSystemEntity.typeSync(
+          p.join(userDataDir, 'SingletonLock'),
+          followLinks: false,
+        ) !=
         FileSystemEntityType.notFound;
+    final hasWindowsLockfile =
+        FileSystemEntity.typeSync(
+          p.join(userDataDir, 'lockfile'),
+          followLinks: false,
+        ) !=
+        FileSystemEntityType.notFound;
+    final hasProfileLock = hasSingletonLock || hasWindowsLockfile;
 
     int? existingPort;
     final portFile = File(p.join(userDataDir, 'DevToolsActivePort'));
@@ -673,9 +692,9 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
       } catch (_) {}
     }
 
-    // Chrome 158+ in `--headless=new --remote-debugging-port=<port>` often
-    // omits `DevToolsActivePort` even while holding `SingletonLock`.
-    if (existingPort == null && hasSingletonLock) {
+    // Chrome/Edge 158+ in `--headless=new --remote-debugging-port=<port>` often
+    // omits `DevToolsActivePort` even while holding `SingletonLock` / `lockfile`.
+    if (existingPort == null && hasProfileLock) {
       existingPort = preferredPort;
     }
 
@@ -714,14 +733,14 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
             timeout: const Duration(milliseconds: 400),
           );
           if (!stillUp.connected) {
-            await _reclaimPosixSingletonLockIfOrphaned();
+            await _reclaimProfileLockOrphans(waitForWindowsRelease: true);
             return null;
           }
         }
 
         if (_disposed) return null;
-        // Try POSIX orphan termination before falling back to direct reuse.
-        final terminated = await _reclaimPosixSingletonLockIfOrphaned();
+        // Try OS orphan termination before falling back to direct reuse.
+        final terminated = await _reclaimProfileLockOrphans();
         if (terminated) return null;
 
         final liveProbe = await cdpBridge.probe(
@@ -743,11 +762,82 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     }
 
     // 2. If no CDP endpoint responded, still reclaim any orphaned or dangling
-    // POSIX `SingletonLock` left behind by a crashed/killed Chromium instance.
-    if (hasSingletonLock) {
-      await _reclaimPosixSingletonLockIfOrphaned();
+    // profile lock (`SingletonLock` / `lockfile`) left behind by a crashed or
+    // abruptly terminated headless Chromium instance.
+    if (hasProfileLock) {
+      await _reclaimProfileLockOrphans();
     }
     return null;
+  }
+
+  Future<bool> _reclaimProfileLockOrphans({
+    bool waitForWindowsRelease = false,
+  }) {
+    if (Platform.isWindows) {
+      return _reclaimWindowsProfileOrphans(
+        waitBrieflyForGracefulExit: waitForWindowsRelease,
+      );
+    }
+    return _reclaimPosixSingletonLockIfOrphaned();
+  }
+
+  /// On Windows, waits briefly for a closing headless Chromium process to
+  /// release `lockfile`, and if `lockfile` is still held by an orphaned
+  /// headless process whose command line explicitly owns [userDataDir],
+  /// terminates ONLY those verified headless orphans (never touching the user's
+  /// personal Edge/Chrome browser).
+  Future<bool> _reclaimWindowsProfileOrphans({
+    bool waitBrieflyForGracefulExit = false,
+  }) async {
+    if (!Platform.isWindows) return false;
+    final lockFile = File(p.join(userDataDir, 'lockfile'));
+    if (!lockFile.existsSync()) return false;
+
+    bool tryDeleteLockfile() {
+      if (!lockFile.existsSync()) return true;
+      try {
+        lockFile.deleteSync();
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    if (tryDeleteLockfile()) return true;
+
+    if (waitBrieflyForGracefulExit) {
+      final deadline = DateTime.now().add(const Duration(milliseconds: 1500));
+      while (!_disposed && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        if (tryDeleteLockfile()) return true;
+      }
+    }
+
+    // Safety guard: terminate ONLY headless Chromium processes whose command
+    // line explicitly owns our dedicated `userDataDir`.
+    final escapedDir = userDataDir.replaceAll("'", "''");
+    final script =
+        "\$needle = '$escapedDir'.ToLowerInvariant(); "
+        "\$procs = Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' OR Name='chrome.exe' OR Name='brave.exe' OR Name='chromium.exe'\" -ErrorAction SilentlyContinue | "
+        'Where-Object { \$_.CommandLine -and \$_.CommandLine.ToLowerInvariant().Contains(\$needle) -and \$_.CommandLine.ToLowerInvariant().Contains(\'--headless\') }; '
+        'foreach (\$p in \$procs) { Stop-Process -Id \$p.ProcessId -Force -ErrorAction SilentlyContinue }';
+    try {
+      await Process.run('powershell', <String>[
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        script,
+      ]).timeout(const Duration(seconds: 4));
+    } catch (_) {
+      return false;
+    }
+
+    final postKillDeadline = DateTime.now().add(const Duration(seconds: 2));
+    while (!_disposed && DateTime.now().isBefore(postKillDeadline)) {
+      if (tryDeleteLockfile()) return true;
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+    }
+    return tryDeleteLockfile();
   }
 
   /// On macOS/Linux, inspects `SingletonLock` symlink -> `<host>-<pid>`:
@@ -1850,6 +1940,18 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     _settleFrameTimer?.cancel();
     _settleFrameTimer = null;
     _settleCaptureInFlight = false;
+    final ws = _browserWs;
+    if (!_attachedExternal && ws != null) {
+      try {
+        ws.add(
+          jsonEncode(<String, Object?>{
+            'id': ++_browserRpcId,
+            'method': 'Browser.close',
+            'params': const <String, Object?>{},
+          }),
+        );
+      } catch (_) {}
+    }
     await _disconnectSocketsOnly();
     final proc = _managedProcess;
     _managedProcess = null;
