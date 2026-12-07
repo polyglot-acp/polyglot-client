@@ -446,7 +446,10 @@ final class GitHubLiveChipEnricher extends WebChipLiveEnricherPlugin {
       final apiUri = isDotCom
           ? Uri.parse('https://api.github.com/$apiPath')
           : Uri.parse('${_originOf(uri)}/api/v3/$apiPath');
-      final fetched = await context.browserService.fetchWithSession(apiUri);
+      final fetched = await context.browserService.fetchWithSession(
+        apiUri,
+        retryWithBuiltInProfileOnNotFound: true,
+      );
       if (fetched.isOk && fetched.body.trim().startsWith('{')) {
         try {
           final decoded = jsonDecode(fetched.body);
@@ -657,6 +660,7 @@ final class GitLabLiveChipEnricher extends WebChipLiveEnricherPlugin {
 
     final fetched = await context.browserService.fetchWithSession(
       Uri.parse(apiUrl),
+      retryWithBuiltInProfileOnNotFound: true,
     );
     if (fetched.looksLikeLoginWall) {
       return WebChipLiveInfo(

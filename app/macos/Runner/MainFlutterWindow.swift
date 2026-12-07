@@ -508,15 +508,22 @@ final class MacOsPermissionsController {
 }
 
 class MainFlutterWindow: NSWindow {
+  private static let customTitleBarHeight: CGFloat = 40.0
+
   private var quickPromptHost: QuickPromptHostController?
   private var cuOverlay: ComputerUseOverlayController?
   private var macPermissions: MacOsPermissionsController?
+  private var trafficLightObservers: [NSObjectProtocol] = []
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
     let windowFrame = self.frame
     self.contentViewController = flutterViewController
     self.setFrame(windowFrame, display: true)
+
+    if #available(macOS 11.0, *) {
+      self.titlebarSeparatorStyle = .none
+    }
 
     RegisterGeneratedPlugins(registry: flutterViewController)
 
@@ -531,10 +538,98 @@ class MainFlutterWindow: NSWindow {
       mainMessenger: flutterViewController.engine.binaryMessenger
     )
 
+    installTrafficLightObservers()
+    DispatchQueue.main.async { [weak self] in
+      self?.alignTrafficLights()
+    }
+
     super.awakeFromNib()
   }
 
+  override func layoutIfNeeded() {
+    super.layoutIfNeeded()
+    alignTrafficLights()
+  }
+
+  private func installTrafficLightObservers() {
+    let center = NotificationCenter.default
+    let names: [NSNotification.Name] = [
+      NSWindow.didResizeNotification,
+      NSWindow.didEndLiveResizeNotification,
+      NSWindow.didBecomeKeyNotification,
+      NSWindow.didResignKeyNotification,
+      NSWindow.didExitFullScreenNotification,
+    ]
+    for name in names {
+      let token = center.addObserver(
+        forName: name,
+        object: self,
+        queue: .main
+      ) { [weak self] _ in
+        self?.alignTrafficLights()
+      }
+      trafficLightObservers.append(token)
+    }
+  }
+
+  /// Vertically centers macOS close/minimize/zoom buttons inside Polyglot's
+  /// 40px custom title bar (`PolyglotTitleBar.height`) so they align cleanly
+  /// with the sidebar toggle and centered title.
+  private func alignTrafficLights() {
+    if styleMask.contains(.fullScreen) { return }
+    guard
+      let closeBtn = standardWindowButton(.closeButton),
+      let miniBtn = standardWindowButton(.miniaturizeButton),
+      let zoomBtn = standardWindowButton(.zoomButton),
+      !closeBtn.isHidden,
+      let titlebarView = closeBtn.superview,
+      let titlebarContainer = titlebarView.superview
+    else {
+      return
+    }
+
+    let barHeight = Self.customTitleBarHeight
+    if let themeFrame = titlebarContainer.superview {
+      let targetY = themeFrame.isFlipped
+        ? 0.0
+        : (themeFrame.bounds.height - barHeight)
+      var containerFrame = titlebarContainer.frame
+      if abs(containerFrame.height - barHeight) > 0.5
+        || abs(containerFrame.origin.y - targetY) > 0.5
+      {
+        containerFrame.size.height = barHeight
+        containerFrame.origin.y = targetY
+        titlebarContainer.frame = containerFrame
+      }
+    }
+
+    var tbFrame = titlebarView.frame
+    if abs(tbFrame.height - barHeight) > 0.5 || abs(tbFrame.origin.y) > 0.5 {
+      tbFrame.size.height = barHeight
+      tbFrame.origin.y = 0
+      titlebarView.frame = tbFrame
+    }
+
+    let buttons = [closeBtn, miniBtn, zoomBtn]
+    let leadingX: CGFloat = 14.0
+    let spacing: CGFloat = 20.0
+    for (idx, button) in buttons.enumerated() {
+      let originX = leadingX + CGFloat(idx) * spacing
+      let originY = ((barHeight - button.frame.height) / 2.0).rounded()
+      if abs(button.frame.origin.x - originX) > 0.5
+        || abs(button.frame.origin.y - originY) > 0.5
+      {
+        button.setFrameOrigin(NSPoint(x: originX, y: originY))
+      }
+    }
+  }
+
   override func close() {
+    let center = NotificationCenter.default
+    for token in trafficLightObservers {
+      center.removeObserver(token)
+    }
+    trafficLightObservers.removeAll()
     macPermissions?.tearDown()
     macPermissions = nil
     cuOverlay?.tearDown()

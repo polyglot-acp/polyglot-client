@@ -62,14 +62,83 @@ abstract interface class ProcessRunner {
 /// (`PATH`, custom provider API keys like `CUSTOM_GATEWAY_API_KEY`, proxy vars, etc.).
 abstract final class DesktopShellEnvironment {
   static Map<String, String>? _loadedShellEnv;
+  static String? _proxyOverrideUrl;
 
   /// Non-null only after [loadMacOsLoginShellEnvironment] succeeded on macOS.
   static Map<String, String>? get loadedShellEnv => _loadedShellEnv;
 
+  /// Configures an explicit in-app proxy override (`socks5h://...`, `http://...`)
+  /// applied to spawned ACP agents and Polyglot's HTTP client environment.
+  static void configureProxyOverride({
+    required bool enabled,
+    required String proxyUrl,
+  }) {
+    final trimmed = proxyUrl.trim();
+    _proxyOverrideUrl = (enabled && trimmed.isNotEmpty) ? trimmed : null;
+  }
+
+  /// Active in-app proxy URL override, or `null` when inheriting shell env.
+  static String? get activeProxyOverrideUrl => _proxyOverrideUrl;
+
+  /// First non-empty proxy URL discovered in the underlying shell/process
+  /// environment (before in-app proxy overrides).
+  static String? get shellDetectedProxyUrl {
+    final base = _loadedShellEnv ?? Platform.environment;
+    for (final key in const <String>[
+      'HTTPS_PROXY',
+      'https_proxy',
+      'ALL_PROXY',
+      'all_proxy',
+      'HTTP_PROXY',
+      'http_proxy',
+    ]) {
+      final val = base[key]?.trim();
+      if (val != null && val.isNotEmpty) return val;
+    }
+    return null;
+  }
+
+  /// Applies [proxyOverrideUrl] (when non-null) to [baseEnv], populating both
+  /// uppercase and lowercase proxy vars and preserving loopback bypasses.
+  static Map<String, String> applyProxyOverride(
+    Map<String, String> baseEnv, {
+    String? proxyOverrideUrl,
+  }) {
+    final proxy = (proxyOverrideUrl ?? _proxyOverrideUrl)?.trim();
+    if (proxy == null || proxy.isEmpty) {
+      return baseEnv;
+    }
+    final next = <String, String>{...baseEnv};
+    next['HTTP_PROXY'] = proxy;
+    next['HTTPS_PROXY'] = proxy;
+    next['ALL_PROXY'] = proxy;
+    next['http_proxy'] = proxy;
+    next['https_proxy'] = proxy;
+    next['all_proxy'] = proxy;
+
+    final existingNoProxy = (next['NO_PROXY'] ?? next['no_proxy'] ?? '').trim();
+    final seen = <String>{};
+    final mergedNoProxy = <String>[];
+    for (final item in <String>[
+      ...existingNoProxy.split(','),
+      'localhost',
+      '127.0.0.1',
+      '::1',
+    ]) {
+      final trimmed = item.trim();
+      if (trimmed.isEmpty || !seen.add(trimmed.toLowerCase())) continue;
+      mergedNoProxy.add(trimmed);
+    }
+    final noProxyVal = mergedNoProxy.join(',');
+    next['NO_PROXY'] = noProxyVal;
+    next['no_proxy'] = noProxyVal;
+    return Map<String, String>.unmodifiable(next);
+  }
+
   /// Effective process environment (merged login-shell env on macOS GUI launch,
-  /// or [Platform.environment] otherwise).
+  /// or [Platform.environment] otherwise, plus any active in-app proxy override).
   static Map<String, String> get effectiveEnvironment =>
-      _loadedShellEnv ?? Platform.environment;
+      applyProxyOverride(_loadedShellEnv ?? Platform.environment);
 
   /// Parses `env -0` (NUL-delimited `KEY=VALUE`) stdout into a string map.
   static Map<String, String> parseNullDelimitedEnv(String raw) {
@@ -151,8 +220,15 @@ final class IoProcessRunner implements ProcessRunner {
 
   Map<String, String>? _resolveEnvironment(Map<String, String>? override) {
     final base = baseEnvironment ?? DesktopShellEnvironment.loadedShellEnv;
-    if (base == null && override == null) return null;
-    return <String, String>{...?base, ...?override};
+    final hasProxyOverride =
+        DesktopShellEnvironment.activeProxyOverrideUrl != null;
+    if (base == null && override == null && !hasProxyOverride) return null;
+    final seed = base ?? Platform.environment;
+    final withProxy = hasProxyOverride
+        ? DesktopShellEnvironment.applyProxyOverride(seed)
+        : seed;
+    if (override == null) return withProxy;
+    return <String, String>{...withProxy, ...override};
   }
 
   @override

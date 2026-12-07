@@ -65,8 +65,17 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
   bool _showSuggestions = false;
   bool _startingEngine = false;
   String? _lastSyncedUrl;
+  late Listenable _mergedListenable;
 
   ManagedCdpBrowserEngine get _engine => widget.browserService.cdpEngine;
+
+  void _rebuildMergedListenable() {
+    _mergedListenable = Listenable.merge([
+      widget.browserService,
+      widget.settingsService,
+      _engine,
+    ]);
+  }
 
   static bool _isHttpUrl(String? url) =>
       url != null && (url.startsWith('http://') || url.startsWith('https://'));
@@ -74,6 +83,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
   @override
   void initState() {
     super.initState();
+    _rebuildMergedListenable();
     _urlFocusNode.addListener(_onUrlFocusChanged);
     _engine.addListener(_onEngineChanged);
     _engine.setViewportVisible(widget.isVisible);
@@ -91,6 +101,10 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
   @override
   void didUpdateWidget(covariant DockedBrowserTab oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.browserService != widget.browserService ||
+        oldWidget.settingsService != widget.settingsService) {
+      _rebuildMergedListenable();
+    }
     if (oldWidget.isVisible != widget.isVisible) {
       _engine.setViewportVisible(widget.isVisible);
     }
@@ -245,11 +259,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
     final colors = context.colors;
 
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        widget.browserService,
-        widget.settingsService,
-        _engine,
-      ]),
+      listenable: _mergedListenable,
       builder: (context, _) {
         final settings = widget.settingsService.settings;
         final domains = widget.browserService.authenticatedDomains;

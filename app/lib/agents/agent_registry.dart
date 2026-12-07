@@ -214,14 +214,31 @@ final class AgentRegistry extends ChangeNotifier {
     _capabilities.clear();
     for (final entry in cached.entries) {
       final adapter = adapterById(entry.key);
-      final normalized = adapter != null
-          ? entry.value.copyWith(
-              configOptions: adapter.normalizeConfigOptions(
-                entry.value.configOptions,
-              ),
-            )
-          : entry.value;
-      _capabilities[entry.key] = normalized;
+      if (adapter != null) {
+        final normalizedConfigs = adapter.normalizeConfigOptions(
+          entry.value.configOptions,
+        );
+        final normalizedThoughtByModel = <String, ConfigOption?>{};
+        for (final tm in entry.value.thoughtLevelByModel.entries) {
+          final opt = tm.value;
+          if (opt == null) {
+            normalizedThoughtByModel[tm.key] = null;
+          } else {
+            final normList = adapter.normalizeConfigOptions([opt]);
+            normalizedThoughtByModel[tm.key] = normList.isNotEmpty
+                ? normList.first
+                : opt;
+          }
+        }
+        _capabilities[entry.key] = entry.value.copyWith(
+          configOptions: normalizedConfigs,
+          thoughtLevelByModel: Map<String, ConfigOption?>.unmodifiable(
+            normalizedThoughtByModel,
+          ),
+        );
+      } else {
+        _capabilities[entry.key] = entry.value;
+      }
     }
     final cachedQuotas = database?.loadAllQuotaSnapshots() ?? const {};
     _quotas
@@ -322,6 +339,70 @@ final class AgentRegistry extends ChangeNotifier {
             ],
           ),
         ],
+        thoughtLevelByModel: {
+          'gemini-4-neon': ConfigOption(
+            id: 'thought_level',
+            name: 'Thinking Level',
+            category: 'thought_level',
+            type: 'select',
+            currentValue: 'high',
+            options: [
+              ConfigOptionChoice(value: 'low', name: 'Low'),
+              ConfigOptionChoice(value: 'medium', name: 'Medium'),
+              ConfigOptionChoice(value: 'high', name: 'High'),
+              ConfigOptionChoice(value: 'xhigh', name: 'Extra'),
+            ],
+          ),
+          'gemini-4-carbon': ConfigOption(
+            id: 'thought_level',
+            name: 'Thinking Level',
+            category: 'thought_level',
+            type: 'select',
+            currentValue: 'high',
+            options: [
+              ConfigOptionChoice(value: 'low', name: 'Low'),
+              ConfigOptionChoice(value: 'medium', name: 'Medium'),
+              ConfigOptionChoice(value: 'high', name: 'High'),
+            ],
+          ),
+          'gemini-4-hydrogen': ConfigOption(
+            id: 'thought_level',
+            name: 'Thinking Level',
+            category: 'thought_level',
+            type: 'select',
+            currentValue: 'high',
+            options: [
+              ConfigOptionChoice(value: 'low', name: 'Low'),
+              ConfigOptionChoice(value: 'medium', name: 'Medium'),
+              ConfigOptionChoice(value: 'high', name: 'High'),
+              ConfigOptionChoice(value: 'xhigh', name: 'Extra'),
+            ],
+          ),
+          'claude-opus-5-5': ConfigOption(
+            id: 'thought_level',
+            name: 'Thinking Level',
+            category: 'thought_level',
+            type: 'select',
+            currentValue: 'medium',
+            options: [
+              ConfigOptionChoice(value: 'low', name: 'Low'),
+              ConfigOptionChoice(value: 'medium', name: 'Medium'),
+              ConfigOptionChoice(value: 'high', name: 'High'),
+            ],
+          ),
+          'claude-sonnet-5-5': ConfigOption(
+            id: 'thought_level',
+            name: 'Thinking Level',
+            category: 'thought_level',
+            type: 'select',
+            currentValue: 'medium',
+            options: [
+              ConfigOptionChoice(value: 'low', name: 'Low'),
+              ConfigOptionChoice(value: 'medium', name: 'Medium'),
+              ConfigOptionChoice(value: 'high', name: 'High'),
+            ],
+          ),
+        },
         commands: [
           AvailableCommand(
             name: 'goal',
@@ -704,6 +785,7 @@ final class AgentRegistry extends ChangeNotifier {
     InitializeResult? initResult,
     SessionNewResult? sessionResult,
     List<ConfigOption>? configOptions,
+    Map<String, ConfigOption?>? thoughtLevelByModel,
     List<AvailableCommand>? commands,
   }) {
     final adapter = adapterById(agentId);
@@ -724,6 +806,10 @@ final class AgentRegistry extends ChangeNotifier {
           sessionResult: sessionResult,
         ) ??
         const <ConfigOption>[];
+    final hasFreshConfig =
+        (configOptions != null && configOptions.isNotEmpty) ||
+        extractedConfig.isNotEmpty ||
+        (sessionResult != null && sessionResult.configOptions.isNotEmpty);
     final rawResolvedConfig = (configOptions != null && configOptions.isNotEmpty)
         ? configOptions
         : (extractedConfig.isNotEmpty
@@ -734,6 +820,35 @@ final class AgentRegistry extends ChangeNotifier {
     final resolvedConfig = adapter != null
         ? adapter.normalizeConfigOptions(rawResolvedConfig)
         : rawResolvedConfig;
+
+    final nextThoughtByModel = <String, ConfigOption?>{
+      ...prev.thoughtLevelByModel,
+    };
+    if (thoughtLevelByModel != null) {
+      for (final entry in thoughtLevelByModel.entries) {
+        final opt = entry.value;
+        if (opt == null) {
+          nextThoughtByModel[entry.key] = null;
+        } else if (adapter != null) {
+          final norm = adapter.normalizeConfigOptions([opt]);
+          nextThoughtByModel[entry.key] = norm.isNotEmpty ? norm.first : opt;
+        } else {
+          nextThoughtByModel[entry.key] = opt;
+        }
+      }
+    }
+    if (hasFreshConfig) {
+      final activeModelId = AgentAdapter.findOptionForSlot(
+        resolvedConfig,
+        AgentConfigSlot.model,
+      )?.currentValue;
+      if (activeModelId != null && activeModelId.isNotEmpty) {
+        nextThoughtByModel[activeModelId] = AgentAdapter.findOptionForSlot(
+          resolvedConfig,
+          AgentConfigSlot.thoughtLevel,
+        );
+      }
+    }
 
     final extractedCommands =
         adapter?.extractCommands(
@@ -752,6 +867,9 @@ final class AgentRegistry extends ChangeNotifier {
       tierLabel: tier,
       capabilities: initResult?.agentCapabilities ?? prev.capabilities,
       configOptions: resolvedConfig,
+      thoughtLevelByModel: Map<String, ConfigOption?>.unmodifiable(
+        nextThoughtByModel,
+      ),
       authMethods: (initResult != null && initResult.authMethods.isNotEmpty)
           ? initResult.authMethods
           : prev.authMethods,
@@ -761,6 +879,93 @@ final class AgentRegistry extends ChangeNotifier {
     _capabilities[agentId] = updated;
     database?.saveCapabilityProfile(updated);
     notifyListeners();
+  }
+
+  final Set<String> _probingModelConfigIds = <String>{};
+  final Set<String> _probedModelConfigIds = <String>{};
+
+  /// Lazily queries the live ACP server once per app run to discover the exact
+  /// per-model `thought_level` / `reasoning_effort` options for every model
+  /// advertised by [agentId] and persists them in SQLite.
+  Future<void> probeModelThoughtLevels(
+    String agentId, {
+    String? workingDirectory,
+    bool force = false,
+  }) async {
+    final adapter = adapterById(agentId);
+    if (adapter == null) return;
+    if (!force &&
+        (_probingModelConfigIds.contains(agentId) ||
+            _probedModelConfigIds.contains(agentId))) {
+      return;
+    }
+    final det = _detections[agentId];
+    if (det != null && (!det.installed || !det.isReady)) return;
+
+    _probingModelConfigIds.add(agentId);
+    AgentConnection? conn;
+    try {
+      final cwd = await _resolveAuthCwd(workingDirectory);
+      final override = settingsService.settings.executableOverrideFor(agentId);
+      conn = await adapter.connect(
+        processRunner,
+        workingDirectory: cwd,
+        executableOverride: override,
+        logBuffer: logBuffer,
+      );
+      final init = conn.initializeResult;
+      final sess = await conn.client
+          .newSession(cwd: cwd)
+          .timeout(const Duration(seconds: 15));
+      final baseConfigs = adapter.normalizeConfigOptions(
+        adapter.extractConfigOptions(initResult: init, sessionResult: sess),
+      );
+      final modelOpt = AgentAdapter.findOptionForSlot(
+        baseConfigs,
+        AgentConfigSlot.model,
+      );
+      final discovered = <String, ConfigOption?>{};
+      if (modelOpt != null) {
+        discovered[modelOpt.currentValue] = AgentAdapter.findOptionForSlot(
+          baseConfigs,
+          AgentConfigSlot.thoughtLevel,
+        );
+        for (final choice in modelOpt.options) {
+          if (choice.value == modelOpt.currentValue) continue;
+          try {
+            final res = await conn.client
+                .setConfigOption(
+                  sessionId: sess.sessionId,
+                  configId: modelOpt.id,
+                  value: choice.value,
+                )
+                .timeout(const Duration(seconds: 5));
+            if (res.configOptions.isNotEmpty) {
+              final norm = adapter.normalizeConfigOptions(res.configOptions);
+              discovered[choice.value] = AgentAdapter.findOptionForSlot(
+                norm,
+                AgentConfigSlot.thoughtLevel,
+              );
+            }
+          } catch (_) {
+            // Skip individual model probe failures without aborting the rest.
+          }
+        }
+      }
+      _probedModelConfigIds.add(agentId);
+      recordLiveCapabilities(
+        agentId: agentId,
+        initResult: init,
+        sessionResult: sess,
+        configOptions: baseConfigs,
+        thoughtLevelByModel: discovered,
+      );
+    } catch (_) {
+      // Non-fatal: UI keeps cached fallback options until live session connects.
+    } finally {
+      _probingModelConfigIds.remove(agentId);
+      await conn?.disconnect();
+    }
   }
 
   /// Adds or updates a custom ACP profile and persists it to SQLite.

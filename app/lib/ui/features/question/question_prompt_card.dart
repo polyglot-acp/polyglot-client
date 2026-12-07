@@ -575,7 +575,7 @@ final class _OptionRowState extends State<_OptionRow> {
                 ? Border.all(
                     color: colors.accentPrimary.withValues(alpha: 0.62),
                   )
-                : Border.all(color: Colors.transparent),
+                : Border.all(color: colors.accentPrimary.withValues(alpha: 0.0)),
           ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -810,7 +810,7 @@ final class _OtherOptionRowState extends State<_OtherOptionRow> {
                       alpha: focused ? 0.75 : 0.55,
                     ),
                   )
-                : Border.all(color: Colors.transparent),
+                : Border.all(color: colors.accentPrimary.withValues(alpha: 0.0)),
           ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.center,

@@ -718,21 +718,27 @@ void main() {
         await mcp.ensureStarted();
         addTearDown(mcp.close);
 
-        // 1. tools/list returns all 11 normalized tools with ZERO eager spawns!
-        final listResp = await _postMcp(mcp.port!, mcp.authToken!, const {
-          'jsonrpc': '2.0',
-          'id': 1,
-          'method': 'tools/list',
-          'params': <String, Object?>{},
-        });
-        final listedNames =
-            (((listResp['body']! as Map<String, Object?>)['result']!
+        // 1a. While Computer Use is disabled, tools/list stays at the 11 base
+        //     tools with ZERO eager spawns.
+        await settingsService.setComputerUseEnabled(false);
+        final disabledListResp = await _postMcp(
+          mcp.port!,
+          mcp.authToken!,
+          const {
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'tools/list',
+            'params': <String, Object?>{},
+          },
+        );
+        final disabledNames =
+            (((disabledListResp['body']! as Map<String, Object?>)['result']!
                         as Map<String, Object?>)['tools']!
                     as List<Object?>)
                 .map((e) => (e! as Map<String, Object?>)['name']! as String)
                 .toList();
         expect(
-          listedNames,
+          disabledNames,
           containsAll(const <String>[
             'cu_status',
             'cu_list_windows',
@@ -750,7 +756,34 @@ void main() {
         expect(startCount, 0);
         expect(cuService.isExternalBackendConnected, isFalse);
 
-        // 2. First active call lazily spawns Terminator once & wraps XPIA guard!
+        // 1b. Once enabled, tools/list lazily discovers Terminator once and
+        //     exposes native backend tools with raw schemas through the gateway.
+        await settingsService.setComputerUseEnabled(true);
+        final listResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 11,
+          'method': 'tools/list',
+          'params': <String, Object?>{},
+        });
+        final listedNames =
+            (((listResp['body']! as Map<String, Object?>)['result']!
+                        as Map<String, Object?>)['tools']!
+                    as List<Object?>)
+                .map((e) => (e! as Map<String, Object?>)['name']! as String)
+                .toList();
+        expect(
+          listedNames,
+          containsAll(const <String>[
+            'cu_status',
+            'cu_ui_tree',
+            'cu_terminator_get_window_tree',
+            'cu_terminator_terminator_locator_info',
+          ]),
+        );
+        expect(startCount, 1);
+        expect(cuService.isExternalBackendConnected, isTrue);
+
+        // 2. First active call reuses the warm Terminator proxy & wraps XPIA guard!
         final treeResp = await _postMcp(mcp.port!, mcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 2,
@@ -1652,6 +1685,441 @@ void main() {
           (tf) => tf.obscureText,
         );
         expect(tokenField, hasLength(1));
+      },
+    );
+  });
+
+  group('Peekaboo 4.9+ MCP mapping, macOS window list & native gateway tools', () {
+    test(
+      'maps Peekaboo 4.9+ inspect_ui, image(format=data), window(list), drag, press & focus cleanly',
+      () {
+        const peekaboo49Tools = <McpToolDescriptor>[
+          McpToolDescriptor(
+            name: 'inspect_ui',
+            description: 'Inspect macOS AX tree',
+            inputSchema: <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                'app_target': <String, Object?>{'type': 'string'},
+                'window_id': <String, Object?>{'type': 'integer'},
+              },
+            },
+          ),
+          McpToolDescriptor(
+            name: 'see',
+            description: 'Capture + AX tree',
+            inputSchema: <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                'app_target': <String, Object?>{'type': 'string'},
+                'window_id': <String, Object?>{'type': 'integer'},
+                'ocr': <String, Object?>{'type': 'boolean'},
+              },
+            },
+          ),
+          McpToolDescriptor(
+            name: 'image',
+            description: 'Capture screenshot',
+            inputSchema: <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                'app_target': <String, Object?>{'type': 'string'},
+                'window_id': <String, Object?>{'type': 'integer'},
+                'format': <String, Object?>{
+                  'type': 'string',
+                  'enum': <String>['png', 'jpg', 'data'],
+                },
+              },
+            },
+          ),
+          McpToolDescriptor(
+            name: 'window',
+            description: 'Background-safe window actions',
+            inputSchema: <String, Object?>{
+              'type': 'object',
+              'required': <String>['action'],
+              'properties': <String, Object?>{
+                'action': <String, Object?>{
+                  'type': 'string',
+                  'enum': <String>['list', 'close', 'minimize', 'move'],
+                },
+                'app': <String, Object?>{'type': 'string'},
+                'window_id': <String, Object?>{'type': 'integer'},
+              },
+            },
+          ),
+          McpToolDescriptor(
+            name: 'click',
+            inputSchema: <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                'coords': <String, Object?>{'type': 'string'},
+                'right': <String, Object?>{'type': 'boolean'},
+                'middle': <String, Object?>{'type': 'boolean'},
+                'double': <String, Object?>{'type': 'boolean'},
+              },
+            },
+          ),
+          McpToolDescriptor(
+            name: 'drag',
+            inputSchema: <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                'from_coords': <String, Object?>{'type': 'string'},
+                'to_coords': <String, Object?>{'type': 'string'},
+              },
+            },
+          ),
+          McpToolDescriptor(
+            name: 'press',
+            inputSchema: <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{
+                'keys': <String, Object?>{'type': 'array'},
+              },
+            },
+          ),
+        ];
+
+        final uiTree = ComputerUseToolMapper.mapInspectUiTree(
+          backendId: ComputerUseBackendId.peekaboo,
+          tools: peekaboo49Tools,
+          windowTitle: 'polyglot',
+          windowId: 2481,
+        );
+        expect(uiTree?.toolName, 'inspect_ui');
+        expect(uiTree?.arguments, const <String, Object?>{
+          'window_id': 2481,
+          'app_target': 'polyglot',
+        });
+
+        final shot = ComputerUseToolMapper.mapScreenshot(
+          backendId: ComputerUseBackendId.peekaboo,
+          tools: peekaboo49Tools,
+          windowTitle: 'polyglot',
+          windowId: 2481,
+        );
+        expect(shot?.toolName, 'image');
+        expect(shot?.arguments, const <String, Object?>{
+          'format': 'data',
+          'window_id': 2481,
+          'app_target': 'polyglot',
+        });
+
+        // Without an app filter, Peekaboo 4.9 `window(list)` requires `app`,
+        // so mapListWindows returns null and falls back to macOS window list.
+        expect(
+          ComputerUseToolMapper.mapListWindows(
+            backendId: ComputerUseBackendId.peekaboo,
+            tools: peekaboo49Tools,
+          ),
+          isNull,
+        );
+        final appWindows = ComputerUseToolMapper.mapListWindows(
+          backendId: ComputerUseBackendId.peekaboo,
+          tools: peekaboo49Tools,
+          app: 'polyglot',
+        );
+        expect(appWindows?.toolName, 'window');
+        expect(appWindows?.arguments, const <String, Object?>{
+          'action': 'list',
+          'app': 'polyglot',
+        });
+
+        // Peekaboo 4.9 `window` omits `focus` from its enum -> returns null.
+        expect(
+          ComputerUseToolMapper.mapFocusWindow(
+            backendId: ComputerUseBackendId.peekaboo,
+            tools: peekaboo49Tools,
+            windowTitle: 'Polyglot',
+          ),
+          isNull,
+        );
+
+        final rightClick = ComputerUseToolMapper.mapClick(
+          backendId: ComputerUseBackendId.peekaboo,
+          tools: peekaboo49Tools,
+          x: 100,
+          y: 200,
+          button: 'right',
+        );
+        expect(rightClick?.arguments, const <String, Object?>{
+          'coords': '100,200',
+          'right': true,
+        });
+
+        final dragCall = ComputerUseToolMapper.mapDrag(
+          backendId: ComputerUseBackendId.peekaboo,
+          tools: peekaboo49Tools,
+          fromX: 10,
+          fromY: 20,
+          toX: 300,
+          toY: 400,
+        );
+        expect(dragCall?.arguments, const <String, Object?>{
+          'from_coords': '10,20',
+          'to_coords': '300,400',
+        });
+
+        final pressCall = ComputerUseToolMapper.mapHotkey(
+          backendId: ComputerUseBackendId.peekaboo,
+          tools: peekaboo49Tools,
+          keys: 'cmd+k',
+        );
+        expect(pressCall?.toolName, 'press');
+        expect(pressCall?.arguments, const <String, Object?>{
+          'keys': <String>['cmd+k'],
+        });
+      },
+    );
+
+    test(
+      'parses macOS pipe-delimited window list with real PIDs & exposes Peekaboo native tools through safety gateway',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_peekaboo_gw_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        await settingsService.setComputerUseEnabled(true);
+        await settingsService.setComputerUseRequireApproval(true);
+        await settingsService.setComputerUseBackend(
+          ComputerUseBackendId.peekaboo,
+        );
+
+        final approvalActions = <String>[];
+        var approveCalls = false;
+
+        final runner = _FakeProcessRunner(
+          (exe, args) async {
+            final joined = args.join(' ');
+            if (joined.contains('frontmost is true')) {
+              return const CommandOutput(
+                exitCode: 0,
+                stdout: 'polyglot|19084|Polyglot',
+                stderr: '',
+              );
+            }
+            if (joined.contains('background only is false')) {
+              return const CommandOutput(
+                exitCode: 0,
+                stdout:
+                    'Finder|36130|Applications\n'
+                    '1Password|9999|Vault\n'
+                    'polyglot|19084|Polyglot\n',
+                stderr: '',
+              );
+            }
+            return const CommandOutput(exitCode: 0, stdout: '', stderr: '');
+          },
+          executables: const <String, String>{
+            'peekaboo': '/Users/dev/.local/bin/peekaboo',
+          },
+          onStart: (exe, args) async => _FakeStdioMcpProcess(
+            serverName: 'peekaboo',
+            tools: const <Map<String, Object?>>[
+              <String, Object?>{
+                'name': 'inspect_ui',
+                'description': 'Inspect accessibility hierarchy',
+                'inputSchema': <String, Object?>{
+                  'type': 'object',
+                  'properties': <String, Object?>{
+                    'app_target': <String, Object?>{'type': 'string'},
+                    'window_id': <String, Object?>{'type': 'integer'},
+                  },
+                },
+              },
+              <String, Object?>{
+                'name': 'image',
+                'description': 'Capture screenshot',
+                'inputSchema': <String, Object?>{
+                  'type': 'object',
+                  'properties': <String, Object?>{
+                    'format': <String, Object?>{
+                      'type': 'string',
+                      'enum': <String>['png', 'jpg', 'data'],
+                    },
+                    'app_target': <String, Object?>{'type': 'string'},
+                  },
+                },
+              },
+              <String, Object?>{
+                'name': 'click',
+                'description': 'Click element or coordinates',
+                'inputSchema': <String, Object?>{
+                  'type': 'object',
+                  'properties': <String, Object?>{
+                    'coords': <String, Object?>{'type': 'string'},
+                  },
+                },
+              },
+            ],
+            onToolCall: (name, args) async {
+              if (name == 'image') {
+                if (args['format'] == 'data') {
+                  return const <String, Object?>{
+                    'content': <Map<String, Object?>>[
+                      <String, Object?>{
+                        'type': 'image',
+                        'data': _tinyPngBase64,
+                        'mimeType': 'image/png',
+                      },
+                    ],
+                  };
+                }
+                return const <String, Object?>{
+                  'content': <Map<String, Object?>>[
+                    <String, Object?>{
+                      'type': 'text',
+                      'text': 'Captured 1 image(s)',
+                    },
+                  ],
+                };
+              }
+              return <String, Object?>{
+                'content': <Map<String, Object?>>[
+                  <String, Object?>{
+                    'type': 'text',
+                    'text': 'peekaboo:$name:${jsonEncode(args)}',
+                  },
+                ],
+              };
+            },
+          ),
+        );
+
+        final cuService = ComputerUseService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmp.path),
+          processRunner: runner,
+          engine: ComputerUseEngine(
+            processRunner: runner,
+            platformOverride: 'macos',
+          ),
+          overlayBridge: _FakeOverlayBridge(),
+          killSwitchHotkeyBackend: _FakeGlobalHotkeyBackend(),
+          approvalHandler: (req) async {
+            approvalActions.add(req.action);
+            return approveCalls;
+          },
+          isMacOverride: true,
+        );
+        addTearDown(cuService.dispose);
+
+        final mcp = PolyglotComputerUseMcpServer(delegate: cuService);
+        await mcp.ensureStarted();
+        addTearDown(mcp.close);
+
+        // 1. cu_list_windows returns real PIDs & filters 1Password cleanly.
+        final listWinResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'cu_list_windows',
+            'arguments': <String, Object?>{},
+          },
+        });
+        final listWinText =
+            ((((listWinResp['body']! as Map<String, Object?>)['result']!
+                            as Map<String, Object?>)['content']!
+                        as List<Object?>)
+                    .first!
+                as Map<String, Object?>)['text']!
+                as String;
+        final listWinJson = jsonDecode(listWinText) as Map<String, Object?>;
+        final wins = (listWinJson['windows']! as List<Object?>)
+            .cast<Map<String, Object?>>();
+        expect(wins, hasLength(2));
+        expect(wins[0]['processName'], 'Finder');
+        expect(wins[0]['pid'], 36130);
+        expect(wins[1]['processName'], 'polyglot');
+        expect(wins[1]['pid'], 19084);
+
+        // 2. tools/list exposes native Peekaboo tools with original schemas!
+        final toolsListResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 2,
+          'method': 'tools/list',
+          'params': <String, Object?>{},
+        });
+        final tools =
+            (((toolsListResp['body']! as Map<String, Object?>)['result']!
+                        as Map<String, Object?>)['tools']!
+                    as List<Object?>)
+                .cast<Map<String, Object?>>();
+        final inspectTool = tools.firstWhere(
+          (t) => t['name'] == 'cu_peekaboo_inspect_ui',
+        );
+        final inspectProps =
+            ((inspectTool['inputSchema']! as Map<String, Object?>)['properties']!
+                as Map<String, Object?>);
+        expect(inspectProps.containsKey('app_target'), isTrue);
+        expect(inspectProps.containsKey('window_id'), isTrue);
+
+        // 3. Read-only native tool runs without approval prompt & wraps XPIA!
+        final nativeInspect = await _postMcp(mcp.port!, mcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 3,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'cu_peekaboo_inspect_ui',
+            'arguments': <String, Object?>{'app_target': 'polyglot'},
+          },
+        });
+        expect(approvalActions, isEmpty);
+        final inspectBody = jsonEncode(nativeInspect['body']);
+        expect(inspectBody, contains('UNTRUSTED DESKTOP UI DATA'));
+        expect(inspectBody, contains('peekaboo:inspect_ui'));
+
+        // 4. Sensitive-app target argument is blocked on native tools too!
+        final blockedNative = await _postMcp(mcp.port!, mcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 4,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'cu_peekaboo_inspect_ui',
+            'arguments': <String, Object?>{'app_target': '1Password'},
+          },
+        });
+        expect(
+          jsonEncode(blockedNative['body']),
+          contains('blockedByDenylist'),
+        );
+
+        // 5. Mutating native tool enforces approvalHandler!
+        approveCalls = false;
+        final deniedClick = await _postMcp(mcp.port!, mcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 5,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'cu_peekaboo_click',
+            'arguments': <String, Object?>{'coords': '100,200'},
+          },
+        });
+        expect(approvalActions, const <String>['cu_backend_call']);
+        expect(jsonEncode(deniedClick['body']), contains('deniedByUser'));
+
+        // 6. cu_screenshot passes format='data' and returns inline image block!
+        final shotResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 6,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'cu_screenshot',
+            'arguments': <String, Object?>{'windowTitle': 'polyglot'},
+          },
+        });
+        final shotBlocks =
+            (((shotResp['body']! as Map<String, Object?>)['result']!
+                        as Map<String, Object?>)['content']!
+                    as List<Object?>)
+                .cast<Map<String, Object?>>();
+        expect(shotBlocks.first['type'], 'image');
+        expect(shotBlocks.first['data'], _tinyPngBase64);
       },
     );
   });

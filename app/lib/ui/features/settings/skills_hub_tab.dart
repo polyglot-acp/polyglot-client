@@ -38,6 +38,28 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
   bool _creating = false;
   bool _workspaceScoped = false;
   String? _statusMessage;
+  late Listenable _mergedListenable;
+
+  @override
+  void initState() {
+    super.initState();
+    _mergedListenable = Listenable.merge([
+      widget.skillsRegistry,
+      widget.settingsService,
+    ]);
+  }
+
+  @override
+  void didUpdateWidget(covariant SkillsHubTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.skillsRegistry != widget.skillsRegistry ||
+        oldWidget.settingsService != widget.settingsService) {
+      _mergedListenable = Listenable.merge([
+        widget.skillsRegistry,
+        widget.settingsService,
+      ]);
+    }
+  }
 
   @override
   void dispose() {
@@ -121,10 +143,7 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
     final colors = context.colors;
 
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        widget.skillsRegistry,
-        widget.settingsService,
-      ]),
+      listenable: _mergedListenable,
       builder: (context, _) {
         final disabled = widget.settingsService.settings.disabledSkillSources
             .toSet();

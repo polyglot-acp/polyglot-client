@@ -613,6 +613,30 @@ final class ComputerUseToolMapper {
     return const <String>{};
   }
 
+  static String? _schemaPropType(McpToolDescriptor tool, String prop) {
+    final props = tool.inputSchema['properties'];
+    if (props is! Map<Object?, Object?>) return null;
+    final entry = props[prop];
+    if (entry is! Map<Object?, Object?>) return null;
+    final type = entry['type'];
+    return type is String ? type.toLowerCase() : null;
+  }
+
+  static List<String> _schemaPropEnum(McpToolDescriptor tool, String prop) {
+    final props = tool.inputSchema['properties'];
+    if (props is! Map<Object?, Object?>) return const <String>[];
+    final entry = props[prop];
+    if (entry is! Map<Object?, Object?>) return const <String>[];
+    final raw = entry['enum'];
+    if (raw is! List<Object?>) return const <String>[];
+    return raw.whereType<String>().toList(growable: false);
+  }
+
+  static bool _isNumericProp(McpToolDescriptor tool, String prop) {
+    final type = _schemaPropType(tool, prop);
+    return type == 'integer' || type == 'number';
+  }
+
   /// Populates Terminator's required safety/verification defaults whenever the
   /// discovered upstream tool schema explicitly requires them.
   static void _fillTerminatorRequiredDefaults(
@@ -661,13 +685,21 @@ final class ComputerUseToolMapper {
   static MappedMcpToolCall? mapListWindows({
     required ComputerUseBackendId backendId,
     required List<McpToolDescriptor> tools,
+    String? app,
     String? cuaSandbox,
   }) {
+    final trimmedApp = app?.trim();
+    final hasApp = trimmedApp != null && trimmedApp.isNotEmpty;
     final candidates = switch (backendId) {
       ComputerUseBackendId.terminator => const <String>[
         'get_applications_and_windows_list',
       ],
-      ComputerUseBackendId.peekaboo => const <String>['list'],
+      // Peekaboo 4.9+ exposes `window` (action: "list", requires `app`) while
+      // older releases exposed `list`. When no app filter is passed and only
+      // `window` exists, return null so `ComputerUseService` uses the fixed
+      // macOS window enumerator across all visible apps.
+      ComputerUseBackendId.peekaboo =>
+        hasApp ? const <String>['window', 'list'] : const <String>['list'],
       ComputerUseBackendId.cua => const <String>['computer_window_list'],
       _ => const <String>[
         'cu_list_windows',
@@ -678,7 +710,18 @@ final class ComputerUseToolMapper {
     };
     final tool = _matchTool(tools, candidates);
     if (tool == null) return null;
+    final props = _schemaProps(tool);
     final args = <String, Object?>{};
+    if (tool.name == 'window' && props.contains('action')) {
+      args['action'] = 'list';
+    }
+    if (hasApp) {
+      if (props.contains('app')) {
+        args['app'] = trimmedApp;
+      } else if (props.contains('process')) {
+        args['process'] = trimmedApp;
+      }
+    }
     _attachCuaSandboxIfPresent(tool, args, cuaSandbox);
     return MappedMcpToolCall(toolName: tool.name, arguments: args);
   }
@@ -687,6 +730,7 @@ final class ComputerUseToolMapper {
     required ComputerUseBackendId backendId,
     required List<McpToolDescriptor> tools,
     String? windowTitle,
+    int? windowId,
     String? processName,
     String? cuaSandbox,
   }) {
@@ -696,7 +740,11 @@ final class ComputerUseToolMapper {
         'get_focused_window_tree',
         'ui_tree',
       ],
-      ComputerUseBackendId.peekaboo => const <String>['see', 'ui_tree'],
+      ComputerUseBackendId.peekaboo => const <String>[
+        'inspect_ui',
+        'see',
+        'ui_tree',
+      ],
       ComputerUseBackendId.cua => const <String>[
         'computer_get_accessibility_tree',
         'get_accessibility_tree',
@@ -709,6 +757,7 @@ final class ComputerUseToolMapper {
         'get_window_tree',
         'computer_get_accessibility_tree',
         'get_accessibility_tree',
+        'inspect_ui',
         'see',
         'snapshot',
         'ui_tree',
@@ -719,18 +768,30 @@ final class ComputerUseToolMapper {
 
     final props = _schemaProps(tool);
     final args = <String, Object?>{};
+    if (windowId != null && props.contains('window_id')) {
+      args['window_id'] = windowId;
+    }
     final trimmed = windowTitle?.trim();
     if (trimmed != null && trimmed.isNotEmpty) {
       if (props.contains('windowTitle')) {
         args['windowTitle'] = trimmed;
       } else if (props.contains('title')) {
         args['title'] = trimmed;
-      } else if (props.contains('window_id')) {
-        args['window_id'] = trimmed;
+      } else if (props.contains('app_target')) {
+        args['app_target'] = trimmed;
       } else if (props.contains('app')) {
         args['app'] = trimmed;
       } else if (props.contains('process')) {
         args['process'] = trimmed;
+      } else if (props.contains('window_id') && !args.containsKey('window_id')) {
+        if (_isNumericProp(tool, 'window_id')) {
+          final parsedId = int.tryParse(trimmed);
+          if (parsedId != null) {
+            args['window_id'] = parsedId;
+          }
+        } else {
+          args['window_id'] = trimmed;
+        }
       } else if (props.isEmpty) {
         args['windowTitle'] = trimmed;
       }
@@ -747,6 +808,8 @@ final class ComputerUseToolMapper {
   static MappedMcpToolCall? mapScreenshot({
     required ComputerUseBackendId backendId,
     required List<McpToolDescriptor> tools,
+    String? windowTitle,
+    int? windowId,
     String? processName,
     String? cuaSandbox,
   }) {
@@ -772,8 +835,39 @@ final class ComputerUseToolMapper {
     };
     final tool = _matchTool(tools, candidates);
     if (tool == null) return null;
+    final props = _schemaProps(tool);
     final args = <String, Object?>{};
-    _fillTerminatorRequiredDefaults(tool, args, processName: processName);
+    // Peekaboo's `image` tool saves to a temporary file unless `format: "data"`
+    // is explicitly requested, which returns an inline MCP image block.
+    if (props.contains('format')) {
+      final formatEnum = _schemaPropEnum(tool, 'format');
+      if (formatEnum.contains('data') ||
+          (backendId == ComputerUseBackendId.peekaboo && formatEnum.isEmpty)) {
+        args['format'] = 'data';
+      }
+    }
+    if (windowId != null && props.contains('window_id')) {
+      args['window_id'] = windowId;
+    }
+    final trimmed = windowTitle?.trim();
+    if (trimmed != null && trimmed.isNotEmpty) {
+      if (props.contains('app_target')) {
+        args['app_target'] = trimmed;
+      } else if (props.contains('windowTitle')) {
+        args['windowTitle'] = trimmed;
+      } else if (props.contains('title')) {
+        args['title'] = trimmed;
+      } else if (props.contains('app')) {
+        args['app'] = trimmed;
+      } else if (props.contains('process')) {
+        args['process'] = trimmed;
+      }
+    }
+    _fillTerminatorRequiredDefaults(
+      tool,
+      args,
+      processName: processName ?? trimmed,
+    );
     _attachCuaSandboxIfPresent(tool, args, cuaSandbox);
     return MappedMcpToolCall(toolName: tool.name, arguments: args);
   }
@@ -856,7 +950,12 @@ final class ComputerUseToolMapper {
           ? 'double'
           : (button == 'right' ? 'right' : 'left');
     } else {
-      if (button != 'left' && (props.isEmpty || props.contains('button'))) {
+      if (button == 'right' && props.contains('right')) {
+        args['right'] = true;
+      } else if (button == 'middle' && props.contains('middle')) {
+        args['middle'] = true;
+      } else if (button != 'left' &&
+          (props.isEmpty || props.contains('button'))) {
         args['button'] = button;
       }
       if (doubleClick && tool.name != 'computer_double_click') {
@@ -900,19 +999,24 @@ final class ComputerUseToolMapper {
     if (tool == null) return null;
 
     final props = _schemaProps(tool);
-    final args = props.contains('start_x')
+    final args = props.contains('from_coords') && props.contains('to_coords')
         ? <String, Object?>{
-            'start_x': fromX,
-            'start_y': fromY,
-            'end_x': toX,
-            'end_y': toY,
+            'from_coords': '$fromX,$fromY',
+            'to_coords': '$toX,$toY',
           }
-        : <String, Object?>{
-            'fromX': fromX,
-            'fromY': fromY,
-            'toX': toX,
-            'toY': toY,
-          };
+        : (props.contains('start_x')
+              ? <String, Object?>{
+                  'start_x': fromX,
+                  'start_y': fromY,
+                  'end_x': toX,
+                  'end_y': toY,
+                }
+              : <String, Object?>{
+                  'fromX': fromX,
+                  'fromY': fromY,
+                  'toX': toX,
+                  'toY': toY,
+                });
     _fillTerminatorRequiredDefaults(tool, args, processName: processName);
     _attachCuaSandboxIfPresent(tool, args, cuaSandbox);
     return MappedMcpToolCall(toolName: tool.name, arguments: args);
@@ -1014,6 +1118,8 @@ final class ComputerUseToolMapper {
     final args = <String, Object?>{};
     if (props.contains('key') && !props.contains('keys')) {
       args['key'] = keys;
+    } else if (_schemaPropType(tool, 'keys') == 'array') {
+      args['keys'] = <String>[keys];
     } else {
       args['keys'] = keys;
     }
@@ -1104,18 +1210,36 @@ final class ComputerUseToolMapper {
     if (tool == null) return null;
 
     final props = _schemaProps(tool);
+    // Peekaboo 4.9+ `window` tool runs in background-only mode and explicitly
+    // omits "focus" from its action enum; fall back to built-in OS focus.
+    if (tool.name == 'window' && props.contains('action')) {
+      final actions = _schemaPropEnum(tool, 'action');
+      if (actions.isNotEmpty && !actions.contains('focus')) {
+        return null;
+      }
+    }
     final args = <String, Object?>{};
+    if (tool.name == 'window' && props.contains('action')) {
+      args['action'] = 'focus';
+    }
     final title = windowTitle?.trim();
     final proc = processName?.trim();
     if (title != null && title.isNotEmpty) {
-      if (props.contains('window_id')) {
-        args['window_id'] = title;
-      } else if (props.contains('windowTitle')) {
+      if (props.contains('windowTitle')) {
         args['windowTitle'] = title;
       } else if (props.contains('title')) {
         args['title'] = title;
       } else if (props.contains('app')) {
         args['app'] = title;
+      } else if (props.contains('window_id')) {
+        if (_isNumericProp(tool, 'window_id')) {
+          final parsedId = int.tryParse(title);
+          if (parsedId != null) {
+            args['window_id'] = parsedId;
+          }
+        } else {
+          args['window_id'] = title;
+        }
       } else {
         args['windowTitle'] = title;
       }

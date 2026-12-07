@@ -24,6 +24,14 @@ jobs:
         with:
           channel: stable
           cache: true
+      - name: Cache Dart native assets hooks
+        uses: actions/cache@v4
+        with:
+          path: app/.dart_tool/hooks_runner
+          key: native-hooks-${{ runner.os }}-test-${{ hashFiles('app/pubspec.lock') }}
+          restore-keys: |
+            native-hooks-${{ runner.os }}-test-
+            native-hooks-${{ runner.os }}-
       - name: Analyze and test packages/acp
         working-directory: packages/acp
         run: |
@@ -56,6 +64,14 @@ jobs:
         with:
           channel: stable
           cache: true
+      - name: Cache Dart native assets hooks
+        uses: actions/cache@v4
+        with:
+          path: app/.dart_tool/hooks_runner
+          key: native-hooks-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('app/pubspec.lock') }}
+          restore-keys: |
+            native-hooks-${{ runner.os }}-${{ matrix.target }}-
+            native-hooks-${{ runner.os }}-
       - name: Cache macOS CocoaPods
         if: matrix.target == 'macos'
         uses: actions/cache@v4

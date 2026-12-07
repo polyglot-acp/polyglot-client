@@ -306,16 +306,15 @@ final class _SettingsIconButtonState extends State<SettingsIconButton> {
     final boxSize = widget.compact ? 24.0 : 28.0;
     final glyphSize = widget.iconSize ?? (widget.compact ? 13.0 : 15.0);
 
-    final bg = _hovered && enabled
-        ? (widget.danger
-              ? colors.statusDanger.withValues(alpha: 0.14)
-              : colors.bgHover)
-        : Colors.transparent;
+    final hoverColor = widget.danger
+        ? colors.statusDanger.withValues(alpha: 0.14)
+        : colors.bgHover;
     final fg = !enabled
         ? colors.textMuted.withValues(alpha: 0.5)
         : (_hovered
               ? (widget.danger ? colors.statusDanger : colors.textPrimary)
               : colors.textMuted);
+    final radius = BorderRadius.circular(6);
 
     final btn = MouseRegion(
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
@@ -324,16 +323,28 @@ final class _SettingsIconButtonState extends State<SettingsIconButton> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: PolyglotMotion.fast(context),
+        child: SizedBox(
           width: boxSize,
           height: boxSize,
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(6),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Positioned.fill(
+                child: AnimatedOpacity(
+                  opacity: _hovered && enabled ? 1.0 : 0.0,
+                  duration: PolyglotMotion.fast(context),
+                  curve: PolyglotMotion.easeOut,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: hoverColor,
+                      borderRadius: radius,
+                    ),
+                  ),
+                ),
+              ),
+              Icon(widget.icon, size: glyphSize, color: fg),
+            ],
           ),
-          alignment: Alignment.center,
-          child: Icon(widget.icon, size: glyphSize, color: fg),
         ),
       ),
     );
@@ -560,9 +571,7 @@ final class _SegmentOptionState extends State<_SegmentOption> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final bg = widget.selected
-        ? widget.activeColor
-        : (_hovered ? colors.bgHover.withValues(alpha: 0.65) : Colors.transparent);
+    final radius = BorderRadius.circular(5.5);
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -571,26 +580,52 @@ final class _SegmentOptionState extends State<_SegmentOption> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: PolyglotMotion.fast(context),
-          alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(5.5),
-          ),
-          child: Text(
-            widget.label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: PolyglotTypography.uiLabel(
-              widget.selected
-                  ? colors.textPrimary
-                  : (_hovered ? colors.textPrimary : colors.textSecondary),
-              size: 11.5,
-              weight: widget.selected ? FontWeight.w600 : FontWeight.w400,
+        child: Stack(
+          fit: StackFit.passthrough,
+          children: [
+            Positioned.fill(
+              child: AnimatedOpacity(
+                opacity: !widget.selected && _hovered ? 1.0 : 0.0,
+                duration: PolyglotMotion.fast(context),
+                curve: PolyglotMotion.easeOut,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors.bgHover.withValues(alpha: 0.65),
+                    borderRadius: radius,
+                  ),
+                ),
+              ),
             ),
-          ),
+            Positioned.fill(
+              child: AnimatedOpacity(
+                opacity: widget.selected ? 1.0 : 0.0,
+                duration: PolyglotMotion.fast(context),
+                curve: PolyglotMotion.easeOut,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: widget.activeColor,
+                    borderRadius: radius,
+                  ),
+                ),
+              ),
+            ),
+            Container(
+              alignment: Alignment.center,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Text(
+                widget.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.uiLabel(
+                  widget.selected
+                      ? colors.textPrimary
+                      : (_hovered ? colors.textPrimary : colors.textSecondary),
+                  size: 11.5,
+                  weight: widget.selected ? FontWeight.w600 : FontWeight.w400,
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -713,6 +748,7 @@ final class _ChipRemoveButtonState extends State<_ChipRemoveButton> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final radius = BorderRadius.circular(4);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
@@ -720,21 +756,31 @@ final class _ChipRemoveButtonState extends State<_ChipRemoveButton> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: PolyglotMotion.fast(context),
+        child: SizedBox(
           width: 18,
           height: 18,
-          decoration: BoxDecoration(
-            color: _hovered
-                ? colors.statusDanger.withValues(alpha: 0.16)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(4),
-          ),
-          alignment: Alignment.center,
-          child: Icon(
-            PolyglotIcons.close,
-            size: 11,
-            color: _hovered ? colors.statusDanger : colors.textMuted,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Positioned.fill(
+                child: AnimatedOpacity(
+                  opacity: _hovered ? 1.0 : 0.0,
+                  duration: PolyglotMotion.fast(context),
+                  curve: PolyglotMotion.easeOut,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: colors.statusDanger.withValues(alpha: 0.16),
+                      borderRadius: radius,
+                    ),
+                  ),
+                ),
+              ),
+              Icon(
+                PolyglotIcons.close,
+                size: 11,
+                color: _hovered ? colors.statusDanger : colors.textMuted,
+              ),
+            ],
           ),
         ),
       ),

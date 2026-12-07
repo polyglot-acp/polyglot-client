@@ -49,6 +49,28 @@ final class _ShortcutsSettingsTabState extends State<ShortcutsSettingsTab> {
 
   String? _recordingTargetId;
   _PendingShortcutConflict? _pendingConflict;
+  late Listenable _mergedListenable;
+
+  @override
+  void initState() {
+    super.initState();
+    _mergedListenable = Listenable.merge([
+      widget.settingsService,
+      widget.commandRegistry,
+    ]);
+  }
+
+  @override
+  void didUpdateWidget(covariant ShortcutsSettingsTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.settingsService != widget.settingsService ||
+        oldWidget.commandRegistry != widget.commandRegistry) {
+      _mergedListenable = Listenable.merge([
+        widget.settingsService,
+        widget.commandRegistry,
+      ]);
+    }
+  }
 
   @override
   void dispose() {
@@ -184,10 +206,7 @@ final class _ShortcutsSettingsTabState extends State<ShortcutsSettingsTab> {
       focusNode: _recorderFocusNode,
       onKeyEvent: _handleRecorderKeyEvent,
       child: ListenableBuilder(
-        listenable: Listenable.merge([
-          widget.settingsService,
-          widget.commandRegistry,
-        ]),
+        listenable: _mergedListenable,
         builder: (context, _) {
           final settings = widget.settingsService.settings;
           final query = _searchController.text.trim().toLowerCase();

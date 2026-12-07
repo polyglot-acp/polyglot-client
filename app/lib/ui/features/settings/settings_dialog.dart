@@ -24,6 +24,7 @@ import 'agent_auth_dialog.dart';
 import 'browser_settings_tab.dart';
 import 'computer_use_settings_tab.dart';
 import 'custom_agent_dialog.dart';
+import 'network_settings_tab.dart';
 import 'settings_primitives.dart';
 import 'shortcuts_settings_tab.dart';
 import 'skills_hub_tab.dart';
@@ -40,6 +41,7 @@ enum SettingsTab {
   computerUse,
   usage,
   workspace,
+  network,
 }
 
 /// Calm tonal tabbed M3 Settings dialog (`Appearance` | `Agents` | `Usage` | `Workspace`).
@@ -403,6 +405,14 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                     () => _activeTab = SettingsTab.workspace,
                                   ),
                                 ),
+                                _NavRailItem(
+                                  icon: Icons.lan_outlined,
+                                  label: 'Network',
+                                  selected: _activeTab == SettingsTab.network,
+                                  onTap: () => setState(
+                                    () => _activeTab = SettingsTab.network,
+                                  ),
+                                ),
                                 const SizedBox(height: 12),
                                 const _NavGroupLabel('AGENTS & TOOLS'),
                                 _NavRailItem(
@@ -616,11 +626,15 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                       )
                                     : const SizedBox.shrink(),
                               SettingsTab.usage => _buildUsageTab(colors),
-                                SettingsTab.workspace => _buildWorkspaceTab(
-                                  colors,
-                                  settings,
-                                ),
-                              },
+                              SettingsTab.workspace => _buildWorkspaceTab(
+                                colors,
+                                settings,
+                              ),
+                              SettingsTab.network => NetworkSettingsTab(
+                                settingsService: widget.settingsService,
+                                browserService: widget.browserService,
+                              ),
+                            },
                             ),
                           ),
                         ),
@@ -673,6 +687,10 @@ final class _SettingsDialogState extends State<SettingsDialog> {
         SettingsTab.workspace => (
           l10n.settingsTabWorkspace,
           'Default workspace path, file previews, prompt queue, and binaries',
+        ),
+        SettingsTab.network => (
+          'Network & Proxy',
+          'SOCKS5 / HTTP proxy for ACP agents, Built-in Browser toggle, and direct bypass allowlist',
         ),
       };
 
@@ -2314,22 +2332,31 @@ final class _DeleteIconButtonState extends State<_DeleteIconButton> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: PolyglotMotion.fast(context),
+          child: SizedBox(
             width: 26,
             height: 26,
-            decoration: BoxDecoration(
-              color: _hovered
-                  ? colors.statusDanger.withValues(alpha: 0.14)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Center(
-              child: Icon(
-                PolyglotIcons.close,
-                size: 13.5,
-                color: _hovered ? colors.statusDanger : colors.textMuted,
-              ),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Positioned.fill(
+                  child: AnimatedOpacity(
+                    opacity: _hovered ? 1.0 : 0.0,
+                    duration: PolyglotMotion.fast(context),
+                    curve: PolyglotMotion.easeOut,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: colors.statusDanger.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                    ),
+                  ),
+                ),
+                Icon(
+                  PolyglotIcons.close,
+                  size: 13.5,
+                  color: _hovered ? colors.statusDanger : colors.textMuted,
+                ),
+              ],
             ),
           ),
         ),

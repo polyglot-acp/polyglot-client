@@ -185,6 +185,18 @@ final class _AppShellState extends State<AppShell> {
   String? _draftModelId;
   String? _draftThoughtLevel;
   String? _draftModeId;
+  late Listenable _shellListenable;
+
+  void _rebuildShellListenable() {
+    _shellListenable = Listenable.merge([
+      widget.sessionManager,
+      widget.workspaceService,
+      widget.settingsService,
+      widget.agentRegistry,
+      widget.commandRegistry,
+      _skillsRegistry,
+    ]);
+  }
 
   String get _effectiveDraftAgentId {
     final chosen = _draftAgentId;
@@ -200,6 +212,7 @@ final class _AppShellState extends State<AppShell> {
     final s = widget.settingsService.settings;
     _skillsRegistry = widget.skillsRegistry ?? SkillsRegistry();
     _ownsSkillsRegistry = widget.skillsRegistry == null;
+    _rebuildShellListenable();
     _draftAgentId = s.defaultAgentId;
     _draftModelId = s.preferredModelId;
     _draftThoughtLevel = s.preferredThoughtLevel;
@@ -300,6 +313,13 @@ final class _AppShellState extends State<AppShell> {
       oldWidget.settingsService.removeListener(_onSettingsChanged);
       widget.settingsService.addListener(_onSettingsChanged);
       _onSettingsChanged();
+    }
+    if (oldWidget.sessionManager != widget.sessionManager ||
+        oldWidget.workspaceService != widget.workspaceService ||
+        oldWidget.settingsService != widget.settingsService ||
+        oldWidget.agentRegistry != widget.agentRegistry ||
+        oldWidget.commandRegistry != widget.commandRegistry) {
+      _rebuildShellListenable();
     }
   }
 
@@ -1481,23 +1501,56 @@ final class _AppShellState extends State<AppShell> {
 
   void _selectDraftProviderModel(String agentId, String? modelId) {
     final cached = widget.agentRegistry.capabilitiesFor(agentId);
+    final effectiveModelId =
+        modelId ?? cached?.optionForSlot(AgentConfigSlot.model)?.currentValue;
+    final thoughtOpt = cached?.thoughtLevelForModel(effectiveModelId);
+    final nextThoughtLevel = thoughtOpt == null
+        ? null
+        : ((_draftThoughtLevel != null &&
+                  thoughtOpt.options.any(
+                    (o) => o.value == _draftThoughtLevel,
+                  ))
+              ? _draftThoughtLevel
+              : thoughtOpt.currentValue);
     setState(() {
       _draftAgentId = agentId;
-      _draftModelId =
-          modelId ?? cached?.optionForSlot(AgentConfigSlot.model)?.currentValue;
-      _draftThoughtLevel =
-          cached?.optionForSlot(AgentConfigSlot.thoughtLevel)?.currentValue;
+      _draftModelId = effectiveModelId;
+      _draftThoughtLevel = nextThoughtLevel;
       _draftModeId = cached?.optionForSlot(AgentConfigSlot.mode)?.currentValue;
     });
     unawaited(widget.settingsService.setDefaultAgentId(agentId));
-    if (modelId != null) {
-      unawaited(widget.settingsService.setPreferredModelId(modelId));
+    if (effectiveModelId != null) {
+      unawaited(widget.settingsService.setPreferredModelId(effectiveModelId));
+    }
+    if (nextThoughtLevel != null) {
+      unawaited(
+        widget.settingsService.setPreferredThoughtLevel(nextThoughtLevel),
+      );
+    }
+    if (cached == null ||
+        !cached.hasThoughtLevelMetadataForModel(effectiveModelId)) {
+      unawaited(
+        widget.agentRegistry.probeModelThoughtLevels(
+          agentId,
+          workingDirectory: widget.workspaceService.activeWorkspacePath,
+        ),
+      );
     }
   }
 
   void _selectSessionModel(SessionController session, String modelId) {
+    final cached = widget.agentRegistry.capabilitiesFor(session.profile.id);
     unawaited(widget.settingsService.setPreferredModelId(modelId));
-    unawaited(session.selectModel(modelId));
+    unawaited(session.selectModel(modelId, cachedCapabilities: cached));
+    if (!session.state.isConnected &&
+        (cached == null || !cached.hasThoughtLevelMetadataForModel(modelId))) {
+      unawaited(
+        widget.agentRegistry.probeModelThoughtLevels(
+          session.profile.id,
+          workingDirectory: session.state.workspacePath,
+        ),
+      );
+    }
   }
 
   void _switchSessionProviderModel(
@@ -1936,14 +1989,7 @@ final class _AppShellState extends State<AppShell> {
     final colors = context.colors;
 
     final shellContent = ListenableBuilder(
-      listenable: Listenable.merge([
-        widget.sessionManager,
-        widget.workspaceService,
-        widget.settingsService,
-        widget.agentRegistry,
-        widget.commandRegistry,
-        _skillsRegistry,
-      ]),
+      listenable: _shellListenable,
       builder: (context, _) {
         final activeSession = widget.sessionManager.activeSession;
         final settings = widget.settingsService.settings;
@@ -2083,13 +2129,11 @@ final class _AppShellState extends State<AppShell> {
                                       .recentWorkspaces(limit: 3),
                                   onSelectWorkspace: (path) =>
                                       unawaited(_selectWorkspace(path)),
-                                  onSelectModel: (id) {
-                                    setState(() => _draftModelId = id);
-                                    unawaited(
-                                      widget.settingsService
-                                          .setPreferredModelId(id),
-                                    );
-                                  },
+                                  onSelectModel: (id) =>
+                                      _selectDraftProviderModel(
+                                        _effectiveDraftAgentId,
+                                        id,
+                                      ),
                                   onSwitchProviderModel:
                                       _selectDraftProviderModel,
                                   onSelectThoughtLevel: (lvl) {

@@ -223,6 +223,15 @@ final class BuiltInBrowserService extends ChangeNotifier
           preferredPort: settingsService.settings.builtInBrowserCdpPort,
           importer: _importer,
           cdpBridge: _cdpBridge,
+          proxyConfigProvider: () {
+            final s = settingsService.settings;
+            return BrowserProxyConfig(
+              enabled: s.proxyEnabled,
+              proxyUrl: s.proxyUrl,
+              applyToBuiltInBrowser: s.proxyApplyToBuiltInBrowser,
+              bypassDomains: s.builtInBrowserProxyBypassDomains,
+            );
+          },
           onLiveNavigation: (_) => revealDockedBrowser(),
           onPageFinished: () => scheduleAutoCookieSync(),
         );
@@ -272,6 +281,8 @@ final class BuiltInBrowserService extends ChangeNotifier
   CdpProbeResult? _lastCdpProbe;
   List<BrowserSessionCookie> _cookies = const [];
   DateTime? _cookiesUpdatedAt;
+  bool _hydratedFromPersistedProfile = false;
+  Future<bool>? _profileCookieHydrationFuture;
 
   bool get isDockedAttached => _dockedController != null || _cdpEngine.isRunning;
   bool get hasDockedHost => _onRequestDockedOpen != null;
@@ -709,6 +720,26 @@ final class BuiltInBrowserService extends ChangeNotifier
     }
   }
 
+  /// Restarts the managed headless Built-in Browser instance so updated
+  /// Chromium CLI proxy flags (`--proxy-server` / `--proxy-bypass-list` /
+  /// `--no-proxy-server`) take effect immediately while reopening the active
+  /// page if one was loaded.
+  Future<bool> restartEngineForProxyChange() async {
+    if (!_cdpEngine.isRunning || _cdpEngine.isExternalAttached) {
+      return true;
+    }
+    final previousUrl = _cdpEngine.currentUrl;
+    await _cdpEngine.stop();
+    final endpoint = await _cdpEngine.ensureRunning();
+    if (endpoint == null) return false;
+    if (previousUrl != null &&
+        (previousUrl.startsWith('http://') ||
+            previousUrl.startsWith('https://'))) {
+      await _cdpEngine.navigate(previousUrl);
+    }
+    return true;
+  }
+
   /// Syncs cookies from the active docked browser tab, standalone popup window,
   /// and optionally localhost CDP.
   Future<int> syncCookiesFromActiveWindow() async {
@@ -759,6 +790,7 @@ final class BuiltInBrowserService extends ChangeNotifier
   Future<void> clearSessionData() async {
     _cookies = const [];
     _cookiesUpdatedAt = null;
+    _hydratedFromPersistedProfile = false;
     final docked = _dockedController;
     if (docked != null) {
       try {
@@ -887,13 +919,103 @@ final class BuiltInBrowserService extends ChangeNotifier
     return launched;
   }
 
+  bool _hasActiveBuiltInBrowserInstance() =>
+      _dockedController != null ||
+      _cdpEngine.isRunning ||
+      (_activeWindow != null && !_activeWindow!.isClosed);
+
+  bool _hasPersistedBuiltInProfile() {
+    try {
+      final dir = Directory(paths.browserProfileDirPath);
+      return dir.existsSync() && dir.listSync().isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Syncs cookies from the Built-in Browser (active window/engine, or by
+  /// lazily hydrating from the persisted Chromium `browser_profile` on disk
+  /// when [allowLazyProfileStart] is true).
+  Future<bool> _syncCookiesFromBuiltInBrowser({
+    bool allowLazyProfileStart = false,
+  }) async {
+    final merged = <BrowserSessionCookie>[];
+    final docked = _dockedController;
+    if (docked != null) {
+      try {
+        merged.addAll(await docked.getAllCookies());
+      } catch (_) {}
+    }
+    if (_cdpEngine.isRunning) {
+      try {
+        merged.addAll(await _cdpEngine.getAllCookies());
+      } catch (_) {}
+    }
+    final window = _activeWindow;
+    if (window != null && !window.isClosed) {
+      try {
+        merged.addAll(await window.getAllCookies());
+      } catch (_) {}
+    }
+    if (merged.isNotEmpty) {
+      mergeCookies(merged);
+      return true;
+    }
+
+    if (!allowLazyProfileStart ||
+        _disposed ||
+        !settingsService.settings.builtInBrowserEnabled ||
+        _hydratedFromPersistedProfile ||
+        _cdpEngine.isRunning ||
+        !_hasPersistedBuiltInProfile()) {
+      return false;
+    }
+
+    final inflight = _profileCookieHydrationFuture;
+    if (inflight != null) {
+      return inflight;
+    }
+
+    final future = _hydrateCookiesFromPersistedProfile();
+    _profileCookieHydrationFuture = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_profileCookieHydrationFuture, future)) {
+        _profileCookieHydrationFuture = null;
+      }
+    }
+  }
+
+  Future<bool> _hydrateCookiesFromPersistedProfile() async {
+    _hydratedFromPersistedProfile = true;
+    try {
+      final endpoint = await _cdpEngine.ensureRunning(
+        timeout: const Duration(seconds: 6),
+      );
+      if (endpoint == null || _disposed) return false;
+      final profileCookies = await _cdpEngine.getAllCookies();
+      if (profileCookies.isNotEmpty) {
+        mergeCookies(profileCookies);
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   /// Performs a bounded, session-authenticated HTTP GET for [uri], attaching
   /// matching built-in browser / CDP cookies (`Cookie` header) and cleanly
   /// identifying login walls or anti-bot challenges without bypassing them.
+  ///
+  /// When the target requires authentication (or is a self-hosted site alias),
+  /// Polyglot automatically pulls cookies from the Built-in Browser session —
+  /// including lazily hydrating from the persisted `browser_profile` on disk
+  /// so previews work immediately after restart without opening the Browser tab.
   Future<BrowserFetchResult> fetchWithSession(
     Uri uri, {
     Duration timeout = const Duration(seconds: 7),
     int maxBytes = 256 * 1024,
+    bool retryWithBuiltInProfileOnNotFound = false,
   }) async {
     if (isDomainBlocked(uri)) {
       return BrowserFetchResult(
@@ -906,7 +1028,14 @@ final class BuiltInBrowserService extends ChangeNotifier
       );
     }
 
-    // Refresh cookies from CDP on demand when enabled and none are cached yet.
+    var syncedBuiltInThisCall = false;
+    // 1. Pull fresh cookies from an already-running Built-in Browser if needed.
+    if (!hasSessionForUri(uri) && _hasActiveBuiltInBrowserInstance()) {
+      syncedBuiltInThisCall = true;
+      await _syncCookiesFromBuiltInBrowser(allowLazyProfileStart: false);
+    }
+
+    // 2. Refresh cookies from external CDP on demand when enabled.
     if (settingsService.settings.cdpAttachEnabled && !hasSessionForUri(uri)) {
       try {
         final cdpCookies = await _cdpBridge.fetchCookies(
@@ -920,6 +1049,52 @@ final class BuiltInBrowserService extends ChangeNotifier
       } catch (_) {}
     }
 
+    // 3. For configured self-hosted domain aliases (e.g. internal GitLab/Jira),
+    // hydrate cookies from the persisted Built-in Browser profile before the
+    // first request to avoid a wasted unauthenticated round-trip.
+    if (!hasSessionForUri(uri) &&
+        settingsService.settings.resolveAliasedWebChipPresetId(uri) != null) {
+      syncedBuiltInThisCall = true;
+      await _syncCookiesFromBuiltInBrowser(allowLazyProfileStart: true);
+    }
+
+    var result = await _performFetch(uri, timeout: timeout, maxBytes: maxBytes);
+
+    // 4. If an unauthenticated fetch hit a login wall (or a private API 404),
+    // lazily sync from the Built-in Browser / persisted profile and retry once.
+    final shouldRetryWithBuiltInSession =
+        result.looksLikeLoginWall ||
+        (retryWithBuiltInProfileOnNotFound &&
+            !result.usedAuthCookies &&
+            result.statusCode == 404);
+    if (shouldRetryWithBuiltInSession) {
+      final previousCookieHeader = cookieHeaderForUri(uri);
+      final canTryLazyHydration =
+          !syncedBuiltInThisCall ||
+          (!_hydratedFromPersistedProfile && !_cdpEngine.isRunning);
+      if (canTryLazyHydration) {
+        await _syncCookiesFromBuiltInBrowser(allowLazyProfileStart: true);
+        final updatedCookieHeader = cookieHeaderForUri(uri);
+        if (updatedCookieHeader != null &&
+            updatedCookieHeader.isNotEmpty &&
+            updatedCookieHeader != previousCookieHeader) {
+          result = await _performFetch(
+            uri,
+            timeout: timeout,
+            maxBytes: maxBytes,
+          );
+        }
+      }
+    }
+
+    return result;
+  }
+
+  Future<BrowserFetchResult> _performFetch(
+    Uri uri, {
+    required Duration timeout,
+    required int maxBytes,
+  }) async {
     final matching = cookiesForUri(uri);
     final cookieHeader = cookieHeaderForUri(uri);
     final usedAuth = cookieHeader != null && cookieHeader.isNotEmpty;
@@ -958,7 +1133,12 @@ final class BuiltInBrowserService extends ChangeNotifier
       );
     }
 
-    final client = PolyglotHttpClient.create(connectionTimeout: timeout);
+    final s = settingsService.settings;
+    final client = PolyglotHttpClient.create(
+      connectionTimeout: timeout,
+      applyProxy: !s.proxyEnabled || s.proxyApplyToBuiltInBrowser,
+      bypassDomains: s.builtInBrowserProxyBypassDomains,
+    );
     try {
       var currentUri = uri;
       HttpClientResponse? response;
@@ -1087,13 +1267,38 @@ final class BuiltInBrowserService extends ChangeNotifier
         host == 'login.live.com' ||
         path.startsWith('/login') ||
         path.startsWith('/signin') ||
-        path.startsWith('/session')) {
+        path.startsWith('/sign_in') ||
+        path.startsWith('/sign-in') ||
+        path.startsWith('/session') ||
+        path.contains('/users/sign_in') ||
+        path.contains('/auth/login') ||
+        path.contains('/oauth/authorize')) {
       return true;
     }
-    final lower = body.length > 4096 ? body.substring(0, 4096).toLowerCase() : body.toLowerCase();
-    return lower.contains('sign in to continue') ||
+    final lower = body.length > 4096
+        ? body.substring(0, 4096).toLowerCase()
+        : body.toLowerCase();
+    if (lower.contains('sign in to continue') ||
         lower.contains('log in to continue') ||
-        lower.contains('type="password"');
+        lower.contains('type="password"')) {
+      return true;
+    }
+    final headSlice = body.length > 16384 ? body.substring(0, 16384) : body;
+    final titleMatch = RegExp(
+      r'<title[^>]*>([\s\S]*?)</title>',
+      caseSensitive: false,
+    ).firstMatch(headSlice);
+    if (titleMatch != null) {
+      final normalizedTitle = titleMatch
+          .group(1)!
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim()
+          .toLowerCase();
+      if (RegExp(r'^(sign\s*in|log\s*in)\b').hasMatch(normalizedTitle)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   static bool _detectBotChallenge(int statusCode, String body) {

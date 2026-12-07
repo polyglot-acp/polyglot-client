@@ -474,6 +474,10 @@ final class AppSettings {
     this.chromeDevToolsAutoConnect = false,
     this.builtInBrowserCdpPort = defaultBuiltInBrowserCdpPort,
     this.browserBlockedDomains = const [],
+    this.proxyEnabled = false,
+    this.proxyUrl = '',
+    this.proxyApplyToBuiltInBrowser = true,
+    this.builtInBrowserProxyBypassDomains = const [],
     this.computerUseEnabled = false,
     this.computerUseTier = ComputerUseTier.standard,
     this.computerUseBackend = ComputerUseBackendId.auto,
@@ -754,6 +758,23 @@ final class AppSettings {
                 .where((s) => s.isNotEmpty)
                 .toList(growable: false)
           : const [],
+      proxyEnabled: json['proxyEnabled'] is bool
+          ? json['proxyEnabled']! as bool
+          : false,
+      proxyUrl: json['proxyUrl'] is String
+          ? (json['proxyUrl']! as String).trim()
+          : '',
+      proxyApplyToBuiltInBrowser: json['proxyApplyToBuiltInBrowser'] is bool
+          ? json['proxyApplyToBuiltInBrowser']! as bool
+          : true,
+      builtInBrowserProxyBypassDomains:
+          json['builtInBrowserProxyBypassDomains'] is List<Object?>
+          ? (json['builtInBrowserProxyBypassDomains']! as List<Object?>)
+                .whereType<String>()
+                .map((s) => s.trim().toLowerCase())
+                .where((s) => s.isNotEmpty)
+                .toList(growable: false)
+          : const [],
       computerUseEnabled: json['computerUseEnabled'] is bool
           ? json['computerUseEnabled']! as bool
           : false,
@@ -972,6 +993,30 @@ final class AppSettings {
   /// Domains blocked from agent-driven browser navigation/reading.
   final List<String> browserBlockedDomains;
 
+  /// Master opt-in switch for custom application proxy configuration (e.g.
+  /// `socks5h://127.0.0.1:17890` or `http://127.0.0.1:7890`).
+  final bool proxyEnabled;
+
+  /// Proxy URL applied to ACP agent child processes and (optionally) the
+  /// Built-in Browser when [proxyEnabled] is `true`.
+  final String proxyUrl;
+
+  /// Whether [proxyUrl] applies to Polyglot's Built-in Browser. When `false`,
+  /// the Built-in Browser explicitly runs direct (`--no-proxy-server`).
+  final bool proxyApplyToBuiltInBrowser;
+
+  /// Domains, hosts, IPs, or wildcard patterns (e.g. `192.0.2.10`,
+  /// `*.internal.example`) that the Built-in Browser accesses directly without
+  /// going through [proxyUrl].
+  final List<String> builtInBrowserProxyBypassDomains;
+
+  /// Active trimmed proxy URL when [proxyEnabled] is enabled and non-empty.
+  String? get effectiveProxyUrl {
+    if (!proxyEnabled) return null;
+    final trimmed = proxyUrl.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
   /// Master opt-in switch for Cross-Platform Computer Use (M4-K).
   final bool computerUseEnabled;
 
@@ -1119,6 +1164,10 @@ final class AppSettings {
     bool? chromeDevToolsAutoConnect,
     int? builtInBrowserCdpPort,
     List<String>? browserBlockedDomains,
+    bool? proxyEnabled,
+    String? proxyUrl,
+    bool? proxyApplyToBuiltInBrowser,
+    List<String>? builtInBrowserProxyBypassDomains,
     bool? computerUseEnabled,
     ComputerUseTier? computerUseTier,
     ComputerUseBackendId? computerUseBackend,
@@ -1217,6 +1266,13 @@ final class AppSettings {
     builtInBrowserCdpPort: builtInBrowserCdpPort ?? this.builtInBrowserCdpPort,
     browserBlockedDomains:
         browserBlockedDomains ?? this.browserBlockedDomains,
+    proxyEnabled: proxyEnabled ?? this.proxyEnabled,
+    proxyUrl: proxyUrl ?? this.proxyUrl,
+    proxyApplyToBuiltInBrowser:
+        proxyApplyToBuiltInBrowser ?? this.proxyApplyToBuiltInBrowser,
+    builtInBrowserProxyBypassDomains:
+        builtInBrowserProxyBypassDomains ??
+        this.builtInBrowserProxyBypassDomains,
     computerUseEnabled: computerUseEnabled ?? this.computerUseEnabled,
     computerUseTier: computerUseTier ?? this.computerUseTier,
     computerUseBackend: computerUseBackend ?? this.computerUseBackend,
@@ -1303,6 +1359,10 @@ final class AppSettings {
     'chromeDevToolsAutoConnect': chromeDevToolsAutoConnect,
     'builtInBrowserCdpPort': builtInBrowserCdpPort,
     'browserBlockedDomains': browserBlockedDomains,
+    'proxyEnabled': proxyEnabled,
+    'proxyUrl': proxyUrl,
+    'proxyApplyToBuiltInBrowser': proxyApplyToBuiltInBrowser,
+    'builtInBrowserProxyBypassDomains': builtInBrowserProxyBypassDomains,
     'computerUseEnabled': computerUseEnabled,
     'computerUseTier': computerUseTier.wireValue,
     'computerUseBackend': computerUseBackend.wireValue,
@@ -1744,6 +1804,32 @@ final class SettingsService extends ChangeNotifier {
       ),
     ),
   );
+
+  Future<void> setProxyEnabled(bool enabled) =>
+      update((current) => current.copyWith(proxyEnabled: enabled));
+
+  Future<void> setProxyUrl(String url) =>
+      update((current) => current.copyWith(proxyUrl: url.trim()));
+
+  Future<void> setProxyApplyToBuiltInBrowser(bool apply) => update(
+    (current) => current.copyWith(proxyApplyToBuiltInBrowser: apply),
+  );
+
+  Future<void> setBuiltInBrowserProxyBypassDomains(List<String> domains) =>
+      update((current) {
+        final seen = <String>{};
+        final normalized = <String>[];
+        for (final raw in domains) {
+          final entry = raw.trim().toLowerCase();
+          if (entry.isEmpty || !seen.add(entry)) continue;
+          normalized.add(entry);
+        }
+        return current.copyWith(
+          builtInBrowserProxyBypassDomains: List<String>.unmodifiable(
+            normalized,
+          ),
+        );
+      });
 
   Future<void> setComputerUseEnabled(bool enabled) =>
       update((current) => current.copyWith(computerUseEnabled: enabled));

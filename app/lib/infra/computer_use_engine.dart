@@ -599,15 +599,55 @@ final class ComputerUseEngine {
         '/usr/bin/osascript',
         const <String>[
           '-e',
-          'tell application "System Events" to get {name, unix id} of (every process whose background only is false)',
+          'tell application "System Events"\n'
+              '  set out to ""\n'
+              '  repeat with p in (every process whose background only is false)\n'
+              '    set pn to name of p\n'
+              '    set pidVal to unix id of p\n'
+              '    set wt to ""\n'
+              '    try\n'
+              '      set wt to name of front window of p\n'
+              '    end try\n'
+              '    set out to out & pn & "|" & pidVal & "|" & wt & linefeed\n'
+              '  end repeat\n'
+              '  return out\n'
+              'end tell',
         ],
         timeout: const Duration(seconds: 6),
       );
       if (!out.succeeded) return const [];
-      final names = out.stdout
+      final raw = out.stdout.trim();
+      if (raw.isEmpty) return const [];
+      if (raw.contains('|')) {
+        final windows = <DesktopWindowInfo>[];
+        for (final line in raw.split('\n')) {
+          final trimmed = line.trim();
+          if (trimmed.isEmpty) continue;
+          final parts = trimmed.split('|');
+          final procName = parts[0].trim();
+          if (procName.isEmpty) continue;
+          final pid = parts.length > 1
+              ? (int.tryParse(parts[1].trim()) ?? 0)
+              : 0;
+          final title = parts.length > 2
+              ? parts.sublist(2).join('|').trim()
+              : '';
+          windows.add(
+            DesktopWindowInfo(
+              title: title.isEmpty ? procName : title,
+              processName: procName,
+              pid: pid,
+            ),
+          );
+          if (windows.length >= limit) break;
+        }
+        return windows;
+      }
+      // Legacy fallback for simple comma-separated test outputs.
+      final names = raw
           .split(',')
           .map((s) => s.trim())
-          .where((s) => s.isNotEmpty)
+          .where((s) => s.isNotEmpty && int.tryParse(s) == null)
           .take(limit)
           .toList();
       return [

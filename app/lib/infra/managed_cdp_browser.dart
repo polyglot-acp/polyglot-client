@@ -7,6 +7,24 @@ import 'package:path/path.dart' as p;
 
 import 'cdp_browser_bridge.dart';
 import 'chromium_profile_importer.dart';
+import 'process_runner.dart';
+
+/// Proxy settings applied when [ManagedCdpBrowserEngine] spawns its managed
+/// headless Chromium instance.
+@immutable
+final class BrowserProxyConfig {
+  const BrowserProxyConfig({
+    this.enabled = false,
+    this.proxyUrl = '',
+    this.applyToBuiltInBrowser = true,
+    this.bypassDomains = const <String>[],
+  });
+
+  final bool enabled;
+  final String proxyUrl;
+  final bool applyToBuiltInBrowser;
+  final List<String> bypassDomains;
+}
 
 /// Snapshot metadata for a single open tab inside [ManagedCdpBrowserEngine].
 @immutable
@@ -86,6 +104,7 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     this.preferredPort = 9223,
     ChromiumProfileImporter? importer,
     this.cdpBridge = const CdpBrowserBridge(),
+    this.proxyConfigProvider,
     this.onLiveNavigation,
     this.onPageFinished,
   }) : _importer = importer ?? ChromiumProfileImporter();
@@ -94,6 +113,79 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
   final int preferredPort;
   final ChromiumProfileImporter _importer;
   final CdpBrowserBridge cdpBridge;
+  final BrowserProxyConfig Function()? proxyConfigProvider;
+
+  /// Normalizes a proxy URL for Chromium's `--proxy-server` flag.
+  ///
+  /// Chromium performs remote DNS resolution on `socks5://` by default and
+  /// rejects the curl-style `socks5h://` / `socks4a://` scheme spellings.
+  static String normalizeChromiumProxyServer(String raw) {
+    final trimmed = raw.trim();
+    final lower = trimmed.toLowerCase();
+    if (lower.startsWith('socks5h://')) {
+      return 'socks5://${trimmed.substring('socks5h://'.length)}';
+    }
+    if (lower.startsWith('socks4a://')) {
+      return 'socks4://${trimmed.substring('socks4a://'.length)}';
+    }
+    return trimmed;
+  }
+
+  /// Builds Chromium CLI proxy flags for [config].
+  static List<String> buildProxyArgs(BrowserProxyConfig config) {
+    final rawUrl = config.proxyUrl.trim();
+    if (!config.enabled || rawUrl.isEmpty) {
+      return const <String>[];
+    }
+    if (!config.applyToBuiltInBrowser) {
+      return const <String>['--no-proxy-server'];
+    }
+    final normalized = normalizeChromiumProxyServer(rawUrl);
+    final seen = <String>{};
+    final bypassEntries = <String>[];
+    for (final raw in <String>[
+      'localhost',
+      '127.0.0.1',
+      '[::1]',
+      ...config.bypassDomains,
+    ]) {
+      final entry = raw.trim();
+      if (entry.isEmpty || !seen.add(entry.toLowerCase())) continue;
+      bypassEntries.add(entry);
+    }
+    return <String>[
+      '--proxy-server=$normalized',
+      '--proxy-bypass-list=${bypassEntries.join(';')}',
+    ];
+  }
+
+  /// Builds the child environment for headless Chromium so opting out of the
+  /// proxy (`applyToBuiltInBrowser == false`) also strips inherited proxy env
+  /// variables.
+  static Map<String, String>? buildLaunchEnvironment(
+    BrowserProxyConfig config, {
+    Map<String, String>? baseEnvironment,
+  }) {
+    if (!config.enabled || config.proxyUrl.trim().isEmpty) {
+      return null;
+    }
+    if (config.applyToBuiltInBrowser) {
+      return null;
+    }
+    final source =
+        baseEnvironment ?? DesktopShellEnvironment.effectiveEnvironment;
+    final cleaned = <String, String>{};
+    for (final MapEntry(:key, :value) in source.entries) {
+      final upper = key.toUpperCase();
+      if (upper == 'HTTP_PROXY' ||
+          upper == 'HTTPS_PROXY' ||
+          upper == 'ALL_PROXY') {
+        continue;
+      }
+      cleaned[key] = value;
+    }
+    return cleaned;
+  }
 
   /// Fired whenever any tab navigates to a real `http://` or `https://` URL
   /// (including navigations initiated by `@playwright/mcp` or
@@ -348,6 +440,13 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
       return _endpointUrl;
     }
 
+    await Directory(userDataDir).create(recursive: true);
+
+    final reusedEndpoint = await _reclaimOrReuseExistingProfileInstance();
+    if (reusedEndpoint != null) {
+      return reusedEndpoint;
+    }
+
     final exe = resolveChromiumExecutable();
     if (exe == null) {
       _lastError =
@@ -363,24 +462,32 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
       return null;
     }
 
-    await Directory(userDataDir).create(recursive: true);
+    final proxyConfig =
+        proxyConfigProvider?.call() ?? const BrowserProxyConfig();
+    final proxyArgs = buildProxyArgs(proxyConfig);
+    final launchEnv = buildLaunchEnvironment(proxyConfig);
 
     try {
-      final proc = await Process.start(exe, <String>[
-        '--headless=new',
-        '--remote-debugging-port=$port',
-        '--user-data-dir=$userDataDir',
-        '--window-size=$_viewportWidth,$_viewportHeight',
-        '--force-device-scale-factor=${_deviceScaleFactor.toStringAsFixed(0)}',
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--disable-sync',
-        '--disable-background-timer-throttling',
-        '--disable-renderer-backgrounding',
-        '--disable-backgrounding-occluded-windows',
-        '--mute-audio',
-        'about:blank',
-      ]);
+      final proc = await Process.start(
+        exe,
+        <String>[
+          '--headless=new',
+          '--remote-debugging-port=$port',
+          '--user-data-dir=$userDataDir',
+          '--window-size=$_viewportWidth,$_viewportHeight',
+          '--force-device-scale-factor=${_deviceScaleFactor.toStringAsFixed(0)}',
+          '--no-first-run',
+          '--no-default-browser-check',
+          '--disable-sync',
+          '--disable-background-timer-throttling',
+          '--disable-renderer-backgrounding',
+          '--disable-backgrounding-occluded-windows',
+          '--mute-audio',
+          ...proxyArgs,
+          'about:blank',
+        ],
+        environment: launchEnv,
+      );
       _managedProcess = proc;
       unawaited(
         proc.exitCode.then((_) {
@@ -428,6 +535,211 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     await _connectBrowserSocket(readyProbe);
     _safeNotify();
     return _endpointUrl;
+  }
+
+  /// Parses the trailing numeric PID from a POSIX Chromium `SingletonLock`
+  /// symlink target (e.g. `hostname.local-14814` -> `14814`).
+  static int? parseSingletonLockPid(String target) {
+    final trimmed = target.trim();
+    final dash = trimmed.lastIndexOf('-');
+    if (dash < 0 || dash + 1 >= trimmed.length) return null;
+    final pid = int.tryParse(trimmed.substring(dash + 1));
+    return (pid != null && pid > 1) ? pid : null;
+  }
+
+  /// Detects an orphaned headless Chromium process still holding
+  /// [userDataDir]'s `SingletonLock` (e.g. after an app upgrade or abrupt
+  /// termination) via `DevToolsActivePort`, POSIX `SingletonLock` PID lookup,
+  /// or [preferredPort].
+  ///
+  /// Attempts a graceful CDP `Browser.close` (and POSIX `SIGTERM` for verified
+  /// same-profile orphans) so the fresh launch inherits the latest flags (e.g.
+  /// Retina DPR, proxy settings), and removes dangling `Singleton*` locks left
+  /// behind by dead processes. If a live orphan still refuses to exit, attaches
+  /// to its CDP endpoint directly instead of timing out.
+  Future<String?> _reclaimOrReuseExistingProfileInstance() async {
+    final lockPath = p.join(userDataDir, 'SingletonLock');
+    final hasSingletonLock =
+        FileSystemEntity.typeSync(lockPath, followLinks: false) !=
+        FileSystemEntityType.notFound;
+
+    int? existingPort;
+    final portFile = File(p.join(userDataDir, 'DevToolsActivePort'));
+    if (portFile.existsSync()) {
+      try {
+        final lines = const LineSplitter().convert(
+          await portFile.readAsString(),
+        );
+        if (lines.isNotEmpty) {
+          final parsed = int.tryParse(lines.first.trim());
+          if (parsed != null && parsed >= 1 && parsed <= 65535) {
+            existingPort = parsed;
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Chrome 158+ in `--headless=new --remote-debugging-port=<port>` often
+    // omits `DevToolsActivePort` even while holding `SingletonLock`.
+    if (existingPort == null && hasSingletonLock) {
+      existingPort = preferredPort;
+    }
+
+    // 1. Try graceful CDP `Browser.close` when a live CDP endpoint responds.
+    if (existingPort != null) {
+      final existingEndpoint = 'http://127.0.0.1:$existingPort';
+      final probe = await cdpBridge.probe(
+        existingEndpoint,
+        timeout: const Duration(milliseconds: 900),
+      );
+      if (probe.connected &&
+          probe.webSocketDebuggerUrl != null &&
+          probe.webSocketDebuggerUrl!.isNotEmpty) {
+        try {
+          final ws = await WebSocket.connect(
+            probe.webSocketDebuggerUrl!,
+          ).timeout(const Duration(seconds: 2));
+          try {
+            ws.add(
+              jsonEncode(const <String, Object?>{
+                'id': 1,
+                'method': 'Browser.close',
+                'params': <String, Object?>{},
+              }),
+            );
+          } finally {
+            await ws.close();
+          }
+        } catch (_) {}
+
+        final closeDeadline = DateTime.now().add(const Duration(seconds: 2));
+        while (!_disposed && DateTime.now().isBefore(closeDeadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          final stillUp = await cdpBridge.probe(
+            existingEndpoint,
+            timeout: const Duration(milliseconds: 400),
+          );
+          if (!stillUp.connected) {
+            await _reclaimPosixSingletonLockIfOrphaned();
+            return null;
+          }
+        }
+
+        if (_disposed) return null;
+        // Try POSIX orphan termination before falling back to direct reuse.
+        final terminated = await _reclaimPosixSingletonLockIfOrphaned();
+        if (terminated) return null;
+
+        final liveProbe = await cdpBridge.probe(
+          existingEndpoint,
+          timeout: const Duration(milliseconds: 900),
+        );
+        if (liveProbe.connected &&
+            liveProbe.webSocketDebuggerUrl != null &&
+            liveProbe.webSocketDebuggerUrl!.isNotEmpty) {
+          _attachedExternal = false;
+          _endpointUrl = existingEndpoint;
+          _cdpPort = existingPort;
+          _browserVersion = liveProbe.browserVersion;
+          await _connectBrowserSocket(liveProbe);
+          _safeNotify();
+          return _endpointUrl;
+        }
+      }
+    }
+
+    // 2. If no CDP endpoint responded, still reclaim any orphaned or dangling
+    // POSIX `SingletonLock` left behind by a crashed/killed Chromium instance.
+    if (hasSingletonLock) {
+      await _reclaimPosixSingletonLockIfOrphaned();
+    }
+    return null;
+  }
+
+  /// On macOS/Linux, inspects `SingletonLock` symlink -> `<host>-<pid>`:
+  /// - If the PID is alive and its command line references [userDataDir],
+  ///   terminates that orphan and removes stale `Singleton*` files.
+  /// - If the PID is dead (dangling lock), removes stale `Singleton*` files.
+  /// Returns `true` when the lock was reclaimed/cleared.
+  Future<bool> _reclaimPosixSingletonLockIfOrphaned() async {
+    if (Platform.isWindows) return false;
+    final lockPath = p.join(userDataDir, 'SingletonLock');
+    if (FileSystemEntity.typeSync(lockPath, followLinks: false) !=
+        FileSystemEntityType.link) {
+      return false;
+    }
+
+    int? pid;
+    try {
+      pid = parseSingletonLockPid(Link(lockPath).targetSync());
+    } catch (_) {
+      return false;
+    }
+    if (pid == null) return false;
+
+    String? cmdline;
+    var alive = false;
+    try {
+      final res = await Process.run('ps', <String>[
+        '-p',
+        '$pid',
+        '-ww',
+        '-o',
+        'command=',
+      ]).timeout(const Duration(seconds: 2));
+      final out = res.stdout is String ? (res.stdout as String).trim() : '';
+      if (res.exitCode == 0 && out.isNotEmpty) {
+        alive = true;
+        cmdline = out;
+      }
+    } catch (_) {
+      return false;
+    }
+
+    if (alive) {
+      // Safety guard: only terminate a process whose argv explicitly owns our
+      // dedicated `userDataDir` (never touch the user's personal Chrome).
+      if (cmdline == null || !cmdline.contains(userDataDir)) {
+        return false;
+      }
+      Process.killPid(pid, ProcessSignal.sigterm);
+      final deadline = DateTime.now().add(const Duration(seconds: 2));
+      while (DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        try {
+          final check = await Process.run('ps', <String>['-p', '$pid']);
+          if (check.exitCode != 0) {
+            alive = false;
+            break;
+          }
+        } catch (_) {
+          alive = false;
+          break;
+        }
+      }
+      if (alive) {
+        Process.killPid(pid, ProcessSignal.sigkill);
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+    }
+
+    // Clear dangling Singleton* files so fresh Chrome starts cleanly.
+    for (final name in const <String>[
+      'SingletonLock',
+      'SingletonSocket',
+      'SingletonCookie',
+    ]) {
+      final path = p.join(userDataDir, name);
+      final type = FileSystemEntity.typeSync(path, followLinks: false);
+      try {
+        if (type == FileSystemEntityType.link) {
+          Link(path).deleteSync();
+        } else if (type == FileSystemEntityType.file) {
+          File(path).deleteSync();
+        }
+      } catch (_) {}
+    }
+    return true;
   }
 
   Future<void> _connectBrowserSocket(CdpProbeResult probe) async {

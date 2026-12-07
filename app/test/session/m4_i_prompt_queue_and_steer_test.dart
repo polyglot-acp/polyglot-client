@@ -23,7 +23,11 @@ import 'package:polyglot/ui/features/composer/markdown_text_controller.dart';
 /// In-memory fake ACP process exercising the full AgentConnection + AcpClient +
 /// SessionController pipeline with manual control over turn completion.
 final class _FakeAcpProcess implements ManagedProcess {
-  _FakeAcpProcess({this.advertiseNativeSteer = false}) {
+  _FakeAcpProcess({
+    this.advertiseNativeSteer = false,
+    this.advertiseResume = false,
+    this.initialConfigOptions = const <Map<String, Object?>>[],
+  }) {
     _stdin.stream
         .transform(utf8.decoder)
         .transform(const LineSplitter())
@@ -31,6 +35,8 @@ final class _FakeAcpProcess implements ManagedProcess {
   }
 
   final bool advertiseNativeSteer;
+  final bool advertiseResume;
+  final List<Map<String, Object?>> initialConfigOptions;
   final _stdout = StreamController<List<int>>();
   final _stderr = StreamController<List<int>>();
   final _stdin = StreamController<List<int>>();
@@ -38,6 +44,9 @@ final class _FakeAcpProcess implements ManagedProcess {
 
   final List<({Object id, String promptText})> pendingPrompts = [];
   final List<({Object id, String steerText})> steeredPrompts = [];
+  final List<({String configId, String value})> configChanges = [];
+  final List<List<Map<String, Object?>>> newSessionMcpCalls = [];
+  final List<List<Map<String, Object?>>> resumeSessionMcpCalls = [];
   final Map<Object, Map<String, Object?>> clientResponses = {};
   int cancelCount = 0;
 
@@ -88,15 +97,58 @@ final class _FakeAcpProcess implements ManagedProcess {
             'agentCapabilities': <String, Object?>{
               'sessionCapabilities': <String, Object?>{
                 if (advertiseNativeSteer) 'steer': <String, Object?>{},
+                if (advertiseResume) 'resume': <String, Object?>{},
               },
             },
           },
         });
       case 'session/new':
+        final mcpList = ((params?['mcpServers'] as List<Object?>?) ?? const [])
+            .whereType<Map<Object?, Object?>>()
+            .map((m) => m.cast<String, Object?>())
+            .toList(growable: false);
+        newSessionMcpCalls.add(mcpList);
         _emit(<String, Object?>{
           'jsonrpc': '2.0',
           'id': id,
-          'result': <String, Object?>{'sessionId': 'acp-test-1'},
+          'result': <String, Object?>{
+            'sessionId': 'acp-test-1',
+            if (initialConfigOptions.isNotEmpty)
+              'configOptions': initialConfigOptions,
+          },
+        });
+      case 'session/resume':
+        final mcpList = ((params?['mcpServers'] as List<Object?>?) ?? const [])
+            .whereType<Map<Object?, Object?>>()
+            .map((m) => m.cast<String, Object?>())
+            .toList(growable: false);
+        resumeSessionMcpCalls.add(mcpList);
+        _emit(<String, Object?>{
+          'jsonrpc': '2.0',
+          'id': id,
+          'result': <String, Object?>{
+            'sessionId': (params?['sessionId'] as String?) ?? 'acp-test-1',
+            if (initialConfigOptions.isNotEmpty)
+              'configOptions': initialConfigOptions,
+          },
+        });
+      case 'session/set_config_option':
+        final configId = (params?['configId'] as String?) ?? '';
+        final value = (params?['value'] as String?) ?? '';
+        configChanges.add((configId: configId, value: value));
+        final updatedConfigs = initialConfigOptions
+            .map(
+              (c) => c['id'] == configId
+                  ? <String, Object?>{...c, 'currentValue': value}
+                  : c,
+            )
+            .toList(growable: false);
+        _emit(<String, Object?>{
+          'jsonrpc': '2.0',
+          'id': id,
+          'result': <String, Object?>{
+            if (updatedConfigs.isNotEmpty) 'configOptions': updatedConfigs,
+          },
         });
       case 'session/prompt':
         final blocks = (params?['prompt'] as List<Object?>?) ?? const [];
@@ -225,6 +277,8 @@ SessionController _makeController(
   _FakeAcpProcess process, {
   PolyglotDatabase? db,
   bool persistQueue = false,
+  bool Function()? shouldAttachBrowserMcp,
+  Future<List<Map<String, Object?>>> Function()? extraBrowserMcpConfigs,
 }) {
   final runner = _FakeProcessRunner(process);
   return SessionController(
@@ -233,6 +287,8 @@ SessionController _makeController(
     workspacePath: '/workspace/polyglot',
     eventBus: AgentStateEventBus(),
     database: db,
+    shouldAttachBrowserMcp: shouldAttachBrowserMcp,
+    extraBrowserMcpConfigs: extraBrowserMcpConfigs,
     shouldPersistQueue: () => persistQueue,
     connectAgent: ({
       required profile,
@@ -786,6 +842,233 @@ void main() {
         await tester.tap(find.text('Bypass permissions'));
         await tester.pumpAndSettle();
         expect(selectedMode, SessionSnapshot.bypassPermissionsModeId);
+      },
+    );
+
+    test(
+      're-syncs MCP servers automatically via session/resume before the next turn when settings change',
+      () async {
+        final proc = _FakeAcpProcess(advertiseResume: true);
+        var attachBrowser = false;
+        final controller = _makeController(
+          proc,
+          shouldAttachBrowserMcp: () => attachBrowser,
+          extraBrowserMcpConfigs: () async => const <Map<String, Object?>>[
+            <String, Object?>{
+              'name': 'playwright',
+              'command': 'npx',
+              'args': <String>['@playwright/mcp'],
+            },
+          ],
+        );
+        addTearDown(controller.dispose);
+
+        final turn1 = controller.sendPrompt('turn 1');
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+        expect(proc.newSessionMcpCalls, hasLength(1));
+        expect(proc.newSessionMcpCalls.first, isEmpty);
+        expect(proc.resumeSessionMcpCalls, isEmpty);
+        proc.completeLatestPrompt();
+        await turn1;
+
+        // Enable MCP between turns without starting a new session.
+        attachBrowser = true;
+        final turn2 = controller.sendPrompt('turn 2');
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+        expect(proc.resumeSessionMcpCalls, hasLength(1));
+        expect(
+          proc.resumeSessionMcpCalls.first.map((m) => m['name']),
+          contains('playwright'),
+        );
+        expect(controller.state.acpSessionId, 'acp-test-1');
+        expect(proc.pendingPrompts.single.promptText, 'turn 2');
+        proc.completeLatestPrompt();
+        await turn2;
+      },
+    );
+
+    test(
+      'queues mid-turn model and thought-level switches and flushes them after turn completion',
+      () async {
+        final proc = _FakeAcpProcess(
+          initialConfigOptions: const <Map<String, Object?>>[
+            <String, Object?>{
+              'id': 'model',
+              'name': 'Model',
+              'category': 'model',
+              'type': 'select',
+              'currentValue': 'gemini-4-neon',
+              'options': <Map<String, Object?>>[
+                <String, Object?>{
+                  'value': 'gemini-4-neon',
+                  'name': 'Gemini 4 Neon',
+                },
+                <String, Object?>{
+                  'value': 'gemini-4-carbon',
+                  'name': 'Gemini 4 Carbon',
+                },
+              ],
+            },
+            <String, Object?>{
+              'id': 'thought_level',
+              'name': 'Thinking Level',
+              'category': 'thought_level',
+              'type': 'select',
+              'currentValue': 'high',
+              'options': <Map<String, Object?>>[
+                <String, Object?>{'value': 'low', 'name': 'Low'},
+                <String, Object?>{'value': 'high', 'name': 'High'},
+              ],
+            },
+          ],
+        );
+        final controller = _makeController(proc);
+        addTearDown(controller.dispose);
+
+        final turn1 = controller.sendPrompt('working turn');
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+        expect(controller.state.isBusy, isTrue);
+
+        // Switch model and reasoning mid-turn: UI updates immediately, RPCs defer.
+        await controller.selectModel('gemini-4-carbon');
+        await controller.selectThoughtLevel('low');
+        expect(
+          controller.state.modelConfigOption?.currentValue,
+          'gemini-4-carbon',
+        );
+        expect(controller.state.thoughtLevelConfigOption?.currentValue, 'low');
+        expect(proc.configChanges, isEmpty);
+
+        // Turn completes -> pending model then thought_level flush automatically.
+        proc.completeLatestPrompt();
+        await turn1;
+        expect(proc.configChanges, hasLength(2));
+        expect(proc.configChanges[0], (
+          configId: 'model',
+          value: 'gemini-4-carbon',
+        ));
+        expect(proc.configChanges[1], (
+          configId: 'thought_level',
+          value: 'low',
+        ));
+      },
+    );
+
+    test(
+      'mid-turn switch to Bypass permissions takes effect immediately on the next permission request',
+      () async {
+        final proc = _FakeAcpProcess();
+        final controller = _makeController(proc);
+        addTearDown(controller.dispose);
+
+        final turn1 = controller.sendPrompt('run sensitive task');
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+        expect(controller.state.isBusy, isTrue);
+        expect(controller.state.pendingPermission, isNull);
+
+        await controller.selectMode(SessionSnapshot.bypassPermissionsModeId);
+        expect(controller.state.bypassPermissions, isTrue);
+
+        proc.sendPermissionRequest(99);
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+        expect(controller.state.pendingPermission, isNull);
+        expect(proc.clientResponses[99], isNotNull);
+
+        proc.completeLatestPrompt();
+        await turn1;
+      },
+    );
+
+    testWidgets(
+      'ComposerBar keeps model, reasoning, and approval controls interactive while agent is busy',
+      (tester) async {
+        final textController = MarkdownTextEditingController();
+        final focusNode = FocusNode();
+        addTearDown(() {
+          textController.dispose();
+          focusNode.dispose();
+        });
+
+        String? pickedModel;
+        String? pickedThought;
+        String? pickedMode;
+
+        await tester.pumpWidget(
+          _wrapComposer(
+            ComposerBar(
+              controller: textController,
+              focusNode: focusNode,
+              heroMode: false,
+              agentId: 'agy',
+              agentName: 'Antigravity',
+              providerKind: AgentProviderKind.antigravity,
+              isAgentReady: true,
+              isBusy: true,
+              hasPendingPermission: false,
+              workspacePath: '/repo',
+              recentWorkspaces: const [],
+              modelLabel: 'Gemini 4 Neon',
+              modelConfigOption: const ConfigOption(
+                id: 'model',
+                name: 'Model',
+                category: 'model',
+                type: 'select',
+                currentValue: 'gemini-4-neon',
+                options: [
+                  ConfigOptionChoice(
+                    value: 'gemini-4-neon',
+                    name: 'Gemini 4 Neon',
+                  ),
+                  ConfigOptionChoice(
+                    value: 'gemini-4-carbon',
+                    name: 'Gemini 4 Carbon',
+                  ),
+                ],
+              ),
+              thoughtLevelConfigOption: const ConfigOption(
+                id: 'thought_level',
+                name: 'Thinking Level',
+                category: 'thought_level',
+                type: 'select',
+                currentValue: 'high',
+                options: [
+                  ConfigOptionChoice(value: 'low', name: 'Low'),
+                  ConfigOptionChoice(value: 'high', name: 'High'),
+                ],
+              ),
+              currentModeId: 'default',
+              modeLabel: 'Default',
+              availableModes: const [
+                ModeInfo(id: 'default', name: 'Default'),
+                ModeInfo(id: 'auto', name: 'Auto'),
+              ],
+              onSelectModel: (m) => pickedModel = m,
+              onSelectThoughtLevel: (t) => pickedThought = t,
+              onSelectMode: (m) => pickedMode = m,
+              onSubmit: (_, _) {},
+              onStop: () {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Gemini 4 Neon'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Gemini 4 Carbon'));
+        await tester.pumpAndSettle();
+        expect(pickedModel, 'gemini-4-carbon');
+
+        await tester.tap(find.text('High'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Low'));
+        await tester.pumpAndSettle();
+        expect(pickedThought, 'low');
+
+        await tester.tap(find.text('Default'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Bypass permissions'));
+        await tester.pumpAndSettle();
+        expect(pickedMode, SessionSnapshot.bypassPermissionsModeId);
       },
     );
   });

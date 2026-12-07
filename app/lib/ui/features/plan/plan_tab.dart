@@ -298,7 +298,7 @@ final class _TrajectoryWaypointRowState extends State<_TrajectoryWaypointRow> {
       decoration: BoxDecoration(
         color: isActive
             ? colors.bgAccentSubtle.withValues(alpha: isDark ? 0.72 : 0.88)
-            : Colors.transparent,
+            : colors.bgAccentSubtle.withValues(alpha: 0.0),
         borderRadius: BorderRadius.circular(9),
       ),
       child: IntrinsicHeight(

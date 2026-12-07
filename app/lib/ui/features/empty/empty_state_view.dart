@@ -87,10 +87,9 @@ final class EmptyStateView extends StatelessWidget {
                 rawModelOpt.options.any((o) => o.value == selectedModelId))
             ? rawModelOpt.copyWith(currentValue: selectedModelId)
             : rawModelOpt;
+        final effectiveModelId = modelOpt?.currentValue ?? selectedModelId;
 
-        final rawThoughtOpt = cached?.optionForSlot(
-          AgentConfigSlot.thoughtLevel,
-        );
+        final rawThoughtOpt = cached?.thoughtLevelForModel(effectiveModelId);
         final thoughtOpt =
             (rawThoughtOpt != null &&
                 selectedThoughtLevel != null &&
@@ -278,6 +277,7 @@ final class _IconOnlyAgentStatusBar extends StatelessWidget {
                   for (var i = 0; i < adapters.length; i++) ...[
                     if (i > 0) const SizedBox(width: 6),
                     _AgentStatusIconChip(
+                      key: ValueKey<String>(adapters[i].id),
                       adapter: adapters[i],
                       detection: agentRegistry.detectionFor(adapters[i].id),
                       capabilities: agentRegistry.capabilitiesFor(
@@ -303,6 +303,7 @@ final class _IconOnlyAgentStatusBar extends StatelessWidget {
 
 final class _AgentStatusIconChip extends StatefulWidget {
   const _AgentStatusIconChip({
+    super.key,
     required this.adapter,
     required this.detection,
     required this.capabilities,
@@ -363,11 +364,14 @@ final class _AgentStatusIconChipState extends State<_AgentStatusIconChip> {
           onTap: widget.onTap,
           child: AnimatedContainer(
             duration: PolyglotMotion.fast(context),
+            curve: PolyglotMotion.easeOut,
             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
             decoration: BoxDecoration(
-              color: (_hovered || widget.isSelected)
+              color: widget.isSelected
                   ? colors.bgHover
-                  : Colors.transparent,
+                  : (_hovered
+                        ? colors.bgHover.withValues(alpha: 0.6)
+                        : colors.bgHover.withValues(alpha: 0.0)),
               borderRadius: BorderRadius.circular(6),
             ),
             child: Row(

@@ -141,6 +141,9 @@ final class ComputerUseService extends ChangeNotifier
   StdioMcpProxyClient? _proxy;
   ComputerUseLaunchSpec? _proxyLaunchSpec;
   String _lastConfiguredBackendKey = '';
+  String? _cachedNativeToolsKey;
+  ({String backendId, String backendLabel, List<McpToolDescriptor> tools})?
+  _cachedNativeTools;
 
   static const int _takeoverDistancePx = 80;
   static const Duration _takeoverWindow = Duration(seconds: 5);
@@ -218,6 +221,8 @@ final class ComputerUseService extends ChangeNotifier
     final nextKey = _backendConfigKey();
     if (nextKey != _lastConfiguredBackendKey) {
       _lastConfiguredBackendKey = nextKey;
+      _cachedNativeToolsKey = null;
+      _cachedNativeTools = null;
       unawaited(disconnectExternalBackend(reason: 'Backend selection changed'));
     }
     if (!settingsService.settings.computerUseEnabled &&
@@ -816,15 +821,164 @@ final class ComputerUseService extends ChangeNotifier
     };
   }
 
+  static const Set<String> _alwaysReadOnlyBackendTools = <String>{
+    'permissions',
+    'see',
+    'inspect_ui',
+    'image',
+    'capture',
+    'screen',
+    'list',
+    'verify_state',
+    'get_applications_and_windows_list',
+    'get_window_tree',
+    'get_focused_window_tree',
+    'capture_screenshot',
+    'computer_screenshot',
+    'computer_get_accessibility_tree',
+    'computer_window_list',
+    'connect_status',
+    'sandbox_list',
+    'list_windows',
+  };
+
+  static const Set<String> _actionMultiplexedBackendTools = <String>{
+    'window',
+    'app',
+    'space',
+    'menu',
+    'dialog',
+    'clipboard',
+  };
+
+  static bool _isReadOnlyBackendCall(
+    String toolName,
+    Map<String, Object?> arguments,
+  ) {
+    final lower = toolName.trim().toLowerCase();
+    if (_alwaysReadOnlyBackendTools.contains(lower)) return true;
+    if (_actionMultiplexedBackendTools.contains(lower)) {
+      final action = (arguments['action'] as String?)?.trim().toLowerCase();
+      if (action == 'list' || action == 'status') return true;
+    }
+    return false;
+  }
+
+  String? _findBlockedTargetAppInArgs(Map<String, Object?> arguments) {
+    const candidateKeys = <String>[
+      'app',
+      'app_target',
+      'process',
+      'processName',
+      'window_title',
+      'windowTitle',
+      'title',
+      'name',
+      'to_app',
+    ];
+    for (final key in candidateKeys) {
+      final raw = arguments[key];
+      if (raw is String && raw.trim().isNotEmpty && isAppBlocked(raw)) {
+        return raw.trim();
+      }
+    }
+    return null;
+  }
+
+  String _filterBlockedLines(String rawText) {
+    if (rawText.isEmpty) return rawText;
+    final lines = rawText.split('\n');
+    final kept = <String>[];
+    for (final line in lines) {
+      if (!isAppBlocked(line)) {
+        kept.add(line);
+      }
+    }
+    return kept.join('\n').trim();
+  }
+
   @override
-  Future<Map<String, Object?>> mcpListWindows({int limit = 25}) async {
-    final blocked = _gateCheck();
+  Future<
+    ({String backendId, String backendLabel, List<McpToolDescriptor> tools})?
+  >
+  mcpDiscoverNativeBackendTools() async {
+    if (!settingsService.settings.computerUseEnabled ||
+        _runState == ComputerUseRunState.emergencyStopped) {
+      return null;
+    }
+    final key = _backendConfigKey();
+    if (_cachedNativeToolsKey == key && _cachedNativeTools != null) {
+      return _cachedNativeTools;
+    }
+    final proxy = await _ensureExternalBackendProxy();
+    final spec = _proxyLaunchSpec;
+    if (proxy == null || spec == null || proxy.discoveredTools.isEmpty) {
+      return null;
+    }
+    final snapshot = (
+      backendId: spec.backendId.wireValue,
+      backendLabel: spec.label,
+      tools: proxy.discoveredTools,
+    );
+    _cachedNativeToolsKey = key;
+    _cachedNativeTools = snapshot;
+    return snapshot;
+  }
+
+  @override
+  Future<Map<String, Object?>> mcpListWindows({
+    int limit = 25,
+    String? app,
+  }) async {
+    final trimmedApp = app?.trim();
+    final blocked = _gateCheck(targetApp: trimmedApp);
     if (blocked != null) {
       return <String, Object?>{'ok': false, 'error': blocked};
     }
+    if (trimmedApp != null && trimmedApp.isNotEmpty) {
+      final proxy = await _ensureExternalBackendProxy();
+      if (proxy != null && _proxyLaunchSpec != null) {
+        final mapped = ComputerUseToolMapper.mapListWindows(
+          backendId: _proxyLaunchSpec!.backendId,
+          tools: proxy.discoveredTools,
+          app: trimmedApp,
+          cuaSandbox: _activeCuaSandbox,
+        );
+        if (mapped != null) {
+          final resp = await proxy.callTool(mapped.toolName, mapped.arguments);
+          if (resp.ok) {
+            final filteredText = _filterBlockedLines(resp.text);
+            _recordAudit(
+              'cu_list_windows',
+              'Listed windows for "$trimmedApp" via ${_proxyLaunchSpec!.label} (${mapped.toolName})',
+              allowed: true,
+            );
+            notifyListeners();
+            return wrapUntrustedUiPayload(<String, Object?>{
+              'ok': true,
+              'backend': _proxyLaunchSpec!.backendId.wireValue,
+              'upstreamTool': mapped.toolName,
+              'app': trimmedApp,
+              'content': filteredText,
+            });
+          }
+        }
+      }
+    }
+
     final windows = await _engine.listWindows(limit: limit);
+    final needle = trimmedApp?.toLowerCase();
     final safe = windows
-        .where((w) => !isAppBlocked(w.processName) && !isAppBlocked(w.title))
+        .where((w) {
+          if (isAppBlocked(w.processName) || isAppBlocked(w.title)) {
+            return false;
+          }
+          if (needle != null && needle.isNotEmpty) {
+            return w.processName.toLowerCase().contains(needle) ||
+                w.title.toLowerCase().contains(needle);
+          }
+          return true;
+        })
         .toList(growable: false);
     _recordAudit(
       'cu_list_windows',
@@ -840,7 +994,10 @@ final class ComputerUseService extends ChangeNotifier
   }
 
   @override
-  Future<Map<String, Object?>> mcpInspectUiTree({String? windowTitle}) async {
+  Future<Map<String, Object?>> mcpInspectUiTree({
+    String? windowTitle,
+    int? windowId,
+  }) async {
     final blocked = _gateCheck(targetApp: windowTitle);
     if (blocked != null) {
       return <String, Object?>{'ok': false, 'error': blocked};
@@ -858,6 +1015,7 @@ final class ComputerUseService extends ChangeNotifier
           backendId: _proxyLaunchSpec!.backendId,
           tools: proxy.discoveredTools,
           windowTitle: windowTitle,
+          windowId: windowId,
           processName: policy.foreground?.processName,
           cuaSandbox: _activeCuaSandbox,
         );
@@ -896,8 +1054,11 @@ final class ComputerUseService extends ChangeNotifier
   }
 
   @override
-  Future<Map<String, Object?>> mcpScreenshot() async {
-    final blocked = _gateCheck();
+  Future<Map<String, Object?>> mcpScreenshot({
+    String? windowTitle,
+    int? windowId,
+  }) async {
+    final blocked = _gateCheck(targetApp: windowTitle);
     if (blocked != null) {
       return <String, Object?>{'ok': false, 'error': blocked};
     }
@@ -913,13 +1074,14 @@ final class ComputerUseService extends ChangeNotifier
         final mapped = ComputerUseToolMapper.mapScreenshot(
           backendId: _proxyLaunchSpec!.backendId,
           tools: proxy.discoveredTools,
+          windowTitle: windowTitle,
+          windowId: windowId,
           processName: policy.foreground?.processName,
           cuaSandbox: _activeCuaSandbox,
         );
         if (mapped != null) {
           final resp = await proxy.callTool(mapped.toolName, mapped.arguments);
-          if (resp.ok &&
-              (resp.imageBase64 != null || resp.text.isNotEmpty)) {
+          if (resp.ok && resp.imageBase64 != null) {
             _recordAudit(
               'cu_screenshot',
               'Captured screenshot via ${_proxyLaunchSpec!.label} (${mapped.toolName})',
@@ -927,15 +1089,32 @@ final class ComputerUseService extends ChangeNotifier
             );
             return <String, Object?>{
               'ok': true,
-              'summary': 'Captured desktop screenshot via ${_proxyLaunchSpec!.label}',
+              'summary':
+                  'Captured desktop screenshot via ${_proxyLaunchSpec!.label}',
               'backend': _proxyLaunchSpec!.backendId.wireValue,
               'upstreamTool': mapped.toolName,
               if (resp.text.isNotEmpty) 'detail': resp.text,
-              if (resp.imageBase64 != null)
-                PolyglotComputerUseMcpServer.imageBase64Key: resp.imageBase64,
+              PolyglotComputerUseMcpServer.imageBase64Key: resp.imageBase64,
               if (resp.imageMimeType != null)
                 PolyglotComputerUseMcpServer.imageMimeTypeKey:
                     resp.imageMimeType,
+            };
+          }
+          // When the caller explicitly targeted a specific window and the
+          // backend rejected it (e.g. window minimized/off-screen), surface
+          // the actionable backend error instead of silently capturing the
+          // unrelated desktop via fallback.
+          if (!resp.ok &&
+              ((windowTitle != null && windowTitle.trim().isNotEmpty) ||
+                  windowId != null)) {
+            final errMsg =
+                resp.error ?? 'Backend screenshot capture failed for target.';
+            _recordAudit('cu_screenshot', errMsg, allowed: false);
+            return <String, Object?>{
+              'ok': false,
+              'backend': _proxyLaunchSpec!.backendId.wireValue,
+              'upstreamTool': mapped.toolName,
+              'error': errMsg,
             };
           }
         }
@@ -1492,22 +1671,41 @@ final class ComputerUseService extends ChangeNotifier
       };
     }
 
+    final blockedArg = _findBlockedTargetAppInArgs(arguments);
+    if (blockedArg != null) {
+      _recordAudit(
+        'blocked_app',
+        'Blocked native backend tool "$toolName" targeting sensitive app "$blockedArg".',
+        allowed: false,
+      );
+      notifyListeners();
+      return <String, Object?>{
+        'ok': false,
+        'blockedByDenylist': true,
+        'error':
+            'Blocked: target app "$blockedArg" is on the sensitive application denylist.',
+      };
+    }
+
+    final isReadOnly = _isReadOnlyBackendCall(toolName, arguments);
     final policy = await _enforceForegroundAndPrivilegePolicy(
       action: 'cu_backend_call:$toolName',
-      isMutatingInput: true,
+      isMutatingInput: !isReadOnly,
     );
     if (policy.denial != null) return policy.denial!;
 
-    final denied = await _checkApprovalGate(
-      action: 'cu_backend_call',
-      summary: 'Invoke native backend tool "$toolName"',
-      arguments: <String, Object?>{
-        'toolName': toolName,
-        'arguments': arguments,
-      },
-      foregroundWindow: policy.foreground,
-    );
-    if (denied != null) return denied;
+    if (!isReadOnly) {
+      final denied = await _checkApprovalGate(
+        action: 'cu_backend_call',
+        summary: 'Invoke native backend tool "$toolName"',
+        arguments: <String, Object?>{
+          'toolName': toolName,
+          'arguments': arguments,
+        },
+        foregroundWindow: policy.foreground,
+      );
+      if (denied != null) return denied;
+    }
 
     return _runWithActiveGuardrails(() async {
       final proxy = await _ensureExternalBackendProxy();

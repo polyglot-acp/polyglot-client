@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/semantics.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'agents/agent_registry.dart';
@@ -72,6 +73,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late String _accentColorId;
   late ThemeData _lightTheme;
   late ThemeData _darkTheme;
+  SemanticsHandle? _computerUseSemanticsHandle;
 
   void _syncWebChipRegistry() {
     _webChipRegistry.syncFromSettings(_settingsService.settings);
@@ -159,6 +161,10 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _webChipRegistry = WebChipPresetRegistry();
     _syncWebChipRegistry();
     _settingsService.addListener(_syncWebChipRegistry);
+    _syncProxyEnvironment();
+    _settingsService.addListener(_syncProxyEnvironment);
+    _syncComputerUseSemantics();
+    _settingsService.addListener(_syncComputerUseSemantics);
     _sessionManager = SessionManager(
       processRunner: _processRunner,
       eventBus: _eventBus,
@@ -201,6 +207,33 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _commandRegistry.setCustomShortcuts(_settingsService.settings.customShortcuts);
   }
 
+  void _syncProxyEnvironment() {
+    final s = _settingsService.settings;
+    DesktopShellEnvironment.configureProxyOverride(
+      enabled: s.proxyEnabled,
+      proxyUrl: s.proxyUrl,
+    );
+  }
+
+  /// On macOS, Flutter does not populate `AXUIElement` accessibility trees
+  /// until VoiceOver or an explicit [SemanticsHandle] requests semantics.
+  /// Enable semantics on demand while Computer Use is turned on so macOS
+  /// backends (e.g. Peekaboo) can inspect Polyglot's own controls too.
+  void _syncComputerUseSemantics() {
+    if (kIsWeb ||
+        !Platform.isMacOS ||
+        Platform.environment.containsKey('FLUTTER_TEST')) {
+      return;
+    }
+    if (_settingsService.settings.computerUseEnabled) {
+      _computerUseSemanticsHandle ??=
+          SemanticsBinding.instance.ensureSemantics();
+    } else {
+      _computerUseSemanticsHandle?.dispose();
+      _computerUseSemanticsHandle = null;
+    }
+  }
+
   void _onAppAppearanceSettingsChanged() {
     final s = _settingsService.settings;
     final accentChanged = s.accentColorId != _accentColorId;
@@ -230,6 +263,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   @override
   void dispose() {
     _settingsService.removeListener(_syncWebChipRegistry);
+    _settingsService.removeListener(_syncProxyEnvironment);
     _webChipRegistry.dispose();
     unawaited(_sessionManager.closeAll());
     _sessionManager.dispose();
@@ -244,6 +278,10 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _agentRegistry.dispose();
     _workspaceService.dispose();
     _logBuffer.dispose();
+    _settingsService.removeListener(_syncProxyEnvironment);
+    _settingsService.removeListener(_syncComputerUseSemantics);
+    _computerUseSemanticsHandle?.dispose();
+    _computerUseSemanticsHandle = null;
     _settingsService.removeListener(_syncCustomShortcuts);
     _settingsService.removeListener(_onAppAppearanceSettingsChanged);
     _commandRegistry.dispose();

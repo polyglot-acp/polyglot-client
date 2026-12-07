@@ -162,10 +162,26 @@ final class _ForkReviewDialogState extends State<ForkReviewDialog> {
     _promptController = TextEditingController(text: _effectiveDefaultPrompt)
       ..addListener(_onPromptChanged);
     _promptFocusNode.addListener(_onPromptFocusChanged);
+    widget.agentRegistry.addListener(_onRegistryChanged);
+  }
+
+  void _onRegistryChanged() {
+    if (!mounted) return;
+    final caps = widget.agentRegistry.capabilitiesFor(_agentId);
+    final boundEff = caps?.thoughtLevelForModel(_modelId);
+    setState(() {
+      if (boundEff == null || boundEff.options.isEmpty) {
+        _thoughtLevel = null;
+      } else if (_thoughtLevel == null ||
+          !boundEff.options.any((o) => o.value == _thoughtLevel)) {
+        _thoughtLevel = boundEff.currentValue;
+      }
+    });
   }
 
   @override
   void dispose() {
+    widget.agentRegistry.removeListener(_onRegistryChanged);
     _promptController
       ..removeListener(_onPromptChanged)
       ..dispose();
@@ -203,7 +219,7 @@ final class _ForkReviewDialogState extends State<ForkReviewDialog> {
       _modelId = null;
     }
 
-    final effOpt = caps?.optionForSlot(AgentConfigSlot.thoughtLevel);
+    final effOpt = caps?.thoughtLevelForModel(_modelId);
     if (effOpt != null && effOpt.options.isNotEmpty) {
       _thoughtLevel =
           (preferredEffort != null &&
@@ -212,6 +228,9 @@ final class _ForkReviewDialogState extends State<ForkReviewDialog> {
           : effOpt.currentValue;
     } else {
       _thoughtLevel = null;
+    }
+    if (caps == null || !caps.hasThoughtLevelMetadataForModel(_modelId)) {
+      unawaited(widget.agentRegistry.probeModelThoughtLevels(_agentId));
     }
   }
 
@@ -284,7 +303,7 @@ final class _ForkReviewDialogState extends State<ForkReviewDialog> {
         widget.agentRegistry.defaultAdapter;
     final caps = widget.agentRegistry.capabilitiesFor(_agentId);
     final modelOpt = caps?.optionForSlot(AgentConfigSlot.model);
-    final effOpt = caps?.optionForSlot(AgentConfigSlot.thoughtLevel);
+    final effOpt = caps?.thoughtLevelForModel(_modelId);
     final modeOpt = caps?.optionForSlot(AgentConfigSlot.mode);
 
     final modelLabel = _labelFor(modelOpt, _modelId) ?? adapter.name;
@@ -584,7 +603,7 @@ final class _ForkReviewDialogState extends State<ForkReviewDialog> {
                       border: Border.all(
                         color: _promptFocused
                             ? colors.accentPrimary.withValues(alpha: 0.5)
-                            : Colors.transparent,
+                            : colors.accentPrimary.withValues(alpha: 0.0),
                       ),
                     ),
                     child: TextField(
@@ -834,7 +853,33 @@ final class _ForkReviewDialogState extends State<ForkReviewDialog> {
                       label: choice.name,
                       selected: choice.value == _modelId,
                       onTap: () {
-                        setState(() => _modelId = choice.value);
+                        final caps = widget.agentRegistry.capabilitiesFor(
+                          _agentId,
+                        );
+                        setState(() {
+                          _modelId = choice.value;
+                          final boundEff = caps?.thoughtLevelForModel(
+                            choice.value,
+                          );
+                          if (boundEff == null || boundEff.options.isEmpty) {
+                            _thoughtLevel = null;
+                          } else if (_thoughtLevel == null ||
+                              !boundEff.options.any(
+                                (o) => o.value == _thoughtLevel,
+                              )) {
+                            _thoughtLevel = boundEff.currentValue;
+                          }
+                        });
+                        if (caps == null ||
+                            !caps.hasThoughtLevelMetadataForModel(
+                              choice.value,
+                            )) {
+                          unawaited(
+                            widget.agentRegistry.probeModelThoughtLevels(
+                              _agentId,
+                            ),
+                          );
+                        }
                         _savePrefs();
                       },
                     ),
@@ -1018,7 +1063,7 @@ final class _ModelListRowState extends State<_ModelListRow> {
                 ? colors.bgElevated
                 : _hovered
                 ? colors.bgElevated.withValues(alpha: 0.55)
-                : Colors.transparent,
+                : colors.bgElevated.withValues(alpha: 0.0),
             borderRadius: BorderRadius.circular(6.5),
           ),
           child: Row(
@@ -1089,7 +1134,7 @@ final class _EffortSegmentButtonState extends State<_EffortSegmentButton> {
                 ? colors.bgElevated
                 : _hovered
                 ? colors.bgElevated.withValues(alpha: 0.45)
-                : Colors.transparent,
+                : colors.bgElevated.withValues(alpha: 0.0),
             borderRadius: BorderRadius.circular(6.5),
           ),
           child: Row(

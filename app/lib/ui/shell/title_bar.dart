@@ -107,7 +107,7 @@ final class PolyglotTitleBar extends StatelessWidget {
               (hasPlanPill ? 92.0 : 0.0) +
               (hasForkButton ? 114.0 : 0.0) +
               (onOpenQuickPrompt != null ? 34.0 : 0.0);
-          final leftRailWidth = isMac ? 124.0 : 64.0;
+          final leftRailWidth = isMac ? 130.0 : 64.0;
           final symmetricClearance = rightRailWidth > leftRailWidth
               ? rightRailWidth
               : leftRailWidth;
@@ -142,7 +142,7 @@ final class PolyglotTitleBar extends StatelessWidget {
                 ),
               Row(
                 children: [
-                  SizedBox(width: isMac ? 74 : 10),
+                  SizedBox(width: isMac ? 80 : 10),
                   PolyglotIconButton(
                     icon: PolyglotIcons.sidebar,
                     tooltip: l10n.toggleSidebarTooltip(sidebarShortcut),

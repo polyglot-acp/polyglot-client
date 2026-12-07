@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
@@ -138,6 +139,10 @@ final class SessionController extends ChangeNotifier {
   String? _preferredModelId;
   String? _preferredThoughtLevel;
   String? _preferredModeId;
+  String? _pendingModelIdForNextTurn;
+  String? _pendingThoughtLevelForNextTurn;
+  String? _pendingModeIdForNextTurn;
+  String? _attachedMcpSignature;
   final bool autoCancelPermissions;
   final ValueChanged<PermissionRequest>? onPermissionRequested;
   final LiveCapabilitiesCallback? onLiveCapabilities;
@@ -496,64 +501,12 @@ final class SessionController extends ChangeNotifier {
         unawaited(_handleUnexpectedExit(conn, code));
       });
 
-      // Attach Polyglot's built-in local loopback Plan MCP server & strict
-      // systemPrompt whenever the agent advertises HTTP MCP support (e.g. Codex
-      // or Custom ACP servers) so every provider can stream live Plan steps.
+      // Attach Polyglot's built-in local loopback Plan/Browser/Computer Use MCP
+      // servers whenever enabled in Settings and supported by the agent.
       final caps = conn.capabilities;
-      final canAttachHttpMcp = AgentAdapterFactory.forProfile(
-        _profile,
-      ).supportsHttpMcp(caps);
-      final sessionMcpServers = <Map<String, Object?>>[];
-      Object? sessionSystemPrompt;
-      final mcp = planMcpServer;
-      if (mcp != null && caps.mcpCapabilities.http) {
-        try {
-          await mcp.ensureStarted();
-          mcp.registerSession(_state.id, applyExternalPlan);
-          final cfg = mcp.mcpServerConfigForSession(_state.id);
-          if (cfg != null) {
-            sessionMcpServers.add(cfg);
-            if (caps.sessionCapabilities.systemPrompt) {
-              sessionSystemPrompt = PolyglotPlanMcpServer.systemPromptAppend;
-            }
-          }
-        } catch (error) {
-          debugPrint('PolyglotPlanMcpServer setup skipped: $error');
-        }
-      }
-      final browserMcp = browserMcpServer;
-      final attachBrowser = shouldAttachBrowserMcp?.call() ?? false;
-      if (browserMcp != null && canAttachHttpMcp && attachBrowser) {
-        try {
-          await browserMcp.ensureStarted();
-          final cfg = browserMcp.mcpServerConfig();
-          if (cfg != null) sessionMcpServers.add(cfg);
-        } catch (error) {
-          debugPrint('PolyglotBrowserMcpServer setup skipped: $error');
-        }
-      }
-      if (attachBrowser && extraBrowserMcpConfigs != null) {
-        try {
-          final extra = await extraBrowserMcpConfigs!();
-          if (extra.isNotEmpty) {
-            sessionMcpServers.addAll(extra);
-          }
-        } catch (error) {
-          debugPrint('Third-party Browser MCP setup skipped: $error');
-        }
-      }
-      final cuMcp = computerUseMcpServer;
-      if (cuMcp != null &&
-          canAttachHttpMcp &&
-          (shouldAttachComputerUseMcp?.call() ?? false)) {
-        try {
-          await cuMcp.ensureStarted();
-          final cfg = cuMcp.mcpServerConfig();
-          if (cfg != null) sessionMcpServers.add(cfg);
-        } catch (error) {
-          debugPrint('PolyglotComputerUseMcpServer setup skipped: $error');
-        }
-      }
+      final mcpBundle = await _collectSessionMcpServers(caps);
+      final sessionMcpServers = mcpBundle.servers;
+      final sessionSystemPrompt = mcpBundle.systemPrompt;
 
       SessionNewResult created;
       var usedNativeResume = false;
@@ -639,6 +592,7 @@ final class SessionController extends ChangeNotifier {
         await conn.disconnect();
         return;
       }
+      _attachedMcpSignature = mcpBundle.signature;
 
       final adapter = AgentAdapterFactory.forProfile(_profile);
       final tierLabel = adapter.extractTierLabel(
@@ -757,6 +711,225 @@ final class SessionController extends ChangeNotifier {
       systemPrompt: systemPrompt,
     );
     return (result: created, resumed: false);
+  }
+
+  Future<
+    ({
+      List<Map<String, Object?>> servers,
+      Object? systemPrompt,
+      String signature,
+    })
+  >
+  _collectSessionMcpServers(AgentCapabilities caps) async {
+    final canAttachHttpMcp = AgentAdapterFactory.forProfile(
+      _profile,
+    ).supportsHttpMcp(caps);
+    final sessionMcpServers = <Map<String, Object?>>[];
+    Object? sessionSystemPrompt;
+    final mcp = planMcpServer;
+    if (mcp != null && caps.mcpCapabilities.http) {
+      try {
+        await mcp.ensureStarted();
+        mcp.registerSession(_state.id, applyExternalPlan);
+        final cfg = mcp.mcpServerConfigForSession(_state.id);
+        if (cfg != null) {
+          sessionMcpServers.add(cfg);
+          if (caps.sessionCapabilities.systemPrompt) {
+            sessionSystemPrompt = PolyglotPlanMcpServer.systemPromptAppend;
+          }
+        }
+      } catch (error) {
+        debugPrint('PolyglotPlanMcpServer setup skipped: $error');
+      }
+    }
+    final browserMcp = browserMcpServer;
+    final attachBrowser = shouldAttachBrowserMcp?.call() ?? false;
+    if (browserMcp != null && canAttachHttpMcp && attachBrowser) {
+      try {
+        await browserMcp.ensureStarted();
+        final cfg = browserMcp.mcpServerConfig();
+        if (cfg != null) sessionMcpServers.add(cfg);
+      } catch (error) {
+        debugPrint('PolyglotBrowserMcpServer setup skipped: $error');
+      }
+    }
+    if (attachBrowser && extraBrowserMcpConfigs != null) {
+      try {
+        final extra = await extraBrowserMcpConfigs!();
+        if (extra.isNotEmpty) {
+          sessionMcpServers.addAll(extra);
+        }
+      } catch (error) {
+        debugPrint('Third-party Browser MCP setup skipped: $error');
+      }
+    }
+    final cuMcp = computerUseMcpServer;
+    if (cuMcp != null &&
+        canAttachHttpMcp &&
+        (shouldAttachComputerUseMcp?.call() ?? false)) {
+      try {
+        await cuMcp.ensureStarted();
+        final cfg = cuMcp.mcpServerConfig();
+        if (cfg != null) sessionMcpServers.add(cfg);
+      } catch (error) {
+        debugPrint('PolyglotComputerUseMcpServer setup skipped: $error');
+      }
+    }
+    final signature = jsonEncode(sessionMcpServers);
+    return (
+      servers: sessionMcpServers,
+      systemPrompt: sessionSystemPrompt,
+      signature: signature,
+    );
+  }
+
+  /// Re-syncs the ACP session's `mcpServers` before the next user turn whenever
+  /// MCP settings (Computer Use, Browser MCP, or browser provider mode) changed
+  /// since the session was created/resumed, preserving conversation context via
+  /// native `session/resume` or `session/load` (or handoff fallback).
+  Future<void> _syncMcpServersBeforeNextTurnIfNeeded() async {
+    final conn = _connection;
+    final acpSessionId = _state.acpSessionId;
+    if (conn == null ||
+        acpSessionId == null ||
+        !_state.isConnected ||
+        _promptRpcInFlight ||
+        _disposed) {
+      return;
+    }
+
+    final caps = conn.capabilities;
+    final desired = await _collectSessionMcpServers(caps);
+    if (_disposed || _connection != conn) return;
+    if (desired.signature == _attachedMcpSignature) return;
+
+    final effectiveCwd = _resolveEffectiveCwd();
+
+    SessionNewResult? refreshed;
+    var usedNativeResume = false;
+    try {
+      if (caps.sessionCapabilities.resume) {
+        try {
+          refreshed = await conn.client.resumeSession(
+            sessionId: acpSessionId,
+            cwd: effectiveCwd,
+            mcpServers: desired.servers,
+            systemPrompt: desired.systemPrompt,
+          );
+          usedNativeResume = true;
+        } catch (_) {
+          final loaded = await _tryLoadOrNew(
+            conn,
+            acpSessionId,
+            caps,
+            cwd: effectiveCwd,
+            mcpServers: desired.servers,
+            systemPrompt: desired.systemPrompt,
+          );
+          refreshed = loaded.result;
+          usedNativeResume = loaded.resumed;
+        }
+      } else if (caps.loadSession || caps.sessionCapabilities.load) {
+        final loaded = await _tryLoadOrNew(
+          conn,
+          acpSessionId,
+          caps,
+          cwd: effectiveCwd,
+          mcpServers: desired.servers,
+          systemPrompt: desired.systemPrompt,
+        );
+        refreshed = loaded.result;
+        usedNativeResume = loaded.resumed;
+      } else {
+        refreshed = await _newSessionWithFallback(
+          conn,
+          cwd: effectiveCwd,
+          mcpServers: desired.servers,
+          systemPrompt: desired.systemPrompt,
+        );
+      }
+    } catch (error) {
+      debugPrint('SessionController MCP re-sync skipped: $error');
+      return;
+    }
+
+    if (_disposed || _connection != conn) return;
+    _attachedMcpSignature = desired.signature;
+
+    if (!usedNativeResume &&
+        _state.entries.isNotEmpty &&
+        _pendingHandoffContext == null) {
+      final summary = _state.buildHandoffContext();
+      if (summary.isNotEmpty) {
+        _pendingHandoffContext = summary;
+      }
+    }
+
+    final adapter = AgentAdapterFactory.forProfile(_profile);
+    final extractedConfig = adapter.extractConfigOptions(
+      initResult: conn.initializeResult,
+      sessionResult: refreshed,
+    );
+    var nextState = _state.copyWith(
+      acpSessionId: refreshed.sessionId,
+      models: refreshed.models ?? _state.models,
+      modes: refreshed.modes ?? _state.modes,
+      configOptions: extractedConfig.isNotEmpty
+          ? extractedConfig
+          : (refreshed.configOptions.isNotEmpty
+                ? refreshed.configOptions
+                : _state.configOptions),
+    );
+    if (refreshed.sessionId != acpSessionId) {
+      final updatedAffinity = Map<String, ProviderSessionAffinity>.of(
+        nextState.providerSessions,
+      );
+      updatedAffinity[_profile.id] = ProviderSessionAffinity(
+        acpSessionId: refreshed.sessionId,
+        syncedEntryCount: nextState.entries.length,
+      );
+      nextState = nextState.copyWith(providerSessions: updatedAffinity);
+    }
+    _updateState(nextState);
+    await _applyPreferredDefaults();
+  }
+
+  /// Flushes any model, reasoning effort, or permission mode choices that were
+  /// changed by the user while a turn was running so they take effect cleanly
+  /// before the next prompt.
+  Future<void> _flushPendingTurnConfigChanges() async {
+    if (_disposed ||
+        _promptRpcInFlight ||
+        _state.isBusy ||
+        _connection == null ||
+        !_state.isConnected) {
+      return;
+    }
+
+    final pendingModel = _pendingModelIdForNextTurn;
+    final pendingThought = _pendingThoughtLevelForNextTurn;
+    final pendingMode = _pendingModeIdForNextTurn;
+
+    if (pendingModel != null) {
+      _pendingModelIdForNextTurn = null;
+      await selectModel(pendingModel);
+    }
+    if (_disposed || _promptRpcInFlight) return;
+
+    if (pendingThought != null) {
+      _pendingThoughtLevelForNextTurn = null;
+      final thoughtOpt = _state.thoughtLevelConfigOption;
+      if (thoughtOpt != null &&
+          thoughtOpt.options.any((c) => c.value == pendingThought)) {
+        await selectThoughtLevel(pendingThought);
+      }
+    }
+    if (_disposed || _promptRpcInFlight) return;
+
+    if (pendingMode != null) {
+      _pendingModeIdForNextTurn = null;
+      await _sendUnderlyingModeToAgent(pendingMode);
+    }
   }
 
   /// Probes the local filesystem for every unique file path referenced by
@@ -1049,6 +1222,9 @@ final class SessionController extends ChangeNotifier {
         _connection == null ||
         !_connection!.isConnected) {
       await connect();
+    } else {
+      await _syncMcpServersBeforeNextTurnIfNeeded();
+      await _flushPendingTurnConfigChanges();
     }
     final conn = _connection;
     final acpSessionId = _state.acpSessionId;
@@ -1309,6 +1485,7 @@ final class SessionController extends ChangeNotifier {
         } else if (restoreModeAfterTurn != null) {
           await selectMode(restoreModeAfterTurn);
         }
+        await _flushPendingTurnConfigChanges();
         if (cleanEndTurn && !_isInterruptingForInstantSend) {
           _scheduleAutoDrainIfReady(skillsRegistry: effectiveSkills);
         }
@@ -1809,6 +1986,10 @@ final class SessionController extends ChangeNotifier {
     await _unexpectedExitSub?.cancel();
     _unexpectedExitSub = null;
     _consecutiveAutoReconnects = 0;
+    _attachedMcpSignature = null;
+    _pendingModelIdForNextTurn = null;
+    _pendingThoughtLevelForNextTurn = null;
+    _pendingModeIdForNextTurn = null;
     final oldConn = _connection;
     _connection = null;
     if (oldConn != null) {
@@ -1821,25 +2002,36 @@ final class SessionController extends ChangeNotifier {
     _preferredThoughtLevel = targetThoughtLevel;
     _pendingHandoffContext = handoff;
 
-    // Pre-select desired model label in cached configOptions for instant UI display
-    var cachedOptions = cachedCapabilities?.configOptions ?? const <ConfigOption>[];
+    // Pre-select desired model & its model-bound reasoning scale in cached
+    // configOptions for instant UI display.
+    final baseOptions = cachedCapabilities != null
+        ? cachedCapabilities.configOptionsForModel(targetModelId)
+        : const <ConfigOption>[];
+    var cachedOptions = baseOptions;
     String? resolvedModelLabel;
-    if (targetModelId != null && cachedOptions.isNotEmpty) {
-      cachedOptions = cachedOptions.map((opt) {
-        if (opt.category == 'model' || opt.id == 'model') {
-          if (opt.options.any((c) => c.value == targetModelId)) {
-            final updated = opt.copyWith(currentValue: targetModelId);
-            resolvedModelLabel = updated.currentLabel;
-            return updated;
-          }
-        }
-        return opt;
-      }).toList(growable: false);
-    } else if (cachedOptions.isNotEmpty) {
+    if (cachedOptions.isNotEmpty) {
       resolvedModelLabel = AgentAdapter.findOptionForSlot(
         cachedOptions,
         AgentConfigSlot.model,
       )?.currentLabel;
+      final boundThought = AgentAdapter.findOptionForSlot(
+        cachedOptions,
+        AgentConfigSlot.thoughtLevel,
+      );
+      if (boundThought == null) {
+        _preferredThoughtLevel = null;
+      } else if (_preferredThoughtLevel == null ||
+          !boundThought.options.any((c) => c.value == _preferredThoughtLevel)) {
+        _preferredThoughtLevel = boundThought.currentValue;
+      } else {
+        cachedOptions = cachedOptions
+            .map(
+              (opt) => opt.id == boundThought.id
+                  ? opt.copyWith(currentValue: _preferredThoughtLevel!)
+                  : opt,
+            )
+            .toList(growable: false);
+      }
     }
 
     _applyReduceResult(
@@ -2029,13 +2221,21 @@ final class SessionController extends ChangeNotifier {
   /// Returns `true` when applied (locally while cold or accepted by the agent),
   /// or `false` if the agent rejected `session/set_config_option` so callers
   /// can fall back to `session/set_model` or `session/set_mode`.
-  Future<bool> setConfigOption(String configId, String value) async {
+  Future<bool> setConfigOption(
+    String configId,
+    String value, {
+    AgentCapabilityProfile? cachedCapabilities,
+  }) async {
     // Allow updating cached local selection immediately even when cold/disconnected
     // so the next connect() applies the user's chosen option automatically.
     final conn = _connection;
     final acpSessionId = _state.acpSessionId;
     if (conn == null || acpSessionId == null || !_state.isConnected || _disposed) {
-      _applyLocalConfigChoice(configId, value);
+      _applyLocalConfigChoice(
+        configId,
+        value,
+        cachedCapabilities: cachedCapabilities,
+      );
       return true;
     }
 
@@ -2051,6 +2251,11 @@ final class SessionController extends ChangeNotifier {
           _profile,
         ).normalizeConfigOptions(result.configOptions);
         var nextState = _state.copyWith(configOptions: normalizedOptions);
+        final modelOpt = nextState.modelConfigOption;
+        if (modelOpt != null) {
+          _preferredModelId = modelOpt.currentValue;
+        }
+        _preferredThoughtLevel = nextState.thoughtLevelConfigOption?.currentValue;
         final modeOpt = nextState.modeConfigOption;
         if (modeOpt != null && nextState.modes != null) {
           nextState = nextState.copyWith(
@@ -2069,7 +2274,11 @@ final class SessionController extends ChangeNotifier {
           configOptions: normalizedOptions,
         );
       } else {
-        _applyLocalConfigChoice(configId, value);
+        _applyLocalConfigChoice(
+          configId,
+          value,
+          cachedCapabilities: cachedCapabilities,
+        );
       }
       return true;
     } catch (error) {
@@ -2080,12 +2289,63 @@ final class SessionController extends ChangeNotifier {
     }
   }
 
-  void _applyLocalConfigChoice(String configId, String value) {
-    final updated = _state.configOptions
+  void _applyLocalConfigChoice(
+    String configId,
+    String value, {
+    AgentCapabilityProfile? cachedCapabilities,
+  }) {
+    final isModel = configId == _state.modelConfigOption?.id;
+    var updated = _state.configOptions
         .map((opt) => opt.id == configId ? opt.copyWith(currentValue: value) : opt)
         .toList(growable: false);
-    final isModel = configId == _state.modelConfigOption?.id;
-    if (isModel) _preferredModelId = value;
+    if (isModel) {
+      _preferredModelId = value;
+      if (cachedCapabilities != null &&
+          cachedCapabilities.hasThoughtLevelMetadataForModel(value)) {
+        final boundThought = cachedCapabilities.thoughtLevelForModel(value);
+        final existingThought = _state.thoughtLevelConfigOption;
+        final next = <ConfigOption>[];
+        var replaced = false;
+        for (final opt in updated) {
+          if (existingThought != null && opt.id == existingThought.id) {
+            if (boundThought != null) {
+              final nextLevel =
+                  (_preferredThoughtLevel != null &&
+                      boundThought.options.any(
+                        (c) => c.value == _preferredThoughtLevel,
+                      ))
+                  ? _preferredThoughtLevel!
+                  : boundThought.currentValue;
+              next.add(boundThought.copyWith(currentValue: nextLevel));
+              _preferredThoughtLevel = nextLevel;
+              replaced = true;
+            } else {
+              _preferredThoughtLevel = null;
+            }
+          } else {
+            next.add(opt);
+          }
+        }
+        if (!replaced && boundThought != null) {
+          final nextLevel =
+              (_preferredThoughtLevel != null &&
+                  boundThought.options.any(
+                    (c) => c.value == _preferredThoughtLevel,
+                  ))
+              ? _preferredThoughtLevel!
+              : boundThought.currentValue;
+          final modelIdx = next.indexWhere((o) => o.id == configId);
+          final toInsert = boundThought.copyWith(currentValue: nextLevel);
+          if (modelIdx >= 0) {
+            next.insert(modelIdx + 1, toInsert);
+          } else {
+            next.add(toInsert);
+          }
+          _preferredThoughtLevel = nextLevel;
+        }
+        updated = List<ConfigOption>.unmodifiable(next);
+      }
+    }
     if (configId == _state.thoughtLevelConfigOption?.id) {
       _preferredThoughtLevel = value;
     }
@@ -2104,12 +2364,41 @@ final class SessionController extends ChangeNotifier {
 
   /// Switches the active model, preferring `session/set_config_option` and
   /// falling back to `session/set_model` for agents without configOptions.
-  Future<void> selectModel(String modelId) async {
+  ///
+  /// When called mid-turn while the agent is busy, updates local UI state
+  /// immediately and queues the RPC to apply automatically before the next turn.
+  Future<void> selectModel(
+    String modelId, {
+    AgentCapabilityProfile? cachedCapabilities,
+  }) async {
     _preferredModelId = modelId;
     final modelOption = _state.modelConfigOption;
+    if (_promptRpcInFlight || _state.isBusy) {
+      _pendingModelIdForNextTurn = modelId;
+      if (modelOption != null) {
+        _applyLocalConfigChoice(
+          modelOption.id,
+          modelId,
+          cachedCapabilities: cachedCapabilities,
+        );
+      } else if (_state.models != null) {
+        _updateState(
+          _state.copyWith(
+            models: _state.models!.copyWith(currentModelId: modelId),
+          ),
+        );
+      }
+      _pendingThoughtLevelForNextTurn = _preferredThoughtLevel;
+      return;
+    }
+    _pendingModelIdForNextTurn = null;
     if (modelOption != null &&
         modelOption.options.any((choice) => choice.value == modelId)) {
-      final applied = await setConfigOption(modelOption.id, modelId);
+      final applied = await setConfigOption(
+        modelOption.id,
+        modelId,
+        cachedCapabilities: cachedCapabilities,
+      );
       if (applied) return;
     }
 
@@ -2129,6 +2418,18 @@ final class SessionController extends ChangeNotifier {
         );
       }
       if (modelOption != null) {
+        if (cachedCapabilities != null &&
+            cachedCapabilities.hasThoughtLevelMetadataForModel(modelId)) {
+          _applyLocalConfigChoice(
+            modelOption.id,
+            modelId,
+            cachedCapabilities: cachedCapabilities,
+          );
+          if (nextState.models != null) {
+            _updateState(_state.copyWith(models: nextState.models));
+          }
+          return;
+        }
         final updated = nextState.configOptions
             .map(
               (opt) => opt.id == modelOption.id
@@ -2150,11 +2451,20 @@ final class SessionController extends ChangeNotifier {
 
   /// Switches the active model's thinking effort (`low`, `medium`, `high`,
   /// `xhigh`, `max`, `ultra`, ...).
+  ///
+  /// When called mid-turn while the agent is busy, updates local UI state
+  /// immediately and queues the RPC to apply automatically before the next turn.
   Future<void> selectThoughtLevel(String level) async {
     _preferredThoughtLevel = level;
     final thoughtOption = _state.thoughtLevelConfigOption;
     if (thoughtOption == null || _disposed) return;
     if (!thoughtOption.options.any((choice) => choice.value == level)) return;
+    if (_promptRpcInFlight || _state.isBusy) {
+      _pendingThoughtLevelForNextTurn = level;
+      _applyLocalConfigChoice(thoughtOption.id, level);
+      return;
+    }
+    _pendingThoughtLevelForNextTurn = null;
     await setConfigOption(thoughtOption.id, level);
   }
 
@@ -2244,8 +2554,14 @@ final class SessionController extends ChangeNotifier {
 
   /// Switches the active execution mode (`default`, `accept-edits`, `auto`,
   /// `bypass-permissions`, `plan`, `read-only`, `auto-review`, `full-access`, ...).
+  ///
+  /// Can be changed while a turn is running: client-side permission policy
+  /// (including `bypass-permissions` and `accept-edits`) takes effect on the
+  /// very next permission decision, while the underlying ACP mode RPC is sent
+  /// immediately (with automatic turn-end fallback if the server is busy).
   Future<void> selectMode(String modeId) async {
     _preferredModeId = modeId;
+    final isMidTurn = _promptRpcInFlight || _state.isBusy;
 
     if (modeId == SessionSnapshot.bypassPermissionsModeId) {
       if (!_state.bypassPermissions) {
@@ -2260,7 +2576,7 @@ final class SessionController extends ChangeNotifier {
       }
       final agentMode = _mostPermissiveAgentModeId();
       if (agentMode != null) {
-        await _sendUnderlyingModeToAgent(agentMode);
+        await _syncModeToAgent(agentMode, isMidTurn: isMidTurn);
       }
       return;
     }
@@ -2269,15 +2585,83 @@ final class SessionController extends ChangeNotifier {
       _updateState(_state.copyWith(bypassPermissions: false), persist: false);
     }
 
-    await _sendUnderlyingModeToAgent(modeId);
+    // If switching to accept-edits while an edit permission prompt is already
+    // waiting on screen, approve it immediately.
+    final pending = _state.pendingPermission;
+    if (pending != null && _shouldAutoApproveForMode(modeId, pending.request)) {
+      final allow = _pickBypassAllowOption(pending.request.options);
+      if (allow != null) {
+        respondToPermission(PermissionSelected(allow.optionId));
+      }
+    }
+
+    await _syncModeToAgent(modeId, isMidTurn: isMidTurn);
   }
 
-  Future<void> _sendUnderlyingModeToAgent(String modeId) async {
+  static bool _shouldAutoApproveForMode(
+    String? modeId,
+    PermissionRequest request,
+  ) {
+    final lower = (modeId ?? '').trim().toLowerCase();
+    if (lower.isEmpty) return false;
+    final kind = (request.toolCall['kind'] as String?)?.toLowerCase() ?? '';
+    if (lower == 'accept-edits' ||
+        lower == 'acceptedits' ||
+        lower == 'workspace-write') {
+      return kind == 'edit';
+    }
+    return false;
+  }
+
+  Future<void> _syncModeToAgent(
+    String modeId, {
+    required bool isMidTurn,
+  }) async {
+    if (!isMidTurn) {
+      _pendingModeIdForNextTurn = null;
+      await _sendUnderlyingModeToAgent(modeId);
+      return;
+    }
+
+    // Reflect the selected mode in UI immediately and guarantee turn-end sync
+    // even if a single-threaded ACP server rejects or delays mid-turn RPCs.
     final modeOption = _state.modeConfigOption;
     if (modeOption != null &&
         modeOption.options.any((choice) => choice.value == modeId)) {
-      final applied = await setConfigOption(modeOption.id, modeId);
-      if (applied) return;
+      _applyLocalConfigChoice(modeOption.id, modeId);
+    } else if (_state.modes != null) {
+      _updateState(
+        _state.copyWith(modes: _state.modes!.copyWith(currentModeId: modeId)),
+        persist: false,
+      );
+    }
+    _pendingModeIdForNextTurn = modeId;
+
+    final applied = await _sendUnderlyingModeToAgent(
+      modeId,
+      timeout: const Duration(seconds: 2),
+    );
+    if (applied && _pendingModeIdForNextTurn == modeId) {
+      _pendingModeIdForNextTurn = null;
+    }
+  }
+
+  Future<bool> _sendUnderlyingModeToAgent(
+    String modeId, {
+    Duration? timeout,
+  }) async {
+    final modeOption = _state.modeConfigOption;
+    if (modeOption != null &&
+        modeOption.options.any((choice) => choice.value == modeId)) {
+      try {
+        final future = setConfigOption(modeOption.id, modeId);
+        final applied = timeout != null
+            ? await future.timeout(timeout)
+            : await future;
+        if (applied) return true;
+      } catch (_) {
+        return false;
+      }
     }
 
     final conn = _connection;
@@ -2286,12 +2670,20 @@ final class SessionController extends ChangeNotifier {
         acpSessionId == null ||
         !_state.isConnected ||
         _disposed) {
-      return;
+      return false;
     }
 
     try {
-      await conn.client.setMode(sessionId: acpSessionId, modeId: modeId);
-      if (_disposed) return;
+      final future = conn.client.setMode(
+        sessionId: acpSessionId,
+        modeId: modeId,
+      );
+      if (timeout != null) {
+        await future.timeout(timeout);
+      } else {
+        await future;
+      }
+      if (_disposed) return false;
       _applyReduceResult(
         SessionReducer.reduceUpdate(
           _state,
@@ -2300,8 +2692,10 @@ final class SessionController extends ChangeNotifier {
           nextEntryId: _nextEntryId,
         ),
       );
+      return true;
     } catch (error) {
       debugPrint('SessionController.selectMode($modeId) failed: $error');
+      return false;
     }
   }
 
@@ -2359,7 +2753,8 @@ final class SessionController extends ChangeNotifier {
     if (_disposed || autoCancelPermissions) {
       return const PermissionCancelled();
     }
-    if (_state.bypassPermissions) {
+    if (_state.bypassPermissions ||
+        _shouldAutoApproveForMode(_preferredModeId, request)) {
       final allow = _pickBypassAllowOption(request.options);
       if (allow != null) {
         return PermissionSelected(allow.optionId);

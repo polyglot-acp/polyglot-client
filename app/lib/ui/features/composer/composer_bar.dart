@@ -1589,7 +1589,6 @@ final class _ComposerBarState extends State<ComposerBar> {
   /// Unified Provider + Model Picker grouped cleanly by provider
   /// (`Antigravity`, `Codex`, Custom ACP) with official provider SVGs!
   Future<void> _showModelMenu() async {
-    if (widget.isBusy) return;
     final renderBox =
         _modelKey.currentContext?.findRenderObject() as RenderBox?;
     if (renderBox == null) return;
@@ -1599,7 +1598,14 @@ final class _ComposerBarState extends State<ComposerBar> {
     final rows = <Widget>[];
 
     if (registry != null && widget.onSwitchProviderModel != null) {
-      final adapters = registry.adapters;
+      // While a turn is running, keep switching within the active provider so
+      // the new model takes effect cleanly on the next prompt without tearing
+      // down the active child process.
+      final adapters = widget.isBusy
+          ? registry.adapters
+                .where((a) => a.id == widget.agentId)
+                .toList(growable: false)
+          : registry.adapters;
       for (var i = 0; i < adapters.length; i++) {
         final adapter = adapters[i];
         final isActiveProvider = adapter.id == widget.agentId;
@@ -1652,7 +1658,16 @@ final class _ComposerBarState extends State<ComposerBar> {
                     weight: FontWeight.w500,
                   ),
                 ),
-                if (tier != null && tier.isNotEmpty) ...[
+                if (widget.isBusy) ...[
+                  const Spacer(),
+                  Text(
+                    'Next prompt',
+                    style: PolyglotTypography.mono(
+                      colors.accentPrimary.withValues(alpha: 0.9),
+                      size: 9.5,
+                    ),
+                  ),
+                ] else if (tier != null && tier.isNotEmpty) ...[
                   const Spacer(),
                   Text(
                     tier,
@@ -1723,7 +1738,7 @@ final class _ComposerBarState extends State<ComposerBar> {
         }
       }
 
-      if (widget.onAddCustomAgent != null) {
+      if (!widget.isBusy && widget.onAddCustomAgent != null) {
         rows.add(
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 10),
@@ -1876,7 +1891,9 @@ final class _ComposerBarState extends State<ComposerBar> {
       children: [
         _MenuSectionHeader(
           label: 'REASONING EFFORT · ${widget.agentName.toUpperCase()}',
-          trailing: '${opt.options.length} levels',
+          trailing: widget.isBusy
+              ? 'Next prompt'
+              : '${opt.options.length} levels',
         ),
         for (final choice in opt.options)
           _AnchoredMenuItem(
@@ -2866,8 +2883,10 @@ final class _ComposerBarState extends State<ComposerBar> {
         : (widget.modelConfigOption?.currentLabel ?? widget.agentName);
     return _GhostInlineTrigger(
       key: _modelKey,
-      onTap: (canOpen && !widget.isBusy) ? _showModelMenu : null,
-      tooltip: '${widget.agentName} · $display',
+      onTap: canOpen ? _showModelMenu : null,
+      tooltip: widget.isBusy
+          ? '${widget.agentName} · $display (changes apply next prompt)'
+          : '${widget.agentName} · $display',
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -2910,7 +2929,7 @@ final class _ComposerBarState extends State<ComposerBar> {
   /// `FastBoltGlyph` ONLY when Codex Fast mode is enabled (zero emoji!).
   Widget _buildInlineEffortControl(PolyglotColors colors) {
     final opt = widget.thoughtLevelConfigOption!;
-    final interactive = widget.onSelectThoughtLevel != null && !widget.isBusy;
+    final interactive = widget.onSelectThoughtLevel != null;
     final phase = lunarPhaseForOption(opt.options, opt.currentValue);
     return _GhostInlineTrigger(
       key: _thoughtKey,
@@ -2959,9 +2978,7 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   /// Borderless animated Approval Level / Plan Workflow trigger.
   Widget _buildInlineModeControl(PolyglotColors colors) {
-    final interactive =
-        widget.onSelectMode != null &&
-        (!widget.isBusy || widget.hasPendingPermission);
+    final interactive = widget.onSelectMode != null;
     String? matchedModeName;
     if (widget.currentModeId == SessionSnapshot.bypassPermissionsModeId) {
       matchedModeName = SessionSnapshot.bypassPermissionsModeLabel;
@@ -3622,18 +3639,24 @@ final class _MenuSectionHeader extends StatelessWidget {
     padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
     child: Row(
       children: [
-        Text(
-          label,
-          style: PolyglotTypography.mono(
-            context.colors.textMuted,
-            size: 10,
-            weight: FontWeight.w500,
+        Expanded(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: PolyglotTypography.mono(
+              context.colors.textMuted,
+              size: 10,
+              weight: FontWeight.w500,
+            ),
           ),
         ),
         if (trailing != null) ...[
-          const Spacer(),
+          const SizedBox(width: 8),
           Text(
             trailing!,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: PolyglotTypography.mono(
               context.colors.textMuted.withValues(alpha: 0.8),
               size: 10,

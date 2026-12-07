@@ -1,13 +1,23 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_adapter.dart';
 import 'package:polyglot/agents/agent_detector.dart';
 import 'package:polyglot/agents/agent_profile.dart';
+import 'package:polyglot/agents/agent_registry.dart';
+import 'package:polyglot/infra/app_paths.dart';
+import 'package:polyglot/infra/cdp_browser_bridge.dart';
 import 'package:polyglot/infra/chromium_profile_importer.dart';
 import 'package:polyglot/infra/http_client_factory.dart';
+import 'package:polyglot/infra/json_store.dart';
+import 'package:polyglot/infra/managed_cdp_browser.dart';
 import 'package:polyglot/infra/process_runner.dart';
+import 'package:polyglot/services/app_settings.dart';
+import 'package:polyglot/services/built_in_browser_service.dart';
 
 final class _FakeProcessRunner implements ProcessRunner {
   _FakeProcessRunner({this.resolvedExecutable});
@@ -36,6 +46,54 @@ final class _FakeProcessRunner implements ProcessRunner {
     String? workingDirectory,
     Map<String, String>? environment,
   }) => throw UnimplementedError();
+}
+
+final class _FakeDockedBrowserController implements DockedBrowserController {
+  _FakeDockedBrowserController(this.cookies);
+
+  final List<BrowserSessionCookie> cookies;
+
+  @override
+  String? get currentUrl => 'https://192.0.2.10';
+
+  @override
+  String? get currentTitle => 'GitLab';
+
+  @override
+  bool get canGoBack => false;
+
+  @override
+  bool get canGoForward => false;
+
+  @override
+  bool get isLoading => false;
+
+  @override
+  int? get cdpDebugPort => 9223;
+
+  @override
+  Future<void> navigate(String url) async {}
+
+  @override
+  Future<void> goBack() async {}
+
+  @override
+  Future<void> goForward() async {}
+
+  @override
+  Future<void> reload() async {}
+
+  @override
+  Future<Object?> evaluateJavaScript(String script) async => null;
+
+  @override
+  Future<Uint8List?> takeScreenshot() async => null;
+
+  @override
+  Future<List<BrowserSessionCookie>> getAllCookies() async => cookies;
+
+  @override
+  Future<void> clearAllCookies() async {}
 }
 
 void main() {
@@ -228,5 +286,539 @@ env_key = "CUSTOM_GATEWAY_API_KEY"
         isFalse,
       );
     });
+  });
+
+  group('ManagedCdpBrowserEngine stale DevToolsActivePort recovery', () {
+    test(
+      'sends Browser.close and falls back to reusing live orphan endpoint',
+      () async {
+        final tmp = await Directory.systemTemp.createTemp(
+          'polyglot_stale_cdp_profile_',
+        );
+        addTearDown(() async {
+          if (await tmp.exists()) {
+            await tmp.delete(recursive: true);
+          }
+        });
+
+        var browserCloseCount = 0;
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() async => server.close(force: true));
+
+        server.listen((HttpRequest req) async {
+          if (req.uri.path == '/json/version') {
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(
+              jsonEncode(<String, Object?>{
+                'Browser': 'Chrome/158.0',
+                'webSocketDebuggerUrl':
+                    'ws://127.0.0.1:${server.port}/devtools/browser/orphan',
+              }),
+            );
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/json/list') {
+            req.response.headers.contentType = ContentType.json;
+            req.response.write('[]');
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/devtools/browser/orphan') {
+            final ws = await WebSocketTransformer.upgrade(req);
+            ws.listen((Object? raw) {
+              if (raw is! String) return;
+              final msg = jsonDecode(raw) as Map<String, Object?>;
+              final method = msg['method'] as String?;
+              if (method == 'Browser.close') {
+                browserCloseCount += 1;
+              } else if (msg['id'] != null) {
+                ws.add(
+                  jsonEncode(<String, Object?>{
+                    'id': msg['id'],
+                    'result': const <String, Object?>{},
+                  }),
+                );
+              }
+            });
+            return;
+          }
+          req.response.statusCode = 404;
+          await req.response.close();
+        });
+
+        await File(
+          p.join(tmp.path, 'DevToolsActivePort'),
+        ).writeAsString('${server.port}\n/devtools/browser/orphan\n');
+
+        final engine = ManagedCdpBrowserEngine(userDataDir: tmp.path);
+        addTearDown(() async => engine.dispose());
+
+        final endpoint = await engine.ensureRunning();
+        expect(browserCloseCount, greaterThanOrEqualTo(1));
+        expect(endpoint, 'http://127.0.0.1:${server.port}');
+      },
+    );
+
+    test('parses POSIX SingletonLock symlink targets cleanly', () {
+      expect(
+        ManagedCdpBrowserEngine.parseSingletonLockPid(
+          'U-DL416XC1-0215.local-14814',
+        ),
+        14814,
+      );
+      expect(
+        ManagedCdpBrowserEngine.parseSingletonLockPid('invalid-target'),
+        isNull,
+      );
+      expect(ManagedCdpBrowserEngine.parseSingletonLockPid('host-1'), isNull);
+    });
+  });
+
+  group('BuiltInBrowserService auth preview & GitLab login wall detection', () {
+    test(
+      'pulls cookies from active Built-in Browser on demand before fetching',
+      () async {
+        final tmp = await Directory.systemTemp.createTemp(
+          'polyglot_browser_auth_sync_',
+        );
+        addTearDown(() async {
+          if (await tmp.exists()) {
+            await tmp.delete(recursive: true);
+          }
+        });
+
+        final paths = AppPaths(appDataDir: tmp.path);
+        final settings = SettingsService(
+          store: JsonStore(filePath: paths.settingsFilePath),
+        );
+        String? capturedCookie;
+        final service = BuiltInBrowserService(
+          settingsService: settings,
+          paths: paths,
+          httpFetcher: (Uri uri, Map<String, String> headers) async {
+            capturedCookie = headers['Cookie'];
+            return BrowserFetchResult(
+              requestedUri: uri,
+              finalUri: uri,
+              statusCode: 200,
+              body: '{"title":"Fix MR","state":"merged"}',
+              usedAuthCookies: false,
+            );
+          },
+        );
+        addTearDown(service.dispose);
+
+        service.attachDockedController(
+          _FakeDockedBrowserController(const <BrowserSessionCookie>[
+            BrowserSessionCookie(
+              name: '_gitlab_session',
+              value: 'secret-session',
+              domain: '192.0.2.10',
+              source: 'docked_browser',
+            ),
+          ]),
+        );
+
+        final result = await service.fetchWithSession(
+          Uri.parse('https://192.0.2.10/api/v4/projects/acme%2Fdemo-app/merge_requests/42'),
+        );
+        expect(capturedCookie, contains('_gitlab_session=secret-session'));
+        expect(result.usedAuthCookies, isTrue);
+        expect(result.authSourceLabel, 'Built-in Browser');
+        expect(result.looksLikeLoginWall, isFalse);
+      },
+    );
+
+    test(
+      'detects GitLab /users/sign_in and <title>Sign in past 4KB without false positives',
+      () async {
+        final tmp = await Directory.systemTemp.createTemp(
+          'polyglot_login_wall_detect_',
+        );
+        addTearDown(() async {
+          if (await tmp.exists()) {
+            await tmp.delete(recursive: true);
+          }
+        });
+
+        final paths = AppPaths(appDataDir: tmp.path);
+        final settings = SettingsService(
+          store: JsonStore(filePath: paths.settingsFilePath),
+        );
+        final paddedHead = '<!-- ${'x' * 5000} -->';
+        final service = BuiltInBrowserService(
+          settingsService: settings,
+          paths: paths,
+          httpFetcher: (Uri uri, Map<String, String> headers) async {
+            if (uri.path.contains('gitlab-redirect')) {
+              return BrowserFetchResult(
+                requestedUri: uri,
+                finalUri: Uri.parse('https://192.0.2.10/users/sign_in'),
+                statusCode: 200,
+                body: '<html><head>$paddedHead<title>Sign in · GitLab</title></head></html>',
+                usedAuthCookies: false,
+              );
+            }
+            if (uri.path.contains('title-only')) {
+              return BrowserFetchResult(
+                requestedUri: uri,
+                finalUri: uri,
+                statusCode: 200,
+                body: '<html><head>$paddedHead<title>Sign in · GitLab</title></head></html>',
+                usedAuthCookies: false,
+              );
+            }
+            return BrowserFetchResult(
+              requestedUri: uri,
+              finalUri: uri,
+              statusCode: 200,
+              body: '<html><head><title>Troubleshooting Sign In Flow</title></head></html>',
+              usedAuthCookies: false,
+            );
+          },
+        );
+        addTearDown(service.dispose);
+
+        final redirectRes = await service.fetchWithSession(
+          Uri.parse('https://192.0.2.10/gitlab-redirect'),
+        );
+        expect(redirectRes.looksLikeLoginWall, isTrue);
+
+        final titleRes = await service.fetchWithSession(
+          Uri.parse('https://192.0.2.10/title-only'),
+        );
+        expect(titleRes.looksLikeLoginWall, isTrue);
+
+        final docRes = await service.fetchWithSession(
+          Uri.parse('https://docs.example.com/guide'),
+        );
+        expect(docRes.looksLikeLoginWall, isFalse);
+      },
+    );
+  });
+
+  group('Model-bound reasoning capability schema', () {
+    test(
+      'round-trips thoughtLevelByModel including explicit null and projects per-model configOptions',
+      () {
+        const neonThought = ConfigOption(
+          id: 'thought_level',
+          name: 'Thinking Level',
+          category: 'thought_level',
+          type: 'select',
+          currentValue: 'high',
+          options: <ConfigOptionChoice>[
+            ConfigOptionChoice(value: 'low', name: 'Low'),
+            ConfigOptionChoice(value: 'medium', name: 'Medium'),
+            ConfigOptionChoice(value: 'high', name: 'High'),
+            ConfigOptionChoice(value: 'xhigh', name: 'Extra'),
+          ],
+        );
+        const carbonThought = ConfigOption(
+          id: 'thought_level',
+          name: 'Thinking Level',
+          category: 'thought_level',
+          type: 'select',
+          currentValue: 'high',
+          options: <ConfigOptionChoice>[
+            ConfigOptionChoice(value: 'low', name: 'Low'),
+            ConfigOptionChoice(value: 'medium', name: 'Medium'),
+            ConfigOptionChoice(value: 'high', name: 'High'),
+          ],
+        );
+        const profile = AgentCapabilityProfile(
+          agentId: 'agy',
+          configOptions: <ConfigOption>[
+            ConfigOption(
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              type: 'select',
+              currentValue: 'gemini-4-neon',
+              options: <ConfigOptionChoice>[
+                ConfigOptionChoice(value: 'gemini-4-neon', name: 'Gemini 4 Neon'),
+                ConfigOptionChoice(value: 'gemini-4-carbon', name: 'Gemini 4 Carbon'),
+                ConfigOptionChoice(
+                  value: 'gemini-pro-orchestrator-neon',
+                  name: 'Orchestrator (Neon)',
+                ),
+              ],
+            ),
+            neonThought,
+          ],
+          thoughtLevelByModel: <String, ConfigOption?>{
+            'gemini-4-neon': neonThought,
+            'gemini-4-carbon': carbonThought,
+            'gemini-pro-orchestrator-neon': null,
+          },
+        );
+
+        final decoded = AgentCapabilityProfile.fromJson(profile.toJson());
+        expect(decoded.hasThoughtLevelMetadataForModel('gemini-4-carbon'), isTrue);
+        expect(
+          decoded.hasThoughtLevelMetadataForModel('gemini-pro-orchestrator-neon'),
+          isTrue,
+        );
+        expect(
+          decoded.thoughtLevelForModel('gemini-4-carbon')?.options.map((o) => o.value),
+          <String>['low', 'medium', 'high'],
+        );
+        expect(
+          decoded.thoughtLevelForModel('gemini-pro-orchestrator-neon'),
+          isNull,
+        );
+
+        final orchestratorConfigs = decoded.configOptionsForModel(
+          'gemini-pro-orchestrator-neon',
+        );
+        expect(
+          AgentAdapter.findOptionForSlot(
+            orchestratorConfigs,
+            AgentConfigSlot.model,
+          )?.currentValue,
+          'gemini-pro-orchestrator-neon',
+        );
+        expect(
+          AgentAdapter.findOptionForSlot(
+            orchestratorConfigs,
+            AgentConfigSlot.thoughtLevel,
+          ),
+          isNull,
+        );
+
+        final carbonConfigs = decoded.configOptionsForModel('gemini-4-carbon');
+        expect(
+          AgentAdapter.findOptionForSlot(
+            carbonConfigs,
+            AgentConfigSlot.thoughtLevel,
+          )?.options.length,
+          3,
+        );
+      },
+    );
+
+    test(
+      'AgentRegistry.recordLiveCapabilities preserves per-model thought levels across switches',
+      () async {
+        final tmp = await Directory.systemTemp.createTemp(
+          'polyglot_registry_model_thought_',
+        );
+        addTearDown(() async {
+          if (await tmp.exists()) {
+            await tmp.delete(recursive: true);
+          }
+        });
+        final paths = AppPaths(appDataDir: tmp.path);
+        final settings = SettingsService(
+          store: JsonStore(filePath: paths.settingsFilePath),
+        );
+        final registry = AgentRegistry(
+          processRunner: _FakeProcessRunner(),
+          settingsService: settings,
+        );
+
+        const modelChoices = <ConfigOptionChoice>[
+          ConfigOptionChoice(value: 'gemini-4-neon', name: 'Gemini 4 Neon'),
+          ConfigOptionChoice(value: 'gemini-4-carbon', name: 'Gemini 4 Carbon'),
+          ConfigOptionChoice(
+            value: 'gemini-pro-orchestrator',
+            name: 'Orchestrator',
+          ),
+        ];
+
+        registry.recordLiveCapabilities(
+          agentId: 'agy',
+          configOptions: const <ConfigOption>[
+            ConfigOption(
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              type: 'select',
+              currentValue: 'gemini-4-carbon',
+              options: modelChoices,
+            ),
+            ConfigOption(
+              id: 'thought_level',
+              name: 'Thinking Level',
+              category: 'thought_level',
+              type: 'select',
+              currentValue: 'high',
+              options: <ConfigOptionChoice>[
+                ConfigOptionChoice(value: 'low', name: 'Low'),
+                ConfigOptionChoice(value: 'medium', name: 'Medium'),
+                ConfigOptionChoice(value: 'high', name: 'High'),
+              ],
+            ),
+          ],
+        );
+
+        // Switching to Orchestrator (no thought_level) must NOT erase Carbon's entry.
+        registry.recordLiveCapabilities(
+          agentId: 'agy',
+          configOptions: const <ConfigOption>[
+            ConfigOption(
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              type: 'select',
+              currentValue: 'gemini-pro-orchestrator',
+              options: modelChoices,
+            ),
+          ],
+        );
+
+        final caps = registry.capabilitiesFor('agy')!;
+        expect(caps.thoughtLevelForModel('gemini-pro-orchestrator'), isNull);
+        expect(
+          caps.thoughtLevelForModel('gemini-4-carbon')?.options.map((o) => o.value),
+          <String>['low', 'medium', 'high'],
+        );
+      },
+    );
+  });
+
+  group('Custom proxy & Built-in Browser bypass allowlist', () {
+    test('AppSettings persists proxy settings and bypass allowlist', () {
+      const original = AppSettings(
+        proxyEnabled: true,
+        proxyUrl: 'socks5h://127.0.0.1:17890',
+        proxyApplyToBuiltInBrowser: false,
+        builtInBrowserProxyBypassDomains: <String>[
+          '192.0.2.10',
+          '*.internal.example',
+        ],
+      );
+      expect(original.effectiveProxyUrl, 'socks5h://127.0.0.1:17890');
+      final decoded = AppSettings.fromJson(original.toJson());
+      expect(decoded.proxyEnabled, isTrue);
+      expect(decoded.proxyUrl, 'socks5h://127.0.0.1:17890');
+      expect(decoded.proxyApplyToBuiltInBrowser, isFalse);
+      expect(
+        decoded.builtInBrowserProxyBypassDomains,
+        <String>['192.0.2.10', '*.internal.example'],
+      );
+    });
+
+    test('DesktopShellEnvironment.applyProxyOverride sets proxy vars & loopback NO_PROXY', () {
+      final env = DesktopShellEnvironment.applyProxyOverride(
+        const <String, String>{
+          'PATH': '/usr/bin',
+          'NO_PROXY': 'intranet.local',
+        },
+        proxyOverrideUrl: 'socks5h://127.0.0.1:17890',
+      );
+      expect(env['HTTPS_PROXY'], 'socks5h://127.0.0.1:17890');
+      expect(env['HTTP_PROXY'], 'socks5h://127.0.0.1:17890');
+      expect(env['ALL_PROXY'], 'socks5h://127.0.0.1:17890');
+      expect(env['NO_PROXY'], 'intranet.local,localhost,127.0.0.1,::1');
+    });
+
+    test('ManagedCdpBrowserEngine builds Chromium proxy args & opt-out env cleanly', () {
+      final enabledArgs = ManagedCdpBrowserEngine.buildProxyArgs(
+        const BrowserProxyConfig(
+          enabled: true,
+          proxyUrl: 'socks5h://127.0.0.1:17890',
+          applyToBuiltInBrowser: true,
+          bypassDomains: <String>['192.0.2.10', '*.internal.example'],
+        ),
+      );
+      expect(enabledArgs, <String>[
+        '--proxy-server=socks5://127.0.0.1:17890',
+        '--proxy-bypass-list=localhost;127.0.0.1;[::1];192.0.2.10;*.internal.example',
+      ]);
+
+      const optOutCfg = BrowserProxyConfig(
+        enabled: true,
+        proxyUrl: 'socks5h://127.0.0.1:17890',
+        applyToBuiltInBrowser: false,
+      );
+      expect(
+        ManagedCdpBrowserEngine.buildProxyArgs(optOutCfg),
+        <String>['--no-proxy-server'],
+      );
+      final cleanedEnv = ManagedCdpBrowserEngine.buildLaunchEnvironment(
+        optOutCfg,
+        baseEnvironment: const <String, String>{
+          'PATH': '/usr/bin',
+          'HTTPS_PROXY': 'socks5h://127.0.0.1:17890',
+          'all_proxy': 'socks5h://127.0.0.1:17890',
+        },
+      );
+      expect(cleanedEnv, isNotNull);
+      expect(cleanedEnv!.containsKey('HTTPS_PROXY'), isFalse);
+      expect(cleanedEnv.containsKey('all_proxy'), isFalse);
+      expect(cleanedEnv['PATH'], '/usr/bin');
+
+      expect(
+        ManagedCdpBrowserEngine.buildProxyArgs(const BrowserProxyConfig()),
+        isEmpty,
+      );
+    });
+
+    test('PolyglotHttpClient respects applyProxy=false and bypassDomains rules', () {
+      const env = <String, String>{'HTTPS_PROXY': 'http://127.0.0.1:7890'};
+      expect(
+        PolyglotHttpClient.resolveProxy(
+          Uri.parse('https://github.com/eicc27/polyglot'),
+          environment: env,
+          applyProxy: false,
+        ),
+        'DIRECT',
+      );
+      expect(
+        PolyglotHttpClient.resolveProxy(
+          Uri.parse('https://git.internal.example/foo/bar'),
+          environment: env,
+          bypassDomains: const <String>['192.0.2.10', '*.internal.example'],
+        ),
+        'DIRECT',
+      );
+      expect(
+        PolyglotHttpClient.resolveProxy(
+          Uri.parse('https://192.0.2.10/acme/demo-app'),
+          environment: env,
+          bypassDomains: const <String>['192.0.2.10', '*.internal.example'],
+        ),
+        'DIRECT',
+      );
+      expect(
+        PolyglotHttpClient.resolveProxy(
+          Uri.parse('https://github.com/eicc27/polyglot'),
+          environment: env,
+          bypassDomains: const <String>['192.0.2.10', '*.internal.example'],
+        ),
+        'PROXY 127.0.0.1:7890',
+      );
+    });
+  });
+
+  group('UI polish regressions: hover color lerp guard', () {
+    test(
+      'no AnimatedContainer under lib/ui pairs with Colors.transparent (prevents Light-mode dark hover flash)',
+      () {
+        final uiDir = Directory(p.join(Directory.current.path, 'lib', 'ui'));
+        expect(uiDir.existsSync(), isTrue);
+        final offenders = <String>[];
+        for (final entity in uiDir.listSync(recursive: true)) {
+          if (entity is! File || !entity.path.endsWith('.dart')) continue;
+          final lines = entity.readAsLinesSync();
+          for (var i = 0; i < lines.length; i++) {
+            if (!lines[i].contains('AnimatedContainer(')) continue;
+            final end = (i + 25).clamp(0, lines.length);
+            final window = lines.sublist(i, end).join('\n');
+            if (window.contains('Colors.transparent')) {
+              offenders.add('${p.relative(entity.path)}:${i + 1}');
+            }
+          }
+        }
+        expect(
+          offenders,
+          isEmpty,
+          reason:
+              'AnimatedContainer interpolating with Colors.transparent (#00000000) flashes dark gray in Light mode. Use AnimatedOpacity or same-hue alpha 0.0 instead.',
+        );
+      },
+    );
   });
 }

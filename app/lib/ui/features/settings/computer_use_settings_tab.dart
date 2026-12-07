@@ -312,19 +312,36 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                   widget.settingsService.setComputerUseEnabled(v),
                 ),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SettingsToggleRow(
-                    title: 'Allow chat agents to control desktop',
-                    subtitle: settings.computerUseMcpEnabled
-                        ? 'On — Agents in new chats receive screen-view, click, scroll, and typing actions whenever Computer Use is turned on.'
-                        : 'Off — Chat agents cannot request desktop actions, even while Computer Use is enabled.',
-                    value: settings.computerUseMcpEnabled,
-                    onChanged: (v) => unawaited(
-                      widget.settingsService.setComputerUseMcpEnabled(v),
-                    ),
-                  ),
+              child: AnimatedSize(
+                duration: PolyglotMotion.fast(context),
+                curve: PolyglotMotion.easeOut,
+                alignment: Alignment.topLeft,
+                child: !settings.computerUseEnabled
+                    ? const SizedBox.shrink()
+                    : Container(
+                        padding: const EdgeInsets.only(left: 12),
+                        decoration: BoxDecoration(
+                          border: Border(
+                            left: BorderSide(
+                              color: colors.borderSubtle.withValues(alpha: 0.8),
+                              width: 2,
+                            ),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            SettingsToggleRow(
+                              title: 'Allow chat agents to control desktop',
+                              subtitle: settings.computerUseMcpEnabled
+                                  ? 'On — Agents in new chats receive screen-view, click, scroll, and typing actions.'
+                                  : 'Off — Chat agents cannot request desktop actions.',
+                              value: settings.computerUseMcpEnabled,
+                              onChanged: (v) => unawaited(
+                                widget.settingsService
+                                    .setComputerUseMcpEnabled(v),
+                              ),
+                            ),
                   const SettingsCardDivider(),
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.center,
@@ -444,7 +461,9 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                       ),
                     ],
                   ],
-                ],
+                        ],
+                      ),
+                    ),
               ),
             ),
 

@@ -712,7 +712,9 @@ final class _LightboxIconBtnState extends State<_LightboxIconBtn> {
           curve: PolyglotMotion.easeOut,
           padding: const EdgeInsets.all(5),
           decoration: BoxDecoration(
-            color: _hovered ? _studioButtonHoverBg : Colors.transparent,
+            color: _hovered
+                ? _studioButtonHoverBg
+                : _studioButtonHoverBg.withValues(alpha: 0.0),
             borderRadius: BorderRadius.circular(6),
           ),
           child: Icon(

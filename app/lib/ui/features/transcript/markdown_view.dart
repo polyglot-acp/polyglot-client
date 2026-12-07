@@ -1371,15 +1371,23 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
                             ),
                           ),
                           const SizedBox(width: 4),
-                          Icon(
-                            canExpand
-                                ? (isExpanded
-                                      ? Icons.keyboard_arrow_up_rounded
-                                      : Icons.keyboard_arrow_down_rounded)
-                                : Icons.north_east_rounded,
-                            size: canExpand ? 13 : 11,
-                            color: colors.accentPrimary,
-                          ),
+                          if (canExpand)
+                            AnimatedRotation(
+                              turns: isExpanded ? 0.5 : 0.0,
+                              duration: PolyglotMotion.fast(context),
+                              curve: PolyglotMotion.easeOut,
+                              child: Icon(
+                                Icons.keyboard_arrow_down_rounded,
+                                size: 13,
+                                color: colors.accentPrimary,
+                              ),
+                            )
+                          else
+                            Icon(
+                              Icons.north_east_rounded,
+                              size: 11,
+                              color: colors.accentPrimary,
+                            ),
                         ],
                       ),
                     ),
@@ -1539,17 +1547,27 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
                             ),
                           ),
                           const SizedBox(width: 2.5),
-                          Icon(
-                            canExpand
-                                ? (isExpanded
-                                      ? Icons.keyboard_arrow_up_rounded
-                                      : Icons.keyboard_arrow_down_rounded)
-                                : Icons.north_east_rounded,
-                            size: canExpand ? 11.5 : 9.5,
-                            color: (isExpanded || _hovered)
-                                ? colors.accentPrimary
-                                : colors.textMuted,
-                          ),
+                          if (canExpand)
+                            AnimatedRotation(
+                              turns: isExpanded ? 0.5 : 0.0,
+                              duration: PolyglotMotion.fast(context),
+                              curve: PolyglotMotion.easeOut,
+                              child: Icon(
+                                Icons.keyboard_arrow_down_rounded,
+                                size: 11.5,
+                                color: (isExpanded || _hovered)
+                                    ? colors.accentPrimary
+                                    : colors.textMuted,
+                              ),
+                            )
+                          else
+                            Icon(
+                              Icons.north_east_rounded,
+                              size: 9.5,
+                              color: (isExpanded || _hovered)
+                                  ? colors.accentPrimary
+                                  : colors.textMuted,
+                            ),
                         ],
                       ),
                     ),

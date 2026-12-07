@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/infra/desktop_window.dart';
@@ -8,6 +9,7 @@ import 'package:polyglot/infra/file_preview_loader.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/composer/markdown_text_controller.dart';
+import 'package:polyglot/ui/features/markdown/markdown_theme.dart';
 import 'package:polyglot/ui/features/preview/default_preview_plugins.dart';
 import 'package:polyglot/ui/features/preview/plugins/code_diff_preview_plugin.dart';
 import 'package:polyglot/ui/features/preview/plugins/image_media_preview_plugin.dart';
@@ -206,5 +208,37 @@ void main() {
         if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
       }
     });
+  });
+
+  group('PolyglotMarkdownTheme inline code layout', () {
+    testWidgets(
+      'keeps zero horizontal inline-code padding & CJK fallback to prevent glyph overlap',
+      (tester) async {
+        late final InlineCodeStyle? lightCodeStyle;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildPolyglotTheme(
+              brightness: Brightness.light,
+              accentId: 'supernova',
+            ),
+            home: Builder(
+              builder: (context) {
+                final mdTheme = PolyglotMarkdownTheme.themeData(
+                  context,
+                  colors: context.colors,
+                  isDark: false,
+                );
+                lightCodeStyle = mdTheme.inlineCode;
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        );
+        expect(lightCodeStyle, isNotNull);
+        expect(lightCodeStyle!.padding?.horizontal ?? 0, 0);
+        expect(lightCodeStyle!.fontFamilyFallback, isNotEmpty);
+        expect(lightCodeStyle!.fontSizeFactor, lessThanOrEqualTo(0.90));
+      },
+    );
   });
 }

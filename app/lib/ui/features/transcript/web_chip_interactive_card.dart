@@ -204,8 +204,10 @@ final class _WebChipInlineHostState extends State<WebChipInlineHost> {
 
 /// Renders an expanded [WebChipInteractiveCard] directly beneath its
 /// originating inline chip or titled link inside a `WidgetSpan` when that URL
-/// is expanded in the enclosing [WebChipInlineHostScope].
-final class WebChipInlineCardSlot extends StatelessWidget {
+/// is expanded in the enclosing [WebChipInlineHostScope], animating both expand
+/// and collapse smoothly while keeping collapsed cards unmounted for zero eager
+/// network fetches.
+final class WebChipInlineCardSlot extends StatefulWidget {
   const WebChipInlineCardSlot({
     super.key,
     required this.url,
@@ -220,12 +222,108 @@ final class WebChipInlineCardSlot extends StatelessWidget {
   final WebChipIconPreference iconPreference;
 
   @override
+  State<WebChipInlineCardSlot> createState() => _WebChipInlineCardSlotState();
+}
+
+final class _WebChipInlineCardSlotState extends State<WebChipInlineCardSlot>
+    with SingleTickerProviderStateMixin<WebChipInlineCardSlot> {
+  late final AnimationController _controller;
+  late final CurvedAnimation _sizeAnimation;
+  late final CurvedAnimation _fadeAnimation;
+  bool _initialized = false;
+  bool _expanded = false;
+  bool _mountedCard = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+      reverseDuration: const Duration(milliseconds: 160),
+    )..addStatusListener(_handleAnimationStatus);
+    _sizeAnimation = CurvedAnimation(
+      parent: _controller,
+      curve: PolyglotMotion.easeOut,
+      reverseCurve: Curves.easeInCubic,
+    );
+    _fadeAnimation = CurvedAnimation(
+      parent: _controller,
+      curve: const Interval(0.12, 1.0, curve: Curves.easeOut),
+      reverseCurve: const Interval(0.0, 0.85, curve: Curves.easeIn),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncExpansion(animate: _initialized);
+    _initialized = true;
+  }
+
+  @override
+  void didUpdateWidget(covariant WebChipInlineCardSlot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.url != widget.url || oldWidget.slotKey != widget.slotKey) {
+      _syncExpansion(animate: false);
+    }
+  }
+
+  void _syncExpansion({required bool animate}) {
+    final hostScope = WebChipInlineHostScope.maybeOf(context);
+    final liveScope = WebChipLiveScope.maybeOf(context);
+    final nextExpanded =
+        hostScope != null &&
+        liveScope != null &&
+        hostScope.isExpanded(widget.url, slotKey: widget.slotKey);
+
+    final forwardDuration = PolyglotMotion.normal(context);
+    final reverseDuration = PolyglotMotion.fast(context);
+    _controller.duration = forwardDuration;
+    _controller.reverseDuration = reverseDuration;
+
+    if (nextExpanded == _expanded && _initialized) return;
+    _expanded = nextExpanded;
+
+    if (nextExpanded) {
+      _mountedCard = true;
+      if (!animate || forwardDuration == Duration.zero) {
+        _controller.value = 1.0;
+      } else {
+        unawaited(_controller.forward());
+      }
+    } else if (_mountedCard) {
+      if (!animate || reverseDuration == Duration.zero) {
+        _controller.value = 0.0;
+        _mountedCard = false;
+      } else {
+        unawaited(_controller.reverse());
+      }
+    }
+  }
+
+  void _handleAnimationStatus(AnimationStatus status) {
+    if (status == AnimationStatus.dismissed && !_expanded && _mountedCard) {
+      if (mounted) {
+        setState(() => _mountedCard = false);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.removeStatusListener(_handleAnimationStatus);
+    _fadeAnimation.dispose();
+    _sizeAnimation.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final hostScope = WebChipInlineHostScope.maybeOf(context);
     final liveScope = WebChipLiveScope.maybeOf(context);
-    if (hostScope == null ||
-        liveScope == null ||
-        !hostScope.isExpanded(url, slotKey: slotKey)) {
+    if (!_mountedCard || hostScope == null || liveScope == null) {
       return const SizedBox.shrink();
     }
     final card = Padding(
@@ -233,22 +331,29 @@ final class WebChipInlineCardSlot extends StatelessWidget {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 448),
         child: WebChipInteractiveCard(
-          key: ValueKey<String>('inline-web-chip-card:$url'),
-          url: url,
-          descriptor: descriptor,
-          iconPreference: iconPreference,
+          key: ValueKey<String>('inline-web-chip-card:${widget.url}'),
+          url: widget.url,
+          descriptor: widget.descriptor,
+          iconPreference: widget.iconPreference,
           liveService: liveScope.liveService,
           browserService: liveScope.browserService,
           settingsService: liveScope.settingsService,
           onInsertIntoComposer: liveScope.onInsertIntoComposer,
           onClose: () => hostScope.onToggle(
-            url,
-            descriptor: descriptor,
-            iconPreference: iconPreference,
-            slotKey: slotKey,
+            widget.url,
+            descriptor: widget.descriptor,
+            iconPreference: widget.iconPreference,
+            slotKey: widget.slotKey,
           ),
           isInlineExpanded: true,
         ),
+      ),
+    );
+    final animatedCard = ClipRect(
+      child: SizeTransition(
+        sizeFactor: _sizeAnimation,
+        alignment: Alignment.topCenter,
+        child: FadeTransition(opacity: _fadeAnimation, child: card),
       ),
     );
     return SelectionContainer.disabled(
@@ -257,10 +362,10 @@ final class WebChipInlineCardSlot extends StatelessWidget {
           if (constraints.hasBoundedWidth) {
             return SizedBox(
               width: constraints.maxWidth,
-              child: Align(alignment: Alignment.centerLeft, child: card),
+              child: Align(alignment: Alignment.centerLeft, child: animatedCard),
             );
           }
-          return card;
+          return animatedCard;
         },
       ),
     );
@@ -472,12 +577,12 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
   }
 
   void _onBrowserChanged() {
-    if (!mounted) return;
+    if (!mounted || _loading) return;
     final uri = Uri.tryParse(widget.url);
     if (uri != null &&
-        _info?.requiresSignIn == true &&
+        (_info?.requiresSignIn == true || _info?.authenticated == false) &&
         widget.browserService.hasSessionForUri(uri)) {
-      _load(forceRefresh: true);
+      unawaited(_load(forceRefresh: true));
     }
   }
 
@@ -699,9 +804,14 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
         ),
         Divider(height: 1, thickness: 1, color: theme.divider),
         // Body
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 11),
-          child: Column(
+        AnimatedSize(
+          duration: PolyglotMotion.fast(context),
+          curve: PolyglotMotion.easeOut,
+          alignment: Alignment.topLeft,
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 11),
+            child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -884,6 +994,7 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
               ],
             ],
           ),
+        ),
         ),
         Divider(height: 1, thickness: 1, color: theme.divider),
         // Calm single-row site-contextual hot-path bar

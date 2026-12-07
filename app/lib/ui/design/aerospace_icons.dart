@@ -274,9 +274,19 @@ ApprovalModeKind approvalModeKindForId(String? modeId) {
   return ApprovalModeKind.ask;
 }
 
-/// Animated permission shield (`Default`, `Accept edits`, `Auto`) & Plan Route
-/// workflow icon (`Plan`) that plays a crisp kinetic micro-animation whenever
-/// [kind] changes.
+/// Maps [ApprovalModeKind] to a crisp standard Material icon matching
+/// `PolyglotIcons` stroke weight and optical alignment at small desktop sizes.
+IconData approvalModeIconData(ApprovalModeKind kind) => switch (kind) {
+  ApprovalModeKind.ask => Icons.shield_outlined,
+  ApprovalModeKind.acceptEdits => Icons.verified_user_outlined,
+  ApprovalModeKind.auto => Icons.bolt_rounded,
+  ApprovalModeKind.bypass => Icons.gpp_maybe_outlined,
+  ApprovalModeKind.plan => Icons.checklist_rounded,
+};
+
+/// Animated permission (`Default`, `Accept edits`, `Auto`, `Bypass`) & Plan
+/// workflow icon backed by standard Material Icons with a subtle kinetic
+/// micro-animation whenever [kind] changes.
 final class AnimatedApprovalModeIcon extends StatefulWidget {
   const AnimatedApprovalModeIcon({
     super.key,
@@ -308,7 +318,7 @@ final class _AnimatedApprovalModeIconState
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 240),
+      duration: const Duration(milliseconds: 220),
       value: 1.0,
     );
   }
@@ -351,11 +361,11 @@ final class _AnimatedApprovalModeIconState
             child: SizedBox(
               width: widget.size,
               height: widget.size,
-              child: CustomPaint(
-                painter: _ApprovalModeIconPainter(
-                  kind: widget.kind,
+              child: Center(
+                child: Icon(
+                  approvalModeIconData(widget.kind),
+                  size: widget.size + 1,
                   color: widget.color,
-                  progress: t,
                 ),
               ),
             ),
@@ -382,8 +392,8 @@ final class _AnimatedApprovalModeIconState
   }
 }
 
-/// Unmistakable Plan route / checklist-node glyph (`○──●` + 3 step bars) used
-/// uniformly for `Plan` across the composer, Context Panel header, and switcher.
+/// Standard Plan checklist icon used uniformly for `Plan` across the composer,
+/// Context Panel header, and switcher.
 final class PlanRouteIcon extends StatelessWidget {
   const PlanRouteIcon({
     super.key,
@@ -398,134 +408,14 @@ final class PlanRouteIcon extends StatelessWidget {
   Widget build(BuildContext context) => SizedBox(
     width: size,
     height: size,
-    child: CustomPaint(
-      painter: _ApprovalModeIconPainter(
-        kind: ApprovalModeKind.plan,
+    child: Center(
+      child: Icon(
+        Icons.checklist_rounded,
+        size: size + 1,
         color: color,
-        progress: 1.0,
       ),
     ),
   );
-}
-
-final class _ApprovalModeIconPainter extends CustomPainter {
-  const _ApprovalModeIconPainter({
-    required this.kind,
-    required this.color,
-    required this.progress,
-  });
-
-  final ApprovalModeKind kind;
-  final Color color;
-  final double progress;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final s = size.width / 24.0;
-    final strokePaint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.9 * s
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-
-    if (kind == ApprovalModeKind.plan) {
-      // Unmistakable Plan Route / Checklist glyph: ○──● + 3 staggered step bars
-      canvas.drawCircle(Offset(5.5 * s, 6.0 * s), 2.1 * s, strokePaint);
-      final stemEnd = 8.5 + (7.0 * progress);
-      canvas.drawLine(
-        Offset(5.5 * s, 8.5 * s),
-        Offset(5.5 * s, stemEnd * s),
-        Paint()
-          ..color = color.withValues(alpha: 0.65)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.7 * s
-          ..strokeCap = StrokeCap.round,
-      );
-      final bottomScale = ((progress - 0.35) / 0.65).clamp(0.0, 1.0);
-      if (bottomScale > 0) {
-        canvas.drawCircle(
-          Offset(5.5 * s, 18.0 * s),
-          2.2 * s * bottomScale,
-          Paint()..color = color,
-        );
-      }
-      final bars = const [
-        (6.0, 8.5, 0.0),
-        (12.0, 6.5, 0.15),
-        (18.0, 8.5, 0.30),
-      ];
-      for (final (y, len, delay) in bars) {
-        final bp = ((progress - delay) / (1.0 - delay)).clamp(0.0, 1.0);
-        if (bp <= 0) continue;
-        canvas.drawLine(
-          Offset(11.0 * s, y * s),
-          Offset((11.0 + len * bp) * s, y * s),
-          strokePaint,
-        );
-      }
-      return;
-    }
-
-    // Shield silhouette shared by Default / Accept edits / Auto
-    final shield = Path()
-      ..moveTo(12 * s, 3 * s)
-      ..lineTo(19 * s, 5.5 * s)
-      ..lineTo(19 * s, 12 * s)
-      ..cubicTo(19 * s, 16.5 * s, 15.2 * s, 19.6 * s, 12 * s, 21 * s)
-      ..cubicTo(8.8 * s, 19.6 * s, 5 * s, 16.5 * s, 5 * s, 12 * s)
-      ..lineTo(5 * s, 5.5 * s)
-      ..close();
-
-    if (kind == ApprovalModeKind.ask) {
-      // Trace shield smoothly on selection
-      final trace = _extractProgress(shield, (0.35 + 0.65 * progress).clamp(0.0, 1.0));
-      canvas.drawPath(trace, strokePaint);
-      return;
-    }
-
-    canvas.drawPath(shield, strokePaint);
-
-    if (kind == ApprovalModeKind.acceptEdits) {
-      final check = Path()
-        ..moveTo(9.0 * s, 12.1 * s)
-        ..lineTo(11.2 * s, 14.3 * s)
-        ..lineTo(15.2 * s, 10.1 * s);
-      canvas.drawPath(_extractProgress(check, progress), strokePaint);
-    } else if (kind == ApprovalModeKind.auto) {
-      final bolt = Path()
-        ..moveTo(12.8 * s, 7.8 * s)
-        ..lineTo(9.8 * s, 12.6 * s)
-        ..lineTo(12.8 * s, 12.6 * s)
-        ..lineTo(11.2 * s, 16.4 * s);
-      canvas.drawPath(_extractProgress(bolt, progress), strokePaint);
-    } else if (kind == ApprovalModeKind.bypass) {
-      // Double fast-forward chevron (`>>`) inside shield for Bypass permissions.
-      final chevrons = Path()
-        ..moveTo(8.5 * s, 9.5 * s)
-        ..lineTo(11.3 * s, 12.2 * s)
-        ..lineTo(8.5 * s, 14.9 * s)
-        ..moveTo(12.6 * s, 9.5 * s)
-        ..lineTo(15.4 * s, 12.2 * s)
-        ..lineTo(12.6 * s, 14.9 * s);
-      canvas.drawPath(_extractProgress(chevrons, progress), strokePaint);
-    }
-  }
-
-  static Path _extractProgress(Path source, double t) {
-    if (t >= 0.999) return source;
-    final out = Path();
-    for (final metric in source.computeMetrics()) {
-      out.addPath(metric.extractPath(0, metric.length * t), Offset.zero);
-    }
-    return out;
-  }
-
-  @override
-  bool shouldRepaint(covariant _ApprovalModeIconPainter oldDelegate) =>
-      kind != oldDelegate.kind ||
-      color != oldDelegate.color ||
-      progress != oldDelegate.progress;
 }
 
 /// Minimal 3-primitive fake-3D animated orbiting star + planet glyph for an
@@ -790,7 +680,7 @@ final class _CompletedPlanNodePainter extends CustomPainter {
       ..lineTo(12.7 * s, 8.2 * s);
     final drawn = checkProgress >= 0.999
         ? check
-        : _ApprovalModeIconPainter._extractProgress(check, checkProgress);
+        : _extractProgress(check, checkProgress);
     canvas.drawPath(
       drawn,
       Paint()
@@ -800,6 +690,15 @@ final class _CompletedPlanNodePainter extends CustomPainter {
         ..strokeCap = StrokeCap.round
         ..strokeJoin = StrokeJoin.round,
     );
+  }
+
+  static Path _extractProgress(Path source, double t) {
+    if (t >= 0.999) return source;
+    final out = Path();
+    for (final metric in source.computeMetrics()) {
+      out.addPath(metric.extractPath(0, metric.length * t), Offset.zero);
+    }
+    return out;
   }
 
   @override

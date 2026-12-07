@@ -121,6 +121,7 @@ final class _QuickPromptWindowState extends State<QuickPromptWindow> {
   late double _lastReportedHeight;
   Timer? _heightResizeTimer;
   StreamSubscription<List<String>>? _droppedFilesSub;
+  late Listenable _mergedListenable;
 
   SessionController? get _targetSession {
     final id = _targetSessionId;
@@ -134,6 +135,11 @@ final class _QuickPromptWindowState extends State<QuickPromptWindow> {
   @override
   void initState() {
     super.initState();
+    _mergedListenable = Listenable.merge([
+      widget.sessionManager,
+      widget.agentRegistry,
+      widget.settingsService,
+    ]);
     _targetSessionId = widget.initialTargetSessionId;
     _lastReportedHeight = widget.initialWindowHeight;
     _selectedAgentId = widget.settingsService.settings.defaultAgentId;
@@ -150,6 +156,15 @@ final class _QuickPromptWindowState extends State<QuickPromptWindow> {
   @override
   void didUpdateWidget(covariant QuickPromptWindow oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.sessionManager != widget.sessionManager ||
+        oldWidget.agentRegistry != widget.agentRegistry ||
+        oldWidget.settingsService != widget.settingsService) {
+      _mergedListenable = Listenable.merge([
+        widget.sessionManager,
+        widget.agentRegistry,
+        widget.settingsService,
+      ]);
+    }
     if (oldWidget.droppedFilesStream != widget.droppedFilesStream) {
       unawaited(_droppedFilesSub?.cancel());
       _droppedFilesSub = widget.droppedFilesStream?.listen((paths) {
@@ -314,11 +329,7 @@ final class _QuickPromptWindowState extends State<QuickPromptWindow> {
     final l10n = context.l10n;
 
     return ListenableBuilder(
-      listenable: Listenable.merge([
-        widget.sessionManager,
-        widget.agentRegistry,
-        widget.settingsService,
-      ]),
+      listenable: _mergedListenable,
       builder: (context, _) {
         final target = _targetSession;
         if (target == null) {

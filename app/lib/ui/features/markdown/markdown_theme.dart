@@ -55,13 +55,18 @@ abstract final class PolyglotMarkdownTheme {
     autoAddDividerLineAfterH1: false,
     inlineCode: InlineCodeStyle(
       fontFamily: 'JetBrainsMono',
+      fontFamilyFallback: PolyglotTypography.cjkFallback,
+      fontSizeFactor: 0.88,
       fontWeight: FontWeight.w500,
       color: colors.textPrimary,
       backgroundColor: colors.bgSubtle,
-      borderColor: colors.borderSubtle,
+      borderColor: colors.borderSubtle.withValues(alpha: isDark ? 0.65 : 0.75),
       borderWidth: 1,
-      borderRadius: const Radius.circular(5),
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+      borderRadius: const Radius.circular(4),
+      // InlineCodeDecoration expands painted boxes outward without adding text
+      // layout advance width; keep horizontal padding at 0 so chips never
+      // collide with adjacent parentheses, commas, or prose glyphs.
+      padding: const EdgeInsets.symmetric(vertical: 0.5),
     ),
     styleSheet: GptMarkdownStyleSheet(
       blockQuote: BlockQuoteStyle(

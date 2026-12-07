@@ -2,6 +2,24 @@
 
 All notable changes to Polyglot are documented in this file.
 
+## [1.0.0-rc.4] — 2026-12-07
+
+macOS real-machine polish, network proxy settings, mid-turn runtime controls, Peekaboo 4.9+ & native gateway Computer Use MCP parity, and UI rendering fixes following `v1.0.0-rc.3` testing.
+
+### Added
+- **Settings → Network (Custom Proxy & Browser Bypass Allowlist):** Configure an explicit proxy URL (`socks5h://`, `socks5://`, `http://`, `https://`, with 1-click shell-env fill), choose independently whether the Built-in Browser routes through the proxy, and maintain a direct bypass domain allowlist (`--proxy-bypass-list`) with 1-click **Restart Browser**.
+- **Native Computer Use Backend Tools in MCP Gateway:** When Computer Use is enabled, `PolyglotComputerUseMcpServer` lazily discovers and caches the active external backend's native tools (e.g., `cu_peekaboo_inspect_ui`, `cu_peekaboo_see`, `cu_peekaboo_window`, `cu_peekaboo_click`, etc.) with their original `inputSchema` directly inside `tools/list`, enforcing Polyglot's sensitive-app denylist (including target arguments), emergency kill-switch, read-only vs mutating approval gating, and XPIA untrusted-data framing.
+- **Model-Bound Reasoning Effort Options:** Persist and project per-model `thought_level` options dynamically across providers and models (`AgentCapabilityProfile.thoughtLevelByModel`), plus on-demand probing when switching models.
+
+### Fixed
+- **macOS Traffic Lights & Orphan Chrome Profile Lock Recovery:** Vertically centered native macOS traffic lights inside the `40px` `PolyglotTitleBar`, and hardened `ManagedCdpBrowserEngine` to recover when Chrome `--headless=new` omits `DevToolsActivePort` or leaves dangling POSIX `SingletonLock` symlinks after exit.
+- **Built-in Browser Auth Previews & Smooth Web Chip Transitions:** Hydrate Web Chip live preview requests on demand from the Built-in Browser's `browser_profile` cookies (including private GitHub/GitLab `404` & login-wall retries), and added smooth `SizeTransition` + `FadeTransition` inline card expansion.
+- **Mid-Turn Model, Reasoning, Permission & MCP Hot-Apply:** Unlocked model, reasoning effort, and approval-level switching while a turn is running (applying model/effort cleanly on the next turn and permission mode immediately), auto-resynced Settings MCP changes before the next turn via `session/resume` / `session/load` / handoff, and prevented `_MenuSectionHeader` horizontal overflow in narrow popovers.
+- **Peekaboo 4.9+ MCP Parity & macOS Accessibility:** Aligned `ComputerUseToolMapper` with Peekaboo 4.9+ (`inspect_ui` with `app_target`/`window_id`, `image` with `format: "data"` for inline PNGs, `window(action: "list", app: ...)`, `drag`, `click`, `press`), fixed macOS `listWindows` AppleScript to return real PIDs and window titles, and enabled macOS `SemanticsBinding.instance.ensureSemantics()` on demand while Computer Use is active.
+- **UI Polish, Hover Flicker Guard & Inline Code Overlap:** Replaced hand-drawn approval shield paths with Material Icons, nested child toggles visually under parent switches in Computer Use & Network Settings, refactored reusable Settings buttons/segmented controls to `AnimatedOpacity` hover overlays backed by a static regression test against `AnimatedContainer` + `Colors.transparent`, and removed horizontal `InlineCodeStyle` padding overflow while adding CJK font fallbacks in `PolyglotMarkdownTheme`.
+
+---
+
 ## [1.0.0-rc.3] — 2026-12-07
 
 macOS real-machine polish & cross-platform fixes following `v1.0.0-rc.2` testing.

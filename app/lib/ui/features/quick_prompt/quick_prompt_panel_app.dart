@@ -1085,7 +1085,9 @@ final class _HeaderIconButtonState extends State<_HeaderIconButton> {
           width: 26,
           height: 26,
           decoration: BoxDecoration(
-            color: _hovered ? colors.bgHover : Colors.transparent,
+            color: _hovered
+                ? colors.bgHover
+                : colors.bgHover.withValues(alpha: 0.0),
             borderRadius: BorderRadius.circular(6),
           ),
           alignment: Alignment.center,

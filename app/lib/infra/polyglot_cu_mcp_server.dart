@@ -5,13 +5,21 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import 'cu_stdio_mcp_proxy.dart';
+
 /// Delegate implemented by `ComputerUseService` so the Infra-layer MCP server
 /// stays cleanly decoupled from Services and UI (ADR 0003).
 abstract interface class ComputerUseMcpDelegate {
   Future<Map<String, Object?>> mcpStatus();
-  Future<Map<String, Object?>> mcpListWindows({int limit = 25});
-  Future<Map<String, Object?>> mcpInspectUiTree({String? windowTitle});
-  Future<Map<String, Object?>> mcpScreenshot();
+  Future<Map<String, Object?>> mcpListWindows({int limit = 25, String? app});
+  Future<Map<String, Object?>> mcpInspectUiTree({
+    String? windowTitle,
+    int? windowId,
+  });
+  Future<Map<String, Object?>> mcpScreenshot({
+    String? windowTitle,
+    int? windowId,
+  });
   Future<Map<String, Object?>> mcpClick({
     int? x,
     int? y,
@@ -42,6 +50,10 @@ abstract interface class ComputerUseMcpDelegate {
     required String toolName,
     Map<String, Object?> arguments = const <String, Object?>{},
   });
+  Future<
+    ({String backendId, String backendLabel, List<McpToolDescriptor> tools})?
+  >
+  mcpDiscoverNativeBackendTools();
 }
 
 /// Loopback Streamable HTTP MCP server (`127.0.0.1:0` + per-launch random
@@ -67,6 +79,29 @@ final class PolyglotComputerUseMcpServer {
   String? _authToken;
   Future<void>? _starting;
   bool _closed = false;
+  final Map<String, String> _exposedNativeToolMap = <String, String>{};
+
+  static final RegExp _toolNameUnsafeRe = RegExp(r'[^a-zA-Z0-9_-]+');
+  static const Set<String> _alwaysReadOnlyNativeTools = <String>{
+    'permissions',
+    'see',
+    'inspect_ui',
+    'image',
+    'capture',
+    'screen',
+    'list',
+    'verify_state',
+    'get_applications_and_windows_list',
+    'get_window_tree',
+    'get_focused_window_tree',
+    'capture_screenshot',
+    'computer_screenshot',
+    'computer_get_accessibility_tree',
+    'computer_window_list',
+    'connect_status',
+    'sandbox_list',
+    'list_windows',
+  };
 
   bool get isRunning => _server != null && !_closed;
   int? get port => _server?.port;
@@ -205,12 +240,74 @@ final class PolyglotComputerUseMcpServer {
       case 'ping':
         return _rpcResult(id, const <String, Object?>{});
       case 'tools/list':
-        return _rpcResult(id, <String, Object?>{'tools': _toolDefs()});
+        return _rpcResult(id, <String, Object?>{
+          'tools': await _buildToolDefs(),
+        });
       case 'tools/call':
         return _handleToolCall(id, params);
       default:
         return _rpcError(id, -32601, 'Method not found: $method');
     }
+  }
+
+  static String _sanitizeToolSegment(String raw) => raw
+      .trim()
+      .toLowerCase()
+      .replaceAll(_toolNameUnsafeRe, '_')
+      .replaceAll(RegExp(r'_+'), '_')
+      .replaceAll(RegExp(r'^_+|_+$'), '');
+
+  Future<List<Map<String, Object?>>> _buildToolDefs() async {
+    final baseTools = _toolDefs();
+    final registeredNames = <String>{
+      for (final t in baseTools)
+        if (t['name'] is String) t['name']! as String,
+    };
+    _exposedNativeToolMap.clear();
+
+    final discovered = await delegate.mcpDiscoverNativeBackendTools();
+    if (discovered == null || discovered.tools.isEmpty) {
+      return baseTools;
+    }
+
+    final backendSeg = _sanitizeToolSegment(discovered.backendId);
+    final prefix = backendSeg.isEmpty ? 'cu_native_' : 'cu_${backendSeg}_';
+    final combined = <Map<String, Object?>>[...baseTools];
+
+    for (final tool in discovered.tools) {
+      final toolSeg = _sanitizeToolSegment(tool.name);
+      if (toolSeg.isEmpty) continue;
+      final exposedName = '$prefix$toolSeg';
+      if (!registeredNames.add(exposedName)) continue;
+
+      _exposedNativeToolMap[exposedName] = tool.name;
+      final schema = tool.inputSchema.isNotEmpty
+          ? <String, Object?>{
+              'type': 'object',
+              ...tool.inputSchema,
+              if (!tool.inputSchema.containsKey('properties'))
+                'properties': const <String, Object?>{},
+            }
+          : const <String, Object?>{
+              'type': 'object',
+              'properties': <String, Object?>{},
+            };
+      final desc = tool.description.trim();
+      final fullDescription = desc.isEmpty
+          ? '[${discovered.backendLabel} native via Polyglot safety gateway] Invoke upstream "${tool.name}".'
+          : '[${discovered.backendLabel} native via Polyglot safety gateway] $desc';
+      final isReadOnly = _alwaysReadOnlyNativeTools.contains(
+        tool.name.toLowerCase(),
+      );
+      combined.add(<String, Object?>{
+        'name': exposedName,
+        'description': fullDescription,
+        'inputSchema': schema,
+        if (isReadOnly)
+          'annotations': const <String, Object?>{'readOnlyHint': true},
+      });
+    }
+    return combined;
   }
 
   List<Map<String, Object?>> _toolDefs() => <Map<String, Object?>>[
@@ -224,11 +321,16 @@ final class PolyglotComputerUseMcpServer {
     <String, Object?>{
       'name': 'cu_list_windows',
       'description':
-          'List open visible desktop windows (filters sensitive blocked apps automatically).',
+          'List open visible desktop windows (filters sensitive blocked apps automatically). Pass optional app to query detailed window metadata (IDs, bounds, off-screen state) via the active backend.',
       'inputSchema': <String, Object?>{
         'type': 'object',
         'properties': <String, Object?>{
           'limit': <String, Object?>{'type': 'integer', 'default': 25},
+          'app': <String, Object?>{
+            'type': 'string',
+            'description':
+                'Optional application name, bundle ID, or PID filter.',
+          },
         },
       },
       'annotations': <String, Object?>{'readOnlyHint': true},
@@ -240,7 +342,15 @@ final class PolyglotComputerUseMcpServer {
       'inputSchema': <String, Object?>{
         'type': 'object',
         'properties': <String, Object?>{
-          'windowTitle': <String, Object?>{'type': 'string'},
+          'windowTitle': <String, Object?>{
+            'type': 'string',
+            'description': 'Optional application name or window title filter.',
+          },
+          'windowId': <String, Object?>{
+            'type': 'integer',
+            'description':
+                'Optional exact OS window ID (e.g. from Peekaboo window list).',
+          },
         },
       },
       'annotations': <String, Object?>{'readOnlyHint': true},
@@ -248,8 +358,22 @@ final class PolyglotComputerUseMcpServer {
     <String, Object?>{
       'name': 'cu_screenshot',
       'description':
-          'Capture a desktop screenshot PNG and return it as an inline MCP image block alongside metadata.',
-      'inputSchema': <String, Object?>{'type': 'object', 'properties': const {}},
+          'Capture a desktop or window screenshot PNG and return it as an inline MCP image block alongside metadata.',
+      'inputSchema': <String, Object?>{
+        'type': 'object',
+        'properties': <String, Object?>{
+          'windowTitle': <String, Object?>{
+            'type': 'string',
+            'description':
+                'Optional application name or window target (e.g. "frontmost", "Safari").',
+          },
+          'windowId': <String, Object?>{
+            'type': 'integer',
+            'description':
+                'Optional exact OS window ID to capture a specific window.',
+          },
+        },
+      },
       'annotations': <String, Object?>{'readOnlyHint': true},
     },
     <String, Object?>{
@@ -369,13 +493,20 @@ final class PolyglotComputerUseMcpServer {
           payload = await delegate.mcpStatus();
         case 'cu_list_windows':
           final limit = (args['limit'] as num?)?.toInt().clamp(1, 50) ?? 25;
-          payload = await delegate.mcpListWindows(limit: limit);
+          payload = await delegate.mcpListWindows(
+            limit: limit,
+            app: (args['app'] as String?)?.trim(),
+          );
         case 'cu_ui_tree':
           payload = await delegate.mcpInspectUiTree(
             windowTitle: (args['windowTitle'] as String?)?.trim(),
+            windowId: (args['windowId'] as num?)?.toInt(),
           );
         case 'cu_screenshot':
-          payload = await delegate.mcpScreenshot();
+          payload = await delegate.mcpScreenshot(
+            windowTitle: (args['windowTitle'] as String?)?.trim(),
+            windowId: (args['windowId'] as num?)?.toInt(),
+          );
         case 'cu_click':
           final x = (args['x'] as num?)?.toInt();
           final y = (args['y'] as num?)?.toInt();
@@ -460,7 +591,19 @@ final class PolyglotComputerUseMcpServer {
             arguments: toolArgs,
           );
         default:
-          return _rpcError(id, -32601, 'Unknown Computer Use tool: $name');
+          var upstreamName = name != null ? _exposedNativeToolMap[name] : null;
+          if (upstreamName == null && name != null && name.startsWith('cu_')) {
+            await _buildToolDefs();
+            upstreamName = _exposedNativeToolMap[name];
+          }
+          if (upstreamName != null) {
+            payload = await delegate.mcpBackendCall(
+              toolName: upstreamName,
+              arguments: args,
+            );
+          } else {
+            return _rpcError(id, -32601, 'Unknown Computer Use tool: $name');
+          }
       }
 
       final imageBase64 = payload[imageBase64Key] as String?;
