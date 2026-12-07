@@ -447,8 +447,20 @@ final class SessionController extends ChangeNotifier {
     final hadPriorHistory = _state.entries.isNotEmpty;
     final effectiveCwd = _resolveEffectiveCwd();
 
+    final isCodexColdStart =
+        _profile.providerKind == AgentProviderKind.codex &&
+        (_executableOverride == null || _executableOverride!.trim().isEmpty) &&
+        CodexAgentAdapter.needsFirstTimeDownload(
+          environment: DesktopShellEnvironment.effectiveEnvironment,
+        );
     _updateState(
-      _state.copyWith(status: SessionStatus.connecting, clearError: true),
+      _state.copyWith(
+        status: SessionStatus.connecting,
+        clearError: true,
+        recoveryNotice: isCodexColdStart
+            ? 'Preparing Codex ACP (first-time download, up to 2 min)…'
+            : null,
+      ),
       persist: false,
     );
 

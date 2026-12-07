@@ -146,7 +146,7 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
   bool _screencastRunning = false;
   int _viewportWidth = 960;
   int _viewportHeight = 720;
-  double _deviceScaleFactor = 1.0;
+  double _deviceScaleFactor = Platform.isMacOS ? 2.0 : 1.0;
   int _frameRevision = 0;
   Timer? _resizeDebounce;
 
@@ -371,6 +371,7 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
         '--remote-debugging-port=$port',
         '--user-data-dir=$userDataDir',
         '--window-size=$_viewportWidth,$_viewportHeight',
+        '--force-device-scale-factor=${_deviceScaleFactor.toStringAsFixed(0)}',
         '--no-first-run',
         '--no-default-browser-check',
         '--disable-sync',
@@ -937,7 +938,7 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
 
   /// Updates the virtual CSS viewport size to match the side-panel container.
   void setViewportSize(int width, int height, {double deviceScaleFactor = 1.0}) {
-    final clampedW = width.clamp(320, 2560);
+    final clampedW = width.clamp(240, 2560);
     final clampedH = height.clamp(240, 1800);
     final clampedDpr = deviceScaleFactor.clamp(1.0, 2.0);
     if (clampedW == _viewportWidth &&
@@ -975,8 +976,7 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     if (_pageWs == null || _disposed) return;
     try {
       await _sendPageRpc('Page.startScreencast', <String, Object?>{
-        'format': 'jpeg',
-        'quality': 82,
+        'format': 'png',
         'maxWidth': (_viewportWidth * _deviceScaleFactor).round(),
         'maxHeight': (_viewportHeight * _deviceScaleFactor).round(),
         'everyNthFrame': 1,
@@ -994,8 +994,7 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     if (_pageWs == null || _disposed || !_viewportVisible) return;
     try {
       final res = await _sendPageRpc('Page.captureScreenshot', const {
-        'format': 'jpeg',
-        'quality': 82,
+        'format': 'png',
       });
       final result = res['result'];
       final data = result is Map<String, Object?>

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -738,7 +739,55 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
             ),
           ),
           const SizedBox(height: 6),
-          if (installation.profiles.isEmpty)
+          if (installation.profiles.isEmpty && installation.accessDenied)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+              decoration: BoxDecoration(
+                color: colors.bgCanvas,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: colors.statusDanger.withValues(alpha: 0.45),
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.lock_outline_rounded,
+                    size: 15,
+                    color: colors.statusDanger,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      Platform.isMacOS
+                          ? 'macOS blocked reading ${installation.browser.displayName} profiles (Operation not permitted). Add /Applications/polyglot.app in System Settings → Privacy & Security → Full Disk Access (click "+" if not listed), reopen Polyglot, then click Refresh.'
+                          : 'Permission denied when reading ${installation.browser.displayName} profiles.',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textSecondary,
+                        size: 11,
+                        weight: FontWeight.w400,
+                      ).copyWith(height: 1.35),
+                    ),
+                  ),
+                  if (Platform.isMacOS) ...[
+                    const SizedBox(width: 10),
+                    SettingsButton(
+                      label: 'Open Full Disk Access',
+                      icon: Icons.arrow_forward_rounded,
+                      variant: SettingsButtonVariant.primary,
+                      compact: true,
+                      onTap: () => unawaited(
+                        Process.start('/usr/bin/open', const <String>[
+                          'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles',
+                        ], mode: ProcessStartMode.detached),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            )
+          else if (installation.profiles.isEmpty)
             Text(
               'Installed, but no user profiles were found.',
               style: PolyglotTypography.uiLabel(

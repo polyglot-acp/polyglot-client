@@ -2,6 +2,22 @@
 
 All notable changes to Polyglot are documented in this file.
 
+## [1.0.0-rc.3] — 2026-12-07
+
+macOS real-machine polish & cross-platform fixes following `v1.0.0-rc.2` testing.
+
+### Fixed
+- **macOS Window Traffic Lights:** Re-enabled native macOS close/minimize/zoom buttons (`window.isWindowControlButtonsVisible = true`) after `TitleBarStyle.hidden` in `DesktopWindow.configureInitialWindow`.
+- **macOS GUI Login-Shell Environment & Codex Custom Gateway Auth:** Loaded the user's macOS login-shell environment once at startup (`DesktopShellEnvironment`) so Finder/Dock launches inherit `PATH` and custom provider API keys (`CUSTOM_GATEWAY_API_KEY`, etc.), and updated `CodexAgentAdapter` to recognize `~/.codex/config.toml` custom `model_provider` `env_key` credentials.
+- **Edge False Positive & Chrome macOS TCC Guidance:** Skipped stray empty browser directories without executables (e.g. `Microsoft Edge/NativeMessagingHosts`), surfaced macOS TCC `Operation not permitted` (`EPERM`) errors explicitly in `Settings → Browser`, and added a 1-click **Open Full Disk Access** action.
+- **macOS Accessibility & Screen Recording Registration:** Added an in-process `MacOsPermissionsController` (`polyglot/macos_permissions`) in `MainFlutterWindow.swift` calling `AXIsProcessTrusted`, `CGPreflightScreenCaptureAccess`, `AXIsProcessTrustedWithOptions` (prompt), `CGRequestScreenCaptureAccess`, and Finder reveal (`Reveal App`), paired with explicit `+ /Applications/polyglot.app` guidance in `Settings → Computer Use`.
+- **Crisp Side-Panel Browser Rendering:** Switched `ManagedCdpBrowserEngine` screencast/snapshot frames to lossless `png`, launched `--headless=new` with `--force-device-scale-factor=2` on macOS Retina, lowered viewport width clamp to `240px` to avoid narrow-panel downscaling blur, and upgraded `DockedBrowserTab` image filtering to `FilterQuality.high`.
+- **SOCKS5 Proxy Compatibility in Dart `HttpClient`:** Added `PolyglotHttpClient` across `BuiltInBrowserService`, `CdpBrowserBridge`, and `WebsiteFavicon` to avoid forwarding unsupported `socks5://` / `socks5h://` env vars as HTTP proxies (fixing self-hosted GitLab & live Web Chip `Could not reach page` failures).
+- **True Inline Web Chip Card Expansion:** Added `WebChipInlineCardSlot` right after each `_WebUrlChip` and `_InlineDomainBadge` in `PolyglotMarkdownView` so expanded cards unfold directly beneath the clicked link/bullet instead of collecting at the bottom of the message.
+- **Codex ACP Semi-Prewarm & First-Time Startup UX:** Added a one-shot exiting background `npx` cache pre-warm when Codex is detected as signed in (0 idle ACP processes), direct cached `codex-acp` binary launch on subsequent runs, a widened 120s first-time download timeout, and a clear `"Preparing Codex ACP (first-time download, up to 2 min)…"` connecting status message.
+
+---
+
 ## [1.0.0-rc.2] — 2026-12-07
 
 Second **M4 Personal v1.0** release candidate completing all v1.0.x M4-J & M4-K follow-up hardening (**Follow-Up PR B** and **Follow-Up PR C**) plus self-hosted Web Chip domain aliases.

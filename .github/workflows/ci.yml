@@ -6,7 +6,35 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
+  test:
+    name: Test (ACP + Flutter)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: app
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Analyze and test packages/acp
+        working-directory: packages/acp
+        run: |
+          dart pub get
+          dart analyze --fatal-infos
+          dart test
+      - run: flutter pub get
+      - run: flutter analyze
+      - name: Test (only if tests exist)
+        run: if [ -d test ]; then flutter test; else echo "No tests (see ADR 0004)"; fi
+
   build:
     name: ${{ matrix.os }}
     strategy:
@@ -28,14 +56,16 @@ jobs:
         with:
           channel: stable
           cache: true
-      - name: Analyze and test packages/acp
-        working-directory: packages/acp
-        run: |
-          dart pub get
-          dart analyze --fatal-infos
-          dart test
+      - name: Cache macOS CocoaPods
+        if: matrix.target == 'macos'
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/macos/Pods
+            ~/Library/Caches/CocoaPods
+          key: pods-${{ runner.os }}-${{ hashFiles('app/macos/Podfile.lock', 'app/pubspec.lock') }}
+          restore-keys: |
+            pods-${{ runner.os }}-
       - run: flutter pub get
       - run: flutter analyze
-      - name: Test (only if tests exist)
-        run: if [ -d test ]; then flutter test; else echo "No tests (see ADR 0004)"; fi
       - run: flutter build ${{ matrix.target }} --debug

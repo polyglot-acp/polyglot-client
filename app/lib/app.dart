@@ -131,6 +131,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       settingsService: _settingsService,
       database: _database,
       logBuffer: _logBuffer,
+      environment: DesktopShellEnvironment.loadedShellEnv,
     );
     _eventBus = AgentStateEventBus();
     _planMcpServer = PolyglotPlanMcpServer();

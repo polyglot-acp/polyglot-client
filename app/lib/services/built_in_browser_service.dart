@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import '../infra/app_paths.dart';
 import '../infra/cdp_browser_bridge.dart';
 import '../infra/chromium_profile_importer.dart';
+import '../infra/http_client_factory.dart';
 import '../infra/managed_cdp_browser.dart';
 import '../infra/polyglot_browser_mcp_server.dart';
 import '../infra/process_runner.dart';
@@ -957,7 +958,7 @@ final class BuiltInBrowserService extends ChangeNotifier
       );
     }
 
-    final client = HttpClient()..connectionTimeout = timeout;
+    final client = PolyglotHttpClient.create(connectionTimeout: timeout);
     try {
       var currentUri = uri;
       HttpClientResponse? response;

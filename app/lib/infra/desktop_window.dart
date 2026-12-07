@@ -188,6 +188,12 @@ abstract final class DesktopWindow {
       if (window == null) return;
       window.title = 'Polyglot';
       window.titleBarStyle = TitleBarStyle.hidden;
+      if (Platform.isMacOS) {
+        // cnativeapi hides standard traffic-light buttons when TitleBarStyle.hidden
+        // is set; re-enable them so macOS keeps native close/minimize/zoom controls
+        // inside PolyglotTitleBar's 74px leading clearance.
+        window.isWindowControlButtonsVisible = true;
+      }
       window.setSize(const Size(1200, 780).toNative(), false);
       window.minimumSize = const Size(760, 520).toNative();
       window.center();

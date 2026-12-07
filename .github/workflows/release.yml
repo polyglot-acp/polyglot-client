@@ -41,7 +41,6 @@ jobs:
 
   build-windows:
     name: Package Windows x64 ZIP
-    needs: verify
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -73,7 +72,6 @@ jobs:
 
   build-macos:
     name: Package macOS DMG (ad-hoc signed)
-    needs: verify
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -81,6 +79,15 @@ jobs:
         with:
           channel: stable
           cache: true
+      - name: Cache macOS CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/macos/Pods
+            ~/Library/Caches/CocoaPods
+          key: pods-${{ runner.os }}-${{ hashFiles('app/macos/Podfile.lock', 'app/pubspec.lock') }}
+          restore-keys: |
+            pods-${{ runner.os }}-
       - name: Build macOS Release
         working-directory: app
         shell: bash
@@ -112,7 +119,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [build-windows, build-macos]
+    needs: [verify, build-windows, build-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

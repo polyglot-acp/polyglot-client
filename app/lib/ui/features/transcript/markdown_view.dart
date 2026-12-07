@@ -449,15 +449,29 @@ final class PolyglotMarkdownView extends StatelessWidget {
       if (isBareUrlLabel && host.isNotEmpty) {
         final registry = WebChipRegistryScope.of(context);
         final descriptor = uri != null ? registry.resolve(uri) : null;
-        return WidgetSpan(
-          alignment: PlaceholderAlignment.middle,
-          child: _WebUrlChip(
-            url: trimmedUrl,
-            label: descriptor?.label ?? _shortWebUrlLabel(uri!, host),
-            descriptor: descriptor,
-            iconPreference: registry.iconPreference,
-            onTap: () => _handleLinkTap(trimmedUrl, rawLabel),
-          ),
+        final slotKey = 'bare:$trimmedUrl:${details.label.hashCode}';
+        return TextSpan(
+          children: [
+            WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: _WebUrlChip(
+                url: trimmedUrl,
+                slotKey: slotKey,
+                label: descriptor?.label ?? _shortWebUrlLabel(uri!, host),
+                descriptor: descriptor,
+                iconPreference: registry.iconPreference,
+                onTap: () => _handleLinkTap(trimmedUrl, rawLabel),
+              ),
+            ),
+            WidgetSpan(
+              child: WebChipInlineCardSlot(
+                url: trimmedUrl,
+                slotKey: slotKey,
+                descriptor: descriptor,
+                iconPreference: registry.iconPreference,
+              ),
+            ),
+          ],
         );
       }
 
@@ -488,11 +502,13 @@ final class PolyglotMarkdownView extends StatelessWidget {
       ];
       final registry = WebChipRegistryScope.of(context);
       final descriptor = uri != null ? registry.resolve(uri) : null;
+      final slotKey = 'titled:$trimmedUrl:${rawLabel.hashCode}';
       void handleTitledTap() {
         if (WebChipLiveScope.maybeOf(context) != null) {
           handleWebsiteChipTap(
             context,
             url: trimmedUrl,
+            slotKey: slotKey,
             descriptor: descriptor,
             iconPreference: registry.iconPreference,
           );
@@ -517,10 +533,19 @@ final class PolyglotMarkdownView extends StatelessWidget {
             alignment: PlaceholderAlignment.middle,
             child: _InlineDomainBadge(
               url: trimmedUrl,
+              slotKey: slotKey,
               host: descriptor?.effectiveCompactBadge ?? host,
               descriptor: descriptor,
               iconPreference: registry.iconPreference,
               onTap: () => _handleLinkTap(trimmedUrl, rawLabel),
+            ),
+          ),
+          WidgetSpan(
+            child: WebChipInlineCardSlot(
+              url: trimmedUrl,
+              slotKey: slotKey,
+              descriptor: descriptor,
+              iconPreference: registry.iconPreference,
             ),
           ),
         ],
@@ -1186,11 +1211,13 @@ final class _WebUrlChip extends StatefulWidget {
     required this.url,
     required this.label,
     required this.onTap,
+    this.slotKey,
     this.descriptor,
     this.iconPreference = WebChipIconPreference.bundledSvgFirst,
   });
 
   final String url;
+  final String? slotKey;
   final String label;
   final WebChipDescriptor? descriptor;
   final WebChipIconPreference iconPreference;
@@ -1213,7 +1240,9 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
         liveScope != null &&
         liveScope.settingsService.settings.interactiveWebChipsEnabled;
     final isExpanded =
-        WebChipInlineHostScope.maybeOf(context)?.isExpanded(widget.url) ??
+        WebChipInlineHostScope.maybeOf(
+          context,
+        )?.isExpanded(widget.url, slotKey: widget.slotKey) ??
         false;
     final hintLine = canExpand
         ? 'Click to ${isExpanded ? 'collapse' : 'expand'} card · Ctrl+Click to open'
@@ -1241,6 +1270,7 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
                   handleWebsiteChipTap(
                     context,
                     url: widget.url,
+                    slotKey: widget.slotKey,
                     descriptor: widget.descriptor,
                     iconPreference: widget.iconPreference,
                   );
@@ -1372,11 +1402,13 @@ final class _InlineDomainBadge extends StatefulWidget {
     required this.url,
     required this.host,
     required this.onTap,
+    this.slotKey,
     this.descriptor,
     this.iconPreference = WebChipIconPreference.bundledSvgFirst,
   });
 
   final String url;
+  final String? slotKey;
   final String host;
   final WebChipDescriptor? descriptor;
   final WebChipIconPreference iconPreference;
@@ -1399,7 +1431,9 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
         liveScope != null &&
         liveScope.settingsService.settings.interactiveWebChipsEnabled;
     final isExpanded =
-        WebChipInlineHostScope.maybeOf(context)?.isExpanded(widget.url) ??
+        WebChipInlineHostScope.maybeOf(
+          context,
+        )?.isExpanded(widget.url, slotKey: widget.slotKey) ??
         false;
     final hintLine = canExpand
         ? 'Click to ${isExpanded ? 'collapse' : 'expand'} card · Ctrl+Click to open'
@@ -1427,6 +1461,7 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
                   handleWebsiteChipTap(
                     context,
                     url: widget.url,
+                    slotKey: widget.slotKey,
                     descriptor: widget.descriptor,
                     iconPreference: widget.iconPreference,
                   );

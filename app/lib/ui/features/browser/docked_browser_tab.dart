@@ -1442,7 +1442,7 @@ final class _LiveCdpViewportState extends State<_LiveCdpViewport>
                         frame.bytes,
                         gaplessPlayback: true,
                         fit: BoxFit.contain,
-                        filterQuality: FilterQuality.medium,
+                        filterQuality: FilterQuality.high,
                       ),
                     ),
                   ),

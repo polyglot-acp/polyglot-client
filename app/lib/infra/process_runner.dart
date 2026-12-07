@@ -57,9 +57,103 @@ abstract interface class ProcessRunner {
   });
 }
 
+/// Loads and caches the user's macOS login-shell environment once at app
+/// startup so GUI launches from Finder/Dock/Spotlight inherit shell exports
+/// (`PATH`, custom provider API keys like `CUSTOM_GATEWAY_API_KEY`, proxy vars, etc.).
+abstract final class DesktopShellEnvironment {
+  static Map<String, String>? _loadedShellEnv;
+
+  /// Non-null only after [loadMacOsLoginShellEnvironment] succeeded on macOS.
+  static Map<String, String>? get loadedShellEnv => _loadedShellEnv;
+
+  /// Effective process environment (merged login-shell env on macOS GUI launch,
+  /// or [Platform.environment] otherwise).
+  static Map<String, String> get effectiveEnvironment =>
+      _loadedShellEnv ?? Platform.environment;
+
+  /// Parses `env -0` (NUL-delimited `KEY=VALUE`) stdout into a string map.
+  static Map<String, String> parseNullDelimitedEnv(String raw) {
+    final result = <String, String>{};
+    for (final entry in raw.split('\x00')) {
+      if (entry.isEmpty) continue;
+      final eq = entry.indexOf('=');
+      if (eq <= 0) continue;
+      final key = entry.substring(0, eq);
+      final value = entry.substring(eq + 1);
+      if (key.isEmpty || key.contains('\n')) continue;
+      result[key] = value;
+    }
+    return result;
+  }
+
+  /// Merges [shellEnv] with [parentEnv], preserving parent values when present
+  /// except `PATH` (which merges unique segments from both, preferring shell
+  /// order first so Homebrew / `~/.local/bin` / nvm resolve cleanly).
+  static Map<String, String> mergeWithParent(
+    Map<String, String> shellEnv,
+    Map<String, String> parentEnv,
+  ) {
+    final merged = <String, String>{...shellEnv, ...parentEnv};
+    final shellPath = shellEnv['PATH'] ?? '';
+    final parentPath = parentEnv['PATH'] ?? '';
+    if (shellPath.isNotEmpty) {
+      final seen = <String>{};
+      final combined = <String>[];
+      for (final raw in <String>[
+        ...shellPath.split(':'),
+        ...parentPath.split(':'),
+      ]) {
+        final trimmed = raw.trim();
+        if (trimmed.isEmpty || !seen.add(trimmed)) continue;
+        combined.add(trimmed);
+      }
+      if (combined.isNotEmpty) {
+        merged['PATH'] = combined.join(':');
+      }
+    }
+    return Map<String, String>.unmodifiable(merged);
+  }
+
+  /// Captures the user's macOS login+interactive shell environment once.
+  /// Strictly no-op on non-macOS platforms and during `flutter test`.
+  static Future<void> loadMacOsLoginShellEnvironment({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    if (!Platform.isMacOS || Platform.environment.containsKey('FLUTTER_TEST')) {
+      return;
+    }
+    if (_loadedShellEnv != null) return;
+    final shell = (Platform.environment['SHELL'] ?? '/bin/zsh').trim();
+    final shellPath = shell.isEmpty ? '/bin/zsh' : shell;
+    try {
+      final res = await Process.run(
+        shellPath,
+        const <String>['-lic', 'env -0'],
+        stdoutEncoding: utf8,
+      ).timeout(timeout);
+      if (res.exitCode != 0) return;
+      final stdoutText = res.stdout is String ? res.stdout as String : '';
+      if (stdoutText.isEmpty) return;
+      final parsed = parseNullDelimitedEnv(stdoutText);
+      if (parsed.isEmpty) return;
+      _loadedShellEnv = mergeWithParent(parsed, Platform.environment);
+    } catch (_) {
+      // Fail open: keep default Platform.environment if shell probe times out.
+    }
+  }
+}
+
 /// Default `dart:io`-backed [ProcessRunner].
 final class IoProcessRunner implements ProcessRunner {
-  const IoProcessRunner();
+  const IoProcessRunner({this.baseEnvironment});
+
+  final Map<String, String>? baseEnvironment;
+
+  Map<String, String>? _resolveEnvironment(Map<String, String>? override) {
+    final base = baseEnvironment ?? DesktopShellEnvironment.loadedShellEnv;
+    if (base == null && override == null) return null;
+    return <String, String>{...?base, ...?override};
+  }
 
   @override
   Future<ManagedProcess> start(
@@ -76,7 +170,7 @@ final class IoProcessRunner implements ProcessRunner {
       executable,
       arguments,
       workingDirectory: workingDirectory,
-      environment: environment,
+      environment: _resolveEnvironment(environment),
       runInShell: needsShell,
     );
     return _IoManagedProcess(process, startedViaShell: needsShell);
@@ -98,7 +192,7 @@ final class IoProcessRunner implements ProcessRunner {
       executable,
       arguments,
       workingDirectory: workingDirectory,
-      environment: environment,
+      environment: _resolveEnvironment(environment),
       runInShell: needsShell,
     );
 
@@ -138,8 +232,9 @@ final class IoProcessRunner implements ProcessRunner {
       return _resolveCandidateFile(trimmed);
     }
 
-    // 2. Search current process PATH.
-    final pathEnv = Platform.environment['PATH'] ?? '';
+    // 2. Search current process PATH (merged with macOS login-shell PATH when loaded).
+    final env = baseEnvironment ?? DesktopShellEnvironment.effectiveEnvironment;
+    final pathEnv = env['PATH'] ?? '';
     final pathSeparator = Platform.isWindows ? ';' : ':';
     final pathDirs = pathEnv
         .split(pathSeparator)

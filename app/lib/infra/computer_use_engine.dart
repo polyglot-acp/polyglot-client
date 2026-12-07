@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import 'process_runner.dart';
@@ -406,29 +407,48 @@ final class ComputerUseEngine {
     );
   }
 
+  static const MethodChannel _macPermissionsChannel = MethodChannel(
+    'polyglot/macos_permissions',
+  );
+
   Future<ComputerUseReadinessReport> _checkMacOsReadiness(DateTime now) async {
     var axTrusted = false;
     var screenGranted = false;
     var adHocSigned = false;
+    var checkedInProcess = false;
 
-    try {
-      final probe = await _runner.run(
-        '/usr/bin/swift',
-        const <String>[
-          '-e',
-          'import ApplicationServices; import CoreGraphics; '
-              'print("\\(AXIsProcessTrusted()),\\(CGPreflightScreenCaptureAccess())")',
-        ],
-        timeout: const Duration(seconds: 6),
-      );
-      if (probe.succeeded) {
-        final parts = probe.stdout.trim().split(',');
-        if (parts.length >= 2) {
-          axTrusted = parts[0].trim() == 'true';
-          screenGranted = parts[1].trim() == 'true';
+    if (Platform.isMacOS && !Platform.environment.containsKey('FLUTTER_TEST')) {
+      try {
+        final raw = await _macPermissionsChannel
+            .invokeMethod<Map<Object?, Object?>>('checkPermissions');
+        if (raw != null) {
+          axTrusted = raw['accessibility'] == true;
+          screenGranted = raw['screenRecording'] == true;
+          checkedInProcess = true;
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
+
+    if (!checkedInProcess) {
+      try {
+        final probe = await _runner.run(
+          '/usr/bin/swift',
+          const <String>[
+            '-e',
+            'import ApplicationServices; import CoreGraphics; '
+                'print("\\(AXIsProcessTrusted()),\\(CGPreflightScreenCaptureAccess())")',
+          ],
+          timeout: const Duration(seconds: 6),
+        );
+        if (probe.succeeded) {
+          final parts = probe.stdout.trim().split(',');
+          if (parts.length >= 2) {
+            axTrusted = parts[0].trim() == 'true';
+            screenGranted = parts[1].trim() == 'true';
+          }
+        }
+      } catch (_) {}
+    }
 
     try {
       final sig = await _runner.run(
@@ -1498,15 +1518,53 @@ final class ComputerUseEngine {
   }
 
   /// Opens the relevant OS permission settings pane (macOS System Settings
-  /// deep-links or Windows Settings).
+  /// deep-links or Windows Settings). On macOS, first invokes native TCC
+  /// registration (`AXIsProcessTrustedWithOptions` / `CGRequestScreenCaptureAccess`)
+  /// so `polyglot.app` is registered in the System Settings list.
   Future<bool> openPermissionSettings(String checkId) async {
     try {
       if (_platform == 'macos') {
+        if (checkId == 'mac_reveal_app') {
+          try {
+            await _macPermissionsChannel.invokeMethod<bool>(
+              'revealAppInFinder',
+            );
+            return true;
+          } catch (_) {
+            final appBundle = _resolveMacAppBundlePath();
+            if (appBundle != null) {
+              await Process.start('/usr/bin/open', <String>[
+                '-R',
+                appBundle,
+              ], mode: ProcessStartMode.detached);
+              return true;
+            }
+            return false;
+          }
+        }
+
+        if (Platform.isMacOS &&
+            !Platform.environment.containsKey('FLUTTER_TEST')) {
+          try {
+            if (checkId == 'mac_accessibility') {
+              await _macPermissionsChannel.invokeMethod<bool>(
+                'requestAccessibility',
+              );
+            } else if (checkId == 'mac_screen') {
+              await _macPermissionsChannel.invokeMethod<bool>(
+                'requestScreenRecording',
+              );
+            }
+          } catch (_) {}
+        }
+
         final target = switch (checkId) {
           'mac_accessibility' =>
             'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
           'mac_screen' =>
             'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
+          'mac_full_disk' =>
+            'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles',
           _ => 'x-apple.systempreferences:com.apple.preference.security',
         };
         await Process.start('/usr/bin/open', <String>[
@@ -1524,6 +1582,17 @@ final class ComputerUseEngine {
       }
     } catch (_) {}
     return false;
+  }
+
+  static String? _resolveMacAppBundlePath() {
+    var current = File(Platform.resolvedExecutable).parent;
+    for (var i = 0; i < 6; i++) {
+      if (current.path.endsWith('.app')) return current.path;
+      final parent = current.parent;
+      if (parent.path == current.path) break;
+      current = parent;
+    }
+    return null;
   }
 
   /// Writes and launches the transparent, auditable PowerShell setup script for

@@ -1,3 +1,4 @@
+import ApplicationServices
 import Cocoa
 import FlutterMacOS
 
@@ -452,9 +453,64 @@ final class ComputerUseOverlayController {
   }
 }
 
+/// In-process macOS TCC permission probe & explicit registration helper
+/// (`AXIsProcessTrustedWithOptions`, `CGRequestScreenCaptureAccess`, and Finder
+/// reveal) so `polyglot.app` appears cleanly in System Settings lists.
+final class MacOsPermissionsController {
+  private var channel: FlutterMethodChannel?
+
+  init(mainMessenger: FlutterBinaryMessenger) {
+    let ch = FlutterMethodChannel(
+      name: "polyglot/macos_permissions",
+      binaryMessenger: mainMessenger
+    )
+    ch.setMethodCallHandler { [weak self] call, result in
+      self?.handleCall(call, result: result)
+    }
+    self.channel = ch
+  }
+
+  func tearDown() {
+    channel?.setMethodCallHandler(nil)
+    channel = nil
+  }
+
+  private func handleCall(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    switch call.method {
+    case "checkPermissions":
+      let axTrusted = AXIsProcessTrusted()
+      let screenGranted = CGPreflightScreenCaptureAccess()
+      result([
+        "accessibility": axTrusted,
+        "screenRecording": screenGranted,
+      ])
+    case "requestAccessibility":
+      DispatchQueue.main.async {
+        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        let options = [key: true] as CFDictionary
+        let trusted = AXIsProcessTrustedWithOptions(options)
+        result(trusted)
+      }
+    case "requestScreenRecording":
+      DispatchQueue.main.async {
+        let granted = CGRequestScreenCaptureAccess()
+        result(granted)
+      }
+    case "revealAppInFinder":
+      DispatchQueue.main.async {
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+        result(true)
+      }
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+}
+
 class MainFlutterWindow: NSWindow {
   private var quickPromptHost: QuickPromptHostController?
   private var cuOverlay: ComputerUseOverlayController?
+  private var macPermissions: MacOsPermissionsController?
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -471,11 +527,16 @@ class MainFlutterWindow: NSWindow {
     self.cuOverlay = ComputerUseOverlayController(
       mainMessenger: flutterViewController.engine.binaryMessenger
     )
+    self.macPermissions = MacOsPermissionsController(
+      mainMessenger: flutterViewController.engine.binaryMessenger
+    )
 
     super.awakeFromNib()
   }
 
   override func close() {
+    macPermissions?.tearDown()
+    macPermissions = nil
     cuOverlay?.tearDown()
     cuOverlay = nil
     quickPromptHost?.tearDown()

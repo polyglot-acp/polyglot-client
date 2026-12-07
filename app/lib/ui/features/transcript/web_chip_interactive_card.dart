@@ -61,10 +61,14 @@ final class WebChipInlineHostScope extends InheritedWidget {
     String url, {
     WebChipDescriptor? descriptor,
     WebChipIconPreference iconPreference,
+    String? slotKey,
   })
   onToggle;
 
-  bool isExpanded(String url) => expandedUrls.contains(url.trim());
+  bool isExpanded(String url, {String? slotKey}) {
+    final key = (slotKey ?? url).trim();
+    return expandedUrls.contains(key);
+  }
 
   static WebChipInlineHostScope? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<WebChipInlineHostScope>();
@@ -78,9 +82,18 @@ final class WebChipInlineHostScope extends InheritedWidget {
 /// default and smoothly unfolding their full site-native [WebChipInteractiveCard]
 /// directly beneath the message content when tapped.
 final class WebChipInlineHost extends StatefulWidget {
-  const WebChipInlineHost({super.key, required this.builder});
+  const WebChipInlineHost({
+    super.key,
+    required this.builder,
+    this.renderCardsAtBottom = false,
+  });
 
   final WidgetBuilder builder;
+
+  /// When `false` (default), expanded cards unfold directly beneath each
+  /// originating chip/link via [WebChipInlineCardSlot]. Set `true` only for
+  /// hosts without inline card slots.
+  final bool renderCardsAtBottom;
 
   @override
   State<WebChipInlineHost> createState() => _WebChipInlineHostState();
@@ -89,6 +102,7 @@ final class WebChipInlineHost extends StatefulWidget {
 final class _WebChipInlineHostState extends State<WebChipInlineHost> {
   final List<
     ({
+      String key,
       String url,
       WebChipDescriptor? descriptor,
       WebChipIconPreference iconPreference,
@@ -101,30 +115,33 @@ final class _WebChipInlineHostState extends State<WebChipInlineHost> {
     String rawUrl, {
     WebChipDescriptor? descriptor,
     WebChipIconPreference iconPreference = WebChipIconPreference.liveFaviconFirst,
+    String? slotKey,
   }) {
-    final key = rawUrl.trim();
-    if (key.isEmpty) return;
+    final url = rawUrl.trim();
+    final key = (slotKey ?? url).trim();
+    if (key.isEmpty || url.isEmpty) return;
     setState(() {
-      final existingIdx = _expanded.indexWhere((e) => e.url == key);
+      final existingIdx = _expanded.indexWhere((e) => e.key == key);
       if (existingIdx >= 0) {
         _expanded.removeAt(existingIdx);
       } else {
         _expanded.add((
-          url: key,
+          key: key,
+          url: url,
           descriptor: descriptor,
           iconPreference: iconPreference,
         ));
       }
-      _expandedUrlSet = <String>{for (final e in _expanded) e.url};
+      _expandedUrlSet = <String>{for (final e in _expanded) e.key};
     });
   }
 
-  void _collapse(String url) {
-    final key = url.trim();
+  void _collapse(String keyOrUrl) {
+    final key = keyOrUrl.trim();
     if (!_expandedUrlSet.contains(key)) return;
     setState(() {
-      _expanded.removeWhere((e) => e.url == key);
-      _expandedUrlSet = <String>{for (final e in _expanded) e.url};
+      _expanded.removeWhere((e) => e.key == key);
+      _expandedUrlSet = <String>{for (final e in _expanded) e.key};
     });
   }
 
@@ -136,7 +153,9 @@ final class _WebChipInlineHostState extends State<WebChipInlineHost> {
       onToggle: _toggle,
       child: Builder(builder: widget.builder),
     );
-    if (_expanded.isEmpty || liveScope == null) {
+    if (!widget.renderCardsAtBottom ||
+        _expanded.isEmpty ||
+        liveScope == null) {
       return child;
     }
     return Column(
@@ -169,7 +188,7 @@ final class _WebChipInlineHostState extends State<WebChipInlineHost> {
                         browserService: liveScope.browserService,
                         settingsService: liveScope.settingsService,
                         onInsertIntoComposer: liveScope.onInsertIntoComposer,
-                        onClose: () => _collapse(entry.url),
+                        onClose: () => _collapse(entry.key),
                         isInlineExpanded: true,
                       ),
                     ),
@@ -179,6 +198,71 @@ final class _WebChipInlineHostState extends State<WebChipInlineHost> {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Renders an expanded [WebChipInteractiveCard] directly beneath its
+/// originating inline chip or titled link inside a `WidgetSpan` when that URL
+/// is expanded in the enclosing [WebChipInlineHostScope].
+final class WebChipInlineCardSlot extends StatelessWidget {
+  const WebChipInlineCardSlot({
+    super.key,
+    required this.url,
+    this.slotKey,
+    this.descriptor,
+    this.iconPreference = WebChipIconPreference.liveFaviconFirst,
+  });
+
+  final String url;
+  final String? slotKey;
+  final WebChipDescriptor? descriptor;
+  final WebChipIconPreference iconPreference;
+
+  @override
+  Widget build(BuildContext context) {
+    final hostScope = WebChipInlineHostScope.maybeOf(context);
+    final liveScope = WebChipLiveScope.maybeOf(context);
+    if (hostScope == null ||
+        liveScope == null ||
+        !hostScope.isExpanded(url, slotKey: slotKey)) {
+      return const SizedBox.shrink();
+    }
+    final card = Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 6),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 448),
+        child: WebChipInteractiveCard(
+          key: ValueKey<String>('inline-web-chip-card:$url'),
+          url: url,
+          descriptor: descriptor,
+          iconPreference: iconPreference,
+          liveService: liveScope.liveService,
+          browserService: liveScope.browserService,
+          settingsService: liveScope.settingsService,
+          onInsertIntoComposer: liveScope.onInsertIntoComposer,
+          onClose: () => hostScope.onToggle(
+            url,
+            descriptor: descriptor,
+            iconPreference: iconPreference,
+            slotKey: slotKey,
+          ),
+          isInlineExpanded: true,
+        ),
+      ),
+    );
+    return SelectionContainer.disabled(
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          if (constraints.hasBoundedWidth) {
+            return SizedBox(
+              width: constraints.maxWidth,
+              child: Align(alignment: Alignment.centerLeft, child: card),
+            );
+          }
+          return card;
+        },
+      ),
     );
   }
 }
@@ -197,6 +281,7 @@ void handleWebsiteChipTap(
   required String url,
   WebChipDescriptor? descriptor,
   WebChipIconPreference iconPreference = WebChipIconPreference.liveFaviconFirst,
+  String? slotKey,
 }) {
   final scope = WebChipLiveScope.maybeOf(context);
   final modifierHeld =
@@ -212,6 +297,7 @@ void handleWebsiteChipTap(
         url,
         descriptor: descriptor,
         iconPreference: iconPreference,
+        slotKey: slotKey,
       );
       return;
     }

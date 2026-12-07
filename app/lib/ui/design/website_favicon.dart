@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../infra/http_client_factory.dart';
 import 'polyglot_theme.dart';
 
 /// Image format detected for a fetched website favicon.
@@ -252,12 +253,10 @@ final class WebsiteFaviconService {
   static HttpClient _sharedClient() {
     final existing = _httpClient;
     if (existing != null) return existing;
-    final client = HttpClient()
-      ..connectionTimeout = _requestTimeout
+    final client = PolyglotHttpClient.create(connectionTimeout: _requestTimeout)
       ..idleTimeout = const Duration(seconds: 15)
       ..maxConnectionsPerHost = 6
-      ..userAgent = 'Polyglot/1.0'
-      ..findProxy = HttpClient.findProxyFromEnvironment;
+      ..userAgent = 'Polyglot/1.0';
     _httpClient = client;
     return client;
   }

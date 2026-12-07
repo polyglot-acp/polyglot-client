@@ -864,6 +864,61 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                         report.checks[i],
                         isLast: i == report.checks.length - 1,
                       ),
+                  if (report != null &&
+                      report.checks.any(
+                        (c) =>
+                            (c.id == 'mac_accessibility' ||
+                                c.id == 'mac_screen') &&
+                            c.status == ComputerUseCheckStatus.needsAction,
+                      )) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 9,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.bgCanvas,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: colors.borderSubtle.withValues(alpha: 0.7),
+                        ),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.info_outline_rounded,
+                            size: 15,
+                            color: colors.accentPrimary,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Not seeing polyglot.app in System Settings? Click "+" at the bottom of the Accessibility / Screen Recording list, select /Applications/polyglot.app (or drag it in from Finder), and toggle it on. Screen Recording takes effect after quitting and reopening Polyglot.',
+                              style: PolyglotTypography.uiLabel(
+                                colors.textSecondary,
+                                size: 11,
+                                weight: FontWeight.w400,
+                              ).copyWith(height: 1.35),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          SettingsButton(
+                            label: 'Reveal App',
+                            icon: Icons.folder_open_rounded,
+                            variant: SettingsButtonVariant.secondary,
+                            compact: true,
+                            onTap: () => unawaited(
+                              widget.computerUseService.openPermissionSettings(
+                                'mac_reveal_app',
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   if (cu.lastDiscoveredWindows.isNotEmpty) ...[
                     const SettingsCardDivider(),
                     Row(
@@ -1337,14 +1392,14 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
         'Accessibility permission',
         granted
             ? 'Granted — agents can read app buttons and send clicks or keystrokes.'
-            : 'Needed so agents can click buttons and type into macOS apps.',
+            : 'Needed so agents can click buttons and type into macOS apps. Click Open Accessibility to register Polyglot, then enable polyglot.app (or click "+" to add it).',
         granted ? null : 'Open Accessibility',
       ),
       'mac_screen' => (
         'Screen Recording permission',
         granted
             ? 'Granted — agents can view screenshots of your open windows.'
-            : 'Needed so agents can see your screen and open windows.',
+            : 'Needed so agents can see your screen and open windows. Click Open Screen Recording, enable polyglot.app (or click "+" to add it), then reopen Polyglot.',
         granted ? null : 'Open Screen Recording',
       ),
       'mac_signing' => (

@@ -57,6 +57,7 @@ final class ChromiumBrowserInstallation {
     required this.executablePath,
     required this.profiles,
     required this.appBoundEncryptionDetected,
+    this.accessDenied = false,
   });
 
   final ChromiumBrowserKind browser;
@@ -65,7 +66,12 @@ final class ChromiumBrowserInstallation {
   final List<ChromiumProfileInfo> profiles;
   final bool appBoundEncryptionDetected;
 
-  bool get isAvailable => profiles.isNotEmpty || executablePath != null;
+  /// True when the OS (e.g. macOS TCC) denied reading `Local State` or profile
+  /// files inside [userDataDir] (`EPERM` / `EACCES`).
+  final bool accessDenied;
+
+  bool get isAvailable =>
+      profiles.isNotEmpty || executablePath != null || accessDenied;
 }
 
 /// Bookmark entry imported (read-only, with explicit user consent) from Edge or Chrome.
@@ -281,6 +287,12 @@ final class ChromiumProfileImporter {
       }
 
       final parsed = _scanProfiles(browser, dirPath);
+      if (execPath == null && parsed.profiles.isEmpty && !parsed.accessDenied) {
+        // Ignore stray empty data directories (e.g. a NativeMessagingHosts
+        // folder created by third-party installers when the browser itself is
+        // not installed).
+        continue;
+      }
       results.add(
         ChromiumBrowserInstallation(
           browser: browser,
@@ -288,15 +300,35 @@ final class ChromiumProfileImporter {
           executablePath: execPath,
           profiles: parsed.profiles,
           appBoundEncryptionDetected: parsed.appBoundEncryptionDetected,
+          accessDenied: parsed.accessDenied,
         ),
       );
     }
     return List<ChromiumBrowserInstallation>.unmodifiable(results);
   }
 
-  ({List<ChromiumProfileInfo> profiles, bool appBoundEncryptionDetected})
+  static bool _isPermissionDeniedError(Object error) {
+    if (error is FileSystemException) {
+      final code = error.osError?.errorCode;
+      if (code == 1 || code == 13) return true;
+      final lower =
+          '${error.message} ${error.osError?.message ?? ''}'.toLowerCase();
+      if (lower.contains('operation not permitted') ||
+          lower.contains('permission denied')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  ({
+    List<ChromiumProfileInfo> profiles,
+    bool appBoundEncryptionDetected,
+    bool accessDenied,
+  })
   _scanProfiles(ChromiumBrowserKind browser, String userDataDir) {
     var abeDetected = false;
+    var accessDenied = false;
     final infoCache = <String, Map<String, Object?>>{};
 
     final localStateFile = File(p.join(userDataDir, 'Local State'));
@@ -322,7 +354,10 @@ final class ChromiumProfileImporter {
             }
           }
         }
-      } catch (_) {
+      } catch (error) {
+        if (_isPermissionDeniedError(error)) {
+          accessDenied = true;
+        }
         // Malformed or locked Local State; fall back to folder scanning below.
       }
     }
@@ -339,7 +374,10 @@ final class ChromiumProfileImporter {
           candidateDirs.add(name);
         }
       }
-    } catch (_) {
+    } catch (error) {
+      if (_isPermissionDeniedError(error)) {
+        accessDenied = true;
+      }
       // Directory listing failure ignored safely.
     }
 
@@ -389,6 +427,7 @@ final class ChromiumProfileImporter {
     return (
       profiles: List<ChromiumProfileInfo>.unmodifiable(profiles),
       appBoundEncryptionDetected: abeDetected,
+      accessDenied: accessDenied,
     );
   }
 

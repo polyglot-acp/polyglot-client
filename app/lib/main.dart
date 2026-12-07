@@ -4,6 +4,7 @@ import 'app.dart';
 import 'infra/app_paths.dart';
 import 'infra/desktop_window.dart';
 import 'infra/json_store.dart';
+import 'infra/process_runner.dart';
 import 'infra/quick_prompt_ipc.dart';
 import 'services/app_settings.dart';
 import 'ui/features/quick_prompt/quick_prompt_panel_app.dart';
@@ -11,6 +12,7 @@ import 'ui/features/quick_prompt/quick_prompt_panel_app.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   DesktopWindow.configureInitialWindow();
+  await DesktopShellEnvironment.loadMacOsLoginShellEnvironment();
 
   final paths = AppPaths.resolve();
   final settingsService = SettingsService(

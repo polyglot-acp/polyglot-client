@@ -670,6 +670,18 @@ final class AgentRegistry extends ChangeNotifier {
             database?.saveCapabilityProfile(updated);
           }
         }
+        if (adapter is CodexAgentAdapter &&
+            fast.installed &&
+            fast.authStatus == AgentAuthStatus.signedIn) {
+          unawaited(
+            CodexAgentAdapter.prewarmCacheInBackground(
+              processRunner,
+              executableOverride: override,
+              environment: _environment,
+              logBuffer: logBuffer,
+            ),
+          );
+        }
         return fast;
       }
 

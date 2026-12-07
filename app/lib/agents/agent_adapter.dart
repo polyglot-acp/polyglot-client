@@ -499,8 +499,190 @@ final class CodexAgentAdapter extends AgentAdapter {
 
   final Map<String, String>? environment;
 
+  static Future<void>? _prewarmFuture;
+  static bool _isPrewarming = false;
+
+  /// True while a one-shot background `npx` cache pre-warm is downloading
+  /// `@agentclientprotocol/codex-acp`.
+  static bool get isPrewarming => _isPrewarming;
+
   @override
   Duration get connectTimeout => const Duration(seconds: 40);
+
+  /// Extended timeout used only when `@agentclientprotocol/codex-acp` is not
+  /// yet cached locally and `npx -y` must download the native package first.
+  static const Duration coldStartConnectTimeout = Duration(seconds: 120);
+
+  /// Searches local npm `_npx` cache directories for an already-downloaded
+  /// `codex-acp` binary so subsequent launches bypass `npx` overhead.
+  static String? findCachedCodexAcpBinary({Map<String, String>? environment}) {
+    final env = environment ?? DesktopShellEnvironment.effectiveEnvironment;
+    final home = AppPaths.userHomeDir(environment: env);
+    final binName = Platform.isWindows ? 'codex-acp.cmd' : 'codex-acp';
+    final cacheRoots = <String>[];
+
+    final customCache =
+        (env['npm_config_cache'] ?? env['NPM_CONFIG_CACHE'])?.trim();
+    if (customCache != null && customCache.isNotEmpty) {
+      cacheRoots.add(p.join(customCache, '_npx'));
+    }
+    if (Platform.isWindows) {
+      final localAppData = env['LOCALAPPDATA']?.trim();
+      if (localAppData != null && localAppData.isNotEmpty) {
+        cacheRoots.add(p.join(localAppData, 'npm-cache', '_npx'));
+      }
+      if (home != null && home.isNotEmpty) {
+        cacheRoots.add(p.join(home, 'AppData', 'Local', 'npm-cache', '_npx'));
+      }
+    }
+    if (home != null && home.isNotEmpty) {
+      cacheRoots.add(p.join(home, '.npm', '_npx'));
+    }
+
+    String? newestPath;
+    DateTime? newestMtime;
+    final seenRoots = <String>{};
+    for (final rootPath in cacheRoots) {
+      final normalizedRoot = p.normalize(rootPath);
+      if (!seenRoots.add(normalizedRoot)) continue;
+      final rootDir = Directory(normalizedRoot);
+      if (!rootDir.existsSync()) continue;
+      try {
+        for (final entry in rootDir.listSync(followLinks: false)) {
+          if (entry is! Directory) continue;
+          final candidate = File(
+            p.join(entry.path, 'node_modules', '.bin', binName),
+          );
+          if (!candidate.existsSync()) continue;
+          final stat = candidate.statSync();
+          if (newestMtime == null || stat.modified.isAfter(newestMtime)) {
+            newestMtime = stat.modified;
+            newestPath = candidate.path;
+          }
+        }
+      } catch (_) {
+        // Ignore unreadable cache folders safely.
+      }
+    }
+    return newestPath;
+  }
+
+  /// Returns `true` when Codex is configured to use the default `npx` command
+  /// and no cached `codex-acp` binary is present yet (or a pre-warm is still
+  /// downloading it).
+  static bool needsFirstTimeDownload({Map<String, String>? environment}) {
+    if (_isPrewarming) return true;
+    return findCachedCodexAcpBinary(environment: environment) == null;
+  }
+
+  /// One-shot semi-prewarm: populates the local `npx` cache via a short-lived
+  /// `npx -y @agentclientprotocol/codex-acp --version` call that exits
+  /// immediately once downloaded (preserving 0 idle background ACP processes).
+  static Future<void> prewarmCacheInBackground(
+    ProcessRunner runner, {
+    String? executableOverride,
+    Map<String, String>? environment,
+    LogBuffer? logBuffer,
+  }) async {
+    if (Platform.environment.containsKey('FLUTTER_TEST')) return;
+    final override = executableOverride?.trim();
+    if (override != null && override.isNotEmpty) return;
+    if (_prewarmFuture != null) return _prewarmFuture;
+
+    final env = environment ?? DesktopShellEnvironment.effectiveEnvironment;
+    if (findCachedCodexAcpBinary(environment: env) != null) return;
+    final globalBin = await runner.findExecutable('codex-acp');
+    if (globalBin != null) return;
+
+    final preset = AgentPresets.codex(environment: env);
+    final npxPath = await runner.findExecutable(
+      preset.command,
+      extraSearchPaths: preset.fallbackSearchPaths,
+    );
+    if (npxPath == null) return;
+
+    _isPrewarming = true;
+    final future = _runPrewarm(runner, npxPath, logBuffer);
+    _prewarmFuture = future;
+    await future;
+  }
+
+  static Future<void> _runPrewarm(
+    ProcessRunner runner,
+    String npxPath,
+    LogBuffer? logBuffer,
+  ) async {
+    logBuffer?.add(
+      LogSource.app,
+      'Pre-warming @agentclientprotocol/codex-acp cache in background…',
+      tag: 'codex',
+    );
+    try {
+      await runner.run(
+        npxPath,
+        const <String>['-y', '@agentclientprotocol/codex-acp', '--version'],
+        timeout: coldStartConnectTimeout,
+      );
+    } catch (_) {
+      // Fail open; connect() will retry with coldStartConnectTimeout.
+    } finally {
+      _isPrewarming = false;
+    }
+  }
+
+  @override
+  Future<AgentConnection> connect(
+    ProcessRunner runner, {
+    required String workingDirectory,
+    String? executableOverride,
+    LogBuffer? logBuffer,
+    PermissionRequestHandler? onPermissionRequest,
+    ElicitationRequestHandler? onElicitationRequest,
+    ValueChanged<String>? onStderrLine,
+  }) async {
+    final override = executableOverride?.trim();
+    final hasExplicitOverride = override != null && override.isNotEmpty;
+    final env = environment ?? DesktopShellEnvironment.effectiveEnvironment;
+
+    // Wait for any in-flight background pre-warm so two simultaneous `npx`
+    // invocations do not race over the same `_npx` cache folder.
+    if (!hasExplicitOverride && _isPrewarming && _prewarmFuture != null) {
+      try {
+        await _prewarmFuture;
+      } catch (_) {}
+    }
+
+    AgentProfile effectiveProfile = profile;
+    Duration effectiveTimeout = connectTimeout;
+
+    if (!hasExplicitOverride &&
+        profile.command == 'npx' &&
+        runner is IoProcessRunner) {
+      final cachedBin =
+          await runner.findExecutable('codex-acp') ??
+          findCachedCodexAcpBinary(environment: env);
+      if (cachedBin != null) {
+        effectiveProfile = profile.copyWith(
+          command: cachedBin,
+          args: const <String>[],
+        );
+      } else {
+        effectiveTimeout = coldStartConnectTimeout;
+      }
+    }
+
+    return AgentConnection.connect(
+      profile: effectiveProfile,
+      processRunner: runner,
+      workingDirectory: workingDirectory,
+      executableOverride: executableOverride,
+      logBuffer: logBuffer,
+      onPermissionRequest: onPermissionRequest,
+      onElicitationRequest: onElicitationRequest,
+      onStderrLine: onStderrLine,
+      initializeTimeout: effectiveTimeout,
+    );
+  }
 
   @override
   bool get supportsSubscriptionQuota => true;
@@ -631,6 +813,14 @@ final class CodexAgentAdapter extends AgentAdapter {
 
     final home = AppPaths.userHomeDir(environment: env);
     if (home != null) {
+      final customGatewayAuth = await _inspectCodexCustomProviderAuth(
+        home,
+        env,
+      );
+      if (customGatewayAuth != null) {
+        return customGatewayAuth;
+      }
+
       final authFile = File(p.join(home, '.codex', 'auth.json'));
       try {
         if (await authFile.exists()) {
@@ -668,6 +858,88 @@ final class CodexAgentAdapter extends AgentAdapter {
       status: AgentAuthStatus.notSignedIn,
       detail: 'Not signed in',
     );
+  }
+
+  /// Checks `~/.codex/config.toml` for a custom `model_provider` whose
+  /// `[model_providers.<id>]` `env_key` is populated in [env] or [profile.env].
+  Future<_CodexLocalAuthInfo?> _inspectCodexCustomProviderAuth(
+    String home,
+    Map<String, String> env,
+  ) async {
+    final configFile = File(p.join(home, '.codex', 'config.toml'));
+    try {
+      if (!await configFile.exists()) return null;
+      final raw = await configFile.readAsString();
+      String? activeProvider;
+      String? currentSection;
+      final providerEnvKeys = <String, String>{};
+      final providerNames = <String, String>{};
+
+      for (final rawLine in const LineSplitter().convert(raw)) {
+        final line = rawLine.trim();
+        if (line.isEmpty || line.startsWith('#')) continue;
+        if (line.startsWith('[') && line.endsWith(']')) {
+          currentSection = line.substring(1, line.length - 1).trim();
+          continue;
+        }
+        final eq = line.indexOf('=');
+        if (eq <= 0) continue;
+        final key = line.substring(0, eq).trim();
+        final value = _parseTomlStringValue(line.substring(eq + 1));
+        if (value == null || value.isEmpty) continue;
+
+        if (currentSection == null && key == 'model_provider') {
+          activeProvider = value;
+        } else if (currentSection != null &&
+            currentSection.startsWith('model_providers.')) {
+          final sectionProvider = _stripTomlQuotes(
+            currentSection.substring('model_providers.'.length).trim(),
+          );
+          if (key == 'env_key') {
+            providerEnvKeys[sectionProvider] = value;
+          } else if (key == 'name') {
+            providerNames[sectionProvider] = value;
+          }
+        }
+      }
+
+      if (activeProvider == null || activeProvider.isEmpty) return null;
+      final envKey = providerEnvKeys[activeProvider];
+      if (envKey == null || envKey.isEmpty) return null;
+      final secret = env[envKey] ?? profile.env[envKey];
+      if (secret == null || secret.trim().isEmpty) return null;
+
+      final label = providerNames[activeProvider] ?? activeProvider;
+      return _CodexLocalAuthInfo(
+        status: AgentAuthStatus.signedIn,
+        tierLabel: label,
+        detail: '$envKey configured',
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String? _parseTomlStringValue(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.startsWith('"')) {
+      final end = trimmed.indexOf('"', 1);
+      if (end > 1) return trimmed.substring(1, end).trim();
+    } else if (trimmed.startsWith("'")) {
+      final end = trimmed.indexOf("'", 1);
+      if (end > 1) return trimmed.substring(1, end).trim();
+    }
+    return null;
+  }
+
+  static String _stripTomlQuotes(String raw) {
+    if (raw.length >= 2 &&
+        ((raw.startsWith('"') && raw.endsWith('"')) ||
+            (raw.startsWith("'") && raw.endsWith("'")))) {
+      return raw.substring(1, raw.length - 1);
+    }
+    return raw;
   }
 
   static String? _extractCodexPlanFromAuth(Map<Object?, Object?> auth) {

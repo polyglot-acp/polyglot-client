@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import 'chromium_profile_importer.dart';
+import 'http_client_factory.dart';
 
 /// Scoped browser cookie held in memory for authenticated preview fetches.
 @immutable
@@ -125,7 +126,7 @@ final class CdpBrowserBridge {
       );
     }
 
-    final client = HttpClient()..connectionTimeout = timeout;
+    final client = PolyglotHttpClient.create(connectionTimeout: timeout);
     try {
       final versionUri = base.replace(path: '/json/version');
       final versionReq = await client.getUrl(versionUri).timeout(timeout);
