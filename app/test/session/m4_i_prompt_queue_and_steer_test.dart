@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -11,14 +12,17 @@ import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/agents/composer_attachment.dart';
 import 'package:polyglot/infra/polyglot_db.dart';
 import 'package:polyglot/infra/process_runner.dart';
+import 'package:polyglot/l10n/l10n.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/session_reducer.dart';
 import 'package:polyglot/session/transcript_models.dart';
+import 'package:polyglot/ui/design/glow_layer.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/composer/composer_bar.dart';
 import 'package:polyglot/ui/features/composer/markdown_text_controller.dart';
+import 'package:polyglot/ui/features/transcript/transcript_view.dart';
 
 /// In-memory fake ACP process exercising the full AgentConnection + AcpClient +
 /// SessionController pipeline with manual control over turn completion.
@@ -1069,6 +1073,117 @@ void main() {
         await tester.tap(find.text('Bypass permissions'));
         await tester.pumpAndSettle();
         expect(pickedMode, SessionSnapshot.bypassPermissionsModeId);
+      },
+    );
+
+    testWidgets(
+      'TranscriptView immediately unpins on small upward wheel scroll during streaming and stays unpinned after completion',
+      (tester) async {
+        final proc = _FakeAcpProcess();
+        final controller = _makeController(proc);
+        final composerController = TextEditingController();
+        final focusNode = FocusNode();
+        addTearDown(() async {
+          composerController.dispose();
+          focusNode.dispose();
+          await controller.close();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'orbit',
+            ),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: PolyglotWindowScope(
+                isWindowFocused: true,
+                glowEnabled: false,
+                fileIconThemeId: 'catppuccin',
+                accentId: 'orbit',
+                child: TranscriptView(
+                  controller: controller,
+                  composerController: composerController,
+                  composerFocusNode: focusNode,
+                  recentWorkspaces: const [],
+                  onOpenLog: () {},
+                  onOpenDiffInReview: (_) {},
+                  onRetryConnect: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // Start a streaming turn and emit enough lines to overflow the viewport.
+        final turnFuture = controller.sendPrompt('Generate a long response');
+        await tester.pump(const Duration(milliseconds: 80));
+        final longBlock = List<String>.generate(
+          40,
+          (i) => 'Line $i: Detailed streaming paragraph content for scrolling.',
+        ).join('\n\n');
+        proc.sendAssistantChunk(longBlock);
+        await tester.pump(const Duration(milliseconds: 80));
+        await tester.pump(const Duration(milliseconds: 80));
+
+        final scrollable = tester.state<ScrollableState>(
+          find.descendant(
+            of: find.byType(CustomScrollView),
+            matching: find.byType(Scrollable),
+          ),
+        );
+        final pos = scrollable.position;
+        expect(pos.maxScrollExtent, greaterThan(200));
+        // Must sit cleanly at the real maxScrollExtent with zero phantom
+        // SliverList overshoot past the bottom.
+        expect((pos.maxScrollExtent - pos.pixels).abs(), lessThanOrEqualTo(2.0));
+
+        // Small upward wheel scroll (24px — inside the old 48px snap-back band)
+        // must immediately unpin from bottom even while streaming continues.
+        final scrollCenter = tester.getCenter(find.byType(CustomScrollView));
+        final pixelsBeforeUp = pos.pixels;
+        final maxBeforeUp = pos.maxScrollExtent;
+        final wheelPointer = TestPointer(1, PointerDeviceKind.mouse);
+        wheelPointer.hover(scrollCenter);
+        await tester.sendEventToBinding(
+          wheelPointer.scroll(const Offset(0, -24)),
+        );
+        final pixelsRightAfterUp = pos.pixels;
+        await tester.pump(const Duration(milliseconds: 60));
+        final offsetAfterUp = pos.pixels;
+        expect(
+          offsetAfterUp,
+          lessThan(pos.maxScrollExtent - 10),
+          reason:
+              'before=($pixelsBeforeUp/$maxBeforeUp), '
+              'rightAfter=$pixelsRightAfterUp, '
+              'afterPump=($offsetAfterUp/${pos.maxScrollExtent})',
+        );
+
+        // Additional streaming chunks grow maxScrollExtent, yet must NOT pull
+        // the user back down to the bottom.
+        proc.sendAssistantChunk(
+          '\n\nMore streamed output line A\n\nMore streamed output line B\n\nMore streamed output line C',
+        );
+        await tester.pump(const Duration(milliseconds: 80));
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(pos.pixels, closeTo(offsetAfterUp, 2.0));
+        expect(pos.maxScrollExtent - pos.pixels, greaterThan(40));
+
+        // Finish generation and scroll upward another 30px — stays scrolled up.
+        proc.completeLatestPrompt();
+        await tester.pump(const Duration(milliseconds: 80));
+        await turnFuture;
+        await tester.pump(const Duration(milliseconds: 80));
+
+        await tester.sendEventToBinding(
+          wheelPointer.scroll(const Offset(0, -30)),
+        );
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(pos.pixels, lessThan(offsetAfterUp - 10));
       },
     );
   });

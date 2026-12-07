@@ -2,6 +2,16 @@
 
 All notable changes to Polyglot are documented in this file.
 
+## [1.0.0-rc.5] — 2026-12-07
+
+Targeted scroll and localized macOS Peekaboo fixes following `v1.0.0-rc.4` testing.
+
+### Fixed
+- **Transcript Upward Scroll Lock:** Immediately unpin `TranscriptView` on any upward mouse-wheel (`PointerScrollEvent`), macOS trackpad (`PointerPanZoomUpdateEvent`), drag, or `UserScrollNotification` instead of trapping small upward scroll steps inside a 48px bottom snap band; track `maxScrollExtent` growth in `_onScrollMetricsNotification` so lazy layout of older off-screen messages never snaps the viewport back to the bottom during or after generation.
+- **Peekaboo Localized macOS Screenshot Selector:** Omit `app_target` in `ComputerUseToolMapper.mapScreenshot` when an exact integer `windowId` is provided for Peekaboo, avoiding localized-name mismatches on non-English macOS (e.g., `Finder` vs `访达`).
+
+---
+
 ## [1.0.0-rc.4] — 2026-12-07
 
 macOS real-machine polish, network proxy settings, mid-turn runtime controls, Peekaboo 4.9+ & native gateway Computer Use MCP parity, and UI rendering fixes following `v1.0.0-rc.3` testing.

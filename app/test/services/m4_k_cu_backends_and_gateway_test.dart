@@ -1796,13 +1796,25 @@ void main() {
         final shot = ComputerUseToolMapper.mapScreenshot(
           backendId: ComputerUseBackendId.peekaboo,
           tools: peekaboo49Tools,
-          windowTitle: 'polyglot',
-          windowId: 2481,
+          windowTitle: 'Finder',
+          windowId: 708,
         );
         expect(shot?.toolName, 'image');
+        // Exact window_id omits app_target on Peekaboo so localized macOS app
+        // names (e.g. Finder vs 访达) never fail selector validation.
         expect(shot?.arguments, const <String, Object?>{
           'format': 'data',
-          'window_id': 2481,
+          'window_id': 708,
+        });
+
+        final shotByName = ComputerUseToolMapper.mapScreenshot(
+          backendId: ComputerUseBackendId.peekaboo,
+          tools: peekaboo49Tools,
+          windowTitle: 'polyglot',
+        );
+        expect(shotByName?.toolName, 'image');
+        expect(shotByName?.arguments, const <String, Object?>{
+          'format': 'data',
           'app_target': 'polyglot',
         });
 

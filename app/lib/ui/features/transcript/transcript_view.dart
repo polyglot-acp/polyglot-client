@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:acp/acp.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -130,9 +131,12 @@ final class _TranscriptViewState extends State<TranscriptView> {
   int _anchorIndex = 0;
   bool _pinnedToBottom = true;
   bool _scrollScheduled = false;
+  bool _clampScheduled = false;
   int _programmaticScrollCount = 0;
+  double? _lastMaxScrollExtent;
 
   void _resetAnchorFor(int entryCount) {
+    _lastMaxScrollExtent = null;
     if (entryCount > _bottomAnchorThreshold) {
       _bottomAnchored = true;
       _anchorIndex = entryCount;
@@ -358,36 +362,117 @@ final class _TranscriptViewState extends State<TranscriptView> {
     });
   }
 
+  void _onPointerSignal(PointerSignalEvent event) {
+    if (event is PointerScrollEvent && event.scrollDelta.dy < -0.5) {
+      _pinnedToBottom = false;
+    }
+  }
+
+  void _onPointerPanZoomUpdate(PointerPanZoomUpdateEvent event) {
+    // On macOS trackpads, dragging content downward (panDelta.dy > 0) scrolls
+    // upward toward older messages; unpin immediately even during animations.
+    if (event.panDelta.dy > 0.5) {
+      _pinnedToBottom = false;
+    }
+  }
+
   bool _onScrollNotification(ScrollNotification notification) {
     if (notification.depth != 0) return false;
+    if (notification is UserScrollNotification) {
+      // ScrollDirection.forward moves toward smaller offsets (upward toward
+      // older messages); unpin immediately so auto-scroll never snaps back.
+      if (notification.direction == ScrollDirection.forward) {
+        _pinnedToBottom = false;
+      }
+      return false;
+    }
     final isUserDrag = switch (notification) {
       final ScrollUpdateNotification u => u.dragDetails != null,
       final OverscrollNotification o => o.dragDetails != null,
-      final UserScrollNotification u => u.direction != ScrollDirection.idle,
       _ => false,
     };
     if (_programmaticScrollCount > 0 && !isUserDrag) {
       return false;
     }
-    if (notification is ScrollUpdateNotification ||
-        notification is OverscrollNotification ||
-        notification is ScrollEndNotification) {
-      final metrics = notification.metrics;
-      final distanceFromBottom = metrics.maxScrollExtent - metrics.pixels;
-      _pinnedToBottom = distanceFromBottom <= 48;
+    final metrics = notification.metrics;
+    final distanceFromBottom = metrics.maxScrollExtent - metrics.pixels;
+    if (notification is ScrollUpdateNotification) {
+      final delta = notification.scrollDelta ?? 0.0;
+      if (delta < -0.5) {
+        // Any upward scroll (trackpad, mouse wheel, drag, or scrollbar) unpins
+        // immediately instead of keeping small upward steps trapped inside a
+        // bottom snap band.
+        _pinnedToBottom = false;
+      } else if (delta > 0.5) {
+        _pinnedToBottom = distanceFromBottom <= 24;
+      }
+    } else if (notification is OverscrollNotification) {
+      if (notification.overscroll < 0) {
+        _pinnedToBottom = false;
+      } else if (notification.overscroll > 0) {
+        _pinnedToBottom = true;
+      }
     }
     return false;
   }
 
   bool _onScrollMetricsNotification(ScrollMetricsNotification notification) {
     if (notification.depth != 0) return false;
-    if (!_pinnedToBottom) return false;
     final metrics = notification.metrics;
+    final prevMax = _lastMaxScrollExtent;
+    _lastMaxScrollExtent = metrics.maxScrollExtent;
+
+    // When a variable-height SliverList lays out its tail row after jumping to
+    // an estimated maxScrollExtent, maxScrollExtent can shrink dramatically
+    // while `pixels` stays stranded past the real bottom. That phantom
+    // overshoot eats upward wheel/trackpad deltas and traps the user at the
+    // bottom; clamp immediately whenever we are past maxScrollExtent and not
+    // in an active drag.
+    if (metrics.pixels > metrics.maxScrollExtent + 1.0 &&
+        (_pinnedToBottom ||
+            (_scrollController.hasClients &&
+                _scrollController.position.userScrollDirection ==
+                    ScrollDirection.idle))) {
+      _scheduleClampOvershoot();
+      return false;
+    }
+
+    if (!_pinnedToBottom) return false;
+    // Follow only genuine bottom growth (or initial layout), not upward lazy
+    // layout shifts of older off-screen messages.
+    final bottomGrew =
+        prevMax == null || metrics.maxScrollExtent > prevMax + 0.5;
+    if (!bottomGrew) return false;
     final distanceFromBottom = metrics.maxScrollExtent - metrics.pixels;
     if (distanceFromBottom > 1.0) {
       _scheduleJumpToBottom();
     }
     return false;
+  }
+
+  void _clampOvershootNow() {
+    if (!mounted || !_scrollController.hasClients) return;
+    final max = _scrollController.position.maxScrollExtent;
+    if (_scrollController.offset <= max + 1.0) return;
+    _programmaticScrollCount++;
+    try {
+      _scrollController.jumpTo(max);
+    } finally {
+      _programmaticScrollCount = math.max(0, _programmaticScrollCount - 1);
+    }
+  }
+
+  void _scheduleClampOvershoot() {
+    if (_clampScheduled) return;
+    _clampScheduled = true;
+    // ScrollMetricsNotification is dispatched during postFrameCallbacks, where
+    // addPostFrameCallback would wait for a future frame that may never be
+    // scheduled once generation settles. Run in a microtask right after the
+    // notification returns so `pixels` is clamped immediately.
+    scheduleMicrotask(() {
+      _clampScheduled = false;
+      _clampOvershootNow();
+    });
   }
 
   void _jumpToBottomNow() {
@@ -409,6 +494,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       _scrollScheduled = false;
       _jumpToBottomNow();
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   void _scrollToBottom({required bool smooth}) {
@@ -631,12 +717,15 @@ final class _TranscriptViewState extends State<TranscriptView> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  NotificationListener<ScrollMetricsNotification>(
-                    onNotification: _onScrollMetricsNotification,
-                    child: NotificationListener<ScrollNotification>(
-                      onNotification: _onScrollNotification,
-                      child: SelectionArea(
-                        child: CustomScrollView(
+                  Listener(
+                    onPointerSignal: _onPointerSignal,
+                    onPointerPanZoomUpdate: _onPointerPanZoomUpdate,
+                    child: NotificationListener<ScrollMetricsNotification>(
+                      onNotification: _onScrollMetricsNotification,
+                      child: NotificationListener<ScrollNotification>(
+                        onNotification: _onScrollNotification,
+                        child: SelectionArea(
+                          child: CustomScrollView(
                           controller: _scrollController,
                           center: _bottomAnchored ? _centerKey : null,
                           anchor: _bottomAnchored ? 1.0 : 0.0,
@@ -682,6 +771,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
                         ),
                       ),
                     ),
+                  ),
                   ),
                   if (widget.isSearchOpen)
                     Positioned(

@@ -846,11 +846,17 @@ final class ComputerUseToolMapper {
         args['format'] = 'data';
       }
     }
-    if (windowId != null && props.contains('window_id')) {
+    final hasExactWindowId = windowId != null && props.contains('window_id');
+    if (hasExactWindowId) {
       args['window_id'] = windowId;
     }
     final trimmed = windowTitle?.trim();
-    if (trimmed != null && trimmed.isNotEmpty) {
+    // Peekaboo's `image` tool accepts an exact `window_id` alone; omitting
+    // `app_target` when `window_id` is provided avoids localized-name
+    // mismatches on non-English macOS (e.g. "Finder" vs "访达").
+    final skipAppTarget =
+        hasExactWindowId && backendId == ComputerUseBackendId.peekaboo;
+    if (!skipAppTarget && trimmed != null && trimmed.isNotEmpty) {
       if (props.contains('app_target')) {
         args['app_target'] = trimmed;
       } else if (props.contains('windowTitle')) {

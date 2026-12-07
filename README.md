@@ -2,10 +2,10 @@
 
 A native, cross-platform desktop client for **ACP (Agent Client Protocol)** coding agents. Built in Flutter with a pure-Dart ACP protocol layer, WAL-mode SQLite persistence, and a calm Aerospace Flight-Manual UI.
 
-> **Status:** `v1.0.0-rc.4` (**M4 Personal v1.0** release candidate — `M4-A` through `M4-K` plus M4-J/M4-K Follow-Up PR A/B/C & macOS polish complete).
+> **Status:** `v1.0.0-rc.5` (**M4 Personal v1.0** release candidate — `M4-A` through `M4-K` plus M4-J/M4-K Follow-Up PR A/B/C & macOS polish complete).
 > See [docs/ROADMAP.md](docs/ROADMAP.md), [docs/plans/m4-roadmap-map.md](docs/plans/m4-roadmap-map.md), [docs/plans/m4-jk-hardening-and-followups.md](docs/plans/m4-jk-hardening-and-followups.md), and [CHANGELOG.md](CHANGELOG.md).
 
-## Highlights (`v1.0.0-rc.4`)
+## Highlights (`v1.0.0-rc.5`)
 
 - **Multi-provider ACP workbench:** First-class support for **Google Antigravity** (`agy acp`), **OpenAI Codex** (`@agentclientprotocol/codex-acp`), **Grok Build**, and any **Custom ACP** server, with per-provider session affinity, delta handoffs, universal Bypass permissions mode, and 1-click `Fork & Review`.
 - **Preview Plugin Hub & Unified Rich Markdown:** Inline `Review` + `Preview` tab (`re_editor` + `re_highlight` + `diff_view`, `gpt_markdown` + `mermaid_flutter` + HTML, `photo_zoom` + `flutter_svg` Lightbox), offset-preserving live Markdown composer with Focused Mode (`Ctrl+Shift+E`), and external editor presets.
