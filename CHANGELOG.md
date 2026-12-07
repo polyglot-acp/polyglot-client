@@ -2,6 +2,28 @@
 
 All notable changes to Polyglot are documented in this file.
 
+## [1.0.0-rc.2] — 2026-12-07
+
+Second **M4 Personal v1.0** release candidate completing all v1.0.x M4-J & M4-K follow-up hardening (**Follow-Up PR B** and **Follow-Up PR C**) plus self-hosted Web Chip domain aliases.
+
+### Added
+- **M4-J — Unified Multi-Tab Side-Panel Browser & Seamless Browser Use MCP (PR `#15`):**
+  - Added `ManagedCdpBrowserEngine` (`app/lib/infra/managed_cdp_browser.dart`) lazily launching the user's installed Chromium browser (Chrome, Edge, Brave, Chromium, Arc) in `--headless=new` with persistent `<appDataDir>/browser_profile` and loopback CDP, or attaching directly to a consented external CDP endpoint.
+  - Added the lazy inline multi-tab **`Browser`** tab inside `ContextPanel` (`app/lib/ui/features/browser/docked_browser_tab.dart`) with interactive `Page.startScreencast` viewport (auto-paused when hidden for `~0%` idle CPU/GPU), multi-tab strip, bookmarks/history URL autocomplete, mouse/keyboard/clipboard/IME forwarding, **Pop out**, and **Open in system browser**.
+  - Wired `@playwright/mcp` and `chrome-devtools-mcp` over ACP stdio directly onto Polyglot's shared loopback CDP endpoint (no standalone Chrome popups), expanded `PolyglotBrowserMcpServer` to 11 tools (adding `browser_tabs`), and reorganized `Settings → Browser` into 3 outcome-focused cards.
+- **M4-K — Pluggable 3-Preset CU `stdio` MCP Proxy & Control-Plane Hardening (PR `#14`, `#16`):**
+  - Added lazy `StdioMcpProxyBackend` (`app/lib/infra/cu_stdio_mcp_proxy.dart`) and 3 first-class built-in presets (`app/lib/infra/cu_backend_presets.dart`): **Terminator** (Windows UIA), **Peekaboo** (macOS `AXUIElement` + `ScreenCaptureKit`), and **CUA** (cross-platform Sandbox & Direct modes), alongside **Auto**, **Built-in Fallback**, and **Custom `stdio` MCP**, with idle shutdown and immediate `emergencyStop()` hard-kill.
+  - Hardened Polyglot's CU control plane (`PolyglotComputerUseMcpServer` + `ComputerUseService`) with foreground-window denylist enforcement across every action, wired approval gating, XPIA untrusted-text framing, inline MCP image screenshots, and expanded normalized tools (`cu_hotkey`, `cu_scroll`, `cu_focus_window`).
+  - Added universal **Bypass permissions** approval level in `SessionController` / composer, attached HTTP Computer Use & Browser MCP servers to Antigravity ACP, and reorganized `Settings → Computer Use` around user outcomes.
+- **Self-Hosted Domain Aliases for Built-in Web Chip Presets (PR `#17`):**
+  - Added Settings & 4-layer preset alias routing (inline chips + icons, site-native card themes, hot-path quick actions, and live API enrichment) allowing custom/enterprise domains (including ports and wildcards) to bind to built-in **GitLab**, **GitHub Enterprise**, **Bitbucket Server**, **Codeberg / Forgejo / Gitea**, and **Jira** presets.
+
+### Fixed
+- **Computer Use Overlay & Settings Stability (PR `#16`):** Held the active control overlay steadily across chained actions, improved fallback on Windows helper `errno 740`, deferred Settings `initState` refreshes to post-frame callbacks, and eliminated Settings highlight blinking and redundant root theme rebuilds.
+- **CDP Cookie Sync (PR `#15`):** Hardened `CdpBrowserBridge.fetchCookies()` to prefer browser-level `Storage.getCookies` across all tabs and origins.
+
+---
+
 ## [1.0.0-rc.1] — 2026-12-07
 
 First **M4 Personal v1.0** release candidate completing all M4 tracks (**M4-A** through **M4-K**), Follow-Up PR A Computer Use safety/elevation hardening, and native **Grok Build** ACP integration.
