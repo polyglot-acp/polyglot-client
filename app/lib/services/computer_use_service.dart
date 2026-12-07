@@ -993,6 +993,87 @@ final class ComputerUseService extends ChangeNotifier
     };
   }
 
+  static const Map<String, String> _windowsProcessAliases = <String, String>{
+    'edge': 'msedge',
+    'microsoft edge': 'msedge',
+    'chrome': 'chrome',
+    'google chrome': 'chrome',
+    'firefox': 'firefox',
+    'vscode': 'Code',
+    'vs code': 'Code',
+    'visual studio code': 'Code',
+    'explorer': 'explorer',
+    'file explorer': 'explorer',
+    'notepad': 'notepad',
+    'terminal': 'WindowsTerminal',
+    'windows terminal': 'WindowsTerminal',
+  };
+
+  /// Resolves the target OS process name when the caller specifies a window
+  /// title, app alias (e.g. "Microsoft Edge", "Bilibili"), or PID so Windows
+  /// backends like Terminator never fall back to `polyglot` (the foreground
+  /// host window) when inspecting or focusing another app.
+  Future<String?> _resolveTargetProcessName({
+    String? windowTitle,
+    String? processName,
+    int? pid,
+    DesktopWindowInfo? foreground,
+  }) async {
+    final explicitProc = processName?.trim();
+    if (explicitProc != null && explicitProc.isNotEmpty) {
+      return _windowsProcessAliases[explicitProc.toLowerCase()] ?? explicitProc;
+    }
+    final needle = windowTitle?.trim();
+    if ((needle == null || needle.isEmpty) && pid == null) {
+      return foreground?.processName;
+    }
+    final lowerNeedle = needle?.toLowerCase();
+    if (lowerNeedle != null) {
+      final aliased = _windowsProcessAliases[lowerNeedle];
+      if (aliased != null) return aliased;
+    }
+
+    DesktopWindowInfo? matchIn(List<DesktopWindowInfo> list) {
+      for (final w in list) {
+        if (pid != null && w.pid == pid) return w;
+        if (lowerNeedle != null &&
+            (w.processName.toLowerCase() == lowerNeedle ||
+                w.processName.toLowerCase().contains(lowerNeedle) ||
+                w.title.toLowerCase().contains(lowerNeedle))) {
+          return w;
+        }
+      }
+      return null;
+    }
+
+    final cachedHit = matchIn(_lastDiscoveredWindows);
+    if (cachedHit != null && cachedHit.processName.isNotEmpty) {
+      return cachedHit.processName;
+    }
+
+    if (foreground != null) {
+      final fgHit = matchIn(<DesktopWindowInfo>[foreground]);
+      if (fgHit != null && fgHit.processName.isNotEmpty) {
+        return fgHit.processName;
+      }
+    }
+
+    try {
+      final live = await _engine.listWindows(limit: 40);
+      if (live.isNotEmpty) {
+        _lastDiscoveredWindows = live
+            .where((w) => !isAppBlocked(w.processName) && !isAppBlocked(w.title))
+            .toList(growable: false);
+        final liveHit = matchIn(_lastDiscoveredWindows);
+        if (liveHit != null && liveHit.processName.isNotEmpty) {
+          return liveHit.processName;
+        }
+      }
+    } catch (_) {}
+
+    return needle;
+  }
+
   @override
   Future<Map<String, Object?>> mcpInspectUiTree({
     String? windowTitle,
@@ -1011,12 +1092,16 @@ final class ComputerUseService extends ChangeNotifier
     return _runWithActiveGuardrails(() async {
       final proxy = await _ensureExternalBackendProxy();
       if (proxy != null) {
+        final targetProcess = await _resolveTargetProcessName(
+          windowTitle: windowTitle,
+          foreground: policy.foreground,
+        );
         final mapped = ComputerUseToolMapper.mapInspectUiTree(
           backendId: _proxyLaunchSpec!.backendId,
           tools: proxy.discoveredTools,
           windowTitle: windowTitle,
           windowId: windowId,
-          processName: policy.foreground?.processName,
+          processName: targetProcess,
           cuaSandbox: _activeCuaSandbox,
         );
         if (mapped != null) {
@@ -1071,12 +1156,16 @@ final class ComputerUseService extends ChangeNotifier
     return _runWithActiveGuardrails(() async {
       final proxy = await _ensureExternalBackendProxy();
       if (proxy != null) {
+        final targetProcess = await _resolveTargetProcessName(
+          windowTitle: windowTitle,
+          foreground: policy.foreground,
+        );
         final mapped = ComputerUseToolMapper.mapScreenshot(
           backendId: _proxyLaunchSpec!.backendId,
           tools: proxy.discoveredTools,
           windowTitle: windowTitle,
           windowId: windowId,
-          processName: policy.foreground?.processName,
+          processName: targetProcess,
           cuaSandbox: _activeCuaSandbox,
         );
         if (mapped != null) {
@@ -1218,6 +1307,11 @@ final class ComputerUseService extends ChangeNotifier
             if (resp.ok) {
               if (x != null && y != null) {
                 _lastProgrammaticCursor = (x: x, y: y, at: DateTime.now());
+              } else {
+                // Element-based click moves the OS cursor to the target
+                // element's coordinates; clear stale pointer tracking so the
+                // next click never false-triggers physical mouse takeover.
+                _lastProgrammaticCursor = null;
               }
               final msg = 'Clicked $button at $targetDesc via ${_proxyLaunchSpec!.label}';
               _recordAudit('cu_click', msg, allowed: true);
@@ -1540,6 +1634,8 @@ final class ComputerUseService extends ChangeNotifier
           if (resp.ok) {
             if (x != null && y != null) {
               _lastProgrammaticCursor = (x: x, y: y, at: DateTime.now());
+            } else {
+              _lastProgrammaticCursor = null;
             }
             final msg =
                 'Scrolled ($deltaX, $deltaY) via ${_proxyLaunchSpec!.label}';
@@ -1601,17 +1697,23 @@ final class ComputerUseService extends ChangeNotifier
     return _runWithActiveGuardrails(() async {
       final proxy = await _ensureExternalBackendProxy();
       if (proxy != null) {
+        final targetProcess = await _resolveTargetProcessName(
+          windowTitle: windowTitle,
+          processName: processName,
+          pid: pid,
+        );
         final mapped = ComputerUseToolMapper.mapFocusWindow(
           backendId: _proxyLaunchSpec!.backendId,
           tools: proxy.discoveredTools,
           windowTitle: windowTitle,
-          processName: processName,
+          processName: targetProcess,
           pid: pid,
           cuaSandbox: _activeCuaSandbox,
         );
         if (mapped != null) {
           final resp = await proxy.callTool(mapped.toolName, mapped.arguments);
           if (resp.ok) {
+            _lastProgrammaticCursor = null;
             final msg =
                 'Focused window via ${_proxyLaunchSpec!.label} (${mapped.toolName})';
             _recordAudit('cu_focus_window', msg, allowed: true);
@@ -1717,6 +1819,12 @@ final class ComputerUseService extends ChangeNotifier
         };
       }
       final resp = await proxy.callTool(toolName, arguments);
+      if (resp.ok && !isReadOnly) {
+        // Direct backend actions (e.g. Terminator activate_element /
+        // click_element) can move the OS cursor; clear stale coordinates so
+        // subsequent cu_click calls never false-trigger user takeover.
+        _lastProgrammaticCursor = null;
+      }
       _recordAudit(
         'cu_backend_call',
         '${_proxyLaunchSpec!.label}::$toolName (${resp.ok ? 'ok' : 'error'})',

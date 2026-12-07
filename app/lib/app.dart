@@ -79,6 +79,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late ThemeData _lightTheme;
   late ThemeData _darkTheme;
   SemanticsHandle? _computerUseSemanticsHandle;
+  StreamSubscription<AgentStateEvent>? _cuEventBusSub;
 
   void _syncWebChipRegistry() {
     _webChipRegistry.syncFromSettings(_settingsService.settings);
@@ -157,8 +158,22 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       settingsService: _settingsService,
       paths: _paths,
       processRunner: _processRunner,
-      activeGuardHoldDuration: const Duration(seconds: 12),
+      // Hold steady across long multimodal reasoning gaps so the screen border
+      // does not blink off/on between steps; released immediately on turn end.
+      activeGuardHoldDuration: const Duration(seconds: 35),
     );
+    _cuEventBusSub = _eventBus.events.listen((event) {
+      if (event.state == AgentActivityState.done ||
+          event.state == AgentActivityState.idle ||
+          event.state == AgentActivityState.error) {
+        final anyBusy = _sessionManager.sessions.any(
+          (c) => c.state.isBusy,
+        );
+        if (!anyBusy) {
+          unawaited(_computerUseService.releaseActiveControl());
+        }
+      }
+    });
     _computerUseMcpServer = PolyglotComputerUseMcpServer(
       delegate: _computerUseService,
     );
@@ -309,6 +324,8 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     unawaited(_browserService.closeWindow());
     _webChipLiveService.dispose();
     _browserService.dispose();
+    unawaited(_cuEventBusSub?.cancel());
+    _cuEventBusSub = null;
     _computerUseService.dispose();
     unawaited(_eventBus.dispose());
     _agentRegistry.dispose();

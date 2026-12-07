@@ -2246,5 +2246,254 @@ void main() {
         });
       },
     );
+
+    test(
+      'Terminator preset disables intrusive action HUD & execution logs, fixes process/monitor mappings, filters non-GUI tools, and avoids false mouse-takeover pauses',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_cu_term_fix_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+
+        // 1. Terminator launch spec sets TERMINATOR_ACTION_OVERLAY=0 and
+        //    TERMINATOR_DISABLE_EXECUTION_LOGS=1.
+        final reg = ComputerUseBackendRegistry(
+          platformOverride: 'windows',
+          processRunner: _FakeProcessRunner(
+            (_, _) async =>
+                const CommandOutput(exitCode: 0, stdout: '', stderr: ''),
+            executables: const <String, String>{
+              'terminator-mcp-agent': r'C:\tools\terminator-mcp-agent.exe',
+            },
+          ),
+        );
+        final dets = await reg.detectAll();
+        final spec = reg.resolveLaunchSpec(
+          selected: ComputerUseBackendId.terminator,
+          detections: dets,
+        );
+        expect(spec?.environment['TERMINATOR_ACTION_OVERLAY'], '0');
+        expect(spec?.environment['TERMINATOR_DISABLE_EXECUTION_LOGS'], '1');
+
+        // 2. Terminator v0.24.28 schemas map cu_ui_tree, cu_screenshot, and
+        //    cu_click cleanly without overlay or disk-screenshot side effects.
+        const termV24Tools = <McpToolDescriptor>[
+          McpToolDescriptor(
+            name: 'get_window_tree',
+            inputSchema: <String, Object?>{
+              'required': <String>['process', 'include_tree_after_action'],
+              'properties': <String, Object?>{
+                'process': <String, Object?>{'type': 'string'},
+                'title': <String, Object?>{'type': 'string'},
+                'include_tree_after_action': <String, Object?>{'type': 'boolean'},
+                'include_window_screenshot': <String, Object?>{'type': 'boolean'},
+                'include_monitor_screenshots': <String, Object?>{'type': 'boolean'},
+                'show_overlay': <String, Object?>{'type': 'boolean'},
+              },
+            },
+          ),
+          McpToolDescriptor(
+            name: 'capture_screenshot',
+            inputSchema: <String, Object?>{
+              'required': <String>[
+                'process',
+                'verify_element_exists',
+                'verify_element_not_exists',
+                'include_tree_after_action',
+              ],
+              'properties': <String, Object?>{
+                'process': <String, Object?>{'type': 'string'},
+                'entire_monitor': <String, Object?>{'type': 'boolean'},
+                'max_dimension': <String, Object?>{'type': 'integer'},
+                'verify_element_exists': <String, Object?>{'type': 'string'},
+                'verify_element_not_exists': <String, Object?>{'type': 'string'},
+                'include_tree_after_action': <String, Object?>{'type': 'boolean'},
+              },
+            },
+          ),
+          McpToolDescriptor(
+            name: 'click_element',
+            inputSchema: <String, Object?>{
+              'required': <String>[
+                'verify_element_exists',
+                'verify_element_not_exists',
+                'highlight_before_action',
+                'ui_diff_before_after',
+              ],
+              'properties': <String, Object?>{
+                'process': <String, Object?>{'type': 'string'},
+                'x': <String, Object?>{'type': 'number'},
+                'y': <String, Object?>{'type': 'number'},
+                'restore_cursor': <String, Object?>{'type': 'boolean'},
+                'include_window_screenshot': <String, Object?>{'type': 'boolean'},
+                'include_monitor_screenshots': <String, Object?>{'type': 'boolean'},
+                'verify_element_exists': <String, Object?>{'type': 'string'},
+                'verify_element_not_exists': <String, Object?>{'type': 'string'},
+                'highlight_before_action': <String, Object?>{'type': 'boolean'},
+                'ui_diff_before_after': <String, Object?>{'type': 'boolean'},
+              },
+            },
+          ),
+        ];
+
+        final treeByProc = ComputerUseToolMapper.mapInspectUiTree(
+          backendId: ComputerUseBackendId.terminator,
+          tools: termV24Tools,
+          windowTitle: 'msedge.exe',
+          processName: 'msedge.exe',
+        );
+        expect(treeByProc?.arguments['process'], 'msedge');
+        expect(treeByProc?.arguments.containsKey('title'), isFalse);
+        expect(treeByProc?.arguments['show_overlay'], isFalse);
+        expect(treeByProc?.arguments['include_window_screenshot'], isFalse);
+
+        final fullDesktopShot = ComputerUseToolMapper.mapScreenshot(
+          backendId: ComputerUseBackendId.terminator,
+          tools: termV24Tools,
+          processName: 'polyglot',
+        );
+        expect(fullDesktopShot?.arguments['entire_monitor'], isTrue);
+        expect(fullDesktopShot?.arguments['max_dimension'], 1440);
+
+        final edgeShot = ComputerUseToolMapper.mapScreenshot(
+          backendId: ComputerUseBackendId.terminator,
+          tools: termV24Tools,
+          windowTitle: 'Bilibili',
+          processName: 'msedge.exe',
+        );
+        expect(edgeShot?.arguments['process'], 'msedge');
+        expect(edgeShot?.arguments.containsKey('entire_monitor'), isFalse);
+
+        final coordClick = ComputerUseToolMapper.mapClick(
+          backendId: ComputerUseBackendId.terminator,
+          tools: termV24Tools,
+          x: 160,
+          y: 21,
+          processName: 'msedge',
+        );
+        expect(coordClick?.arguments['restore_cursor'], isFalse);
+        expect(coordClick?.arguments['include_window_screenshot'], isFalse);
+        expect(coordClick?.arguments['include_monitor_screenshots'], isFalse);
+
+        // 3. Gateway filters non-GUI Terminator tools and resets stale cursor
+        //    tracking after backend-driven actions so follow-up clicks succeed.
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        await settingsService.setComputerUseEnabled(true);
+        await settingsService.setComputerUseRequireApproval(false);
+        await settingsService.setComputerUseBackend(
+          ComputerUseBackendId.terminator,
+        );
+
+        var cursorX = 160;
+        var cursorY = 21;
+        final runner = _FakeProcessRunner(
+          (exe, args) async {
+            final joined = args.join(' ');
+            if (joined.contains('PolyglotWinFg')) {
+              return CommandOutput(
+                exitCode: 0,
+                stdout: jsonEncode(const <String, Object?>{
+                  'title': 'Bilibili - Microsoft Edge',
+                  'processName': 'msedge',
+                  'pid': 888,
+                  'isElevated': false,
+                }),
+                stderr: '',
+              );
+            }
+            if (joined.contains('GetCursorPos') || joined.contains('--cursor')) {
+              return CommandOutput(
+                exitCode: 0,
+                stdout: '$cursorX,$cursorY',
+                stderr: '',
+              );
+            }
+            return const CommandOutput(exitCode: 0, stdout: '[]', stderr: '');
+          },
+          executables: const <String, String>{
+            'terminator-mcp-agent': r'C:\tools\terminator-mcp-agent.exe',
+          },
+          onStart: (exe, args) async => _FakeStdioMcpProcess(
+            serverName: 'terminator-mcp-agent',
+            tools: const <Map<String, Object?>>[
+              <String, Object?>{'name': 'get_window_tree'},
+              <String, Object?>{'name': 'click_element'},
+              <String, Object?>{'name': 'scroll_element'},
+              <String, Object?>{'name': 'activate_element'},
+              <String, Object?>{'name': 'run_command'},
+              <String, Object?>{'name': 'write_file'},
+              <String, Object?>{'name': 'grep_files'},
+              <String, Object?>{'name': 'ask_user'},
+            ],
+            onToolCall: (name, args) async {
+              if (name == 'activate_element' || name == 'scroll_element') {
+                // Simulate Terminator moving cursor far away during action.
+                cursorX = 950;
+                cursorY = 620;
+              }
+              return const <String, Object?>{
+                'content': <Map<String, Object?>>[
+                  <String, Object?>{'type': 'text', 'text': 'ok'},
+                ],
+              };
+            },
+          ),
+        );
+
+        final cuService = ComputerUseService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmp.path),
+          processRunner: runner,
+          engine: ComputerUseEngine(
+            processRunner: runner,
+            platformOverride: 'windows',
+            windowsHelperPathOverride: p.join(tmp.path, 'missing_helper.exe'),
+          ),
+          overlayBridge: _FakeOverlayBridge(),
+          killSwitchHotkeyBackend: _FakeGlobalHotkeyBackend(),
+          isMacOverride: false,
+        );
+        addTearDown(cuService.dispose);
+
+        final mcp = PolyglotComputerUseMcpServer(delegate: cuService);
+        await mcp.ensureStarted();
+        addTearDown(mcp.close);
+
+        final listResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': 'tools/list',
+          'params': <String, Object?>{},
+        });
+        final listedNames =
+            (((listResp['body']! as Map<String, Object?>)['result']!
+                        as Map<String, Object?>)['tools']!
+                    as List<Object?>)
+                .map((e) => (e! as Map<String, Object?>)['name']! as String)
+                .toList();
+        expect(listedNames, contains('cu_terminator_get_window_tree'));
+        expect(listedNames, contains('cu_terminator_activate_element'));
+        expect(listedNames, isNot(contains('cu_terminator_run_command')));
+        expect(listedNames, isNot(contains('cu_terminator_write_file')));
+        expect(listedNames, isNot(contains('cu_terminator_grep_files')));
+        expect(listedNames, isNot(contains('cu_terminator_ask_user')));
+
+        // 1st click sets _lastProgrammaticCursor = (160, 21)
+        final click1 = await cuService.mcpClick(x: 160, y: 21);
+        expect(click1['ok'], isTrue);
+        // Terminator backend action moves OS cursor to (950, 620)
+        final actRes = await cuService.mcpBackendCall(
+          toolName: 'activate_element',
+          arguments: const <String, Object?>{'process': 'msedge'},
+        );
+        expect(actRes['ok'], isTrue);
+        // Follow-up click MUST succeed (no false physical mouse takeover!)
+        final click2 = await cuService.mcpClick(x: 320, y: 21);
+        expect(click2['ok'], isTrue);
+        expect(cuService.runState, isNot(ComputerUseRunState.pausedByUser));
+      },
+    );
   });
 }

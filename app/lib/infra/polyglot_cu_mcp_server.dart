@@ -82,6 +82,22 @@ final class PolyglotComputerUseMcpServer {
   final Map<String, String> _exposedNativeToolMap = <String, String>{};
 
   static final RegExp _toolNameUnsafeRe = RegExp(r'[^a-zA-Z0-9_-]+');
+  static const Set<String> _excludedNativeTools = <String>{
+    // Filter out non-GUI shell/file/workflow tools bundled by Terminator so
+    // the Computer Use MCP server stays focused on desktop automation.
+    'run_command',
+    'write_file',
+    'read_file',
+    'edit_file',
+    'grep_files',
+    'glob_files',
+    'copy_content',
+    'ask_user',
+    'typecheck_workflow',
+    'execute_sequence',
+    'stop_execution',
+  };
+
   static const Set<String> _alwaysReadOnlyNativeTools = <String>{
     'permissions',
     'see',
@@ -275,6 +291,9 @@ final class PolyglotComputerUseMcpServer {
     final combined = <Map<String, Object?>>[...baseTools];
 
     for (final tool in discovered.tools) {
+      if (_excludedNativeTools.contains(tool.name.trim().toLowerCase())) {
+        continue;
+      }
       final toolSeg = _sanitizeToolSegment(tool.name);
       if (toolSeg.isEmpty) continue;
       final exposedName = '$prefix$toolSeg';

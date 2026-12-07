@@ -477,6 +477,24 @@ final class ComputerUseBackendRegistry {
     required ComputerUseBackendDetection detection,
     required CuaBackendConfig cuaConfig,
   }) {
+    if (id == ComputerUseBackendId.terminator) {
+      return ComputerUseLaunchSpec(
+        backendId: id,
+        label: detection.preset.name,
+        executable: detection.resolvedExecutable!,
+        arguments: detection.resolvedArguments,
+        environment: const <String, String>{
+          // Disable Terminator's intrusive center-screen "Pressing key" /
+          // "Clicking" action HUD overlay — Polyglot owns the click-through
+          // screen border & OS-global kill-switch indicator.
+          'TERMINATOR_ACTION_OVERLAY': '0',
+          // Stop Terminator from writing unsolicited _window.jpg files into
+          // %LOCALAPPDATA%\mediar\executions on every click/action.
+          'TERMINATOR_DISABLE_EXECUTION_LOGS': '1',
+        },
+      );
+    }
+
     if (id != ComputerUseBackendId.cua) {
       return ComputerUseLaunchSpec(
         backendId: id,
@@ -637,18 +655,36 @@ final class ComputerUseToolMapper {
     return type == 'integer' || type == 'number';
   }
 
+  static String? _normalizeTerminatorProcessName(String? raw) {
+    final trimmed = raw?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    final stripped = trimmed.replaceFirst(
+      RegExp(r'\.exe$', caseSensitive: false),
+      '',
+    );
+    return stripped.isEmpty ? null : stripped;
+  }
+
   /// Populates Terminator's required safety/verification defaults whenever the
-  /// discovered upstream tool schema explicitly requires them.
+  /// discovered upstream tool schema explicitly requires them, and suppresses
+  /// unsolicited Terminator screen overlays / per-action disk screenshots.
   static void _fillTerminatorRequiredDefaults(
     McpToolDescriptor tool,
     Map<String, Object?> args, {
     String? processName,
   }) {
     final req = _schemaRequired(tool);
+    final props = _schemaProps(tool);
     if (req.contains('process') && !args.containsKey('process')) {
-      args['process'] = (processName != null && processName.trim().isNotEmpty)
-          ? processName.trim()
-          : 'explorer';
+      args['process'] =
+          _normalizeTerminatorProcessName(processName) ?? 'explorer';
+    } else if (args['process'] is String) {
+      final normalized = _normalizeTerminatorProcessName(
+        args['process']! as String,
+      );
+      if (normalized != null) {
+        args['process'] = normalized;
+      }
     }
     if (req.contains('verify_element_exists')) {
       args.putIfAbsent('verify_element_exists', () => '');
@@ -656,7 +692,8 @@ final class ComputerUseToolMapper {
     if (req.contains('verify_element_not_exists')) {
       args.putIfAbsent('verify_element_not_exists', () => '');
     }
-    if (req.contains('highlight_before_action')) {
+    if (req.contains('highlight_before_action') ||
+        props.contains('highlight_before_action')) {
       args.putIfAbsent('highlight_before_action', () => false);
     }
     if (req.contains('ui_diff_before_after')) {
@@ -667,6 +704,15 @@ final class ComputerUseToolMapper {
     }
     if (req.contains('clear_before_typing')) {
       args.putIfAbsent('clear_before_typing', () => false);
+    }
+    if (props.contains('include_window_screenshot')) {
+      args.putIfAbsent('include_window_screenshot', () => false);
+    }
+    if (props.contains('include_monitor_screenshots')) {
+      args.putIfAbsent('include_monitor_screenshots', () => false);
+    }
+    if (props.contains('show_overlay')) {
+      args.putIfAbsent('show_overlay', () => false);
     }
   }
 
@@ -772,7 +818,28 @@ final class ComputerUseToolMapper {
       args['window_id'] = windowId;
     }
     final trimmed = windowTitle?.trim();
-    if (trimmed != null && trimmed.isNotEmpty) {
+    if (backendId == ComputerUseBackendId.terminator) {
+      final resolvedProc = _normalizeTerminatorProcessName(
+        processName ?? trimmed,
+      );
+      if (resolvedProc != null && props.contains('process')) {
+        args['process'] = resolvedProc;
+      }
+      if (trimmed != null && trimmed.isNotEmpty) {
+        final normalizedTrimmed = _normalizeTerminatorProcessName(trimmed);
+        final matchesProcessName =
+            resolvedProc != null &&
+            normalizedTrimmed != null &&
+            normalizedTrimmed.toLowerCase() == resolvedProc.toLowerCase();
+        // Only apply a `title` filter when the caller passed a real window
+        // title rather than the process name (e.g., passing "msedge" as title
+        // misses windows titled "Bilibili - Microsoft Edge").
+        if (props.contains('title') &&
+            (!props.contains('process') || !matchesProcessName)) {
+          args['title'] = trimmed;
+        }
+      }
+    } else if (trimmed != null && trimmed.isNotEmpty) {
       if (props.contains('windowTitle')) {
         args['windowTitle'] = trimmed;
       } else if (props.contains('title')) {
@@ -861,22 +928,44 @@ final class ComputerUseToolMapper {
       args['window_id'] = windowId;
     }
     final trimmed = windowTitle?.trim();
-    // Peekaboo's `image` tool accepts an exact `window_id` alone; omitting
-    // `app_target` when `window_id` is provided avoids localized-name
-    // mismatches on non-English macOS (e.g. "Finder" vs "访达").
-    final skipAppTarget =
-        hasExactWindowId && backendId == ComputerUseBackendId.peekaboo;
-    if (!skipAppTarget && trimmed != null && trimmed.isNotEmpty) {
-      if (props.contains('app_target')) {
-        args['app_target'] = trimmed;
-      } else if (props.contains('windowTitle')) {
-        args['windowTitle'] = trimmed;
-      } else if (props.contains('title')) {
-        args['title'] = trimmed;
-      } else if (props.contains('app')) {
-        args['app'] = trimmed;
+    if (backendId == ComputerUseBackendId.terminator) {
+      if (props.contains('max_dimension')) {
+        args['max_dimension'] = 1440;
+      }
+      final hasExplicitTarget =
+          (trimmed != null && trimmed.isNotEmpty) || windowId != null;
+      if (!hasExplicitTarget) {
+        // Capture the full monitor instead of silently screenshotting Polyglot
+        // when no specific target window was requested.
+        if (props.contains('entire_monitor')) {
+          args['entire_monitor'] = true;
+        }
       } else if (props.contains('process')) {
-        args['process'] = trimmed;
+        final resolvedProc = _normalizeTerminatorProcessName(
+          processName ?? trimmed,
+        );
+        if (resolvedProc != null) {
+          args['process'] = resolvedProc;
+        }
+      }
+    } else {
+      // Peekaboo's `image` tool accepts an exact `window_id` alone; omitting
+      // `app_target` when `window_id` is provided avoids localized-name
+      // mismatches on non-English macOS (e.g. "Finder" vs "访达").
+      final skipAppTarget =
+          hasExactWindowId && backendId == ComputerUseBackendId.peekaboo;
+      if (!skipAppTarget && trimmed != null && trimmed.isNotEmpty) {
+        if (props.contains('app_target')) {
+          args['app_target'] = trimmed;
+        } else if (props.contains('windowTitle')) {
+          args['windowTitle'] = trimmed;
+        } else if (props.contains('title')) {
+          args['title'] = trimmed;
+        } else if (props.contains('app')) {
+          args['app'] = trimmed;
+        } else if (props.contains('process')) {
+          args['process'] = trimmed;
+        }
       }
     }
     _fillTerminatorRequiredDefaults(
@@ -966,6 +1055,11 @@ final class ComputerUseToolMapper {
       } else {
         args['x'] = x;
         args['y'] = y;
+        if (backendId == ComputerUseBackendId.terminator &&
+            !hasElement &&
+            props.contains('restore_cursor')) {
+          args['restore_cursor'] = false;
+        }
       }
     }
     if (props.contains('click_type')) {
@@ -1247,33 +1341,50 @@ final class ComputerUseToolMapper {
     }
     final title = windowTitle?.trim();
     final proc = processName?.trim();
-    if (title != null && title.isNotEmpty) {
-      if (props.contains('windowTitle')) {
-        args['windowTitle'] = title;
-      } else if (props.contains('title')) {
-        args['title'] = title;
-      } else if (props.contains('app')) {
-        args['app'] = title;
-      } else if (props.contains('window_id')) {
-        if (_isNumericProp(tool, 'window_id')) {
-          final parsedId = int.tryParse(title);
-          if (parsedId != null) {
-            args['window_id'] = parsedId;
+    if (backendId == ComputerUseBackendId.terminator) {
+      final resolvedProc = _normalizeTerminatorProcessName(proc ?? title);
+      if (resolvedProc != null && props.contains('process')) {
+        args['process'] = resolvedProc;
+      }
+      if (props.contains('bring_to_front')) {
+        args['bring_to_front'] = true;
+      }
+      if (title != null && title.isNotEmpty) {
+        if (props.contains('windowTitle')) {
+          args['windowTitle'] = title;
+        } else if (props.contains('title')) {
+          args['title'] = title;
+        }
+      }
+    } else {
+      if (title != null && title.isNotEmpty) {
+        if (props.contains('windowTitle')) {
+          args['windowTitle'] = title;
+        } else if (props.contains('title')) {
+          args['title'] = title;
+        } else if (props.contains('app')) {
+          args['app'] = title;
+        } else if (props.contains('window_id')) {
+          if (_isNumericProp(tool, 'window_id')) {
+            final parsedId = int.tryParse(title);
+            if (parsedId != null) {
+              args['window_id'] = parsedId;
+            }
+          } else {
+            args['window_id'] = title;
           }
         } else {
-          args['window_id'] = title;
+          args['windowTitle'] = title;
         }
-      } else {
-        args['windowTitle'] = title;
       }
-    }
-    if (proc != null && proc.isNotEmpty) {
-      if (props.contains('process')) {
-        args['process'] = proc;
-      } else if (props.contains('processName')) {
-        args['processName'] = proc;
-      } else if (props.contains('app') && !args.containsKey('app')) {
-        args['app'] = proc;
+      if (proc != null && proc.isNotEmpty) {
+        if (props.contains('process')) {
+          args['process'] = proc;
+        } else if (props.contains('processName')) {
+          args['processName'] = proc;
+        } else if (props.contains('app') && !args.containsKey('app')) {
+          args['app'] = proc;
+        }
       }
     }
     if (pid != null && (props.isEmpty || props.contains('pid'))) {

@@ -73,12 +73,17 @@ final class BrowserViewportFrame {
     required this.deviceWidth,
     required this.deviceHeight,
     required this.revision,
+    this.isLossless = false,
   });
 
   final Uint8List bytes;
   final double deviceWidth;
   final double deviceHeight;
   final int revision;
+
+  /// `true` when this frame came from a lossless PNG snapshot (initial preview
+  /// or post-motion settle frame); `false` for live JPEG screencast frames.
+  final bool isLossless;
 }
 
 /// Unified cross-platform (Windows, macOS, Linux) managed Chromium CDP browser
@@ -107,13 +112,105 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     this.proxyConfigProvider,
     this.onLiveNavigation,
     this.onPageFinished,
-  }) : _importer = importer ?? ChromiumProfileImporter();
+    double? initialDeviceScaleFactor,
+    this.settleFrameDelay = const Duration(milliseconds: 280),
+  }) : _importer = importer ?? ChromiumProfileImporter(),
+       _deviceScaleFactor = resolveDefaultDeviceScaleFactor(
+         detectedDpr: initialDeviceScaleFactor,
+       );
 
   final String userDataDir;
   final int preferredPort;
   final ChromiumProfileImporter _importer;
   final CdpBrowserBridge cdpBridge;
   final BrowserProxyConfig Function()? proxyConfigProvider;
+
+  /// Idle debounce before capturing one lossless PNG settle frame after live
+  /// JPEG screencast motion stops. Set to `Duration.zero` to disable.
+  final Duration settleFrameDelay;
+
+  /// Resolves the initial display scale factor before headless Chromium spawns,
+  /// reading Flutter's primary view DPR when available so Windows 125%/150%/200%
+  /// displays never boot headless Chromium locked at 1×.
+  static double resolveDefaultDeviceScaleFactor({
+    double? detectedDpr,
+    bool? isMacOS,
+  }) {
+    var dpr = detectedDpr;
+    if (dpr == null) {
+      try {
+        final views = PlatformDispatcher.instance.views;
+        if (views.isNotEmpty) {
+          dpr = views.first.devicePixelRatio;
+        }
+      } catch (_) {}
+    }
+    if (dpr != null && dpr.isFinite && dpr >= 1.0) {
+      return dpr.clamp(1.0, 2.5);
+    }
+    return (isMacOS ?? Platform.isMacOS) ? 2.0 : 1.0;
+  }
+
+  /// Formats a Chromium `--force-device-scale-factor` value while preserving
+  /// fractional Windows DPI scales (`1.25`, `1.5`, `1.75`, `2`, `2.5`).
+  static String formatDeviceScaleFactor(double scaleFactor) {
+    final clamped = scaleFactor.clamp(1.0, 2.5);
+    final rounded = (clamped * 100).round() / 100.0;
+    if ((rounded - rounded.roundToDouble()).abs() < 0.005) {
+      return rounded.round().toString();
+    }
+    return rounded
+        .toStringAsFixed(2)
+        .replaceFirst(RegExp(r'0+$'), '')
+        .replaceFirst(RegExp(r'\.$'), '');
+  }
+
+  /// Builds CLI arguments for launching headless Chromium with exact HiDPI
+  /// scale and proxy configuration.
+  static List<String> buildLaunchArgs({
+    required int port,
+    required String userDataDir,
+    required int viewportWidth,
+    required int viewportHeight,
+    required double deviceScaleFactor,
+    BrowserProxyConfig proxyConfig = const BrowserProxyConfig(),
+  }) {
+    return <String>[
+      '--headless=new',
+      '--remote-debugging-port=$port',
+      '--user-data-dir=$userDataDir',
+      '--window-size=$viewportWidth,$viewportHeight',
+      '--force-device-scale-factor=${formatDeviceScaleFactor(deviceScaleFactor)}',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-sync',
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--disable-backgrounding-occluded-windows',
+      '--mute-audio',
+      ...buildProxyArgs(proxyConfig),
+      'about:blank',
+    ];
+  }
+
+  /// Builds canonical `Page.startScreencast` parameters (matching Chrome
+  /// DevTools `ScreencastView`: high-quality JPEG stream sized to exact
+  /// physical pixels for low latency and sharp HiDPI output).
+  static Map<String, Object?> buildScreencastParams({
+    required int viewportWidth,
+    required int viewportHeight,
+    required double deviceScaleFactor,
+    int quality = 90,
+  }) {
+    final dpr = deviceScaleFactor.clamp(1.0, 2.5);
+    return <String, Object?>{
+      'format': 'jpeg',
+      'quality': quality.clamp(50, 100),
+      'maxWidth': (viewportWidth * dpr).round().clamp(240, 3840),
+      'maxHeight': (viewportHeight * dpr).round().clamp(240, 2160),
+      'everyNthFrame': 1,
+    };
+  }
 
   /// Normalizes a proxy URL for Chromium's `--proxy-server` flag.
   ///
@@ -238,9 +335,15 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
   bool _screencastRunning = false;
   int _viewportWidth = 960;
   int _viewportHeight = 720;
-  double _deviceScaleFactor = Platform.isMacOS ? 2.0 : 1.0;
+  double _deviceScaleFactor;
   int _frameRevision = 0;
+  int _inputEpoch = 0;
+  bool _settleCaptureInFlight = false;
   Timer? _resizeDebounce;
+  Timer? _settleFrameTimer;
+
+  /// Current effective device scale factor configured on the virtual viewport.
+  double get deviceScaleFactor => _deviceScaleFactor;
 
   bool get isRunning => _endpointUrl != null && _browserWs != null;
   bool get isExternalAttached => _attachedExternal;
@@ -464,28 +567,19 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
 
     final proxyConfig =
         proxyConfigProvider?.call() ?? const BrowserProxyConfig();
-    final proxyArgs = buildProxyArgs(proxyConfig);
     final launchEnv = buildLaunchEnvironment(proxyConfig);
 
     try {
       final proc = await Process.start(
         exe,
-        <String>[
-          '--headless=new',
-          '--remote-debugging-port=$port',
-          '--user-data-dir=$userDataDir',
-          '--window-size=$_viewportWidth,$_viewportHeight',
-          '--force-device-scale-factor=${_deviceScaleFactor.toStringAsFixed(0)}',
-          '--no-first-run',
-          '--no-default-browser-check',
-          '--disable-sync',
-          '--disable-background-timer-throttling',
-          '--disable-renderer-backgrounding',
-          '--disable-backgrounding-occluded-windows',
-          '--mute-audio',
-          ...proxyArgs,
-          'about:blank',
-        ],
+        buildLaunchArgs(
+          port: port,
+          userDataDir: userDataDir,
+          viewportWidth: _viewportWidth,
+          viewportHeight: _viewportHeight,
+          deviceScaleFactor: _deviceScaleFactor,
+          proxyConfig: proxyConfig,
+        ),
         environment: launchEnv,
       );
       _managedProcess = proc;
@@ -1170,6 +1264,7 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
         deviceHeight: h > 0 ? h : _viewportHeight.toDouble(),
         revision: _frameRevision,
       );
+      _scheduleCrispSettleFrame();
     } catch (_) {}
   }
 
@@ -1252,7 +1347,7 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
   void setViewportSize(int width, int height, {double deviceScaleFactor = 1.0}) {
     final clampedW = width.clamp(240, 2560);
     final clampedH = height.clamp(240, 1800);
-    final clampedDpr = deviceScaleFactor.clamp(1.0, 2.0);
+    final clampedDpr = deviceScaleFactor.clamp(1.0, 2.5);
     if (clampedW == _viewportWidth &&
         clampedH == _viewportHeight &&
         (clampedDpr - _deviceScaleFactor).abs() < 0.05) {
@@ -1262,6 +1357,7 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     _viewportHeight = clampedH;
     _deviceScaleFactor = clampedDpr;
 
+    if (_pageWs == null) return;
     _resizeDebounce?.cancel();
     _resizeDebounce = Timer(const Duration(milliseconds: 120), () {
       if (_disposed || _pageWs == null) return;
@@ -1286,13 +1382,21 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
 
   Future<void> _startScreencastInternal() async {
     if (_pageWs == null || _disposed) return;
+    _settleFrameTimer?.cancel();
     try {
-      await _sendPageRpc('Page.startScreencast', <String, Object?>{
-        'format': 'png',
-        'maxWidth': (_viewportWidth * _deviceScaleFactor).round(),
-        'maxHeight': (_viewportHeight * _deviceScaleFactor).round(),
-        'everyNthFrame': 1,
-      });
+      if (_screencastRunning) {
+        try {
+          await _sendPageRpc('Page.stopScreencast', const <String, Object?>{});
+        } catch (_) {}
+      }
+      await _sendPageRpc(
+        'Page.startScreencast',
+        buildScreencastParams(
+          viewportWidth: _viewportWidth,
+          viewportHeight: _viewportHeight,
+          deviceScaleFactor: _deviceScaleFactor,
+        ),
+      );
       _screencastRunning = true;
       // Pull one immediate snapshot frame so static pages render right away
       // when switching tabs without waiting for the next compositor repaint.
@@ -1302,29 +1406,107 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     }
   }
 
-  Future<void> _captureInitialPreviewFrame() async {
-    if (_pageWs == null || _disposed || !_viewportVisible) return;
+  void _scheduleCrispSettleFrame() {
+    if (_disposed ||
+        !_viewportVisible ||
+        _pageWs == null ||
+        settleFrameDelay <= Duration.zero) {
+      return;
+    }
+    _settleFrameTimer?.cancel();
+    _settleFrameTimer = Timer(settleFrameDelay, () {
+      unawaited(_captureCrispSettleFrame());
+    });
+  }
+
+  Future<void> _captureCrispSettleFrame() async {
+    if (_disposed ||
+        !_viewportVisible ||
+        _pageWs == null ||
+        _settleCaptureInFlight) {
+      return;
+    }
+    final expectedRev = _frameRevision;
+    final expectedTab = _activeTabId;
+    final expectedInput = _inputEpoch;
+    _settleCaptureInFlight = true;
     try {
-      final res = await _sendPageRpc('Page.captureScreenshot', const {
-        'format': 'png',
-      });
+      final res = await _sendPageRpc(
+        'Page.captureScreenshot',
+        const <String, Object?>{'format': 'png'},
+        timeout: const Duration(seconds: 3),
+      );
+      if (_disposed ||
+          !_viewportVisible ||
+          _frameRevision != expectedRev ||
+          _activeTabId != expectedTab ||
+          _inputEpoch != expectedInput) {
+        return;
+      }
       final result = res['result'];
       final data = result is Map<String, Object?>
           ? result['data'] as String?
           : null;
-      if (data != null && data.isNotEmpty && !_disposed) {
+      if (data != null && data.isNotEmpty) {
+        final prevFrame = frameNotifier.value;
         _frameRevision += 1;
         frameNotifier.value = BrowserViewportFrame(
           bytes: base64Decode(data),
-          deviceWidth: _viewportWidth.toDouble(),
-          deviceHeight: _viewportHeight.toDouble(),
+          deviceWidth: _attachedExternal && prevFrame != null
+              ? prevFrame.deviceWidth
+              : _viewportWidth.toDouble(),
+          deviceHeight: _attachedExternal && prevFrame != null
+              ? prevFrame.deviceHeight
+              : _viewportHeight.toDouble(),
           revision: _frameRevision,
+          isLossless: true,
+        );
+      }
+    } catch (_) {
+    } finally {
+      _settleCaptureInFlight = false;
+    }
+  }
+
+  Future<void> _captureInitialPreviewFrame() async {
+    if (_pageWs == null || _disposed || !_viewportVisible) return;
+    final expectedRev = _frameRevision;
+    final expectedTab = _activeTabId;
+    try {
+      final res = await _sendPageRpc('Page.captureScreenshot', const {
+        'format': 'png',
+      });
+      if (_disposed ||
+          !_viewportVisible ||
+          _frameRevision != expectedRev ||
+          _activeTabId != expectedTab) {
+        return;
+      }
+      final result = res['result'];
+      final data = result is Map<String, Object?>
+          ? result['data'] as String?
+          : null;
+      if (data != null && data.isNotEmpty) {
+        final prevFrame = frameNotifier.value;
+        _frameRevision += 1;
+        frameNotifier.value = BrowserViewportFrame(
+          bytes: base64Decode(data),
+          deviceWidth: _attachedExternal && prevFrame != null
+              ? prevFrame.deviceWidth
+              : _viewportWidth.toDouble(),
+          deviceHeight: _attachedExternal && prevFrame != null
+              ? prevFrame.deviceHeight
+              : _viewportHeight.toDouble(),
+          revision: _frameRevision,
+          isLossless: true,
         );
       }
     } catch (_) {}
   }
 
   Future<void> _stopScreencastInternal() async {
+    _settleFrameTimer?.cancel();
+    _settleFrameTimer = null;
     if (_pageWs == null || !_screencastRunning) {
       _screencastRunning = false;
       return;
@@ -1495,20 +1677,28 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     double deltaX = 0,
     double deltaY = 0,
     int modifiers = 0,
+    bool fireAndForget = false,
   }) async {
     if (_pageWs == null) return;
+    _inputEpoch += 1;
+    _settleFrameTimer?.cancel();
+    final params = <String, Object?>{
+      'type': type,
+      'x': x,
+      'y': y,
+      'button': button,
+      'buttons': buttons,
+      if (clickCount > 0) 'clickCount': clickCount,
+      if (type == 'mouseWheel') 'deltaX': deltaX,
+      if (type == 'mouseWheel') 'deltaY': deltaY,
+      if (modifiers != 0) 'modifiers': modifiers,
+    };
+    if (fireAndForget) {
+      _sendPageFireAndForget('Input.dispatchMouseEvent', params);
+      return;
+    }
     try {
-      await _sendPageRpc('Input.dispatchMouseEvent', <String, Object?>{
-        'type': type,
-        'x': x,
-        'y': y,
-        'button': button,
-        'buttons': buttons,
-        if (clickCount > 0) 'clickCount': clickCount,
-        if (type == 'mouseWheel') 'deltaX': deltaX,
-        if (type == 'mouseWheel') 'deltaY': deltaY,
-        if (modifiers != 0) 'modifiers': modifiers,
-      });
+      await _sendPageRpc('Input.dispatchMouseEvent', params);
     } catch (_) {}
   }
 
@@ -1522,6 +1712,8 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     List<String>? commands,
   }) async {
     if (_pageWs == null) return;
+    _inputEpoch += 1;
+    _settleFrameTimer?.cancel();
     try {
       await _sendPageRpc('Input.dispatchKeyEvent', <String, Object?>{
         'type': type,
@@ -1539,6 +1731,8 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
 
   Future<void> insertText(String text) async {
     if (_pageWs == null || text.isEmpty) return;
+    _inputEpoch += 1;
+    _settleFrameTimer?.cancel();
     try {
       await _sendPageRpc('Input.insertText', <String, Object?>{'text': text});
     } catch (_) {}
@@ -1598,6 +1792,9 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
   }
 
   Future<void> _detachPageSocket() async {
+    _settleFrameTimer?.cancel();
+    _settleFrameTimer = null;
+    _settleCaptureInFlight = false;
     _screencastRunning = false;
     _attachedPageTabId = null;
     for (final c in _pagePending.values) {
@@ -1650,6 +1847,9 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
   Future<void> stop() async {
     _resizeDebounce?.cancel();
     _resizeDebounce = null;
+    _settleFrameTimer?.cancel();
+    _settleFrameTimer = null;
+    _settleCaptureInFlight = false;
     await _disconnectSocketsOnly();
     final proc = _managedProcess;
     _managedProcess = null;

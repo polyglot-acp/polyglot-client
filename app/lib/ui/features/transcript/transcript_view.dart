@@ -724,8 +724,14 @@ final class _TranscriptViewState extends State<TranscriptView> {
                       onNotification: _onScrollMetricsNotification,
                       child: NotificationListener<ScrollNotification>(
                         onNotification: _onScrollNotification,
-                        child: SelectionArea(
-                          child: CustomScrollView(
+                        // NOTE: Never wrap the outer CustomScrollView /
+                        // SliverList.builder in a single SelectionArea
+                        // (flutter/flutter#143678): rapid streaming & sliver
+                        // recycling triggers `!debugNeedsLayout` in
+                        // `_flushAdditions` and permanently corrupts the
+                        // registrar. Selection is scoped per settled message
+                        // block instead.
+                        child: CustomScrollView(
                           controller: _scrollController,
                           center: _bottomAnchored ? _centerKey : null,
                           anchor: _bottomAnchored ? 1.0 : 0.0,
@@ -771,7 +777,6 @@ final class _TranscriptViewState extends State<TranscriptView> {
                         ),
                       ),
                     ),
-                  ),
                   ),
                   if (widget.isSearchOpen)
                     Positioned(
@@ -1511,7 +1516,7 @@ final class _MemoizedMarkdownBodyState extends State<_MemoizedMarkdownBody> {
     return _cachedChild = PolyglotMarkdownView(
       data: widget.data,
       isStreaming: false,
-      selectable: false,
+      selectable: true,
       workspacePath: widget.workspacePath,
       onOpenFileLink: widget.onOpenFileLink,
       onOpenImage: widget.onOpenImage,
@@ -2202,7 +2207,7 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                     if (goalTask != null)
                       PolyglotMarkdownView(
                         data: goalTask.isNotEmpty ? goalTask : '/goal',
-                        selectable: false,
+                        selectable: true,
                         workspacePath: widget.workspacePath,
                         onOpenFileLink: widget.onOpenFileLink,
                         onOpenImage: _handleOpenMarkdownImage,
@@ -2210,7 +2215,7 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                     else
                       PolyglotMarkdownView(
                         data: entry.text,
-                        selectable: false,
+                        selectable: true,
                         workspacePath: widget.workspacePath,
                         onOpenFileLink: widget.onOpenFileLink,
                         onOpenImage: _handleOpenMarkdownImage,
@@ -2400,7 +2405,7 @@ final class _ThoughtRowState extends State<_ThoughtRow> {
                       ),
                     ),
                   ),
-                  child: Text(
+                  child: SelectableText(
                     widget.entry.text.trim(),
                     style: PolyglotTypography.body(colors.textMuted, size: 12.5),
                   ),
@@ -2603,7 +2608,7 @@ final class _ErrorBannerState extends State<_ErrorBanner> {
             ],
           ),
           const SizedBox(height: 6),
-          Text(
+          SelectableText(
             widget.error.message,
             style: PolyglotTypography.body(colors.textSecondary, size: 12.5),
           ),

@@ -823,5 +823,332 @@ void main() {
         expect(cookies.first.source, 'cdp');
       },
     );
+
+    test(
+      'ManagedCdpBrowserEngine preserves fractional Windows HiDPI scale in launch args & JPEG screencast params',
+      () {
+        expect(ManagedCdpBrowserEngine.formatDeviceScaleFactor(1.0), '1');
+        expect(ManagedCdpBrowserEngine.formatDeviceScaleFactor(1.25), '1.25');
+        expect(ManagedCdpBrowserEngine.formatDeviceScaleFactor(1.5), '1.5');
+        expect(ManagedCdpBrowserEngine.formatDeviceScaleFactor(1.75), '1.75');
+        expect(ManagedCdpBrowserEngine.formatDeviceScaleFactor(2.0), '2');
+        expect(ManagedCdpBrowserEngine.formatDeviceScaleFactor(2.5), '2.5');
+        expect(ManagedCdpBrowserEngine.formatDeviceScaleFactor(4.0), '2.5');
+
+        expect(
+          ManagedCdpBrowserEngine.resolveDefaultDeviceScaleFactor(
+            detectedDpr: 1.5,
+            isMacOS: false,
+          ),
+          1.5,
+        );
+        expect(
+          ManagedCdpBrowserEngine.resolveDefaultDeviceScaleFactor(
+            detectedDpr: 1.25,
+            isMacOS: false,
+          ),
+          1.25,
+        );
+
+        final launchArgs = ManagedCdpBrowserEngine.buildLaunchArgs(
+          port: 9223,
+          userDataDir: '/tmp/polyglot-browser',
+          viewportWidth: 900,
+          viewportHeight: 600,
+          deviceScaleFactor: 1.5,
+        );
+        expect(launchArgs, contains('--headless=new'));
+        expect(launchArgs, contains('--window-size=900,600'));
+        expect(launchArgs, contains('--force-device-scale-factor=1.5'));
+
+        final screencast = ManagedCdpBrowserEngine.buildScreencastParams(
+          viewportWidth: 900,
+          viewportHeight: 600,
+          deviceScaleFactor: 1.5,
+        );
+        expect(screencast['format'], 'jpeg');
+        expect(screencast['quality'], 90);
+        expect(screencast['maxWidth'], 1350);
+        expect(screencast['maxHeight'], 900);
+        expect(screencast['everyNthFrame'], 1);
+      },
+    );
+
+    test(
+      'ManagedCdpBrowserEngine streams JPEG, upgrades to crisp PNG settle frame on idle, and supports fire-and-forget input',
+      () async {
+        final prevOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        final cdpServer = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        final tmp = Directory.systemTemp.createTempSync('pg_cdp_settle_');
+        addTearDown(() async {
+          HttpOverrides.global = prevOverrides;
+          await cdpServer.close(force: true);
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+
+        Map<String, Object?>? lastScreencastParams;
+        final dispatchedMouseEvents = <Map<String, Object?>>[];
+        var screenshotRequests = 0;
+        const fakeJpeg = <int>[0xFF, 0xD8, 0xFF, 0xD9];
+        const fakePng = <int>[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+
+        cdpServer.listen((HttpRequest req) async {
+          if (req.uri.path == '/json/version') {
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(
+              jsonEncode({
+                'Browser': 'Edg/158.0.0.0',
+                'webSocketDebuggerUrl':
+                    'ws://127.0.0.1:${cdpServer.port}/devtools/browser/main',
+              }),
+            );
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/json/list') {
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(
+              jsonEncode([
+                {
+                  'id': 'tab-1',
+                  'type': 'page',
+                  'title': 'GitHub',
+                  'url': 'https://github.com',
+                  'webSocketDebuggerUrl':
+                      'ws://127.0.0.1:${cdpServer.port}/devtools/page/tab-1',
+                },
+              ]),
+            );
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/devtools/browser/main' &&
+              WebSocketTransformer.isUpgradeRequest(req)) {
+            final ws = await WebSocketTransformer.upgrade(req);
+            ws.listen((dynamic raw) {
+              final msg = jsonDecode(raw as String) as Map<String, Object?>;
+              ws.add(
+                jsonEncode({
+                  'id': msg['id'],
+                  'result': const <String, Object?>{},
+                }),
+              );
+            });
+            return;
+          }
+          if (req.uri.path == '/devtools/page/tab-1' &&
+              WebSocketTransformer.isUpgradeRequest(req)) {
+            final ws = await WebSocketTransformer.upgrade(req);
+            ws.listen((dynamic raw) {
+              final msg = jsonDecode(raw as String) as Map<String, Object?>;
+              final method = msg['method']! as String;
+              final params =
+                  (msg['params'] as Map<String, Object?>?) ??
+                  const <String, Object?>{};
+              if (method == 'Input.dispatchMouseEvent') {
+                dispatchedMouseEvents.add(params);
+                // Intentionally do NOT send a JSON-RPC reply to verify
+                // fireAndForget returns immediately without timing out.
+                return;
+              }
+              if (method == 'Page.startScreencast') {
+                lastScreencastParams = params;
+                ws.add(
+                  jsonEncode({
+                    'id': msg['id'],
+                    'result': const <String, Object?>{},
+                  }),
+                );
+                ws.add(
+                  jsonEncode({
+                    'method': 'Page.screencastFrame',
+                    'params': {
+                      'data': base64Encode(fakeJpeg),
+                      'sessionId': 7,
+                      'metadata': {'deviceWidth': 900, 'deviceHeight': 600},
+                    },
+                  }),
+                );
+                return;
+              }
+              if (method == 'Page.captureScreenshot') {
+                screenshotRequests += 1;
+                // First call is _captureInitialPreviewFrame (leave empty so
+                // the live JPEG frame is tested cleanly); second call is the
+                // idle settle PNG upgrade.
+                final payload = screenshotRequests >= 2
+                    ? <String, Object?>{'data': base64Encode(fakePng)}
+                    : const <String, Object?>{};
+                ws.add(jsonEncode({'id': msg['id'], 'result': payload}));
+                return;
+              }
+              ws.add(
+                jsonEncode({
+                  'id': msg['id'],
+                  'result': const <String, Object?>{},
+                }),
+              );
+            });
+            return;
+          }
+          req.response.statusCode = 404;
+          await req.response.close();
+        });
+
+        final engine = ManagedCdpBrowserEngine(
+          userDataDir: p.join(tmp.path, 'profile'),
+          initialDeviceScaleFactor: 1.5,
+          settleFrameDelay: const Duration(milliseconds: 60),
+        );
+        addTearDown(() async => engine.dispose());
+
+        engine.setViewportSize(900, 600, deviceScaleFactor: 1.5);
+        engine.setViewportVisible(true);
+        await engine.ensureRunning(
+          externalEndpointUrl: 'http://127.0.0.1:${cdpServer.port}',
+        );
+
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        expect(lastScreencastParams?['format'], 'jpeg');
+        expect(lastScreencastParams?['quality'], 90);
+        expect(lastScreencastParams?['maxWidth'], 1350);
+        expect(lastScreencastParams?['maxHeight'], 900);
+        expect(engine.frameNotifier.value?.bytes, fakeJpeg);
+        expect(engine.frameNotifier.value?.isLossless, isFalse);
+
+        // After idle settle debounce, engine upgrades frame to lossless PNG.
+        await Future<void>.delayed(const Duration(milliseconds: 110));
+        expect(engine.frameNotifier.value?.bytes, fakePng);
+        expect(engine.frameNotifier.value?.isLossless, isTrue);
+        expect(engine.frameNotifier.value?.deviceWidth, 900);
+
+        // Fire-and-forget mouse move returns immediately even without RPC ack.
+        await engine.dispatchMouseEvent(
+          type: 'mouseMoved',
+          x: 240,
+          y: 180,
+          fireAndForget: true,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(dispatchedMouseEvents, hasLength(1));
+        expect(dispatchedMouseEvents.first['type'], 'mouseMoved');
+        expect(dispatchedMouseEvents.first['x'], 240);
+      },
+    );
+
+    test(
+      'CdpInputCoalescer collapses high-frequency moves and sums wheel deltas over 16ms windows',
+      () async {
+        final moves = <(double x, double y)>[];
+        final wheels = <(double dx, double dy)>[];
+
+        final coalescer = CdpInputCoalescer(
+          interval: const Duration(milliseconds: 20),
+          onDispatchMove: ({
+            required double x,
+            required double y,
+            required String button,
+            required int buttons,
+            required int modifiers,
+          }) {
+            moves.add((x, y));
+          },
+          onDispatchWheel: ({
+            required double x,
+            required double y,
+            required double deltaX,
+            required double deltaY,
+            required int modifiers,
+          }) {
+            wheels.add((deltaX, deltaY));
+          },
+        );
+        addTearDown(coalescer.dispose);
+
+        // 20 rapid moves -> immediate leading edge + single trailing latest pos
+        for (var i = 0; i < 20; i++) {
+          coalescer.scheduleMove(x: i * 10.0, y: i * 5.0);
+        }
+        expect(moves, [(0.0, 0.0)]);
+        await Future<void>.delayed(const Duration(milliseconds: 35));
+        expect(moves, [(0.0, 0.0), (190.0, 95.0)]);
+
+        // flushMoveNow delivers latest move synchronously before click
+        coalescer.scheduleMove(x: 300, y: 100);
+        coalescer.scheduleMove(x: 315, y: 112);
+        coalescer.flushMoveNow();
+        expect(moves.last, (315.0, 112.0));
+
+        // 5 rapid wheel ticks -> leading tick immediately + summed remaining 4
+        for (var i = 0; i < 5; i++) {
+          coalescer.scheduleWheel(x: 100, y: 100, deltaX: 2.0, deltaY: 30.0);
+        }
+        expect(wheels, [(2.0, 30.0)]);
+        await Future<void>.delayed(const Duration(milliseconds: 35));
+        expect(wheels, [(2.0, 30.0), (8.0, 120.0)]);
+      },
+    );
+
+    testWidgets(
+      'DockedBrowserTab syncs display DPR into ManagedCdpBrowserEngine before launch on Start Page',
+      (tester) async {
+        final tmp = Directory.systemTemp.createTempSync('pg_docked_dpr_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+
+        final settings = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        final engine = ManagedCdpBrowserEngine(
+          userDataDir: p.join(tmp.path, 'browser_profile'),
+          initialDeviceScaleFactor: 1.0,
+        );
+        final browserService = BuiltInBrowserService(
+          settingsService: settings,
+          paths: AppPaths(appDataDir: tmp.path),
+          cdpEngine: engine,
+        );
+        addTearDown(browserService.dispose);
+
+        tester.view.devicePixelRatio = 1.5;
+        tester.view.physicalSize = const Size(1140, 930);
+        addTearDown(() {
+          tester.view.resetDevicePixelRatio();
+          tester.view.resetPhysicalSize();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('en'),
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'supernova',
+            ),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SizedBox(
+                width: 760,
+                height: 620,
+                child: DockedBrowserTab(
+                  browserService: browserService,
+                  settingsService: settings,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Even before navigating away from the Start Page, the engine already
+        // captured the host display's 1.5x HiDPI scale factor.
+        expect(engine.deviceScaleFactor, 1.5);
+      },
+    );
   });
 }

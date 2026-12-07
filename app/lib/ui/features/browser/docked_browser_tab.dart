@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -173,6 +174,17 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
 
   Future<bool> _ensureEngineStarted() async {
     if (_engine.isRunning) return true;
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context);
+    if (dpr != null && dpr >= 1.0) {
+      final box = context.findRenderObject() as RenderBox?;
+      if (box != null && box.hasSize && box.size.width >= 100) {
+        _engine.setViewportSize(
+          box.size.width.round(),
+          (box.size.height - 76).clamp(240, 1800).round(),
+          deviceScaleFactor: dpr,
+        );
+      }
+    }
     if (mounted) setState(() => _startingEngine = true);
     try {
       final settings = widget.settingsService.settings;
@@ -459,68 +471,83 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
 
             // 3. Viewport + Start Page + URL autocomplete overlay
             Expanded(
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  if (!settings.builtInBrowserEnabled)
-                    _buildDisabledState(colors)
-                  else if (_engine.lastError != null && !_engine.isRunning)
-                    _buildEngineErrorState(colors, _engine.lastError!)
-                  else if (!hasLivePage && !_startingEngine)
-                    _buildStartPage(colors)
-                  else
-                    _LiveCdpViewport(
-                      engine: _engine,
-                      isStarting: _startingEngine,
-                      currentUrl: currentUrl,
-                      onPopOut: () => unawaited(_popOutCurrentPage()),
-                    ),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final viewportSize = constraints.biggest;
+                  final dpr = MediaQuery.devicePixelRatioOf(context);
+                  if (viewportSize.width >= 100 && viewportSize.height >= 100) {
+                    // Sync viewport size & display DPR even while the Start Page
+                    // is visible so headless Chromium boots at exact HiDPI scale.
+                    _engine.setViewportSize(
+                      viewportSize.width.round(),
+                      viewportSize.height.round(),
+                      deviceScaleFactor: dpr,
+                    );
+                  }
+                  return Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (!settings.builtInBrowserEnabled)
+                        _buildDisabledState(colors)
+                      else if (_engine.lastError != null && !_engine.isRunning)
+                        _buildEngineErrorState(colors, _engine.lastError!)
+                      else if (!hasLivePage && !_startingEngine)
+                        _buildStartPage(colors)
+                      else
+                        _LiveCdpViewport(
+                          engine: _engine,
+                          isStarting: _startingEngine,
+                          currentUrl: currentUrl,
+                          onPopOut: () => unawaited(_popOutCurrentPage()),
+                        ),
 
-                  // Consented Bookmarks & History autocomplete overlay
-                  if (suggestions.isNotEmpty)
-                    Positioned(
-                      left: 10,
-                      right: 10,
-                      top: 6,
-                      child: Material(
-                        color: Colors.transparent,
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: colors.bgElevated,
-                            borderRadius: BorderRadius.circular(9),
-                            border: Border.all(color: colors.borderStrong),
-                          ),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              for (var i = 0; i < suggestions.length; i++) ...[
-                                if (i > 0)
-                                  Divider(
-                                    height: 1,
-                                    thickness: 1,
-                                    color: colors.borderSubtle.withValues(
-                                      alpha: 0.4,
+                      // Consented Bookmarks & History autocomplete overlay
+                      if (suggestions.isNotEmpty)
+                        Positioned(
+                          left: 10,
+                          right: 10,
+                          top: 6,
+                          child: Material(
+                            color: Colors.transparent,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: colors.bgElevated,
+                                borderRadius: BorderRadius.circular(9),
+                                border: Border.all(color: colors.borderStrong),
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  for (var i = 0; i < suggestions.length; i++) ...[
+                                    if (i > 0)
+                                      Divider(
+                                        height: 1,
+                                        thickness: 1,
+                                        color: colors.borderSubtle.withValues(
+                                          alpha: 0.4,
+                                        ),
+                                      ),
+                                    _AutocompleteRow(
+                                      entry: suggestions[i],
+                                      onTap: () {
+                                        final targetUrl =
+                                            (suggestions[i]['url'] as String?) ??
+                                            '';
+                                        _urlFocusNode.unfocus();
+                                        if (targetUrl.isNotEmpty) {
+                                          unawaited(_navigateActiveTab(targetUrl));
+                                        }
+                                      },
                                     ),
-                                  ),
-                                _AutocompleteRow(
-                                  entry: suggestions[i],
-                                  onTap: () {
-                                    final targetUrl =
-                                        (suggestions[i]['url'] as String?) ??
-                                        '';
-                                    _urlFocusNode.unfocus();
-                                    if (targetUrl.isNotEmpty) {
-                                      unawaited(_navigateActiveTab(targetUrl));
-                                    }
-                                  },
-                                ),
-                              ],
-                            ],
+                                  ],
+                                ],
+                              ),
+                            ),
                           ),
                         ),
-                      ),
-                    ),
-                ],
+                    ],
+                  );
+                },
               ),
             ),
           ],
@@ -982,8 +1009,161 @@ final class _BrowserTabChipState extends State<_BrowserTabChip> {
   }
 }
 
-/// Interactive live CDP viewport rendering `Page.startScreencast` frames and
-/// forwarding mouse, wheel, keyboard, clipboard, and OS IME input cleanly.
+/// Leading+trailing 60 Hz coalescer for high-frequency CDP pointer move and
+/// mouse wheel events so hovering and trackpad scrolling never flood the CDP
+/// WebSocket or allocate per-pixel RPC timers.
+final class CdpInputCoalescer {
+  CdpInputCoalescer({
+    required this.onDispatchMove,
+    required this.onDispatchWheel,
+    this.interval = const Duration(milliseconds: 16),
+  });
+
+  final void Function({
+    required double x,
+    required double y,
+    required String button,
+    required int buttons,
+    required int modifiers,
+  })
+  onDispatchMove;
+
+  final void Function({
+    required double x,
+    required double y,
+    required double deltaX,
+    required double deltaY,
+    required int modifiers,
+  })
+  onDispatchWheel;
+
+  final Duration interval;
+
+  Timer? _moveTimer;
+  ({double x, double y, String button, int buttons, int modifiers})?
+  _pendingMove;
+
+  Timer? _wheelTimer;
+  ({double x, double y, double deltaX, double deltaY, int modifiers})?
+  _pendingWheel;
+
+  void scheduleMove({
+    required double x,
+    required double y,
+    String button = 'none',
+    int buttons = 0,
+    int modifiers = 0,
+  }) {
+    if (_moveTimer == null) {
+      onDispatchMove(
+        x: x,
+        y: y,
+        button: button,
+        buttons: buttons,
+        modifiers: modifiers,
+      );
+      _moveTimer = Timer(interval, _onMoveCooldownEnd);
+    } else {
+      _pendingMove = (
+        x: x,
+        y: y,
+        button: button,
+        buttons: buttons,
+        modifiers: modifiers,
+      );
+    }
+  }
+
+  void _onMoveCooldownEnd() {
+    _moveTimer = null;
+    final pending = _pendingMove;
+    _pendingMove = null;
+    if (pending != null) {
+      onDispatchMove(
+        x: pending.x,
+        y: pending.y,
+        button: pending.button,
+        buttons: pending.buttons,
+        modifiers: pending.modifiers,
+      );
+      _moveTimer = Timer(interval, _onMoveCooldownEnd);
+    }
+  }
+
+  /// Flushes any queued pointer move immediately (e.g. before click/release).
+  void flushMoveNow() {
+    _moveTimer?.cancel();
+    _moveTimer = null;
+    final pending = _pendingMove;
+    _pendingMove = null;
+    if (pending != null) {
+      onDispatchMove(
+        x: pending.x,
+        y: pending.y,
+        button: pending.button,
+        buttons: pending.buttons,
+        modifiers: pending.modifiers,
+      );
+    }
+  }
+
+  void scheduleWheel({
+    required double x,
+    required double y,
+    required double deltaX,
+    required double deltaY,
+    int modifiers = 0,
+  }) {
+    if (_wheelTimer == null) {
+      onDispatchWheel(
+        x: x,
+        y: y,
+        deltaX: deltaX,
+        deltaY: deltaY,
+        modifiers: modifiers,
+      );
+      _wheelTimer = Timer(interval, _onWheelCooldownEnd);
+    } else {
+      final prev = _pendingWheel;
+      _pendingWheel = (
+        x: x,
+        y: y,
+        deltaX: (prev?.deltaX ?? 0) + deltaX,
+        deltaY: (prev?.deltaY ?? 0) + deltaY,
+        modifiers: modifiers,
+      );
+    }
+  }
+
+  void _onWheelCooldownEnd() {
+    _wheelTimer = null;
+    final pending = _pendingWheel;
+    _pendingWheel = null;
+    if (pending != null) {
+      onDispatchWheel(
+        x: pending.x,
+        y: pending.y,
+        deltaX: pending.deltaX,
+        deltaY: pending.deltaY,
+        modifiers: pending.modifiers,
+      );
+      _wheelTimer = Timer(interval, _onWheelCooldownEnd);
+    }
+  }
+
+  void dispose() {
+    _moveTimer?.cancel();
+    _moveTimer = null;
+    _pendingMove = null;
+    _wheelTimer?.cancel();
+    _wheelTimer = null;
+    _pendingWheel = null;
+  }
+}
+
+/// Interactive live CDP viewport rendering `Page.startScreencast` frames via a
+/// single-flight off-UI-thread `ui.Image` decoder (`RawImage`) and forwarding
+/// coalesced mouse, wheel, keyboard, clipboard, and OS IME input cleanly.
 final class _LiveCdpViewport extends StatefulWidget {
   const _LiveCdpViewport({
     required this.engine,
@@ -1010,19 +1190,174 @@ final class _LiveCdpViewportState extends State<_LiveCdpViewport>
   DateTime? _lastClickTime;
   Offset? _lastClickPos;
   int _clickStreak = 0;
+  String _pressedButton = 'left';
+
+  BrowserViewportFrame? _latestFrame;
+  ui.Image? _decodedImage;
+  BrowserViewportFrame? _pendingDecodeFrame;
+  bool _decoding = false;
+  int _lastQueuedRevision = -1;
+  final List<ui.Image> _retiredImages = <ui.Image>[];
+  bool _disposalScheduled = false;
+
+  late final CdpInputCoalescer _inputCoalescer;
 
   @override
   void initState() {
     super.initState();
+    _inputCoalescer = CdpInputCoalescer(
+      onDispatchMove: ({
+        required double x,
+        required double y,
+        required String button,
+        required int buttons,
+        required int modifiers,
+      }) {
+        unawaited(
+          widget.engine.dispatchMouseEvent(
+            type: 'mouseMoved',
+            x: x,
+            y: y,
+            button: button,
+            buttons: buttons,
+            modifiers: modifiers,
+            fireAndForget: true,
+          ),
+        );
+      },
+      onDispatchWheel: ({
+        required double x,
+        required double y,
+        required double deltaX,
+        required double deltaY,
+        required int modifiers,
+      }) {
+        unawaited(
+          widget.engine.dispatchMouseEvent(
+            type: 'mouseWheel',
+            x: x,
+            y: y,
+            deltaX: deltaX,
+            deltaY: deltaY,
+            modifiers: modifiers,
+            fireAndForget: true,
+          ),
+        );
+      },
+    );
     _focusNode.addListener(_onFocusChanged);
+    widget.engine.frameNotifier.addListener(_onFrameUpdated);
+    _onFrameUpdated();
+  }
+
+  @override
+  void didUpdateWidget(covariant _LiveCdpViewport oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.engine != widget.engine) {
+      oldWidget.engine.frameNotifier.removeListener(_onFrameUpdated);
+      widget.engine.frameNotifier.addListener(_onFrameUpdated);
+      _lastQueuedRevision = -1;
+      _onFrameUpdated();
+    }
   }
 
   @override
   void dispose() {
+    _inputCoalescer.dispose();
+    widget.engine.frameNotifier.removeListener(_onFrameUpdated);
     _closeTextInput();
     _focusNode.removeListener(_onFocusChanged);
     _focusNode.dispose();
+    _decodedImage?.dispose();
+    _decodedImage = null;
+    _disposeRetiredImages();
     super.dispose();
+  }
+
+  void _onFrameUpdated() {
+    final frame = widget.engine.frameNotifier.value;
+    if (frame == null) {
+      _pendingDecodeFrame = null;
+      _lastQueuedRevision = -1;
+      if (_decodedImage != null || _latestFrame != null) {
+        final prev = _decodedImage;
+        if (mounted) {
+          setState(() {
+            _decodedImage = null;
+            _latestFrame = null;
+          });
+        } else {
+          _decodedImage = null;
+          _latestFrame = null;
+        }
+        if (prev != null) {
+          _scheduleImageDispose(prev);
+        }
+      }
+      return;
+    }
+    if (frame.revision == _lastQueuedRevision) return;
+    _lastQueuedRevision = frame.revision;
+    _latestFrame = frame;
+    _pendingDecodeFrame = frame;
+    if (!_decoding) {
+      unawaited(_drainDecodeQueue());
+    }
+  }
+
+  Future<void> _drainDecodeQueue() async {
+    if (_decoding) return;
+    _decoding = true;
+    try {
+      while (mounted && _pendingDecodeFrame != null) {
+        final next = _pendingDecodeFrame!;
+        _pendingDecodeFrame = null;
+        ui.Codec? codec;
+        try {
+          codec = await ui.instantiateImageCodec(next.bytes);
+          if (!mounted) return;
+          final frameInfo = await codec.getNextFrame();
+          if (!mounted) {
+            frameInfo.image.dispose();
+            return;
+          }
+          final prev = _decodedImage;
+          setState(() {
+            _decodedImage = frameInfo.image;
+            _latestFrame = next;
+          });
+          if (prev != null) {
+            _scheduleImageDispose(prev);
+          }
+        } catch (_) {
+          // Ignore malformed/stub bytes gracefully (e.g., synthetic test bytes).
+        } finally {
+          codec?.dispose();
+        }
+      }
+    } finally {
+      _decoding = false;
+      if (mounted && _pendingDecodeFrame != null) {
+        unawaited(_drainDecodeQueue());
+      }
+    }
+  }
+
+  void _scheduleImageDispose(ui.Image image) {
+    _retiredImages.add(image);
+    if (_disposalScheduled) return;
+    _disposalScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _disposalScheduled = false;
+      _disposeRetiredImages();
+    });
+  }
+
+  void _disposeRetiredImages() {
+    for (final img in _retiredImages) {
+      img.dispose();
+    }
+    _retiredImages.clear();
   }
 
   void _onFocusChanged() {
@@ -1291,18 +1626,18 @@ final class _LiveCdpViewportState extends State<_LiveCdpViewport>
           widget.engine.setViewportSize(
             size.width.round(),
             size.height.round(),
-            deviceScaleFactor: dpr.clamp(1.0, 2.0),
+            deviceScaleFactor: dpr.clamp(1.0, 2.5),
           );
         }
+
+        final image = _decodedImage;
+        final frame = _latestFrame;
 
         return Focus(
           focusNode: _focusNode,
           onKeyEvent: _handleKeyEvent,
-          child: ValueListenableBuilder<BrowserViewportFrame?>(
-            valueListenable: widget.engine.frameNotifier,
-            builder: (context, frame, _) {
-              if (frame == null) {
-                return ColoredBox(
+          child: image == null
+              ? ColoredBox(
                   color: colors.bgCanvas,
                   child: Center(
                     child: Column(
@@ -1331,135 +1666,128 @@ final class _LiveCdpViewportState extends State<_LiveCdpViewport>
                       ],
                     ),
                   ),
-                );
-              }
-
-              return MouseRegion(
-                cursor: SystemMouseCursors.basic,
-                child: Listener(
-                  behavior: HitTestBehavior.opaque,
-                  onPointerHover: (ev) {
-                    final mapped = _mapLocalToViewport(
-                      ev.localPosition,
-                      size,
-                      frame,
-                    );
-                    if (mapped != null) {
-                      unawaited(
-                        widget.engine.dispatchMouseEvent(
-                          type: 'mouseMoved',
+                )
+              : MouseRegion(
+                  cursor: SystemMouseCursors.basic,
+                  child: Listener(
+                    behavior: HitTestBehavior.opaque,
+                    onPointerHover: (ev) {
+                      final mapped = _mapLocalToViewport(
+                        ev.localPosition,
+                        size,
+                        frame,
+                      );
+                      if (mapped != null) {
+                        _inputCoalescer.scheduleMove(
                           x: mapped.dx,
                           y: mapped.dy,
                           modifiers: _currentModifiers(),
-                        ),
-                      );
-                    }
-                  },
-                  onPointerDown: (ev) {
-                    _focusNode.requestFocus();
-                    final mapped = _mapLocalToViewport(
-                      ev.localPosition,
-                      size,
-                      frame,
-                    );
-                    if (mapped == null) return;
-                    final now = DateTime.now();
-                    if (_lastClickTime != null &&
-                        _lastClickPos != null &&
-                        now.difference(_lastClickTime!) <
-                            const Duration(milliseconds: 420) &&
-                        (ev.localPosition - _lastClickPos!).distance < 8) {
-                      _clickStreak = (_clickStreak % 3) + 1;
-                    } else {
-                      _clickStreak = 1;
-                    }
-                    _lastClickTime = now;
-                    _lastClickPos = ev.localPosition;
-
-                    unawaited(
-                      widget.engine.dispatchMouseEvent(
-                        type: 'mousePressed',
-                        x: mapped.dx,
-                        y: mapped.dy,
-                        button: _mouseButtonName(ev.buttons),
-                        buttons: ev.buttons,
-                        clickCount: _clickStreak,
-                        modifiers: _currentModifiers(),
-                      ),
-                    );
-                  },
-                  onPointerMove: (ev) {
-                    final mapped = _mapLocalToViewport(
-                      ev.localPosition,
-                      size,
-                      frame,
-                    );
-                    if (mapped == null) return;
-                    unawaited(
-                      widget.engine.dispatchMouseEvent(
-                        type: 'mouseMoved',
-                        x: mapped.dx,
-                        y: mapped.dy,
-                        button: _mouseButtonName(ev.buttons),
-                        buttons: ev.buttons,
-                        modifiers: _currentModifiers(),
-                      ),
-                    );
-                  },
-                  onPointerUp: (ev) {
-                    final mapped = _mapLocalToViewport(
-                      ev.localPosition,
-                      size,
-                      frame,
-                    );
-                    if (mapped == null) return;
-                    unawaited(
-                      widget.engine.dispatchMouseEvent(
-                        type: 'mouseReleased',
-                        x: mapped.dx,
-                        y: mapped.dy,
-                        button: 'left',
-                        buttons: 0,
-                        clickCount: _clickStreak > 0 ? _clickStreak : 1,
-                        modifiers: _currentModifiers(),
-                      ),
-                    );
-                  },
-                  onPointerSignal: (ev) {
-                    if (ev is PointerScrollEvent) {
+                        );
+                      }
+                    },
+                    onPointerDown: (ev) {
+                      _focusNode.requestFocus();
                       final mapped = _mapLocalToViewport(
                         ev.localPosition,
                         size,
                         frame,
                       );
                       if (mapped == null) return;
+                      _inputCoalescer.flushMoveNow();
+                      final now = DateTime.now();
+                      if (_lastClickTime != null &&
+                          _lastClickPos != null &&
+                          now.difference(_lastClickTime!) <
+                              const Duration(milliseconds: 420) &&
+                          (ev.localPosition - _lastClickPos!).distance < 8) {
+                        _clickStreak = (_clickStreak % 3) + 1;
+                      } else {
+                        _clickStreak = 1;
+                      }
+                      _lastClickTime = now;
+                      _lastClickPos = ev.localPosition;
+                      _pressedButton = _mouseButtonName(ev.buttons);
+
                       unawaited(
                         widget.engine.dispatchMouseEvent(
-                          type: 'mouseWheel',
+                          type: 'mousePressed',
+                          x: mapped.dx,
+                          y: mapped.dy,
+                          button: _pressedButton,
+                          buttons: ev.buttons,
+                          clickCount: _clickStreak,
+                          modifiers: _currentModifiers(),
+                          fireAndForget: true,
+                        ),
+                      );
+                    },
+                    onPointerMove: (ev) {
+                      final mapped = _mapLocalToViewport(
+                        ev.localPosition,
+                        size,
+                        frame,
+                      );
+                      if (mapped == null) return;
+                      _inputCoalescer.scheduleMove(
+                        x: mapped.dx,
+                        y: mapped.dy,
+                        button: _mouseButtonName(ev.buttons),
+                        buttons: ev.buttons,
+                        modifiers: _currentModifiers(),
+                      );
+                    },
+                    onPointerUp: (ev) {
+                      final mapped = _mapLocalToViewport(
+                        ev.localPosition,
+                        size,
+                        frame,
+                      );
+                      if (mapped == null) return;
+                      _inputCoalescer.flushMoveNow();
+                      unawaited(
+                        widget.engine.dispatchMouseEvent(
+                          type: 'mouseReleased',
+                          x: mapped.dx,
+                          y: mapped.dy,
+                          button: _pressedButton,
+                          buttons: 0,
+                          clickCount: _clickStreak > 0 ? _clickStreak : 1,
+                          modifiers: _currentModifiers(),
+                          fireAndForget: true,
+                        ),
+                      );
+                    },
+                    onPointerSignal: (ev) {
+                      if (ev is PointerScrollEvent) {
+                        final mapped = _mapLocalToViewport(
+                          ev.localPosition,
+                          size,
+                          frame,
+                        );
+                        if (mapped == null) return;
+                        _inputCoalescer.scheduleWheel(
                           x: mapped.dx,
                           y: mapped.dy,
                           deltaX: ev.scrollDelta.dx,
                           deltaY: ev.scrollDelta.dy,
                           modifiers: _currentModifiers(),
+                        );
+                      }
+                    },
+                    child: ColoredBox(
+                      color: colors.bgCanvas,
+                      child: RepaintBoundary(
+                        child: SizedBox.expand(
+                          child: RawImage(
+                            image: image,
+                            fit: BoxFit.contain,
+                            filterQuality: FilterQuality.medium,
+                          ),
                         ),
-                      );
-                    }
-                  },
-                  child: ColoredBox(
-                    color: colors.bgCanvas,
-                    child: SizedBox.expand(
-                      child: Image.memory(
-                        frame.bytes,
-                        gaplessPlayback: true,
-                        fit: BoxFit.contain,
-                        filterQuality: FilterQuality.high,
                       ),
                     ),
                   ),
                 ),
-              );
-            },
-          ),
         );
       },
     );
