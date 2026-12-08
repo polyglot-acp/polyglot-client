@@ -67,6 +67,7 @@ final class SettingsDialog extends StatefulWidget {
     this.onPreviewSkill,
     this.onCopyDiagnostics,
     this.onOpenLogsFolder,
+    this.onDraftAgentPrompt,
     this.workingDirectory,
     this.initialTab = SettingsTab.appearance,
   });
@@ -83,6 +84,7 @@ final class SettingsDialog extends StatefulWidget {
   final ValueChanged<PolyglotSkill>? onPreviewSkill;
   final Future<void> Function()? onCopyDiagnostics;
   final VoidCallback? onOpenLogsFolder;
+  final ValueChanged<String>? onDraftAgentPrompt;
   final String? workingDirectory;
   final SettingsTab initialTab;
 
@@ -101,6 +103,7 @@ final class SettingsDialog extends StatefulWidget {
     ValueChanged<PolyglotSkill>? onPreviewSkill,
     Future<void> Function()? onCopyDiagnostics,
     VoidCallback? onOpenLogsFolder,
+    ValueChanged<String>? onDraftAgentPrompt,
     String? workingDirectory,
     SettingsTab initialTab = SettingsTab.appearance,
   }) {
@@ -124,6 +127,7 @@ final class SettingsDialog extends StatefulWidget {
         onPreviewSkill: onPreviewSkill,
         onCopyDiagnostics: onCopyDiagnostics,
         onOpenLogsFolder: onOpenLogsFolder,
+        onDraftAgentPrompt: onDraftAgentPrompt,
         workingDirectory: workingDirectory,
         initialTab: initialTab,
       ),
@@ -642,6 +646,15 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                     ? BrowserSettingsTab(
                                         settingsService: widget.settingsService,
                                         browserService: widget.browserService!,
+                                        onDraftAgentPrompt:
+                                            widget.onDraftAgentPrompt != null
+                                            ? (prompt) {
+                                                Navigator.of(context).pop();
+                                                widget.onDraftAgentPrompt!(
+                                                  prompt,
+                                                );
+                                              }
+                                            : null,
                                       )
                                     : const SizedBox.shrink(),
                               SettingsTab.computerUse =>
@@ -650,6 +663,15 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                         settingsService: widget.settingsService,
                                         computerUseService:
                                             widget.computerUseService!,
+                                        onDraftAgentPrompt:
+                                            widget.onDraftAgentPrompt != null
+                                            ? (prompt) {
+                                                Navigator.of(context).pop();
+                                                widget.onDraftAgentPrompt!(
+                                                  prompt,
+                                                );
+                                              }
+                                            : null,
                                       )
                                     : const SizedBox.shrink(),
                               SettingsTab.usage => _buildUsageTab(colors),

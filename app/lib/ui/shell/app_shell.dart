@@ -2048,6 +2048,22 @@ final class _AppShellState extends State<AppShell> {
     }
   }
 
+  void _draftAgentPrompt(String prompt) {
+    final trimmed = prompt.trim();
+    if (trimmed.isEmpty) return;
+    final cur = _composerController.text;
+    final next = cur.trim().isEmpty ? trimmed : '$cur\n\n$trimmed';
+    _composerController.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: next.length),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_paletteOpen && !_quickPromptMode) {
+        _activeComposerFocusNode.requestFocus();
+      }
+    });
+  }
+
   void _openSettings({SettingsTab initialTab = SettingsTab.appearance}) {
     if (_paletteOpen) {
       setState(() => _paletteOpen = false);
@@ -2069,6 +2085,7 @@ final class _AppShellState extends State<AppShell> {
         ),
         onCopyDiagnostics: _copyRedactedDiagnostics,
         onOpenLogsFolder: _openLogsFolder,
+        onDraftAgentPrompt: _draftAgentPrompt,
         workingDirectory: widget.workspaceService.activeWorkspacePath,
         initialTab: initialTab,
       ),

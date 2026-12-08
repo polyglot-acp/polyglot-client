@@ -23,10 +23,47 @@ final class ComputerUseSettingsTab extends StatefulWidget {
     super.key,
     required this.settingsService,
     required this.computerUseService,
+    this.onDraftAgentPrompt,
   });
 
   final SettingsService settingsService;
   final ComputerUseService computerUseService;
+
+  /// Optional callback that closes Settings and prefills the active chat
+  /// composer textarea so the user can press Enter to have their agent install
+  /// or configure missing Computer Use toolchains.
+  final ValueChanged<String>? onDraftAgentPrompt;
+
+  /// Builds a ready-to-send prompt asking the active agent to install and
+  /// verify a missing Computer Use backend preset on [platform] (`windows` or
+  /// `macos`).
+  static String buildBackendSetupPrompt(
+    ComputerUseBackendPreset preset, {
+    required String platform,
+  }) {
+    final isMac = platform == 'macos';
+    final osName = isMac ? 'macOS' : 'Windows';
+    final cmd = preset.installCommandFor(isMac ? 'macos' : 'windows');
+    return 'Please install and verify the ${preset.name} Computer Use toolchain on this $osName machine so Polyglot can use it.\n'
+        'Recommended install command:\n$cmd\n'
+        'After installing, verify the CLI is available on PATH (and check any prerequisites if needed), then let me know when I can click Refresh in Polyglot Settings → Computer Use.';
+  }
+
+  /// Builds a ready-to-send prompt asking the active agent to run a local
+  /// Computer Use setup command (e.g. CUA sandbox/direct setup or Windows
+  /// uiAccess helper setup).
+  static String buildCommandSetupPrompt({
+    required String taskTitle,
+    required String command,
+    String? extraNotes,
+  }) {
+    final notes = (extraNotes != null && extraNotes.trim().isNotEmpty)
+        ? '\nNotes: ${extraNotes.trim()}'
+        : '';
+    return 'Please help me complete this Polyglot Computer Use setup step: $taskTitle.\n'
+        'Command to run:\n$command$notes\n'
+        'Verify it succeeds and report back any output or token I should paste into Polyglot Settings.';
+  }
 
   @override
   State<ComputerUseSettingsTab> createState() => _ComputerUseSettingsTabState();
@@ -134,14 +171,53 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
     });
   }
 
+  bool get _isMacPlatform =>
+      widget.computerUseService.readiness?.platformLabel
+          .toLowerCase()
+          .contains('mac') ??
+      Platform.isMacOS;
+
   Future<void> _copyBackendInstall(ComputerUseBackendPreset preset) async {
-    final isMac =
-        widget.computerUseService.readiness?.platformLabel
-            .toLowerCase()
-            .contains('mac') ??
-        Platform.isMacOS;
-    final cmd = preset.installCommandFor(isMac ? 'macos' : 'windows');
+    final cmd = preset.installCommandFor(_isMacPlatform ? 'macos' : 'windows');
     await _copyCommand(cmd, '${preset.name} install command');
+  }
+
+  void _askAgentToInstallBackend(ComputerUseBackendPreset preset) {
+    final cb = widget.onDraftAgentPrompt;
+    if (cb == null) return;
+    cb(
+      ComputerUseSettingsTab.buildBackendSetupPrompt(
+        preset,
+        platform: _isMacPlatform ? 'macos' : 'windows',
+      ),
+    );
+  }
+
+  Future<void> _askAgentForWindowsAdminSetup() async {
+    final cb = widget.onDraftAgentPrompt;
+    if (cb == null) return;
+    final scriptPath = await widget.computerUseService
+        .generateWindowsElevatedSetupScript();
+    final cmd =
+        'powershell -NoProfile -ExecutionPolicy Bypass -File "$scriptPath"';
+    cb(
+      ComputerUseSettingsTab.buildCommandSetupPrompt(
+        taskTitle: 'Install Windows Administrator-app uiAccess helper',
+        command: cmd,
+        extraNotes:
+            'This script prompts UAC to build and locally sign polyglot-cu-helper.exe into Program Files\\Polyglot.',
+      ),
+    );
+  }
+
+  void _askAgentForMacSigningGuide() {
+    final cb = widget.onDraftAgentPrompt;
+    if (cb == null) return;
+    cb(
+      'Please help me create a local personal Code Signing certificate in macOS Keychain and sign Polyglot.app so macOS keeps Accessibility and Screen Recording permissions across updates:\n'
+      'codesign --force --deep --sign "Polyglot Personal Dev" /Applications/Polyglot.app\n'
+      'Guide me through any Keychain steps that require GUI confirmation and verify the signature with `codesign -dvv`.',
+    );
   }
 
   Future<void> _saveCustomBackend() async {
@@ -424,6 +500,20 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                       spacing: 8,
                       runSpacing: 8,
                       children: [
+                        if (widget.onDraftAgentPrompt != null)
+                          SettingsButton(
+                            key: const ValueKey<String>(
+                              'ask-agent-win-uiaccess',
+                            ),
+                            label: 'Ask Agent to Set Up',
+                            icon: Icons.auto_awesome_rounded,
+                            variant: SettingsButtonVariant.primary,
+                            compact: true,
+                            tooltip:
+                                'Fills your chat input with a ready-to-send setup prompt — just press Enter',
+                            onTap: () =>
+                                unawaited(_askAgentForWindowsAdminSetup()),
+                          ),
                         SettingsButton(
                           label: 'Copy Admin Setup Command',
                           icon: PolyglotIcons.copy,
@@ -1197,6 +1287,29 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
             runSpacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
+              if (widget.onDraftAgentPrompt != null)
+                SettingsButton(
+                  key: const ValueKey<String>('ask-agent-cua-sandbox'),
+                  label: 'Ask Agent',
+                  icon: Icons.auto_awesome_rounded,
+                  variant: SettingsButtonVariant.secondary,
+                  compact: true,
+                  tooltip:
+                      'Fills your chat input to let your agent create the CUA sandbox — just press Enter',
+                  onTap: () {
+                    final sbName = _cuaSandboxController.text.trim().isEmpty
+                        ? 'dev'
+                        : _cuaSandboxController.text.trim();
+                    widget.onDraftAgentPrompt!(
+                      ComputerUseSettingsTab.buildCommandSetupPrompt(
+                        taskTitle: 'Create CUA Linux sandbox "$sbName"',
+                        command: 'cua sb create linux --name $sbName',
+                        extraNotes:
+                            'If the `cua` CLI is not installed yet, install it first before creating the sandbox.',
+                      ),
+                    );
+                  },
+                ),
               SettingsButton(
                 label: 'Copy Command to Create Sandbox',
                 icon: PolyglotIcons.copy,
@@ -1280,6 +1393,27 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
             runSpacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
+              if (widget.onDraftAgentPrompt != null)
+                SettingsButton(
+                  key: const ValueKey<String>('ask-agent-cua-direct'),
+                  label: 'Ask Agent',
+                  icon: Icons.auto_awesome_rounded,
+                  variant: SettingsButtonVariant.secondary,
+                  compact: true,
+                  tooltip:
+                      'Fills your chat input to let your agent run CUA local host setup — just press Enter',
+                  onTap: () {
+                    widget.onDraftAgentPrompt!(
+                      ComputerUseSettingsTab.buildCommandSetupPrompt(
+                        taskTitle: 'Run 1-time local CUA Direct host setup',
+                        command:
+                            'cua host setup --direct 127.0.0.1:3211 --share desktop',
+                        extraNotes:
+                            'If the `cua` CLI is missing, install it first. Print any access token so I can paste it into Polyglot Settings.',
+                      ),
+                    );
+                  },
+                ),
               SettingsButton(
                 label: 'Copy 1-Time Local Setup Command',
                 icon: PolyglotIcons.copy,
@@ -1409,12 +1543,36 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
           ),
           if (showInstallButton) ...[
             const SizedBox(width: 10),
-            SettingsButton(
-              label: 'Copy Install',
-              icon: PolyglotIcons.copy,
-              variant: SettingsButtonVariant.secondary,
-              compact: true,
-              onTap: () => unawaited(_copyBackendInstall(preset)),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                if (widget.onDraftAgentPrompt != null)
+                  SettingsButton(
+                    key: ValueKey<String>(
+                      'ask-agent-install-${preset.id.wireValue}',
+                    ),
+                    label: 'Ask Agent',
+                    icon: Icons.auto_awesome_rounded,
+                    variant: SettingsButtonVariant.secondary,
+                    compact: true,
+                    tooltip:
+                        'Pre-fills your chat input so your agent installs ${preset.name} in one Enter',
+                    onTap: () => _askAgentToInstallBackend(preset),
+                  ),
+                SettingsButton(
+                  key: ValueKey<String>(
+                    'copy-install-${preset.id.wireValue}',
+                  ),
+                  label: 'Copy Install',
+                  icon: PolyglotIcons.copy,
+                  variant: widget.onDraftAgentPrompt != null
+                      ? SettingsButtonVariant.quiet
+                      : SettingsButtonVariant.secondary,
+                  compact: true,
+                  onTap: () => unawaited(_copyBackendInstall(preset)),
+                ),
+              ],
             ),
           ],
         ],
@@ -1566,6 +1724,26 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
             ),
           ),
           if (actionLabel != null) ...[
+            if (widget.onDraftAgentPrompt != null &&
+                (item.id == 'win_uiaccess' || item.id == 'mac_signing')) ...[
+              const SizedBox(width: 8),
+              SettingsButton(
+                key: ValueKey<String>('ask-agent-check-${item.id}'),
+                label: 'Ask Agent',
+                icon: Icons.auto_awesome_rounded,
+                variant: SettingsButtonVariant.secondary,
+                compact: true,
+                tooltip:
+                    'Pre-fills your chat input with a setup prompt — just press Enter',
+                onTap: () {
+                  if (item.id == 'win_uiaccess') {
+                    unawaited(_askAgentForWindowsAdminSetup());
+                  } else {
+                    _askAgentForMacSigningGuide();
+                  }
+                },
+              ),
+            ],
             if (!item.staleAfterSignatureChange &&
                 item.adHocSignatureRisk &&
                 (item.id == 'mac_accessibility' || item.id == 'mac_screen')) ...[

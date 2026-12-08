@@ -44,11 +44,13 @@ final class _ToolCallRowState extends State<ToolCallRow> {
 
   bool get _hasExpandableDetails {
     final search = _SearchCallDetails.extract(widget.entry);
+    final schedule = _ScheduleCallDetails.extract(widget.entry);
     return widget.entry.diffs.isNotEmpty ||
         widget.entry.locations.isNotEmpty ||
         widget.entry.commandPreview != null ||
         widget.entry.outputText != null ||
         search != null ||
+        schedule != null ||
         widget.entry.rawInput != null;
   }
 
@@ -71,10 +73,13 @@ final class _ToolCallRowState extends State<ToolCallRow> {
       ToolCallStatus.pending ||
       ToolCallStatus.inProgress => colors.accentPrimary,
     };
-    final kindTag = _kindLabel(entry);
+    final scheduleDetails = _ScheduleCallDetails.extract(entry);
+    final kindTag = scheduleDetails?.badgeLabel ?? _kindLabel(entry);
     final (added, removed) = entry.diffDelta;
     final expandable = _hasExpandableDetails;
-    final searchDetails = _SearchCallDetails.extract(entry);
+    final searchDetails = scheduleDetails == null
+        ? _SearchCallDetails.extract(entry)
+        : null;
     final primaryFilePath = entry.diffs.isNotEmpty
         ? entry.diffs.first.path
         : (entry.locations.isNotEmpty ? entry.locations.first.path : null);
@@ -82,6 +87,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
       entry,
       workspacePath: widget.workspacePath,
       searchDetails: searchDetails,
+      scheduleDetails: scheduleDetails,
     );
 
     return Column(
@@ -120,21 +126,42 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                         vertical: 2,
                       ),
                       decoration: BoxDecoration(
-                        color: entry.isEditKind
+                        color: scheduleDetails != null
+                            ? colors.accentPrimary.withValues(
+                                alpha: isDark ? 0.16 : 0.12,
+                              )
+                            : entry.isEditKind
                             ? colors.accentSecondary.withValues(
                                 alpha: isDark ? 0.14 : 0.13,
                               )
                             : colors.bgSubtle,
                         borderRadius: BorderRadius.circular(4),
                       ),
-                      child: Text(
-                        kindTag,
-                        style: PolyglotTypography.monoBadge(
-                          entry.isEditKind
-                              ? colors.accentSecondary
-                              : colors.textMuted,
-                          size: 9.5,
-                        ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (scheduleDetails != null) ...[
+                            Icon(
+                              scheduleDetails.isCron
+                                  ? Icons.update_rounded
+                                  : Icons.timer_outlined,
+                              size: 11,
+                              color: colors.accentPrimary,
+                            ),
+                            const SizedBox(width: 3.5),
+                          ],
+                          Text(
+                            kindTag,
+                            style: PolyglotTypography.monoBadge(
+                              scheduleDetails != null
+                                  ? colors.accentPrimary
+                                  : entry.isEditKind
+                                  ? colors.accentSecondary
+                                  : colors.textMuted,
+                              size: 9.5,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     const SizedBox(width: 7),
@@ -157,6 +184,28 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                       ),
                     ),
                   ),
+                  if (scheduleDetails != null &&
+                      scheduleDetails.headerPill != null) ...[
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.bgSubtle,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        scheduleDetails.headerPill!,
+                        style: PolyglotTypography.monoBadge(
+                          colors.textMuted,
+                          size: 9.5,
+                          weight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
                   if (searchDetails != null &&
                       searchDetails.sources.isNotEmpty) ...[
                     const SizedBox(width: 8),
@@ -270,6 +319,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                       colors,
                       entry,
                       searchDetails: searchDetails,
+                      scheduleDetails: scheduleDetails,
                     ),
                   )
                 : const SizedBox(width: double.infinity),
@@ -283,13 +333,19 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     PolyglotColors colors,
     ToolCallEntry entry, {
     _SearchCallDetails? searchDetails,
+    _ScheduleCallDetails? scheduleDetails,
   }) {
     final blocks = <Widget>[];
     final command = entry.commandPreview;
     final output = entry.outputText;
     final hasOutput = output != null && output.trim().isNotEmpty;
 
-    // 0. Structured search/fetch summary (Grok XSearch/WebSearch, Codex, Agy)
+    // 0. Structured schedule (Antigravity timer / cron wakeup) summary
+    if (scheduleDetails != null) {
+      blocks.add(_buildScheduleDetailsCard(colors, scheduleDetails));
+    }
+
+    // 0b. Structured search/fetch summary (Grok XSearch/WebSearch, Codex, Agy)
     if (searchDetails != null) {
       blocks.add(_buildSearchDetailsCard(colors, searchDetails));
     }
@@ -566,6 +622,128 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     );
   }
 
+  Widget _buildScheduleDetailsCard(
+    PolyglotColors colors,
+    _ScheduleCallDetails details,
+  ) {
+    final copyText = details.prompt ?? details.timingLabel;
+    return Container(
+      decoration: BoxDecoration(
+        color: colors.bgSubtle,
+        borderRadius: BorderRadius.circular(9),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Icon(
+                  details.isCron ? Icons.update_rounded : Icons.timer_outlined,
+                  size: 14,
+                  color: colors.accentPrimary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    details.isCron
+                        ? 'Recurring cron · ${details.timingLabel}'
+                        : 'One-shot timer · ${details.timingLabel}',
+                    style: PolyglotTypography.mono(
+                      colors.textPrimary,
+                      size: 11.5,
+                      weight: FontWeight.w500,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+                if (copyText.isNotEmpty)
+                  SelectionContainer.disabled(
+                    child: PolyglotIconButton(
+                      icon: _copiedOutput
+                          ? PolyglotIcons.check
+                          : PolyglotIcons.copy,
+                      tooltip: _copiedOutput ? 'Copied' : 'Copy wakeup prompt',
+                      size: 12,
+                      padding: const EdgeInsets.all(4),
+                      color: _copiedOutput ? colors.statusOk : null,
+                      onPressed: () => _copyOutput(copyText),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (details.metaChips.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 9),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 5,
+                children: [
+                  for (final chip in details.metaChips)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.bgElevated,
+                        borderRadius: BorderRadius.circular(5),
+                        border: Border.all(
+                          color: colors.borderSubtle.withValues(alpha: 0.7),
+                        ),
+                      ),
+                      child: Text(
+                        chip,
+                        style: PolyglotTypography.monoBadge(
+                          colors.textMuted,
+                          size: 10,
+                          weight: FontWeight.w400,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          if (details.prompt != null && details.prompt!.isNotEmpty) ...[
+            Divider(
+              height: 1,
+              thickness: 1,
+              color: colors.borderSubtle.withValues(alpha: 0.35),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'WAKEUP PROMPT',
+                    style: PolyglotTypography.monoBadge(
+                      colors.textMuted,
+                      size: 9.5,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  SelectableText(
+                    details.prompt!,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textSecondary,
+                      size: 12,
+                      weight: FontWeight.w400,
+                    ).copyWith(height: 1.45),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildSearchDetailsCard(
     PolyglotColors colors,
     _SearchCallDetails details,
@@ -813,7 +991,11 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     ToolCallEntry entry, {
     required String workspacePath,
     _SearchCallDetails? searchDetails,
+    _ScheduleCallDetails? scheduleDetails,
   }) {
+    if (scheduleDetails != null) {
+      return scheduleDetails.headerSummary;
+    }
     if (entry.isEditKind && entry.diffs.length == 1) {
       return displayRelativePath(entry.diffs.first.path, workspacePath);
     }
@@ -1007,6 +1189,174 @@ final class _SearchCallDetails {
     Map<Object?, Object?> map,
     List<String> keys,
   ) {
+    for (final k in keys) {
+      final v = map[k];
+      if (v is String && v.trim().isNotEmpty) return v.trim();
+    }
+    return null;
+  }
+}
+
+/// Normalized metadata for Antigravity's built-in `schedule` tool calls
+/// (one-shot timers with `DurationSeconds` or recurring `CronExpression` jobs).
+@immutable
+final class _ScheduleCallDetails {
+  const _ScheduleCallDetails({
+    this.durationSeconds,
+    this.cronExpression,
+    this.prompt,
+    this.timerCondition,
+    this.isDaemon = false,
+    this.exactTiming = false,
+    this.maxIterations,
+  });
+
+  final int? durationSeconds;
+  final String? cronExpression;
+  final String? prompt;
+  final String? timerCondition;
+  final bool isDaemon;
+  final bool exactTiming;
+  final int? maxIterations;
+
+  bool get isCron => cronExpression != null && cronExpression!.isNotEmpty;
+
+  String get badgeLabel => isCron ? 'CRON' : 'TIMER';
+
+  String get timingLabel {
+    if (isCron) return cronExpression!;
+    final secs = durationSeconds;
+    if (secs != null && secs >= 0) return _formatDurationSeconds(secs);
+    return 'Scheduled';
+  }
+
+  String? get headerPill {
+    if (isDaemon) return 'DAEMON';
+    final cond = timerCondition?.trim().toLowerCase();
+    if (cond == 'any') return 'CANCEL ON REPLY';
+    if (maxIterations != null && maxIterations! > 0) {
+      return 'MAX $maxIterations';
+    }
+    return null;
+  }
+
+  String get headerSummary {
+    final p = prompt?.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (p != null && p.isNotEmpty) {
+      return '$timingLabel · $p';
+    }
+    return isCron ? 'Cron $timingLabel' : 'Wait $timingLabel';
+  }
+
+  List<String> get metaChips {
+    final chips = <String>[];
+    final cond = timerCondition?.trim();
+    if (cond != null && cond.isNotEmpty && cond.toLowerCase() != 'never') {
+      chips.add(
+        cond.toLowerCase() == 'any'
+            ? 'cancel on message'
+            : 'cancel on $cond',
+      );
+    }
+    if (isDaemon) chips.add('daemon');
+    if (exactTiming) chips.add('exact timing');
+    if (maxIterations != null && maxIterations! > 0) {
+      chips.add(
+        'max $maxIterations ${maxIterations == 1 ? 'run' : 'runs'}',
+      );
+    }
+    return chips;
+  }
+
+  static String _formatDurationSeconds(int totalSeconds) {
+    if (totalSeconds < 60) return '${totalSeconds}s';
+    final days = totalSeconds ~/ 86400;
+    final hours = (totalSeconds % 86400) ~/ 3600;
+    final minutes = (totalSeconds % 3600) ~/ 60;
+    final seconds = totalSeconds % 60;
+    final parts = <String>[
+      if (days > 0) '${days}d',
+      if (hours > 0) '${hours}h',
+      if (minutes > 0) '${minutes}m',
+      if (seconds > 0 && days == 0) '${seconds}s',
+    ];
+    return parts.join(' ');
+  }
+
+  static _ScheduleCallDetails? extract(ToolCallEntry entry) {
+    final inMap = _decodeJsonMap(entry.rawInput);
+    final titleLower = entry.title.trim().toLowerCase();
+    final isScheduleTitle =
+        titleLower == 'schedule' ||
+        titleLower == 'run schedule' ||
+        titleLower.endsWith(' schedule');
+
+    if (inMap == null) return null;
+
+    final durationRaw =
+        inMap['DurationSeconds'] ??
+        inMap['durationSeconds'] ??
+        inMap['duration_seconds'];
+    final durationSeconds = durationRaw is num
+        ? durationRaw.toInt()
+        : (durationRaw is String ? int.tryParse(durationRaw.trim()) : null);
+    final cronExpression = _firstString(inMap, const [
+      'CronExpression',
+      'cronExpression',
+      'cron_expression',
+    ]);
+    final prompt = _firstString(inMap, const ['Prompt', 'prompt']);
+    final timerCondition = _firstString(inMap, const [
+      'TimerCondition',
+      'timerCondition',
+      'timer_condition',
+    ]);
+    final isDaemon =
+        inMap['IsDaemon'] == true ||
+        inMap['isDaemon'] == true ||
+        inMap['is_daemon'] == true;
+    final exactTiming =
+        inMap['ExactTiming'] == true ||
+        inMap['exactTiming'] == true ||
+        inMap['exact_timing'] == true;
+    final maxIterRaw =
+        inMap['MaxIterations'] ??
+        inMap['maxIterations'] ??
+        inMap['max_iterations'];
+    final maxIterations = maxIterRaw is num
+        ? maxIterRaw.toInt()
+        : (maxIterRaw is String ? int.tryParse(maxIterRaw.trim()) : null);
+
+    final hasScheduleFields =
+        durationSeconds != null ||
+        (cronExpression != null && cronExpression.isNotEmpty);
+    if (!hasScheduleFields && !(isScheduleTitle && prompt != null)) {
+      return null;
+    }
+
+    return _ScheduleCallDetails(
+      durationSeconds: durationSeconds,
+      cronExpression: cronExpression,
+      prompt: prompt,
+      timerCondition: timerCondition,
+      isDaemon: isDaemon,
+      exactTiming: exactTiming,
+      maxIterations: maxIterations,
+    );
+  }
+
+  static Map<Object?, Object?>? _decodeJsonMap(Object? raw) {
+    if (raw is Map<Object?, Object?>) return raw;
+    if (raw is String && raw.trim().startsWith('{')) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<Object?, Object?>) return decoded;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  static String? _firstString(Map<Object?, Object?> map, List<String> keys) {
     for (final k in keys) {
       final v = map[k];
       if (v is String && v.trim().isNotEmpty) return v.trim();

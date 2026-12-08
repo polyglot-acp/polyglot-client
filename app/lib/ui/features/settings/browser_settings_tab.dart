@@ -18,10 +18,71 @@ final class BrowserSettingsTab extends StatefulWidget {
     super.key,
     required this.settingsService,
     required this.browserService,
+    this.onDraftAgentPrompt,
   });
 
   final SettingsService settingsService;
   final BuiltInBrowserService browserService;
+
+  /// Optional callback that closes Settings and prefills the active chat
+  /// composer textarea so the user can press Enter to have their agent install
+  /// missing Browser Use toolchains (Node.js, Playwright MCP, Chrome DevTools
+  /// MCP, or Chromium).
+  final ValueChanged<String>? onDraftAgentPrompt;
+
+  static String nodeInstallCommand({bool? isMacOS}) => (isMacOS ?? Platform.isMacOS)
+      ? 'brew install node'
+      : 'winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements';
+
+  static String mcpToolchainCommand(BrowserMcpProvider provider) =>
+      switch (provider) {
+        BrowserMcpProvider.playwrightMcp =>
+          'npx -y @playwright/mcp@latest --version',
+        BrowserMcpProvider.chromeDevToolsMcp =>
+          'npx -y chrome-devtools-mcp@latest --version',
+        BrowserMcpProvider.builtIn => '',
+      };
+
+  static String chromiumInstallCommand({bool? isMacOS}) =>
+      (isMacOS ?? Platform.isMacOS)
+      ? 'brew install --cask google-chrome'
+      : 'winget install --id Google.Chrome -e --accept-source-agreements --accept-package-agreements';
+
+  static String buildBrowserToolchainSetupPrompt({
+    required BrowserMcpProvider provider,
+    required bool needsNode,
+    bool? isMacOS,
+  }) {
+    final mac = isMacOS ?? Platform.isMacOS;
+    final osName = mac ? 'macOS' : 'Windows';
+    final modeName = switch (provider) {
+      BrowserMcpProvider.playwrightMcp => 'Playwright MCP (@playwright/mcp)',
+      BrowserMcpProvider.chromeDevToolsMcp =>
+        'Chrome DevTools MCP (chrome-devtools-mcp)',
+      BrowserMcpProvider.builtIn => 'Polyglot Built-in Browser',
+    };
+    final verifyCmd = mcpToolchainCommand(provider);
+    if (needsNode) {
+      final nodeCmd = nodeInstallCommand(isMacOS: mac);
+      return 'Please install Node.js LTS on this $osName machine and set up $modeName so Polyglot Browser Use works cleanly.\n'
+          '1. Install Node.js (if missing): $nodeCmd\n'
+          '2. Verify `npx` is on PATH and warm up the MCP package: $verifyCmd\n'
+          'Let me know once verified so I can click Check Again in Polyglot Settings → Browser.';
+    }
+    return 'Please pre-install and verify the $modeName toolchain on this $osName machine for Polyglot Browser Use.\n'
+        'Run: $verifyCmd\n'
+        '${provider == BrowserMcpProvider.playwrightMcp ? 'Also make sure Playwright\'s Chromium dependency (or system Chrome/Edge) is available so first launch is instant.\n' : ''}'
+        'Report back once verified.';
+  }
+
+  static String buildChromiumSetupPrompt({bool? isMacOS}) {
+    final mac = isMacOS ?? Platform.isMacOS;
+    final osName = mac ? 'macOS' : 'Windows';
+    final cmd = chromiumInstallCommand(isMacOS: mac);
+    return 'Please install Google Chrome (or Microsoft Edge) on this $osName machine so Polyglot\'s Built-in Side-Panel Browser can launch its Chromium engine.\n'
+        'Recommended command: $cmd\n'
+        'Verify the browser binary is installed and let me know when I can retry in Polyglot Settings → Browser.';
+  }
 
   @override
   State<BrowserSettingsTab> createState() => _BrowserSettingsTabState();
@@ -116,6 +177,16 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
       _statusTone = SettingsTone.neutral;
       _statusNotice =
           'Signed out of all sites and cleared saved side-panel browser data.';
+    });
+  }
+
+  Future<void> _copyToolchainCommand(String cmd, String description) async {
+    await Clipboard.setData(ClipboardData(text: cmd));
+    if (!mounted) return;
+    setState(() {
+      _statusTone = SettingsTone.accent;
+      _statusNotice =
+          'Copied $description to your clipboard. Paste and run it in a terminal: $cmd';
     });
   }
 
@@ -261,6 +332,61 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                             ),
                           ],
                         ),
+                        if (browser.hasCheckedAvailability &&
+                            !browser.isWebviewAvailable) ...[
+                          const SizedBox(height: 10),
+                          const SettingsNoticeBanner(
+                            tone: SettingsTone.warning,
+                            icon: Icons.warning_amber_rounded,
+                            message:
+                                'No Chromium browser (Chrome or Edge) was detected for the side-panel browser. Install Chrome or Edge to unlock Built-in Browser.',
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              if (widget.onDraftAgentPrompt != null)
+                                SettingsButton(
+                                  key: const ValueKey<String>(
+                                    'ask-agent-install-chromium',
+                                  ),
+                                  label: 'Ask Agent to Install',
+                                  icon: Icons.auto_awesome_rounded,
+                                  variant: SettingsButtonVariant.primary,
+                                  compact: true,
+                                  tooltip:
+                                      'Pre-fills your chat input so your agent installs Chrome in one Enter',
+                                  onTap: () => widget.onDraftAgentPrompt!(
+                                    BrowserSettingsTab.buildChromiumSetupPrompt(),
+                                  ),
+                                ),
+                              SettingsButton(
+                                key: const ValueKey<String>(
+                                  'copy-install-chromium',
+                                ),
+                                label: 'Copy Install Command',
+                                icon: PolyglotIcons.copy,
+                                variant: SettingsButtonVariant.secondary,
+                                compact: true,
+                                onTap: () => unawaited(
+                                  _copyToolchainCommand(
+                                    BrowserSettingsTab.chromiumInstallCommand(),
+                                    'Chrome install command',
+                                  ),
+                                ),
+                              ),
+                              SettingsButton(
+                                label: 'Check Again',
+                                icon: Icons.refresh_rounded,
+                                variant: SettingsButtonVariant.quiet,
+                                compact: true,
+                                onTap: () =>
+                                    unawaited(browser.checkAvailability()),
+                              ),
+                            ],
+                          ),
+                        ],
                         const SizedBox(height: 12),
                         // Signed-in sites summary box
                         Container(
@@ -451,19 +577,100 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                             tone: SettingsTone.warning,
                             icon: Icons.warning_amber_rounded,
                             message:
-                                'Node.js is needed for ${_modeLabel(settings.browserMcpProvider)} mode. Install Node.js and click Check Again, or switch to Built-in (AI will use Built-in until then).',
+                                'Node.js is needed for ${_modeLabel(settings.browserMcpProvider)} mode. Let your agent install it in one Enter, copy the install command, or switch to Built-in.',
                           ),
                           const SizedBox(height: 8),
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: SettingsButton(
-                              label: 'Check Again',
-                              icon: Icons.refresh_rounded,
-                              variant: SettingsButtonVariant.secondary,
-                              compact: true,
-                              onTap: () =>
-                                  unawaited(browser.checkNpxAvailability()),
-                            ),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              if (widget.onDraftAgentPrompt != null)
+                                SettingsButton(
+                                  key: const ValueKey<String>(
+                                    'ask-agent-install-node',
+                                  ),
+                                  label: 'Ask Agent to Set Up',
+                                  icon: Icons.auto_awesome_rounded,
+                                  variant: SettingsButtonVariant.primary,
+                                  compact: true,
+                                  tooltip:
+                                      'Pre-fills your chat input so your agent installs Node.js and ${_modeLabel(settings.browserMcpProvider)} in one Enter',
+                                  onTap: () => widget.onDraftAgentPrompt!(
+                                    BrowserSettingsTab.buildBrowserToolchainSetupPrompt(
+                                      provider: settings.browserMcpProvider,
+                                      needsNode: true,
+                                    ),
+                                  ),
+                                ),
+                              SettingsButton(
+                                key: const ValueKey<String>(
+                                  'copy-install-node',
+                                ),
+                                label: 'Copy Install Command',
+                                icon: PolyglotIcons.copy,
+                                variant: SettingsButtonVariant.secondary,
+                                compact: true,
+                                onTap: () => unawaited(
+                                  _copyToolchainCommand(
+                                    BrowserSettingsTab.nodeInstallCommand(),
+                                    'Node.js install command',
+                                  ),
+                                ),
+                              ),
+                              SettingsButton(
+                                label: 'Check Again',
+                                icon: Icons.refresh_rounded,
+                                variant: SettingsButtonVariant.quiet,
+                                compact: true,
+                                onTap: () =>
+                                    unawaited(browser.checkNpxAvailability()),
+                              ),
+                            ],
+                          ),
+                        ] else if (settings.browserMcpProvider !=
+                            BrowserMcpProvider.builtIn) ...[
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              if (widget.onDraftAgentPrompt != null)
+                                SettingsButton(
+                                  key: ValueKey<String>(
+                                    'ask-agent-setup-${settings.browserMcpProvider.name}',
+                                  ),
+                                  label:
+                                      'Ask Agent to Set Up ${_modeLabel(settings.browserMcpProvider)}',
+                                  icon: Icons.auto_awesome_rounded,
+                                  variant: SettingsButtonVariant.secondary,
+                                  compact: true,
+                                  tooltip:
+                                      'Pre-fills your chat input to pre-install & verify ${_modeLabel(settings.browserMcpProvider)} in one Enter',
+                                  onTap: () => widget.onDraftAgentPrompt!(
+                                    BrowserSettingsTab.buildBrowserToolchainSetupPrompt(
+                                      provider: settings.browserMcpProvider,
+                                      needsNode: false,
+                                    ),
+                                  ),
+                                ),
+                              SettingsButton(
+                                key: ValueKey<String>(
+                                  'copy-setup-${settings.browserMcpProvider.name}',
+                                ),
+                                label: 'Copy Setup Command',
+                                icon: PolyglotIcons.copy,
+                                variant: SettingsButtonVariant.quiet,
+                                compact: true,
+                                onTap: () => unawaited(
+                                  _copyToolchainCommand(
+                                    BrowserSettingsTab.mcpToolchainCommand(
+                                      settings.browserMcpProvider,
+                                    ),
+                                    '${_modeLabel(settings.browserMcpProvider)} setup command',
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ],
                         if (settings.browserMcpProvider ==
