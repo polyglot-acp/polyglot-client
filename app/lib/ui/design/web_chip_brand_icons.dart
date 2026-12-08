@@ -140,6 +140,8 @@ final class WebChipIcon extends StatelessWidget {
     super.key,
     required this.urlOrHost,
     this.brandIconId,
+    this.customIconSvg,
+    this.preserveCustomIconColors = false,
     this.size = 13,
     this.borderRadius = 3,
     this.iconPreference = WebChipIconPreference.liveFaviconFirst,
@@ -150,12 +152,40 @@ final class WebChipIcon extends StatelessWidget {
 
   final String urlOrHost;
   final String? brandIconId;
+  final String? customIconSvg;
+  final bool preserveCustomIconColors;
   final double size;
   final double borderRadius;
   final WebChipIconPreference iconPreference;
   final IconData fallbackIcon;
   final Color? fallbackColor;
   final Color? overrideColor;
+
+  Widget _buildCustomSvg(BuildContext context, PolyglotColors colors) {
+    final tint =
+        overrideColor ??
+        (iconPreference == WebChipIconPreference.minimalMonochrome
+            ? (fallbackColor ?? colors.textMuted)
+            : (fallbackColor ?? colors.textSecondary));
+    final keepOriginalColors =
+        preserveCustomIconColors &&
+        iconPreference != WebChipIconPreference.minimalMonochrome;
+    return SizedBox(
+      width: size,
+      height: size,
+      child: SvgPicture.string(
+        customIconSvg!,
+        width: size,
+        height: size,
+        fit: BoxFit.contain,
+        colorFilter: keepOriginalColors
+            ? null
+            : ColorFilter.mode(tint, BlendMode.srcIn),
+        placeholderBuilder: (_) =>
+            Icon(fallbackIcon, size: size, color: tint),
+      ),
+    );
+  }
 
   Widget _buildBundledSvg(BuildContext context, PolyglotColors colors) {
     final id = brandIconId;
@@ -196,6 +226,9 @@ final class WebChipIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    if (customIconSvg != null && customIconSvg!.trim().isNotEmpty) {
+      return _buildCustomSvg(context, colors);
+    }
     final hasBundled = WebChipBrandIcons.hasIcon(brandIconId);
 
     switch (iconPreference) {

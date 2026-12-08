@@ -1386,6 +1386,14 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
                             WebChipIcon(
                               urlOrHost: widget.url,
                               brandIconId: d?.brandIconId,
+                              customIconSvg: d?.customIconSvgForBrightness(
+                                isDark: context.isDark,
+                              ),
+                              preserveCustomIconColors:
+                                  d?.preserveCustomIconColorsForBrightness(
+                                    isDark: context.isDark,
+                                  ) ??
+                                  false,
                               size: 13,
                               iconPreference: widget.iconPreference,
                               fallbackColor: visuals.iconColor,
@@ -1592,6 +1600,14 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
                             WebChipIcon(
                               urlOrHost: widget.url,
                               brandIconId: d?.brandIconId,
+                              customIconSvg: d?.customIconSvgForBrightness(
+                                isDark: context.isDark,
+                              ),
+                              preserveCustomIconColors:
+                                  d?.preserveCustomIconColorsForBrightness(
+                                    isDark: context.isDark,
+                                  ) ??
+                                  false,
                               size: 10.5,
                               borderRadius: 2.5,
                               iconPreference: widget.iconPreference,

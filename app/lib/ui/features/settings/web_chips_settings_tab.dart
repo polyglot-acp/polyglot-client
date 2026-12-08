@@ -872,6 +872,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
     final draftPreview = _showYamlEditor
         ? WebChipYamlParser.parse(
             _yamlSourceController.text,
+            filePath: _editingYamlOriginalPath,
             fallbackId: _yamlFileNameController.text.trim().isNotEmpty
                 ? _yamlFileNameController.text.trim().replaceAll(
                     RegExp(r'\.ya?ml$', caseSensitive: false),
@@ -1086,7 +1087,10 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                                   ? draftPreview.chip.badge
                                   : null,
                               category: WebChipCategory.custom,
-                              brandIconId: draftPreview.chip.icon ?? 'custom',
+                              brandIconId: draftPreview.chip.icon,
+                              customIconSvg: draftPreview.chip.iconSvg,
+                              preserveCustomIconColors:
+                                  draftPreview.chip.preserveIconColors ?? false,
                               inlineStyle: draftPreview.chip,
                               yamlPluginId: draftPreview.id,
                             ),
@@ -1254,11 +1258,48 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                               color: colors.textMuted,
                             ),
                             const SizedBox(width: 4),
-                            _ColorSwatchDot(
-                              argbs: suite.swatchArgbs,
-                              size: 16,
-                              radius: 4.5,
-                            ),
+                            if (suite.representativeIconPlugin != null)
+                              Builder(
+                                builder: (ctx) {
+                                  final rep = suite.representativeIconPlugin!;
+                                  final resolved = rep.chip
+                                      .resolvedForBrightness(
+                                        isDark: ctx.isDark,
+                                      );
+                                  return Container(
+                                    width: 19,
+                                    height: 19,
+                                    alignment: Alignment.center,
+                                    decoration: BoxDecoration(
+                                      color: colors.bgElevated,
+                                      borderRadius: BorderRadius.circular(4.5),
+                                      border: Border.all(
+                                        color: colors.borderSubtle.withValues(
+                                          alpha: 0.7,
+                                        ),
+                                      ),
+                                    ),
+                                    child: WebChipIcon(
+                                      urlOrHost: rep.samplePreviewUrl,
+                                      customIconSvg: resolved.iconSvg,
+                                      preserveCustomIconColors:
+                                          resolved.preserveIconColors ?? false,
+                                      size: 13,
+                                      iconPreference:
+                                          WebChipIconPreference.bundledSvgFirst,
+                                      overrideColor: resolved.iconArgb != null
+                                          ? Color(resolved.iconArgb!)
+                                          : Color(suite.swatchArgbs.first),
+                                    ),
+                                  );
+                                },
+                              )
+                            else
+                              _ColorSwatchDot(
+                                argbs: suite.swatchArgbs,
+                                size: 16,
+                                radius: 4.5,
+                              ),
                             const SizedBox(width: 9),
                             Expanded(
                               child: Wrap(
@@ -1382,11 +1423,61 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                       opacity: plugin.enabled || hasError ? 1.0 : 0.54,
                       child: Row(
                         children: [
-                          _ColorSwatchDot(
-                            argbs: plugin.previewSwatchArgbs,
-                            size: 15,
-                            radius: 4.5,
-                          ),
+                          if (plugin.chip.iconSvg != null &&
+                              plugin.chip.iconSvg!.isNotEmpty)
+                            Container(
+                              width: 18,
+                              height: 18,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: colors.bgElevated,
+                                borderRadius: BorderRadius.circular(4.5),
+                                border: Border.all(
+                                  color: colors.borderSubtle.withValues(
+                                    alpha: 0.65,
+                                  ),
+                                ),
+                              ),
+                              child: WebChipIcon(
+                                urlOrHost: plugin.samplePreviewUrl,
+                                customIconSvg: plugin.chip
+                                    .resolvedForBrightness(
+                                      isDark: context.isDark,
+                                    )
+                                    .iconSvg,
+                                preserveCustomIconColors:
+                                    plugin.chip
+                                        .resolvedForBrightness(
+                                          isDark: context.isDark,
+                                        )
+                                        .preserveIconColors ??
+                                    false,
+                                size: 12.5,
+                                iconPreference:
+                                    WebChipIconPreference.bundledSvgFirst,
+                                overrideColor:
+                                    plugin.chip
+                                            .resolvedForBrightness(
+                                              isDark: context.isDark,
+                                            )
+                                            .iconArgb !=
+                                        null
+                                    ? Color(
+                                        plugin.chip
+                                            .resolvedForBrightness(
+                                              isDark: context.isDark,
+                                            )
+                                            .iconArgb!,
+                                      )
+                                    : Color(plugin.previewSwatchArgbs.first),
+                              ),
+                            )
+                          else
+                            _ColorSwatchDot(
+                              argbs: plugin.previewSwatchArgbs,
+                              size: 15,
+                              radius: 4.5,
+                            ),
                           const SizedBox(width: 10),
                           Expanded(
                             child: Column(
@@ -1837,6 +1928,14 @@ final class _PreviewChipBadge extends StatelessWidget {
             WebChipIcon(
               urlOrHost: url,
               brandIconId: d?.brandIconId,
+              customIconSvg: d?.customIconSvgForBrightness(
+                isDark: context.isDark,
+              ),
+              preserveCustomIconColors:
+                  d?.preserveCustomIconColorsForBrightness(
+                    isDark: context.isDark,
+                  ) ??
+                  false,
               size: 13,
               iconPreference: iconPreference,
               fallbackColor: visuals.iconColor,
@@ -1947,6 +2046,14 @@ final class _PreviewCardStrip extends StatelessWidget {
                 WebChipIcon(
                   urlOrHost: url,
                   brandIconId: descriptor?.brandIconId,
+                  customIconSvg: descriptor?.customIconSvgForBrightness(
+                    isDark: context.isDark,
+                  ),
+                  preserveCustomIconColors:
+                      descriptor?.preserveCustomIconColorsForBrightness(
+                        isDark: context.isDark,
+                      ) ??
+                      false,
                   size: 13,
                   iconPreference: iconPreference,
                   fallbackColor: theme.headerMuted,

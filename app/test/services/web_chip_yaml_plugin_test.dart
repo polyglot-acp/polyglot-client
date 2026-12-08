@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -11,6 +12,7 @@ import 'package:polyglot/services/web_chip_actions.dart';
 import 'package:polyglot/services/web_chip_live_service.dart';
 import 'package:polyglot/services/web_chip_yaml_plugin.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
+import 'package:polyglot/ui/design/web_chip_brand_icons.dart';
 import 'package:polyglot/ui/design/web_chip_presets.dart';
 import 'package:polyglot/ui/design/web_chip_site_theme.dart';
 import 'package:polyglot/ui/features/settings/settings_primitives.dart';
@@ -1062,6 +1064,178 @@ buttons:
         // 100 cold misses across 500 plugins (preset + card theme + actions)
         // should complete well under 250ms even on slow CI runners.
         expect(sw.elapsedMilliseconds, lessThan(250));
+      },
+    );
+  });
+
+  group('Custom SVG icons (chip.iconSvg, chip.iconFile & no star fallback)', () {
+    test(
+      'normalizes <path> snippets, strips XML prolog/DOCTYPE, and blocks scripts',
+      () {
+        final fromPath = WebChipYamlParser.parse('''
+id: aliyun-test
+name: Aliyun Test
+match:
+  domains: [console.aliyun.com]
+chip:
+  iconSvg: '<path d="M2 2h20v20H2z"/>'
+  iconColor: "#FF6A00"
+''');
+        expect(fromPath.isValid, isTrue, reason: fromPath.parseError);
+        expect(fromPath.chip.iconSvg, contains('<svg xmlns='));
+        expect(fromPath.chip.iconSvg, contains('M2 2h20v20H2z'));
+
+        final fromProlog = WebChipYamlParser.parse('''
+id: aliyun-iconfont
+name: Aliyun Iconfont
+match:
+  domains: [sls.console.aliyun.com]
+chip:
+  iconSvg: '<?xml version="1.0"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg viewBox="0 0 1024 1024"><path d="M0 0h1024v1024H0z"/></svg>'
+''');
+        expect(fromProlog.isValid, isTrue, reason: fromProlog.parseError);
+        expect(fromProlog.chip.iconSvg, startsWith('<svg viewBox="0 0 1024 1024"'));
+        expect(fromProlog.chip.iconSvg, isNot(contains('<?xml')));
+
+        final unsafe = WebChipYamlParser.parse('''
+id: unsafe-svg
+name: Unsafe SVG
+match:
+  domains: [evil.example.com]
+chip:
+  iconSvg: '<svg><script>alert(1)</script></svg>'
+''');
+        expect(unsafe.isValid, isFalse);
+        expect(unsafe.parseError, contains('iconSvg'));
+      },
+    );
+
+    test(
+      'resolves relative chip.iconFile, blocks path traversal, copies SVGs on importDirectory, and cleans them on deleteSuite',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_svg_suite_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+
+        final externalSuiteDir = Directory(p.join(tmp.path, 'external', 'aliyun'));
+        final iconsDir = Directory(p.join(externalSuiteDir.path, 'icons'));
+        iconsDir.createSync(recursive: true);
+        File(p.join(iconsDir.path, 'sls.svg')).writeAsStringSync(
+          '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>',
+        );
+        File(p.join(externalSuiteDir.path, 'aliyun-sls.yaml')).writeAsStringSync('''
+id: aliyun-sls
+name: Aliyun SLS
+suite: aliyun
+suiteName: Alibaba Cloud (Aliyun)
+enabled: true
+match:
+  domains: [sls.console.aliyun.com]
+chip:
+  iconFile: icons/sls.svg
+  iconColor: "#FF6A00"
+''');
+
+        // Path traversal must be rejected cleanly
+        final escapePlugin = WebChipYamlParser.parse(
+          '''
+id: bad-escape
+name: Bad Escape
+match:
+  domains: [example.com]
+chip:
+  iconFile: ../../outside.svg
+''',
+          filePath: p.join(externalSuiteDir.path, 'bad.yaml'),
+        );
+        expect(escapePlugin.isValid, isFalse);
+        expect(escapePlugin.parseError, contains('cannot escape'));
+
+        // Import suite folder -> copies icons/sls.svg and resolves customIconSvg
+        final pluginsDir = p.join(tmp.path, 'installed');
+        final manager = WebChipYamlPluginManager(pluginsDirPath: pluginsDir);
+        addTearDown(manager.dispose);
+
+        final imported = await manager.importDirectory(externalSuiteDir.path);
+        expect(imported, hasLength(1));
+        expect(imported.single.isValid, isTrue, reason: imported.single.parseError);
+        expect(imported.single.chip.iconSvg, contains('M4 4h16v16H4z'));
+        expect(
+          File(p.join(pluginsDir, 'aliyun', 'icons', 'sls.svg')).existsSync(),
+          isTrue,
+        );
+
+        // Standalone YAML plugin WITHOUT icon/iconSvg must NOT force the 'custom' star icon
+        final noIconPlugin = WebChipYamlParser.parse('''
+id: plain-site
+name: Plain Site
+match:
+  domains: [plain.example.com]
+''');
+        final registry = WebChipPresetRegistry();
+        addTearDown(registry.dispose);
+        registry.syncYamlPlugins([imported.single, noIconPlugin]);
+
+        final slsDesc = registry.resolve(
+          Uri.parse('https://sls.console.aliyun.com/lognext/project/p1'),
+        );
+        expect(slsDesc?.brandIconId, isNull);
+        expect(slsDesc?.customIconSvg, contains('M4 4h16v16H4z'));
+
+        final plainDesc = registry.resolve(
+          Uri.parse('https://plain.example.com/docs'),
+        );
+        expect(plainDesc?.brandIconId, isNull);
+        expect(plainDesc?.customIconSvg, isNull);
+
+        // deleteSuite cleans up copied icons/sls.svg and empty suite folder
+        await manager.deleteSuite('aliyun');
+        expect(Directory(p.join(pluginsDir, 'aliyun')).existsSync(), isFalse);
+      },
+    );
+
+    testWidgets(
+      'WebChipIcon renders customIconSvg across inline chip and interactive card with tint & preserveColors',
+      (tester) async {
+        const svgMarkup =
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#FF6A00" d="M3 4h18v16H3z"/></svg>';
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'orbit',
+            ),
+            home: const Scaffold(
+              body: Row(
+                children: [
+                  WebChipIcon(
+                    urlOrHost: 'https://sls.console.aliyun.com',
+                    customIconSvg: svgMarkup,
+                    overrideColor: Color(0xFFFF6A00),
+                    size: 16,
+                  ),
+                  WebChipIcon(
+                    urlOrHost: 'https://sls.console.aliyun.com',
+                    customIconSvg: svgMarkup,
+                    preserveCustomIconColors: true,
+                    size: 16,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final svgs = tester.widgetList<SvgPicture>(find.byType(SvgPicture)).toList();
+        expect(svgs, hasLength(2));
+        expect(
+          svgs[0].colorFilter,
+          const ColorFilter.mode(Color(0xFFFF6A00), BlendMode.srcIn),
+        );
+        expect(svgs[1].colorFilter, isNull);
       },
     );
   });

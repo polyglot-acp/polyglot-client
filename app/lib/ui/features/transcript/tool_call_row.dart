@@ -773,6 +773,16 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                       ? WebChipIcon(
                           urlOrHost: details.targetUrl!,
                           brandIconId: targetDescriptor?.brandIconId,
+                          customIconSvg:
+                              targetDescriptor?.customIconSvgForBrightness(
+                                isDark: context.isDark,
+                              ),
+                          preserveCustomIconColors:
+                              targetDescriptor
+                                  ?.preserveCustomIconColorsForBrightness(
+                                    isDark: context.isDark,
+                                  ) ??
+                              false,
                           size: 13,
                           iconPreference: chipRegistry.iconPreference,
                           fallbackIcon: PolyglotIcons.search,
@@ -915,6 +925,16 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                                             urlOrHost: url,
                                             brandIconId:
                                                 descriptor?.brandIconId,
+                                            customIconSvg: descriptor
+                                                ?.customIconSvgForBrightness(
+                                                  isDark: context.isDark,
+                                                ),
+                                            preserveCustomIconColors:
+                                                descriptor
+                                                    ?.preserveCustomIconColorsForBrightness(
+                                                      isDark: context.isDark,
+                                                    ) ??
+                                                false,
                                             size: 12.5,
                                             iconPreference:
                                                 chipRegistry.iconPreference,

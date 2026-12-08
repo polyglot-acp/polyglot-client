@@ -211,6 +211,9 @@ final class WebChipYamlChipStyle {
     this.labelTemplate,
     this.tooltip,
     this.icon,
+    this.iconSvg,
+    this.iconFile,
+    this.preserveIconColors,
     this.showIcon,
     this.showBadge,
     this.showArrow,
@@ -247,6 +250,9 @@ final class WebChipYamlChipStyle {
   final String? labelTemplate;
   final String? tooltip;
   final String? icon;
+  final String? iconSvg;
+  final String? iconFile;
+  final bool? preserveIconColors;
   final bool? showIcon;
   final bool? showBadge;
   final bool? showArrow;
@@ -317,6 +323,9 @@ final class WebChipYamlChipStyle {
       labelTemplate: over.labelTemplate ?? labelTemplate,
       tooltip: over.tooltip ?? tooltip,
       icon: over.icon ?? icon,
+      iconSvg: over.iconSvg ?? iconSvg,
+      iconFile: over.iconFile ?? iconFile,
+      preserveIconColors: over.preserveIconColors ?? preserveIconColors,
       showIcon: over.showIcon ?? showIcon,
       showBadge: over.showBadge ?? showBadge,
       showArrow: over.showArrow ?? showArrow,
@@ -1094,6 +1103,8 @@ chip:
   paddingY: 3
   maxWidth: 320
   # badge: DOC
+  # iconSvg: '<path d="..."/>'
+  # iconFile: icons/brand.svg
   # labelTemplate: "{site} · {slug}"
 
 card:
@@ -1536,7 +1547,11 @@ abstract final class WebChipYamlParser {
     // Chip style
     final chipNode = _readMap(root, const ['chip', 'link', 'inline']);
     final chipStyle = chipNode != null
-        ? _parseChipStyle(chipNode)
+        ? _resolveChipStyleSvgs(
+            _parseChipStyle(chipNode),
+            filePath: filePath,
+            errors: errors,
+          )
         : const WebChipYamlChipStyle();
 
     // Card style
@@ -1802,6 +1817,179 @@ abstract final class WebChipYamlParser {
     );
   }
 
+  /// Maximum accepted byte length for inline or file-backed custom SVG icons.
+  static const int maxSvgBytes = 65536;
+
+  /// Normalizes a YAML `chip.iconSvg` / `chip.iconFile` string into a safe,
+  /// self-contained `<svg ...>...</svg>` document ready for `flutter_svg`.
+  ///
+  /// Accepts either a complete `<svg ...>...</svg>` document (stripping leading
+  /// `<?xml ...?>`, `<!DOCTYPE ...>`, and comments) OR a concise inner vector
+  /// snippet (`<path d="..."/>`, `<g>...</g>`, etc.), which is auto-wrapped in
+  /// a `24×24` `currentColor` `<svg>` container. Rejects scripts and oversized
+  /// payloads, returning `null` when invalid.
+  static String? normalizeInlineSvg(String raw) {
+    if (raw.length > maxSvgBytes) return null;
+    var cleaned = raw.trim();
+    if (cleaned.isEmpty) return null;
+
+    // Strip XML prolog, DOCTYPE declarations, and comments (common in iconfont/Inkscape exports).
+    cleaned = cleaned
+        .replaceAll(RegExp(r'<\?xml[\s\S]*?\?>', caseSensitive: false), '')
+        .replaceAll(RegExp(r'<!DOCTYPE[\s\S]*?>', caseSensitive: false), '')
+        .replaceAll(RegExp(r'<!--[\s\S]*?-->'), '')
+        .trim();
+    if (cleaned.isEmpty) return null;
+
+    // Basic defense-in-depth against scriptable payloads.
+    final dangerousRx = RegExp(
+      r'<\s*script\b|javascript\s*:|<\s*foreignObject\b|\bon[a-z]+\s*=',
+      caseSensitive: false,
+    );
+    if (dangerousRx.hasMatch(cleaned)) return null;
+
+    if (RegExp(r'^<svg\b', caseSensitive: false).hasMatch(cleaned) &&
+        RegExp(r'</svg\s*>$', caseSensitive: false).hasMatch(cleaned)) {
+      return cleaned;
+    }
+
+    if (RegExp(
+      r'^<(?:path|g|circle|rect|polygon|polyline|line|ellipse)\b',
+      caseSensitive: false,
+    ).hasMatch(cleaned)) {
+      return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">$cleaned</svg>';
+    }
+
+    return null;
+  }
+
+  static WebChipYamlChipStyle _resolveChipStyleSvgs(
+    WebChipYamlChipStyle style, {
+    required String? filePath,
+    required List<String> errors,
+  }) {
+    String? resolvedSvg;
+    if (style.iconSvg != null) {
+      resolvedSvg = normalizeInlineSvg(style.iconSvg!);
+      if (resolvedSvg == null) {
+        errors.add(
+          'Invalid `chip.iconSvg`: provide a valid `<svg>...</svg>` or `<path .../>` snippet (max 64 KB, no scripts).',
+        );
+      }
+    } else if (style.iconFile != null) {
+      if (filePath != null && filePath.isNotEmpty) {
+        resolvedSvg = _loadRelativeSvgFile(
+          relativeIconPath: style.iconFile!,
+          yamlFilePath: filePath,
+          errors: errors,
+        );
+      }
+    }
+
+    final resolvedLight = style.lightOverride != null
+        ? _resolveChipStyleSvgs(
+            style.lightOverride!,
+            filePath: filePath,
+            errors: errors,
+          )
+        : null;
+    final resolvedDark = style.darkOverride != null
+        ? _resolveChipStyleSvgs(
+            style.darkOverride!,
+            filePath: filePath,
+            errors: errors,
+          )
+        : null;
+
+    return WebChipYamlChipStyle(
+      siteName: style.siteName,
+      badge: style.badge,
+      compactBadge: style.compactBadge,
+      labelTemplate: style.labelTemplate,
+      tooltip: style.tooltip,
+      icon: style.icon,
+      iconSvg: resolvedSvg,
+      iconFile: style.iconFile,
+      preserveIconColors: style.preserveIconColors,
+      showIcon: style.showIcon,
+      showBadge: style.showBadge,
+      showArrow: style.showArrow,
+      maxWidth: style.maxWidth,
+      backgroundStyle: style.backgroundStyle,
+      presetName: style.presetName,
+      colorArgb: style.colorArgb,
+      backgroundArgb: style.backgroundArgb,
+      hoverBackgroundArgb: style.hoverBackgroundArgb,
+      gradient: style.gradient,
+      textArgb: style.textArgb,
+      hoverTextArgb: style.hoverTextArgb,
+      iconArgb: style.iconArgb,
+      arrowArgb: style.arrowArgb,
+      badgeBackgroundArgb: style.badgeBackgroundArgb,
+      badgeTextArgb: style.badgeTextArgb,
+      badgeRadius: style.badgeRadius,
+      borderArgb: style.borderArgb,
+      hoverBorderArgb: style.hoverBorderArgb,
+      borderWidth: style.borderWidth,
+      borderRadius: style.borderRadius,
+      paddingX: style.paddingX,
+      paddingY: style.paddingY,
+      fontSize: style.fontSize,
+      fontWeight: style.fontWeight,
+      mono: style.mono,
+      lightOverride: resolvedLight,
+      darkOverride: resolvedDark,
+    );
+  }
+
+  static String? _loadRelativeSvgFile({
+    required String relativeIconPath,
+    required String yamlFilePath,
+    required List<String> errors,
+  }) {
+    final trimmed = relativeIconPath.trim();
+    if (trimmed.isEmpty) return null;
+    if (p.isAbsolute(trimmed)) {
+      errors.add(
+        '`chip.iconFile` must be a relative path inside the plugin directory (got "$trimmed").',
+      );
+      return null;
+    }
+    if (p.extension(trimmed).toLowerCase() != '.svg') {
+      errors.add('`chip.iconFile` must point to a `.svg` file (got "$trimmed").');
+      return null;
+    }
+    final baseDir = p.normalize(p.dirname(yamlFilePath));
+    final resolvedPath = p.normalize(p.join(baseDir, trimmed));
+    if (!p.isWithin(baseDir, resolvedPath)) {
+      errors.add(
+        '`chip.iconFile` cannot escape the plugin directory (got "$trimmed").',
+      );
+      return null;
+    }
+    try {
+      final file = File(resolvedPath);
+      if (!file.existsSync()) {
+        errors.add('`chip.iconFile` not found: "$trimmed".');
+        return null;
+      }
+      final length = file.lengthSync();
+      if (length > maxSvgBytes) {
+        errors.add('`chip.iconFile` exceeds 64 KB limit: "$trimmed".');
+        return null;
+      }
+      final raw = file.readAsStringSync();
+      final normalized = normalizeInlineSvg(raw);
+      if (normalized == null) {
+        errors.add('`chip.iconFile` does not contain valid SVG markup: "$trimmed".');
+      }
+      return normalized;
+    } catch (error) {
+      errors.add('Could not read `chip.iconFile` "$trimmed": $error');
+      return null;
+    }
+  }
+
   static WebChipYamlChipStyle _parseChipStyle(Map<String, Object?> map) {
     final lightMap = _readMap(map, const ['light']);
     final darkMap = _readMap(map, const ['dark']);
@@ -1828,6 +2016,19 @@ abstract final class WebChipYamlParser {
       labelTemplate: _readString(map, const ['labelTemplate', 'label_template', 'template']),
       tooltip: _readString(map, const ['tooltip', 'tooltipSubtitle', 'tooltip_subtitle']),
       icon: _readString(map, const ['icon', 'brandIcon', 'brand_icon', 'brandIconId']),
+      iconSvg: _readString(map, const ['iconSvg', 'icon_svg', 'svg', 'svgIcon', 'svg_icon']),
+      iconFile: _readString(map, const ['iconFile', 'icon_file', 'svgFile', 'svg_file']),
+      preserveIconColors: _readBool(
+        map,
+        const [
+          'preserveIconColors',
+          'preserve_icon_colors',
+          'iconPreserveColors',
+          'icon_preserve_colors',
+          'multicolorIcon',
+          'multicolor_icon',
+        ],
+      ),
       showIcon: _readBool(map, const ['showIcon', 'show_icon']),
       showBadge: _readBool(map, const ['showBadge', 'show_badge']),
       showArrow: _readBool(map, const ['showArrow', 'show_arrow']),
@@ -2419,6 +2620,23 @@ final class WebChipYamlSuiteGroup {
     }
     return out.isEmpty ? const <int>[0xFF6366F1] : out;
   }
+
+  /// Representative plugin providing a custom SVG emblem for the suite header
+  /// (prefers a root/console plugin matching the suite ID when present).
+  WebChipYamlPlugin? get representativeIconPlugin {
+    WebChipYamlPlugin? fallback;
+    for (final plugin in plugins) {
+      final svg = plugin.chip.iconSvg;
+      if (svg == null || svg.isEmpty) continue;
+      if (plugin.id == id ||
+          plugin.id == '$id-console' ||
+          plugin.id == '$id-home') {
+        return plugin;
+      }
+      fallback ??= plugin;
+    }
+    return fallback;
+  }
 }
 
 /// Adapts a [WebChipYamlPlugin]'s `buttons:` section into a prioritized
@@ -2573,6 +2791,29 @@ final class WebChipYamlPluginManager extends ChangeNotifier {
     return null;
   }
 
+  Future<List<File>> _collectSvgFiles(Directory dir, int depth) async {
+    if (depth > _maxScanDepth) return const <File>[];
+    final files = <File>[];
+    try {
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is File) {
+          if (p.extension(entity.path).toLowerCase() == '.svg') {
+            files.add(entity);
+          }
+        } else if (entity is Directory && depth < _maxScanDepth) {
+          final name = p.basename(entity.path);
+          if (name.startsWith('.') || _ignoredDirNames.contains(name)) {
+            continue;
+          }
+          files.addAll(await _collectSvgFiles(entity, depth + 1));
+        }
+      }
+    } catch (error) {
+      debugPrint('WebChipYamlPluginManager._collectSvgFiles failed: $error');
+    }
+    return files;
+  }
+
   Future<List<File>> _collectYamlFiles(Directory dir, int depth) async {
     if (depth > _maxScanDepth) return const <File>[];
     final files = <File>[];
@@ -2718,6 +2959,13 @@ final class WebChipYamlPluginManager extends ChangeNotifier {
       _watchSub = stream.listen(
         (event) {
           final ext = p.extension(event.path).toLowerCase();
+          if (ext == '.svg') {
+            // Invalidate stat cache so plugins referencing `iconFile:` pick up
+            // updated sibling SVGs immediately.
+            _fileCache.clear();
+            _scheduleReload();
+            return;
+          }
           if (ext != '.yaml' && ext != '.yml' && event is! FileSystemDeleteEvent) {
             return;
           }
@@ -2911,9 +3159,38 @@ final class WebChipYamlPluginManager extends ChangeNotifier {
       }),
     );
     for (final dirPath in parentDirs) {
-      await _cleanupEmptyParentDir(dirPath);
+      await _cleanupSuiteDirAssetsIfEmpty(dirPath);
     }
     await loadAll();
+  }
+
+  /// Removes orphaned `.svg` assets (e.g. `icons/*.svg`) and empty directories
+  /// inside a suite folder once all `.yaml` / `.yml` files in it are deleted.
+  Future<void> _cleanupSuiteDirAssetsIfEmpty(String dirPath) async {
+    if (p.normalize(dirPath) == p.normalize(pluginsDirPath)) return;
+    try {
+      final dir = Directory(dirPath);
+      if (!await dir.exists()) return;
+      final remainingYamls = await _collectYamlFiles(dir, 0);
+      if (remainingYamls.isNotEmpty) return;
+      final svgFiles = await _collectSvgFiles(dir, 0);
+      for (final svg in svgFiles) {
+        if (await svg.exists()) {
+          await svg.delete();
+        }
+      }
+      // Remove now-empty subdirectories (e.g. `icons/`) before removing suite dir.
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is Directory && await entity.list().isEmpty) {
+          await entity.delete();
+        }
+      }
+      if (await dir.list().isEmpty) {
+        await dir.delete();
+      }
+    } catch (_) {
+      // Best-effort cleanup.
+    }
   }
 
   Future<void> _cleanupEmptyParentDir(String dirPath) async {
@@ -2928,8 +3205,46 @@ final class WebChipYamlPluginManager extends ChangeNotifier {
     }
   }
 
+  Future<void> _copyReferencedIconAssets({
+    required String yamlContent,
+    required String sourceFilePath,
+    required String targetDir,
+  }) async {
+    final parsed = WebChipYamlParser.parse(yamlContent);
+    final candidates = <String>{
+      if (parsed.chip.iconFile != null) parsed.chip.iconFile!,
+      if (parsed.chip.lightOverride?.iconFile != null)
+        parsed.chip.lightOverride!.iconFile!,
+      if (parsed.chip.darkOverride?.iconFile != null)
+        parsed.chip.darkOverride!.iconFile!,
+    };
+    if (candidates.isEmpty) return;
+    final srcBase = p.normalize(p.dirname(sourceFilePath));
+    final dstBase = p.normalize(targetDir);
+    for (final rel in candidates) {
+      final trimmed = rel.trim();
+      if (trimmed.isEmpty ||
+          p.isAbsolute(trimmed) ||
+          p.extension(trimmed).toLowerCase() != '.svg') {
+        continue;
+      }
+      final srcIconPath = p.normalize(p.join(srcBase, trimmed));
+      final dstIconPath = p.normalize(p.join(dstBase, trimmed));
+      if (!p.isWithin(srcBase, srcIconPath) ||
+          !p.isWithin(dstBase, dstIconPath)) {
+        continue;
+      }
+      final srcIcon = File(srcIconPath);
+      if (!await srcIcon.exists()) continue;
+      if (await srcIcon.length() > WebChipYamlParser.maxSvgBytes) continue;
+      await Directory(p.dirname(dstIconPath)).create(recursive: true);
+      await File(dstIconPath).writeAsBytes(await srcIcon.readAsBytes());
+    }
+  }
+
   /// Imports an external `.yaml` / `.yml` file into [pluginsDirPath] and
-  /// immediately hot-loads it.
+  /// immediately hot-loads it (also copying any relative `chip.iconFile` SVG
+  /// asset alongside it when present).
   Future<WebChipYamlPlugin?> importFromFile(
     String sourceFilePath, {
     String? targetSuiteDir,
@@ -2937,6 +3252,14 @@ final class WebChipYamlPluginManager extends ChangeNotifier {
     final source = File(sourceFilePath);
     if (!await source.exists()) return null;
     final content = await source.readAsString();
+    final targetDir = (targetSuiteDir != null && targetSuiteDir.trim().isNotEmpty)
+        ? p.join(pluginsDirPath, _normalizeSuiteDirName(targetSuiteDir))
+        : pluginsDirPath;
+    await _copyReferencedIconAssets(
+      yamlContent: content,
+      sourceFilePath: sourceFilePath,
+      targetDir: targetDir,
+    );
     final baseName = normalizeFileName(p.basename(sourceFilePath));
     return savePluginYaml(
       fileName: baseName,
@@ -2946,7 +3269,7 @@ final class WebChipYamlPluginManager extends ChangeNotifier {
   }
 
   /// Batch-imports multiple `.yaml` / `.yml` files in a single write & hot-load
-  /// pass.
+  /// pass (also copying any relative `chip.iconFile` SVG assets alongside them).
   Future<List<WebChipYamlPlugin>> importFiles(
     List<String> sourceFilePaths, {
     String? targetSuiteDir,
@@ -2963,6 +3286,11 @@ final class WebChipYamlPluginManager extends ChangeNotifier {
         final src = File(srcPath);
         if (!await src.exists()) return;
         final content = await src.readAsString();
+        await _copyReferencedIconAssets(
+          yamlContent: content,
+          sourceFilePath: srcPath,
+          targetDir: targetDir,
+        );
         final destPath = p.join(targetDir, normalizeFileName(p.basename(srcPath)));
         await File(destPath).writeAsString(content);
         _fileCache.remove(p.normalize(destPath));
@@ -3001,6 +3329,37 @@ final class WebChipYamlPluginManager extends ChangeNotifier {
     );
 
     final importedPaths = <String>{};
+    // Copy sibling `.svg` assets (e.g. `icons/*.svg`) BEFORE loading YAML files
+    // so `chip.iconFile` references resolve cleanly on the very first load pass.
+    final svgFiles = await _collectSvgFiles(sourceDir, 0);
+    await Future.wait(
+      svgFiles.map((srcSvg) async {
+        final length = await srcSvg.length();
+        if (length > WebChipYamlParser.maxSvgBytes) return;
+        final rel = p.relative(srcSvg.path, from: sourceDir.path);
+        final relParts = p.split(rel);
+        final String destPath;
+        if (hasRootYamls) {
+          destPath = p.joinAll(<String>[
+            pluginsDirPath,
+            defaultSuiteFolder,
+            ...relParts,
+          ]);
+        } else if (relParts.length >= 2) {
+          final sub = _normalizeSuiteDirName(relParts.first);
+          destPath = p.joinAll(<String>[
+            pluginsDirPath,
+            sub,
+            ...relParts.skip(1),
+          ]);
+        } else {
+          destPath = p.join(pluginsDirPath, p.basename(srcSvg.path));
+        }
+        await Directory(p.dirname(destPath)).create(recursive: true);
+        await File(destPath).writeAsBytes(await srcSvg.readAsBytes());
+      }),
+    );
+
     await Future.wait(
       files.map((srcFile) async {
         final rel = p.relative(srcFile.path, from: sourceDir.path);

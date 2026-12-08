@@ -746,6 +746,14 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
               WebChipIcon(
                 urlOrHost: widget.url,
                 brandIconId: d?.brandIconId,
+                customIconSvg: d?.customIconSvgForBrightness(
+                  isDark: context.isDark,
+                ),
+                preserveCustomIconColors:
+                    d?.preserveCustomIconColorsForBrightness(
+                      isDark: context.isDark,
+                    ) ??
+                    false,
                 size: 15.5,
                 iconPreference: widget.iconPreference,
                 fallbackColor: theme.headerMuted,
@@ -1721,14 +1729,25 @@ final class _ActionChip extends StatelessWidget {
               ? Color(action!.borderArgb!)
               : theme.primaryButtonBorder;
         case WebChipButtonVisualStyle.tonal:
-          bgColor = theme.primaryBg.withValues(alpha: 0.14);
-          fgColor = accentTint ??
+          bgColor = theme.primaryBg.withValues(alpha: 0.15);
+          final rawTonalFg = accentTint ??
               (action?.textArgb != null
                   ? Color(action!.textArgb!)
                   : theme.primaryBg);
+          fgColor =
+              (action?.textArgb == null &&
+                  accentTint == null &&
+                  context.isDark &&
+                  WebChipCssExtractor.contrastRatio(
+                        rawTonalFg.toARGB32(),
+                        theme.footerBg.toARGB32(),
+                      ) <
+                      4.2)
+              ? Color.lerp(rawTonalFg, Colors.white, 0.45)!
+              : rawTonalFg;
           borderColor = action?.borderArgb != null
               ? Color(action!.borderArgb!)
-              : theme.primaryBg.withValues(alpha: 0.25);
+              : theme.primaryBg.withValues(alpha: 0.30);
         case WebChipButtonVisualStyle.outlined:
           bgColor = Colors.transparent;
           fgColor = accentTint ??

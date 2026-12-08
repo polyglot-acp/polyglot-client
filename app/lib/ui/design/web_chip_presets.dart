@@ -32,6 +32,8 @@ final class WebChipDescriptor {
     this.compactBadge,
     this.kindBadge,
     this.brandIconId,
+    this.customIconSvg,
+    this.preserveCustomIconColors = false,
     this.tooltipSubtitle,
     this.inlineStyle,
     this.yamlPluginId,
@@ -62,6 +64,14 @@ final class WebChipDescriptor {
   /// Optional key into `WebChipBrandIcons` for frame-0 offline vector paint.
   final String? brandIconId;
 
+  /// Optional custom inline SVG markup authored by a YAML plugin (`chip.iconSvg`
+  /// or loaded from a relative `chip.iconFile` asset).
+  final String? customIconSvg;
+
+  /// When `true`, preserves original multi-color SVG fills instead of tinting
+  /// the custom SVG to the chip's monochrome foreground color.
+  final bool preserveCustomIconColors;
+
   /// Optional enriched tooltip header line displayed above the full URL.
   final String? tooltipSubtitle;
 
@@ -79,6 +89,17 @@ final class WebChipDescriptor {
       (compactBadge != null && compactBadge!.trim().isNotEmpty)
       ? compactBadge!
       : siteName;
+
+  /// Effective custom SVG markup for the active brightness (respects
+  /// `chip.light.iconSvg` / `chip.dark.iconSvg` overrides when present).
+  String? customIconSvgForBrightness({required bool isDark}) =>
+      inlineStyle?.resolvedForBrightness(isDark: isDark).iconSvg ??
+      customIconSvg;
+
+  /// Whether custom SVG fills should be preserved for the active brightness.
+  bool preserveCustomIconColorsForBrightness({required bool isDark}) =>
+      inlineStyle?.resolvedForBrightness(isDark: isDark).preserveIconColors ??
+      preserveCustomIconColors;
 }
 
 /// Extension contract for plugging semantic website URI formatters into
@@ -546,6 +567,8 @@ final class WebChipYamlPresetPlugin extends WebChipPresetPlugin {
   @override
   String? get brandIconId => plugin.chip.icon;
 
+  String? get customIconSvg => plugin.chip.iconSvg;
+
   @override
   List<String> get sampleDomains => plugin.match.domains;
 
@@ -612,7 +635,7 @@ final class WebChipYamlPresetPlugin extends WebChipPresetPlugin {
         base?.compactBadge ??
         (kindBadge != null ? '$siteName $kindBadge' : siteName);
 
-    final brandIconId = chip.icon ?? base?.brandIconId ?? 'custom';
+    final brandIconId = chip.icon ?? base?.brandIconId;
     final tooltipSubtitle =
         chip.tooltip ??
         base?.tooltipSubtitle ??
@@ -626,6 +649,8 @@ final class WebChipYamlPresetPlugin extends WebChipPresetPlugin {
       kindBadge: kindBadge,
       category: base?.category ?? WebChipCategory.custom,
       brandIconId: brandIconId,
+      customIconSvg: chip.iconSvg,
+      preserveCustomIconColors: chip.preserveIconColors ?? false,
       tooltipSubtitle: tooltipSubtitle,
       inlineStyle: chip,
       yamlPluginId: plugin.id,
