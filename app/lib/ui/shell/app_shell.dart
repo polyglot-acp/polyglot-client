@@ -673,7 +673,7 @@ final class _AppShellState extends State<AppShell> {
       if (widget.browserService != null)
         AppCommand(
           id: 'view.open_browser',
-          title: 'Open Built-in Browser',
+          title: l10n.cmdOpenBrowser,
           category: l10n.cmdCatView,
           searchAliases: 'open browser web webview docked pane',
           execute: () => _openContextTab(ContextPanelTab.browser),
@@ -840,23 +840,23 @@ final class _AppShellState extends State<AppShell> {
       ),
       AppCommand(
         id: 'settings.web_chips',
-        title: 'Web Chips: Manage website chip plugins & rules',
-        category: 'Plugins',
+        title: l10n.cmdOpenWebChipsSettings,
+        category: l10n.cmdCatPlugins,
         opensModal: true,
         execute: () => _openSettings(initialTab: SettingsTab.webChips),
       ),
       if (widget.browserService != null) ...[
         AppCommand(
           id: 'settings.browser',
-          title: 'Browser: Built-in browser, Edge/Chrome import & CDP auth',
-          category: 'Plugins',
+          title: l10n.cmdOpenBrowserSettings,
+          category: l10n.cmdCatPlugins,
           opensModal: true,
           execute: () => _openSettings(initialTab: SettingsTab.browser),
         ),
         AppCommand(
           id: 'browser.open',
-          title: 'Open Polyglot Built-in Browser',
-          category: 'Plugins',
+          title: l10n.cmdOpenBuiltInBrowser,
+          category: l10n.cmdCatPlugins,
           execute: () => unawaited(
             widget.browserService!.openUrl(
               'https://github.com',
@@ -868,22 +868,22 @@ final class _AppShellState extends State<AppShell> {
       if (widget.computerUseService != null) ...[
         AppCommand(
           id: 'settings.computer_use',
-          title: 'Computer Use: Guided OS permissions & elevated access wizard',
-          category: 'Plugins',
+          title: l10n.cmdOpenComputerUseSettings,
+          category: l10n.cmdCatPlugins,
           opensModal: true,
           execute: () => _openSettings(initialTab: SettingsTab.computerUse),
         ),
         AppCommand(
           id: 'computer_use.emergency_stop',
-          title: 'Computer Use: Trigger Emergency Kill-Switch',
-          category: 'Safety',
+          title: l10n.cmdComputerUseEmergencyStop,
+          category: l10n.cmdCatSafety,
           execute: () => widget.computerUseService!.emergencyStop(),
         ),
       ],
       AppCommand(
         id: 'queue.resume',
-        title: 'Resume paused prompt queue',
-        category: 'Session',
+        title: l10n.cmdResumePromptQueue,
+        category: l10n.cmdCatSession,
         isEnabled: () {
           final s = widget.sessionManager.activeSession?.state;
           return s != null && s.hasQueuedPrompts && s.isQueuePaused;
@@ -897,8 +897,8 @@ final class _AppShellState extends State<AppShell> {
       ),
       AppCommand(
         id: 'queue.clear',
-        title: 'Clear queued prompts',
-        category: 'Session',
+        title: l10n.cmdClearPromptQueue,
+        category: l10n.cmdCatSession,
         isEnabled: () =>
             widget.sessionManager.activeSession?.state.hasQueuedPrompts ??
             false,
@@ -1875,7 +1875,7 @@ final class _AppShellState extends State<AppShell> {
   Future<void> _pickWorkspaceFolder() async {
     final chosen = await getDirectoryPath(
       initialDirectory: widget.workspaceService.activeWorkspacePath,
-      confirmButtonText: 'Select Workspace',
+      confirmButtonText: context.l10n.commonSelectWorkspace,
     );
     if (chosen != null && chosen.trim().isNotEmpty) {
       await _selectWorkspace(chosen);
@@ -2061,7 +2061,7 @@ final class _AppShellState extends State<AppShell> {
       agentRegistry: widget.agentRegistry,
       settingsService: widget.settingsService,
       sourceAgentId: session.profile.id,
-      sourceTitle: session.state.title ?? 'Session',
+      sourceTitle: session.state.title ?? context.l10n.cmdCatSession,
       diffCount: session.state.allDiffs.length,
     );
     if (request == null || !mounted) return;

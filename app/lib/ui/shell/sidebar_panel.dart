@@ -185,6 +185,7 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                 ])
                               : widget.sessionManager,
                           builder: (context, _) {
+                            final l10n = context.l10n;
                             final sessions = widget.sessionManager.sessions;
                             final projects =
                                 widget.workspaceService?.projectFolders ??
@@ -201,7 +202,7 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                     vertical: 14,
                                   ),
                                   child: Text(
-                                    'No sessions matching "$query".',
+                                    l10n.sidebarNoSearchMatches(query),
                                     style: PolyglotTypography.uiLabel(
                                       colors.textMuted,
                                       size: 11.5,
@@ -217,7 +218,9 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                 ),
                                 children: [
                                   _SidebarSectionHeader(
-                                    label: 'MATCHES (${hits.length})',
+                                    label: l10n.sidebarMatchesHeading(
+                                      hits.length,
+                                    ),
                                   ),
                                   for (final hit in hits)
                                     _SidebarSearchHitRow(
@@ -309,18 +312,18 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                               children: [
                                 if (pinned.isNotEmpty) ...[
                                   _SidebarSectionHeader(
-                                    label: context.l10n.sidebarPinned,
+                                    label: l10n.sidebarPinned,
                                   ),
                                   for (final c in pinned) _buildRow(c),
                                 ],
                                 if (widget.workspaceService != null) ...[
                                   _SidebarSectionHeader(
-                                    label: 'PROJECTS',
+                                    label: l10n.sidebarProjectsHeading,
                                     trailing: widget.onAddProjectFolder != null
                                         ? _SidebarHeaderIconButton(
                                             icon: PolyglotIcons.newSession,
                                             tooltip:
-                                                'Add or create project folder',
+                                                l10n.sidebarAddProjectTooltip,
                                             onTap: widget.onAddProjectFolder!,
                                           )
                                         : null,
@@ -341,7 +344,7 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                               ? SystemMouseCursors.click
                                               : MouseCursor.defer,
                                           child: Text(
-                                            'No folders yet — click + to add or create one',
+                                            l10n.sidebarNoProjectsHint,
                                             style: PolyglotTypography.uiLabel(
                                               colors.textMuted,
                                               size: 11,
@@ -606,7 +609,7 @@ final class _SidebarSearchField extends StatelessWidget {
                 isDense: true,
                 border: InputBorder.none,
                 contentPadding: EdgeInsets.zero,
-                hintText: 'Search sessions…',
+                hintText: context.l10n.sidebarSearchHint,
                 hintStyle: PolyglotTypography.uiLabel(
                   colors.textMuted,
                   size: 11.5,
@@ -868,6 +871,7 @@ final class _ProjectFolderRowState extends State<_ProjectFolderRow> {
 
   Future<void> _openActionsMenu() async {
     final colors = context.colors;
+    final l10n = context.l10n;
     final folder = widget.folder;
     final buttonBox =
         _menuButtonKey.currentContext?.findRenderObject() as RenderBox?;
@@ -929,7 +933,7 @@ final class _ProjectFolderRowState extends State<_ProjectFolderRow> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'New session',
+                    l10n.newSession,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.uiLabel(
@@ -957,7 +961,7 @@ final class _ProjectFolderRowState extends State<_ProjectFolderRow> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'New in ${ws.displayLabel}',
+                      l10n.sidebarNewInWorkspace(ws.displayLabel),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: PolyglotTypography.uiLabel(
@@ -983,7 +987,7 @@ final class _ProjectFolderRowState extends State<_ProjectFolderRow> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'All worktrees (${widget.workspaces.length})…',
+                    l10n.sidebarAllWorktreesCount(widget.workspaces.length),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.uiLabel(
@@ -1012,7 +1016,7 @@ final class _ProjectFolderRowState extends State<_ProjectFolderRow> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Refresh worktrees',
+                    l10n.sidebarRefreshWorktrees,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.uiLabel(
@@ -1038,7 +1042,7 @@ final class _ProjectFolderRowState extends State<_ProjectFolderRow> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Edit project…',
+                    l10n.sidebarEditProject,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.uiLabel(
@@ -1066,7 +1070,7 @@ final class _ProjectFolderRowState extends State<_ProjectFolderRow> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    folder.pinned ? 'Unpin' : 'Pin',
+                    folder.pinned ? l10n.commonUnpin : l10n.commonPin,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.uiLabel(
@@ -1094,7 +1098,7 @@ final class _ProjectFolderRowState extends State<_ProjectFolderRow> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Remove from Projects',
+                    l10n.sidebarRemoveFromProjects,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.uiLabel(
@@ -1134,6 +1138,7 @@ final class _ProjectFolderRowState extends State<_ProjectFolderRow> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final isDark = context.isDark;
     final folder = widget.folder;
     final radius = BorderRadius.circular(8);
@@ -1225,7 +1230,9 @@ final class _ProjectFolderRowState extends State<_ProjectFolderRow> {
                                 borderRadius: BorderRadius.circular(4),
                               ),
                               child: Text(
-                                '${widget.workspaces.length} wt',
+                                l10n.sidebarWorktreeCountBadge(
+                                  widget.workspaces.length,
+                                ),
                                 style: PolyglotTypography.monoBadge(
                                   colors.textMuted,
                                   size: 9,
@@ -1248,7 +1255,9 @@ final class _ProjectFolderRowState extends State<_ProjectFolderRow> {
                           _SessionRowActionIcon(
                             icon: PolyglotIcons.newSession,
                             iconSize: 13.5,
-                            tooltip: 'New session in ${folder.displayName}',
+                            tooltip: l10n.sidebarNewSessionInFolder(
+                              folder.displayName,
+                            ),
                             iconColor: colors.textMuted,
                             hoverIconColor: colors.textPrimary,
                             hoverBackgroundColor: actionHoverBg,
@@ -1268,7 +1277,7 @@ final class _ProjectFolderRowState extends State<_ProjectFolderRow> {
                             key: _menuButtonKey,
                             icon: Icons.more_horiz_rounded,
                             iconSize: 13.5,
-                            tooltip: 'Folder actions',
+                            tooltip: l10n.sidebarFolderActionsTooltip,
                             iconColor: colors.textMuted,
                             hoverIconColor: colors.textPrimary,
                             hoverBackgroundColor: actionHoverBg,
@@ -1478,10 +1487,11 @@ final class _SidebarSessionRowState extends State<_SidebarSessionRow> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final isDark = context.isDark;
     final radius = BorderRadius.circular(8);
     final state = widget.controller.state;
-    final title = state.title ?? _fallbackTitle(state);
+    final title = state.title ?? _fallbackTitle(state, l10n);
     final participants = state.effectiveParticipatingAgentIds;
     final dotColor = switch (state.activityState) {
       AgentActivityState.thinking ||
@@ -1495,6 +1505,7 @@ final class _SidebarSessionRowState extends State<_SidebarSessionRow> {
 
     final timeText = _formatRelativeTime(
       state.updatedAt ?? state.createdAt,
+      l10n: l10n,
       isBusy: state.isBusy,
       needsPermission: state.pendingPermission != null,
     );
@@ -1683,7 +1694,7 @@ final class _SidebarSessionRowState extends State<_SidebarSessionRow> {
                             _SessionRowActionIcon(
                               icon: Icons.alternate_email_rounded,
                               iconSize: 12.5,
-                              tooltip: 'Reference in active session',
+                              tooltip: l10n.sidebarReferenceInActiveSession,
                               iconColor: colors.textMuted,
                               hoverIconColor: colors.accentPrimary,
                               hoverBackgroundColor: pinHoverBg,
@@ -1698,8 +1709,8 @@ final class _SidebarSessionRowState extends State<_SidebarSessionRow> {
                                   : Icons.push_pin_outlined,
                               iconSize: 12.5,
                               tooltip: state.pinned
-                                  ? 'Unpin thread'
-                                  : 'Pin thread',
+                                  ? l10n.sidebarUnpinThread
+                                  : l10n.sidebarPinThread,
                               iconColor: state.pinned
                                   ? colors.accentSecondary
                                   : colors.textMuted,
@@ -1714,7 +1725,7 @@ final class _SidebarSessionRowState extends State<_SidebarSessionRow> {
                           _SessionRowActionIcon(
                             icon: PolyglotIcons.close,
                             iconSize: 13,
-                            tooltip: 'Delete thread',
+                            tooltip: l10n.sidebarDeleteThread,
                             iconColor: colors.textMuted,
                             hoverIconColor: colors.statusDanger,
                             hoverBackgroundColor: deleteHoverBg,
@@ -1766,29 +1777,30 @@ final class _SidebarSessionRowState extends State<_SidebarSessionRow> {
     return names;
   }
 
-  String _fallbackTitle(SessionSnapshot state) {
+  String _fallbackTitle(SessionSnapshot state, AppLocalizations l10n) {
     for (final entry in state.entries) {
       if (entry is UserPromptEntry) {
         return entry.text.replaceAll('\n', ' ');
       }
     }
-    return 'New thread';
+    return l10n.sidebarNewThread;
   }
 
   String _formatRelativeTime(
     DateTime? ts, {
+    required AppLocalizations l10n,
     required bool isBusy,
     required bool needsPermission,
   }) {
-    if (needsPermission) return 'approval';
-    if (isBusy) return 'working';
-    if (ts == null) return 'now';
+    if (needsPermission) return l10n.sidebarStatusApproval;
+    if (isBusy) return l10n.sidebarStatusWorking;
+    if (ts == null) return l10n.sidebarTimeNow;
     final diff = DateTime.now().difference(ts);
-    if (diff.inMinutes < 1) return 'now';
-    if (diff.inMinutes < 60) return '${diff.inMinutes}m';
-    if (diff.inHours < 24) return '${diff.inHours}h';
-    if (diff.inDays == 1) return 'Yesterday';
-    return '${diff.inDays}d';
+    if (diff.inMinutes < 1) return l10n.sidebarTimeNow;
+    if (diff.inMinutes < 60) return l10n.sidebarTimeMinutes(diff.inMinutes);
+    if (diff.inHours < 24) return l10n.sidebarTimeHours(diff.inHours);
+    if (diff.inDays == 1) return l10n.sidebarTimeYesterday;
+    return l10n.sidebarTimeDays(diff.inDays);
   }
 }
 
@@ -1881,7 +1893,7 @@ Future<bool> _showDeleteThreadConfirmDialog(
   final result = await showGeneralDialog<bool>(
     context: context,
     barrierDismissible: true,
-    barrierLabel: 'Dismiss delete thread confirmation',
+    barrierLabel: context.l10n.commonClose,
     barrierColor: Colors.black.withValues(alpha: context.isDark ? 0.44 : 0.34),
     transitionDuration: PolyglotMotion.fast(context),
     pageBuilder: (_, _, _) => _DeleteThreadConfirmDialog(title: title),
@@ -1910,6 +1922,7 @@ final class _DeleteThreadConfirmDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final isDark = context.isDark;
 
     return CallbackShortcuts(
@@ -1971,7 +1984,7 @@ final class _DeleteThreadConfirmDialog extends StatelessWidget {
                       const SizedBox(width: 9),
                       Expanded(
                         child: Text(
-                          'Delete thread?',
+                          l10n.sidebarDeleteThreadTitle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: PolyglotTypography.uiLabel(
@@ -1985,7 +1998,7 @@ final class _DeleteThreadConfirmDialog extends StatelessWidget {
                   ),
                   const SizedBox(height: 10),
                   Text(
-                    'Permanently delete "$title" and its local transcript history? This cannot be undone.',
+                    l10n.sidebarDeleteThreadBody(title),
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.body(
@@ -1998,7 +2011,7 @@ final class _DeleteThreadConfirmDialog extends StatelessWidget {
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
                       _ConfirmDialogButton(
-                        label: context.l10n.commonCancel,
+                        label: l10n.commonCancel,
                         backgroundColor: colors.bgHover,
                         hoverOverlayColor: colors.textPrimary.withValues(
                           alpha: isDark ? 0.08 : 0.06,
@@ -2011,7 +2024,7 @@ final class _DeleteThreadConfirmDialog extends StatelessWidget {
                       ),
                       const SizedBox(width: 8),
                       _ConfirmDialogButton(
-                        label: context.l10n.commonDelete,
+                        label: l10n.commonDelete,
                         backgroundColor: colors.statusDanger,
                         hoverOverlayColor: Colors.black.withValues(
                           alpha: isDark ? 0.16 : 0.12,

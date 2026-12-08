@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../infra/computer_use_engine.dart';
 import '../../../infra/cu_backend_presets.dart';
+import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
 import '../../../services/computer_use_service.dart';
 import '../../design/polyglot_icons.dart';
@@ -150,24 +151,28 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
       _cuaDirectTokenController.text,
     );
     if (!mounted) return;
+    final l10n = context.l10n;
     final mode = widget.settingsService.settings.computerUseCuaMode;
     final directBlank = _cuaDirectTargetController.text.trim().isEmpty;
     setState(() {
       _noticeTone = SettingsTone.success;
       _notice = mode == CuaConnectionMode.direct
           ? (directBlank
-                ? 'Saved — CUA Direct will target this computer (127.0.0.1:3211).'
-                : 'Saved — CUA Direct will target ${_cuaDirectTargetController.text.trim()}.')
-          : 'Saved CUA Sandbox settings. Agents will use this virtual desktop on the next action.';
+                ? l10n.cuNoticeCuaDirectLocal
+                : l10n.cuNoticeCuaDirectTarget(
+                    _cuaDirectTargetController.text.trim(),
+                  ))
+          : l10n.cuNoticeCuaSandboxSaved;
     });
   }
 
   Future<void> _copyCommand(String cmd, String description) async {
     await Clipboard.setData(ClipboardData(text: cmd));
     if (!mounted) return;
+    final l10n = context.l10n;
     setState(() {
       _noticeTone = SettingsTone.accent;
-      _notice = 'Copied $description to your clipboard. Paste and run it in a terminal: $cmd';
+      _notice = l10n.browserNoticeCopiedCmd(description, cmd);
     });
   }
 
@@ -179,7 +184,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
 
   Future<void> _copyBackendInstall(ComputerUseBackendPreset preset) async {
     final cmd = preset.installCommandFor(_isMacPlatform ? 'macos' : 'windows');
-    await _copyCommand(cmd, '${preset.name} install command');
+    await _copyCommand(cmd, context.l10n.cuToolInstallDesc(preset.name));
   }
 
   void _askAgentToInstallBackend(ComputerUseBackendPreset preset) {
@@ -228,9 +233,10 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
       _customArgsController.text,
     );
     if (!mounted) return;
+    final l10n = context.l10n;
     setState(() {
       _noticeTone = SettingsTone.success;
-      _notice = 'Saved custom desktop control tool.';
+      _notice = l10n.cuNoticeCustomSaved;
     });
   }
 
@@ -242,11 +248,11 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
           'powershell -NoProfile -ExecutionPolicy Bypass -File "$scriptPath"';
       await Clipboard.setData(ClipboardData(text: cmd));
       if (!mounted) return;
+      final l10n = context.l10n;
       setState(() {
         _showWindowsScriptPreview = true;
         _noticeTone = SettingsTone.success;
-        _notice =
-            'Copied the one-time Administrator setup command. Paste it into an Administrator PowerShell window to enable control of Admin apps.';
+        _notice = l10n.cuNoticeAdminCmdCopied;
       });
       return;
     }
@@ -257,9 +263,10 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
           '3. Re-grant Accessibility & Screen Recording once; permissions now stay active across updates.';
       await Clipboard.setData(const ClipboardData(text: guide));
       if (!mounted) return;
+      final l10n = context.l10n;
       setState(() {
         _noticeTone = SettingsTone.accent;
-        _notice = 'Copied the macOS personal signing guide to your clipboard.';
+        _notice = l10n.cuNoticeMacSigningCopied;
       });
       return;
     }
@@ -274,12 +281,15 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
   Future<void> _resetAndOpenMacPermission(String checkId) async {
     await widget.computerUseService.resetAndOpenMacOsPermission(checkId);
     if (!mounted) return;
-    final label = checkId == 'mac_screen' ? 'Screen Recording' : 'Accessibility';
+    final l10n = context.l10n;
+    final label = checkId == 'mac_screen'
+        ? l10n.cuPermScreenRecording
+        : l10n.cuPermAccessibility;
     setState(() {
       _noticeTone = SettingsTone.accent;
       _notice = checkId == 'mac_screen'
-          ? 'Cleared stale $label entry via tccutil and opened System Settings. Enable polyglot.app, then quit and reopen Polyglot.'
-          : 'Cleared stale $label entry via tccutil and opened System Settings. Enable polyglot.app, then click Re-check.';
+          ? l10n.cuNoticeTccClearedReopen(label)
+          : l10n.cuNoticeTccClearedRecheck(label);
     });
   }
 
@@ -316,13 +326,16 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
     return options;
   }
 
-  String _chipLabelForBackend(ComputerUseBackendId id) => switch (id) {
-    ComputerUseBackendId.auto => 'Automatic',
+  String _chipLabelForBackend(
+    AppLocalizations l10n,
+    ComputerUseBackendId id,
+  ) => switch (id) {
+    ComputerUseBackendId.auto => l10n.cuBackendAutomatic,
     ComputerUseBackendId.terminator => 'Terminator',
     ComputerUseBackendId.peekaboo => 'Peekaboo',
     ComputerUseBackendId.cua => 'CUA',
-    ComputerUseBackendId.builtin => 'Built-in',
-    ComputerUseBackendId.custom => 'Custom',
+    ComputerUseBackendId.builtin => l10n.cuBackendBuiltIn,
+    ComputerUseBackendId.custom => l10n.commonCustom,
   };
 
   ComputerUseBackendDetection? _detectionFor(
@@ -335,15 +348,16 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
           .where((p) => p.id == id)
           .firstOrNull;
 
-  String _friendlyBackendLabel(ComputerUseService cu) {
+  String _friendlyBackendLabel(AppLocalizations l10n, ComputerUseService cu) {
     final raw = cu.effectiveBackendLabel;
-    if (raw == 'Built-in Fallback') return 'Built-in';
+    if (raw == 'Built-in Fallback') return l10n.cuBackendBuiltIn;
     return raw;
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final cu = widget.computerUseService;
 
     return ListenableBuilder(
@@ -365,19 +379,19 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
             ? SettingsTone.accent
             : SettingsTone.success;
         final safetyLabel = cu.isEmergencyStopped
-            ? 'STOPPED'
+            ? l10n.cuBadgeStopped
             : switch (cu.runState) {
-                ComputerUseRunState.idle => 'READY',
-                ComputerUseRunState.active => 'ACTIVE NOW',
-                ComputerUseRunState.pausedByUser => 'PAUSED',
-                ComputerUseRunState.emergencyStopped => 'STOPPED',
+                ComputerUseRunState.idle => l10n.cuBadgeReady,
+                ComputerUseRunState.active => l10n.cuBadgeActiveNow,
+                ComputerUseRunState.pausedByUser => l10n.cuBadgePaused,
+                ComputerUseRunState.emergencyStopped => l10n.cuBadgeStopped,
               };
 
         final visibleBackends = _visibleBackendOptions(
           isWindowsPlatform: isWindowsPlatform,
           selected: settings.computerUseBackend,
         );
-        final activeMethodLabel = _friendlyBackendLabel(cu);
+        final activeMethodLabel = _friendlyBackendLabel(l10n, cu);
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -394,11 +408,11 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
 
             // 1. Master Switch & Access Scope
             SettingsSectionCard(
-              eyebrow: 'DESKTOP CONTROL',
-              title: 'Computer Use',
+              eyebrow: l10n.cuEyebrowDesktopControl,
+              title: l10n.cuTitle,
               description: settings.computerUseEnabled
-                  ? 'On — Agents can view your screen, click buttons, type text, and switch windows under the rules below. Start a new chat or reconnect for changes to take effect.'
-                  : 'Off — Agents cannot see your screen or touch your mouse and keyboard. Turn this on to let agents handle desktop tasks for you.',
+                  ? l10n.cuDescOn
+                  : l10n.cuDescOff,
               trailing: SettingsToggleSwitch(
                 value: settings.computerUseEnabled,
                 onChanged: (v) => unawaited(
@@ -425,10 +439,10 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             SettingsToggleRow(
-                              title: 'Allow chat agents to control desktop',
+                              title: l10n.cuAllowAgentsTitle,
                               subtitle: settings.computerUseMcpEnabled
-                                  ? 'On — Agents in new chats receive screen-view, click, scroll, and typing actions.'
-                                  : 'Off — Chat agents cannot request desktop actions.',
+                                  ? l10n.cuAllowAgentsSubtitleOn
+                                  : l10n.cuAllowAgentsSubtitleOff,
                               value: settings.computerUseMcpEnabled,
                               onChanged: (v) => unawaited(
                                 widget.settingsService
@@ -444,7 +458,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'Which windows agents can control',
+                              l10n.cuScopeTitle,
                               style: PolyglotTypography.uiLabel(
                                 colors.textPrimary,
                                 size: 12.5,
@@ -453,7 +467,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              'Decide whether agents only touch regular apps or can also control Administrator windows.',
+                              l10n.cuScopeSubtitle,
                               style: PolyglotTypography.uiLabel(
                                 colors.textMuted,
                                 size: 11.5,
@@ -466,9 +480,9 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                       const SizedBox(width: 12),
                       SettingsSegmentedControl<ComputerUseTier>(
                         value: settings.computerUseTier,
-                        items: const [
-                          (ComputerUseTier.standard, 'Normal Apps'),
-                          (ComputerUseTier.elevated, 'Admin Apps Too'),
+                        items: [
+                          (ComputerUseTier.standard, l10n.cuScopeNormalApps),
+                          (ComputerUseTier.elevated, l10n.cuScopeAdminAppsToo),
                         ],
                         onChanged: (tier) => unawaited(
                           widget.settingsService.setComputerUseTier(tier),
@@ -487,12 +501,12 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                     message: isWindowsPlatform
                         ? (isElevatedSelected
                               ? (cu.hasElevatedWindowsHelper
-                                    ? 'Admin Apps Too — Agents can control both regular apps and Administrator windows (like Task Manager or Admin PowerShell).'
-                                    : 'Admin Apps Too — Lets agents click and type inside Administrator windows after running a one-time Administrator setup below. Regular apps already work immediately.')
-                              : 'Normal Apps — Works right away on browsers, editors, Notepad, and everyday apps. Administrator windows stay protected and cannot be clicked.')
+                                    ? l10n.cuScopeWinAdminReady
+                                    : l10n.cuScopeWinAdminMissing)
+                              : l10n.cuScopeWinNormal)
                         : (isElevatedSelected
-                              ? 'Admin Apps Too — Sign Polyglot.app with a personal Keychain certificate so macOS keeps your Screen Recording and Accessibility approvals after updates.'
-                              : 'Normal Apps — Uses standard macOS Accessibility and Screen Recording permissions from System Settings.'),
+                              ? l10n.cuScopeMacElevated
+                              : l10n.cuScopeMacNormal),
                   ),
                   if (isElevatedSelected && isWindowsPlatform) ...[
                     const SizedBox(height: 10),
@@ -505,17 +519,16 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                             key: const ValueKey<String>(
                               'ask-agent-win-uiaccess',
                             ),
-                            label: 'Ask Agent to Set Up',
+                            label: l10n.browserAskAgentSetup,
                             icon: Icons.auto_awesome_rounded,
                             variant: SettingsButtonVariant.primary,
                             compact: true,
-                            tooltip:
-                                'Fills your chat input with a ready-to-send setup prompt — just press Enter',
+                            tooltip: l10n.cuAskAgentSetupTooltip,
                             onTap: () =>
                                 unawaited(_askAgentForWindowsAdminSetup()),
                           ),
                         SettingsButton(
-                          label: 'Copy Admin Setup Command',
+                          label: l10n.cuCopyAdminSetupCmd,
                           icon: PolyglotIcons.copy,
                           variant: SettingsButtonVariant.secondary,
                           compact: true,
@@ -532,8 +545,8 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                         ),
                         SettingsButton(
                           label: _showWindowsScriptPreview
-                              ? 'Hide Setup Script'
-                              : 'Inspect Setup Script',
+                              ? l10n.cuHideSetupScript
+                              : l10n.cuInspectSetupScript,
                           icon: Icons.code_rounded,
                           variant: SettingsButtonVariant.quiet,
                           compact: true,
@@ -578,16 +591,17 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
 
             // 2. How Agents Control Your Screen (Outcome-Driven Control Method)
             SettingsSectionCard(
-              eyebrow: 'CONTROL METHOD',
-              title: 'How Agents Control Your Screen',
-              description:
-                  'Pick whether agents control your current desktop directly or work inside a separate virtual desktop.',
+              eyebrow: l10n.cuEyebrowMethod,
+              title: l10n.cuMethodTitle,
+              description: l10n.cuMethodDesc,
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   SettingsStatusBadge(
                     label: cu.isExternalBackendConnected
-                        ? '${activeMethodLabel.toUpperCase()} · CONNECTED'
+                        ? l10n.cuMethodConnectedBadge(
+                            activeMethodLabel.toUpperCase(),
+                          )
                         : activeMethodLabel.toUpperCase(),
                     tone: cu.isExternalBackendConnected
                         ? SettingsTone.success
@@ -597,7 +611,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                   const SizedBox(width: 6),
                   if (cu.isExternalBackendConnected) ...[
                     SettingsButton(
-                      label: 'Disconnect',
+                      label: l10n.commonDisconnect,
                       icon: Icons.link_off_rounded,
                       variant: SettingsButtonVariant.secondary,
                       compact: true,
@@ -606,7 +620,9 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                     const SizedBox(width: 6),
                   ],
                   SettingsButton(
-                    label: cu.isDetectingBackends ? 'Checking…' : 'Refresh',
+                    label: cu.isDetectingBackends
+                        ? l10n.commonChecking
+                        : l10n.commonRefresh,
                     icon: Icons.refresh_rounded,
                     variant: SettingsButtonVariant.secondary,
                     compact: true,
@@ -626,7 +642,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                     children: [
                       for (final id in visibleBackends)
                         SettingsFilterChip(
-                          label: _chipLabelForBackend(id),
+                          label: _chipLabelForBackend(l10n, id),
                           selected: settings.computerUseBackend == id,
                           onTap: () => unawaited(
                             widget.settingsService.setComputerUseBackend(id),
@@ -646,7 +662,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                       ComputerUseBackendId.auto) ...[
                     const SettingsCardDivider(),
                     Text(
-                      'Installed tools on this computer',
+                      l10n.cuInstalledToolsHeading,
                       style: PolyglotTypography.uiLabel(
                         colors.textSecondary,
                         size: 11.5,
@@ -684,7 +700,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                       ComputerUseBackendId.custom) ...[
                     const SettingsCardDivider(),
                     Text(
-                      'Custom desktop tool',
+                      l10n.cuCustomToolTitle,
                       style: PolyglotTypography.uiLabel(
                         colors.textPrimary,
                         size: 12,
@@ -693,7 +709,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Polyglot starts this program automatically when an agent needs screen control and stops it when idle.',
+                      l10n.cuCustomToolDesc,
                       style: PolyglotTypography.uiLabel(
                         colors.textMuted,
                         size: 11,
@@ -707,7 +723,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                           flex: 2,
                           child: SettingsTextField(
                             controller: _customCmdController,
-                            hintText: 'Program or command (e.g. npx, uvx)',
+                            hintText: l10n.cuCustomToolCmdHint,
                             leadingIcon: Icons.terminal_rounded,
                             onSubmitted: (_) => unawaited(_saveCustomBackend()),
                           ),
@@ -717,13 +733,13 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                           flex: 3,
                           child: SettingsTextField(
                             controller: _customArgsController,
-                            hintText: 'Options (optional, e.g. -y windows-mcp)',
+                            hintText: l10n.cuCustomToolArgsHint,
                             onSubmitted: (_) => unawaited(_saveCustomBackend()),
                           ),
                         ),
                         const SizedBox(width: 8),
                         SettingsButton(
-                          label: 'Save',
+                          label: l10n.commonSave,
                           icon: Icons.check_rounded,
                           variant: SettingsButtonVariant.primary,
                           onTap: () => unawaited(_saveCustomBackend()),
@@ -739,10 +755,9 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
 
             // 3. Safety & Staying in Control
             SettingsSectionCard(
-              eyebrow: 'SAFETY',
-              title: 'Stay in Control',
-              description:
-                  'A glowing border appears around your screen while an agent is acting. You can pause or stop it at any moment.',
+              eyebrow: l10n.cuEyebrowSafety,
+              title: l10n.cuSafetyTitle,
+              description: l10n.cuSafetyDesc,
               trailing: SettingsStatusBadge(
                 label: safetyLabel,
                 tone: safetyTone,
@@ -776,7 +791,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Instant stop shortcut',
+                                l10n.cuInstantStopTitle,
                                 style: PolyglotTypography.uiLabel(
                                   colors.textPrimary,
                                   size: 12,
@@ -785,7 +800,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                'Press from any app to stop the agent immediately and cancel pending clicks or typing.',
+                                l10n.cuInstantStopDesc,
                                 style: PolyglotTypography.uiLabel(
                                   colors.textMuted,
                                   size: 11,
@@ -805,10 +820,10 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                   ),
                   const SettingsCardDivider(),
                   SettingsToggleRow(
-                    title: 'Ask me before clicking or typing',
+                    title: l10n.cuAskBeforeActionTitle,
                     subtitle: settings.computerUseRequireApproval
-                        ? 'On — Polyglot asks for your approval before every mouse click, drag, key press, or scroll.'
-                        : 'Off — Agents can click, scroll, and type continuously without pausing for each step.',
+                        ? l10n.cuAskBeforeActionSubtitleOn
+                        : l10n.cuAskBeforeActionSubtitleOff,
                     value: settings.computerUseRequireApproval,
                     onChanged: (v) => unawaited(
                       widget.settingsService.setComputerUseRequireApproval(v),
@@ -816,10 +831,10 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                   ),
                   const SettingsCardDivider(),
                   SettingsToggleRow(
-                    title: 'Pause automatically when I move the mouse',
+                    title: l10n.cuPauseOnMouseTitle,
                     subtitle: settings.computerUsePauseOnMouseMove
-                        ? 'On — Moving your physical mouse immediately pauses the agent and hands control back to you.'
-                        : 'Off — Moving your mouse will not interrupt an active agent action.',
+                        ? l10n.cuPauseOnMouseSubtitleOn
+                        : l10n.cuPauseOnMouseSubtitleOff,
                     value: settings.computerUsePauseOnMouseMove,
                     onChanged: (v) => unawaited(
                       widget.settingsService.setComputerUsePauseOnMouseMove(v),
@@ -833,10 +848,10 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                           cu.isEmergencyStopped ||
                                   cu.runState ==
                                       ComputerUseRunState.pausedByUser
-                              ? 'Desktop control is paused. Click Resume when you want agents to act again.'
+                              ? l10n.cuSafetyPausedText
                               : cu.runState == ComputerUseRunState.active
-                              ? 'An agent currently has control of the screen.'
-                              : 'Cut off all desktop actions right away if something unexpected happens.',
+                              ? l10n.cuSafetyActiveText
+                              : l10n.cuSafetyIdleText,
                           style: PolyglotTypography.uiLabel(
                             colors.textMuted,
                             size: 11.5,
@@ -848,7 +863,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                       if (cu.isEmergencyStopped ||
                           cu.runState == ComputerUseRunState.pausedByUser)
                         SettingsButton(
-                          label: 'Resume Control',
+                          label: l10n.cuResumeControl,
                           icon: Icons.play_arrow_rounded,
                           variant: SettingsButtonVariant.primary,
                           onTap: cu.clearStopAndResume,
@@ -856,7 +871,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                       else ...[
                         if (cu.runState == ComputerUseRunState.active) ...[
                           SettingsButton(
-                            label: 'Release Control',
+                            label: l10n.cuReleaseControl,
                             icon: Icons.check_circle_outline_rounded,
                             variant: SettingsButtonVariant.secondary,
                             onTap: () => unawaited(cu.releaseActiveControl()),
@@ -864,7 +879,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                           const SizedBox(width: 8),
                         ],
                         SettingsButton(
-                          label: 'Emergency Stop',
+                          label: l10n.cuEmergencyStop,
                           icon: Icons.stop_circle_outlined,
                           variant: SettingsButtonVariant.danger,
                           onTap: () => cu.emergencyStop(),
@@ -880,16 +895,15 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
 
             // 4. Protected Apps (Privacy)
             SettingsSectionCard(
-              eyebrow: 'PRIVACY',
-              title: 'Apps Agents Can Never Touch',
-              description:
-                  'Agents cannot see, click, or type into any app listed below. If one is open in front, desktop actions are blocked automatically.',
+              eyebrow: l10n.cuEyebrowPrivacy,
+              title: l10n.cuPrivacyTitle,
+              description: l10n.cuPrivacyDesc,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (settings.computerUseBlockedApps.isEmpty)
                     Text(
-                      'No protected apps added yet.',
+                      l10n.cuNoProtectedApps,
                       style: PolyglotTypography.uiLabel(
                         colors.textMuted,
                         size: 11.5,
@@ -923,15 +937,14 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                       Expanded(
                         child: SettingsTextField(
                           controller: _blockedAppController,
-                          hintText:
-                              'App name to protect (e.g. 1Password, Banking)',
+                          hintText: l10n.cuAddAppHint,
                           leadingIcon: Icons.block_rounded,
                           onSubmitted: (_) => unawaited(_addBlockedApp()),
                         ),
                       ),
                       const SizedBox(width: 8),
                       SettingsButton(
-                        label: 'Add App',
+                        label: l10n.cuAddAppButton,
                         icon: Icons.add_rounded,
                         variant: SettingsButtonVariant.secondary,
                         onTap: () => unawaited(_addBlockedApp()),
@@ -946,18 +959,20 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
 
             // 5. System Check & Quick Test
             SettingsSectionCard(
-              eyebrow: 'SYSTEM CHECK',
-              title: 'Permissions & Quick Test',
+              eyebrow: l10n.cuEyebrowSystemCheck,
+              title: l10n.cuSystemCheckTitle,
               description: report == null
-                  ? 'Run Quick Test to confirm Polyglot can safely read your open windows without clicking anything.'
+                  ? l10n.cuSystemCheckDescInitial
                   : (report.isStandardReady
-                        ? 'Your computer is ready for desktop control. Run Quick Test to see which open windows agents can detect.'
-                        : 'Grant the missing permissions below so agents can see and interact with your desktop.'),
+                        ? l10n.cuSystemCheckDescReady
+                        : l10n.cuSystemCheckDescMissing),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   SettingsButton(
-                    label: cu.isChecking ? 'Checking…' : 'Re-check',
+                    label: cu.isChecking
+                        ? l10n.commonChecking
+                        : l10n.commonRecheck,
                     icon: Icons.refresh_rounded,
                     variant: SettingsButtonVariant.secondary,
                     compact: true,
@@ -968,7 +983,9 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                   ),
                   const SizedBox(width: 6),
                   SettingsButton(
-                    label: cu.isRunningSelfTest ? 'Testing…' : 'Quick Test',
+                    label: cu.isRunningSelfTest
+                        ? l10n.commonTesting
+                        : l10n.cuQuickTestButton,
                     icon: Icons.fact_check_outlined,
                     variant: SettingsButtonVariant.primary,
                     compact: true,
@@ -1047,10 +1064,10 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                               Expanded(
                                 child: Text(
                                   hasStale
-                                      ? 'System Settings still shows polyglot.app switched ON? That toggle is bound to an older build signature after updating/reinstalling. Use "Reset & Re-open" above (or remove polyglot.app with "-" and re-add with "+") to bind the new build.'
+                                      ? l10n.cuMacGuidanceStale
                                       : (hasAdHocRisk
-                                            ? 'Already toggled ON in macOS System Settings? Local ad-hoc builds get a new code signature after each reinstall, so an old ON toggle no longer matches. Click "Reset Stale" on the row above (or "-" then "+" in System Settings) to re-bind.'
-                                            : 'Not seeing polyglot.app in System Settings? Click "+" at the bottom of the Accessibility / Screen Recording list, select /Applications/polyglot.app (or drag it in from Finder), and toggle it on. Screen Recording takes effect after quitting and reopening Polyglot.'),
+                                            ? l10n.cuMacGuidanceAdHoc
+                                            : l10n.cuMacGuidanceDefault),
                                   style: PolyglotTypography.uiLabel(
                                     colors.textSecondary,
                                     size: 11,
@@ -1060,7 +1077,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                               ),
                               const SizedBox(width: 10),
                               SettingsButton(
-                                label: 'Reveal App',
+                                label: l10n.cuRevealApp,
                                 icon: Icons.folder_open_rounded,
                                 variant: SettingsButtonVariant.secondary,
                                 compact: true,
@@ -1080,7 +1097,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                     Row(
                       children: [
                         Text(
-                          'QUICK TEST PASSED',
+                          l10n.cuQuickTestPassed,
                           style: PolyglotTypography.monoBadge(
                             colors.textMuted,
                             size: 10,
@@ -1088,8 +1105,9 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                         ),
                         const SizedBox(width: 8),
                         SettingsStatusBadge(
-                          label:
-                              '${cu.lastDiscoveredWindows.length} OPEN WINDOWS FOUND',
+                          label: l10n.cuOpenWindowsFound(
+                            cu.lastDiscoveredWindows.length,
+                          ),
                           tone: SettingsTone.success,
                         ),
                       ],
@@ -1102,9 +1120,9 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                         for (final w in cu.lastDiscoveredWindows.take(8))
                           SettingsFilterChip(
                             label:
-                                '${w.processName}${w.isElevated ? ' [Admin]' : ''}: ${w.title}',
+                                '${w.processName}${w.isElevated ? l10n.cuAdminWindowTag : ''}: ${w.title}',
                             tooltip:
-                                '${w.processName}${w.isElevated ? ' [Admin]' : ''}: ${w.title}',
+                                '${w.processName}${w.isElevated ? l10n.cuAdminWindowTag : ''}: ${w.title}',
                             mono: true,
                           ),
                       ],
@@ -1126,33 +1144,31 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
     required ComputerUseService cu,
     required bool isWindowsPlatform,
   }) {
+    final l10n = context.l10n;
     final selected = settings.computerUseBackend;
-    final activeName = _friendlyBackendLabel(cu);
+    final activeName = _friendlyBackendLabel(l10n, cu);
 
     if (selected == ComputerUseBackendId.auto) {
       return SettingsNoticeBanner(
         tone: SettingsTone.neutral,
         icon: Icons.auto_awesome_outlined,
-        message:
-            'Automatic — Uses the best installed tool ($activeName) and falls back to Built-in controls if none are installed.',
+        message: l10n.cuSummaryAuto(activeName),
       );
     }
 
     if (selected == ComputerUseBackendId.builtin) {
-      return const SettingsNoticeBanner(
+      return SettingsNoticeBanner(
         tone: SettingsTone.neutral,
         icon: Icons.desktop_windows_outlined,
-        message:
-            'Built-in — Works right away with zero extra installs. Great for simple clicks, typing, and window switching.',
+        message: l10n.cuSummaryBuiltIn,
       );
     }
 
     if (selected == ComputerUseBackendId.custom) {
-      return const SettingsNoticeBanner(
+      return SettingsNoticeBanner(
         tone: SettingsTone.neutral,
         icon: Icons.extension_outlined,
-        message:
-            'Custom — Delegates clicks, screenshots, and typing to your own desktop automation tool configured below.',
+        message: l10n.cuSummaryCustom,
       );
     }
 
@@ -1161,12 +1177,9 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
     if (preset == null) return const SizedBox.shrink();
 
     final summaryText = switch (selected) {
-      ComputerUseBackendId.terminator =>
-        'Terminator — Fast, accurate control of your live Windows apps by reading real buttons, menus, and text fields.',
-      ComputerUseBackendId.peekaboo =>
-        'Peekaboo — Fast, accurate control of your live macOS apps with native screen capture and button detection.',
-      ComputerUseBackendId.cua =>
-        'CUA — Run agents inside a separate virtual desktop (so they don\'t move your mouse) or connect directly to a remote or local CUA desktop.',
+      ComputerUseBackendId.terminator => l10n.cuSummaryTerminator,
+      ComputerUseBackendId.peekaboo => l10n.cuSummaryPeekaboo,
+      ComputerUseBackendId.cua => l10n.cuSummaryCua,
       _ => preset.tagline,
     };
 
@@ -1194,6 +1207,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
     required AppSettings settings,
     required ComputerUseService cu,
   }) {
+    final l10n = context.l10n;
     final isSandbox = settings.computerUseCuaMode == CuaConnectionMode.sandbox;
 
     return Column(
@@ -1207,7 +1221,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Where CUA Runs',
+                    l10n.cuCuaWhereRuns,
                     style: PolyglotTypography.uiLabel(
                       colors.textPrimary,
                       size: 12,
@@ -1216,7 +1230,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    'Choose an isolated virtual desktop or connect directly to a real computer.',
+                    l10n.cuCuaWhereRunsDesc,
                     style: PolyglotTypography.uiLabel(
                       colors.textMuted,
                       size: 11,
@@ -1229,9 +1243,9 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
             const SizedBox(width: 12),
             SettingsSegmentedControl<CuaConnectionMode>(
               value: settings.computerUseCuaMode,
-              items: const [
-                (CuaConnectionMode.sandbox, 'Sandbox'),
-                (CuaConnectionMode.direct, 'Direct'),
+              items: [
+                (CuaConnectionMode.sandbox, l10n.cuCuaSandbox),
+                (CuaConnectionMode.direct, l10n.cuCuaDirect),
               ],
               onChanged: (mode) => unawaited(
                 widget.settingsService.setComputerUseCuaMode(mode),
@@ -1243,9 +1257,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
         SettingsNoticeBanner(
           tone: SettingsTone.neutral,
           icon: isSandbox ? Icons.inventory_2_outlined : Icons.computer_rounded,
-          message: isSandbox
-              ? 'Sandbox — Agents work inside a separate container or VM desktop without moving your mouse or interrupting your apps.'
-              : 'Direct — Controls this computer by default (leave target blank). Run the 1-time local setup command below so CUA can accept desktop actions on this PC.',
+          message: isSandbox ? l10n.cuCuaSandboxDesc : l10n.cuCuaDirectDesc,
         ),
         const SizedBox(height: 10),
         if (isSandbox) ...[
@@ -1254,7 +1266,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
               Expanded(
                 child: SettingsTextField(
                   controller: _cuaSandboxController,
-                  hintText: 'Sandbox name (e.g. dev)',
+                  hintText: l10n.cuCuaSandboxHint,
                   leadingIcon: Icons.inventory_2_outlined,
                   mono: true,
                   onSubmitted: (_) => unawaited(_saveCuaConfig()),
@@ -1263,8 +1275,8 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
               const SizedBox(width: 8),
               SettingsButton(
                 label: cu.isDiscoveringCuaTargets
-                    ? 'Searching…'
-                    : 'Find Sandboxes',
+                    ? l10n.commonSearching
+                    : l10n.cuCuaFindSandboxes,
                 icon: Icons.search_rounded,
                 variant: SettingsButtonVariant.secondary,
                 loading: cu.isDiscoveringCuaTargets,
@@ -1274,7 +1286,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
               ),
               const SizedBox(width: 8),
               SettingsButton(
-                label: 'Save',
+                label: l10n.commonSave,
                 icon: Icons.check_rounded,
                 variant: SettingsButtonVariant.primary,
                 onTap: () => unawaited(_saveCuaConfig()),
@@ -1290,12 +1302,11 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
               if (widget.onDraftAgentPrompt != null)
                 SettingsButton(
                   key: const ValueKey<String>('ask-agent-cua-sandbox'),
-                  label: 'Ask Agent',
+                  label: l10n.commonAskAgent,
                   icon: Icons.auto_awesome_rounded,
                   variant: SettingsButtonVariant.secondary,
                   compact: true,
-                  tooltip:
-                      'Fills your chat input to let your agent create the CUA sandbox — just press Enter',
+                  tooltip: l10n.cuCuaAskCreateSandboxTooltip,
                   onTap: () {
                     final sbName = _cuaSandboxController.text.trim().isEmpty
                         ? 'dev'
@@ -1311,14 +1322,14 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                   },
                 ),
               SettingsButton(
-                label: 'Copy Command to Create Sandbox',
+                label: l10n.cuCuaCopyCreateSandbox,
                 icon: PolyglotIcons.copy,
                 variant: SettingsButtonVariant.secondary,
                 compact: true,
                 onTap: () => unawaited(
                   _copyCommand(
                     'cua sb create linux --name dev',
-                    'create sandbox command',
+                    l10n.cuCuaCreateSandboxDesc,
                   ),
                 ),
               ),
@@ -1340,7 +1351,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
           ),
         ] else ...[
           Text(
-            'Target computer (optional — leave blank for this PC)',
+            l10n.cuCuaTargetLabel,
             style: PolyglotTypography.uiLabel(
               colors.textSecondary,
               size: 11,
@@ -1350,15 +1361,14 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
           const SizedBox(height: 5),
           SettingsTextField(
             controller: _cuaDirectTargetController,
-            hintText:
-                'Leave blank for this PC (127.0.0.1:3211), or enter another machine\'s IP:port',
+            hintText: l10n.cuCuaTargetHint,
             leadingIcon: Icons.computer_rounded,
             mono: true,
             onSubmitted: (_) => unawaited(_saveCuaConfig()),
           ),
           const SizedBox(height: 10),
           Text(
-            'Access token (optional — paste only if CUA setup prints one)',
+            l10n.cuCuaTokenLabel,
             style: PolyglotTypography.uiLabel(
               colors.textSecondary,
               size: 11,
@@ -1371,7 +1381,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
               Expanded(
                 child: SettingsTextField(
                   controller: _cuaDirectTokenController,
-                  hintText: 'Paste token here if shown (kept private)',
+                  hintText: l10n.cuCuaTokenHint,
                   leadingIcon: Icons.key_rounded,
                   mono: true,
                   obscureText: true,
@@ -1380,7 +1390,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
               ),
               const SizedBox(width: 8),
               SettingsButton(
-                label: 'Save',
+                label: l10n.commonSave,
                 icon: Icons.check_rounded,
                 variant: SettingsButtonVariant.primary,
                 onTap: () => unawaited(_saveCuaConfig()),
@@ -1396,12 +1406,11 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
               if (widget.onDraftAgentPrompt != null)
                 SettingsButton(
                   key: const ValueKey<String>('ask-agent-cua-direct'),
-                  label: 'Ask Agent',
+                  label: l10n.commonAskAgent,
                   icon: Icons.auto_awesome_rounded,
                   variant: SettingsButtonVariant.secondary,
                   compact: true,
-                  tooltip:
-                      'Fills your chat input to let your agent run CUA local host setup — just press Enter',
+                  tooltip: l10n.cuCuaAskLocalSetupTooltip,
                   onTap: () {
                     widget.onDraftAgentPrompt!(
                       ComputerUseSettingsTab.buildCommandSetupPrompt(
@@ -1415,21 +1424,21 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                   },
                 ),
               SettingsButton(
-                label: 'Copy 1-Time Local Setup Command',
+                label: l10n.cuCuaCopyLocalSetup,
                 icon: PolyglotIcons.copy,
                 variant: SettingsButtonVariant.secondary,
                 compact: true,
                 onTap: () => unawaited(
                   _copyCommand(
                     'cua host setup --direct 127.0.0.1:3211 --share desktop',
-                    '1-time local CUA setup command (paste token above if printed)',
+                    l10n.cuCuaLocalSetupDesc,
                   ),
                 ),
               ),
               SettingsButton(
                 label: cu.isDiscoveringCuaTargets
-                    ? 'Searching…'
-                    : 'Find Targets',
+                    ? l10n.commonSearching
+                    : l10n.cuCuaFindTargets,
                 icon: Icons.search_rounded,
                 variant: SettingsButtonVariant.quiet,
                 compact: true,
@@ -1466,28 +1475,29 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
     ComputerUseBackendDetection? detection, {
     required bool isLast,
   }) {
+    final l10n = context.l10n;
     final status = detection?.status;
     final (String badgeLabel, SettingsTone badgeTone, String statusCopy) =
         switch (status) {
           ComputerUseBackendStatus.installed => (
-            'READY',
+            l10n.cuBadgeReady,
             SettingsTone.success,
-            'Installed and ready to start automatically when needed.',
+            l10n.cuToolStatusReady,
           ),
           ComputerUseBackendStatus.runnableViaNpx => (
-            'ON DEMAND',
+            l10n.cuToolBadgeOnDemand,
             SettingsTone.accent,
-            'Runs automatically when needed. Install locally for faster startup.',
+            l10n.cuToolStatusOnDemand,
           ),
           ComputerUseBackendStatus.unsupportedPlatform => (
-            'NOT FOR THIS OS',
+            l10n.cuToolBadgeWrongOs,
             SettingsTone.neutral,
-            'Available on another operating system.',
+            l10n.cuToolStatusWrongOs,
           ),
           ComputerUseBackendStatus.notInstalled || null => (
-            'NOT INSTALLED',
+            l10n.cuToolBadgeNotInstalled,
             SettingsTone.warning,
-            'Install once in your terminal, then click Refresh.',
+            l10n.cuToolStatusNotInstalled,
           ),
         };
     final showInstallButton =
@@ -1552,19 +1562,18 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                     key: ValueKey<String>(
                       'ask-agent-install-${preset.id.wireValue}',
                     ),
-                    label: 'Ask Agent',
+                    label: l10n.commonAskAgent,
                     icon: Icons.auto_awesome_rounded,
                     variant: SettingsButtonVariant.secondary,
                     compact: true,
-                    tooltip:
-                        'Pre-fills your chat input so your agent installs ${preset.name} in one Enter',
+                    tooltip: l10n.cuToolAskAgentTooltip(preset.name),
                     onTap: () => _askAgentToInstallBackend(preset),
                   ),
                 SettingsButton(
                   key: ValueKey<String>(
                     'copy-install-${preset.id.wireValue}',
                   ),
-                  label: 'Copy Install',
+                  label: l10n.cuToolCopyInstall,
                   icon: PolyglotIcons.copy,
                   variant: widget.onDraftAgentPrompt != null
                       ? SettingsButtonVariant.quiet
@@ -1581,75 +1590,74 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
   }
 
   (String title, String detail, String? actionLabel) _friendlyCheckCopy(
+    AppLocalizations l10n,
     ComputerUseCheckItem item,
   ) {
     final granted = item.status == ComputerUseCheckStatus.granted;
     return switch (item.id) {
       'win_uia' => (
-        'Read buttons & menus',
-        granted
-            ? 'Ready — agents can inspect everyday desktop apps without extra popups.'
-            : 'Could not verify Windows app inspection. Click Re-check after checking PowerShell.',
+        l10n.cuCheckWinUiaTitle,
+        granted ? l10n.cuCheckWinUiaGranted : l10n.cuCheckWinUiaMissing,
         null,
       ),
       'win_dpi' => (
-        'Multi-monitor click accuracy',
-        'Ready — click positions stay accurate across different screen scales and monitors.',
+        l10n.cuCheckWinDpiTitle,
+        l10n.cuCheckWinDpiDetail,
         null,
       ),
       'win_capture_input' => (
-        'Screen view, clicking & typing',
-        'Ready — works right away on browsers, editors, Notepad, and regular apps.',
+        l10n.cuCheckWinCaptureTitle,
+        l10n.cuCheckWinCaptureDetail,
         null,
       ),
       'win_uiaccess' => (
-        'Administrator apps (optional)',
+        l10n.cuCheckWinUiAccessTitle,
         granted
-            ? 'Ready — agents can also click and type inside Administrator windows.'
-            : 'Optional — only needed if you want agents to control Administrator windows like Task Manager.',
-        granted ? null : 'Copy Setup Command',
+            ? l10n.cuCheckWinUiAccessGranted
+            : l10n.cuCheckWinUiAccessMissing,
+        granted ? null : l10n.browserCopySetupCommand,
       ),
       'mac_sandbox' => (
-        'Desktop automation access',
-        'Ready — Polyglot is configured to request macOS screen and app control.',
+        l10n.cuCheckMacSandboxTitle,
+        l10n.cuCheckMacSandboxDetail,
         null,
       ),
       'mac_accessibility' => (
         item.staleAfterSignatureChange
-            ? 'Accessibility permission · Outdated after update'
-            : 'Accessibility permission',
+            ? l10n.cuCheckMacAccTitleStale
+            : l10n.cuCheckMacAccTitle,
         granted
-            ? 'Granted — agents can read app buttons and send clicks or keystrokes.'
+            ? l10n.cuCheckMacAccGranted
             : (item.staleAfterSignatureChange
-                  ? 'System Settings may still show polyglot.app toggled ON for an older build signature. Click Reset & Re-open to clear the stale entry, then toggle Polyglot back on.'
-                  : 'Needed so agents can click buttons and type into macOS apps. Click Open Accessibility to register Polyglot, then enable polyglot.app (or click "+" to add it).'),
+                  ? l10n.cuCheckMacAccStale
+                  : l10n.cuCheckMacAccMissing),
         granted
             ? null
             : (item.staleAfterSignatureChange
-                  ? 'Reset & Re-open'
-                  : 'Open Accessibility'),
+                  ? l10n.cuActionResetReopen
+                  : l10n.cuActionOpenAccessibility),
       ),
       'mac_screen' => (
         item.staleAfterSignatureChange
-            ? 'Screen Recording permission · Outdated after update'
-            : 'Screen Recording permission',
+            ? l10n.cuCheckMacScreenTitleStale
+            : l10n.cuCheckMacScreenTitle,
         granted
-            ? 'Granted — agents can view screenshots of your open windows.'
+            ? l10n.cuCheckMacScreenGranted
             : (item.staleAfterSignatureChange
-                  ? 'System Settings may still show polyglot.app toggled ON for an older build signature. Click Reset & Re-open to clear the stale entry, enable Polyglot, then reopen Polyglot.'
-                  : 'Needed so agents can see your screen and open windows. Click Open Screen Recording, enable polyglot.app (or click "+" to add it), then reopen Polyglot.'),
+                  ? l10n.cuCheckMacScreenStale
+                  : l10n.cuCheckMacScreenMissing),
         granted
             ? null
             : (item.staleAfterSignatureChange
-                  ? 'Reset & Re-open'
-                  : 'Open Screen Recording'),
+                  ? l10n.cuActionResetReopen
+                  : l10n.cuActionOpenScreenRecording),
       ),
       'mac_signing' => (
-        'Keep permissions after updates (optional)',
+        l10n.cuCheckMacSigningTitle,
         granted
-            ? 'Ready — your macOS permissions stay active across app updates.'
-            : 'Optional — sign local builds once so macOS does not ask for permissions again after updates.',
-        granted ? null : 'Copy Signing Guide',
+            ? l10n.cuCheckMacSigningGranted
+            : l10n.cuCheckMacSigningMissing,
+        granted ? null : l10n.cuActionCopySigningGuide,
       ),
       _ => (item.title, item.detail, item.actionLabel),
     };
@@ -1661,6 +1669,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
     ComputerUseCheckItem item, {
     required bool isLast,
   }) {
+    final l10n = context.l10n;
     final isDark = context.isDark;
     final warnColor = isDark
         ? const Color(0xFFF59E0B)
@@ -1684,7 +1693,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
         colors.textMuted,
       ),
     };
-    final (title, detail, actionLabel) = _friendlyCheckCopy(item);
+    final (title, detail, actionLabel) = _friendlyCheckCopy(l10n, item);
 
     return Container(
       margin: EdgeInsets.only(bottom: isLast ? 0 : 7),
@@ -1729,12 +1738,11 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
               const SizedBox(width: 8),
               SettingsButton(
                 key: ValueKey<String>('ask-agent-check-${item.id}'),
-                label: 'Ask Agent',
+                label: l10n.commonAskAgent,
                 icon: Icons.auto_awesome_rounded,
                 variant: SettingsButtonVariant.secondary,
                 compact: true,
-                tooltip:
-                    'Pre-fills your chat input with a setup prompt — just press Enter',
+                tooltip: l10n.cuCheckAskAgentTooltip,
                 onTap: () {
                   if (item.id == 'win_uiaccess') {
                     unawaited(_askAgentForWindowsAdminSetup());
@@ -1750,7 +1758,7 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
               const SizedBox(width: 8),
               SettingsButton(
                 key: ValueKey<String>('reset-stale-${item.id}'),
-                label: 'Reset Stale',
+                label: l10n.cuActionResetStale,
                 icon: Icons.refresh_rounded,
                 variant: SettingsButtonVariant.secondary,
                 compact: true,

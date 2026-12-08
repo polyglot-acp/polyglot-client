@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../infra/git_worktree_inspector.dart';
+import '../../l10n/l10n.dart';
 import '../../services/app_settings.dart';
 import '../../services/workspace_service.dart';
 import '../design/polyglot_icons.dart';
@@ -36,7 +37,7 @@ final class ProjectWorktreesDialog extends StatefulWidget {
   }) => showGeneralDialog<String>(
     context: context,
     barrierDismissible: true,
-    barrierLabel: 'Dismiss worktree picker',
+    barrierLabel: context.l10n.commonClose,
     barrierColor: Colors.black.withValues(alpha: 0.38),
     transitionDuration: PolyglotMotion.fast(context),
     pageBuilder: (_, _, _) => ProjectWorktreesDialog._(
@@ -217,14 +218,17 @@ final class _ProjectWorktreesDialogState extends State<ProjectWorktreesDialog> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final all = _allWorkspaces();
     final filtered = _filteredWorkspaces(all);
     final safeHighlight = filtered.isEmpty
         ? -1
         : _highlightedIndex.clamp(0, filtered.length - 1);
     final countLabel = _query.trim().isEmpty
-        ? '${all.length} ${all.length == 1 ? 'worktree' : 'worktrees'}'
-        : '${filtered.length} of ${all.length} matching';
+        ? (all.length == 1
+              ? l10n.worktreesCountOne(all.length)
+              : l10n.worktreesCountMany(all.length))
+        : l10n.worktreesCountMatching(filtered.length, all.length);
 
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
@@ -292,7 +296,9 @@ final class _ProjectWorktreesDialogState extends State<ProjectWorktreesDialog> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Text(
-                                '${widget.project.displayName} · Worktrees',
+                                l10n.worktreesDialogTitle(
+                                  widget.project.displayName,
+                                ),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: PolyglotTypography.uiLabel(
@@ -303,7 +309,7 @@ final class _ProjectWorktreesDialogState extends State<ProjectWorktreesDialog> {
                               ),
                               const SizedBox(height: 1),
                               Text(
-                                'Pick a worktree to start a new session · $countLabel',
+                                l10n.worktreesDialogSubtitle(countLabel),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: PolyglotTypography.uiLabel(
@@ -318,14 +324,14 @@ final class _ProjectWorktreesDialogState extends State<ProjectWorktreesDialog> {
                         if (widget.project.isGitRepo) ...[
                           SettingsIconButton(
                             icon: PolyglotIcons.refresh,
-                            tooltip: 'Refresh worktrees',
+                            tooltip: l10n.sidebarRefreshWorktrees,
                             onTap: _refreshing ? null : _refreshWorktrees,
                           ),
                           const SizedBox(width: 4),
                         ],
                         SettingsIconButton(
                           icon: PolyglotIcons.close,
-                          tooltip: 'Close',
+                          tooltip: l10n.commonClose,
                           onTap: () => Navigator.of(context).pop(),
                         ),
                       ],
@@ -372,8 +378,7 @@ final class _ProjectWorktreesDialogState extends State<ProjectWorktreesDialog> {
                                   isDense: true,
                                   border: InputBorder.none,
                                   contentPadding: EdgeInsets.zero,
-                                  hintText:
-                                      'Filter by branch, folder, or path…',
+                                  hintText: l10n.worktreesSearchHint,
                                   hintStyle: PolyglotTypography.uiLabel(
                                     colors.textMuted,
                                     size: 12.5,
@@ -413,8 +418,8 @@ final class _ProjectWorktreesDialogState extends State<ProjectWorktreesDialog> {
                             child: Center(
                               child: Text(
                                 all.isEmpty
-                                    ? 'No worktrees discovered for this project.'
-                                    : 'No worktrees match "${_query.trim()}".',
+                                    ? l10n.worktreesEmptyNone
+                                    : l10n.worktreesEmptyNoMatch(_query.trim()),
                                 textAlign: TextAlign.center,
                                 style: PolyglotTypography.uiLabel(
                                   colors.textMuted,
@@ -471,7 +476,7 @@ final class _ProjectWorktreesDialogState extends State<ProjectWorktreesDialog> {
                       children: [
                         Expanded(
                           child: Text(
-                            '↑↓ navigate · Enter new session · Esc close',
+                            l10n.worktreesFooterHint,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: PolyglotTypography.mono(
@@ -482,7 +487,7 @@ final class _ProjectWorktreesDialogState extends State<ProjectWorktreesDialog> {
                         ),
                         const SizedBox(width: 12),
                         SettingsButton(
-                          label: 'Close',
+                          label: l10n.commonClose,
                           variant: SettingsButtonVariant.quiet,
                           onTap: () => Navigator.of(context).pop(),
                         ),
@@ -523,6 +528,7 @@ final class _WorktreeOptionRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final radius = BorderRadius.circular(8);
 
     return Padding(
@@ -593,14 +599,14 @@ final class _WorktreeOptionRow extends StatelessWidget {
                               if (entry.kind == WorkspaceKind.main) ...[
                                 const SizedBox(width: 6),
                                 _MiniBadge(
-                                  label: 'MAIN',
+                                  label: l10n.worktreesBadgeMain,
                                   bg: colors.bgAccentSubtle,
                                   fg: colors.accentPrimary,
                                 ),
                               ] else if (isRoot) ...[
                                 const SizedBox(width: 6),
                                 _MiniBadge(
-                                  label: 'ROOT',
+                                  label: l10n.worktreesBadgeRoot,
                                   bg: colors.bgSubtle,
                                   fg: colors.textSecondary,
                                 ),
@@ -608,7 +614,7 @@ final class _WorktreeOptionRow extends StatelessWidget {
                               if (entry.isDetached) ...[
                                 const SizedBox(width: 6),
                                 _MiniBadge(
-                                  label: 'DETACHED',
+                                  label: l10n.worktreesBadgeDetached,
                                   bg: colors.bgSubtle,
                                   fg: colors.textMuted,
                                 ),

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../infra/managed_cdp_browser.dart';
 import '../../../infra/process_runner.dart';
+import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
 import '../../../services/built_in_browser_service.dart';
 import '../../design/polyglot_theme.dart';
@@ -88,12 +89,13 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
       await widget.settingsService.setProxyEnabled(true);
     }
     if (!mounted) return;
+    final l10n = context.l10n;
     setState(() {
       _markBrowserRestartIfRunning();
       _statusTone = raw.isEmpty ? SettingsTone.neutral : SettingsTone.success;
       _statusNotice = raw.isEmpty
-          ? 'Cleared custom proxy URL. Polyglot will inherit your shell environment.'
-          : 'Saved proxy $raw. New ACP agent sessions use it automatically.';
+          ? l10n.networkNoticeCleared
+          : l10n.networkNoticeSaved(raw);
     });
   }
 
@@ -104,26 +106,28 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
     }
     await widget.settingsService.setProxyEnabled(enabled);
     if (!mounted) return;
+    final l10n = context.l10n;
     setState(() {
       _markBrowserRestartIfRunning();
       _statusTone = SettingsTone.accent;
       _statusNotice = enabled
           ? (raw.isEmpty
-                ? 'Custom proxy enabled — enter a proxy URL below (e.g. socks5h://127.0.0.1:17890).'
-                : 'Custom proxy enabled ($raw).')
-          : 'Custom proxy disabled. Polyglot will inherit your shell environment.';
+                ? l10n.networkNoticeEnabledEmpty
+                : l10n.networkNoticeEnabled(raw))
+          : l10n.networkNoticeDisabled;
     });
   }
 
   Future<void> _toggleBrowserProxy(bool apply) async {
     await widget.settingsService.setProxyApplyToBuiltInBrowser(apply);
     if (!mounted) return;
+    final l10n = context.l10n;
     setState(() {
       _markBrowserRestartIfRunning();
       _statusTone = SettingsTone.accent;
       _statusNotice = apply
-          ? 'Built-in Browser will route traffic through the proxy (except bypass allowlist entries).'
-          : 'Built-in Browser will connect directly (--no-proxy-server), bypassing app and shell proxies.';
+          ? l10n.networkNoticeBrowserProxyOn
+          : l10n.networkNoticeBrowserProxyOff;
     });
   }
 
@@ -144,11 +148,11 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
     ]);
     _bypassInputController.clear();
     if (!mounted) return;
+    final l10n = context.l10n;
     setState(() {
       _markBrowserRestartIfRunning();
       _statusTone = SettingsTone.success;
-      _statusNotice =
-          'Added ${parts.join(', ')} to the Built-in Browser direct bypass allowlist.';
+      _statusNotice = l10n.networkNoticeBypassAdded(parts.join(', '));
     });
   }
 
@@ -169,6 +173,7 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
     setState(() => _restartingBrowser = true);
     final ok = await browser.restartEngineForProxyChange();
     if (!mounted) return;
+    final l10n = context.l10n;
     setState(() {
       _restartingBrowser = false;
       if (ok) {
@@ -176,14 +181,15 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
       }
       _statusTone = ok ? SettingsTone.success : SettingsTone.warning;
       _statusNotice = ok
-          ? 'Restarted Built-in Browser with the updated proxy configuration.'
-          : (browser.lastError ?? 'Could not restart Built-in Browser.');
+          ? l10n.networkNoticeBrowserRestarted
+          : (browser.lastError ?? l10n.networkNoticeBrowserRestartFailed);
     });
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final shellProxy = DesktopShellEnvironment.shellDetectedProxyUrl;
 
     return ListenableBuilder(
@@ -208,17 +214,15 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
               const SizedBox(height: 12),
             ],
             SettingsSectionCard(
-              eyebrow: 'PROXY',
-              title: 'Application Proxy',
-              description:
-                  'Configure a SOCKS5 or HTTP proxy (identical to launching with HTTPS_PROXY / ALL_PROXY). Applies to ACP agent processes and optionally to the Built-in Browser.',
+              eyebrow: l10n.networkProxyEyebrow,
+              title: l10n.networkProxyTitle,
+              description: l10n.networkProxyDesc,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   SettingsToggleRow(
-                    title: 'Enable custom proxy',
-                    subtitle:
-                        'Injects HTTP_PROXY, HTTPS_PROXY, and ALL_PROXY into spawned ACP agents',
+                    title: l10n.networkEnableProxyTitle,
+                    subtitle: l10n.networkEnableProxySubtitle,
                     value: settings.proxyEnabled,
                     onChanged: (v) => unawaited(_toggleProxyEnabled(v)),
                   ),
@@ -228,8 +232,7 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
                       Expanded(
                         child: SettingsTextField(
                           controller: _proxyUrlController,
-                          hintText:
-                              'socks5h://127.0.0.1:17890 or http://127.0.0.1:7890',
+                          hintText: l10n.networkProxyHint,
                           leadingIcon: Icons.lan_outlined,
                           mono: true,
                           showClear: true,
@@ -238,7 +241,7 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
                       ),
                       const SizedBox(width: 8),
                       SettingsButton(
-                        label: 'Save',
+                        label: l10n.commonSave,
                         icon: Icons.check_rounded,
                         variant: SettingsButtonVariant.primary,
                         onTap: () => unawaited(_saveProxyUrl()),
@@ -254,14 +257,14 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Text(
-                          'Shell env detected:',
+                          l10n.networkShellEnvDetected,
                           style: PolyglotTypography.uiLabel(
                             colors.textMuted,
                             size: 11,
                           ),
                         ),
                         SettingsFilterChip(
-                          label: 'Use $shellProxy',
+                          label: l10n.networkUseShellProxy(shellProxy),
                           mono: true,
                           onTap: () {
                             _proxyUrlController.text = shellProxy;
@@ -276,20 +279,21 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
             ),
             const SizedBox(height: 14),
             SettingsSectionCard(
-              eyebrow: 'BUILT-IN BROWSER',
-              title: 'Browser Proxy & Direct Allowlist',
-              description:
-                  'Choose whether Polyglot\'s side-panel browser uses the proxy above, and list intranet hosts or domains that should always bypass the proxy.',
+              eyebrow: l10n.networkBrowserEyebrow,
+              title: l10n.networkBrowserTitle,
+              description: l10n.networkBrowserDesc,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   SettingsToggleRow(
-                    title: 'Apply proxy to Built-in Browser',
+                    title: l10n.networkApplyBrowserProxyTitle,
                     subtitle: settings.proxyApplyToBuiltInBrowser
                         ? (normalizedChromiumUrl != null
-                              ? 'Chromium launches with --proxy-server=$normalizedChromiumUrl'
-                              : 'Uses the proxy URL above when enabled')
-                        : 'Built-in Browser connects directly (--no-proxy-server)',
+                              ? l10n.networkApplyBrowserProxyUsingUrl(
+                                  normalizedChromiumUrl,
+                                )
+                              : l10n.networkApplyBrowserProxyWhenEnabled)
+                        : l10n.networkApplyBrowserProxyDirect,
                     value: settings.proxyApplyToBuiltInBrowser,
                     onChanged: (v) => unawaited(_toggleBrowserProxy(v)),
                   ),
@@ -317,7 +321,7 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
                                   Text(
-                                    'Direct / No-Proxy Allowlist (Built-in Browser)',
+                                    l10n.networkBypassTitle,
                                     style: PolyglotTypography.uiLabel(
                                       colors.textPrimary,
                                       size: 12,
@@ -326,7 +330,7 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
                                   ),
                                   const SizedBox(height: 3),
                                   Text(
-                                    'Hosts, IPs, or wildcards that bypass the proxy (e.g. 192.0.2.10, *.internal.example). Loopback (localhost, 127.0.0.1, ::1) is always bypassed automatically.',
+                                    l10n.networkBypassDesc,
                                     style: PolyglotTypography.uiLabel(
                                       colors.textMuted,
                                       size: 11,
@@ -350,7 +354,7 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
                                       ),
                                       const SizedBox(width: 8),
                                       SettingsButton(
-                                        label: 'Add',
+                                        label: l10n.commonAdd,
                                         icon: Icons.add_rounded,
                                         variant:
                                             SettingsButtonVariant.secondary,
@@ -388,8 +392,8 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
                         Expanded(
                           child: Text(
                             _browserNeedsRestart
-                                ? 'Built-in Browser is running with previous proxy flags. Restart it to apply your changes now.'
-                                : 'Built-in Browser is running. Restart it anytime to reload proxy flags.',
+                                ? l10n.networkBrowserNeedsRestart
+                                : l10n.networkBrowserRunningNote,
                             style: PolyglotTypography.uiLabel(
                               _browserNeedsRestart
                                   ? colors.accentPrimary
@@ -404,8 +408,8 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
                         const SizedBox(width: 10),
                         SettingsButton(
                           label: _restartingBrowser
-                              ? 'Restarting…'
-                              : 'Restart Browser',
+                              ? l10n.networkRestartingBrowser
+                              : l10n.networkRestartBrowser,
                           icon: Icons.refresh_rounded,
                           variant: _browserNeedsRestart
                               ? SettingsButtonVariant.primary

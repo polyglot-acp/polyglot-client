@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../agents/agent_adapter.dart';
 import '../../../agents/agent_profile.dart';
 import '../../../agents/agent_registry.dart';
+import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -33,7 +34,7 @@ final class AntigravityConfigDialog extends StatefulWidget {
   }) => showGeneralDialog<bool>(
     context: context,
     barrierDismissible: true,
-    barrierLabel: 'Dismiss Antigravity configuration',
+    barrierLabel: context.l10n.commonClose,
     barrierColor: Colors.black.withValues(alpha: 0.38),
     transitionDuration: PolyglotMotion.fast(context),
     pageBuilder: (_, _, _) => AntigravityConfigDialog(
@@ -91,11 +92,11 @@ final class _AntigravityConfigDialogState
     super.dispose();
   }
 
-  String? get _validationError {
+  String? _validationError(AppLocalizations l10n) {
     if (!_useCustomApi) return null;
     final key = _apiKeyCtrl.text.trim();
     if (key.isEmpty) {
-      return 'Enter a Gemini API key to use custom API mode.';
+      return l10n.agyConfigErrMissingKey;
     }
     final rawUrl = _baseUrlCtrl.text.trim();
     if (rawUrl.isNotEmpty) {
@@ -103,7 +104,7 @@ final class _AntigravityConfigDialogState
       if (uri == null ||
           !(uri.scheme == 'http' || uri.scheme == 'https') ||
           uri.host.isEmpty) {
-        return 'Base URL must be a valid http:// or https:// URL.';
+        return l10n.agyConfigErrInvalidUrl;
       }
     }
     return null;
@@ -116,7 +117,7 @@ final class _AntigravityConfigDialogState
   );
 
   Future<void> _testConnection() async {
-    if (_validationError != null) return;
+    if (_validationError(context.l10n) != null) return;
     setState(() {
       _testing = true;
       _handshake = null;
@@ -135,7 +136,7 @@ final class _AntigravityConfigDialogState
   }
 
   Future<void> _save() async {
-    if (_validationError != null) return;
+    if (_validationError(context.l10n) != null) return;
     await widget.settingsService.setAgyApiConfig(
       useCustomApi: _useCustomApi,
       apiKey: _apiKeyCtrl.text.trim(),
@@ -157,7 +158,8 @@ final class _AntigravityConfigDialogState
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final error = _validationError;
+    final l10n = context.l10n;
+    final error = _validationError(l10n);
     final canSave = error == null && !_testing;
 
     return Dialog(
@@ -213,7 +215,7 @@ final class _AntigravityConfigDialogState
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Configure Antigravity (agy)',
+                            l10n.agyConfigTitle,
                             style: PolyglotTypography.uiLabel(
                               colors.textPrimary,
                               size: 14,
@@ -222,7 +224,7 @@ final class _AntigravityConfigDialogState
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            'Authentication mode, custom Gemini API endpoint & CLI path',
+                            l10n.agyConfigSubtitle,
                             style: PolyglotTypography.uiLabel(
                               colors.textMuted,
                               size: 11,
@@ -250,7 +252,7 @@ final class _AntigravityConfigDialogState
                 ),
                 const SizedBox(height: 16),
                 Text(
-                  'Authentication & API Mode',
+                  l10n.agyConfigAuthModeLabel,
                   style: PolyglotTypography.uiLabel(
                     colors.textSecondary,
                     size: 11,
@@ -274,7 +276,7 @@ final class _AntigravityConfigDialogState
                           key: const ValueKey<String>(
                             'agy-mode-google-account',
                           ),
-                          label: 'Google Account',
+                          label: l10n.agyConfigGoogleAccount,
                           selected: !_useCustomApi,
                           onTap: () => setState(() {
                             _useCustomApi = false;
@@ -286,7 +288,7 @@ final class _AntigravityConfigDialogState
                       Expanded(
                         child: _ModeSegment(
                           key: const ValueKey<String>('agy-mode-custom-api'),
-                          label: 'Custom API Key & Endpoint',
+                          label: l10n.agyConfigCustomApi,
                           selected: _useCustomApi,
                           onTap: () => setState(() {
                             _useCustomApi = true;
@@ -301,8 +303,8 @@ final class _AntigravityConfigDialogState
                   const SizedBox(height: 14),
                   _ConfigInputField(
                     fieldKey: const ValueKey<String>('agy-api-key-input'),
-                    label: 'Gemini API Key (GEMINI_API_KEY)',
-                    hint: 'AIza... or custom gateway API key',
+                    label: l10n.agyConfigApiKeyLabel,
+                    hint: l10n.agyConfigApiKeyHint,
                     controller: _apiKeyCtrl,
                     mono: true,
                     obscureText: _obscureKey,
@@ -327,8 +329,7 @@ final class _AntigravityConfigDialogState
                   const SizedBox(height: 12),
                   _ConfigInputField(
                     fieldKey: const ValueKey<String>('agy-base-url-input'),
-                    label:
-                        'Custom Endpoint URL (GOOGLE_GEMINI_BASE_URL, optional)',
+                    label: l10n.agyConfigEndpointLabel,
                     hint: 'https://generativelanguage.googleapis.com',
                     controller: _baseUrlCtrl,
                     mono: true,
@@ -345,8 +346,9 @@ final class _AntigravityConfigDialogState
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
-                      'Polyglot launches agy acp with --app-data-dir ${AgentPresets.agyCustomApiAppDataDir} '
-                      '(modelProvider: "gemini") so your terminal agy Google Account sign-in stays untouched.',
+                      l10n.agyConfigCustomApiNotice(
+                        AgentPresets.agyCustomApiAppDataDir,
+                      ),
                       style: PolyglotTypography.uiLabel(
                         colors.textMuted,
                         size: 10.5,
@@ -366,7 +368,7 @@ final class _AntigravityConfigDialogState
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
-                      'Uses your local Antigravity CLI Google Account / Keyring session and subscription quota.',
+                      l10n.agyConfigGoogleAccountNotice,
                       style: PolyglotTypography.uiLabel(
                         colors.textMuted,
                         size: 11,
@@ -378,8 +380,8 @@ final class _AntigravityConfigDialogState
                 const SizedBox(height: 12),
                 _ConfigInputField(
                   fieldKey: const ValueKey<String>('agy-exec-override-input'),
-                  label: 'CLI executable override (optional)',
-                  hint: 'agy (auto-detected from PATH)',
+                  label: l10n.agyConfigCliOverrideLabel,
+                  hint: l10n.agyConfigCliOverrideHint,
                   controller: _execCtrl,
                   mono: true,
                   onChanged: (_) => setState(() => _handshake = null),
@@ -423,10 +425,12 @@ final class _AntigravityConfigDialogState
                         Expanded(
                           child: Text(
                             _handshake!.success
-                                ? 'Connected to ${_handshake!.agentName ?? 'Antigravity'} '
-                                      '(ACP v${_handshake!.protocolVersion})'
+                                ? l10n.agyConfigConnectedStatus(
+                                    _handshake!.agentName ?? 'Antigravity',
+                                    '${_handshake!.protocolVersion}',
+                                  )
                                 : (_handshake!.errorMessage ??
-                                      'ACP handshake failed.'),
+                                      l10n.agyConfigHandshakeFailed),
                             style: PolyglotTypography.uiLabel(
                               _handshake!.success
                                   ? colors.statusOk
@@ -444,18 +448,20 @@ final class _AntigravityConfigDialogState
                 Row(
                   children: [
                     _QuietDialogButton(
-                      label: _testing ? 'Testing…' : 'Test connection',
+                      label: _testing
+                          ? l10n.commonTesting
+                          : l10n.agyConfigTestConnection,
                       onTap: canSave ? () => unawaited(_testConnection()) : null,
                     ),
                     const Spacer(),
                     _QuietDialogButton(
-                      label: 'Cancel',
+                      label: l10n.commonCancel,
                       onTap: () => Navigator.of(context).pop(false),
                     ),
                     const SizedBox(width: 8),
                     _PrimaryDialogButton(
                       key: const ValueKey<String>('agy-config-save-button'),
-                      label: 'Save',
+                      label: l10n.commonSave,
                       onTap: canSave ? () => unawaited(_save()) : null,
                     ),
                   ],

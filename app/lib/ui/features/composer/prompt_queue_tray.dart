@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../../l10n/l10n.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -50,11 +51,21 @@ final class _PromptQueueTrayState extends State<PromptQueueTray> {
   Widget build(BuildContext context) {
     if (widget.items.isEmpty) return const SizedBox.shrink();
     final colors = context.colors;
+    final l10n = context.l10n;
     final pausedTint = context.isDark
         ? const Color(0xFFF59E0B)
         : const Color(0xFFD97706);
     final count = widget.items.length;
-    final pausedLabel = widget.pauseReason.displayLabel;
+    final pausedLabel = switch (widget.pauseReason) {
+      PromptQueuePauseReason.none => '',
+      PromptQueuePauseReason.cancelled => l10n.promptQueueReasonCancelled,
+      PromptQueuePauseReason.error => l10n.promptQueueReasonError,
+      PromptQueuePauseReason.pendingPermission =>
+        l10n.promptQueueReasonPermission,
+      PromptQueuePauseReason.pendingQuestion => l10n.promptQueueReasonQuestion,
+      PromptQueuePauseReason.restored => l10n.promptQueueReasonRestored,
+      PromptQueuePauseReason.manual => l10n.promptQueuePaused,
+    };
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 7),
@@ -104,7 +115,7 @@ final class _PromptQueueTrayState extends State<PromptQueueTray> {
                           ),
                           const SizedBox(width: 6),
                           Text(
-                            'Queued ($count)',
+                            l10n.promptQueueCount(count),
                             style: PolyglotTypography.uiLabel(
                               colors.textPrimary,
                               size: 11.5,
@@ -129,8 +140,8 @@ final class _PromptQueueTrayState extends State<PromptQueueTray> {
                         ),
                         child: Text(
                           pausedLabel.isNotEmpty
-                              ? 'Paused · $pausedLabel'
-                              : 'Paused',
+                              ? l10n.promptQueuePausedWithReason(pausedLabel)
+                              : l10n.promptQueuePaused,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: PolyglotTypography.monoBadge(
@@ -145,7 +156,7 @@ final class _PromptQueueTrayState extends State<PromptQueueTray> {
                     const SizedBox(width: 8),
                     Flexible(
                       child: Text(
-                        'Auto-sends after current turn finishes',
+                        l10n.promptQueueAutoSendsHint,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: PolyglotTypography.uiLabel(
@@ -160,7 +171,7 @@ final class _PromptQueueTrayState extends State<PromptQueueTray> {
                   if (widget.isPaused && !widget.isBlockedByPendingPrompt)
                     _TrayHeaderButton(
                       key: const ValueKey<String>('queue-resume-button'),
-                      label: 'Resume queue',
+                      label: l10n.promptQueueResume,
                       icon: Icons.play_arrow_rounded,
                       accent: true,
                       onTap: widget.onResumeQueue,
@@ -168,14 +179,14 @@ final class _PromptQueueTrayState extends State<PromptQueueTray> {
                   else if (!widget.isPaused)
                     _TrayHeaderButton(
                       key: const ValueKey<String>('queue-pause-button'),
-                      label: 'Pause',
+                      label: l10n.commonPause,
                       icon: Icons.pause_rounded,
                       onTap: widget.onPauseQueue,
                     ),
                   const SizedBox(width: 4),
                   _TrayHeaderButton(
                     key: const ValueKey<String>('queue-clear-button'),
-                    label: 'Clear',
+                    label: l10n.commonClear,
                     onTap: widget.onClearAll,
                   ),
                 ],
@@ -257,14 +268,15 @@ final class _QueuedPromptRowState extends State<_QueuedPromptRow> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final item = widget.item;
     final preview = item.text.replaceAll(RegExp(r'\s+'), ' ').trim();
     final attCount = item.attachments.length;
     final displayText = preview.isNotEmpty
         ? preview
         : (attCount == 1
-              ? 'Attached: ${item.attachments.first.displayName}'
-              : 'Attached context ($attCount items)');
+              ? l10n.promptQueueAttachedOne(item.attachments.first.displayName)
+              : l10n.promptQueueAttachedMany(attCount));
 
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
@@ -337,7 +349,9 @@ final class _QueuedPromptRowState extends State<_QueuedPromptRow> {
                   borderRadius: BorderRadius.circular(4),
                 ),
                 child: Text(
-                  '$attCount ${attCount == 1 ? 'file' : 'files'}',
+                  attCount == 1
+                      ? l10n.promptQueueFileCountOne(attCount)
+                      : l10n.promptQueueFileCountMany(attCount),
                   style: PolyglotTypography.monoBadge(
                     colors.textMuted,
                     size: 9.5,
@@ -350,22 +364,22 @@ final class _QueuedPromptRowState extends State<_QueuedPromptRow> {
             if (widget.total > 1) ...[
               _RowIconAction(
                 icon: Icons.keyboard_arrow_up_rounded,
-                tooltip: 'Move up in queue',
+                tooltip: l10n.promptQueueMoveUpTooltip,
                 onTap: widget.onMoveUp,
               ),
               _RowIconAction(
                 icon: Icons.keyboard_arrow_down_rounded,
-                tooltip: 'Move down in queue',
+                tooltip: l10n.promptQueueMoveDownTooltip,
                 onTap: widget.onMoveDown,
               ),
             ],
             _RowIconAction(
               icon: PolyglotIcons.edit,
-              tooltip: 'Edit in composer',
+              tooltip: l10n.promptQueueEditTooltip,
               onTap: widget.onEdit,
             ),
             _RowIconAction(
-              tooltip: 'Send now (interrupt & send)',
+              tooltip: l10n.promptQueueSendNowTooltip,
               onTap: widget.onPromote,
               customChild: FastBoltGlyph(
                 color: colors.accentPrimary,
@@ -374,7 +388,7 @@ final class _QueuedPromptRowState extends State<_QueuedPromptRow> {
             ),
             _RowIconAction(
               icon: PolyglotIcons.close,
-              tooltip: 'Remove from queue',
+              tooltip: l10n.promptQueueRemoveTooltip,
               onTap: widget.onRemove,
             ),
           ],

@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../infra/git_worktree_inspector.dart';
+import '../../l10n/l10n.dart';
 import '../../services/app_settings.dart';
 import '../../services/workspace_service.dart';
 import '../design/polyglot_icons.dart';
@@ -45,7 +46,7 @@ final class ProjectFolderDialog extends StatefulWidget {
     required WorkspaceService workspaceService,
   }) => _show(
     context,
-    barrierLabel: 'Dismiss Add Project Folder',
+    barrierLabel: context.l10n.commonClose,
     dialog: ProjectFolderDialog._(workspaceService: workspaceService),
   );
 
@@ -58,7 +59,7 @@ final class ProjectFolderDialog extends StatefulWidget {
     required ProjectFolder folder,
   }) => _show(
     context,
-    barrierLabel: 'Dismiss Edit Project Folder',
+    barrierLabel: context.l10n.commonClose,
     dialog: ProjectFolderDialog._(
       workspaceService: workspaceService,
       existingFolder: folder,
@@ -212,14 +213,14 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
     }
   }
 
-  String get _derivedBasenameHint {
+  String _derivedBasenameHint(AppLocalizations l10n) {
     final raw = _pathCtrl.text.trim().isNotEmpty
         ? _pathCtrl.text
         : (widget.existingFolder?.path ?? '');
     final normalized = WorkspaceService.normalizePath(raw);
-    if (normalized.isEmpty) return 'Defaults to folder name';
+    if (normalized.isEmpty) return l10n.projectFolderDefaultNameHint;
     final base = p.basename(normalized);
-    return base.isNotEmpty ? base : 'Defaults to folder name';
+    return base.isNotEmpty ? base : l10n.projectFolderDefaultNameHint;
   }
 
   List<WorkspaceEntry> get _unregisteredRecents {
@@ -269,7 +270,7 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
         : widget.workspaceService.activeWorkspacePath;
     final picked = await getDirectoryPath(
       initialDirectory: initialDir,
-      confirmButtonText: 'Select Folder',
+      confirmButtonText: context.l10n.commonSelectFolder,
     );
     if (picked == null || picked.trim().isEmpty || !mounted) return;
     setState(() {
@@ -323,49 +324,51 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
     }
   }
 
-  Widget? _buildPathStatusBadge() => switch (_probeState) {
+  Widget? _buildPathStatusBadge(AppLocalizations l10n) => switch (_probeState) {
     _PathProbeState.empty => null,
-    _PathProbeState.existsGitRepo => const SettingsStatusBadge(
-      label: 'GIT REPO',
+    _PathProbeState.existsGitRepo => SettingsStatusBadge(
+      label: l10n.projectFolderBadgeGitRepo,
       tone: SettingsTone.success,
       showDot: true,
     ),
-    _PathProbeState.existsDir => const SettingsStatusBadge(
-      label: 'EXISTS',
+    _PathProbeState.existsDir => SettingsStatusBadge(
+      label: l10n.projectFolderBadgeExists,
       tone: SettingsTone.success,
       showDot: true,
     ),
     _PathProbeState.registered => widget._isEdit
-        ? const SettingsStatusBadge(
-            label: 'USED BY OTHER PROJECT',
+        ? SettingsStatusBadge(
+            label: l10n.projectFolderBadgeUsedByOther,
             tone: SettingsTone.danger,
           )
-        : const SettingsStatusBadge(
-            label: 'IN PROJECTS',
+        : SettingsStatusBadge(
+            label: l10n.projectFolderBadgeInProjects,
             tone: SettingsTone.neutral,
             icon: PolyglotIcons.check,
           ),
     _PathProbeState.worktreeOfExisting => SettingsStatusBadge(
-      label: 'WORKTREE · ${_matchedParentProjectName ?? 'PROJECT'}',
+      label: l10n.projectFolderBadgeWorktreeOf(
+        _matchedParentProjectName ?? l10n.sidebarProjectsHeading,
+      ),
       tone: SettingsTone.accent,
       showDot: true,
     ),
     _PathProbeState.missing => _createIfMissing
-        ? const SettingsStatusBadge(
-            label: 'WILL CREATE',
+        ? SettingsStatusBadge(
+            label: l10n.projectFolderBadgeWillCreate,
             tone: SettingsTone.accent,
             showDot: true,
           )
-        : const SettingsStatusBadge(
-            label: 'NOT FOUND',
+        : SettingsStatusBadge(
+            label: l10n.projectFolderBadgeNotFound,
             tone: SettingsTone.warning,
           ),
-    _PathProbeState.existsFile => const SettingsStatusBadge(
-      label: 'NOT A FOLDER',
+    _PathProbeState.existsFile => SettingsStatusBadge(
+      label: l10n.projectFolderBadgeNotAFolder,
       tone: SettingsTone.danger,
     ),
-    _PathProbeState.invalid => const SettingsStatusBadge(
-      label: 'USE ABSOLUTE PATH',
+    _PathProbeState.invalid => SettingsStatusBadge(
+      label: l10n.projectFolderBadgeUseAbsolute,
       tone: SettingsTone.warning,
     ),
   };
@@ -373,19 +376,22 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final isEdit = widget._isEdit;
     final recents = _unregisteredRecents;
-    final statusBadge = _buildPathStatusBadge();
+    final statusBadge = _buildPathStatusBadge(l10n);
 
     final submitLabel = isEdit
-        ? (_pathChangedInEdit ? 'Relocate & Save' : 'Save changes')
+        ? (_pathChangedInEdit
+              ? l10n.projectFolderRelocateAndSave
+              : l10n.commonSaveChanges)
         : (_probeState == _PathProbeState.missing && _createIfMissing
-              ? 'Create & Add'
+              ? l10n.projectFolderCreateAndAdd
               : (_probeState == _PathProbeState.worktreeOfExisting
-                    ? 'Link Worktree'
+                    ? l10n.projectFolderLinkWorktree
                     : (_probeState == _PathProbeState.registered
-                          ? 'Update Project'
-                          : 'Add Project')));
+                          ? l10n.projectFolderUpdateProject
+                          : l10n.projectFolderAddProject)));
 
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
@@ -449,8 +455,8 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
                           children: [
                             Text(
                               isEdit
-                                  ? 'Edit Project Folder'
-                                  : 'Add Project Folder',
+                                  ? l10n.projectFolderEditTitle
+                                  : l10n.projectFolderAddTitle,
                               style: PolyglotTypography.uiLabel(
                                 colors.textPrimary,
                                 size: 14,
@@ -460,8 +466,8 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
                             const SizedBox(height: 2),
                             Text(
                               isEdit
-                                  ? 'Update display name or rebind this project to another directory'
-                                  : 'Bind an existing workspace or create a new directory on disk',
+                                  ? l10n.projectFolderEditSubtitle
+                                  : l10n.projectFolderAddSubtitle,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: PolyglotTypography.uiLabel(
@@ -477,7 +483,7 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
                         icon: PolyglotIcons.close,
                         compact: true,
                         iconSize: 14,
-                        tooltip: 'Close',
+                        tooltip: l10n.commonClose,
                         onTap: () => Navigator.of(context).pop(),
                       ),
                     ],
@@ -485,7 +491,7 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
                   const SizedBox(height: 16),
                   if (!isEdit && recents.isNotEmpty) ...[
                     Text(
-                      'RECENT WORKSPACES',
+                      l10n.composerRecentWorkspaces,
                       style: PolyglotTypography.monoBadge(
                         colors.textMuted,
                         size: 10,
@@ -519,7 +525,7 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
                   Row(
                     children: [
                       Text(
-                        'Folder path',
+                        l10n.projectFolderPathLabel,
                         style: PolyglotTypography.uiLabel(
                           colors.textSecondary,
                           size: 11.5,
@@ -553,7 +559,7 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
                       ),
                       const SizedBox(width: 8),
                       SettingsButton(
-                        label: 'Browse…',
+                        label: l10n.commonBrowse,
                         icon: PolyglotIcons.folderOpen,
                         variant: SettingsButtonVariant.secondary,
                         onTap: _submitting ? null : () => unawaited(_browseFolder()),
@@ -564,8 +570,10 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
                   SettingsTextField(
                     controller: _nameCtrl,
                     focusNode: _nameFocus,
-                    label: isEdit ? 'Display name' : 'Display name (optional)',
-                    hintText: _derivedBasenameHint,
+                    label: isEdit
+                        ? l10n.projectFolderDisplayNameLabel
+                        : l10n.projectFolderDisplayNameOptional,
+                    hintText: _derivedBasenameHint(l10n),
                     showClear: true,
                     onChanged: (_) => setState(() => _errorText = null),
                     onSubmitted: (_) => unawaited(_submit()),
@@ -590,9 +598,8 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           SettingsToggleRow(
-                            title: 'Create folder on disk if missing',
-                            subtitle:
-                                'Creates the directory and any missing parents when saved.',
+                            title: l10n.projectFolderCreateIfMissingTitle,
+                            subtitle: l10n.projectFolderCreateIfMissingSubtitle,
                             value: _createIfMissing,
                             onChanged: (v) => setState(() {
                               _createIfMissing = v;
@@ -602,9 +609,8 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
                           if (!isEdit) ...[
                             const SettingsCardDivider(verticalMargin: 10),
                             SettingsToggleRow(
-                              title: 'Pin to top of Projects',
-                              subtitle:
-                                  'Keep this folder pinned above other projects in the sidebar.',
+                              title: l10n.projectFolderPinTitle,
+                              subtitle: l10n.projectFolderPinSubtitle,
                               value: _pinned,
                               onChanged: (v) => setState(() => _pinned = v),
                             ),
@@ -627,7 +633,7 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
                       if (!isEdit)
                         Expanded(
                           child: Text(
-                            'Removing later never deletes disk files',
+                            l10n.projectFolderRemoveSafeNote,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: PolyglotTypography.uiLabel(
@@ -641,7 +647,7 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
                         const Spacer(),
                       const SizedBox(width: 12),
                       SettingsButton(
-                        label: 'Cancel',
+                        label: l10n.commonCancel,
                         variant: SettingsButtonVariant.quiet,
                         onTap: () => Navigator.of(context).pop(),
                       ),

@@ -112,7 +112,7 @@ final class SettingsDialog extends StatefulWidget {
     return showGeneralDialog<void>(
       context: context,
       barrierDismissible: true,
-      barrierLabel: 'Close Settings',
+      barrierLabel: context.l10n.commonClose,
       barrierColor: Colors.black.withValues(alpha: 0.4),
       transitionDuration: duration,
       pageBuilder: (_, _, _) => SettingsDialog(
@@ -280,7 +280,9 @@ final class _SettingsDialogState extends State<SettingsDialog> {
   }
 
   Future<void> _browseExecutable(String agentId) async {
-    final file = await openFile(confirmButtonText: 'Select Executable');
+    final file = await openFile(
+      confirmButtonText: context.l10n.commonSelectExecutable,
+    );
     if (file == null || !mounted) return;
     _execControllers[agentId]?.text = file.path;
     await _saveExecOverrideIfChanged(agentId, file.path);
@@ -291,7 +293,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
       initialDirectory: _workspaceController.text.trim().isNotEmpty
           ? _workspaceController.text.trim()
           : null,
-      confirmButtonText: 'Select Default Workspace',
+      confirmButtonText: context.l10n.commonSelectDefaultWorkspace,
     );
     if (dir == null || !mounted) return;
     _workspaceController.text = dir;
@@ -406,7 +408,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                const _NavGroupLabel('GENERAL'),
+                                _NavGroupLabel(l10n.settingsNavGroupGeneral),
                                 _NavRailItem(
                                   icon: Icons.palette_outlined,
                                   label: l10n.settingsTabAppearance,
@@ -437,14 +439,16 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                 ),
                                 _NavRailItem(
                                   icon: Icons.lan_outlined,
-                                  label: 'Network',
+                                  label: l10n.settingsTabNetwork,
                                   selected: _activeTab == SettingsTab.network,
                                   onTap: () => setState(
                                     () => _activeTab = SettingsTab.network,
                                   ),
                                 ),
                                 const SizedBox(height: 12),
-                                const _NavGroupLabel('AGENTS & TOOLS'),
+                                _NavGroupLabel(
+                                  l10n.settingsNavGroupAgentsTools,
+                                ),
                                 _NavRailItem(
                                   icon: Icons.smart_toy_outlined,
                                   label: l10n.settingsTabAgents,
@@ -483,10 +487,12 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                   },
                                 ),
                                 const SizedBox(height: 12),
-                                const _NavGroupLabel('INTEGRATIONS'),
+                                _NavGroupLabel(
+                                  l10n.settingsNavGroupIntegrations,
+                                ),
                                 _NavRailItem(
                                   icon: Icons.link_rounded,
-                                  label: 'Web Chips',
+                                  label: l10n.settingsTabWebChips,
                                   badgeCount:
                                       (_webChipRegistry ??
                                               WebChipRegistryScope.read(
@@ -501,7 +507,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                 if (widget.browserService != null)
                                   _NavRailItem(
                                     icon: Icons.public_rounded,
-                                    label: 'Browser',
+                                    label: l10n.settingsTabBrowser,
                                     badgeCount:
                                         widget
                                             .browserService!
@@ -520,7 +526,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                 if (widget.computerUseService != null)
                                   _NavRailItem(
                                     icon: Icons.desktop_windows_outlined,
-                                    label: 'Computer Use',
+                                    label: l10n.settingsTabComputerUse,
                                     selected:
                                         _activeTab == SettingsTab.computerUse,
                                     onTap: () => setState(
@@ -704,43 +710,43 @@ final class _SettingsDialogState extends State<SettingsDialog> {
       switch (_activeTab) {
         SettingsTab.appearance => (
           l10n.settingsTabAppearance,
-          'Theme, accent color, language, subtle glow effects, and file icons',
+          l10n.settingsSubtitleAppearance,
         ),
         SettingsTab.agents => (
           l10n.settingsTabAgents,
-          'Built-in ACP providers, custom agent servers, and diagnostics',
+          l10n.settingsSubtitleAgents,
         ),
         SettingsTab.skills => (
           l10n.settingsTabSkills,
-          'Centralized cross-provider slash skills and federated discovery',
+          l10n.settingsSubtitleSkills,
         ),
         SettingsTab.shortcuts => (
           l10n.settingsTabShortcuts,
-          'Global Quick-Prompt hotkey and customizable in-app keybindings',
+          l10n.settingsSubtitleShortcuts,
         ),
         SettingsTab.webChips => (
-          'Web Chips',
-          'Inline progressive-disclosure site cards, icons, and custom URL rules',
+          l10n.settingsTabWebChips,
+          l10n.settingsSubtitleWebChips,
         ),
         SettingsTab.browser => (
-          'Browser',
-          'Built-in desktop browser logins, Edge/Chrome imports, and CDP reuse',
+          l10n.settingsTabBrowser,
+          l10n.settingsSubtitleBrowser,
         ),
         SettingsTab.computerUse => (
-          'Computer Use',
-          'Desktop automation tier, safety kill-switch, permissions, and denylist',
+          l10n.settingsTabComputerUse,
+          l10n.settingsSubtitleComputerUse,
         ),
         SettingsTab.usage => (
           l10n.settingsTabUsage,
-          'Live subscription rate-limit windows across connected providers',
+          l10n.settingsSubtitleUsage,
         ),
         SettingsTab.workspace => (
           l10n.settingsTabWorkspace,
-          'Default workspace path, file previews, prompt queue, and binaries',
+          l10n.settingsSubtitleWorkspace,
         ),
         SettingsTab.network => (
-          'Network & Proxy',
-          'SOCKS5 / HTTP proxy for ACP agents, Built-in Browser toggle, and direct bypass allowlist',
+          l10n.settingsTabNetworkTitle,
+          l10n.settingsSubtitleNetwork,
         ),
       };
 
@@ -876,6 +882,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
     AppSettings settings,
     String defaultAgentId,
   ) {
+    final l10n = context.l10n;
     final defaultAdapter =
         widget.agentRegistry.adapterById(defaultAgentId) ??
         widget.agentRegistry.defaultAdapter;
@@ -892,20 +899,20 @@ final class _SettingsDialogState extends State<SettingsDialog> {
     // Build Approval / Permission Mode choices for the active default agent.
     final modeOpt = caps?.optionForSlot(AgentConfigSlot.mode);
     final modeChoices = <(String? value, String label)>[
-      (null, 'Agent default'),
+      (null, l10n.settingsAgentDefaultOption),
       if (modeOpt != null && modeOpt.options.isNotEmpty)
         for (final c in modeOpt.options)
           if (c.value != SessionSnapshot.bypassPermissionsModeId)
             (c.value, c.name)
-      else ...const [
-        ('plan', 'Plan'),
-        ('default', 'Ask before edits'),
-        ('accept-edits', 'Accept edits'),
-        ('auto', 'Auto'),
+      else ...[
+        ('plan', l10n.settingsModePlan),
+        ('default', l10n.settingsModeAskBeforeEdits),
+        ('accept-edits', l10n.settingsModeAcceptEdits),
+        ('auto', l10n.settingsModeAuto),
       ],
       (
         SessionSnapshot.bypassPermissionsModeId,
-        SessionSnapshot.bypassPermissionsModeLabel,
+        l10n.settingsModeBypassPermissions,
       ),
     ];
     final rawSavedMode = settings.preferredModeForAgent(defaultAdapter.id);
@@ -920,14 +927,14 @@ final class _SettingsDialogState extends State<SettingsDialog> {
     // Build Thinking Level choices for the default agent / model.
     final thoughtOpt = caps?.thoughtLevelForModel(effectiveModelId);
     final thoughtChoices = <(String? value, String label)>[
-      (null, 'Agent default'),
+      (null, l10n.settingsAgentDefaultOption),
       if (thoughtOpt != null && thoughtOpt.options.isNotEmpty)
         for (final c in thoughtOpt.options) (c.value, c.name)
-      else ...const [
-        ('low', 'Low'),
-        ('medium', 'Medium'),
-        ('high', 'High'),
-        ('xhigh', 'Extra'),
+      else ...[
+        ('low', l10n.settingsThinkingLow),
+        ('medium', l10n.settingsThinkingMedium),
+        ('high', l10n.settingsThinkingHigh),
+        ('xhigh', l10n.settingsThinkingExtra),
       ],
     ];
     final rawSavedThought = settings.preferredThoughtLevelForAgent(
@@ -943,15 +950,16 @@ final class _SettingsDialogState extends State<SettingsDialog> {
               : rawSavedThought);
 
     return SettingsSectionCard(
-      eyebrow: 'SESSION DEFAULTS · ${defaultAdapter.name.toUpperCase()}',
-      title: 'Default Approval & Thinking',
-      description:
-          'Remembered per agent and automatically applied to new chats, Quick-Prompt, and provider switches.',
+      eyebrow: l10n.settingsSessionDefaultsEyebrow(
+        defaultAdapter.name.toUpperCase(),
+      ),
+      title: l10n.settingsSessionDefaultsTitle,
+      description: l10n.settingsSessionDefaultsDesc,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            'Default approval level',
+            l10n.settingsDefaultApprovalLabel,
             style: PolyglotTypography.uiLabel(
               colors.textSecondary,
               size: 11.5,
@@ -982,7 +990,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
           ),
           const SettingsCardDivider(),
           Text(
-            'Default thinking level',
+            l10n.settingsDefaultThinkingLabel,
             style: PolyglotTypography.uiLabel(
               colors.textSecondary,
               size: 11.5,
@@ -1013,7 +1021,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
           ),
           const SizedBox(height: 8),
           Text(
-            'Models with fewer thinking levels automatically clamp to their closest supported effort.',
+            l10n.settingsThinkingClampHint,
             style: PolyglotTypography.uiLabel(
               colors.textMuted,
               size: 11,
@@ -1327,6 +1335,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
     PolyglotColors colors,
     AppSettings settings,
   ) {
+    final l10n = context.l10n;
     final enterQueues =
         settings.busySubmitBehavior ==
         BusySubmitBehavior.enterQueuesCtrlEnterSteers;
@@ -1340,7 +1349,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            'PROMPT QUEUE & INSTANT SEND',
+            l10n.settingsPromptQueueHeading,
             style: PolyglotTypography.uiLabel(
               colors.textMuted,
               size: 10.5,
@@ -1355,7 +1364,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'While agent is busy, Enter key',
+                      l10n.settingsBusyEnterTitle,
                       style: PolyglotTypography.uiLabel(
                         colors.textPrimary,
                         size: 12.5,
@@ -1364,7 +1373,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Ctrl/⌘+Enter automatically triggers the alternate action',
+                      l10n.settingsBusyEnterSubtitle,
                       style: PolyglotTypography.uiLabel(
                         colors.textMuted,
                         size: 11.5,
@@ -1377,9 +1386,9 @@ final class _SettingsDialogState extends State<SettingsDialog> {
               const SizedBox(width: 12),
               SettingsSegmentedControl<bool>(
                 value: enterQueues,
-                items: const [
-                  (true, 'Queues prompt'),
-                  (false, 'Interrupts & sends'),
+                items: [
+                  (true, l10n.settingsBusyQueuesPrompt),
+                  (false, l10n.settingsBusyInterruptsSends),
                 ],
                 onChanged: (next) => unawaited(
                   widget.settingsService.setBusySubmitBehavior(
@@ -1399,7 +1408,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Persist queued prompts across restarts',
+                      l10n.settingsPersistQueueTitle,
                       style: PolyglotTypography.uiLabel(
                         colors.textPrimary,
                         size: 12.5,
@@ -1408,7 +1417,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Off keeps queues strictly ephemeral in memory; On restores them paused from SQLite',
+                      l10n.settingsPersistQueueSubtitle,
                       style: PolyglotTypography.uiLabel(
                         colors.textMuted,
                         size: 11.5,
@@ -1421,7 +1430,10 @@ final class _SettingsDialogState extends State<SettingsDialog> {
               const SizedBox(width: 12),
               SettingsSegmentedControl<bool>(
                 value: !settings.persistPromptQueue,
-                items: const [(true, 'Ephemeral'), (false, 'Persist')],
+                items: [
+                  (true, l10n.settingsQueueEphemeral),
+                  (false, l10n.settingsQueuePersist),
+                ],
                 onChanged: (ephemeral) => unawaited(
                   widget.settingsService.setPersistPromptQueue(!ephemeral),
                 ),
@@ -1432,6 +1444,15 @@ final class _SettingsDialogState extends State<SettingsDialog> {
       ),
     );
   }
+
+  String _editorPresetLabel(
+    AppLocalizations l10n,
+    ExternalEditorPreset preset,
+  ) => switch (preset) {
+    ExternalEditorPreset.system => l10n.commonSystem,
+    ExternalEditorPreset.custom => l10n.commonCustom,
+    _ => preset.label,
+  };
 
   Widget _buildPreviewAndEditorSection(
     PolyglotColors colors,
@@ -1552,7 +1573,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'External editor',
+                      l10n.settingsExternalEditorTitle,
                       style: PolyglotTypography.uiLabel(
                         colors.textPrimary,
                         size: 12.5,
@@ -1561,7 +1582,9 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      "Used by the 'Open in ${settings.externalEditorLabel}' button in Preview, Review, and Changes",
+                      l10n.settingsExternalEditorSubtitle(
+                        _editorPresetLabel(l10n, preset),
+                      ),
                       style: PolyglotTypography.uiLabel(
                         colors.textMuted,
                         size: 11.5,
@@ -1573,7 +1596,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
               ),
               const SizedBox(width: 12),
               PopupMenuButton<ExternalEditorPreset>(
-                tooltip: 'Choose external editor preset',
+                tooltip: l10n.settingsExternalEditorTooltip,
                 initialValue: preset,
                 color: colors.bgElevated,
                 onSelected: (selected) => unawaited(
@@ -1587,7 +1610,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                       child: Row(
                         children: [
                           Text(
-                            item.label,
+                            _editorPresetLabel(l10n, item),
                             style: PolyglotTypography.uiLabel(
                               colors.textPrimary,
                               size: 12.5,
@@ -1605,7 +1628,9 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                       ),
                     ),
                 ],
-                child: _EditorDropdownTrigger(label: preset.label),
+                child: _EditorDropdownTrigger(
+                  label: _editorPresetLabel(l10n, preset),
+                ),
               ),
             ],
           ),
@@ -1621,7 +1646,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Text(
-                  'COMMAND',
+                  l10n.settingsCommandBadge,
                   style: PolyglotTypography.monoBadge(
                     colors.textMuted,
                     size: 10,
@@ -1665,7 +1690,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                       : Text(
                           commandPreview.isNotEmpty
                               ? commandPreview
-                              : 'Uses operating system default app',
+                              : l10n.settingsExternalEditorOsDefault,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: PolyglotTypography.mono(
@@ -1678,7 +1703,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                 ),
                 const SizedBox(width: 10),
                 Text(
-                  'Presets: VS Code · Cursor · Zed · System',
+                  l10n.settingsExternalEditorPresetsHint,
                   style: PolyglotTypography.uiLabel(
                     colors.textMuted,
                     size: 10.5,
@@ -1697,7 +1722,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Image attachment thumbnails & lightbox',
+                      l10n.settingsImageThumbnailsTitle,
                       style: PolyglotTypography.uiLabel(
                         colors.textPrimary,
                         size: 12.5,
@@ -1706,7 +1731,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Show compact thumbnails in composer/transcript and open images in centered lightbox',
+                      l10n.settingsImageThumbnailsSubtitle,
                       style: PolyglotTypography.uiLabel(
                         colors.textMuted,
                         size: 11.5,
@@ -1731,6 +1756,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
   }
 
   Widget _buildAgentExecOverride(PolyglotColors colors, AgentAdapter adapter) {
+    final l10n = context.l10n;
     final detection = widget.agentRegistry.detectionFor(adapter.id);
     final probing = widget.agentRegistry.isProbing(adapter.id);
     final ctrl = _execControllers[adapter.id]!;
@@ -1738,12 +1764,12 @@ final class _SettingsDialogState extends State<SettingsDialog> {
 
     return _buildPathSection(
       colors,
-      label: '${adapter.name} executable (${adapter.profile.command})',
+      label: l10n.settingsExecLabel(adapter.name, adapter.profile.command),
       controller: ctrl,
       focusNode: focus,
       hintText:
           detection?.resolvedPath ??
-          'Auto-detect ${adapter.profile.command} on PATH',
+          l10n.settingsExecAutoDetectHint(adapter.profile.command),
       onCommit: (val) => unawaited(_saveExecOverrideIfChanged(adapter.id, val)),
       onBrowse: () => unawaited(_browseExecutable(adapter.id)),
       footer: Row(
@@ -1765,7 +1791,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
           ],
           Expanded(
             child: Text(
-              'Leave blank to auto-detect',
+              l10n.settingsExecLeaveBlank,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: PolyglotTypography.uiLabel(
@@ -1777,12 +1803,12 @@ final class _SettingsDialogState extends State<SettingsDialog> {
           ),
           const SizedBox(width: 8),
           _QuietActionChip(
-            label: 'Account…',
+            label: l10n.settingsExecAccount,
             onTap: () => unawaited(_openAuthenticate(adapter)),
           ),
           const SizedBox(width: 6),
           _QuietActionChip(
-            label: probing ? 'Checking…' : 'Re-check',
+            label: probing ? l10n.commonChecking : l10n.commonRecheck,
             onTap: probing
                 ? null
                 : () => unawaited(widget.agentRegistry.detectAgent(adapter.id)),
@@ -1882,7 +1908,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
               ),
               const SizedBox(width: 8),
               _QuietActionChip(
-                label: 'Browse…',
+                label: context.l10n.commonBrowse,
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 onTap: onBrowse,
               ),
@@ -1933,6 +1959,7 @@ final class _AgentProviderCardState extends State<_AgentProviderCard> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final det = widget.detection;
     final installed = det?.installed ?? true;
     final needsSignIn =
@@ -1955,11 +1982,11 @@ final class _AgentProviderCardState extends State<_AgentProviderCard> {
       if (widget.tierLabel != null && widget.tierLabel!.isNotEmpty)
         widget.tierLabel!,
       if (!installed)
-        'Not found on PATH'
+        l10n.settingsAgentNotFound
       else if (needsSignIn)
-        'Sign-in required'
+        l10n.settingsAgentSignInRequired
       else if (modelCount > 0)
-        '$modelCount models',
+        l10n.modelsCount(modelCount),
     ];
 
     return MouseRegion(
@@ -2032,7 +2059,7 @@ final class _AgentProviderCardState extends State<_AgentProviderCard> {
                             borderRadius: BorderRadius.circular(4),
                           ),
                           child: Text(
-                            'DEFAULT',
+                            l10n.settingsAgentDefaultBadge,
                             style: PolyglotTypography.uiLabel(
                               colors.accentPrimary,
                               size: 9.5,
@@ -2065,26 +2092,28 @@ final class _AgentProviderCardState extends State<_AgentProviderCard> {
               children: [
                 if (!widget.isDefault) ...[
                   _QuietActionChip(
-                    label: 'Set default',
+                    label: l10n.settingsAgentSetDefault,
                     onTap: widget.onSetDefault,
                   ),
                   const SizedBox(width: 6),
                 ],
                 if (needsSignIn) ...[
                   _QuietActionChip(
-                    label: 'Sign in',
+                    label: l10n.commonSignIn,
                     accented: true,
                     onTap: widget.onSignIn,
                   ),
                   const SizedBox(width: 6),
                 ],
                 _QuietActionChip(
-                  label: widget.isProbing ? '…' : 'Refresh',
+                  label: widget.isProbing ? '…' : l10n.commonRefresh,
                   onTap: widget.isProbing ? null : widget.onRefresh,
                 ),
                 const SizedBox(width: 6),
                 _QuietActionChip(
-                  label: widget.adapter.isBuiltIn ? 'Configure' : 'Edit',
+                  label: widget.adapter.isBuiltIn
+                      ? l10n.commonConfigure
+                      : l10n.commonEdit,
                   onTap: widget.onConfigure,
                 ),
                 if (widget.onDelete != null) ...[
@@ -2111,9 +2140,9 @@ final class _DiagnosticsTelemetryCard extends StatelessWidget {
   final Future<void> Function()? onCopyDiagnostics;
   final VoidCallback? onOpenLogsFolder;
 
-  String get _formattedSize {
+  String _formattedSize(AppLocalizations l10n) {
     final bytes = stats.fileSizeBytes;
-    if (bytes <= 0) return 'in-memory';
+    if (bytes <= 0) return l10n.settingsDiagnosticsInMemory;
     if (bytes < 1024) return '$bytes B';
     if (bytes < 1024 * 1024) {
       return '${(bytes / 1024).toStringAsFixed(1)} KB';
@@ -2124,6 +2153,7 @@ final class _DiagnosticsTelemetryCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
@@ -2139,10 +2169,12 @@ final class _DiagnosticsTelemetryCard extends StatelessWidget {
               const SizedBox(width: 9),
               Expanded(
                 child: Text(
-                  'polyglot.db ($_formattedSize) · '
-                  '${stats.sessionCount} sessions · '
-                  '${stats.agentCount} agents · '
-                  '${stats.cachedModelCount} cached models',
+                  l10n.settingsDiagnosticsStorageSummary(
+                    _formattedSize(l10n),
+                    stats.sessionCount,
+                    stats.agentCount,
+                    stats.cachedModelCount,
+                  ),
                   style: PolyglotTypography.mono(
                     colors.textSecondary,
                     size: 11,
@@ -2162,7 +2194,7 @@ final class _DiagnosticsTelemetryCard extends StatelessWidget {
                 if (onOpenLogsFolder != null)
                   _QuietActionChip(
                     icon: PolyglotIcons.folder,
-                    label: 'Open logs folder',
+                    label: l10n.settingsDiagnosticsOpenLogsFolder,
                     onTap: onOpenLogsFolder!,
                   ),
               ],
@@ -2195,11 +2227,16 @@ final class _CopyDiagnosticsButtonState extends State<_CopyDiagnosticsButton> {
   }
 
   @override
-  Widget build(BuildContext context) => _QuietActionChip(
-    icon: _copied ? PolyglotIcons.check : PolyglotIcons.copy,
-    label: _copied ? 'Copied diagnostics' : 'Copy diagnostics',
-    onTap: _handleTap,
-  );
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    return _QuietActionChip(
+      icon: _copied ? PolyglotIcons.check : PolyglotIcons.copy,
+      label: _copied
+          ? l10n.settingsDiagnosticsCopied
+          : l10n.settingsDiagnosticsCopy,
+      onTap: _handleTap,
+    );
+  }
 }
 
 final class _NavGroupLabel extends StatelessWidget {
@@ -2426,7 +2463,7 @@ final class _AddCustomAgentButtonState extends State<_AddCustomAgentButton> {
               ),
               const SizedBox(width: 6),
               Text(
-                'Add custom ACP agent…',
+                context.l10n.cmdAddCustomAgent,
                 style: PolyglotTypography.uiLabel(
                   colors.textPrimary,
                   size: 12,
@@ -2530,7 +2567,7 @@ final class _DeleteIconButtonState extends State<_DeleteIconButton> {
   Widget build(BuildContext context) {
     final colors = context.colors;
     return Tooltip(
-      message: 'Remove custom agent',
+      message: context.l10n.settingsAgentRemoveCustomTooltip,
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         onEnter: (_) => setState(() => _hovered = true),

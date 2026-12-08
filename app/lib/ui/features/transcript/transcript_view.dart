@@ -12,6 +12,7 @@ import '../../../agents/agent_connection.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../infra/desktop_window.dart';
+import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
 import '../../../services/command_registry.dart';
 import '../../../services/composer_history_service.dart';
@@ -1718,6 +1719,7 @@ final class _TurnStatsFooterState extends State<_TurnStatsFooter> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final isDark = context.isDark;
     final turn = widget.usage;
     final durationMs = widget.durationMs;
@@ -1748,7 +1750,7 @@ final class _TurnStatsFooterState extends State<_TurnStatsFooter> {
         statWidgets.add(
           _TurnStatItem(
             dotColor: TokenMakeupColors.input(isDark),
-            text: '↑ ${formatCompactTokens(uncachedInput)} in',
+            text: l10n.transcriptStatIn(formatCompactTokens(uncachedInput)),
           ),
         );
       }
@@ -1756,7 +1758,7 @@ final class _TurnStatsFooterState extends State<_TurnStatsFooter> {
         statWidgets.add(
           _TurnStatItem(
             dotColor: TokenMakeupColors.output(isDark),
-            text: '↓ ${formatCompactTokens(output)} out',
+            text: l10n.transcriptStatOut(formatCompactTokens(output)),
           ),
         );
       }
@@ -1764,7 +1766,7 @@ final class _TurnStatsFooterState extends State<_TurnStatsFooter> {
         statWidgets.add(
           _TurnStatItem(
             dotColor: TokenMakeupColors.cached(isDark),
-            text: '${formatCompactTokens(cached)} cached',
+            text: l10n.transcriptStatCached(formatCompactTokens(cached)),
           ),
         );
       }
@@ -1772,7 +1774,7 @@ final class _TurnStatsFooterState extends State<_TurnStatsFooter> {
         statWidgets.add(
           _TurnStatItem(
             dotColor: TokenMakeupColors.thought(isDark),
-            text: '${formatCompactTokens(thought)} thought',
+            text: l10n.transcriptStatThought(formatCompactTokens(thought)),
           ),
         );
       }
@@ -1780,7 +1782,9 @@ final class _TurnStatsFooterState extends State<_TurnStatsFooter> {
           turn.outputTokens == null &&
           reportedTotal > 0) {
         statWidgets.add(
-          _TurnStatItem(text: '${formatCompactTokens(reportedTotal)} tok'),
+          _TurnStatItem(
+            text: l10n.transcriptStatTok(formatCompactTokens(reportedTotal)),
+          ),
         );
       }
     }
@@ -1848,7 +1852,7 @@ final class _TurnStatsFooterState extends State<_TurnStatsFooter> {
                   icon: Icons.format_quote_rounded,
                   size: 14,
                   padding: const EdgeInsets.all(4),
-                  tooltip: 'Quote & comment on this turn',
+                  tooltip: l10n.transcriptQuoteTurnTooltip,
                   color: colors.textMuted,
                   onPressed: widget.onQuoteTurn!,
                 ),
@@ -1859,7 +1863,9 @@ final class _TurnStatsFooterState extends State<_TurnStatsFooter> {
                   icon: _copied ? PolyglotIcons.check : PolyglotIcons.copy,
                   size: 13.5,
                   padding: const EdgeInsets.all(4),
-                  tooltip: _copied ? 'Copied' : 'Copy turn output',
+                  tooltip: _copied
+                      ? l10n.commonCopied
+                      : l10n.transcriptCopyTurnTooltip,
                   color: _copied ? colors.statusOk : colors.textMuted,
                   onPressed: _copyTurnOutput,
                 ),
@@ -2010,6 +2016,7 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
     bool isDark,
     PromptAttachmentSummary att,
   ) {
+    final l10n = context.l10n;
     final isImage = att.kind == ComposerAttachmentKind.image;
     final isSession = att.kind == ComposerAttachmentKind.session;
     final isQuote = att.kind == ComposerAttachmentKind.quote;
@@ -2070,13 +2077,13 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                   ? '${att.quotedText!.substring(0, 260)}…'
                   : att.quotedText!)
             : att.displayName,
-        if (isReferencedSessionDeleted) '(source session deleted)',
+        if (isReferencedSessionDeleted) l10n.transcriptSourceSessionDeleted,
       ].join(' '),
       ComposerAttachmentKind.session =>
         isReferencedSessionDeleted
-            ? 'Referenced session was deleted: ${att.displayName}'
+            ? l10n.transcriptRefSessionDeleted(att.displayName)
             : [
-                'Open referenced session: ${att.displayName}',
+                l10n.transcriptOpenRefSession(att.displayName),
                 if (att.projectName != null && att.projectName!.isNotEmpty)
                   att.projectName!,
               ].join(' · '),
@@ -2193,7 +2200,7 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                 if (isReferencedSessionDeleted) ...[
                   const SizedBox(width: 5),
                   Text(
-                    'Deleted',
+                    l10n.changesDeletedBadge,
                     style: PolyglotTypography.mono(
                       colors.textMuted,
                       size: 9.5,
@@ -2203,7 +2210,9 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                 if (canOpenImage && thumb != null) ...[
                   const SizedBox(width: 6),
                   Text(
-                    widget.onOpenFileLink != null ? 'Preview' : 'Lightbox',
+                    widget.onOpenFileLink != null
+                        ? l10n.commonPreview
+                        : l10n.transcriptImageLightbox,
                     style: PolyglotTypography.mono(
                       colors.textMuted,
                       size: 9.5,
@@ -2221,6 +2230,7 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final isDark = context.isDark;
     final entry = widget.entry;
     final goalTask = GoalPromptFormat.parseGoalTask(entry.text);
@@ -2298,7 +2308,7 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                                       ),
                                       const SizedBox(width: 4.5),
                                       Text(
-                                        'You',
+                                        l10n.transcriptSenderYou,
                                         style: PolyglotTypography.uiLabel(
                                           colors.accentPrimary,
                                           size: 10.5,
@@ -2327,7 +2337,7 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                                         ),
                                         const SizedBox(width: 3.5),
                                         Text(
-                                          'Steered',
+                                          l10n.transcriptSteeredBadge,
                                           style: PolyglotTypography.monoBadge(
                                             colors.accentPrimary,
                                             size: 9.5,
@@ -2358,7 +2368,9 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                                         const SizedBox(width: 4),
                                         Flexible(
                                           child: Text(
-                                            'SKILL · ${entry.invokedSkillLabel}',
+                                            l10n.transcriptSkillBadge(
+                                              entry.invokedSkillLabel!,
+                                            ),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: PolyglotTypography.monoBadge(
@@ -2373,7 +2385,7 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                                           Tooltip(
                                             message: entry.compatNotice!,
                                             child: Text(
-                                              'Compat',
+                                              l10n.transcriptCompatBadge,
                                               style:
                                                   PolyglotTypography.monoBadge(
                                                     colors.textMuted,
@@ -2406,7 +2418,7 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                                         ),
                                         const SizedBox(width: 3.5),
                                         Text(
-                                          'GOAL',
+                                          l10n.transcriptGoalBadge,
                                           style: PolyglotTypography.monoBadge(
                                             colors.accentPrimary,
                                             size: 9.5,
@@ -2443,8 +2455,8 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                                   size: 13,
                                   padding: const EdgeInsets.all(4),
                                   tooltip: _copied
-                                      ? 'Copied prompt'
-                                      : 'Copy prompt',
+                                      ? l10n.transcriptCopiedPromptTooltip
+                                      : l10n.transcriptCopyPromptTooltip,
                                   color: _copied
                                       ? colors.statusOk
                                       : colors.textMuted,
@@ -2546,6 +2558,7 @@ final class _LocalShellCardState extends State<_LocalShellCard> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final isDark = context.isDark;
     final e = widget.entry;
     final isShared = e.sharedWithAgent;
@@ -2554,15 +2567,17 @@ final class _LocalShellCardState extends State<_LocalShellCard> {
     final hasOutput = output.isNotEmpty;
 
     final statusLabel = e.isRunning
-        ? 'Running…'
-        : (e.exitCode == 0 ? 'exit 0' : 'exit ${e.exitCode ?? '?'}');
+        ? l10n.transcriptShellRunning
+        : l10n.transcriptShellExitCode('${e.exitCode ?? '?'}');
     final statusColor = e.isRunning
         ? accent
         : (e.exitCode == 0 ? colors.statusOk : colors.statusDanger);
 
     final visibilityLabel = !isShared
-        ? '!! Local only'
-        : (e.contextDelivered ? '! Shared with agent' : '! Queued for agent');
+        ? l10n.transcriptShellLocalOnly
+        : (e.contextDelivered
+              ? l10n.transcriptShellShared
+              : l10n.transcriptShellQueued);
 
     return Container(
       decoration: BoxDecoration(
@@ -2645,7 +2660,7 @@ final class _LocalShellCardState extends State<_LocalShellCard> {
                 if (e.isRunning && widget.onCancel != null) ...[
                   const SizedBox(width: 6),
                   Tooltip(
-                    message: 'Stop running command',
+                    message: l10n.transcriptShellStopTooltip,
                     child: MouseRegion(
                       cursor: SystemMouseCursors.click,
                       child: GestureDetector(
@@ -2673,7 +2688,7 @@ final class _LocalShellCardState extends State<_LocalShellCard> {
                               ),
                               const SizedBox(width: 4),
                               Text(
-                                'Stop',
+                                l10n.commonStop,
                                 style: PolyglotTypography.mono(
                                   colors.statusDanger,
                                   size: 10,
@@ -2690,7 +2705,7 @@ final class _LocalShellCardState extends State<_LocalShellCard> {
                 if (hasOutput && widget.onQuoteOutput != null) ...[
                   const SizedBox(width: 4),
                   Tooltip(
-                    message: 'Quote command output into composer',
+                    message: l10n.transcriptShellQuoteTooltip,
                     child: MouseRegion(
                       cursor: SystemMouseCursors.click,
                       child: GestureDetector(
@@ -2712,7 +2727,9 @@ final class _LocalShellCardState extends State<_LocalShellCard> {
                 ],
                 const SizedBox(width: 2),
                 Tooltip(
-                  message: _copied ? 'Copied' : 'Copy output',
+                  message: _copied
+                      ? l10n.commonCopied
+                      : l10n.toolCopyOutputTooltip,
                   child: MouseRegion(
                     cursor: SystemMouseCursors.click,
                     child: GestureDetector(
@@ -2810,7 +2827,7 @@ final class _ProviderHandoffDivider extends StatelessWidget {
             ),
             const SizedBox(width: 5),
             Text(
-              'Switched provider',
+              context.l10n.transcriptSwitchedProvider,
               style: PolyglotTypography.mono(
                 colors.statusOk,
                 size: 11,
@@ -2890,11 +2907,12 @@ final class _ThoughtRowState extends State<_ThoughtRow> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final duration = widget.entry.durationAt(DateTime.now());
     final seconds = duration.inSeconds.clamp(1, 9999);
     final label = widget.entry.isCompleted
-        ? 'Thought for ${seconds}s'
-        : 'Thinking… (${seconds}s)';
+        ? l10n.transcriptThoughtFor(seconds)
+        : l10n.transcriptThinkingSeconds(seconds);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2999,7 +3017,9 @@ final class _GoalOutcomePill extends StatelessWidget {
           ),
           const SizedBox(width: 5),
           Text(
-            completed ? 'Goal completed' : 'Goal cancelled',
+            completed
+                ? context.l10n.transcriptGoalCompleted
+                : context.l10n.transcriptGoalCancelled,
             style: PolyglotTypography.mono(
               completed ? colors.statusOk : colors.textSecondary,
               size: 10.5,
@@ -3025,10 +3045,10 @@ final class _StreamingIndicator extends StatelessWidget {
   final GoalSnapshot? activeGoal;
   final String? recoveryNotice;
 
-  String _label() {
+  String _label(AppLocalizations l10n) {
     final notice = recoveryNotice?.trim();
     if (notice != null && notice.isNotEmpty) return notice;
-    if (isConnecting) return 'Connecting to agent…';
+    if (isConnecting) return l10n.transcriptConnectingAgent;
     final stop = DefaultShortcuts.stopAgent.platformLabel;
     if (isGoalRun) {
       final goal = activeGoal;
@@ -3036,22 +3056,23 @@ final class _StreamingIndicator extends StatelessWidget {
       final sub = goal?.activeSubagent?.trim();
       final subSuffix = (sub != null && sub.isNotEmpty) ? ' ($sub)' : '';
       if (phase.contains('plan')) {
-        return 'Planning goal$subSuffix… ($stop to stop)';
+        return l10n.transcriptPlanningGoal(subSuffix, stop);
       }
       if (phase.contains('verif')) {
-        return 'Verifying goal completion$subSuffix… ($stop to stop)';
+        return l10n.transcriptVerifyingGoal(subSuffix, stop);
       }
       if (sub != null && sub.isNotEmpty) {
-        return 'Running goal$subSuffix… ($stop to stop)';
+        return l10n.transcriptRunningGoalStep(sub, stop);
       }
-      return 'Running goal autonomously… ($stop to stop)';
+      return l10n.transcriptRunningGoalAuto(stop);
     }
-    return 'Streaming response… ($stop to stop)';
+    return l10n.transcriptStreamingResponse(stop);
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     return SelectionContainer.disabled(
       child: Row(
         children: [
@@ -3068,7 +3089,7 @@ final class _StreamingIndicator extends StatelessWidget {
           const SizedBox(width: 7),
           Flexible(
             child: Text(
-              _label(),
+              _label(l10n),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: PolyglotTypography.mono(colors.textMuted, size: 11),
@@ -3128,12 +3149,15 @@ final class _ErrorBannerState extends State<_ErrorBanner> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final heading = widget.error.isAuthError
-        ? 'Authentication required'
+        ? l10n.transcriptErrAuthRequired
         : widget.error.isUnexpectedExit
-        ? 'Agent exited unexpectedly'
-        : 'Agent connection error';
-    final retryLabel = widget.error.isUnexpectedExit ? 'Reconnect' : 'Retry';
+        ? l10n.transcriptErrAgentExited
+        : l10n.transcriptErrConnection;
+    final retryLabel = widget.error.isUnexpectedExit
+        ? l10n.commonReconnect
+        : l10n.commonRetry;
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -3191,7 +3215,7 @@ final class _ErrorBannerState extends State<_ErrorBanner> {
                       backgroundColor: colors.accentPrimary,
                       child: Center(
                         child: Text(
-                          'Sign in…',
+                          l10n.transcriptErrSignIn,
                           style: PolyglotTypography.uiLabel(
                             colors.accentOnPrimary,
                             size: 12,
@@ -3232,7 +3256,7 @@ final class _ErrorBannerState extends State<_ErrorBanner> {
                             const SizedBox(width: 4),
                           ],
                           Text(
-                            _copied ? 'Copied' : 'Copy',
+                            _copied ? l10n.commonCopied : l10n.commonCopy,
                             style: PolyglotTypography.uiLabel(
                               _copied ? colors.statusOk : colors.accentPrimary,
                               size: 11.5,
@@ -3286,8 +3310,8 @@ final class _ErrorBannerState extends State<_ErrorBanner> {
                           ],
                           Text(
                             _copiedDiagnostics
-                                ? 'Copied diagnostics'
-                                : 'Copy diagnostics',
+                                ? l10n.settingsDiagnosticsCopied
+                                : l10n.settingsDiagnosticsCopy,
                             style: PolyglotTypography.uiLabel(
                               _copiedDiagnostics
                                   ? colors.statusOk
@@ -3309,7 +3333,7 @@ final class _ErrorBannerState extends State<_ErrorBanner> {
                       backgroundColor: colors.bgHover,
                       child: Center(
                         child: Text(
-                          'Open Log',
+                          l10n.transcriptErrOpenLog,
                           style: PolyglotTypography.uiLabel(
                             colors.textSecondary,
                             size: 12,

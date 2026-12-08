@@ -291,7 +291,7 @@ final class _ContextPanelState extends State<ContextPanel> {
     final chosen = await showGeneralDialog<ContextPanelTab>(
       context: context,
       barrierDismissible: true,
-      barrierLabel: 'Dismiss panel view switcher',
+      barrierLabel: l10n.contextPanelDismissSwitcher,
       barrierColor: Colors.transparent,
       transitionDuration: PolyglotMotion.fast(context),
       pageBuilder: (dialogContext, _, _) {
@@ -331,7 +331,7 @@ final class _ContextPanelState extends State<ContextPanel> {
                       Padding(
                         padding: const EdgeInsets.fromLTRB(12, 4, 12, 5),
                         child: Text(
-                          'CONTEXT PANEL VIEW',
+                          l10n.contextPanelViewHeading,
                           style: PolyglotTypography.mono(
                             colors.textMuted,
                             size: 10,
@@ -375,7 +375,7 @@ final class _ContextPanelState extends State<ContextPanel> {
                           widget.settingsService != null)
                         _SwitcherRow(
                           tab: ContextPanelTab.browser,
-                          label: 'Browser',
+                          label: l10n.tabBrowser,
                           badge:
                               widget
                                   .browserService!
@@ -555,7 +555,7 @@ final class _ContextPanelState extends State<ContextPanel> {
         changes.isNotEmpty ? '${changes.length}' : null,
       ),
       ContextPanelTab.browser => (
-        'Browser',
+        l10n.tabBrowser,
         widget.browserService != null &&
                 widget.browserService!.authenticatedDomains.isNotEmpty
             ? '${widget.browserService!.authenticatedDomains.length}'
@@ -605,8 +605,10 @@ final class _ContextPanelState extends State<ContextPanel> {
                   _QuickJumpButton(
                     key: const ValueKey<String>('qj-review'),
                     tooltip: diffs.isNotEmpty
-                        ? 'Review (${diffs.length} ${diffs.length == 1 ? 'file' : 'files'})'
-                        : 'Review & Preview',
+                        ? (diffs.length == 1
+                              ? l10n.contextPanelReviewCountOne(diffs.length)
+                              : l10n.contextPanelReviewCountMany(diffs.length))
+                        : l10n.contextPanelReviewAndPreview,
                     compact: compact,
                     icon: Icon(
                       PolyglotIcons.diff,
@@ -626,7 +628,10 @@ final class _ContextPanelState extends State<ContextPanel> {
                 if (effectiveTab != ContextPanelTab.plan && progress.isNotEmpty)
                   _QuickJumpButton(
                     key: const ValueKey<String>('qj-plan'),
-                    tooltip: 'Plan (${progress.completed}/${progress.total})',
+                    tooltip: l10n.contextPanelPlanProgress(
+                      progress.completed,
+                      progress.total,
+                    ),
                     compact: compact,
                     icon: PlanRouteIcon(color: colors.textMuted, size: 13.5),
                     trailing: showTrailingLabels
@@ -645,7 +650,7 @@ final class _ContextPanelState extends State<ContextPanel> {
                     changes.isNotEmpty)
                   _QuickJumpButton(
                     key: const ValueKey<String>('qj-changes'),
-                    tooltip: 'Changes (${changes.length} files)',
+                    tooltip: l10n.contextPanelChangesCount(changes.length),
                     compact: compact,
                     icon: Icon(
                       PolyglotIcons.changes,
@@ -669,7 +674,7 @@ final class _ContextPanelState extends State<ContextPanel> {
                     widget.settingsService != null)
                   _QuickJumpButton(
                     key: const ValueKey<String>('qj-browser'),
-                    tooltip: 'Built-in Browser',
+                    tooltip: l10n.contextPanelBuiltInBrowser,
                     compact: compact,
                     icon: Icon(
                       Icons.public_rounded,
@@ -690,8 +695,8 @@ final class _ContextPanelState extends State<ContextPanel> {
                   _QuickJumpButton(
                     key: const ValueKey<String>('qj-usage'),
                     tooltip: usageBadge != null
-                        ? 'Usage ($usageBadge)'
-                        : 'Usage & subscription limits',
+                        ? l10n.contextPanelUsageBadge(usageBadge)
+                        : l10n.contextPanelUsageTooltip,
                     compact: compact,
                     icon: usage.contextSize > 0
                         ? OrbitalContextRing(

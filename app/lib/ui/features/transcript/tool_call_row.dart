@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../infra/desktop_window.dart';
+import '../../../l10n/l10n.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
@@ -42,18 +43,6 @@ final class _ToolCallRowState extends State<ToolCallRow> {
   bool _expanded = false;
   bool _copiedOutput = false;
 
-  bool get _hasExpandableDetails {
-    final search = _SearchCallDetails.extract(widget.entry);
-    final schedule = _ScheduleCallDetails.extract(widget.entry);
-    return widget.entry.diffs.isNotEmpty ||
-        widget.entry.locations.isNotEmpty ||
-        widget.entry.commandPreview != null ||
-        widget.entry.outputText != null ||
-        search != null ||
-        schedule != null ||
-        widget.entry.rawInput != null;
-  }
-
   Future<void> _copyOutput(String text) async {
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
@@ -65,6 +54,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final isDark = context.isDark;
     final entry = widget.entry;
     final statusColor = switch (entry.status) {
@@ -74,17 +64,26 @@ final class _ToolCallRowState extends State<ToolCallRow> {
       ToolCallStatus.inProgress => colors.accentPrimary,
     };
     final scheduleDetails = _ScheduleCallDetails.extract(entry);
-    final kindTag = scheduleDetails?.badgeLabel ?? _kindLabel(entry);
+    final schedulePill = scheduleDetails?.headerPill(l10n);
+    final kindTag = scheduleDetails?.badgeLabel(l10n) ?? _kindLabel(entry, l10n);
     final (added, removed) = entry.diffDelta;
-    final expandable = _hasExpandableDetails;
     final searchDetails = scheduleDetails == null
-        ? _SearchCallDetails.extract(entry)
+        ? _SearchCallDetails.extract(entry, l10n)
         : null;
+    final expandable =
+        entry.diffs.isNotEmpty ||
+        entry.locations.isNotEmpty ||
+        entry.commandPreview != null ||
+        entry.outputText != null ||
+        searchDetails != null ||
+        scheduleDetails != null ||
+        entry.rawInput != null;
     final primaryFilePath = entry.diffs.isNotEmpty
         ? entry.diffs.first.path
         : (entry.locations.isNotEmpty ? entry.locations.first.path : null);
     final headerTitle = _resolveHeaderTitle(
       entry,
+      l10n: l10n,
       workspacePath: widget.workspacePath,
       searchDetails: searchDetails,
       scheduleDetails: scheduleDetails,
@@ -184,8 +183,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                       ),
                     ),
                   ),
-                  if (scheduleDetails != null &&
-                      scheduleDetails.headerPill != null) ...[
+                  if (schedulePill != null) ...[
                     const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(
@@ -197,7 +195,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                         borderRadius: BorderRadius.circular(4),
                       ),
                       child: Text(
-                        scheduleDetails.headerPill!,
+                        schedulePill,
                         style: PolyglotTypography.monoBadge(
                           colors.textMuted,
                           size: 9.5,
@@ -210,7 +208,13 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                       searchDetails.sources.isNotEmpty) ...[
                     const SizedBox(width: 8),
                     Text(
-                      '${searchDetails.sources.length} ${searchDetails.sources.length == 1 ? 'source' : 'sources'}',
+                      searchDetails.sources.length == 1
+                          ? l10n.toolSourceCountOne(
+                              searchDetails.sources.length,
+                            )
+                          : l10n.toolSourceCountMany(
+                              searchDetails.sources.length,
+                            ),
                       style: PolyglotTypography.monoBadge(
                         colors.textMuted,
                         size: 10,
@@ -250,7 +254,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                       borderRadius: 5,
                       backgroundColor: colors.bgAccentSubtle,
                       child: Text(
-                        'Preview',
+                        l10n.commonPreview,
                         style: PolyglotTypography.uiLabel(
                           colors.accentPrimary,
                           size: 10.5,
@@ -269,7 +273,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                           entry.toolCallId,
                         ),
                         child: Text(
-                          'Review ↗',
+                          l10n.toolReviewAction,
                           style: PolyglotTypography.uiLabel(
                             colors.accentPrimary,
                             size: 11,
@@ -335,6 +339,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     _SearchCallDetails? searchDetails,
     _ScheduleCallDetails? scheduleDetails,
   }) {
+    final l10n = context.l10n;
     final blocks = <Widget>[];
     final command = entry.commandPreview;
     final output = entry.outputText;
@@ -342,12 +347,12 @@ final class _ToolCallRowState extends State<ToolCallRow> {
 
     // 0. Structured schedule (Antigravity timer / cron wakeup) summary
     if (scheduleDetails != null) {
-      blocks.add(_buildScheduleDetailsCard(colors, scheduleDetails));
+      blocks.add(_buildScheduleDetailsCard(colors, l10n, scheduleDetails));
     }
 
     // 0b. Structured search/fetch summary (Grok XSearch/WebSearch, Codex, Agy)
     if (searchDetails != null) {
-      blocks.add(_buildSearchDetailsCard(colors, searchDetails));
+      blocks.add(_buildSearchDetailsCard(colors, l10n, searchDetails));
     }
 
     // 1. File locations not already displayed in a diff
@@ -479,7 +484,9 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                         icon: _copiedOutput
                             ? PolyglotIcons.check
                             : PolyglotIcons.copy,
-                        tooltip: _copiedOutput ? 'Copied' : 'Copy output',
+                        tooltip: _copiedOutput
+                            ? l10n.commonCopied
+                            : l10n.toolCopyOutputTooltip,
                         size: 12,
                         padding: const EdgeInsets.all(4),
                         color: _copiedOutput ? colors.statusOk : null,
@@ -548,8 +555,8 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                   children: [
                     Text(
                       entry.status == ToolCallStatus.failed
-                          ? 'ERROR OUTPUT'
-                          : 'OUTPUT',
+                          ? l10n.toolErrorOutputBadge
+                          : l10n.toolOutputBadge,
                       style: PolyglotTypography.monoBadge(
                         entry.status == ToolCallStatus.failed
                             ? colors.statusDanger
@@ -562,7 +569,9 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                       icon: _copiedOutput
                           ? PolyglotIcons.check
                           : PolyglotIcons.copy,
-                      tooltip: _copiedOutput ? 'Copied' : 'Copy output',
+                      tooltip: _copiedOutput
+                          ? l10n.commonCopied
+                          : l10n.toolCopyOutputTooltip,
                       size: 12,
                       padding: const EdgeInsets.all(3),
                       color: _copiedOutput ? colors.statusOk : null,
@@ -624,9 +633,12 @@ final class _ToolCallRowState extends State<ToolCallRow> {
 
   Widget _buildScheduleDetailsCard(
     PolyglotColors colors,
+    AppLocalizations l10n,
     _ScheduleCallDetails details,
   ) {
-    final copyText = details.prompt ?? details.timingLabel;
+    final timingLabel = details.timingLabel(l10n);
+    final metaChips = details.metaChips(l10n);
+    final copyText = details.prompt ?? timingLabel;
     return Container(
       decoration: BoxDecoration(
         color: colors.bgSubtle,
@@ -650,8 +662,8 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                 Expanded(
                   child: Text(
                     details.isCron
-                        ? 'Recurring cron · ${details.timingLabel}'
-                        : 'One-shot timer · ${details.timingLabel}',
+                        ? l10n.toolScheduleRecurringCron(timingLabel)
+                        : l10n.toolScheduleOneShotTimer(timingLabel),
                     style: PolyglotTypography.mono(
                       colors.textPrimary,
                       size: 11.5,
@@ -666,7 +678,9 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                       icon: _copiedOutput
                           ? PolyglotIcons.check
                           : PolyglotIcons.copy,
-                      tooltip: _copiedOutput ? 'Copied' : 'Copy wakeup prompt',
+                      tooltip: _copiedOutput
+                          ? l10n.commonCopied
+                          : l10n.toolCopyWakeupPromptTooltip,
                       size: 12,
                       padding: const EdgeInsets.all(4),
                       color: _copiedOutput ? colors.statusOk : null,
@@ -676,14 +690,14 @@ final class _ToolCallRowState extends State<ToolCallRow> {
               ],
             ),
           ),
-          if (details.metaChips.isNotEmpty)
+          if (metaChips.isNotEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 9),
               child: Wrap(
                 spacing: 6,
                 runSpacing: 5,
                 children: [
-                  for (final chip in details.metaChips)
+                  for (final chip in metaChips)
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 7,
@@ -720,7 +734,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(
-                    'WAKEUP PROMPT',
+                    l10n.toolWakeupPromptBadge,
                     style: PolyglotTypography.monoBadge(
                       colors.textMuted,
                       size: 9.5,
@@ -746,6 +760,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
 
   Widget _buildSearchDetailsCard(
     PolyglotColors colors,
+    AppLocalizations l10n,
     _SearchCallDetails details,
   ) {
     final copyText = details.query ?? details.targetUrl;
@@ -797,7 +812,9 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    details.query ?? details.targetUrl ?? 'Search',
+                    details.query ??
+                        details.targetUrl ??
+                        l10n.toolSearchTitleFallback,
                     style: PolyglotTypography.mono(
                       colors.textPrimary,
                       size: 11.5,
@@ -811,7 +828,9 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                       icon: _copiedOutput
                           ? PolyglotIcons.check
                           : PolyglotIcons.copy,
-                      tooltip: _copiedOutput ? 'Copied' : 'Copy query',
+                      tooltip: _copiedOutput
+                          ? l10n.commonCopied
+                          : l10n.toolCopyQueryTooltip,
                       size: 12,
                       padding: const EdgeInsets.all(4),
                       color: _copiedOutput ? colors.statusOk : null,
@@ -865,7 +884,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(
-                    'SOURCES (${details.sources.length})',
+                    l10n.toolSourcesHeading(details.sources.length),
                     style: PolyglotTypography.monoBadge(
                       colors.textMuted,
                       size: 9.5,
@@ -1009,12 +1028,13 @@ final class _ToolCallRowState extends State<ToolCallRow> {
 
   static String _resolveHeaderTitle(
     ToolCallEntry entry, {
+    required AppLocalizations l10n,
     required String workspacePath,
     _SearchCallDetails? searchDetails,
     _ScheduleCallDetails? scheduleDetails,
   }) {
     if (scheduleDetails != null) {
-      return scheduleDetails.headerSummary;
+      return scheduleDetails.headerSummary(l10n);
     }
     if (entry.isEditKind && entry.diffs.length == 1) {
       return displayRelativePath(entry.diffs.first.path, workspacePath);
@@ -1043,17 +1063,18 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     return '$host/$tail';
   }
 
-  static String? _kindLabel(ToolCallEntry entry) => switch (entry.kind) {
-    'read' => 'READ',
-    'edit' => 'EDIT',
-    'delete' => 'DELETE',
-    'execute' => 'RUN',
-    'search' => 'SEARCH',
-    'fetch' => 'FETCH',
-    'think' => 'THINK',
-    final other? when other.isNotEmpty => other.toUpperCase(),
-    _ => null,
-  };
+  static String? _kindLabel(ToolCallEntry entry, AppLocalizations l10n) =>
+      switch (entry.kind) {
+        'read' => l10n.toolKindRead,
+        'edit' => l10n.toolKindEdit,
+        'delete' => l10n.toolKindDelete,
+        'execute' => l10n.toolKindRun,
+        'search' => l10n.toolKindSearch,
+        'fetch' => l10n.toolKindFetch,
+        'think' => l10n.toolKindThink,
+        final other? when other.isNotEmpty => other.toUpperCase(),
+        _ => null,
+      };
 
   static String _formatRawInput(Object raw) {
     try {
@@ -1082,7 +1103,10 @@ final class _SearchCallDetails {
 
   String? get headerSummary => query ?? targetUrl;
 
-  static _SearchCallDetails? extract(ToolCallEntry entry) {
+  static _SearchCallDetails? extract(
+    ToolCallEntry entry,
+    AppLocalizations l10n,
+  ) {
     final isSearchOrFetch =
         entry.kind == 'search' ||
         entry.kind == 'fetch' ||
@@ -1123,21 +1147,21 @@ final class _SearchCallDetails {
       ]);
 
       final mode = _firstNonEmptyString(map, const ['mode', 'search_mode']);
-      if (mode != null) addMeta('mode: $mode');
+      if (mode != null) addMeta(l10n.toolSearchMetaMode(mode));
       final domain = _firstNonEmptyString(map, const ['domain', 'site']);
-      if (domain != null) addMeta('domain: $domain');
+      if (domain != null) addMeta(l10n.toolSearchMetaDomain(domain));
       final fromDate = _firstNonEmptyString(map, const ['from_date', 'fromDate']);
       final toDate = _firstNonEmptyString(map, const ['to_date', 'toDate']);
       if (fromDate != null && toDate != null) {
         addMeta('$fromDate → $toDate');
       } else if (fromDate != null) {
-        addMeta('from $fromDate');
+        addMeta(l10n.toolSearchMetaFrom(fromDate));
       } else if (toDate != null) {
-        addMeta('to $toDate');
+        addMeta(l10n.toolSearchMetaTo(toDate));
       }
       final limit = map['limit'] ?? map['max_results'] ?? map['count'];
       if (limit is num && limit > 0) {
-        addMeta('limit: ${limit.toInt()}');
+        addMeta(l10n.toolSearchMetaLimit(limit.toInt()));
       }
 
       final rawSources = map['sources'] ?? map['urls'] ?? map['results'];
@@ -1241,48 +1265,54 @@ final class _ScheduleCallDetails {
 
   bool get isCron => cronExpression != null && cronExpression!.isNotEmpty;
 
-  String get badgeLabel => isCron ? 'CRON' : 'TIMER';
+  String badgeLabel(AppLocalizations l10n) =>
+      isCron ? l10n.toolScheduleBadgeCron : l10n.toolScheduleBadgeTimer;
 
-  String get timingLabel {
+  String timingLabel(AppLocalizations l10n) {
     if (isCron) return cronExpression!;
     final secs = durationSeconds;
     if (secs != null && secs >= 0) return _formatDurationSeconds(secs);
-    return 'Scheduled';
+    return l10n.toolScheduleFallbackTiming;
   }
 
-  String? get headerPill {
-    if (isDaemon) return 'DAEMON';
+  String? headerPill(AppLocalizations l10n) {
+    if (isDaemon) return l10n.toolSchedulePillDaemon;
     final cond = timerCondition?.trim().toLowerCase();
-    if (cond == 'any') return 'CANCEL ON REPLY';
+    if (cond == 'any') return l10n.toolSchedulePillCancelOnReply;
     if (maxIterations != null && maxIterations! > 0) {
-      return 'MAX $maxIterations';
+      return l10n.toolSchedulePillMax(maxIterations!);
     }
     return null;
   }
 
-  String get headerSummary {
+  String headerSummary(AppLocalizations l10n) {
+    final timing = timingLabel(l10n);
     final p = prompt?.replaceAll(RegExp(r'\s+'), ' ').trim();
     if (p != null && p.isNotEmpty) {
-      return '$timingLabel · $p';
+      return '$timing · $p';
     }
-    return isCron ? 'Cron $timingLabel' : 'Wait $timingLabel';
+    return isCron
+        ? l10n.toolScheduleSummaryCron(timing)
+        : l10n.toolScheduleSummaryWait(timing);
   }
 
-  List<String> get metaChips {
+  List<String> metaChips(AppLocalizations l10n) {
     final chips = <String>[];
     final cond = timerCondition?.trim();
     if (cond != null && cond.isNotEmpty && cond.toLowerCase() != 'never') {
       chips.add(
         cond.toLowerCase() == 'any'
-            ? 'cancel on message'
-            : 'cancel on $cond',
+            ? l10n.toolScheduleChipCancelMsg
+            : l10n.toolScheduleChipCancelCond(cond),
       );
     }
-    if (isDaemon) chips.add('daemon');
-    if (exactTiming) chips.add('exact timing');
+    if (isDaemon) chips.add(l10n.toolScheduleChipDaemon);
+    if (exactTiming) chips.add(l10n.toolScheduleChipExactTiming);
     if (maxIterations != null && maxIterations! > 0) {
       chips.add(
-        'max $maxIterations ${maxIterations == 1 ? 'run' : 'runs'}',
+        maxIterations == 1
+            ? l10n.toolScheduleChipMaxRunsOne(maxIterations!)
+            : l10n.toolScheduleChipMaxRunsMany(maxIterations!),
       );
     }
     return chips;

@@ -1408,6 +1408,5019 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{percent}% left'**
   String usagePercentLeft(int percent);
+
+  /// No description provided for @commonAdd.
+  ///
+  /// In en, this message translates to:
+  /// **'Add'**
+  String get commonAdd;
+
+  /// No description provided for @commonEdit.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit'**
+  String get commonEdit;
+
+  /// No description provided for @commonConfigure.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure'**
+  String get commonConfigure;
+
+  /// No description provided for @commonPause.
+  ///
+  /// In en, this message translates to:
+  /// **'Pause'**
+  String get commonPause;
+
+  /// No description provided for @commonDiscard.
+  ///
+  /// In en, this message translates to:
+  /// **'Discard'**
+  String get commonDiscard;
+
+  /// No description provided for @commonSignIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in'**
+  String get commonSignIn;
+
+  /// No description provided for @commonSignOut.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign out'**
+  String get commonSignOut;
+
+  /// No description provided for @commonSigningOut.
+  ///
+  /// In en, this message translates to:
+  /// **'Signing out…'**
+  String get commonSigningOut;
+
+  /// No description provided for @commonWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting…'**
+  String get commonWaiting;
+
+  /// No description provided for @commonTesting.
+  ///
+  /// In en, this message translates to:
+  /// **'Testing…'**
+  String get commonTesting;
+
+  /// No description provided for @commonScanning.
+  ///
+  /// In en, this message translates to:
+  /// **'Scanning…'**
+  String get commonScanning;
+
+  /// No description provided for @commonSearching.
+  ///
+  /// In en, this message translates to:
+  /// **'Searching…'**
+  String get commonSearching;
+
+  /// No description provided for @commonImporting.
+  ///
+  /// In en, this message translates to:
+  /// **'Importing…'**
+  String get commonImporting;
+
+  /// No description provided for @commonImport.
+  ///
+  /// In en, this message translates to:
+  /// **'Import'**
+  String get commonImport;
+
+  /// No description provided for @commonRecheck.
+  ///
+  /// In en, this message translates to:
+  /// **'Re-check'**
+  String get commonRecheck;
+
+  /// No description provided for @commonCheckAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'Check Again'**
+  String get commonCheckAgain;
+
+  /// No description provided for @commonDisconnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect'**
+  String get commonDisconnect;
+
+  /// No description provided for @commonAskAgent.
+  ///
+  /// In en, this message translates to:
+  /// **'Ask Agent'**
+  String get commonAskAgent;
+
+  /// No description provided for @commonRemove.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove'**
+  String get commonRemove;
+
+  /// No description provided for @commonPin.
+  ///
+  /// In en, this message translates to:
+  /// **'Pin'**
+  String get commonPin;
+
+  /// No description provided for @commonUnpin.
+  ///
+  /// In en, this message translates to:
+  /// **'Unpin'**
+  String get commonUnpin;
+
+  /// No description provided for @commonRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry'**
+  String get commonRetry;
+
+  /// No description provided for @commonReconnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Reconnect'**
+  String get commonReconnect;
+
+  /// No description provided for @commonPreview.
+  ///
+  /// In en, this message translates to:
+  /// **'Preview'**
+  String get commonPreview;
+
+  /// No description provided for @commonSaveChanges.
+  ///
+  /// In en, this message translates to:
+  /// **'Save changes'**
+  String get commonSaveChanges;
+
+  /// No description provided for @commonSelectWorkspace.
+  ///
+  /// In en, this message translates to:
+  /// **'Select Workspace'**
+  String get commonSelectWorkspace;
+
+  /// No description provided for @commonSelectFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Select Folder'**
+  String get commonSelectFolder;
+
+  /// No description provided for @commonSelectExecutable.
+  ///
+  /// In en, this message translates to:
+  /// **'Select Executable'**
+  String get commonSelectExecutable;
+
+  /// No description provided for @commonSelectDefaultWorkspace.
+  ///
+  /// In en, this message translates to:
+  /// **'Select Default Workspace'**
+  String get commonSelectDefaultWorkspace;
+
+  /// No description provided for @cmdCatPlugins.
+  ///
+  /// In en, this message translates to:
+  /// **'Plugins'**
+  String get cmdCatPlugins;
+
+  /// No description provided for @cmdCatSafety.
+  ///
+  /// In en, this message translates to:
+  /// **'Safety'**
+  String get cmdCatSafety;
+
+  /// No description provided for @cmdOpenBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Built-in Browser'**
+  String get cmdOpenBrowser;
+
+  /// No description provided for @cmdOpenWebChipsSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Web Chips: Manage website chip plugins & rules'**
+  String get cmdOpenWebChipsSettings;
+
+  /// No description provided for @cmdOpenBrowserSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Browser: Built-in browser, Edge/Chrome import & CDP auth'**
+  String get cmdOpenBrowserSettings;
+
+  /// No description provided for @cmdOpenBuiltInBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Polyglot Built-in Browser'**
+  String get cmdOpenBuiltInBrowser;
+
+  /// No description provided for @cmdOpenComputerUseSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Computer Use: Guided OS permissions & elevated access wizard'**
+  String get cmdOpenComputerUseSettings;
+
+  /// No description provided for @cmdComputerUseEmergencyStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Computer Use: Trigger Emergency Kill-Switch'**
+  String get cmdComputerUseEmergencyStop;
+
+  /// No description provided for @cmdResumePromptQueue.
+  ///
+  /// In en, this message translates to:
+  /// **'Resume paused prompt queue'**
+  String get cmdResumePromptQueue;
+
+  /// No description provided for @cmdClearPromptQueue.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear queued prompts'**
+  String get cmdClearPromptQueue;
+
+  /// No description provided for @tabBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Browser'**
+  String get tabBrowser;
+
+  /// No description provided for @contextPanelViewHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'CONTEXT PANEL VIEW'**
+  String get contextPanelViewHeading;
+
+  /// No description provided for @contextPanelDismissSwitcher.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss panel view switcher'**
+  String get contextPanelDismissSwitcher;
+
+  /// No description provided for @contextPanelReviewCountOne.
+  ///
+  /// In en, this message translates to:
+  /// **'Review ({count} file)'**
+  String contextPanelReviewCountOne(int count);
+
+  /// No description provided for @contextPanelReviewCountMany.
+  ///
+  /// In en, this message translates to:
+  /// **'Review ({count} files)'**
+  String contextPanelReviewCountMany(int count);
+
+  /// No description provided for @contextPanelReviewAndPreview.
+  ///
+  /// In en, this message translates to:
+  /// **'Review & Preview'**
+  String get contextPanelReviewAndPreview;
+
+  /// No description provided for @contextPanelPlanProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan ({completed}/{total})'**
+  String contextPanelPlanProgress(int completed, int total);
+
+  /// No description provided for @contextPanelChangesCount.
+  ///
+  /// In en, this message translates to:
+  /// **'Changes ({count} files)'**
+  String contextPanelChangesCount(int count);
+
+  /// No description provided for @contextPanelBuiltInBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in Browser'**
+  String get contextPanelBuiltInBrowser;
+
+  /// No description provided for @contextPanelUsageBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Usage ({badge})'**
+  String contextPanelUsageBadge(String badge);
+
+  /// No description provided for @contextPanelUsageTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Usage & subscription limits'**
+  String get contextPanelUsageTooltip;
+
+  /// No description provided for @sidebarSearchHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Search sessions…'**
+  String get sidebarSearchHint;
+
+  /// No description provided for @sidebarNoSearchMatches.
+  ///
+  /// In en, this message translates to:
+  /// **'No sessions matching \"{query}\".'**
+  String sidebarNoSearchMatches(String query);
+
+  /// No description provided for @sidebarMatchesHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'MATCHES ({count})'**
+  String sidebarMatchesHeading(int count);
+
+  /// No description provided for @sidebarProjectsHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'PROJECTS'**
+  String get sidebarProjectsHeading;
+
+  /// No description provided for @sidebarAddProjectTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Add or create project folder'**
+  String get sidebarAddProjectTooltip;
+
+  /// No description provided for @sidebarNoProjectsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'No folders yet — click + to add or create one'**
+  String get sidebarNoProjectsHint;
+
+  /// No description provided for @sidebarNewInWorkspace.
+  ///
+  /// In en, this message translates to:
+  /// **'New in {label}'**
+  String sidebarNewInWorkspace(String label);
+
+  /// No description provided for @sidebarAllWorktreesCount.
+  ///
+  /// In en, this message translates to:
+  /// **'All worktrees ({count})…'**
+  String sidebarAllWorktreesCount(int count);
+
+  /// No description provided for @sidebarRefreshWorktrees.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh worktrees'**
+  String get sidebarRefreshWorktrees;
+
+  /// No description provided for @sidebarEditProject.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit project…'**
+  String get sidebarEditProject;
+
+  /// No description provided for @sidebarRemoveFromProjects.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove from Projects'**
+  String get sidebarRemoveFromProjects;
+
+  /// No description provided for @sidebarWorktreeCountBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} wt'**
+  String sidebarWorktreeCountBadge(int count);
+
+  /// No description provided for @sidebarNewSessionInFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'New session in {name}'**
+  String sidebarNewSessionInFolder(String name);
+
+  /// No description provided for @sidebarFolderActionsTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Folder actions'**
+  String get sidebarFolderActionsTooltip;
+
+  /// No description provided for @sidebarReferenceInActiveSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Reference in active session'**
+  String get sidebarReferenceInActiveSession;
+
+  /// No description provided for @sidebarDeleteThread.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete thread'**
+  String get sidebarDeleteThread;
+
+  /// No description provided for @sidebarDeleteThreadTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete thread?'**
+  String get sidebarDeleteThreadTitle;
+
+  /// No description provided for @sidebarDeleteThreadBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Permanently delete \"{title}\" and its local transcript history? This cannot be undone.'**
+  String sidebarDeleteThreadBody(String title);
+
+  /// No description provided for @sidebarStatusApproval.
+  ///
+  /// In en, this message translates to:
+  /// **'approval'**
+  String get sidebarStatusApproval;
+
+  /// No description provided for @sidebarStatusWorking.
+  ///
+  /// In en, this message translates to:
+  /// **'working'**
+  String get sidebarStatusWorking;
+
+  /// No description provided for @sidebarTimeNow.
+  ///
+  /// In en, this message translates to:
+  /// **'now'**
+  String get sidebarTimeNow;
+
+  /// No description provided for @sidebarTimeMinutes.
+  ///
+  /// In en, this message translates to:
+  /// **'{minutes}m'**
+  String sidebarTimeMinutes(int minutes);
+
+  /// No description provided for @sidebarTimeHours.
+  ///
+  /// In en, this message translates to:
+  /// **'{hours}h'**
+  String sidebarTimeHours(int hours);
+
+  /// No description provided for @sidebarTimeYesterday.
+  ///
+  /// In en, this message translates to:
+  /// **'Yesterday'**
+  String get sidebarTimeYesterday;
+
+  /// No description provided for @sidebarTimeDays.
+  ///
+  /// In en, this message translates to:
+  /// **'{days}d'**
+  String sidebarTimeDays(int days);
+
+  /// No description provided for @projectFolderEditTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit Project Folder'**
+  String get projectFolderEditTitle;
+
+  /// No description provided for @projectFolderAddTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Add Project Folder'**
+  String get projectFolderAddTitle;
+
+  /// No description provided for @projectFolderEditSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Update display name or rebind this project to another directory'**
+  String get projectFolderEditSubtitle;
+
+  /// No description provided for @projectFolderAddSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Bind an existing workspace or create a new directory on disk'**
+  String get projectFolderAddSubtitle;
+
+  /// No description provided for @projectFolderPathLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Folder path'**
+  String get projectFolderPathLabel;
+
+  /// No description provided for @projectFolderDisplayNameLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Display name'**
+  String get projectFolderDisplayNameLabel;
+
+  /// No description provided for @projectFolderDisplayNameOptional.
+  ///
+  /// In en, this message translates to:
+  /// **'Display name (optional)'**
+  String get projectFolderDisplayNameOptional;
+
+  /// No description provided for @projectFolderDefaultNameHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Defaults to folder name'**
+  String get projectFolderDefaultNameHint;
+
+  /// No description provided for @projectFolderCreateIfMissingTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Create folder on disk if missing'**
+  String get projectFolderCreateIfMissingTitle;
+
+  /// No description provided for @projectFolderCreateIfMissingSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Creates the directory and any missing parents when saved.'**
+  String get projectFolderCreateIfMissingSubtitle;
+
+  /// No description provided for @projectFolderPinTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Pin to top of Projects'**
+  String get projectFolderPinTitle;
+
+  /// No description provided for @projectFolderPinSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep this folder pinned above other projects in the sidebar.'**
+  String get projectFolderPinSubtitle;
+
+  /// No description provided for @projectFolderRemoveSafeNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Removing later never deletes disk files'**
+  String get projectFolderRemoveSafeNote;
+
+  /// No description provided for @projectFolderBadgeGitRepo.
+  ///
+  /// In en, this message translates to:
+  /// **'GIT REPO'**
+  String get projectFolderBadgeGitRepo;
+
+  /// No description provided for @projectFolderBadgeExists.
+  ///
+  /// In en, this message translates to:
+  /// **'EXISTS'**
+  String get projectFolderBadgeExists;
+
+  /// No description provided for @projectFolderBadgeUsedByOther.
+  ///
+  /// In en, this message translates to:
+  /// **'USED BY OTHER PROJECT'**
+  String get projectFolderBadgeUsedByOther;
+
+  /// No description provided for @projectFolderBadgeInProjects.
+  ///
+  /// In en, this message translates to:
+  /// **'IN PROJECTS'**
+  String get projectFolderBadgeInProjects;
+
+  /// No description provided for @projectFolderBadgeWorktreeOf.
+  ///
+  /// In en, this message translates to:
+  /// **'WORKTREE · {projectName}'**
+  String projectFolderBadgeWorktreeOf(String projectName);
+
+  /// No description provided for @projectFolderBadgeWillCreate.
+  ///
+  /// In en, this message translates to:
+  /// **'WILL CREATE'**
+  String get projectFolderBadgeWillCreate;
+
+  /// No description provided for @projectFolderBadgeNotFound.
+  ///
+  /// In en, this message translates to:
+  /// **'NOT FOUND'**
+  String get projectFolderBadgeNotFound;
+
+  /// No description provided for @projectFolderBadgeNotAFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'NOT A FOLDER'**
+  String get projectFolderBadgeNotAFolder;
+
+  /// No description provided for @projectFolderBadgeUseAbsolute.
+  ///
+  /// In en, this message translates to:
+  /// **'USE ABSOLUTE PATH'**
+  String get projectFolderBadgeUseAbsolute;
+
+  /// No description provided for @projectFolderRelocateAndSave.
+  ///
+  /// In en, this message translates to:
+  /// **'Relocate & Save'**
+  String get projectFolderRelocateAndSave;
+
+  /// No description provided for @projectFolderCreateAndAdd.
+  ///
+  /// In en, this message translates to:
+  /// **'Create & Add'**
+  String get projectFolderCreateAndAdd;
+
+  /// No description provided for @projectFolderLinkWorktree.
+  ///
+  /// In en, this message translates to:
+  /// **'Link Worktree'**
+  String get projectFolderLinkWorktree;
+
+  /// No description provided for @projectFolderUpdateProject.
+  ///
+  /// In en, this message translates to:
+  /// **'Update Project'**
+  String get projectFolderUpdateProject;
+
+  /// No description provided for @projectFolderAddProject.
+  ///
+  /// In en, this message translates to:
+  /// **'Add Project'**
+  String get projectFolderAddProject;
+
+  /// No description provided for @worktreesDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'{projectName} · Worktrees'**
+  String worktreesDialogTitle(String projectName);
+
+  /// No description provided for @worktreesCountOne.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} worktree'**
+  String worktreesCountOne(int count);
+
+  /// No description provided for @worktreesCountMany.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} worktrees'**
+  String worktreesCountMany(int count);
+
+  /// No description provided for @worktreesCountMatching.
+  ///
+  /// In en, this message translates to:
+  /// **'{filtered} of {total} matching'**
+  String worktreesCountMatching(int filtered, int total);
+
+  /// No description provided for @worktreesDialogSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Pick a worktree to start a new session · {countLabel}'**
+  String worktreesDialogSubtitle(String countLabel);
+
+  /// No description provided for @worktreesSearchHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Filter by branch, folder, or path…'**
+  String get worktreesSearchHint;
+
+  /// No description provided for @worktreesEmptyNone.
+  ///
+  /// In en, this message translates to:
+  /// **'No worktrees discovered for this project.'**
+  String get worktreesEmptyNone;
+
+  /// No description provided for @worktreesEmptyNoMatch.
+  ///
+  /// In en, this message translates to:
+  /// **'No worktrees match \"{query}\".'**
+  String worktreesEmptyNoMatch(String query);
+
+  /// No description provided for @worktreesFooterHint.
+  ///
+  /// In en, this message translates to:
+  /// **'↑↓ navigate · Enter new session · Esc close'**
+  String get worktreesFooterHint;
+
+  /// No description provided for @worktreesBadgeMain.
+  ///
+  /// In en, this message translates to:
+  /// **'MAIN'**
+  String get worktreesBadgeMain;
+
+  /// No description provided for @worktreesBadgeRoot.
+  ///
+  /// In en, this message translates to:
+  /// **'ROOT'**
+  String get worktreesBadgeRoot;
+
+  /// No description provided for @worktreesBadgeDetached.
+  ///
+  /// In en, this message translates to:
+  /// **'DETACHED'**
+  String get worktreesBadgeDetached;
+
+  /// No description provided for @settingsNavGroupGeneral.
+  ///
+  /// In en, this message translates to:
+  /// **'GENERAL'**
+  String get settingsNavGroupGeneral;
+
+  /// No description provided for @settingsNavGroupAgentsTools.
+  ///
+  /// In en, this message translates to:
+  /// **'AGENTS & TOOLS'**
+  String get settingsNavGroupAgentsTools;
+
+  /// No description provided for @settingsNavGroupIntegrations.
+  ///
+  /// In en, this message translates to:
+  /// **'INTEGRATIONS'**
+  String get settingsNavGroupIntegrations;
+
+  /// No description provided for @settingsTabNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'Network'**
+  String get settingsTabNetwork;
+
+  /// No description provided for @settingsTabNetworkTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Network & Proxy'**
+  String get settingsTabNetworkTitle;
+
+  /// No description provided for @settingsTabWebChips.
+  ///
+  /// In en, this message translates to:
+  /// **'Web Chips'**
+  String get settingsTabWebChips;
+
+  /// No description provided for @settingsTabBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Browser'**
+  String get settingsTabBrowser;
+
+  /// No description provided for @settingsTabComputerUse.
+  ///
+  /// In en, this message translates to:
+  /// **'Computer Use'**
+  String get settingsTabComputerUse;
+
+  /// No description provided for @settingsSubtitleAppearance.
+  ///
+  /// In en, this message translates to:
+  /// **'Theme, accent color, language, subtle glow effects, and file icons'**
+  String get settingsSubtitleAppearance;
+
+  /// No description provided for @settingsSubtitleAgents.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in ACP providers, custom agent servers, and diagnostics'**
+  String get settingsSubtitleAgents;
+
+  /// No description provided for @settingsSubtitleSkills.
+  ///
+  /// In en, this message translates to:
+  /// **'Centralized cross-provider slash skills and federated discovery'**
+  String get settingsSubtitleSkills;
+
+  /// No description provided for @settingsSubtitleShortcuts.
+  ///
+  /// In en, this message translates to:
+  /// **'Global Quick-Prompt hotkey and customizable in-app keybindings'**
+  String get settingsSubtitleShortcuts;
+
+  /// No description provided for @settingsSubtitleWebChips.
+  ///
+  /// In en, this message translates to:
+  /// **'Inline progressive-disclosure site cards, icons, and custom URL rules'**
+  String get settingsSubtitleWebChips;
+
+  /// No description provided for @settingsSubtitleBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in desktop browser logins, Edge/Chrome imports, and CDP reuse'**
+  String get settingsSubtitleBrowser;
+
+  /// No description provided for @settingsSubtitleComputerUse.
+  ///
+  /// In en, this message translates to:
+  /// **'Desktop automation tier, safety kill-switch, permissions, and denylist'**
+  String get settingsSubtitleComputerUse;
+
+  /// No description provided for @settingsSubtitleUsage.
+  ///
+  /// In en, this message translates to:
+  /// **'Live subscription rate-limit windows across connected providers'**
+  String get settingsSubtitleUsage;
+
+  /// No description provided for @settingsSubtitleWorkspace.
+  ///
+  /// In en, this message translates to:
+  /// **'Default workspace path, file previews, prompt queue, and binaries'**
+  String get settingsSubtitleWorkspace;
+
+  /// No description provided for @settingsSubtitleNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'SOCKS5 / HTTP proxy for ACP agents, Built-in Browser toggle, and direct bypass allowlist'**
+  String get settingsSubtitleNetwork;
+
+  /// No description provided for @settingsSessionDefaultsEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'SESSION DEFAULTS · {agentName}'**
+  String settingsSessionDefaultsEyebrow(String agentName);
+
+  /// No description provided for @settingsSessionDefaultsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Default Approval & Thinking'**
+  String get settingsSessionDefaultsTitle;
+
+  /// No description provided for @settingsSessionDefaultsDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Remembered per agent and automatically applied to new chats, Quick-Prompt, and provider switches.'**
+  String get settingsSessionDefaultsDesc;
+
+  /// No description provided for @settingsDefaultApprovalLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Default approval level'**
+  String get settingsDefaultApprovalLabel;
+
+  /// No description provided for @settingsDefaultThinkingLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Default thinking level'**
+  String get settingsDefaultThinkingLabel;
+
+  /// No description provided for @settingsAgentDefaultOption.
+  ///
+  /// In en, this message translates to:
+  /// **'Agent default'**
+  String get settingsAgentDefaultOption;
+
+  /// No description provided for @settingsThinkingClampHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Models with fewer thinking levels automatically clamp to their closest supported effort.'**
+  String get settingsThinkingClampHint;
+
+  /// No description provided for @settingsModePlan.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan'**
+  String get settingsModePlan;
+
+  /// No description provided for @settingsModeAskBeforeEdits.
+  ///
+  /// In en, this message translates to:
+  /// **'Ask before edits'**
+  String get settingsModeAskBeforeEdits;
+
+  /// No description provided for @settingsModeAcceptEdits.
+  ///
+  /// In en, this message translates to:
+  /// **'Accept edits'**
+  String get settingsModeAcceptEdits;
+
+  /// No description provided for @settingsModeAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto'**
+  String get settingsModeAuto;
+
+  /// No description provided for @settingsModeBypassPermissions.
+  ///
+  /// In en, this message translates to:
+  /// **'Bypass permissions'**
+  String get settingsModeBypassPermissions;
+
+  /// No description provided for @settingsThinkingLow.
+  ///
+  /// In en, this message translates to:
+  /// **'Low'**
+  String get settingsThinkingLow;
+
+  /// No description provided for @settingsThinkingMedium.
+  ///
+  /// In en, this message translates to:
+  /// **'Medium'**
+  String get settingsThinkingMedium;
+
+  /// No description provided for @settingsThinkingHigh.
+  ///
+  /// In en, this message translates to:
+  /// **'High'**
+  String get settingsThinkingHigh;
+
+  /// No description provided for @settingsThinkingExtra.
+  ///
+  /// In en, this message translates to:
+  /// **'Extra'**
+  String get settingsThinkingExtra;
+
+  /// No description provided for @settingsPromptQueueHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'PROMPT QUEUE & INSTANT SEND'**
+  String get settingsPromptQueueHeading;
+
+  /// No description provided for @settingsBusyEnterTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'While agent is busy, Enter key'**
+  String get settingsBusyEnterTitle;
+
+  /// No description provided for @settingsBusyEnterSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Ctrl/⌘+Enter automatically triggers the alternate action'**
+  String get settingsBusyEnterSubtitle;
+
+  /// No description provided for @settingsBusyQueuesPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Queues prompt'**
+  String get settingsBusyQueuesPrompt;
+
+  /// No description provided for @settingsBusyInterruptsSends.
+  ///
+  /// In en, this message translates to:
+  /// **'Interrupts & sends'**
+  String get settingsBusyInterruptsSends;
+
+  /// No description provided for @settingsPersistQueueTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Persist queued prompts across restarts'**
+  String get settingsPersistQueueTitle;
+
+  /// No description provided for @settingsPersistQueueSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Off keeps queues strictly ephemeral in memory; On restores them paused from SQLite'**
+  String get settingsPersistQueueSubtitle;
+
+  /// No description provided for @settingsQueueEphemeral.
+  ///
+  /// In en, this message translates to:
+  /// **'Ephemeral'**
+  String get settingsQueueEphemeral;
+
+  /// No description provided for @settingsQueuePersist.
+  ///
+  /// In en, this message translates to:
+  /// **'Persist'**
+  String get settingsQueuePersist;
+
+  /// No description provided for @settingsExternalEditorTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'External editor'**
+  String get settingsExternalEditorTitle;
+
+  /// No description provided for @settingsExternalEditorSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Used by the \'Open in {editorLabel}\' button in Preview, Review, and Changes'**
+  String settingsExternalEditorSubtitle(String editorLabel);
+
+  /// No description provided for @settingsExternalEditorTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose external editor preset'**
+  String get settingsExternalEditorTooltip;
+
+  /// No description provided for @settingsCommandBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'COMMAND'**
+  String get settingsCommandBadge;
+
+  /// No description provided for @settingsExternalEditorOsDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Uses operating system default app'**
+  String get settingsExternalEditorOsDefault;
+
+  /// No description provided for @settingsExternalEditorPresetsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Presets: VS Code · Cursor · Zed · System'**
+  String get settingsExternalEditorPresetsHint;
+
+  /// No description provided for @settingsImageThumbnailsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Image attachment thumbnails & lightbox'**
+  String get settingsImageThumbnailsTitle;
+
+  /// No description provided for @settingsImageThumbnailsSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Show compact thumbnails in composer/transcript and open images in centered lightbox'**
+  String get settingsImageThumbnailsSubtitle;
+
+  /// No description provided for @settingsExecLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'{agentName} executable ({command})'**
+  String settingsExecLabel(String agentName, String command);
+
+  /// No description provided for @settingsExecAutoDetectHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-detect {command} on PATH'**
+  String settingsExecAutoDetectHint(String command);
+
+  /// No description provided for @settingsExecLeaveBlank.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave blank to auto-detect'**
+  String get settingsExecLeaveBlank;
+
+  /// No description provided for @settingsExecAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Account…'**
+  String get settingsExecAccount;
+
+  /// No description provided for @settingsAgentNotFound.
+  ///
+  /// In en, this message translates to:
+  /// **'Not found on PATH'**
+  String get settingsAgentNotFound;
+
+  /// No description provided for @settingsAgentSignInRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign-in required'**
+  String get settingsAgentSignInRequired;
+
+  /// No description provided for @settingsAgentDefaultBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'DEFAULT'**
+  String get settingsAgentDefaultBadge;
+
+  /// No description provided for @settingsAgentSetDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Set default'**
+  String get settingsAgentSetDefault;
+
+  /// No description provided for @settingsAgentRemoveCustomTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove custom agent'**
+  String get settingsAgentRemoveCustomTooltip;
+
+  /// No description provided for @settingsDiagnosticsStorageSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'polyglot.db ({size}) · {sessions} sessions · {agents} agents · {models} cached models'**
+  String settingsDiagnosticsStorageSummary(
+    String size,
+    int sessions,
+    int agents,
+    int models,
+  );
+
+  /// No description provided for @settingsDiagnosticsInMemory.
+  ///
+  /// In en, this message translates to:
+  /// **'in-memory'**
+  String get settingsDiagnosticsInMemory;
+
+  /// No description provided for @settingsDiagnosticsOpenLogsFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Open logs folder'**
+  String get settingsDiagnosticsOpenLogsFolder;
+
+  /// No description provided for @settingsDiagnosticsCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Copied diagnostics'**
+  String get settingsDiagnosticsCopied;
+
+  /// No description provided for @settingsDiagnosticsCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy diagnostics'**
+  String get settingsDiagnosticsCopy;
+
+  /// No description provided for @networkProxyEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'PROXY'**
+  String get networkProxyEyebrow;
+
+  /// No description provided for @networkProxyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Application Proxy'**
+  String get networkProxyTitle;
+
+  /// No description provided for @networkProxyDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure a SOCKS5 or HTTP proxy (identical to launching with HTTPS_PROXY / ALL_PROXY). Applies to ACP agent processes and optionally to the Built-in Browser.'**
+  String get networkProxyDesc;
+
+  /// No description provided for @networkEnableProxyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable custom proxy'**
+  String get networkEnableProxyTitle;
+
+  /// No description provided for @networkEnableProxySubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Injects HTTP_PROXY, HTTPS_PROXY, and ALL_PROXY into spawned ACP agents'**
+  String get networkEnableProxySubtitle;
+
+  /// No description provided for @networkProxyHint.
+  ///
+  /// In en, this message translates to:
+  /// **'socks5h://127.0.0.1:17890 or http://127.0.0.1:7890'**
+  String get networkProxyHint;
+
+  /// No description provided for @networkShellEnvDetected.
+  ///
+  /// In en, this message translates to:
+  /// **'Shell env detected:'**
+  String get networkShellEnvDetected;
+
+  /// No description provided for @networkUseShellProxy.
+  ///
+  /// In en, this message translates to:
+  /// **'Use {url}'**
+  String networkUseShellProxy(String url);
+
+  /// No description provided for @networkBrowserEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'BUILT-IN BROWSER'**
+  String get networkBrowserEyebrow;
+
+  /// No description provided for @networkBrowserTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Browser Proxy & Direct Allowlist'**
+  String get networkBrowserTitle;
+
+  /// No description provided for @networkBrowserDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose whether Polyglot\'s side-panel browser uses the proxy above, and list intranet hosts or domains that should always bypass the proxy.'**
+  String get networkBrowserDesc;
+
+  /// No description provided for @networkApplyBrowserProxyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Apply proxy to Built-in Browser'**
+  String get networkApplyBrowserProxyTitle;
+
+  /// No description provided for @networkApplyBrowserProxyUsingUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Chromium launches with --proxy-server={url}'**
+  String networkApplyBrowserProxyUsingUrl(String url);
+
+  /// No description provided for @networkApplyBrowserProxyWhenEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Uses the proxy URL above when enabled'**
+  String get networkApplyBrowserProxyWhenEnabled;
+
+  /// No description provided for @networkApplyBrowserProxyDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in Browser connects directly (--no-proxy-server)'**
+  String get networkApplyBrowserProxyDirect;
+
+  /// No description provided for @networkBypassTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct / No-Proxy Allowlist (Built-in Browser)'**
+  String get networkBypassTitle;
+
+  /// No description provided for @networkBypassDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Hosts, IPs, or wildcards that bypass the proxy (e.g. 192.0.2.10, *.internal.example). Loopback (localhost, 127.0.0.1, ::1) is always bypassed automatically.'**
+  String get networkBypassDesc;
+
+  /// No description provided for @networkBrowserNeedsRestart.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in Browser is running with previous proxy flags. Restart it to apply your changes now.'**
+  String get networkBrowserNeedsRestart;
+
+  /// No description provided for @networkBrowserRunningNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in Browser is running. Restart it anytime to reload proxy flags.'**
+  String get networkBrowserRunningNote;
+
+  /// No description provided for @networkRestartingBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Restarting…'**
+  String get networkRestartingBrowser;
+
+  /// No description provided for @networkRestartBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart Browser'**
+  String get networkRestartBrowser;
+
+  /// No description provided for @networkNoticeCleared.
+  ///
+  /// In en, this message translates to:
+  /// **'Cleared custom proxy URL. Polyglot will inherit your shell environment.'**
+  String get networkNoticeCleared;
+
+  /// No description provided for @networkNoticeSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved proxy {url}. New ACP agent sessions use it automatically.'**
+  String networkNoticeSaved(String url);
+
+  /// No description provided for @networkNoticeEnabledEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom proxy enabled — enter a proxy URL below (e.g. socks5h://127.0.0.1:17890).'**
+  String get networkNoticeEnabledEmpty;
+
+  /// No description provided for @networkNoticeEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom proxy enabled ({url}).'**
+  String networkNoticeEnabled(String url);
+
+  /// No description provided for @networkNoticeDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom proxy disabled. Polyglot will inherit your shell environment.'**
+  String get networkNoticeDisabled;
+
+  /// No description provided for @networkNoticeBrowserProxyOn.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in Browser will route traffic through the proxy (except bypass allowlist entries).'**
+  String get networkNoticeBrowserProxyOn;
+
+  /// No description provided for @networkNoticeBrowserProxyOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in Browser will connect directly (--no-proxy-server), bypassing app and shell proxies.'**
+  String get networkNoticeBrowserProxyOff;
+
+  /// No description provided for @networkNoticeBypassAdded.
+  ///
+  /// In en, this message translates to:
+  /// **'Added {domains} to the Built-in Browser direct bypass allowlist.'**
+  String networkNoticeBypassAdded(String domains);
+
+  /// No description provided for @networkNoticeBrowserRestarted.
+  ///
+  /// In en, this message translates to:
+  /// **'Restarted Built-in Browser with the updated proxy configuration.'**
+  String get networkNoticeBrowserRestarted;
+
+  /// No description provided for @networkNoticeBrowserRestartFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not restart Built-in Browser.'**
+  String get networkNoticeBrowserRestartFailed;
+
+  /// No description provided for @browserSettingsEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'BUILT-IN BROWSER'**
+  String get browserSettingsEyebrow;
+
+  /// No description provided for @browserSettingsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Polyglot Desktop Browser'**
+  String get browserSettingsTitle;
+
+  /// No description provided for @browserSettingsDescOn.
+  ///
+  /// In en, this message translates to:
+  /// **'Browse and sign in right inside Polyglot\'s side panel. Your logins automatically unlock private link previews and AI web tasks.'**
+  String get browserSettingsDescOn;
+
+  /// No description provided for @browserSettingsDescOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Side-panel browser is turned off. Turn this on to browse inside Polyglot and unlock private link previews.'**
+  String get browserSettingsDescOff;
+
+  /// No description provided for @browserOpenLinksTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Open web links inside Polyglot'**
+  String get browserOpenLinksTitle;
+
+  /// No description provided for @browserOpenLinksSubtitleOn.
+  ///
+  /// In en, this message translates to:
+  /// **'Clicking a web link or preview chip opens it inside Polyglot\'s side panel.'**
+  String get browserOpenLinksSubtitleOn;
+
+  /// No description provided for @browserOpenLinksSubtitleOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Clicking a web link or preview chip opens it in your default desktop browser.'**
+  String get browserOpenLinksSubtitleOff;
+
+  /// No description provided for @browserSignInPrivateSites.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to private sites'**
+  String get browserSignInPrivateSites;
+
+  /// No description provided for @browserOpenSideBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Side Browser'**
+  String get browserOpenSideBrowser;
+
+  /// No description provided for @browserOpenSideBrowserTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Opens this page inside Polyglot\'s side-panel Browser tab'**
+  String get browserOpenSideBrowserTooltip;
+
+  /// No description provided for @browserNoChromiumWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'No Chromium browser (Chrome or Edge) was detected for the side-panel browser. Install Chrome or Edge to unlock Built-in Browser.'**
+  String get browserNoChromiumWarning;
+
+  /// No description provided for @browserAskAgentInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Ask Agent to Install'**
+  String get browserAskAgentInstall;
+
+  /// No description provided for @browserAskAgentInstallChromeTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Pre-fills your chat input so your agent installs Chrome in one Enter'**
+  String get browserAskAgentInstallChromeTooltip;
+
+  /// No description provided for @browserCopyInstallCommand.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Install Command'**
+  String get browserCopyInstallCommand;
+
+  /// No description provided for @browserChromeInstallDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Chrome install command'**
+  String get browserChromeInstallDesc;
+
+  /// No description provided for @browserSignedInSitesCount.
+  ///
+  /// In en, this message translates to:
+  /// **'Signed-in sites ({count})'**
+  String browserSignedInSitesCount(int count);
+
+  /// No description provided for @browserNoSignedInSitesYet.
+  ///
+  /// In en, this message translates to:
+  /// **'No signed-in sites yet'**
+  String get browserNoSignedInSitesYet;
+
+  /// No description provided for @browserAutoSavedBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'AUTO-SAVED'**
+  String get browserAutoSavedBadge;
+
+  /// No description provided for @browserSignedInSitesHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Open GitHub, Linear, or Notion above and sign in once — Polyglot remembers your login automatically so private link previews load right in chat.'**
+  String get browserSignedInSitesHint;
+
+  /// No description provided for @browserMoreDomainsBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'+{count} MORE'**
+  String browserMoreDomainsBadge(int count);
+
+  /// No description provided for @browserRefreshLogins.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh Logins'**
+  String get browserRefreshLogins;
+
+  /// No description provided for @browserRefreshLoginsTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Checks your open browser now to pick up any fresh sign-ins'**
+  String get browserRefreshLoginsTooltip;
+
+  /// No description provided for @browserSignOutClear.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign Out & Clear'**
+  String get browserSignOutClear;
+
+  /// No description provided for @browserSignOutClearTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Clears all saved logins and browsing data from Polyglot\'s side browser'**
+  String get browserSignOutClearTooltip;
+
+  /// No description provided for @browserAiEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'AI BROWSING'**
+  String get browserAiEyebrow;
+
+  /// No description provided for @browserAiTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Let AI Browse the Web'**
+  String get browserAiTitle;
+
+  /// No description provided for @browserAiDescOn.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow AI assistants in your chats to open web pages, read live content, fill forms, and take screenshots for you.'**
+  String get browserAiDescOn;
+
+  /// No description provided for @browserAiDescOff.
+  ///
+  /// In en, this message translates to:
+  /// **'AI assistants cannot open or interact with web pages. Turn this on to allow web tasks in chat.'**
+  String get browserAiDescOff;
+
+  /// No description provided for @browserModeHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Browsing Mode'**
+  String get browserModeHeading;
+
+  /// No description provided for @browserModeEffectNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Takes effect when starting a new chat session.'**
+  String get browserModeEffectNote;
+
+  /// No description provided for @browserModeBuiltIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in'**
+  String get browserModeBuiltIn;
+
+  /// No description provided for @browserModePlaywright.
+  ///
+  /// In en, this message translates to:
+  /// **'Playwright'**
+  String get browserModePlaywright;
+
+  /// No description provided for @browserModeDevTools.
+  ///
+  /// In en, this message translates to:
+  /// **'DevTools'**
+  String get browserModeDevTools;
+
+  /// No description provided for @browserOutcomeBuiltIn.
+  ///
+  /// In en, this message translates to:
+  /// **'AI opens and controls Polyglot\'s side-panel browser directly. Works out of the box with zero setup — great for reading pages, clicking, and typing.'**
+  String get browserOutcomeBuiltIn;
+
+  /// No description provided for @browserOutcomePlaywrightExternal.
+  ///
+  /// In en, this message translates to:
+  /// **'AI controls your linked Edge or Chrome window using Playwright across tabs, keeping all of your existing website logins.'**
+  String get browserOutcomePlaywrightExternal;
+
+  /// No description provided for @browserOutcomePlaywrightSide.
+  ///
+  /// In en, this message translates to:
+  /// **'AI opens Polyglot\'s multi-tab side-panel browser automatically and uses Playwright for reliable form-filling, multi-tab workflows, and screenshots.'**
+  String get browserOutcomePlaywrightSide;
+
+  /// No description provided for @browserOutcomeDevToolsAutoChrome.
+  ///
+  /// In en, this message translates to:
+  /// **'AI connects directly to your open Chrome window to inspect console logs, network activity, and screenshots — keeping your active logins.'**
+  String get browserOutcomeDevToolsAutoChrome;
+
+  /// No description provided for @browserOutcomeDevToolsExternal.
+  ///
+  /// In en, this message translates to:
+  /// **'AI inspects your linked Edge or Chrome window with full developer tools, console logs, and network details.'**
+  String get browserOutcomeDevToolsExternal;
+
+  /// No description provided for @browserOutcomeDevToolsSide.
+  ///
+  /// In en, this message translates to:
+  /// **'AI opens Polyglot\'s multi-tab side-panel browser automatically with full developer tools — console logs, network activity, and screenshots.'**
+  String get browserOutcomeDevToolsSide;
+
+  /// No description provided for @browserNodeMissingWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'Node.js is needed for {modeLabel} mode. Let your agent install it in one Enter, copy the install command, or switch to Built-in.'**
+  String browserNodeMissingWarning(String modeLabel);
+
+  /// No description provided for @browserAskAgentSetup.
+  ///
+  /// In en, this message translates to:
+  /// **'Ask Agent to Set Up'**
+  String get browserAskAgentSetup;
+
+  /// No description provided for @browserAskAgentSetupNodeTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Pre-fills your chat input so your agent installs Node.js and {modeLabel} in one Enter'**
+  String browserAskAgentSetupNodeTooltip(String modeLabel);
+
+  /// No description provided for @browserNodeInstallDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Node.js install command'**
+  String get browserNodeInstallDesc;
+
+  /// No description provided for @browserAskAgentSetupMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Ask Agent to Set Up {modeLabel}'**
+  String browserAskAgentSetupMode(String modeLabel);
+
+  /// No description provided for @browserAskAgentSetupModeTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Pre-fills your chat input to pre-install & verify {modeLabel} in one Enter'**
+  String browserAskAgentSetupModeTooltip(String modeLabel);
+
+  /// No description provided for @browserCopySetupCommand.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Setup Command'**
+  String get browserCopySetupCommand;
+
+  /// No description provided for @browserModeSetupDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'{modeLabel} setup command'**
+  String browserModeSetupDesc(String modeLabel);
+
+  /// No description provided for @browserConnectOpenChromeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect directly to my open Chrome'**
+  String get browserConnectOpenChromeTitle;
+
+  /// No description provided for @browserConnectOpenChromeSubtitleOn.
+  ///
+  /// In en, this message translates to:
+  /// **'AI uses your open Chrome tabs and existing logins without signing in again (Chrome 144+ with remote debugging enabled).'**
+  String get browserConnectOpenChromeSubtitleOn;
+
+  /// No description provided for @browserConnectOpenChromeSubtitleOff.
+  ///
+  /// In en, this message translates to:
+  /// **'AI uses Polyglot\'s side-panel browser (or the linked browser below) instead.'**
+  String get browserConnectOpenChromeSubtitleOff;
+
+  /// No description provided for @browserDesktopEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'YOUR DESKTOP BROWSER'**
+  String get browserDesktopEyebrow;
+
+  /// No description provided for @browserDesktopTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Edge & Chrome Integration'**
+  String get browserDesktopTitle;
+
+  /// No description provided for @browserDesktopDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Optionally bring your bookmarks into Polyglot\'s address bar or let Polyglot share logins from an already signed-in Edge or Chrome window.'**
+  String get browserDesktopDesc;
+
+  /// No description provided for @browserSuggestBookmarksTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Suggest Edge or Chrome bookmarks in address bar'**
+  String get browserSuggestBookmarksTitle;
+
+  /// No description provided for @browserSuggestBookmarksSubtitleOn.
+  ///
+  /// In en, this message translates to:
+  /// **'Imported bookmarks and recent sites appear as autocomplete suggestions. Turning this off removes them immediately.'**
+  String get browserSuggestBookmarksSubtitleOn;
+
+  /// No description provided for @browserSuggestBookmarksSubtitleOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Polyglot never reads your Edge or Chrome profile unless you turn this on.'**
+  String get browserSuggestBookmarksSubtitleOff;
+
+  /// No description provided for @browserBookmarksReadySummary.
+  ///
+  /// In en, this message translates to:
+  /// **'{bookmarkCount} {bookmarkWord} and {historyCount} {historyWord} ready from {browserName} ({profileName}).'**
+  String browserBookmarksReadySummary(
+    int bookmarkCount,
+    String bookmarkWord,
+    int historyCount,
+    String historyWord,
+    String browserName,
+    String profileName,
+  );
+
+  /// No description provided for @browserBookmarkWordOne.
+  ///
+  /// In en, this message translates to:
+  /// **'bookmark'**
+  String get browserBookmarkWordOne;
+
+  /// No description provided for @browserBookmarkWordMany.
+  ///
+  /// In en, this message translates to:
+  /// **'bookmarks'**
+  String get browserBookmarkWordMany;
+
+  /// No description provided for @browserHistoryWordOne.
+  ///
+  /// In en, this message translates to:
+  /// **'recent page'**
+  String get browserHistoryWordOne;
+
+  /// No description provided for @browserHistoryWordMany.
+  ///
+  /// In en, this message translates to:
+  /// **'recent pages'**
+  String get browserHistoryWordMany;
+
+  /// No description provided for @browserBookmarksPrivacyNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Only bookmarks and recent page titles are imported — your browser passwords and logins stay private.'**
+  String get browserBookmarksPrivacyNote;
+
+  /// No description provided for @browserNoProfilesFound.
+  ///
+  /// In en, this message translates to:
+  /// **'No Microsoft Edge or Google Chrome profiles were found on this computer.'**
+  String get browserNoProfilesFound;
+
+  /// No description provided for @browserReuseLoginsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Reuse logins from an open Edge or Chrome window'**
+  String get browserReuseLoginsTitle;
+
+  /// No description provided for @browserReuseLoginsSubtitleOn.
+  ///
+  /// In en, this message translates to:
+  /// **'Private link previews and AI browsing use the websites you\'re signed into in that Edge or Chrome window.'**
+  String get browserReuseLoginsSubtitleOn;
+
+  /// No description provided for @browserReuseLoginsSubtitleOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Polyglot uses its own side-panel browser instead of connecting to an external browser.'**
+  String get browserReuseLoginsSubtitleOff;
+
+  /// No description provided for @browserCdpStep1.
+  ///
+  /// In en, this message translates to:
+  /// **'1. Open a connectable browser window (or turn on Remote Debugging in Chrome):'**
+  String get browserCdpStep1;
+
+  /// No description provided for @browserOpenConnectableEdge.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Connectable Edge'**
+  String get browserOpenConnectableEdge;
+
+  /// No description provided for @browserOpenConnectableEdgeTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Launches a dedicated Edge window that Polyglot can safely share logins with'**
+  String get browserOpenConnectableEdgeTooltip;
+
+  /// No description provided for @browserOpenConnectableChrome.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Connectable Chrome'**
+  String get browserOpenConnectableChrome;
+
+  /// No description provided for @browserOpenConnectableChromeTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Launches a dedicated Chrome window that Polyglot can safely share logins with'**
+  String get browserOpenConnectableChromeTooltip;
+
+  /// No description provided for @browserCopyChromeSetupLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Chrome Setup Link'**
+  String get browserCopyChromeSetupLink;
+
+  /// No description provided for @browserCopyChromeSetupLinkTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Copies chrome://inspect/#remote-debugging to paste into Chrome\'s address bar'**
+  String get browserCopyChromeSetupLinkTooltip;
+
+  /// No description provided for @browserCopiedChromeSetupLinkNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Copied setup link — paste it into Chrome\'s address bar and toggle Remote Debugging on.'**
+  String get browserCopiedChromeSetupLinkNotice;
+
+  /// No description provided for @browserCdpStep2.
+  ///
+  /// In en, this message translates to:
+  /// **'2. Verify connection:'**
+  String get browserCdpStep2;
+
+  /// No description provided for @browserCheckConnection.
+  ///
+  /// In en, this message translates to:
+  /// **'Check Connection'**
+  String get browserCheckConnection;
+
+  /// No description provided for @browserConnectedNoticeOne.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected to {browserName} ({tabCount} open tab).'**
+  String browserConnectedNoticeOne(String browserName, int tabCount);
+
+  /// No description provided for @browserConnectedNoticeMany.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected to {browserName} ({tabCount} open tabs).'**
+  String browserConnectedNoticeMany(String browserName, int tabCount);
+
+  /// No description provided for @browserNotConnectedNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'No connectable browser detected yet. Click Open Connectable Edge/Chrome above, then try Check Connection again.'**
+  String get browserNotConnectedNotice;
+
+  /// No description provided for @browserYourBrowserFallback.
+  ///
+  /// In en, this message translates to:
+  /// **'your browser'**
+  String get browserYourBrowserFallback;
+
+  /// No description provided for @browserMacAccessDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'macOS blocked reading {browserName} profiles (Operation not permitted). Add /Applications/polyglot.app in System Settings → Privacy & Security → Full Disk Access (click \"+\" if not listed), reopen Polyglot, then click Refresh.'**
+  String browserMacAccessDenied(String browserName);
+
+  /// No description provided for @browserGenericAccessDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Permission denied when reading {browserName} profiles.'**
+  String browserGenericAccessDenied(String browserName);
+
+  /// No description provided for @browserOpenFullDiskAccess.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Full Disk Access'**
+  String get browserOpenFullDiskAccess;
+
+  /// No description provided for @browserInstalledNoProfiles.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed, but no user profiles were found.'**
+  String get browserInstalledNoProfiles;
+
+  /// No description provided for @browserBookmarksReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Bookmarks ready'**
+  String get browserBookmarksReady;
+
+  /// No description provided for @browserNoBookmarks.
+  ///
+  /// In en, this message translates to:
+  /// **'No bookmarks'**
+  String get browserNoBookmarks;
+
+  /// No description provided for @browserRecentSitesReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Recent sites ready'**
+  String get browserRecentSitesReady;
+
+  /// No description provided for @browserNoHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'No history'**
+  String get browserNoHistory;
+
+  /// No description provided for @browserImportProfileTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Add bookmarks and recent sites from {profileName} to Polyglot\'s address bar'**
+  String browserImportProfileTooltip(String profileName);
+
+  /// No description provided for @browserNoticeOpenedUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Opened {url} in Polyglot\'s side-panel browser. Sign in there and your private link previews will unlock automatically.'**
+  String browserNoticeOpenedUrl(String url);
+
+  /// No description provided for @browserNoticeOpenFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open the side-panel browser.'**
+  String get browserNoticeOpenFailed;
+
+  /// No description provided for @browserNoticeRefreshedLogins.
+  ///
+  /// In en, this message translates to:
+  /// **'Updated logins for {count} signed-in sites.'**
+  String browserNoticeRefreshedLogins(int count);
+
+  /// No description provided for @browserNoticeNoLoginsFound.
+  ///
+  /// In en, this message translates to:
+  /// **'No signed-in sites found yet — open a site above and sign in first.'**
+  String get browserNoticeNoLoginsFound;
+
+  /// No description provided for @browserNoticeSignedOutAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Signed out of all sites and cleared saved side-panel browser data.'**
+  String get browserNoticeSignedOutAll;
+
+  /// No description provided for @browserNoticeCopiedCmd.
+  ///
+  /// In en, this message translates to:
+  /// **'Copied {description} to your clipboard. Paste and run it in a terminal: {cmd}'**
+  String browserNoticeCopiedCmd(String description, String cmd);
+
+  /// No description provided for @browserNoticeImportedProfile.
+  ///
+  /// In en, this message translates to:
+  /// **'Added {bookmarkCount} bookmarks and {historyCount} recent pages from {browserName} ({profileName}) to your address bar suggestions.'**
+  String browserNoticeImportedProfile(
+    int bookmarkCount,
+    int historyCount,
+    String browserName,
+    String profileName,
+  );
+
+  /// No description provided for @browserNoticeImportFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not import profile data.'**
+  String get browserNoticeImportFailed;
+
+  /// No description provided for @browserTabNewTab.
+  ///
+  /// In en, this message translates to:
+  /// **'New Tab'**
+  String get browserTabNewTab;
+
+  /// No description provided for @browserTabNewTabTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'New tab'**
+  String get browserTabNewTabTooltip;
+
+  /// No description provided for @browserTabBackTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Back'**
+  String get browserTabBackTooltip;
+
+  /// No description provided for @browserTabForwardTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Forward'**
+  String get browserTabForwardTooltip;
+
+  /// No description provided for @browserTabStopLoadingTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop loading'**
+  String get browserTabStopLoadingTooltip;
+
+  /// No description provided for @browserTabReloadTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Reload'**
+  String get browserTabReloadTooltip;
+
+  /// No description provided for @browserTabAddressHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter URL or search…'**
+  String get browserTabAddressHint;
+
+  /// No description provided for @browserTabSignedInTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Signed-in sites ({count}): {domains} — click to refresh logins'**
+  String browserTabSignedInTooltip(int count, String domains);
+
+  /// No description provided for @browserTabPopOutTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Pop out into standalone window'**
+  String get browserTabPopOutTooltip;
+
+  /// No description provided for @browserTabOpenSystemTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Open in system browser'**
+  String get browserTabOpenSystemTooltip;
+
+  /// No description provided for @browserTabUnavailableTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Side-panel browser unavailable'**
+  String get browserTabUnavailableTitle;
+
+  /// No description provided for @browserTabPopOutAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Pop out window ↗'**
+  String get browserTabPopOutAction;
+
+  /// No description provided for @browserTabBrowserSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Browser Settings'**
+  String get browserTabBrowserSettings;
+
+  /// No description provided for @browserTabStartTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Polyglot Docked Browser'**
+  String get browserTabStartTitle;
+
+  /// No description provided for @browserTabStartDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in once here so private link previews load automatically and your AI assistants can read or interact with live pages across tabs.'**
+  String get browserTabStartDesc;
+
+  /// No description provided for @browserTabImportedBookmarks.
+  ///
+  /// In en, this message translates to:
+  /// **'IMPORTED BOOKMARKS ({count})'**
+  String browserTabImportedBookmarks(int count);
+
+  /// No description provided for @browserTabDisabledTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in Browser is disabled'**
+  String get browserTabDisabledTitle;
+
+  /// No description provided for @browserTabDisabledDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable Polyglot Desktop Browser in Settings → Browser to browse and sign in right inside the side panel.'**
+  String get browserTabDisabledDesc;
+
+  /// No description provided for @browserTabOpenBrowserSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Browser Settings'**
+  String get browserTabOpenBrowserSettings;
+
+  /// No description provided for @browserTabStartingStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Starting side-panel browser…'**
+  String get browserTabStartingStatus;
+
+  /// No description provided for @browserTabLoadingPage.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading page…'**
+  String get browserTabLoadingPage;
+
+  /// No description provided for @cuEyebrowDesktopControl.
+  ///
+  /// In en, this message translates to:
+  /// **'DESKTOP CONTROL'**
+  String get cuEyebrowDesktopControl;
+
+  /// No description provided for @cuTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Computer Use'**
+  String get cuTitle;
+
+  /// No description provided for @cuDescOn.
+  ///
+  /// In en, this message translates to:
+  /// **'On — Agents can view your screen, click buttons, type text, and switch windows under the rules below. Start a new chat or reconnect for changes to take effect.'**
+  String get cuDescOn;
+
+  /// No description provided for @cuDescOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off — Agents cannot see your screen or touch your mouse and keyboard. Turn this on to let agents handle desktop tasks for you.'**
+  String get cuDescOff;
+
+  /// No description provided for @cuAllowAgentsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow chat agents to control desktop'**
+  String get cuAllowAgentsTitle;
+
+  /// No description provided for @cuAllowAgentsSubtitleOn.
+  ///
+  /// In en, this message translates to:
+  /// **'On — Agents in new chats receive screen-view, click, scroll, and typing actions.'**
+  String get cuAllowAgentsSubtitleOn;
+
+  /// No description provided for @cuAllowAgentsSubtitleOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off — Chat agents cannot request desktop actions.'**
+  String get cuAllowAgentsSubtitleOff;
+
+  /// No description provided for @cuScopeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Which windows agents can control'**
+  String get cuScopeTitle;
+
+  /// No description provided for @cuScopeSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Decide whether agents only touch regular apps or can also control Administrator windows.'**
+  String get cuScopeSubtitle;
+
+  /// No description provided for @cuScopeNormalApps.
+  ///
+  /// In en, this message translates to:
+  /// **'Normal Apps'**
+  String get cuScopeNormalApps;
+
+  /// No description provided for @cuScopeAdminAppsToo.
+  ///
+  /// In en, this message translates to:
+  /// **'Admin Apps Too'**
+  String get cuScopeAdminAppsToo;
+
+  /// No description provided for @cuScopeWinAdminReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Admin Apps Too — Agents can control both regular apps and Administrator windows (like Task Manager or Admin PowerShell).'**
+  String get cuScopeWinAdminReady;
+
+  /// No description provided for @cuScopeWinAdminMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Admin Apps Too — Lets agents click and type inside Administrator windows after running a one-time Administrator setup below. Regular apps already work immediately.'**
+  String get cuScopeWinAdminMissing;
+
+  /// No description provided for @cuScopeWinNormal.
+  ///
+  /// In en, this message translates to:
+  /// **'Normal Apps — Works right away on browsers, editors, Notepad, and everyday apps. Administrator windows stay protected and cannot be clicked.'**
+  String get cuScopeWinNormal;
+
+  /// No description provided for @cuScopeMacElevated.
+  ///
+  /// In en, this message translates to:
+  /// **'Admin Apps Too — Sign Polyglot.app with a personal Keychain certificate so macOS keeps your Screen Recording and Accessibility approvals after updates.'**
+  String get cuScopeMacElevated;
+
+  /// No description provided for @cuScopeMacNormal.
+  ///
+  /// In en, this message translates to:
+  /// **'Normal Apps — Uses standard macOS Accessibility and Screen Recording permissions from System Settings.'**
+  String get cuScopeMacNormal;
+
+  /// No description provided for @cuAskAgentSetupTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Fills your chat input with a ready-to-send setup prompt — just press Enter'**
+  String get cuAskAgentSetupTooltip;
+
+  /// No description provided for @cuCopyAdminSetupCmd.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Admin Setup Command'**
+  String get cuCopyAdminSetupCmd;
+
+  /// No description provided for @cuHideSetupScript.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide Setup Script'**
+  String get cuHideSetupScript;
+
+  /// No description provided for @cuInspectSetupScript.
+  ///
+  /// In en, this message translates to:
+  /// **'Inspect Setup Script'**
+  String get cuInspectSetupScript;
+
+  /// No description provided for @cuEyebrowMethod.
+  ///
+  /// In en, this message translates to:
+  /// **'CONTROL METHOD'**
+  String get cuEyebrowMethod;
+
+  /// No description provided for @cuMethodTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'How Agents Control Your Screen'**
+  String get cuMethodTitle;
+
+  /// No description provided for @cuMethodDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Pick whether agents control your current desktop directly or work inside a separate virtual desktop.'**
+  String get cuMethodDesc;
+
+  /// No description provided for @cuMethodConnectedBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'{method} · CONNECTED'**
+  String cuMethodConnectedBadge(String method);
+
+  /// No description provided for @cuBackendAutomatic.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic'**
+  String get cuBackendAutomatic;
+
+  /// No description provided for @cuBackendBuiltIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in'**
+  String get cuBackendBuiltIn;
+
+  /// No description provided for @cuInstalledToolsHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed tools on this computer'**
+  String get cuInstalledToolsHeading;
+
+  /// No description provided for @cuCustomToolTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom desktop tool'**
+  String get cuCustomToolTitle;
+
+  /// No description provided for @cuCustomToolDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Polyglot starts this program automatically when an agent needs screen control and stops it when idle.'**
+  String get cuCustomToolDesc;
+
+  /// No description provided for @cuCustomToolCmdHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Program or command (e.g. npx, uvx)'**
+  String get cuCustomToolCmdHint;
+
+  /// No description provided for @cuCustomToolArgsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Options (optional, e.g. -y windows-mcp)'**
+  String get cuCustomToolArgsHint;
+
+  /// No description provided for @cuEyebrowSafety.
+  ///
+  /// In en, this message translates to:
+  /// **'SAFETY'**
+  String get cuEyebrowSafety;
+
+  /// No description provided for @cuSafetyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Stay in Control'**
+  String get cuSafetyTitle;
+
+  /// No description provided for @cuSafetyDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'A glowing border appears around your screen while an agent is acting. You can pause or stop it at any moment.'**
+  String get cuSafetyDesc;
+
+  /// No description provided for @cuBadgeStopped.
+  ///
+  /// In en, this message translates to:
+  /// **'STOPPED'**
+  String get cuBadgeStopped;
+
+  /// No description provided for @cuBadgeReady.
+  ///
+  /// In en, this message translates to:
+  /// **'READY'**
+  String get cuBadgeReady;
+
+  /// No description provided for @cuBadgeActiveNow.
+  ///
+  /// In en, this message translates to:
+  /// **'ACTIVE NOW'**
+  String get cuBadgeActiveNow;
+
+  /// No description provided for @cuBadgePaused.
+  ///
+  /// In en, this message translates to:
+  /// **'PAUSED'**
+  String get cuBadgePaused;
+
+  /// No description provided for @cuInstantStopTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Instant stop shortcut'**
+  String get cuInstantStopTitle;
+
+  /// No description provided for @cuInstantStopDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Press from any app to stop the agent immediately and cancel pending clicks or typing.'**
+  String get cuInstantStopDesc;
+
+  /// No description provided for @cuAskBeforeActionTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Ask me before clicking or typing'**
+  String get cuAskBeforeActionTitle;
+
+  /// No description provided for @cuAskBeforeActionSubtitleOn.
+  ///
+  /// In en, this message translates to:
+  /// **'On — Polyglot asks for your approval before every mouse click, drag, key press, or scroll.'**
+  String get cuAskBeforeActionSubtitleOn;
+
+  /// No description provided for @cuAskBeforeActionSubtitleOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off — Agents can click, scroll, and type continuously without pausing for each step.'**
+  String get cuAskBeforeActionSubtitleOff;
+
+  /// No description provided for @cuPauseOnMouseTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Pause automatically when I move the mouse'**
+  String get cuPauseOnMouseTitle;
+
+  /// No description provided for @cuPauseOnMouseSubtitleOn.
+  ///
+  /// In en, this message translates to:
+  /// **'On — Moving your physical mouse immediately pauses the agent and hands control back to you.'**
+  String get cuPauseOnMouseSubtitleOn;
+
+  /// No description provided for @cuPauseOnMouseSubtitleOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off — Moving your mouse will not interrupt an active agent action.'**
+  String get cuPauseOnMouseSubtitleOff;
+
+  /// No description provided for @cuSafetyPausedText.
+  ///
+  /// In en, this message translates to:
+  /// **'Desktop control is paused. Click Resume when you want agents to act again.'**
+  String get cuSafetyPausedText;
+
+  /// No description provided for @cuSafetyActiveText.
+  ///
+  /// In en, this message translates to:
+  /// **'An agent currently has control of the screen.'**
+  String get cuSafetyActiveText;
+
+  /// No description provided for @cuSafetyIdleText.
+  ///
+  /// In en, this message translates to:
+  /// **'Cut off all desktop actions right away if something unexpected happens.'**
+  String get cuSafetyIdleText;
+
+  /// No description provided for @cuResumeControl.
+  ///
+  /// In en, this message translates to:
+  /// **'Resume Control'**
+  String get cuResumeControl;
+
+  /// No description provided for @cuReleaseControl.
+  ///
+  /// In en, this message translates to:
+  /// **'Release Control'**
+  String get cuReleaseControl;
+
+  /// No description provided for @cuEmergencyStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Emergency Stop'**
+  String get cuEmergencyStop;
+
+  /// No description provided for @cuEyebrowPrivacy.
+  ///
+  /// In en, this message translates to:
+  /// **'PRIVACY'**
+  String get cuEyebrowPrivacy;
+
+  /// No description provided for @cuPrivacyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Apps Agents Can Never Touch'**
+  String get cuPrivacyTitle;
+
+  /// No description provided for @cuPrivacyDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Agents cannot see, click, or type into any app listed below. If one is open in front, desktop actions are blocked automatically.'**
+  String get cuPrivacyDesc;
+
+  /// No description provided for @cuNoProtectedApps.
+  ///
+  /// In en, this message translates to:
+  /// **'No protected apps added yet.'**
+  String get cuNoProtectedApps;
+
+  /// No description provided for @cuAddAppHint.
+  ///
+  /// In en, this message translates to:
+  /// **'App name to protect (e.g. 1Password, Banking)'**
+  String get cuAddAppHint;
+
+  /// No description provided for @cuAddAppButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Add App'**
+  String get cuAddAppButton;
+
+  /// No description provided for @cuEyebrowSystemCheck.
+  ///
+  /// In en, this message translates to:
+  /// **'SYSTEM CHECK'**
+  String get cuEyebrowSystemCheck;
+
+  /// No description provided for @cuSystemCheckTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Permissions & Quick Test'**
+  String get cuSystemCheckTitle;
+
+  /// No description provided for @cuSystemCheckDescInitial.
+  ///
+  /// In en, this message translates to:
+  /// **'Run Quick Test to confirm Polyglot can safely read your open windows without clicking anything.'**
+  String get cuSystemCheckDescInitial;
+
+  /// No description provided for @cuSystemCheckDescReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Your computer is ready for desktop control. Run Quick Test to see which open windows agents can detect.'**
+  String get cuSystemCheckDescReady;
+
+  /// No description provided for @cuSystemCheckDescMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Grant the missing permissions below so agents can see and interact with your desktop.'**
+  String get cuSystemCheckDescMissing;
+
+  /// No description provided for @cuQuickTestButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Quick Test'**
+  String get cuQuickTestButton;
+
+  /// No description provided for @cuQuickTestPassed.
+  ///
+  /// In en, this message translates to:
+  /// **'QUICK TEST PASSED'**
+  String get cuQuickTestPassed;
+
+  /// No description provided for @cuOpenWindowsFound.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} OPEN WINDOWS FOUND'**
+  String cuOpenWindowsFound(int count);
+
+  /// No description provided for @cuAdminWindowTag.
+  ///
+  /// In en, this message translates to:
+  /// **' [Admin]'**
+  String get cuAdminWindowTag;
+
+  /// No description provided for @cuRevealApp.
+  ///
+  /// In en, this message translates to:
+  /// **'Reveal App'**
+  String get cuRevealApp;
+
+  /// No description provided for @cuMacGuidanceStale.
+  ///
+  /// In en, this message translates to:
+  /// **'System Settings still shows polyglot.app switched ON? That toggle is bound to an older build signature after updating/reinstalling. Use \"Reset & Re-open\" above (or remove polyglot.app with \"-\" and re-add with \"+\") to bind the new build.'**
+  String get cuMacGuidanceStale;
+
+  /// No description provided for @cuMacGuidanceAdHoc.
+  ///
+  /// In en, this message translates to:
+  /// **'Already toggled ON in macOS System Settings? Local ad-hoc builds get a new code signature after each reinstall, so an old ON toggle no longer matches. Click \"Reset Stale\" on the row above (or \"-\" then \"+\" in System Settings) to re-bind.'**
+  String get cuMacGuidanceAdHoc;
+
+  /// No description provided for @cuMacGuidanceDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Not seeing polyglot.app in System Settings? Click \"+\" at the bottom of the Accessibility / Screen Recording list, select /Applications/polyglot.app (or drag it in from Finder), and toggle it on. Screen Recording takes effect after quitting and reopening Polyglot.'**
+  String get cuMacGuidanceDefault;
+
+  /// No description provided for @cuSummaryAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic — Uses the best installed tool ({activeName}) and falls back to Built-in controls if none are installed.'**
+  String cuSummaryAuto(String activeName);
+
+  /// No description provided for @cuSummaryBuiltIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in — Works right away with zero extra installs. Great for simple clicks, typing, and window switching.'**
+  String get cuSummaryBuiltIn;
+
+  /// No description provided for @cuSummaryCustom.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom — Delegates clicks, screenshots, and typing to your own desktop automation tool configured below.'**
+  String get cuSummaryCustom;
+
+  /// No description provided for @cuSummaryTerminator.
+  ///
+  /// In en, this message translates to:
+  /// **'Terminator — Fast, accurate control of your live Windows apps by reading real buttons, menus, and text fields.'**
+  String get cuSummaryTerminator;
+
+  /// No description provided for @cuSummaryPeekaboo.
+  ///
+  /// In en, this message translates to:
+  /// **'Peekaboo — Fast, accurate control of your live macOS apps with native screen capture and button detection.'**
+  String get cuSummaryPeekaboo;
+
+  /// No description provided for @cuSummaryCua.
+  ///
+  /// In en, this message translates to:
+  /// **'CUA — Run agents inside a separate virtual desktop (so they don\'t move your mouse) or connect directly to a remote or local CUA desktop.'**
+  String get cuSummaryCua;
+
+  /// No description provided for @cuCuaWhereRuns.
+  ///
+  /// In en, this message translates to:
+  /// **'Where CUA Runs'**
+  String get cuCuaWhereRuns;
+
+  /// No description provided for @cuCuaWhereRunsDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose an isolated virtual desktop or connect directly to a real computer.'**
+  String get cuCuaWhereRunsDesc;
+
+  /// No description provided for @cuCuaSandbox.
+  ///
+  /// In en, this message translates to:
+  /// **'Sandbox'**
+  String get cuCuaSandbox;
+
+  /// No description provided for @cuCuaDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct'**
+  String get cuCuaDirect;
+
+  /// No description provided for @cuCuaSandboxDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Sandbox — Agents work inside a separate container or VM desktop without moving your mouse or interrupting your apps.'**
+  String get cuCuaSandboxDesc;
+
+  /// No description provided for @cuCuaDirectDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct — Controls this computer by default (leave target blank). Run the 1-time local setup command below so CUA can accept desktop actions on this PC.'**
+  String get cuCuaDirectDesc;
+
+  /// No description provided for @cuCuaSandboxHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Sandbox name (e.g. dev)'**
+  String get cuCuaSandboxHint;
+
+  /// No description provided for @cuCuaFindSandboxes.
+  ///
+  /// In en, this message translates to:
+  /// **'Find Sandboxes'**
+  String get cuCuaFindSandboxes;
+
+  /// No description provided for @cuCuaAskCreateSandboxTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Fills your chat input to let your agent create the CUA sandbox — just press Enter'**
+  String get cuCuaAskCreateSandboxTooltip;
+
+  /// No description provided for @cuCuaCopyCreateSandbox.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Command to Create Sandbox'**
+  String get cuCuaCopyCreateSandbox;
+
+  /// No description provided for @cuCuaCreateSandboxDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'create sandbox command'**
+  String get cuCuaCreateSandboxDesc;
+
+  /// No description provided for @cuCuaTargetLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Target computer (optional — leave blank for this PC)'**
+  String get cuCuaTargetLabel;
+
+  /// No description provided for @cuCuaTargetHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave blank for this PC (127.0.0.1:3211), or enter another machine\'s IP:port'**
+  String get cuCuaTargetHint;
+
+  /// No description provided for @cuCuaTokenLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Access token (optional — paste only if CUA setup prints one)'**
+  String get cuCuaTokenLabel;
+
+  /// No description provided for @cuCuaTokenHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste token here if shown (kept private)'**
+  String get cuCuaTokenHint;
+
+  /// No description provided for @cuCuaAskLocalSetupTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Fills your chat input to let your agent run CUA local host setup — just press Enter'**
+  String get cuCuaAskLocalSetupTooltip;
+
+  /// No description provided for @cuCuaCopyLocalSetup.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy 1-Time Local Setup Command'**
+  String get cuCuaCopyLocalSetup;
+
+  /// No description provided for @cuCuaLocalSetupDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'1-time local CUA setup command (paste token above if printed)'**
+  String get cuCuaLocalSetupDesc;
+
+  /// No description provided for @cuCuaFindTargets.
+  ///
+  /// In en, this message translates to:
+  /// **'Find Targets'**
+  String get cuCuaFindTargets;
+
+  /// No description provided for @cuToolStatusReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed and ready to start automatically when needed.'**
+  String get cuToolStatusReady;
+
+  /// No description provided for @cuToolBadgeOnDemand.
+  ///
+  /// In en, this message translates to:
+  /// **'ON DEMAND'**
+  String get cuToolBadgeOnDemand;
+
+  /// No description provided for @cuToolStatusOnDemand.
+  ///
+  /// In en, this message translates to:
+  /// **'Runs automatically when needed. Install locally for faster startup.'**
+  String get cuToolStatusOnDemand;
+
+  /// No description provided for @cuToolBadgeWrongOs.
+  ///
+  /// In en, this message translates to:
+  /// **'NOT FOR THIS OS'**
+  String get cuToolBadgeWrongOs;
+
+  /// No description provided for @cuToolStatusWrongOs.
+  ///
+  /// In en, this message translates to:
+  /// **'Available on another operating system.'**
+  String get cuToolStatusWrongOs;
+
+  /// No description provided for @cuToolBadgeNotInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'NOT INSTALLED'**
+  String get cuToolBadgeNotInstalled;
+
+  /// No description provided for @cuToolStatusNotInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Install once in your terminal, then click Refresh.'**
+  String get cuToolStatusNotInstalled;
+
+  /// No description provided for @cuToolAskAgentTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Pre-fills your chat input so your agent installs {presetName} in one Enter'**
+  String cuToolAskAgentTooltip(String presetName);
+
+  /// No description provided for @cuToolCopyInstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Install'**
+  String get cuToolCopyInstall;
+
+  /// No description provided for @cuToolInstallDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'{presetName} install command'**
+  String cuToolInstallDesc(String presetName);
+
+  /// No description provided for @cuCheckWinUiaTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Read buttons & menus'**
+  String get cuCheckWinUiaTitle;
+
+  /// No description provided for @cuCheckWinUiaGranted.
+  ///
+  /// In en, this message translates to:
+  /// **'Ready — agents can inspect everyday desktop apps without extra popups.'**
+  String get cuCheckWinUiaGranted;
+
+  /// No description provided for @cuCheckWinUiaMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not verify Windows app inspection. Click Re-check after checking PowerShell.'**
+  String get cuCheckWinUiaMissing;
+
+  /// No description provided for @cuCheckWinDpiTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Multi-monitor click accuracy'**
+  String get cuCheckWinDpiTitle;
+
+  /// No description provided for @cuCheckWinDpiDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Ready — click positions stay accurate across different screen scales and monitors.'**
+  String get cuCheckWinDpiDetail;
+
+  /// No description provided for @cuCheckWinCaptureTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Screen view, clicking & typing'**
+  String get cuCheckWinCaptureTitle;
+
+  /// No description provided for @cuCheckWinCaptureDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Ready — works right away on browsers, editors, Notepad, and regular apps.'**
+  String get cuCheckWinCaptureDetail;
+
+  /// No description provided for @cuCheckWinUiAccessTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Administrator apps (optional)'**
+  String get cuCheckWinUiAccessTitle;
+
+  /// No description provided for @cuCheckWinUiAccessGranted.
+  ///
+  /// In en, this message translates to:
+  /// **'Ready — agents can also click and type inside Administrator windows.'**
+  String get cuCheckWinUiAccessGranted;
+
+  /// No description provided for @cuCheckWinUiAccessMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional — only needed if you want agents to control Administrator windows like Task Manager.'**
+  String get cuCheckWinUiAccessMissing;
+
+  /// No description provided for @cuCheckMacSandboxTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Desktop automation access'**
+  String get cuCheckMacSandboxTitle;
+
+  /// No description provided for @cuCheckMacSandboxDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Ready — Polyglot is configured to request macOS screen and app control.'**
+  String get cuCheckMacSandboxDetail;
+
+  /// No description provided for @cuCheckMacAccTitleStale.
+  ///
+  /// In en, this message translates to:
+  /// **'Accessibility permission · Outdated after update'**
+  String get cuCheckMacAccTitleStale;
+
+  /// No description provided for @cuCheckMacAccTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Accessibility permission'**
+  String get cuCheckMacAccTitle;
+
+  /// No description provided for @cuCheckMacAccGranted.
+  ///
+  /// In en, this message translates to:
+  /// **'Granted — agents can read app buttons and send clicks or keystrokes.'**
+  String get cuCheckMacAccGranted;
+
+  /// No description provided for @cuCheckMacAccStale.
+  ///
+  /// In en, this message translates to:
+  /// **'System Settings may still show polyglot.app toggled ON for an older build signature. Click Reset & Re-open to clear the stale entry, then toggle Polyglot back on.'**
+  String get cuCheckMacAccStale;
+
+  /// No description provided for @cuCheckMacAccMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Needed so agents can click buttons and type into macOS apps. Click Open Accessibility to register Polyglot, then enable polyglot.app (or click \"+\" to add it).'**
+  String get cuCheckMacAccMissing;
+
+  /// No description provided for @cuCheckMacScreenTitleStale.
+  ///
+  /// In en, this message translates to:
+  /// **'Screen Recording permission · Outdated after update'**
+  String get cuCheckMacScreenTitleStale;
+
+  /// No description provided for @cuCheckMacScreenTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Screen Recording permission'**
+  String get cuCheckMacScreenTitle;
+
+  /// No description provided for @cuCheckMacScreenGranted.
+  ///
+  /// In en, this message translates to:
+  /// **'Granted — agents can view screenshots of your open windows.'**
+  String get cuCheckMacScreenGranted;
+
+  /// No description provided for @cuCheckMacScreenStale.
+  ///
+  /// In en, this message translates to:
+  /// **'System Settings may still show polyglot.app toggled ON for an older build signature. Click Reset & Re-open to clear the stale entry, enable Polyglot, then reopen Polyglot.'**
+  String get cuCheckMacScreenStale;
+
+  /// No description provided for @cuCheckMacScreenMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Needed so agents can see your screen and open windows. Click Open Screen Recording, enable polyglot.app (or click \"+\" to add it), then reopen Polyglot.'**
+  String get cuCheckMacScreenMissing;
+
+  /// No description provided for @cuCheckMacSigningTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep permissions after updates (optional)'**
+  String get cuCheckMacSigningTitle;
+
+  /// No description provided for @cuCheckMacSigningGranted.
+  ///
+  /// In en, this message translates to:
+  /// **'Ready — your macOS permissions stay active across app updates.'**
+  String get cuCheckMacSigningGranted;
+
+  /// No description provided for @cuCheckMacSigningMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional — sign local builds once so macOS does not ask for permissions again after updates.'**
+  String get cuCheckMacSigningMissing;
+
+  /// No description provided for @cuActionResetReopen.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset & Re-open'**
+  String get cuActionResetReopen;
+
+  /// No description provided for @cuActionOpenAccessibility.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Accessibility'**
+  String get cuActionOpenAccessibility;
+
+  /// No description provided for @cuActionOpenScreenRecording.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Screen Recording'**
+  String get cuActionOpenScreenRecording;
+
+  /// No description provided for @cuActionCopySigningGuide.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Signing Guide'**
+  String get cuActionCopySigningGuide;
+
+  /// No description provided for @cuActionResetStale.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset Stale'**
+  String get cuActionResetStale;
+
+  /// No description provided for @cuCheckAskAgentTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Pre-fills your chat input with a setup prompt — just press Enter'**
+  String get cuCheckAskAgentTooltip;
+
+  /// No description provided for @cuNoticeCuaDirectLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved — CUA Direct will target this computer (127.0.0.1:3211).'**
+  String get cuNoticeCuaDirectLocal;
+
+  /// No description provided for @cuNoticeCuaDirectTarget.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved — CUA Direct will target {target}.'**
+  String cuNoticeCuaDirectTarget(String target);
+
+  /// No description provided for @cuNoticeCuaSandboxSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved CUA Sandbox settings. Agents will use this virtual desktop on the next action.'**
+  String get cuNoticeCuaSandboxSaved;
+
+  /// No description provided for @cuNoticeCustomSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved custom desktop control tool.'**
+  String get cuNoticeCustomSaved;
+
+  /// No description provided for @cuNoticeAdminCmdCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Copied the one-time Administrator setup command. Paste it into an Administrator PowerShell window to enable control of Admin apps.'**
+  String get cuNoticeAdminCmdCopied;
+
+  /// No description provided for @cuNoticeMacSigningCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Copied the macOS personal signing guide to your clipboard.'**
+  String get cuNoticeMacSigningCopied;
+
+  /// No description provided for @cuPermScreenRecording.
+  ///
+  /// In en, this message translates to:
+  /// **'Screen Recording'**
+  String get cuPermScreenRecording;
+
+  /// No description provided for @cuPermAccessibility.
+  ///
+  /// In en, this message translates to:
+  /// **'Accessibility'**
+  String get cuPermAccessibility;
+
+  /// No description provided for @cuNoticeTccClearedReopen.
+  ///
+  /// In en, this message translates to:
+  /// **'Cleared stale {label} entry via tccutil and opened System Settings. Enable polyglot.app, then quit and reopen Polyglot.'**
+  String cuNoticeTccClearedReopen(String label);
+
+  /// No description provided for @cuNoticeTccClearedRecheck.
+  ///
+  /// In en, this message translates to:
+  /// **'Cleared stale {label} entry via tccutil and opened System Settings. Enable polyglot.app, then click Re-check.'**
+  String cuNoticeTccClearedRecheck(String label);
+
+  /// No description provided for @webChipsBehaviorEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'CHIP BEHAVIOR'**
+  String get webChipsBehaviorEyebrow;
+
+  /// No description provided for @webChipsBehaviorTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Structured Website Chips'**
+  String get webChipsBehaviorTitle;
+
+  /// No description provided for @webChipsBehaviorDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn supported links into compact inline chips with zero network latency. Click a chip to expand its full card inline; Ctrl/⌘+Click opens the URL directly.'**
+  String get webChipsBehaviorDesc;
+
+  /// No description provided for @webChipsIconSourceTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Chip icon source'**
+  String get webChipsIconSourceTitle;
+
+  /// No description provided for @webChipsIconSourceDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Use bundled brand SVGs, live favicons, or zero-network monochrome glyphs.'**
+  String get webChipsIconSourceDesc;
+
+  /// No description provided for @webChipsIconPrefLive.
+  ///
+  /// In en, this message translates to:
+  /// **'Live + Bundled'**
+  String get webChipsIconPrefLive;
+
+  /// No description provided for @webChipsIconPrefBundled.
+  ///
+  /// In en, this message translates to:
+  /// **'Bundled SVGs'**
+  String get webChipsIconPrefBundled;
+
+  /// No description provided for @webChipsIconPrefMono.
+  ///
+  /// In en, this message translates to:
+  /// **'Monochrome'**
+  String get webChipsIconPrefMono;
+
+  /// No description provided for @webChipsInlineCardsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Inline expandable preview cards'**
+  String get webChipsInlineCardsTitle;
+
+  /// No description provided for @webChipsInlineCardsSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Clicking any Website Chip smoothly reveals its site-native card directly inside the message without leaving the conversation.'**
+  String get webChipsInlineCardsSubtitle;
+
+  /// No description provided for @webChipsLiveEnrichTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Live authenticated metadata enrichment'**
+  String get webChipsLiveEnrichTitle;
+
+  /// No description provided for @webChipsLiveEnrichSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Uses Polyglot Built-in Browser cookies (and optional local gh CLI) to load live PR status, diff metrics, and rich page summaries.'**
+  String get webChipsLiveEnrichSubtitle;
+
+  /// No description provided for @webChipsSandboxEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'LIVE SANDBOX'**
+  String get webChipsSandboxEyebrow;
+
+  /// No description provided for @webChipsSandboxTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Preview Chip Resolution'**
+  String get webChipsSandboxTitle;
+
+  /// No description provided for @webChipsSandboxDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste any URL or pick a sample below to see which plugin matches and how the chip renders.'**
+  String get webChipsSandboxDesc;
+
+  /// No description provided for @webChipsHideCard.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide Card'**
+  String get webChipsHideCard;
+
+  /// No description provided for @webChipsPreviewCard.
+  ///
+  /// In en, this message translates to:
+  /// **'Preview Card'**
+  String get webChipsPreviewCard;
+
+  /// No description provided for @webChipsPluginBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'PLUGIN: {pluginId}'**
+  String webChipsPluginBadge(String pluginId);
+
+  /// No description provided for @webChipsFallbackFaviconBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'FALLBACK: FAVICON'**
+  String get webChipsFallbackFaviconBadge;
+
+  /// No description provided for @webChipsCustomPluginsEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'CUSTOM PLUGINS ({count})'**
+  String webChipsCustomPluginsEyebrow(int count);
+
+  /// No description provided for @webChipsCustomRulesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom URL Rules'**
+  String get webChipsCustomRulesTitle;
+
+  /// No description provided for @webChipsCustomRulesDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Bind self-hosted GitLab, GitHub, or Jira domains to built-in styles, or add custom regex rules for internal links.'**
+  String get webChipsCustomRulesDesc;
+
+  /// No description provided for @webChipsAddRule.
+  ///
+  /// In en, this message translates to:
+  /// **'Add Rule'**
+  String get webChipsAddRule;
+
+  /// No description provided for @webChipsCustomPattern.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom Pattern'**
+  String get webChipsCustomPattern;
+
+  /// No description provided for @webChipsSelfHostedPreset.
+  ///
+  /// In en, this message translates to:
+  /// **'Self-Hosted Preset'**
+  String get webChipsSelfHostedPreset;
+
+  /// No description provided for @webChipsBuiltInStyle.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in style'**
+  String get webChipsBuiltInStyle;
+
+  /// No description provided for @webChipsHostOrUrlLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Host or URL *'**
+  String get webChipsHostOrUrlLabel;
+
+  /// No description provided for @webChipsSelfHostedApplyNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Applies full {presetName} chips, card theme, quick actions & live API metadata.'**
+  String webChipsSelfHostedApplyNote(String presetName);
+
+  /// No description provided for @webChipsSaveCustomRule.
+  ///
+  /// In en, this message translates to:
+  /// **'Save Custom Rule'**
+  String get webChipsSaveCustomRule;
+
+  /// No description provided for @webChipsInternalDocsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Internal Docs'**
+  String get webChipsInternalDocsHint;
+
+  /// No description provided for @webChipsHostPatternLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Host pattern *'**
+  String get webChipsHostPatternLabel;
+
+  /// No description provided for @webChipsPathRegexLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Path regex (optional)'**
+  String get webChipsPathRegexLabel;
+
+  /// No description provided for @webChipsKindBadgeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Kind badge (optional)'**
+  String get webChipsKindBadgeLabel;
+
+  /// No description provided for @webChipsLabelTemplateLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Label template (tokens: {tokens})'**
+  String webChipsLabelTemplateLabel(String tokens);
+
+  /// No description provided for @webChipsNoCustomRules.
+  ///
+  /// In en, this message translates to:
+  /// **'No custom rules yet. Click Add Rule to map a self-hosted domain or custom URL pattern.'**
+  String get webChipsNoCustomRules;
+
+  /// No description provided for @webChipsBuiltInEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'BUILT-IN PRESETS ({count})'**
+  String webChipsBuiltInEyebrow(int count);
+
+  /// No description provided for @webChipsBuiltInTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Supported Website Plugins'**
+  String get webChipsBuiltInTitle;
+
+  /// No description provided for @webChipsBuiltInDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Filter by category and enable or disable individual site matchers.'**
+  String get webChipsBuiltInDesc;
+
+  /// No description provided for @webChipsAllCount.
+  ///
+  /// In en, this message translates to:
+  /// **'All ({count})'**
+  String webChipsAllCount(int count);
+
+  /// No description provided for @webChipsCatCodeHosting.
+  ///
+  /// In en, this message translates to:
+  /// **'Code Hosting'**
+  String get webChipsCatCodeHosting;
+
+  /// No description provided for @webChipsCatRegistriesDocs.
+  ///
+  /// In en, this message translates to:
+  /// **'Registries & Docs'**
+  String get webChipsCatRegistriesDocs;
+
+  /// No description provided for @webChipsCatResearchQa.
+  ///
+  /// In en, this message translates to:
+  /// **'Research & Q&A'**
+  String get webChipsCatResearchQa;
+
+  /// No description provided for @webChipsCatSocialMedia.
+  ///
+  /// In en, this message translates to:
+  /// **'Social & Media'**
+  String get webChipsCatSocialMedia;
+
+  /// No description provided for @webChipsCatDesignPm.
+  ///
+  /// In en, this message translates to:
+  /// **'Design & PM'**
+  String get webChipsCatDesignPm;
+
+  /// No description provided for @webChipsCatNewsMedia.
+  ///
+  /// In en, this message translates to:
+  /// **'News & Media'**
+  String get webChipsCatNewsMedia;
+
+  /// No description provided for @webChipsCatCustom.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom Rules'**
+  String get webChipsCatCustom;
+
+  /// No description provided for @webChipsYamlEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'YAML PLUGINS ({activeCount}/{totalCount} ACTIVE)'**
+  String webChipsYamlEyebrow(int activeCount, int totalCount);
+
+  /// No description provided for @webChipsYamlTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Hot-Swappable Style Plugins'**
+  String get webChipsYamlTitle;
+
+  /// No description provided for @webChipsYamlDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Write or load .yaml presets to customize per-site pure or gradient colors, link & button bounding, card styling, and custom buttons with zero restart.'**
+  String get webChipsYamlDesc;
+
+  /// No description provided for @webChipsNewYaml.
+  ///
+  /// In en, this message translates to:
+  /// **'New YAML'**
+  String get webChipsNewYaml;
+
+  /// No description provided for @webChipsStarterPresets.
+  ///
+  /// In en, this message translates to:
+  /// **'Starter presets'**
+  String get webChipsStarterPresets;
+
+  /// No description provided for @webChipsImportYaml.
+  ///
+  /// In en, this message translates to:
+  /// **'Import .yaml'**
+  String get webChipsImportYaml;
+
+  /// No description provided for @webChipsImportYamlTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Import one or more .yaml plugin files'**
+  String get webChipsImportYamlTooltip;
+
+  /// No description provided for @webChipsImportSuite.
+  ///
+  /// In en, this message translates to:
+  /// **'Import Suite'**
+  String get webChipsImportSuite;
+
+  /// No description provided for @webChipsImportSuiteTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Batch-import a plugin suite folder (e.g. polyglot-chips/suites/aliyun)'**
+  String get webChipsImportSuiteTooltip;
+
+  /// No description provided for @webChipsReloadDiskTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Reload YAML plugins from disk'**
+  String get webChipsReloadDiskTooltip;
+
+  /// No description provided for @webChipsOpenFolderTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Open plugins folder ({path})'**
+  String webChipsOpenFolderTooltip(String path);
+
+  /// No description provided for @webChipsStarterPresetTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'{summary}\nClick to load or reset {fileName}'**
+  String webChipsStarterPresetTooltip(String summary, String fileName);
+
+  /// No description provided for @webChipsPluginFileNameLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Plugin file name (.yaml)'**
+  String get webChipsPluginFileNameLabel;
+
+  /// No description provided for @webChipsValidYamlBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'VALID YAML'**
+  String get webChipsValidYamlBadge;
+
+  /// No description provided for @webChipsCheckYamlBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'CHECK YAML'**
+  String get webChipsCheckYamlBadge;
+
+  /// No description provided for @webChipsYamlDefinition.
+  ///
+  /// In en, this message translates to:
+  /// **'YAML definition'**
+  String get webChipsYamlDefinition;
+
+  /// No description provided for @webChipsYamlEditorHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Write or paste a YAML Web Chip plugin...'**
+  String get webChipsYamlEditorHint;
+
+  /// No description provided for @webChipsDomainsButtonOne.
+  ///
+  /// In en, this message translates to:
+  /// **'{domains} · {count} button'**
+  String webChipsDomainsButtonOne(String domains, int count);
+
+  /// No description provided for @webChipsDomainsButtonMany.
+  ///
+  /// In en, this message translates to:
+  /// **'{domains} · {count} buttons'**
+  String webChipsDomainsButtonMany(String domains, int count);
+
+  /// No description provided for @webChipsCopyYaml.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy YAML'**
+  String get webChipsCopyYaml;
+
+  /// No description provided for @webChipsSaveHotLoad.
+  ///
+  /// In en, this message translates to:
+  /// **'Save & Hot-Load'**
+  String get webChipsSaveHotLoad;
+
+  /// No description provided for @webChipsNoYamlInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'No YAML plugins installed yet. Pick a starter preset above, click New YAML, or import a plugin suite folder.'**
+  String get webChipsNoYamlInstalled;
+
+  /// No description provided for @webChipsSuiteSummaryOne.
+  ///
+  /// In en, this message translates to:
+  /// **'{suiteCount} suite · {pluginCount} plugins'**
+  String webChipsSuiteSummaryOne(int suiteCount, int pluginCount);
+
+  /// No description provided for @webChipsSuiteSummaryMany.
+  ///
+  /// In en, this message translates to:
+  /// **'{suiteCount} suites · {pluginCount} plugins'**
+  String webChipsSuiteSummaryMany(int suiteCount, int pluginCount);
+
+  /// No description provided for @webChipsPluginsInstalled.
+  ///
+  /// In en, this message translates to:
+  /// **'{pluginCount} plugins installed'**
+  String webChipsPluginsInstalled(int pluginCount);
+
+  /// No description provided for @webChipsDisableAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Disable All'**
+  String get webChipsDisableAll;
+
+  /// No description provided for @webChipsEnableAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable All'**
+  String get webChipsEnableAll;
+
+  /// No description provided for @webChipsActiveCountBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'{activeCount}/{totalCount} ACTIVE'**
+  String webChipsActiveCountBadge(int activeCount, int totalCount);
+
+  /// No description provided for @webChipsCheckSuiteBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'CHECK SUITE'**
+  String get webChipsCheckSuiteBadge;
+
+  /// No description provided for @webChipsDeleteSuiteTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete entire \"{suiteName}\" suite ({totalCount} plugins)'**
+  String webChipsDeleteSuiteTooltip(String suiteName, int totalCount);
+
+  /// No description provided for @webChipsNoMatcher.
+  ///
+  /// In en, this message translates to:
+  /// **'No matcher'**
+  String get webChipsNoMatcher;
+
+  /// No description provided for @webChipsInvalidYamlBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'INVALID YAML'**
+  String get webChipsInvalidYamlBadge;
+
+  /// No description provided for @webChipsButtonBadgeOne.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} BUTTON'**
+  String webChipsButtonBadgeOne(int count);
+
+  /// No description provided for @webChipsButtonBadgeMany.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} BUTTONS'**
+  String webChipsButtonBadgeMany(int count);
+
+  /// No description provided for @webChipsEditYamlTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit YAML plugin'**
+  String get webChipsEditYamlTooltip;
+
+  /// No description provided for @webChipsDeleteYamlTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete YAML plugin'**
+  String get webChipsDeleteYamlTooltip;
+
+  /// No description provided for @webChipsPresetStyleBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'{presetName} STYLE'**
+  String webChipsPresetStyleBadge(String presetName);
+
+  /// No description provided for @webChipsDeleteCustomRuleTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete custom rule'**
+  String get webChipsDeleteCustomRuleTooltip;
+
+  /// No description provided for @webChipsHostBadgeOne.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} HOST'**
+  String webChipsHostBadgeOne(int count);
+
+  /// No description provided for @webChipsHostBadgeMany.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} HOSTS'**
+  String webChipsHostBadgeMany(int count);
+
+  /// No description provided for @webChipsCloseDomainInputTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Close self-hosted domain input'**
+  String get webChipsCloseDomainInputTooltip;
+
+  /// No description provided for @webChipsAddSelfHostedTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Add self-hosted {pluginName} domain'**
+  String webChipsAddSelfHostedTooltip(String pluginName);
+
+  /// No description provided for @webChipsInvalidUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid URL'**
+  String get webChipsInvalidUrl;
+
+  /// No description provided for @webChipsWebsiteFallback.
+  ///
+  /// In en, this message translates to:
+  /// **'Website'**
+  String get webChipsWebsiteFallback;
+
+  /// No description provided for @webChipsCardPreviewTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'{siteName} · Card & Buttons Preview'**
+  String webChipsCardPreviewTitle(String siteName);
+
+  /// No description provided for @webChipsThemeBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'THEME: {themeId}'**
+  String webChipsThemeBadge(String themeId);
+
+  /// No description provided for @webChipsNoticeHotLoaded.
+  ///
+  /// In en, this message translates to:
+  /// **'Hot-loaded \"{name}\" ({fileName}).'**
+  String webChipsNoticeHotLoaded(String name, String fileName);
+
+  /// No description provided for @webChipsNoticeSavedWarnings.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved \"{fileName}\" with parse warnings.'**
+  String webChipsNoticeSavedWarnings(String fileName);
+
+  /// No description provided for @webChipsNoticeStarterLoaded.
+  ///
+  /// In en, this message translates to:
+  /// **'Loaded starter preset \"{name}\".'**
+  String webChipsNoticeStarterLoaded(String name);
+
+  /// No description provided for @webChipsPickerYamlLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'YAML Web Chip Plugins'**
+  String get webChipsPickerYamlLabel;
+
+  /// No description provided for @webChipsNoticeImportedOne.
+  ///
+  /// In en, this message translates to:
+  /// **'Imported & hot-loaded \"{name}\".'**
+  String webChipsNoticeImportedOne(String name);
+
+  /// No description provided for @webChipsNoticeImportedMany.
+  ///
+  /// In en, this message translates to:
+  /// **'Imported & hot-loaded {count} YAML plugins.'**
+  String webChipsNoticeImportedMany(int count);
+
+  /// No description provided for @webChipsPickerSuiteConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Import Plugin Suite'**
+  String get webChipsPickerSuiteConfirm;
+
+  /// No description provided for @webChipsNoticeNoYamlInFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'No .yaml or .yml plugin files found in that folder.'**
+  String get webChipsNoticeNoYamlInFolder;
+
+  /// No description provided for @webChipsNoticeImportedSuite.
+  ///
+  /// In en, this message translates to:
+  /// **'Imported suite \"{suite}\" ({count} plugins hot-loaded).'**
+  String webChipsNoticeImportedSuite(String suite, int count);
+
+  /// No description provided for @webChipsNoticeImportedMultiSuite.
+  ///
+  /// In en, this message translates to:
+  /// **'Imported {pluginCount} YAML plugins across {suiteCount} suites.'**
+  String webChipsNoticeImportedMultiSuite(int pluginCount, int suiteCount);
+
+  /// No description provided for @skillsHubHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'CENTRALIZED SKILLS HUB'**
+  String get skillsHubHeading;
+
+  /// No description provided for @skillsHubRescan.
+  ///
+  /// In en, this message translates to:
+  /// **'Rescan'**
+  String get skillsHubRescan;
+
+  /// No description provided for @skillsHubNewSkill.
+  ///
+  /// In en, this message translates to:
+  /// **'New skill'**
+  String get skillsHubNewSkill;
+
+  /// No description provided for @skillsHubDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Skills from ~/.polyglot/skills, workspace .agents/skills, and enabled provider directories are unified in the slash picker and run cross-provider via Polyglot\'s 3-tier Compat Layer.'**
+  String get skillsHubDesc;
+
+  /// No description provided for @skillsHubSourcesHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'FEDERATED DISCOVERY SOURCES'**
+  String get skillsHubSourcesHeading;
+
+  /// No description provided for @skillsHubFilterHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Filter skills by name, source, or description…'**
+  String get skillsHubFilterHint;
+
+  /// No description provided for @skillsHubClearFilterTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear filter'**
+  String get skillsHubClearFilterTooltip;
+
+  /// No description provided for @skillsHubEmptyNone.
+  ///
+  /// In en, this message translates to:
+  /// **'No skills discovered yet.'**
+  String get skillsHubEmptyNone;
+
+  /// No description provided for @skillsHubEmptyNoMatch.
+  ///
+  /// In en, this message translates to:
+  /// **'No skills match \"{query}\".'**
+  String skillsHubEmptyNoMatch(String query);
+
+  /// No description provided for @skillsHubEmptySubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Create a new skill in ~/.polyglot/skills or enable a federated provider source above.'**
+  String get skillsHubEmptySubtitle;
+
+  /// No description provided for @skillsHubCreateHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'NEW SKILL (SKILL.MD)'**
+  String get skillsHubCreateHeading;
+
+  /// No description provided for @skillsHubScopeGlobal.
+  ///
+  /// In en, this message translates to:
+  /// **'Global Hub'**
+  String get skillsHubScopeGlobal;
+
+  /// No description provided for @skillsHubScopeWorkspace.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace'**
+  String get skillsHubScopeWorkspace;
+
+  /// No description provided for @skillsHubSlugHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Slug (e.g. flutter-perf-audit)'**
+  String get skillsHubSlugHint;
+
+  /// No description provided for @skillsHubShortDescHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Short description shown in `/` picker'**
+  String get skillsHubShortDescHint;
+
+  /// No description provided for @skillsHubInstructionsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Markdown instructions for the agent…'**
+  String get skillsHubInstructionsHint;
+
+  /// No description provided for @skillsHubCreateButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Create SKILL.md'**
+  String get skillsHubCreateButton;
+
+  /// No description provided for @skillsHubInspect.
+  ///
+  /// In en, this message translates to:
+  /// **'Inspect'**
+  String get skillsHubInspect;
+
+  /// No description provided for @skillsHubPromote.
+  ///
+  /// In en, this message translates to:
+  /// **'Promote to Hub'**
+  String get skillsHubPromote;
+
+  /// No description provided for @skillsHubRemoveTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove from {sourceLabel}'**
+  String skillsHubRemoveTooltip(String sourceLabel);
+
+  /// No description provided for @skillsHubUsesMcp.
+  ///
+  /// In en, this message translates to:
+  /// **'Uses MCP: {mcpHints}'**
+  String skillsHubUsesMcp(String mcpHints);
+
+  /// No description provided for @skillsHubErrEmptySlug.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a skill slug (e.g. code-audit).'**
+  String get skillsHubErrEmptySlug;
+
+  /// No description provided for @skillsHubDefaultDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Reusable cross-provider skill'**
+  String get skillsHubDefaultDesc;
+
+  /// No description provided for @skillsHubDefaultInstructions.
+  ///
+  /// In en, this message translates to:
+  /// **'Describe step-by-step instructions for the agent here.'**
+  String get skillsHubDefaultInstructions;
+
+  /// No description provided for @skillsHubNoticeCreated.
+  ///
+  /// In en, this message translates to:
+  /// **'Created /{slug} in {sourceLabel}.'**
+  String skillsHubNoticeCreated(String slug, String sourceLabel);
+
+  /// No description provided for @skillsHubNoticeCreateFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not create skill: {error}'**
+  String skillsHubNoticeCreateFailed(String error);
+
+  /// No description provided for @skillsHubNoticePromoted.
+  ///
+  /// In en, this message translates to:
+  /// **'Promoted /{slug} into ~/.polyglot/skills & ~/.agents/skills.'**
+  String skillsHubNoticePromoted(String slug);
+
+  /// No description provided for @skillsHubNoticeRemoved.
+  ///
+  /// In en, this message translates to:
+  /// **'Removed /{slug} from {sourceLabel}.'**
+  String skillsHubNoticeRemoved(String slug, String sourceLabel);
+
+  /// No description provided for @agyConfigTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure Antigravity (agy)'**
+  String get agyConfigTitle;
+
+  /// No description provided for @agyConfigSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Authentication mode, custom Gemini API endpoint & CLI path'**
+  String get agyConfigSubtitle;
+
+  /// No description provided for @agyConfigAuthModeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Authentication & API Mode'**
+  String get agyConfigAuthModeLabel;
+
+  /// No description provided for @agyConfigGoogleAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Google Account'**
+  String get agyConfigGoogleAccount;
+
+  /// No description provided for @agyConfigCustomApi.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom API Key & Endpoint'**
+  String get agyConfigCustomApi;
+
+  /// No description provided for @agyConfigApiKeyLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Gemini API Key (GEMINI_API_KEY)'**
+  String get agyConfigApiKeyLabel;
+
+  /// No description provided for @agyConfigApiKeyHint.
+  ///
+  /// In en, this message translates to:
+  /// **'AIza... or custom gateway API key'**
+  String get agyConfigApiKeyHint;
+
+  /// No description provided for @agyConfigEndpointLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom Endpoint URL (GOOGLE_GEMINI_BASE_URL, optional)'**
+  String get agyConfigEndpointLabel;
+
+  /// No description provided for @agyConfigCustomApiNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Polyglot launches agy acp with --app-data-dir {appDataDir} (modelProvider: \"gemini\") so your terminal agy Google Account sign-in stays untouched.'**
+  String agyConfigCustomApiNotice(String appDataDir);
+
+  /// No description provided for @agyConfigGoogleAccountNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Uses your local Antigravity CLI Google Account / Keyring session and subscription quota.'**
+  String get agyConfigGoogleAccountNotice;
+
+  /// No description provided for @agyConfigCliOverrideLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'CLI executable override (optional)'**
+  String get agyConfigCliOverrideLabel;
+
+  /// No description provided for @agyConfigCliOverrideHint.
+  ///
+  /// In en, this message translates to:
+  /// **'agy (auto-detected from PATH)'**
+  String get agyConfigCliOverrideHint;
+
+  /// No description provided for @agyConfigErrMissingKey.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a Gemini API key to use custom API mode.'**
+  String get agyConfigErrMissingKey;
+
+  /// No description provided for @agyConfigErrInvalidUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Base URL must be a valid http:// or https:// URL.'**
+  String get agyConfigErrInvalidUrl;
+
+  /// No description provided for @agyConfigConnectedStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected to {agentName} (ACP v{protocolVersion})'**
+  String agyConfigConnectedStatus(String agentName, String protocolVersion);
+
+  /// No description provided for @agyConfigHandshakeFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'ACP handshake failed.'**
+  String get agyConfigHandshakeFailed;
+
+  /// No description provided for @agyConfigTestConnection.
+  ///
+  /// In en, this message translates to:
+  /// **'Test connection'**
+  String get agyConfigTestConnection;
+
+  /// No description provided for @customAgentAddTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Add Custom ACP Agent'**
+  String get customAgentAddTitle;
+
+  /// No description provided for @customAgentConfigureTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure {agentName}'**
+  String customAgentConfigureTitle(String agentName);
+
+  /// No description provided for @customAgentSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect any stdio JSON-RPC 2.0 ACP server'**
+  String get customAgentSubtitle;
+
+  /// No description provided for @customAgentNameHint.
+  ///
+  /// In en, this message translates to:
+  /// **'e.g. Claude Code (ACP)'**
+  String get customAgentNameHint;
+
+  /// No description provided for @customAgentExecutableLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Executable'**
+  String get customAgentExecutableLabel;
+
+  /// No description provided for @customAgentArgumentsLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Arguments'**
+  String get customAgentArgumentsLabel;
+
+  /// No description provided for @customAgentEnvLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Environment variables (optional)'**
+  String get customAgentEnvLabel;
+
+  /// No description provided for @customAgentEnvHint.
+  ///
+  /// In en, this message translates to:
+  /// **'KEY=VALUE (one per line)'**
+  String get customAgentEnvHint;
+
+  /// No description provided for @customAgentHandshakeOk.
+  ///
+  /// In en, this message translates to:
+  /// **'Handshake OK · ACP v{protocolVersion}'**
+  String customAgentHandshakeOk(String protocolVersion);
+
+  /// No description provided for @customAgentHandshakeConfigOptions.
+  ///
+  /// In en, this message translates to:
+  /// **' · {count} configOptions'**
+  String customAgentHandshakeConfigOptions(int count);
+
+  /// No description provided for @customAgentHandshakeFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Handshake failed'**
+  String get customAgentHandshakeFailed;
+
+  /// No description provided for @customAgentTestHandshake.
+  ///
+  /// In en, this message translates to:
+  /// **'Test handshake'**
+  String get customAgentTestHandshake;
+
+  /// No description provided for @customAgentSave.
+  ///
+  /// In en, this message translates to:
+  /// **'Save agent'**
+  String get customAgentSave;
+
+  /// No description provided for @agentAuthTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to {adapterName}'**
+  String agentAuthTitle(String adapterName);
+
+  /// No description provided for @agentAuthSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose an authentication method'**
+  String get agentAuthSubtitle;
+
+  /// No description provided for @agentAuthSignedInWithTier.
+  ///
+  /// In en, this message translates to:
+  /// **'Currently signed in ({tier})'**
+  String agentAuthSignedInWithTier(String tier);
+
+  /// No description provided for @agentAuthSignedIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Currently signed in'**
+  String get agentAuthSignedIn;
+
+  /// No description provided for @agentAuthApiKeyHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Paste API key (or leave blank to use environment variable)'**
+  String get agentAuthApiKeyHint;
+
+  /// No description provided for @agentAuthVerifyingKey.
+  ///
+  /// In en, this message translates to:
+  /// **'Verifying API key…'**
+  String get agentAuthVerifyingKey;
+
+  /// No description provided for @agentAuthOpeningBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Opening your default browser to complete sign-in…'**
+  String get agentAuthOpeningBrowser;
+
+  /// No description provided for @agentAuthFallbackDeviceCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Browser didn’t open? Switch to {methodName} →'**
+  String agentAuthFallbackDeviceCode(String methodName);
+
+  /// No description provided for @agentAuthContinue.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue →'**
+  String get agentAuthContinue;
+
+  /// No description provided for @agentAuthCompleteInBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Complete sign-in in your browser'**
+  String get agentAuthCompleteInBrowser;
+
+  /// No description provided for @agentAuthCopyCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy code'**
+  String get agentAuthCopyCode;
+
+  /// No description provided for @agentAuthOpenInBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Open in browser'**
+  String get agentAuthOpenInBrowser;
+
+  /// No description provided for @agentAuthLinkCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Link copied'**
+  String get agentAuthLinkCopied;
+
+  /// No description provided for @agentAuthCopyLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy link'**
+  String get agentAuthCopyLink;
+
+  /// No description provided for @agentAuthMethodChatGptDeviceName.
+  ///
+  /// In en, this message translates to:
+  /// **'ChatGPT (device code)'**
+  String get agentAuthMethodChatGptDeviceName;
+
+  /// No description provided for @agentAuthMethodChatGptDeviceDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to ChatGPT by opening a verification page and entering a one-time code.'**
+  String get agentAuthMethodChatGptDeviceDesc;
+
+  /// No description provided for @agentAuthMethodGrokBrowserName.
+  ///
+  /// In en, this message translates to:
+  /// **'Grok Subscription (Browser)'**
+  String get agentAuthMethodGrokBrowserName;
+
+  /// No description provided for @agentAuthMethodGrokBrowserDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with your Grok / X account in the browser.'**
+  String get agentAuthMethodGrokBrowserDesc;
+
+  /// No description provided for @agentAuthMethodGrokDeviceName.
+  ///
+  /// In en, this message translates to:
+  /// **'Grok (device code)'**
+  String get agentAuthMethodGrokDeviceName;
+
+  /// No description provided for @agentAuthMethodGrokDeviceDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to Grok by opening a verification page and entering a one-time code.'**
+  String get agentAuthMethodGrokDeviceDesc;
+
+  /// No description provided for @agentAuthMethodChatGptOAuthName.
+  ///
+  /// In en, this message translates to:
+  /// **'ChatGPT Subscription (OAuth)'**
+  String get agentAuthMethodChatGptOAuthName;
+
+  /// No description provided for @agentAuthMethodChatGptOAuthDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with your ChatGPT Plus / Pro account in the browser.'**
+  String get agentAuthMethodChatGptOAuthDesc;
+
+  /// No description provided for @agentAuthMethodOpenAiKeyName.
+  ///
+  /// In en, this message translates to:
+  /// **'OpenAI API Key'**
+  String get agentAuthMethodOpenAiKeyName;
+
+  /// No description provided for @agentAuthMethodOpenAiKeyDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Use a pay-as-you-go OPENAI_API_KEY from your environment or input.'**
+  String get agentAuthMethodOpenAiKeyDesc;
+
+  /// No description provided for @agentAuthMethodGenericName.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with {adapterName}'**
+  String agentAuthMethodGenericName(String adapterName);
+
+  /// No description provided for @agentAuthMethodGenericDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Authenticate via ACP.'**
+  String get agentAuthMethodGenericDesc;
+
+  /// No description provided for @promptQueueCount.
+  ///
+  /// In en, this message translates to:
+  /// **'Queued ({count})'**
+  String promptQueueCount(int count);
+
+  /// No description provided for @promptQueuePausedWithReason.
+  ///
+  /// In en, this message translates to:
+  /// **'Paused · {reason}'**
+  String promptQueuePausedWithReason(String reason);
+
+  /// No description provided for @promptQueuePaused.
+  ///
+  /// In en, this message translates to:
+  /// **'Paused'**
+  String get promptQueuePaused;
+
+  /// No description provided for @promptQueueAutoSendsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-sends after current turn finishes'**
+  String get promptQueueAutoSendsHint;
+
+  /// No description provided for @promptQueueResume.
+  ///
+  /// In en, this message translates to:
+  /// **'Resume queue'**
+  String get promptQueueResume;
+
+  /// No description provided for @promptQueueAttachedOne.
+  ///
+  /// In en, this message translates to:
+  /// **'Attached: {name}'**
+  String promptQueueAttachedOne(String name);
+
+  /// No description provided for @promptQueueAttachedMany.
+  ///
+  /// In en, this message translates to:
+  /// **'Attached context ({count} items)'**
+  String promptQueueAttachedMany(int count);
+
+  /// No description provided for @promptQueueFileCountOne.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} file'**
+  String promptQueueFileCountOne(int count);
+
+  /// No description provided for @promptQueueFileCountMany.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} files'**
+  String promptQueueFileCountMany(int count);
+
+  /// No description provided for @promptQueueMoveUpTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Move up in queue'**
+  String get promptQueueMoveUpTooltip;
+
+  /// No description provided for @promptQueueMoveDownTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Move down in queue'**
+  String get promptQueueMoveDownTooltip;
+
+  /// No description provided for @promptQueueEditTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit in composer'**
+  String get promptQueueEditTooltip;
+
+  /// No description provided for @promptQueueSendNowTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Send now (interrupt & send)'**
+  String get promptQueueSendNowTooltip;
+
+  /// No description provided for @promptQueueRemoveTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove from queue'**
+  String get promptQueueRemoveTooltip;
+
+  /// No description provided for @promptQueueReasonCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn cancelled'**
+  String get promptQueueReasonCancelled;
+
+  /// No description provided for @promptQueueReasonError.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn failed'**
+  String get promptQueueReasonError;
+
+  /// No description provided for @promptQueueReasonPermission.
+  ///
+  /// In en, this message translates to:
+  /// **'Awaiting approval'**
+  String get promptQueueReasonPermission;
+
+  /// No description provided for @promptQueueReasonQuestion.
+  ///
+  /// In en, this message translates to:
+  /// **'Awaiting answer'**
+  String get promptQueueReasonQuestion;
+
+  /// No description provided for @promptQueueReasonRestored.
+  ///
+  /// In en, this message translates to:
+  /// **'Restored'**
+  String get promptQueueReasonRestored;
+
+  /// No description provided for @composerAddContextHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'ADD CONTEXT'**
+  String get composerAddContextHeading;
+
+  /// No description provided for @composerRefFileOrFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Reference file or folder'**
+  String get composerRefFileOrFolder;
+
+  /// No description provided for @composerImagesPickerLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Images'**
+  String get composerImagesPickerLabel;
+
+  /// No description provided for @composerAttachImageConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Attach Image'**
+  String get composerAttachImageConfirm;
+
+  /// No description provided for @composerAttachFileConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Attach File'**
+  String get composerAttachFileConfirm;
+
+  /// No description provided for @composerAttachFolderConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Attach Folder'**
+  String get composerAttachFolderConfirm;
+
+  /// No description provided for @composerNoFolderSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Start a general session without a project folder'**
+  String get composerNoFolderSubtitle;
+
+  /// No description provided for @composerOpenAnotherFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Open another folder…'**
+  String get composerOpenAnotherFolder;
+
+  /// No description provided for @composerDefaultModelDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Default model'**
+  String get composerDefaultModelDesc;
+
+  /// No description provided for @composerNextPromptTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Next prompt'**
+  String get composerNextPromptTag;
+
+  /// No description provided for @composerModelMenuHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'MODEL · {agentName}'**
+  String composerModelMenuHeading(String agentName);
+
+  /// No description provided for @composerModelsAvailable.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} available'**
+  String composerModelsAvailable(int count);
+
+  /// No description provided for @composerEffortMenuHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'REASONING EFFORT · {agentName}'**
+  String composerEffortMenuHeading(String agentName);
+
+  /// No description provided for @composerEffortLevelsCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} levels'**
+  String composerEffortLevelsCount(int count);
+
+  /// No description provided for @composerFastModeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Fast mode'**
+  String get composerFastModeTitle;
+
+  /// No description provided for @composerFastModeSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Lower latency · priority tier'**
+  String get composerFastModeSubtitle;
+
+  /// No description provided for @composerBypassPermissionsDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-approve all edits, commands, and computer use actions without asking.'**
+  String get composerBypassPermissionsDesc;
+
+  /// No description provided for @composerApprovalLevelHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'APPROVAL LEVEL'**
+  String get composerApprovalLevelHeading;
+
+  /// No description provided for @composerWorkflowHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'WORKFLOW'**
+  String get composerWorkflowHeading;
+
+  /// No description provided for @composerPlanWorkflowTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan workflow'**
+  String get composerPlanWorkflowTitle;
+
+  /// No description provided for @composerPlanWorkflowSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Draft a structured plan before applying edits.'**
+  String get composerPlanWorkflowSubtitle;
+
+  /// No description provided for @composerHintPrivateShell.
+  ///
+  /// In en, this message translates to:
+  /// **'Run private local command (hidden from agent)…'**
+  String get composerHintPrivateShell;
+
+  /// No description provided for @composerHintSharedShell.
+  ///
+  /// In en, this message translates to:
+  /// **'Run shell command (output shared with agent on next prompt)…'**
+  String get composerHintSharedShell;
+
+  /// No description provided for @composerHintAwaitingPermission.
+  ///
+  /// In en, this message translates to:
+  /// **'Agent is awaiting permission… (draft & queue next prompt)'**
+  String get composerHintAwaitingPermission;
+
+  /// No description provided for @composerHintHero.
+  ///
+  /// In en, this message translates to:
+  /// **'Describe a feature, inspect a repo, or start a conversation…'**
+  String get composerHintHero;
+
+  /// No description provided for @composerHintDocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Follow up with {agentName}… (/ commands, @ files, ! shell)'**
+  String composerHintDocked(String agentName);
+
+  /// No description provided for @composerHintResponding.
+  ///
+  /// In en, this message translates to:
+  /// **'Agent is responding…'**
+  String get composerHintResponding;
+
+  /// No description provided for @composerSteerActionWord.
+  ///
+  /// In en, this message translates to:
+  /// **'steer'**
+  String get composerSteerActionWord;
+
+  /// No description provided for @composerInterruptActionWord.
+  ///
+  /// In en, this message translates to:
+  /// **'interrupt & send'**
+  String get composerInterruptActionWord;
+
+  /// No description provided for @composerBusyHintSteer.
+  ///
+  /// In en, this message translates to:
+  /// **'Draft follow-up… (Enter to {steerWord} · {modEnter} to queue)'**
+  String composerBusyHintSteer(String steerWord, String modEnter);
+
+  /// No description provided for @composerBusyHintQueue.
+  ///
+  /// In en, this message translates to:
+  /// **'Queue a follow-up… (Enter to queue · {modEnter} to {steerWord})'**
+  String composerBusyHintQueue(String modEnter, String steerWord);
+
+  /// No description provided for @composerFocusModeExpandTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Focus mode — expand & live preview ({shortcut})'**
+  String composerFocusModeExpandTooltip(String shortcut);
+
+  /// No description provided for @composerFocusModeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Focus mode'**
+  String get composerFocusModeLabel;
+
+  /// No description provided for @composerReturnToEditorTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Return to Markdown editor'**
+  String get composerReturnToEditorTooltip;
+
+  /// No description provided for @composerPreviewMarkdownTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Preview formatted Markdown (LaTeX, Mermaid, code)'**
+  String get composerPreviewMarkdownTooltip;
+
+  /// No description provided for @composerNothingToPreview.
+  ///
+  /// In en, this message translates to:
+  /// **'Nothing to preview yet.'**
+  String get composerNothingToPreview;
+
+  /// No description provided for @composerLocalShellPill.
+  ///
+  /// In en, this message translates to:
+  /// **'!! Local shell'**
+  String get composerLocalShellPill;
+
+  /// No description provided for @composerSharedShellPill.
+  ///
+  /// In en, this message translates to:
+  /// **'! Shell'**
+  String get composerSharedShellPill;
+
+  /// No description provided for @composerLocalShellSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Private · hidden from agent'**
+  String get composerLocalShellSubtitle;
+
+  /// No description provided for @composerSharedShellSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Shared with agent on next prompt'**
+  String get composerSharedShellSubtitle;
+
+  /// No description provided for @composerSwitchToSharedShellTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Click to switch to ! (shared with agent)'**
+  String get composerSwitchToSharedShellTooltip;
+
+  /// No description provided for @composerSwitchToLocalShellTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Click to switch to !! (private local-only)'**
+  String get composerSwitchToLocalShellTooltip;
+
+  /// No description provided for @composerExitShellTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Exit shell mode (Esc)'**
+  String get composerExitShellTooltip;
+
+  /// No description provided for @composerExitModeTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Exit {modeLabel} (Esc)'**
+  String composerExitModeTooltip(String modeLabel);
+
+  /// No description provided for @composerModelBusyTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'{agentName} · {display} (changes apply next prompt)'**
+  String composerModelBusyTooltip(String agentName, String display);
+
+  /// No description provided for @composerEffortFastTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'{optName}: {currentLabel} · Fast mode ON'**
+  String composerEffortFastTooltip(String optName, String currentLabel);
+
+  /// No description provided for @composerWorkflowPlanTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Workflow: Plan ({label})'**
+  String composerWorkflowPlanTooltip(String label);
+
+  /// No description provided for @composerApprovalLevelTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Approval level: {label}'**
+  String composerApprovalLevelTooltip(String label);
+
+  /// No description provided for @composerModeWithPlan.
+  ///
+  /// In en, this message translates to:
+  /// **'{label} · Plan'**
+  String composerModeWithPlan(String label);
+
+  /// No description provided for @composerContextTooltipClickable.
+  ///
+  /// In en, this message translates to:
+  /// **'Context: {usedText} / {totalText} ({pct}%) · Click to inspect Usage'**
+  String composerContextTooltipClickable(
+    String usedText,
+    String totalText,
+    String pct,
+  );
+
+  /// No description provided for @composerContextTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Context: {usedText} / {totalText} ({pct}%)'**
+  String composerContextTooltip(String usedText, String totalText, String pct);
+
+  /// No description provided for @composerNoFolderAttachedTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'No folder attached — click to choose a workspace'**
+  String get composerNoFolderAttachedTooltip;
+
+  /// No description provided for @composerRunLocalShellTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Run local command (hidden from agent)'**
+  String get composerRunLocalShellTooltip;
+
+  /// No description provided for @composerRunSharedShellTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Run shell command (shared with agent)'**
+  String get composerRunSharedShellTooltip;
+
+  /// No description provided for @composerSteerButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Steer'**
+  String get composerSteerButton;
+
+  /// No description provided for @composerSendNowButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Send now'**
+  String get composerSendNowButton;
+
+  /// No description provided for @composerSteerTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Steer active turn ({shortcut})'**
+  String composerSteerTooltip(String shortcut);
+
+  /// No description provided for @composerInterruptSendTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Interrupt active turn & send immediately ({shortcut})'**
+  String composerInterruptSendTooltip(String shortcut);
+
+  /// No description provided for @composerQueueButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Queue'**
+  String get composerQueueButton;
+
+  /// No description provided for @composerQueueTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Queue follow-up ({shortcut})'**
+  String composerQueueTooltip(String shortcut);
+
+  /// No description provided for @composerStopTurnTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop active turn'**
+  String get composerStopTurnTooltip;
+
+  /// No description provided for @webChipCopiedUrlTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Copied URL'**
+  String get webChipCopiedUrlTooltip;
+
+  /// No description provided for @webChipCopyUrlTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy URL'**
+  String get webChipCopyUrlTooltip;
+
+  /// No description provided for @webChipRefreshLiveTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh live info'**
+  String get webChipRefreshLiveTooltip;
+
+  /// No description provided for @webChipCollapseCardTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Collapse card'**
+  String get webChipCollapseCardTooltip;
+
+  /// No description provided for @webChipFetchingWithBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Fetching live details with built-in browser session…'**
+  String get webChipFetchingWithBrowser;
+
+  /// No description provided for @webChipFetchingPreview.
+  ///
+  /// In en, this message translates to:
+  /// **'Fetching live preview…'**
+  String get webChipFetchingPreview;
+
+  /// No description provided for @webChipVerifyInBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Complete verification in Built-in Browser.'**
+  String get webChipVerifyInBrowser;
+
+  /// No description provided for @webChipSignInForDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in once in Built-in Browser for live details.'**
+  String get webChipSignInForDetails;
+
+  /// No description provided for @webChipProvenancePublic.
+  ///
+  /// In en, this message translates to:
+  /// **'Public'**
+  String get webChipProvenancePublic;
+
+  /// No description provided for @webChipOpenInBuiltInTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Open in Polyglot Built-in Browser'**
+  String get webChipOpenInBuiltInTooltip;
+
+  /// No description provided for @webChipPipelineStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Pipeline: {status}'**
+  String webChipPipelineStatus(String status);
+
+  /// No description provided for @toolSourceCountOne.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} source'**
+  String toolSourceCountOne(int count);
+
+  /// No description provided for @toolSourceCountMany.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} sources'**
+  String toolSourceCountMany(int count);
+
+  /// No description provided for @toolReviewAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Review ↗'**
+  String get toolReviewAction;
+
+  /// No description provided for @toolCopyOutputTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy output'**
+  String get toolCopyOutputTooltip;
+
+  /// No description provided for @toolErrorOutputBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'ERROR OUTPUT'**
+  String get toolErrorOutputBadge;
+
+  /// No description provided for @toolOutputBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'OUTPUT'**
+  String get toolOutputBadge;
+
+  /// No description provided for @toolScheduleRecurringCron.
+  ///
+  /// In en, this message translates to:
+  /// **'Recurring cron · {timingLabel}'**
+  String toolScheduleRecurringCron(String timingLabel);
+
+  /// No description provided for @toolScheduleOneShotTimer.
+  ///
+  /// In en, this message translates to:
+  /// **'One-shot timer · {timingLabel}'**
+  String toolScheduleOneShotTimer(String timingLabel);
+
+  /// No description provided for @toolCopyWakeupPromptTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy wakeup prompt'**
+  String get toolCopyWakeupPromptTooltip;
+
+  /// No description provided for @toolWakeupPromptBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'WAKEUP PROMPT'**
+  String get toolWakeupPromptBadge;
+
+  /// No description provided for @toolSearchTitleFallback.
+  ///
+  /// In en, this message translates to:
+  /// **'Search'**
+  String get toolSearchTitleFallback;
+
+  /// No description provided for @toolCopyQueryTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy query'**
+  String get toolCopyQueryTooltip;
+
+  /// No description provided for @toolSourcesHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'SOURCES ({count})'**
+  String toolSourcesHeading(int count);
+
+  /// No description provided for @toolKindRead.
+  ///
+  /// In en, this message translates to:
+  /// **'READ'**
+  String get toolKindRead;
+
+  /// No description provided for @toolKindEdit.
+  ///
+  /// In en, this message translates to:
+  /// **'EDIT'**
+  String get toolKindEdit;
+
+  /// No description provided for @toolKindDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'DELETE'**
+  String get toolKindDelete;
+
+  /// No description provided for @toolKindRun.
+  ///
+  /// In en, this message translates to:
+  /// **'RUN'**
+  String get toolKindRun;
+
+  /// No description provided for @toolKindSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'SEARCH'**
+  String get toolKindSearch;
+
+  /// No description provided for @toolKindFetch.
+  ///
+  /// In en, this message translates to:
+  /// **'FETCH'**
+  String get toolKindFetch;
+
+  /// No description provided for @toolKindThink.
+  ///
+  /// In en, this message translates to:
+  /// **'THINK'**
+  String get toolKindThink;
+
+  /// No description provided for @toolSearchMetaMode.
+  ///
+  /// In en, this message translates to:
+  /// **'mode: {mode}'**
+  String toolSearchMetaMode(String mode);
+
+  /// No description provided for @toolSearchMetaDomain.
+  ///
+  /// In en, this message translates to:
+  /// **'domain: {domain}'**
+  String toolSearchMetaDomain(String domain);
+
+  /// No description provided for @toolSearchMetaFrom.
+  ///
+  /// In en, this message translates to:
+  /// **'from {fromDate}'**
+  String toolSearchMetaFrom(String fromDate);
+
+  /// No description provided for @toolSearchMetaTo.
+  ///
+  /// In en, this message translates to:
+  /// **'to {toDate}'**
+  String toolSearchMetaTo(String toDate);
+
+  /// No description provided for @toolSearchMetaLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'limit: {limit}'**
+  String toolSearchMetaLimit(int limit);
+
+  /// No description provided for @toolScheduleBadgeCron.
+  ///
+  /// In en, this message translates to:
+  /// **'CRON'**
+  String get toolScheduleBadgeCron;
+
+  /// No description provided for @toolScheduleBadgeTimer.
+  ///
+  /// In en, this message translates to:
+  /// **'TIMER'**
+  String get toolScheduleBadgeTimer;
+
+  /// No description provided for @toolScheduleFallbackTiming.
+  ///
+  /// In en, this message translates to:
+  /// **'Scheduled'**
+  String get toolScheduleFallbackTiming;
+
+  /// No description provided for @toolSchedulePillDaemon.
+  ///
+  /// In en, this message translates to:
+  /// **'DAEMON'**
+  String get toolSchedulePillDaemon;
+
+  /// No description provided for @toolSchedulePillCancelOnReply.
+  ///
+  /// In en, this message translates to:
+  /// **'CANCEL ON REPLY'**
+  String get toolSchedulePillCancelOnReply;
+
+  /// No description provided for @toolSchedulePillMax.
+  ///
+  /// In en, this message translates to:
+  /// **'MAX {maxIterations}'**
+  String toolSchedulePillMax(int maxIterations);
+
+  /// No description provided for @toolScheduleSummaryCron.
+  ///
+  /// In en, this message translates to:
+  /// **'Cron {timingLabel}'**
+  String toolScheduleSummaryCron(String timingLabel);
+
+  /// No description provided for @toolScheduleSummaryWait.
+  ///
+  /// In en, this message translates to:
+  /// **'Wait {timingLabel}'**
+  String toolScheduleSummaryWait(String timingLabel);
+
+  /// No description provided for @toolScheduleChipCancelMsg.
+  ///
+  /// In en, this message translates to:
+  /// **'cancel on message'**
+  String get toolScheduleChipCancelMsg;
+
+  /// No description provided for @toolScheduleChipCancelCond.
+  ///
+  /// In en, this message translates to:
+  /// **'cancel on {cond}'**
+  String toolScheduleChipCancelCond(String cond);
+
+  /// No description provided for @toolScheduleChipDaemon.
+  ///
+  /// In en, this message translates to:
+  /// **'daemon'**
+  String get toolScheduleChipDaemon;
+
+  /// No description provided for @toolScheduleChipExactTiming.
+  ///
+  /// In en, this message translates to:
+  /// **'exact timing'**
+  String get toolScheduleChipExactTiming;
+
+  /// No description provided for @toolScheduleChipMaxRunsOne.
+  ///
+  /// In en, this message translates to:
+  /// **'max {count} run'**
+  String toolScheduleChipMaxRunsOne(int count);
+
+  /// No description provided for @toolScheduleChipMaxRunsMany.
+  ///
+  /// In en, this message translates to:
+  /// **'max {count} runs'**
+  String toolScheduleChipMaxRunsMany(int count);
+
+  /// No description provided for @transcriptStatIn.
+  ///
+  /// In en, this message translates to:
+  /// **'↑ {count} in'**
+  String transcriptStatIn(String count);
+
+  /// No description provided for @transcriptStatOut.
+  ///
+  /// In en, this message translates to:
+  /// **'↓ {count} out'**
+  String transcriptStatOut(String count);
+
+  /// No description provided for @transcriptStatCached.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} cached'**
+  String transcriptStatCached(String count);
+
+  /// No description provided for @transcriptStatThought.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} thought'**
+  String transcriptStatThought(String count);
+
+  /// No description provided for @transcriptStatTok.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} tok'**
+  String transcriptStatTok(String count);
+
+  /// No description provided for @transcriptQuoteTurnTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Quote & comment on this turn'**
+  String get transcriptQuoteTurnTooltip;
+
+  /// No description provided for @transcriptCopyTurnTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy turn output'**
+  String get transcriptCopyTurnTooltip;
+
+  /// No description provided for @transcriptSourceSessionDeleted.
+  ///
+  /// In en, this message translates to:
+  /// **'(source session deleted)'**
+  String get transcriptSourceSessionDeleted;
+
+  /// No description provided for @transcriptRefSessionDeleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Referenced session was deleted: {displayName}'**
+  String transcriptRefSessionDeleted(String displayName);
+
+  /// No description provided for @transcriptOpenRefSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Open referenced session: {displayName}'**
+  String transcriptOpenRefSession(String displayName);
+
+  /// No description provided for @transcriptImageLightbox.
+  ///
+  /// In en, this message translates to:
+  /// **'Lightbox'**
+  String get transcriptImageLightbox;
+
+  /// No description provided for @transcriptSenderYou.
+  ///
+  /// In en, this message translates to:
+  /// **'You'**
+  String get transcriptSenderYou;
+
+  /// No description provided for @transcriptSteeredBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Steered'**
+  String get transcriptSteeredBadge;
+
+  /// No description provided for @transcriptSkillBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'SKILL · {label}'**
+  String transcriptSkillBadge(String label);
+
+  /// No description provided for @transcriptCompatBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Compat'**
+  String get transcriptCompatBadge;
+
+  /// No description provided for @transcriptGoalBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'GOAL'**
+  String get transcriptGoalBadge;
+
+  /// No description provided for @transcriptCopiedPromptTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Copied prompt'**
+  String get transcriptCopiedPromptTooltip;
+
+  /// No description provided for @transcriptCopyPromptTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy prompt'**
+  String get transcriptCopyPromptTooltip;
+
+  /// No description provided for @transcriptShellRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'Running…'**
+  String get transcriptShellRunning;
+
+  /// No description provided for @transcriptShellExitCode.
+  ///
+  /// In en, this message translates to:
+  /// **'exit {code}'**
+  String transcriptShellExitCode(String code);
+
+  /// No description provided for @transcriptShellLocalOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'!! Local only'**
+  String get transcriptShellLocalOnly;
+
+  /// No description provided for @transcriptShellShared.
+  ///
+  /// In en, this message translates to:
+  /// **'! Shared with agent'**
+  String get transcriptShellShared;
+
+  /// No description provided for @transcriptShellQueued.
+  ///
+  /// In en, this message translates to:
+  /// **'! Queued for agent'**
+  String get transcriptShellQueued;
+
+  /// No description provided for @transcriptShellStopTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop running command'**
+  String get transcriptShellStopTooltip;
+
+  /// No description provided for @transcriptShellQuoteTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Quote command output into composer'**
+  String get transcriptShellQuoteTooltip;
+
+  /// No description provided for @transcriptSwitchedProvider.
+  ///
+  /// In en, this message translates to:
+  /// **'Switched provider'**
+  String get transcriptSwitchedProvider;
+
+  /// No description provided for @transcriptThoughtFor.
+  ///
+  /// In en, this message translates to:
+  /// **'Thought for {seconds}s'**
+  String transcriptThoughtFor(int seconds);
+
+  /// No description provided for @transcriptThinkingSeconds.
+  ///
+  /// In en, this message translates to:
+  /// **'Thinking… ({seconds}s)'**
+  String transcriptThinkingSeconds(int seconds);
+
+  /// No description provided for @transcriptGoalCompleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Goal completed'**
+  String get transcriptGoalCompleted;
+
+  /// No description provided for @transcriptGoalCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Goal cancelled'**
+  String get transcriptGoalCancelled;
+
+  /// No description provided for @transcriptConnectingAgent.
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting to agent…'**
+  String get transcriptConnectingAgent;
+
+  /// No description provided for @transcriptPlanningGoal.
+  ///
+  /// In en, this message translates to:
+  /// **'Planning goal{subSuffix}… ({stop} to stop)'**
+  String transcriptPlanningGoal(String subSuffix, String stop);
+
+  /// No description provided for @transcriptVerifyingGoal.
+  ///
+  /// In en, this message translates to:
+  /// **'Verifying goal completion{subSuffix}… ({stop} to stop)'**
+  String transcriptVerifyingGoal(String subSuffix, String stop);
+
+  /// No description provided for @transcriptRunningGoalStep.
+  ///
+  /// In en, this message translates to:
+  /// **'Running goal ({sub})… ({stop} to stop)'**
+  String transcriptRunningGoalStep(String sub, String stop);
+
+  /// No description provided for @transcriptRunningGoalAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Running goal autonomously… ({stop} to stop)'**
+  String transcriptRunningGoalAuto(String stop);
+
+  /// No description provided for @transcriptStreamingResponse.
+  ///
+  /// In en, this message translates to:
+  /// **'Streaming response… ({stop} to stop)'**
+  String transcriptStreamingResponse(String stop);
+
+  /// No description provided for @transcriptErrAuthRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Authentication required'**
+  String get transcriptErrAuthRequired;
+
+  /// No description provided for @transcriptErrAgentExited.
+  ///
+  /// In en, this message translates to:
+  /// **'Agent exited unexpectedly'**
+  String get transcriptErrAgentExited;
+
+  /// No description provided for @transcriptErrConnection.
+  ///
+  /// In en, this message translates to:
+  /// **'Agent connection error'**
+  String get transcriptErrConnection;
+
+  /// No description provided for @transcriptErrSignIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in…'**
+  String get transcriptErrSignIn;
+
+  /// No description provided for @transcriptErrOpenLog.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Log'**
+  String get transcriptErrOpenLog;
 }
 
 class _AppLocalizationsDelegate

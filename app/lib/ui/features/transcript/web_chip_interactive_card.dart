@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../infra/platform_browser.dart';
+import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
 import '../../../services/built_in_browser_service.dart';
 import '../../../services/web_chip_actions.dart';
@@ -451,7 +452,7 @@ Future<void> showWebChipInteractivePopover(
   return showGeneralDialog<void>(
     context: context,
     barrierDismissible: true,
-    barrierLabel: 'Close website chip card',
+    barrierLabel: context.l10n.commonClose,
     barrierColor: Colors.black.withValues(alpha: 0.14),
     transitionDuration: PolyglotMotion.fast(context),
     pageBuilder: (dialogCtx, _, _) {
@@ -697,6 +698,7 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final appColors = context.colors;
     final isDark = context.isDark;
     final registry = WebChipRegistryScope.of(context);
@@ -797,13 +799,15 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                 color: _copiedActionId == '__url'
                     ? theme.statusOkFg
                     : theme.headerMuted,
-                tooltip: _copiedActionId == '__url' ? 'Copied URL' : 'Copy URL',
+                tooltip: _copiedActionId == '__url'
+                    ? l10n.webChipCopiedUrlTooltip
+                    : l10n.webChipCopyUrlTooltip,
                 onTap: () => _copy('__url', widget.url),
               ),
               _IconAction(
                 icon: Icons.north_east_rounded,
                 color: theme.headerMuted,
-                tooltip: 'Open in system browser',
+                tooltip: l10n.browserTabOpenSystemTooltip,
                 onTap: () {
                   unawaited(PlatformBrowser.openUrl(widget.url));
                   if (!widget.isInlineExpanded) widget.onClose?.call();
@@ -812,7 +816,7 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
               _IconAction(
                 icon: Icons.refresh_rounded,
                 color: theme.headerMuted,
-                tooltip: 'Refresh live info',
+                tooltip: l10n.webChipRefreshLiveTooltip,
                 onTap: () => _load(forceRefresh: true),
               ),
               if (widget.onClose != null)
@@ -821,7 +825,9 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                       ? Icons.keyboard_arrow_up_rounded
                       : PolyglotIcons.close,
                   color: theme.headerMuted,
-                  tooltip: widget.isInlineExpanded ? 'Collapse card' : 'Close',
+                  tooltip: widget.isInlineExpanded
+                      ? l10n.webChipCollapseCardTooltip
+                      : l10n.commonClose,
                   onTap: widget.onClose!,
                 ),
             ],
@@ -859,8 +865,8 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                     const SizedBox(width: 8),
                     Text(
                       hasSession
-                          ? 'Fetching live details with built-in browser session…'
-                          : 'Fetching live preview…',
+                          ? l10n.webChipFetchingWithBrowser
+                          : l10n.webChipFetchingPreview,
                       style: PolyglotTypography.uiLabel(
                         theme.bodyMuted,
                         size: 11.5,
@@ -937,7 +943,7 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                 ],
                 if (info.metrics.isNotEmpty) ...[
                   const SizedBox(height: 9),
-                  _buildMetricsSection(theme, info.metrics),
+                  _buildMetricsSection(l10n, theme, info.metrics),
                 ],
                 if (info.requiresSignIn || info.botChallenge) ...[
                   const SizedBox(height: 9),
@@ -964,8 +970,8 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                         Expanded(
                           child: Text(
                             info.botChallenge
-                                ? 'Complete verification in Built-in Browser.'
-                                : 'Sign in once in Built-in Browser for live details.',
+                                ? l10n.webChipVerifyInBrowser
+                                : l10n.webChipSignInForDetails,
                             style: PolyglotTypography.uiLabel(
                               theme.bodyTitle,
                               size: 11.5,
@@ -974,7 +980,7 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                         ),
                         const SizedBox(width: 8),
                         _ActionChip(
-                          label: 'Sign in',
+                          label: l10n.commonSignIn,
                           icon: Icons.open_in_browser_rounded,
                           primary: true,
                           theme: theme,
@@ -1000,7 +1006,9 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                     const SizedBox(width: 4.5),
                     Text(
                       info.authSourceLabel ??
-                          (info.authenticated ? 'Built-in Browser' : 'Public'),
+                          (info.authenticated
+                              ? l10n.contextPanelBuiltInBrowser
+                              : l10n.webChipProvenancePublic),
                       style: PolyglotTypography.monoBadge(
                         info.authenticated ? theme.statusOkFg : theme.bodyMuted,
                         size: 9.5,
@@ -1036,10 +1044,10 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
               children: [
                 if (!theme.hideOpenButton)
                   _ActionChip(
-                    label: theme.openButtonLabel ?? 'Open',
+                    label: theme.openButtonLabel ?? l10n.commonOpen,
                     tooltip: builtInEnabled
-                        ? 'Open in Polyglot Built-in Browser'
-                        : 'Open in system browser',
+                        ? l10n.webChipOpenInBuiltInTooltip
+                        : l10n.browserTabOpenSystemTooltip,
                     icon: theme.openButtonIcon != null
                         ? _iconForAction(theme.openButtonIcon!)
                         : (builtInEnabled
@@ -1071,7 +1079,9 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                                 final action = siteActions[i];
                                 final isCopied = _copiedActionId == action.id;
                                 return _ActionChip(
-                                  label: isCopied ? 'Copied' : action.label,
+                                  label: isCopied
+                                      ? l10n.commonCopied
+                                      : action.label,
                                   tooltip: action.tooltip,
                                   icon: isCopied
                                       ? PolyglotIcons.check
@@ -1156,12 +1166,17 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
 
   /// Renders metrics using each target website's signature information layout.
   Widget _buildMetricsSection(
+    AppLocalizations l10n,
     WebChipCardTheme theme,
     List<WebChipMetric> metrics,
   ) {
     return switch (theme.metricsLayout) {
       WebChipMetricsLayout.githubDiffBar => _buildGitHubDiffMetrics(theme, metrics),
-      WebChipMetricsLayout.gitlabPipelineBar => _buildGitLabMetrics(theme, metrics),
+      WebChipMetricsLayout.gitlabPipelineBar => _buildGitLabMetrics(
+        l10n,
+        theme,
+        metrics,
+      ),
       WebChipMetricsLayout.packageScoreboard => _buildPackageScoreboard(theme, metrics),
       WebChipMetricsLayout.editorialStrip => _buildEditorialStrip(theme, metrics),
       WebChipMetricsLayout.pills => _buildPillMetrics(theme, metrics),
@@ -1288,6 +1303,7 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
   );
 
   Widget _buildGitLabMetrics(
+    AppLocalizations l10n,
     WebChipCardTheme theme,
     List<WebChipMetric> metrics,
   ) {
@@ -1297,7 +1313,7 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
       children: [
         for (final m in metrics)
           if (m.label.toLowerCase() == 'pipeline')
-            _gitlabPipelinePill(theme, m.value)
+            _gitlabPipelinePill(l10n, theme, m.value)
           else if (m.label.toLowerCase() == 'branch')
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
@@ -1332,7 +1348,11 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
     );
   }
 
-  Widget _gitlabPipelinePill(WebChipCardTheme theme, String status) {
+  Widget _gitlabPipelinePill(
+    AppLocalizations l10n,
+    WebChipCardTheme theme,
+    String status,
+  ) {
     final lower = status.toLowerCase();
     final isPassed = lower == 'passed' || lower == 'success';
     final isFailed = lower == 'failed' || lower == 'canceled';
@@ -1355,7 +1375,7 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
           Icon(icon, size: 11.5, color: color),
           const SizedBox(width: 4),
           Text(
-            'Pipeline: $status',
+            l10n.webChipPipelineStatus(status),
             style: PolyglotTypography.monoBadge(
               color,
               size: 10,

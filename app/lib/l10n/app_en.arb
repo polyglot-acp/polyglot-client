@@ -321,5 +321,2114 @@
         "type": "int"
       }
     }
-  }
+  },
+  "commonAdd": "Add",
+  "commonEdit": "Edit",
+  "commonConfigure": "Configure",
+  "commonPause": "Pause",
+  "commonDiscard": "Discard",
+  "commonSignIn": "Sign in",
+  "commonSignOut": "Sign out",
+  "commonSigningOut": "Signing out…",
+  "commonWaiting": "Waiting…",
+  "commonTesting": "Testing…",
+  "commonScanning": "Scanning…",
+  "commonSearching": "Searching…",
+  "commonImporting": "Importing…",
+  "commonImport": "Import",
+  "commonRecheck": "Re-check",
+  "commonCheckAgain": "Check Again",
+  "commonDisconnect": "Disconnect",
+  "commonAskAgent": "Ask Agent",
+  "commonRemove": "Remove",
+  "commonPin": "Pin",
+  "commonUnpin": "Unpin",
+  "commonRetry": "Retry",
+  "commonReconnect": "Reconnect",
+  "commonPreview": "Preview",
+  "commonSaveChanges": "Save changes",
+  "commonSelectWorkspace": "Select Workspace",
+  "commonSelectFolder": "Select Folder",
+  "commonSelectExecutable": "Select Executable",
+  "commonSelectDefaultWorkspace": "Select Default Workspace",
+  "cmdCatPlugins": "Plugins",
+  "cmdCatSafety": "Safety",
+  "cmdOpenBrowser": "Open Built-in Browser",
+  "cmdOpenWebChipsSettings": "Web Chips: Manage website chip plugins & rules",
+  "cmdOpenBrowserSettings": "Browser: Built-in browser, Edge/Chrome import & CDP auth",
+  "cmdOpenBuiltInBrowser": "Open Polyglot Built-in Browser",
+  "cmdOpenComputerUseSettings": "Computer Use: Guided OS permissions & elevated access wizard",
+  "cmdComputerUseEmergencyStop": "Computer Use: Trigger Emergency Kill-Switch",
+  "cmdResumePromptQueue": "Resume paused prompt queue",
+  "cmdClearPromptQueue": "Clear queued prompts",
+  "tabBrowser": "Browser",
+  "contextPanelViewHeading": "CONTEXT PANEL VIEW",
+  "contextPanelDismissSwitcher": "Dismiss panel view switcher",
+  "contextPanelReviewCountOne": "Review ({count} file)",
+  "@contextPanelReviewCountOne": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "contextPanelReviewCountMany": "Review ({count} files)",
+  "@contextPanelReviewCountMany": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "contextPanelReviewAndPreview": "Review & Preview",
+  "contextPanelPlanProgress": "Plan ({completed}/{total})",
+  "@contextPanelPlanProgress": {
+    "placeholders": {
+      "completed": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "contextPanelChangesCount": "Changes ({count} files)",
+  "@contextPanelChangesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "contextPanelBuiltInBrowser": "Built-in Browser",
+  "contextPanelUsageBadge": "Usage ({badge})",
+  "@contextPanelUsageBadge": {
+    "placeholders": {
+      "badge": {
+        "type": "String"
+      }
+    }
+  },
+  "contextPanelUsageTooltip": "Usage & subscription limits",
+  "sidebarSearchHint": "Search sessions…",
+  "sidebarNoSearchMatches": "No sessions matching \"{query}\".",
+  "@sidebarNoSearchMatches": {
+    "placeholders": {
+      "query": {
+        "type": "String"
+      }
+    }
+  },
+  "sidebarMatchesHeading": "MATCHES ({count})",
+  "@sidebarMatchesHeading": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "sidebarProjectsHeading": "PROJECTS",
+  "sidebarAddProjectTooltip": "Add or create project folder",
+  "sidebarNoProjectsHint": "No folders yet — click + to add or create one",
+  "sidebarNewInWorkspace": "New in {label}",
+  "@sidebarNewInWorkspace": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "sidebarAllWorktreesCount": "All worktrees ({count})…",
+  "@sidebarAllWorktreesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "sidebarRefreshWorktrees": "Refresh worktrees",
+  "sidebarEditProject": "Edit project…",
+  "sidebarRemoveFromProjects": "Remove from Projects",
+  "sidebarWorktreeCountBadge": "{count} wt",
+  "@sidebarWorktreeCountBadge": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "sidebarNewSessionInFolder": "New session in {name}",
+  "@sidebarNewSessionInFolder": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "sidebarFolderActionsTooltip": "Folder actions",
+  "sidebarReferenceInActiveSession": "Reference in active session",
+  "sidebarDeleteThread": "Delete thread",
+  "sidebarDeleteThreadTitle": "Delete thread?",
+  "sidebarDeleteThreadBody": "Permanently delete \"{title}\" and its local transcript history? This cannot be undone.",
+  "@sidebarDeleteThreadBody": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "sidebarStatusApproval": "approval",
+  "sidebarStatusWorking": "working",
+  "sidebarTimeNow": "now",
+  "sidebarTimeMinutes": "{minutes}m",
+  "@sidebarTimeMinutes": {
+    "placeholders": {
+      "minutes": {
+        "type": "int"
+      }
+    }
+  },
+  "sidebarTimeHours": "{hours}h",
+  "@sidebarTimeHours": {
+    "placeholders": {
+      "hours": {
+        "type": "int"
+      }
+    }
+  },
+  "sidebarTimeYesterday": "Yesterday",
+  "sidebarTimeDays": "{days}d",
+  "@sidebarTimeDays": {
+    "placeholders": {
+      "days": {
+        "type": "int"
+      }
+    }
+  },
+  "projectFolderEditTitle": "Edit Project Folder",
+  "projectFolderAddTitle": "Add Project Folder",
+  "projectFolderEditSubtitle": "Update display name or rebind this project to another directory",
+  "projectFolderAddSubtitle": "Bind an existing workspace or create a new directory on disk",
+  "projectFolderPathLabel": "Folder path",
+  "projectFolderDisplayNameLabel": "Display name",
+  "projectFolderDisplayNameOptional": "Display name (optional)",
+  "projectFolderDefaultNameHint": "Defaults to folder name",
+  "projectFolderCreateIfMissingTitle": "Create folder on disk if missing",
+  "projectFolderCreateIfMissingSubtitle": "Creates the directory and any missing parents when saved.",
+  "projectFolderPinTitle": "Pin to top of Projects",
+  "projectFolderPinSubtitle": "Keep this folder pinned above other projects in the sidebar.",
+  "projectFolderRemoveSafeNote": "Removing later never deletes disk files",
+  "projectFolderBadgeGitRepo": "GIT REPO",
+  "projectFolderBadgeExists": "EXISTS",
+  "projectFolderBadgeUsedByOther": "USED BY OTHER PROJECT",
+  "projectFolderBadgeInProjects": "IN PROJECTS",
+  "projectFolderBadgeWorktreeOf": "WORKTREE · {projectName}",
+  "@projectFolderBadgeWorktreeOf": {
+    "placeholders": {
+      "projectName": {
+        "type": "String"
+      }
+    }
+  },
+  "projectFolderBadgeWillCreate": "WILL CREATE",
+  "projectFolderBadgeNotFound": "NOT FOUND",
+  "projectFolderBadgeNotAFolder": "NOT A FOLDER",
+  "projectFolderBadgeUseAbsolute": "USE ABSOLUTE PATH",
+  "projectFolderRelocateAndSave": "Relocate & Save",
+  "projectFolderCreateAndAdd": "Create & Add",
+  "projectFolderLinkWorktree": "Link Worktree",
+  "projectFolderUpdateProject": "Update Project",
+  "projectFolderAddProject": "Add Project",
+  "worktreesDialogTitle": "{projectName} · Worktrees",
+  "@worktreesDialogTitle": {
+    "placeholders": {
+      "projectName": {
+        "type": "String"
+      }
+    }
+  },
+  "worktreesCountOne": "{count} worktree",
+  "@worktreesCountOne": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "worktreesCountMany": "{count} worktrees",
+  "@worktreesCountMany": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "worktreesCountMatching": "{filtered} of {total} matching",
+  "@worktreesCountMatching": {
+    "placeholders": {
+      "filtered": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "worktreesDialogSubtitle": "Pick a worktree to start a new session · {countLabel}",
+  "@worktreesDialogSubtitle": {
+    "placeholders": {
+      "countLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "worktreesSearchHint": "Filter by branch, folder, or path…",
+  "worktreesEmptyNone": "No worktrees discovered for this project.",
+  "worktreesEmptyNoMatch": "No worktrees match \"{query}\".",
+  "@worktreesEmptyNoMatch": {
+    "placeholders": {
+      "query": {
+        "type": "String"
+      }
+    }
+  },
+  "worktreesFooterHint": "↑↓ navigate · Enter new session · Esc close",
+  "worktreesBadgeMain": "MAIN",
+  "worktreesBadgeRoot": "ROOT",
+  "worktreesBadgeDetached": "DETACHED",
+  "settingsNavGroupGeneral": "GENERAL",
+  "settingsNavGroupAgentsTools": "AGENTS & TOOLS",
+  "settingsNavGroupIntegrations": "INTEGRATIONS",
+  "settingsTabNetwork": "Network",
+  "settingsTabNetworkTitle": "Network & Proxy",
+  "settingsTabWebChips": "Web Chips",
+  "settingsTabBrowser": "Browser",
+  "settingsTabComputerUse": "Computer Use",
+  "settingsSubtitleAppearance": "Theme, accent color, language, subtle glow effects, and file icons",
+  "settingsSubtitleAgents": "Built-in ACP providers, custom agent servers, and diagnostics",
+  "settingsSubtitleSkills": "Centralized cross-provider slash skills and federated discovery",
+  "settingsSubtitleShortcuts": "Global Quick-Prompt hotkey and customizable in-app keybindings",
+  "settingsSubtitleWebChips": "Inline progressive-disclosure site cards, icons, and custom URL rules",
+  "settingsSubtitleBrowser": "Built-in desktop browser logins, Edge/Chrome imports, and CDP reuse",
+  "settingsSubtitleComputerUse": "Desktop automation tier, safety kill-switch, permissions, and denylist",
+  "settingsSubtitleUsage": "Live subscription rate-limit windows across connected providers",
+  "settingsSubtitleWorkspace": "Default workspace path, file previews, prompt queue, and binaries",
+  "settingsSubtitleNetwork": "SOCKS5 / HTTP proxy for ACP agents, Built-in Browser toggle, and direct bypass allowlist",
+  "settingsSessionDefaultsEyebrow": "SESSION DEFAULTS · {agentName}",
+  "@settingsSessionDefaultsEyebrow": {
+    "placeholders": {
+      "agentName": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsSessionDefaultsTitle": "Default Approval & Thinking",
+  "settingsSessionDefaultsDesc": "Remembered per agent and automatically applied to new chats, Quick-Prompt, and provider switches.",
+  "settingsDefaultApprovalLabel": "Default approval level",
+  "settingsDefaultThinkingLabel": "Default thinking level",
+  "settingsAgentDefaultOption": "Agent default",
+  "settingsThinkingClampHint": "Models with fewer thinking levels automatically clamp to their closest supported effort.",
+  "settingsModePlan": "Plan",
+  "settingsModeAskBeforeEdits": "Ask before edits",
+  "settingsModeAcceptEdits": "Accept edits",
+  "settingsModeAuto": "Auto",
+  "settingsModeBypassPermissions": "Bypass permissions",
+  "settingsThinkingLow": "Low",
+  "settingsThinkingMedium": "Medium",
+  "settingsThinkingHigh": "High",
+  "settingsThinkingExtra": "Extra",
+  "settingsPromptQueueHeading": "PROMPT QUEUE & INSTANT SEND",
+  "settingsBusyEnterTitle": "While agent is busy, Enter key",
+  "settingsBusyEnterSubtitle": "Ctrl/⌘+Enter automatically triggers the alternate action",
+  "settingsBusyQueuesPrompt": "Queues prompt",
+  "settingsBusyInterruptsSends": "Interrupts & sends",
+  "settingsPersistQueueTitle": "Persist queued prompts across restarts",
+  "settingsPersistQueueSubtitle": "Off keeps queues strictly ephemeral in memory; On restores them paused from SQLite",
+  "settingsQueueEphemeral": "Ephemeral",
+  "settingsQueuePersist": "Persist",
+  "settingsExternalEditorTitle": "External editor",
+  "settingsExternalEditorSubtitle": "Used by the 'Open in {editorLabel}' button in Preview, Review, and Changes",
+  "@settingsExternalEditorSubtitle": {
+    "placeholders": {
+      "editorLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsExternalEditorTooltip": "Choose external editor preset",
+  "settingsCommandBadge": "COMMAND",
+  "settingsExternalEditorOsDefault": "Uses operating system default app",
+  "settingsExternalEditorPresetsHint": "Presets: VS Code · Cursor · Zed · System",
+  "settingsImageThumbnailsTitle": "Image attachment thumbnails & lightbox",
+  "settingsImageThumbnailsSubtitle": "Show compact thumbnails in composer/transcript and open images in centered lightbox",
+  "settingsExecLabel": "{agentName} executable ({command})",
+  "@settingsExecLabel": {
+    "placeholders": {
+      "agentName": {
+        "type": "String"
+      },
+      "command": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsExecAutoDetectHint": "Auto-detect {command} on PATH",
+  "@settingsExecAutoDetectHint": {
+    "placeholders": {
+      "command": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsExecLeaveBlank": "Leave blank to auto-detect",
+  "settingsExecAccount": "Account…",
+  "settingsAgentNotFound": "Not found on PATH",
+  "settingsAgentSignInRequired": "Sign-in required",
+  "settingsAgentDefaultBadge": "DEFAULT",
+  "settingsAgentSetDefault": "Set default",
+  "settingsAgentRemoveCustomTooltip": "Remove custom agent",
+  "settingsDiagnosticsStorageSummary": "polyglot.db ({size}) · {sessions} sessions · {agents} agents · {models} cached models",
+  "@settingsDiagnosticsStorageSummary": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      },
+      "sessions": {
+        "type": "int"
+      },
+      "agents": {
+        "type": "int"
+      },
+      "models": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsDiagnosticsInMemory": "in-memory",
+  "settingsDiagnosticsOpenLogsFolder": "Open logs folder",
+  "settingsDiagnosticsCopied": "Copied diagnostics",
+  "settingsDiagnosticsCopy": "Copy diagnostics",
+  "networkProxyEyebrow": "PROXY",
+  "networkProxyTitle": "Application Proxy",
+  "networkProxyDesc": "Configure a SOCKS5 or HTTP proxy (identical to launching with HTTPS_PROXY / ALL_PROXY). Applies to ACP agent processes and optionally to the Built-in Browser.",
+  "networkEnableProxyTitle": "Enable custom proxy",
+  "networkEnableProxySubtitle": "Injects HTTP_PROXY, HTTPS_PROXY, and ALL_PROXY into spawned ACP agents",
+  "networkProxyHint": "socks5h://127.0.0.1:17890 or http://127.0.0.1:7890",
+  "networkShellEnvDetected": "Shell env detected:",
+  "networkUseShellProxy": "Use {url}",
+  "@networkUseShellProxy": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
+  "networkBrowserEyebrow": "BUILT-IN BROWSER",
+  "networkBrowserTitle": "Browser Proxy & Direct Allowlist",
+  "networkBrowserDesc": "Choose whether Polyglot's side-panel browser uses the proxy above, and list intranet hosts or domains that should always bypass the proxy.",
+  "networkApplyBrowserProxyTitle": "Apply proxy to Built-in Browser",
+  "networkApplyBrowserProxyUsingUrl": "Chromium launches with --proxy-server={url}",
+  "@networkApplyBrowserProxyUsingUrl": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
+  "networkApplyBrowserProxyWhenEnabled": "Uses the proxy URL above when enabled",
+  "networkApplyBrowserProxyDirect": "Built-in Browser connects directly (--no-proxy-server)",
+  "networkBypassTitle": "Direct / No-Proxy Allowlist (Built-in Browser)",
+  "networkBypassDesc": "Hosts, IPs, or wildcards that bypass the proxy (e.g. 192.0.2.10, *.internal.example). Loopback (localhost, 127.0.0.1, ::1) is always bypassed automatically.",
+  "networkBrowserNeedsRestart": "Built-in Browser is running with previous proxy flags. Restart it to apply your changes now.",
+  "networkBrowserRunningNote": "Built-in Browser is running. Restart it anytime to reload proxy flags.",
+  "networkRestartingBrowser": "Restarting…",
+  "networkRestartBrowser": "Restart Browser",
+  "networkNoticeCleared": "Cleared custom proxy URL. Polyglot will inherit your shell environment.",
+  "networkNoticeSaved": "Saved proxy {url}. New ACP agent sessions use it automatically.",
+  "@networkNoticeSaved": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
+  "networkNoticeEnabledEmpty": "Custom proxy enabled — enter a proxy URL below (e.g. socks5h://127.0.0.1:17890).",
+  "networkNoticeEnabled": "Custom proxy enabled ({url}).",
+  "@networkNoticeEnabled": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
+  "networkNoticeDisabled": "Custom proxy disabled. Polyglot will inherit your shell environment.",
+  "networkNoticeBrowserProxyOn": "Built-in Browser will route traffic through the proxy (except bypass allowlist entries).",
+  "networkNoticeBrowserProxyOff": "Built-in Browser will connect directly (--no-proxy-server), bypassing app and shell proxies.",
+  "networkNoticeBypassAdded": "Added {domains} to the Built-in Browser direct bypass allowlist.",
+  "@networkNoticeBypassAdded": {
+    "placeholders": {
+      "domains": {
+        "type": "String"
+      }
+    }
+  },
+  "networkNoticeBrowserRestarted": "Restarted Built-in Browser with the updated proxy configuration.",
+  "networkNoticeBrowserRestartFailed": "Could not restart Built-in Browser.",
+  "browserSettingsEyebrow": "BUILT-IN BROWSER",
+  "browserSettingsTitle": "Polyglot Desktop Browser",
+  "browserSettingsDescOn": "Browse and sign in right inside Polyglot's side panel. Your logins automatically unlock private link previews and AI web tasks.",
+  "browserSettingsDescOff": "Side-panel browser is turned off. Turn this on to browse inside Polyglot and unlock private link previews.",
+  "browserOpenLinksTitle": "Open web links inside Polyglot",
+  "browserOpenLinksSubtitleOn": "Clicking a web link or preview chip opens it inside Polyglot's side panel.",
+  "browserOpenLinksSubtitleOff": "Clicking a web link or preview chip opens it in your default desktop browser.",
+  "browserSignInPrivateSites": "Sign in to private sites",
+  "browserOpenSideBrowser": "Open Side Browser",
+  "browserOpenSideBrowserTooltip": "Opens this page inside Polyglot's side-panel Browser tab",
+  "browserNoChromiumWarning": "No Chromium browser (Chrome or Edge) was detected for the side-panel browser. Install Chrome or Edge to unlock Built-in Browser.",
+  "browserAskAgentInstall": "Ask Agent to Install",
+  "browserAskAgentInstallChromeTooltip": "Pre-fills your chat input so your agent installs Chrome in one Enter",
+  "browserCopyInstallCommand": "Copy Install Command",
+  "browserChromeInstallDesc": "Chrome install command",
+  "browserSignedInSitesCount": "Signed-in sites ({count})",
+  "@browserSignedInSitesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "browserNoSignedInSitesYet": "No signed-in sites yet",
+  "browserAutoSavedBadge": "AUTO-SAVED",
+  "browserSignedInSitesHint": "Open GitHub, Linear, or Notion above and sign in once — Polyglot remembers your login automatically so private link previews load right in chat.",
+  "browserMoreDomainsBadge": "+{count} MORE",
+  "@browserMoreDomainsBadge": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "browserRefreshLogins": "Refresh Logins",
+  "browserRefreshLoginsTooltip": "Checks your open browser now to pick up any fresh sign-ins",
+  "browserSignOutClear": "Sign Out & Clear",
+  "browserSignOutClearTooltip": "Clears all saved logins and browsing data from Polyglot's side browser",
+  "browserAiEyebrow": "AI BROWSING",
+  "browserAiTitle": "Let AI Browse the Web",
+  "browserAiDescOn": "Allow AI assistants in your chats to open web pages, read live content, fill forms, and take screenshots for you.",
+  "browserAiDescOff": "AI assistants cannot open or interact with web pages. Turn this on to allow web tasks in chat.",
+  "browserModeHeading": "Browsing Mode",
+  "browserModeEffectNote": "Takes effect when starting a new chat session.",
+  "browserModeBuiltIn": "Built-in",
+  "browserModePlaywright": "Playwright",
+  "browserModeDevTools": "DevTools",
+  "browserOutcomeBuiltIn": "AI opens and controls Polyglot's side-panel browser directly. Works out of the box with zero setup — great for reading pages, clicking, and typing.",
+  "browserOutcomePlaywrightExternal": "AI controls your linked Edge or Chrome window using Playwright across tabs, keeping all of your existing website logins.",
+  "browserOutcomePlaywrightSide": "AI opens Polyglot's multi-tab side-panel browser automatically and uses Playwright for reliable form-filling, multi-tab workflows, and screenshots.",
+  "browserOutcomeDevToolsAutoChrome": "AI connects directly to your open Chrome window to inspect console logs, network activity, and screenshots — keeping your active logins.",
+  "browserOutcomeDevToolsExternal": "AI inspects your linked Edge or Chrome window with full developer tools, console logs, and network details.",
+  "browserOutcomeDevToolsSide": "AI opens Polyglot's multi-tab side-panel browser automatically with full developer tools — console logs, network activity, and screenshots.",
+  "browserNodeMissingWarning": "Node.js is needed for {modeLabel} mode. Let your agent install it in one Enter, copy the install command, or switch to Built-in.",
+  "@browserNodeMissingWarning": {
+    "placeholders": {
+      "modeLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "browserAskAgentSetup": "Ask Agent to Set Up",
+  "browserAskAgentSetupNodeTooltip": "Pre-fills your chat input so your agent installs Node.js and {modeLabel} in one Enter",
+  "@browserAskAgentSetupNodeTooltip": {
+    "placeholders": {
+      "modeLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "browserNodeInstallDesc": "Node.js install command",
+  "browserAskAgentSetupMode": "Ask Agent to Set Up {modeLabel}",
+  "@browserAskAgentSetupMode": {
+    "placeholders": {
+      "modeLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "browserAskAgentSetupModeTooltip": "Pre-fills your chat input to pre-install & verify {modeLabel} in one Enter",
+  "@browserAskAgentSetupModeTooltip": {
+    "placeholders": {
+      "modeLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "browserCopySetupCommand": "Copy Setup Command",
+  "browserModeSetupDesc": "{modeLabel} setup command",
+  "@browserModeSetupDesc": {
+    "placeholders": {
+      "modeLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "browserConnectOpenChromeTitle": "Connect directly to my open Chrome",
+  "browserConnectOpenChromeSubtitleOn": "AI uses your open Chrome tabs and existing logins without signing in again (Chrome 144+ with remote debugging enabled).",
+  "browserConnectOpenChromeSubtitleOff": "AI uses Polyglot's side-panel browser (or the linked browser below) instead.",
+  "browserDesktopEyebrow": "YOUR DESKTOP BROWSER",
+  "browserDesktopTitle": "Edge & Chrome Integration",
+  "browserDesktopDesc": "Optionally bring your bookmarks into Polyglot's address bar or let Polyglot share logins from an already signed-in Edge or Chrome window.",
+  "browserSuggestBookmarksTitle": "Suggest Edge or Chrome bookmarks in address bar",
+  "browserSuggestBookmarksSubtitleOn": "Imported bookmarks and recent sites appear as autocomplete suggestions. Turning this off removes them immediately.",
+  "browserSuggestBookmarksSubtitleOff": "Polyglot never reads your Edge or Chrome profile unless you turn this on.",
+  "browserBookmarksReadySummary": "{bookmarkCount} {bookmarkWord} and {historyCount} {historyWord} ready from {browserName} ({profileName}).",
+  "@browserBookmarksReadySummary": {
+    "placeholders": {
+      "bookmarkCount": {
+        "type": "int"
+      },
+      "bookmarkWord": {
+        "type": "String"
+      },
+      "historyCount": {
+        "type": "int"
+      },
+      "historyWord": {
+        "type": "String"
+      },
+      "browserName": {
+        "type": "String"
+      },
+      "profileName": {
+        "type": "String"
+      }
+    }
+  },
+  "browserBookmarkWordOne": "bookmark",
+  "browserBookmarkWordMany": "bookmarks",
+  "browserHistoryWordOne": "recent page",
+  "browserHistoryWordMany": "recent pages",
+  "browserBookmarksPrivacyNote": "Only bookmarks and recent page titles are imported — your browser passwords and logins stay private.",
+  "browserNoProfilesFound": "No Microsoft Edge or Google Chrome profiles were found on this computer.",
+  "browserReuseLoginsTitle": "Reuse logins from an open Edge or Chrome window",
+  "browserReuseLoginsSubtitleOn": "Private link previews and AI browsing use the websites you're signed into in that Edge or Chrome window.",
+  "browserReuseLoginsSubtitleOff": "Polyglot uses its own side-panel browser instead of connecting to an external browser.",
+  "browserCdpStep1": "1. Open a connectable browser window (or turn on Remote Debugging in Chrome):",
+  "browserOpenConnectableEdge": "Open Connectable Edge",
+  "browserOpenConnectableEdgeTooltip": "Launches a dedicated Edge window that Polyglot can safely share logins with",
+  "browserOpenConnectableChrome": "Open Connectable Chrome",
+  "browserOpenConnectableChromeTooltip": "Launches a dedicated Chrome window that Polyglot can safely share logins with",
+  "browserCopyChromeSetupLink": "Copy Chrome Setup Link",
+  "browserCopyChromeSetupLinkTooltip": "Copies chrome://inspect/#remote-debugging to paste into Chrome's address bar",
+  "browserCopiedChromeSetupLinkNotice": "Copied setup link — paste it into Chrome's address bar and toggle Remote Debugging on.",
+  "browserCdpStep2": "2. Verify connection:",
+  "browserCheckConnection": "Check Connection",
+  "browserConnectedNoticeOne": "Connected to {browserName} ({tabCount} open tab).",
+  "@browserConnectedNoticeOne": {
+    "placeholders": {
+      "browserName": {
+        "type": "String"
+      },
+      "tabCount": {
+        "type": "int"
+      }
+    }
+  },
+  "browserConnectedNoticeMany": "Connected to {browserName} ({tabCount} open tabs).",
+  "@browserConnectedNoticeMany": {
+    "placeholders": {
+      "browserName": {
+        "type": "String"
+      },
+      "tabCount": {
+        "type": "int"
+      }
+    }
+  },
+  "browserNotConnectedNotice": "No connectable browser detected yet. Click Open Connectable Edge/Chrome above, then try Check Connection again.",
+  "browserYourBrowserFallback": "your browser",
+  "browserMacAccessDenied": "macOS blocked reading {browserName} profiles (Operation not permitted). Add /Applications/polyglot.app in System Settings → Privacy & Security → Full Disk Access (click \"+\" if not listed), reopen Polyglot, then click Refresh.",
+  "@browserMacAccessDenied": {
+    "placeholders": {
+      "browserName": {
+        "type": "String"
+      }
+    }
+  },
+  "browserGenericAccessDenied": "Permission denied when reading {browserName} profiles.",
+  "@browserGenericAccessDenied": {
+    "placeholders": {
+      "browserName": {
+        "type": "String"
+      }
+    }
+  },
+  "browserOpenFullDiskAccess": "Open Full Disk Access",
+  "browserInstalledNoProfiles": "Installed, but no user profiles were found.",
+  "browserBookmarksReady": "Bookmarks ready",
+  "browserNoBookmarks": "No bookmarks",
+  "browserRecentSitesReady": "Recent sites ready",
+  "browserNoHistory": "No history",
+  "browserImportProfileTooltip": "Add bookmarks and recent sites from {profileName} to Polyglot's address bar",
+  "@browserImportProfileTooltip": {
+    "placeholders": {
+      "profileName": {
+        "type": "String"
+      }
+    }
+  },
+  "browserNoticeOpenedUrl": "Opened {url} in Polyglot's side-panel browser. Sign in there and your private link previews will unlock automatically.",
+  "@browserNoticeOpenedUrl": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
+  "browserNoticeOpenFailed": "Could not open the side-panel browser.",
+  "browserNoticeRefreshedLogins": "Updated logins for {count} signed-in sites.",
+  "@browserNoticeRefreshedLogins": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "browserNoticeNoLoginsFound": "No signed-in sites found yet — open a site above and sign in first.",
+  "browserNoticeSignedOutAll": "Signed out of all sites and cleared saved side-panel browser data.",
+  "browserNoticeCopiedCmd": "Copied {description} to your clipboard. Paste and run it in a terminal: {cmd}",
+  "@browserNoticeCopiedCmd": {
+    "placeholders": {
+      "description": {
+        "type": "String"
+      },
+      "cmd": {
+        "type": "String"
+      }
+    }
+  },
+  "browserNoticeImportedProfile": "Added {bookmarkCount} bookmarks and {historyCount} recent pages from {browserName} ({profileName}) to your address bar suggestions.",
+  "@browserNoticeImportedProfile": {
+    "placeholders": {
+      "bookmarkCount": {
+        "type": "int"
+      },
+      "historyCount": {
+        "type": "int"
+      },
+      "browserName": {
+        "type": "String"
+      },
+      "profileName": {
+        "type": "String"
+      }
+    }
+  },
+  "browserNoticeImportFailed": "Could not import profile data.",
+  "browserTabNewTab": "New Tab",
+  "browserTabNewTabTooltip": "New tab",
+  "browserTabBackTooltip": "Back",
+  "browserTabForwardTooltip": "Forward",
+  "browserTabStopLoadingTooltip": "Stop loading",
+  "browserTabReloadTooltip": "Reload",
+  "browserTabAddressHint": "Enter URL or search…",
+  "browserTabSignedInTooltip": "Signed-in sites ({count}): {domains} — click to refresh logins",
+  "@browserTabSignedInTooltip": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "domains": {
+        "type": "String"
+      }
+    }
+  },
+  "browserTabPopOutTooltip": "Pop out into standalone window",
+  "browserTabOpenSystemTooltip": "Open in system browser",
+  "browserTabUnavailableTitle": "Side-panel browser unavailable",
+  "browserTabPopOutAction": "Pop out window ↗",
+  "browserTabBrowserSettings": "Browser Settings",
+  "browserTabStartTitle": "Polyglot Docked Browser",
+  "browserTabStartDesc": "Sign in once here so private link previews load automatically and your AI assistants can read or interact with live pages across tabs.",
+  "browserTabImportedBookmarks": "IMPORTED BOOKMARKS ({count})",
+  "@browserTabImportedBookmarks": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "browserTabDisabledTitle": "Built-in Browser is disabled",
+  "browserTabDisabledDesc": "Enable Polyglot Desktop Browser in Settings → Browser to browse and sign in right inside the side panel.",
+  "browserTabOpenBrowserSettings": "Open Browser Settings",
+  "browserTabStartingStatus": "Starting side-panel browser…",
+  "browserTabLoadingPage": "Loading page…",
+  "cuEyebrowDesktopControl": "DESKTOP CONTROL",
+  "cuTitle": "Computer Use",
+  "cuDescOn": "On — Agents can view your screen, click buttons, type text, and switch windows under the rules below. Start a new chat or reconnect for changes to take effect.",
+  "cuDescOff": "Off — Agents cannot see your screen or touch your mouse and keyboard. Turn this on to let agents handle desktop tasks for you.",
+  "cuAllowAgentsTitle": "Allow chat agents to control desktop",
+  "cuAllowAgentsSubtitleOn": "On — Agents in new chats receive screen-view, click, scroll, and typing actions.",
+  "cuAllowAgentsSubtitleOff": "Off — Chat agents cannot request desktop actions.",
+  "cuScopeTitle": "Which windows agents can control",
+  "cuScopeSubtitle": "Decide whether agents only touch regular apps or can also control Administrator windows.",
+  "cuScopeNormalApps": "Normal Apps",
+  "cuScopeAdminAppsToo": "Admin Apps Too",
+  "cuScopeWinAdminReady": "Admin Apps Too — Agents can control both regular apps and Administrator windows (like Task Manager or Admin PowerShell).",
+  "cuScopeWinAdminMissing": "Admin Apps Too — Lets agents click and type inside Administrator windows after running a one-time Administrator setup below. Regular apps already work immediately.",
+  "cuScopeWinNormal": "Normal Apps — Works right away on browsers, editors, Notepad, and everyday apps. Administrator windows stay protected and cannot be clicked.",
+  "cuScopeMacElevated": "Admin Apps Too — Sign Polyglot.app with a personal Keychain certificate so macOS keeps your Screen Recording and Accessibility approvals after updates.",
+  "cuScopeMacNormal": "Normal Apps — Uses standard macOS Accessibility and Screen Recording permissions from System Settings.",
+  "cuAskAgentSetupTooltip": "Fills your chat input with a ready-to-send setup prompt — just press Enter",
+  "cuCopyAdminSetupCmd": "Copy Admin Setup Command",
+  "cuHideSetupScript": "Hide Setup Script",
+  "cuInspectSetupScript": "Inspect Setup Script",
+  "cuEyebrowMethod": "CONTROL METHOD",
+  "cuMethodTitle": "How Agents Control Your Screen",
+  "cuMethodDesc": "Pick whether agents control your current desktop directly or work inside a separate virtual desktop.",
+  "cuMethodConnectedBadge": "{method} · CONNECTED",
+  "@cuMethodConnectedBadge": {
+    "placeholders": {
+      "method": {
+        "type": "String"
+      }
+    }
+  },
+  "cuBackendAutomatic": "Automatic",
+  "cuBackendBuiltIn": "Built-in",
+  "cuInstalledToolsHeading": "Installed tools on this computer",
+  "cuCustomToolTitle": "Custom desktop tool",
+  "cuCustomToolDesc": "Polyglot starts this program automatically when an agent needs screen control and stops it when idle.",
+  "cuCustomToolCmdHint": "Program or command (e.g. npx, uvx)",
+  "cuCustomToolArgsHint": "Options (optional, e.g. -y windows-mcp)",
+  "cuEyebrowSafety": "SAFETY",
+  "cuSafetyTitle": "Stay in Control",
+  "cuSafetyDesc": "A glowing border appears around your screen while an agent is acting. You can pause or stop it at any moment.",
+  "cuBadgeStopped": "STOPPED",
+  "cuBadgeReady": "READY",
+  "cuBadgeActiveNow": "ACTIVE NOW",
+  "cuBadgePaused": "PAUSED",
+  "cuInstantStopTitle": "Instant stop shortcut",
+  "cuInstantStopDesc": "Press from any app to stop the agent immediately and cancel pending clicks or typing.",
+  "cuAskBeforeActionTitle": "Ask me before clicking or typing",
+  "cuAskBeforeActionSubtitleOn": "On — Polyglot asks for your approval before every mouse click, drag, key press, or scroll.",
+  "cuAskBeforeActionSubtitleOff": "Off — Agents can click, scroll, and type continuously without pausing for each step.",
+  "cuPauseOnMouseTitle": "Pause automatically when I move the mouse",
+  "cuPauseOnMouseSubtitleOn": "On — Moving your physical mouse immediately pauses the agent and hands control back to you.",
+  "cuPauseOnMouseSubtitleOff": "Off — Moving your mouse will not interrupt an active agent action.",
+  "cuSafetyPausedText": "Desktop control is paused. Click Resume when you want agents to act again.",
+  "cuSafetyActiveText": "An agent currently has control of the screen.",
+  "cuSafetyIdleText": "Cut off all desktop actions right away if something unexpected happens.",
+  "cuResumeControl": "Resume Control",
+  "cuReleaseControl": "Release Control",
+  "cuEmergencyStop": "Emergency Stop",
+  "cuEyebrowPrivacy": "PRIVACY",
+  "cuPrivacyTitle": "Apps Agents Can Never Touch",
+  "cuPrivacyDesc": "Agents cannot see, click, or type into any app listed below. If one is open in front, desktop actions are blocked automatically.",
+  "cuNoProtectedApps": "No protected apps added yet.",
+  "cuAddAppHint": "App name to protect (e.g. 1Password, Banking)",
+  "cuAddAppButton": "Add App",
+  "cuEyebrowSystemCheck": "SYSTEM CHECK",
+  "cuSystemCheckTitle": "Permissions & Quick Test",
+  "cuSystemCheckDescInitial": "Run Quick Test to confirm Polyglot can safely read your open windows without clicking anything.",
+  "cuSystemCheckDescReady": "Your computer is ready for desktop control. Run Quick Test to see which open windows agents can detect.",
+  "cuSystemCheckDescMissing": "Grant the missing permissions below so agents can see and interact with your desktop.",
+  "cuQuickTestButton": "Quick Test",
+  "cuQuickTestPassed": "QUICK TEST PASSED",
+  "cuOpenWindowsFound": "{count} OPEN WINDOWS FOUND",
+  "@cuOpenWindowsFound": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "cuAdminWindowTag": " [Admin]",
+  "cuRevealApp": "Reveal App",
+  "cuMacGuidanceStale": "System Settings still shows polyglot.app switched ON? That toggle is bound to an older build signature after updating/reinstalling. Use \"Reset & Re-open\" above (or remove polyglot.app with \"-\" and re-add with \"+\") to bind the new build.",
+  "cuMacGuidanceAdHoc": "Already toggled ON in macOS System Settings? Local ad-hoc builds get a new code signature after each reinstall, so an old ON toggle no longer matches. Click \"Reset Stale\" on the row above (or \"-\" then \"+\" in System Settings) to re-bind.",
+  "cuMacGuidanceDefault": "Not seeing polyglot.app in System Settings? Click \"+\" at the bottom of the Accessibility / Screen Recording list, select /Applications/polyglot.app (or drag it in from Finder), and toggle it on. Screen Recording takes effect after quitting and reopening Polyglot.",
+  "cuSummaryAuto": "Automatic — Uses the best installed tool ({activeName}) and falls back to Built-in controls if none are installed.",
+  "@cuSummaryAuto": {
+    "placeholders": {
+      "activeName": {
+        "type": "String"
+      }
+    }
+  },
+  "cuSummaryBuiltIn": "Built-in — Works right away with zero extra installs. Great for simple clicks, typing, and window switching.",
+  "cuSummaryCustom": "Custom — Delegates clicks, screenshots, and typing to your own desktop automation tool configured below.",
+  "cuSummaryTerminator": "Terminator — Fast, accurate control of your live Windows apps by reading real buttons, menus, and text fields.",
+  "cuSummaryPeekaboo": "Peekaboo — Fast, accurate control of your live macOS apps with native screen capture and button detection.",
+  "cuSummaryCua": "CUA — Run agents inside a separate virtual desktop (so they don't move your mouse) or connect directly to a remote or local CUA desktop.",
+  "cuCuaWhereRuns": "Where CUA Runs",
+  "cuCuaWhereRunsDesc": "Choose an isolated virtual desktop or connect directly to a real computer.",
+  "cuCuaSandbox": "Sandbox",
+  "cuCuaDirect": "Direct",
+  "cuCuaSandboxDesc": "Sandbox — Agents work inside a separate container or VM desktop without moving your mouse or interrupting your apps.",
+  "cuCuaDirectDesc": "Direct — Controls this computer by default (leave target blank). Run the 1-time local setup command below so CUA can accept desktop actions on this PC.",
+  "cuCuaSandboxHint": "Sandbox name (e.g. dev)",
+  "cuCuaFindSandboxes": "Find Sandboxes",
+  "cuCuaAskCreateSandboxTooltip": "Fills your chat input to let your agent create the CUA sandbox — just press Enter",
+  "cuCuaCopyCreateSandbox": "Copy Command to Create Sandbox",
+  "cuCuaCreateSandboxDesc": "create sandbox command",
+  "cuCuaTargetLabel": "Target computer (optional — leave blank for this PC)",
+  "cuCuaTargetHint": "Leave blank for this PC (127.0.0.1:3211), or enter another machine's IP:port",
+  "cuCuaTokenLabel": "Access token (optional — paste only if CUA setup prints one)",
+  "cuCuaTokenHint": "Paste token here if shown (kept private)",
+  "cuCuaAskLocalSetupTooltip": "Fills your chat input to let your agent run CUA local host setup — just press Enter",
+  "cuCuaCopyLocalSetup": "Copy 1-Time Local Setup Command",
+  "cuCuaLocalSetupDesc": "1-time local CUA setup command (paste token above if printed)",
+  "cuCuaFindTargets": "Find Targets",
+  "cuToolStatusReady": "Installed and ready to start automatically when needed.",
+  "cuToolBadgeOnDemand": "ON DEMAND",
+  "cuToolStatusOnDemand": "Runs automatically when needed. Install locally for faster startup.",
+  "cuToolBadgeWrongOs": "NOT FOR THIS OS",
+  "cuToolStatusWrongOs": "Available on another operating system.",
+  "cuToolBadgeNotInstalled": "NOT INSTALLED",
+  "cuToolStatusNotInstalled": "Install once in your terminal, then click Refresh.",
+  "cuToolAskAgentTooltip": "Pre-fills your chat input so your agent installs {presetName} in one Enter",
+  "@cuToolAskAgentTooltip": {
+    "placeholders": {
+      "presetName": {
+        "type": "String"
+      }
+    }
+  },
+  "cuToolCopyInstall": "Copy Install",
+  "cuToolInstallDesc": "{presetName} install command",
+  "@cuToolInstallDesc": {
+    "placeholders": {
+      "presetName": {
+        "type": "String"
+      }
+    }
+  },
+  "cuCheckWinUiaTitle": "Read buttons & menus",
+  "cuCheckWinUiaGranted": "Ready — agents can inspect everyday desktop apps without extra popups.",
+  "cuCheckWinUiaMissing": "Could not verify Windows app inspection. Click Re-check after checking PowerShell.",
+  "cuCheckWinDpiTitle": "Multi-monitor click accuracy",
+  "cuCheckWinDpiDetail": "Ready — click positions stay accurate across different screen scales and monitors.",
+  "cuCheckWinCaptureTitle": "Screen view, clicking & typing",
+  "cuCheckWinCaptureDetail": "Ready — works right away on browsers, editors, Notepad, and regular apps.",
+  "cuCheckWinUiAccessTitle": "Administrator apps (optional)",
+  "cuCheckWinUiAccessGranted": "Ready — agents can also click and type inside Administrator windows.",
+  "cuCheckWinUiAccessMissing": "Optional — only needed if you want agents to control Administrator windows like Task Manager.",
+  "cuCheckMacSandboxTitle": "Desktop automation access",
+  "cuCheckMacSandboxDetail": "Ready — Polyglot is configured to request macOS screen and app control.",
+  "cuCheckMacAccTitleStale": "Accessibility permission · Outdated after update",
+  "cuCheckMacAccTitle": "Accessibility permission",
+  "cuCheckMacAccGranted": "Granted — agents can read app buttons and send clicks or keystrokes.",
+  "cuCheckMacAccStale": "System Settings may still show polyglot.app toggled ON for an older build signature. Click Reset & Re-open to clear the stale entry, then toggle Polyglot back on.",
+  "cuCheckMacAccMissing": "Needed so agents can click buttons and type into macOS apps. Click Open Accessibility to register Polyglot, then enable polyglot.app (or click \"+\" to add it).",
+  "cuCheckMacScreenTitleStale": "Screen Recording permission · Outdated after update",
+  "cuCheckMacScreenTitle": "Screen Recording permission",
+  "cuCheckMacScreenGranted": "Granted — agents can view screenshots of your open windows.",
+  "cuCheckMacScreenStale": "System Settings may still show polyglot.app toggled ON for an older build signature. Click Reset & Re-open to clear the stale entry, enable Polyglot, then reopen Polyglot.",
+  "cuCheckMacScreenMissing": "Needed so agents can see your screen and open windows. Click Open Screen Recording, enable polyglot.app (or click \"+\" to add it), then reopen Polyglot.",
+  "cuCheckMacSigningTitle": "Keep permissions after updates (optional)",
+  "cuCheckMacSigningGranted": "Ready — your macOS permissions stay active across app updates.",
+  "cuCheckMacSigningMissing": "Optional — sign local builds once so macOS does not ask for permissions again after updates.",
+  "cuActionResetReopen": "Reset & Re-open",
+  "cuActionOpenAccessibility": "Open Accessibility",
+  "cuActionOpenScreenRecording": "Open Screen Recording",
+  "cuActionCopySigningGuide": "Copy Signing Guide",
+  "cuActionResetStale": "Reset Stale",
+  "cuCheckAskAgentTooltip": "Pre-fills your chat input with a setup prompt — just press Enter",
+  "cuNoticeCuaDirectLocal": "Saved — CUA Direct will target this computer (127.0.0.1:3211).",
+  "cuNoticeCuaDirectTarget": "Saved — CUA Direct will target {target}.",
+  "@cuNoticeCuaDirectTarget": {
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "cuNoticeCuaSandboxSaved": "Saved CUA Sandbox settings. Agents will use this virtual desktop on the next action.",
+  "cuNoticeCustomSaved": "Saved custom desktop control tool.",
+  "cuNoticeAdminCmdCopied": "Copied the one-time Administrator setup command. Paste it into an Administrator PowerShell window to enable control of Admin apps.",
+  "cuNoticeMacSigningCopied": "Copied the macOS personal signing guide to your clipboard.",
+  "cuPermScreenRecording": "Screen Recording",
+  "cuPermAccessibility": "Accessibility",
+  "cuNoticeTccClearedReopen": "Cleared stale {label} entry via tccutil and opened System Settings. Enable polyglot.app, then quit and reopen Polyglot.",
+  "@cuNoticeTccClearedReopen": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "cuNoticeTccClearedRecheck": "Cleared stale {label} entry via tccutil and opened System Settings. Enable polyglot.app, then click Re-check.",
+  "@cuNoticeTccClearedRecheck": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "webChipsBehaviorEyebrow": "CHIP BEHAVIOR",
+  "webChipsBehaviorTitle": "Structured Website Chips",
+  "webChipsBehaviorDesc": "Turn supported links into compact inline chips with zero network latency. Click a chip to expand its full card inline; Ctrl/⌘+Click opens the URL directly.",
+  "webChipsIconSourceTitle": "Chip icon source",
+  "webChipsIconSourceDesc": "Use bundled brand SVGs, live favicons, or zero-network monochrome glyphs.",
+  "webChipsIconPrefLive": "Live + Bundled",
+  "webChipsIconPrefBundled": "Bundled SVGs",
+  "webChipsIconPrefMono": "Monochrome",
+  "webChipsInlineCardsTitle": "Inline expandable preview cards",
+  "webChipsInlineCardsSubtitle": "Clicking any Website Chip smoothly reveals its site-native card directly inside the message without leaving the conversation.",
+  "webChipsLiveEnrichTitle": "Live authenticated metadata enrichment",
+  "webChipsLiveEnrichSubtitle": "Uses Polyglot Built-in Browser cookies (and optional local gh CLI) to load live PR status, diff metrics, and rich page summaries.",
+  "webChipsSandboxEyebrow": "LIVE SANDBOX",
+  "webChipsSandboxTitle": "Preview Chip Resolution",
+  "webChipsSandboxDesc": "Paste any URL or pick a sample below to see which plugin matches and how the chip renders.",
+  "webChipsHideCard": "Hide Card",
+  "webChipsPreviewCard": "Preview Card",
+  "webChipsPluginBadge": "PLUGIN: {pluginId}",
+  "@webChipsPluginBadge": {
+    "placeholders": {
+      "pluginId": {
+        "type": "String"
+      }
+    }
+  },
+  "webChipsFallbackFaviconBadge": "FALLBACK: FAVICON",
+  "webChipsCustomPluginsEyebrow": "CUSTOM PLUGINS ({count})",
+  "@webChipsCustomPluginsEyebrow": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "webChipsCustomRulesTitle": "Custom URL Rules",
+  "webChipsCustomRulesDesc": "Bind self-hosted GitLab, GitHub, or Jira domains to built-in styles, or add custom regex rules for internal links.",
+  "webChipsAddRule": "Add Rule",
+  "webChipsCustomPattern": "Custom Pattern",
+  "webChipsSelfHostedPreset": "Self-Hosted Preset",
+  "webChipsBuiltInStyle": "Built-in style",
+  "webChipsHostOrUrlLabel": "Host or URL *",
+  "webChipsSelfHostedApplyNote": "Applies full {presetName} chips, card theme, quick actions & live API metadata.",
+  "@webChipsSelfHostedApplyNote": {
+    "placeholders": {
+      "presetName": {
+        "type": "String"
+      }
+    }
+  },
+  "webChipsSaveCustomRule": "Save Custom Rule",
+  "webChipsInternalDocsHint": "Internal Docs",
+  "webChipsHostPatternLabel": "Host pattern *",
+  "webChipsPathRegexLabel": "Path regex (optional)",
+  "webChipsKindBadgeLabel": "Kind badge (optional)",
+  "webChipsLabelTemplateLabel": "Label template (tokens: {tokens})",
+  "@webChipsLabelTemplateLabel": {
+    "placeholders": {
+      "tokens": {
+        "type": "String"
+      }
+    }
+  },
+  "webChipsNoCustomRules": "No custom rules yet. Click Add Rule to map a self-hosted domain or custom URL pattern.",
+  "webChipsBuiltInEyebrow": "BUILT-IN PRESETS ({count})",
+  "@webChipsBuiltInEyebrow": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "webChipsBuiltInTitle": "Supported Website Plugins",
+  "webChipsBuiltInDesc": "Filter by category and enable or disable individual site matchers.",
+  "webChipsAllCount": "All ({count})",
+  "@webChipsAllCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "webChipsCatCodeHosting": "Code Hosting",
+  "webChipsCatRegistriesDocs": "Registries & Docs",
+  "webChipsCatResearchQa": "Research & Q&A",
+  "webChipsCatSocialMedia": "Social & Media",
+  "webChipsCatDesignPm": "Design & PM",
+  "webChipsCatNewsMedia": "News & Media",
+  "webChipsCatCustom": "Custom Rules",
+  "webChipsYamlEyebrow": "YAML PLUGINS ({activeCount}/{totalCount} ACTIVE)",
+  "@webChipsYamlEyebrow": {
+    "placeholders": {
+      "activeCount": {
+        "type": "int"
+      },
+      "totalCount": {
+        "type": "int"
+      }
+    }
+  },
+  "webChipsYamlTitle": "Hot-Swappable Style Plugins",
+  "webChipsYamlDesc": "Write or load .yaml presets to customize per-site pure or gradient colors, link & button bounding, card styling, and custom buttons with zero restart.",
+  "webChipsNewYaml": "New YAML",
+  "webChipsStarterPresets": "Starter presets",
+  "webChipsImportYaml": "Import .yaml",
+  "webChipsImportYamlTooltip": "Import one or more .yaml plugin files",
+  "webChipsImportSuite": "Import Suite",
+  "webChipsImportSuiteTooltip": "Batch-import a plugin suite folder (e.g. polyglot-chips/suites/aliyun)",
+  "webChipsReloadDiskTooltip": "Reload YAML plugins from disk",
+  "webChipsOpenFolderTooltip": "Open plugins folder ({path})",
+  "@webChipsOpenFolderTooltip": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "webChipsStarterPresetTooltip": "{summary}\nClick to load or reset {fileName}",
+  "@webChipsStarterPresetTooltip": {
+    "placeholders": {
+      "summary": {
+        "type": "String"
+      },
+      "fileName": {
+        "type": "String"
+      }
+    }
+  },
+  "webChipsPluginFileNameLabel": "Plugin file name (.yaml)",
+  "webChipsValidYamlBadge": "VALID YAML",
+  "webChipsCheckYamlBadge": "CHECK YAML",
+  "webChipsYamlDefinition": "YAML definition",
+  "webChipsYamlEditorHint": "Write or paste a YAML Web Chip plugin...",
+  "webChipsDomainsButtonOne": "{domains} · {count} button",
+  "@webChipsDomainsButtonOne": {
+    "placeholders": {
+      "domains": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "webChipsDomainsButtonMany": "{domains} · {count} buttons",
+  "@webChipsDomainsButtonMany": {
+    "placeholders": {
+      "domains": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "webChipsCopyYaml": "Copy YAML",
+  "webChipsSaveHotLoad": "Save & Hot-Load",
+  "webChipsNoYamlInstalled": "No YAML plugins installed yet. Pick a starter preset above, click New YAML, or import a plugin suite folder.",
+  "webChipsSuiteSummaryOne": "{suiteCount} suite · {pluginCount} plugins",
+  "@webChipsSuiteSummaryOne": {
+    "placeholders": {
+      "suiteCount": {
+        "type": "int"
+      },
+      "pluginCount": {
+        "type": "int"
+      }
+    }
+  },
+  "webChipsSuiteSummaryMany": "{suiteCount} suites · {pluginCount} plugins",
+  "@webChipsSuiteSummaryMany": {
+    "placeholders": {
+      "suiteCount": {
+        "type": "int"
+      },
+      "pluginCount": {
+        "type": "int"
+      }
+    }
+  },
+  "webChipsPluginsInstalled": "{pluginCount} plugins installed",
+  "@webChipsPluginsInstalled": {
+    "placeholders": {
+      "pluginCount": {
+        "type": "int"
+      }
+    }
+  },
+  "webChipsDisableAll": "Disable All",
+  "webChipsEnableAll": "Enable All",
+  "webChipsActiveCountBadge": "{activeCount}/{totalCount} ACTIVE",
+  "@webChipsActiveCountBadge": {
+    "placeholders": {
+      "activeCount": {
+        "type": "int"
+      },
+      "totalCount": {
+        "type": "int"
+      }
+    }
+  },
+  "webChipsCheckSuiteBadge": "CHECK SUITE",
+  "webChipsDeleteSuiteTooltip": "Delete entire \"{suiteName}\" suite ({totalCount} plugins)",
+  "@webChipsDeleteSuiteTooltip": {
+    "placeholders": {
+      "suiteName": {
+        "type": "String"
+      },
+      "totalCount": {
+        "type": "int"
+      }
+    }
+  },
+  "webChipsNoMatcher": "No matcher",
+  "webChipsInvalidYamlBadge": "INVALID YAML",
+  "webChipsButtonBadgeOne": "{count} BUTTON",
+  "@webChipsButtonBadgeOne": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "webChipsButtonBadgeMany": "{count} BUTTONS",
+  "@webChipsButtonBadgeMany": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "webChipsEditYamlTooltip": "Edit YAML plugin",
+  "webChipsDeleteYamlTooltip": "Delete YAML plugin",
+  "webChipsPresetStyleBadge": "{presetName} STYLE",
+  "@webChipsPresetStyleBadge": {
+    "placeholders": {
+      "presetName": {
+        "type": "String"
+      }
+    }
+  },
+  "webChipsDeleteCustomRuleTooltip": "Delete custom rule",
+  "webChipsHostBadgeOne": "{count} HOST",
+  "@webChipsHostBadgeOne": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "webChipsHostBadgeMany": "{count} HOSTS",
+  "@webChipsHostBadgeMany": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "webChipsCloseDomainInputTooltip": "Close self-hosted domain input",
+  "webChipsAddSelfHostedTooltip": "Add self-hosted {pluginName} domain",
+  "@webChipsAddSelfHostedTooltip": {
+    "placeholders": {
+      "pluginName": {
+        "type": "String"
+      }
+    }
+  },
+  "webChipsInvalidUrl": "Invalid URL",
+  "webChipsWebsiteFallback": "Website",
+  "webChipsCardPreviewTitle": "{siteName} · Card & Buttons Preview",
+  "@webChipsCardPreviewTitle": {
+    "placeholders": {
+      "siteName": {
+        "type": "String"
+      }
+    }
+  },
+  "webChipsThemeBadge": "THEME: {themeId}",
+  "@webChipsThemeBadge": {
+    "placeholders": {
+      "themeId": {
+        "type": "String"
+      }
+    }
+  },
+  "webChipsNoticeHotLoaded": "Hot-loaded \"{name}\" ({fileName}).",
+  "@webChipsNoticeHotLoaded": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "fileName": {
+        "type": "String"
+      }
+    }
+  },
+  "webChipsNoticeSavedWarnings": "Saved \"{fileName}\" with parse warnings.",
+  "@webChipsNoticeSavedWarnings": {
+    "placeholders": {
+      "fileName": {
+        "type": "String"
+      }
+    }
+  },
+  "webChipsNoticeStarterLoaded": "Loaded starter preset \"{name}\".",
+  "@webChipsNoticeStarterLoaded": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "webChipsPickerYamlLabel": "YAML Web Chip Plugins",
+  "webChipsNoticeImportedOne": "Imported & hot-loaded \"{name}\".",
+  "@webChipsNoticeImportedOne": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "webChipsNoticeImportedMany": "Imported & hot-loaded {count} YAML plugins.",
+  "@webChipsNoticeImportedMany": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "webChipsPickerSuiteConfirm": "Import Plugin Suite",
+  "webChipsNoticeNoYamlInFolder": "No .yaml or .yml plugin files found in that folder.",
+  "webChipsNoticeImportedSuite": "Imported suite \"{suite}\" ({count} plugins hot-loaded).",
+  "@webChipsNoticeImportedSuite": {
+    "placeholders": {
+      "suite": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "webChipsNoticeImportedMultiSuite": "Imported {pluginCount} YAML plugins across {suiteCount} suites.",
+  "@webChipsNoticeImportedMultiSuite": {
+    "placeholders": {
+      "pluginCount": {
+        "type": "int"
+      },
+      "suiteCount": {
+        "type": "int"
+      }
+    }
+  },
+  "skillsHubHeading": "CENTRALIZED SKILLS HUB",
+  "skillsHubRescan": "Rescan",
+  "skillsHubNewSkill": "New skill",
+  "skillsHubDesc": "Skills from ~/.polyglot/skills, workspace .agents/skills, and enabled provider directories are unified in the slash picker and run cross-provider via Polyglot's 3-tier Compat Layer.",
+  "skillsHubSourcesHeading": "FEDERATED DISCOVERY SOURCES",
+  "skillsHubFilterHint": "Filter skills by name, source, or description…",
+  "skillsHubClearFilterTooltip": "Clear filter",
+  "skillsHubEmptyNone": "No skills discovered yet.",
+  "skillsHubEmptyNoMatch": "No skills match \"{query}\".",
+  "@skillsHubEmptyNoMatch": {
+    "placeholders": {
+      "query": {
+        "type": "String"
+      }
+    }
+  },
+  "skillsHubEmptySubtitle": "Create a new skill in ~/.polyglot/skills or enable a federated provider source above.",
+  "skillsHubCreateHeading": "NEW SKILL (SKILL.MD)",
+  "skillsHubScopeGlobal": "Global Hub",
+  "skillsHubScopeWorkspace": "Workspace",
+  "skillsHubSlugHint": "Slug (e.g. flutter-perf-audit)",
+  "skillsHubShortDescHint": "Short description shown in `/` picker",
+  "skillsHubInstructionsHint": "Markdown instructions for the agent…",
+  "skillsHubCreateButton": "Create SKILL.md",
+  "skillsHubInspect": "Inspect",
+  "skillsHubPromote": "Promote to Hub",
+  "skillsHubRemoveTooltip": "Remove from {sourceLabel}",
+  "@skillsHubRemoveTooltip": {
+    "placeholders": {
+      "sourceLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "skillsHubUsesMcp": "Uses MCP: {mcpHints}",
+  "@skillsHubUsesMcp": {
+    "placeholders": {
+      "mcpHints": {
+        "type": "String"
+      }
+    }
+  },
+  "skillsHubErrEmptySlug": "Enter a skill slug (e.g. code-audit).",
+  "skillsHubDefaultDesc": "Reusable cross-provider skill",
+  "skillsHubDefaultInstructions": "Describe step-by-step instructions for the agent here.",
+  "skillsHubNoticeCreated": "Created /{slug} in {sourceLabel}.",
+  "@skillsHubNoticeCreated": {
+    "placeholders": {
+      "slug": {
+        "type": "String"
+      },
+      "sourceLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "skillsHubNoticeCreateFailed": "Could not create skill: {error}",
+  "@skillsHubNoticeCreateFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "skillsHubNoticePromoted": "Promoted /{slug} into ~/.polyglot/skills & ~/.agents/skills.",
+  "@skillsHubNoticePromoted": {
+    "placeholders": {
+      "slug": {
+        "type": "String"
+      }
+    }
+  },
+  "skillsHubNoticeRemoved": "Removed /{slug} from {sourceLabel}.",
+  "@skillsHubNoticeRemoved": {
+    "placeholders": {
+      "slug": {
+        "type": "String"
+      },
+      "sourceLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "agyConfigTitle": "Configure Antigravity (agy)",
+  "agyConfigSubtitle": "Authentication mode, custom Gemini API endpoint & CLI path",
+  "agyConfigAuthModeLabel": "Authentication & API Mode",
+  "agyConfigGoogleAccount": "Google Account",
+  "agyConfigCustomApi": "Custom API Key & Endpoint",
+  "agyConfigApiKeyLabel": "Gemini API Key (GEMINI_API_KEY)",
+  "agyConfigApiKeyHint": "AIza... or custom gateway API key",
+  "agyConfigEndpointLabel": "Custom Endpoint URL (GOOGLE_GEMINI_BASE_URL, optional)",
+  "agyConfigCustomApiNotice": "Polyglot launches agy acp with --app-data-dir {appDataDir} (modelProvider: \"gemini\") so your terminal agy Google Account sign-in stays untouched.",
+  "@agyConfigCustomApiNotice": {
+    "placeholders": {
+      "appDataDir": {
+        "type": "String"
+      }
+    }
+  },
+  "agyConfigGoogleAccountNotice": "Uses your local Antigravity CLI Google Account / Keyring session and subscription quota.",
+  "agyConfigCliOverrideLabel": "CLI executable override (optional)",
+  "agyConfigCliOverrideHint": "agy (auto-detected from PATH)",
+  "agyConfigErrMissingKey": "Enter a Gemini API key to use custom API mode.",
+  "agyConfigErrInvalidUrl": "Base URL must be a valid http:// or https:// URL.",
+  "agyConfigConnectedStatus": "Connected to {agentName} (ACP v{protocolVersion})",
+  "@agyConfigConnectedStatus": {
+    "placeholders": {
+      "agentName": {
+        "type": "String"
+      },
+      "protocolVersion": {
+        "type": "String"
+      }
+    }
+  },
+  "agyConfigHandshakeFailed": "ACP handshake failed.",
+  "agyConfigTestConnection": "Test connection",
+  "customAgentAddTitle": "Add Custom ACP Agent",
+  "customAgentConfigureTitle": "Configure {agentName}",
+  "@customAgentConfigureTitle": {
+    "placeholders": {
+      "agentName": {
+        "type": "String"
+      }
+    }
+  },
+  "customAgentSubtitle": "Connect any stdio JSON-RPC 2.0 ACP server",
+  "customAgentNameHint": "e.g. Claude Code (ACP)",
+  "customAgentExecutableLabel": "Executable",
+  "customAgentArgumentsLabel": "Arguments",
+  "customAgentEnvLabel": "Environment variables (optional)",
+  "customAgentEnvHint": "KEY=VALUE (one per line)",
+  "customAgentHandshakeOk": "Handshake OK · ACP v{protocolVersion}",
+  "@customAgentHandshakeOk": {
+    "placeholders": {
+      "protocolVersion": {
+        "type": "String"
+      }
+    }
+  },
+  "customAgentHandshakeConfigOptions": " · {count} configOptions",
+  "@customAgentHandshakeConfigOptions": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "customAgentHandshakeFailed": "Handshake failed",
+  "customAgentTestHandshake": "Test handshake",
+  "customAgentSave": "Save agent",
+  "agentAuthTitle": "Sign in to {adapterName}",
+  "@agentAuthTitle": {
+    "placeholders": {
+      "adapterName": {
+        "type": "String"
+      }
+    }
+  },
+  "agentAuthSubtitle": "Choose an authentication method",
+  "agentAuthSignedInWithTier": "Currently signed in ({tier})",
+  "@agentAuthSignedInWithTier": {
+    "placeholders": {
+      "tier": {
+        "type": "String"
+      }
+    }
+  },
+  "agentAuthSignedIn": "Currently signed in",
+  "agentAuthApiKeyHint": "Paste API key (or leave blank to use environment variable)",
+  "agentAuthVerifyingKey": "Verifying API key…",
+  "agentAuthOpeningBrowser": "Opening your default browser to complete sign-in…",
+  "agentAuthFallbackDeviceCode": "Browser didn’t open? Switch to {methodName} →",
+  "@agentAuthFallbackDeviceCode": {
+    "placeholders": {
+      "methodName": {
+        "type": "String"
+      }
+    }
+  },
+  "agentAuthContinue": "Continue →",
+  "agentAuthCompleteInBrowser": "Complete sign-in in your browser",
+  "agentAuthCopyCode": "Copy code",
+  "agentAuthOpenInBrowser": "Open in browser",
+  "agentAuthLinkCopied": "Link copied",
+  "agentAuthCopyLink": "Copy link",
+  "agentAuthMethodChatGptDeviceName": "ChatGPT (device code)",
+  "agentAuthMethodChatGptDeviceDesc": "Sign in to ChatGPT by opening a verification page and entering a one-time code.",
+  "agentAuthMethodGrokBrowserName": "Grok Subscription (Browser)",
+  "agentAuthMethodGrokBrowserDesc": "Sign in with your Grok / X account in the browser.",
+  "agentAuthMethodGrokDeviceName": "Grok (device code)",
+  "agentAuthMethodGrokDeviceDesc": "Sign in to Grok by opening a verification page and entering a one-time code.",
+  "agentAuthMethodChatGptOAuthName": "ChatGPT Subscription (OAuth)",
+  "agentAuthMethodChatGptOAuthDesc": "Sign in with your ChatGPT Plus / Pro account in the browser.",
+  "agentAuthMethodOpenAiKeyName": "OpenAI API Key",
+  "agentAuthMethodOpenAiKeyDesc": "Use a pay-as-you-go OPENAI_API_KEY from your environment or input.",
+  "agentAuthMethodGenericName": "Sign in with {adapterName}",
+  "@agentAuthMethodGenericName": {
+    "placeholders": {
+      "adapterName": {
+        "type": "String"
+      }
+    }
+  },
+  "agentAuthMethodGenericDesc": "Authenticate via ACP.",
+  "promptQueueCount": "Queued ({count})",
+  "@promptQueueCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "promptQueuePausedWithReason": "Paused · {reason}",
+  "@promptQueuePausedWithReason": {
+    "placeholders": {
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "promptQueuePaused": "Paused",
+  "promptQueueAutoSendsHint": "Auto-sends after current turn finishes",
+  "promptQueueResume": "Resume queue",
+  "promptQueueAttachedOne": "Attached: {name}",
+  "@promptQueueAttachedOne": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "promptQueueAttachedMany": "Attached context ({count} items)",
+  "@promptQueueAttachedMany": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "promptQueueFileCountOne": "{count} file",
+  "@promptQueueFileCountOne": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "promptQueueFileCountMany": "{count} files",
+  "@promptQueueFileCountMany": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "promptQueueMoveUpTooltip": "Move up in queue",
+  "promptQueueMoveDownTooltip": "Move down in queue",
+  "promptQueueEditTooltip": "Edit in composer",
+  "promptQueueSendNowTooltip": "Send now (interrupt & send)",
+  "promptQueueRemoveTooltip": "Remove from queue",
+  "promptQueueReasonCancelled": "Turn cancelled",
+  "promptQueueReasonError": "Turn failed",
+  "promptQueueReasonPermission": "Awaiting approval",
+  "promptQueueReasonQuestion": "Awaiting answer",
+  "promptQueueReasonRestored": "Restored",
+  "composerAddContextHeading": "ADD CONTEXT",
+  "composerRefFileOrFolder": "Reference file or folder",
+  "composerImagesPickerLabel": "Images",
+  "composerAttachImageConfirm": "Attach Image",
+  "composerAttachFileConfirm": "Attach File",
+  "composerAttachFolderConfirm": "Attach Folder",
+  "composerNoFolderSubtitle": "Start a general session without a project folder",
+  "composerOpenAnotherFolder": "Open another folder…",
+  "composerDefaultModelDesc": "Default model",
+  "composerNextPromptTag": "Next prompt",
+  "composerModelMenuHeading": "MODEL · {agentName}",
+  "@composerModelMenuHeading": {
+    "placeholders": {
+      "agentName": {
+        "type": "String"
+      }
+    }
+  },
+  "composerModelsAvailable": "{count} available",
+  "@composerModelsAvailable": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "composerEffortMenuHeading": "REASONING EFFORT · {agentName}",
+  "@composerEffortMenuHeading": {
+    "placeholders": {
+      "agentName": {
+        "type": "String"
+      }
+    }
+  },
+  "composerEffortLevelsCount": "{count} levels",
+  "@composerEffortLevelsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "composerFastModeTitle": "Fast mode",
+  "composerFastModeSubtitle": "Lower latency · priority tier",
+  "composerBypassPermissionsDesc": "Auto-approve all edits, commands, and computer use actions without asking.",
+  "composerApprovalLevelHeading": "APPROVAL LEVEL",
+  "composerWorkflowHeading": "WORKFLOW",
+  "composerPlanWorkflowTitle": "Plan workflow",
+  "composerPlanWorkflowSubtitle": "Draft a structured plan before applying edits.",
+  "composerHintPrivateShell": "Run private local command (hidden from agent)…",
+  "composerHintSharedShell": "Run shell command (output shared with agent on next prompt)…",
+  "composerHintAwaitingPermission": "Agent is awaiting permission… (draft & queue next prompt)",
+  "composerHintHero": "Describe a feature, inspect a repo, or start a conversation…",
+  "composerHintDocked": "Follow up with {agentName}… (/ commands, @ files, ! shell)",
+  "@composerHintDocked": {
+    "placeholders": {
+      "agentName": {
+        "type": "String"
+      }
+    }
+  },
+  "composerHintResponding": "Agent is responding…",
+  "composerSteerActionWord": "steer",
+  "composerInterruptActionWord": "interrupt & send",
+  "composerBusyHintSteer": "Draft follow-up… (Enter to {steerWord} · {modEnter} to queue)",
+  "@composerBusyHintSteer": {
+    "placeholders": {
+      "steerWord": {
+        "type": "String"
+      },
+      "modEnter": {
+        "type": "String"
+      }
+    }
+  },
+  "composerBusyHintQueue": "Queue a follow-up… (Enter to queue · {modEnter} to {steerWord})",
+  "@composerBusyHintQueue": {
+    "placeholders": {
+      "modEnter": {
+        "type": "String"
+      },
+      "steerWord": {
+        "type": "String"
+      }
+    }
+  },
+  "composerFocusModeExpandTooltip": "Focus mode — expand & live preview ({shortcut})",
+  "@composerFocusModeExpandTooltip": {
+    "placeholders": {
+      "shortcut": {
+        "type": "String"
+      }
+    }
+  },
+  "composerFocusModeLabel": "Focus mode",
+  "composerReturnToEditorTooltip": "Return to Markdown editor",
+  "composerPreviewMarkdownTooltip": "Preview formatted Markdown (LaTeX, Mermaid, code)",
+  "composerNothingToPreview": "Nothing to preview yet.",
+  "composerLocalShellPill": "!! Local shell",
+  "composerSharedShellPill": "! Shell",
+  "composerLocalShellSubtitle": "Private · hidden from agent",
+  "composerSharedShellSubtitle": "Shared with agent on next prompt",
+  "composerSwitchToSharedShellTooltip": "Click to switch to ! (shared with agent)",
+  "composerSwitchToLocalShellTooltip": "Click to switch to !! (private local-only)",
+  "composerExitShellTooltip": "Exit shell mode (Esc)",
+  "composerExitModeTooltip": "Exit {modeLabel} (Esc)",
+  "@composerExitModeTooltip": {
+    "placeholders": {
+      "modeLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "composerModelBusyTooltip": "{agentName} · {display} (changes apply next prompt)",
+  "@composerModelBusyTooltip": {
+    "placeholders": {
+      "agentName": {
+        "type": "String"
+      },
+      "display": {
+        "type": "String"
+      }
+    }
+  },
+  "composerEffortFastTooltip": "{optName}: {currentLabel} · Fast mode ON",
+  "@composerEffortFastTooltip": {
+    "placeholders": {
+      "optName": {
+        "type": "String"
+      },
+      "currentLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "composerWorkflowPlanTooltip": "Workflow: Plan ({label})",
+  "@composerWorkflowPlanTooltip": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "composerApprovalLevelTooltip": "Approval level: {label}",
+  "@composerApprovalLevelTooltip": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "composerModeWithPlan": "{label} · Plan",
+  "@composerModeWithPlan": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "composerContextTooltipClickable": "Context: {usedText} / {totalText} ({pct}%) · Click to inspect Usage",
+  "@composerContextTooltipClickable": {
+    "placeholders": {
+      "usedText": {
+        "type": "String"
+      },
+      "totalText": {
+        "type": "String"
+      },
+      "pct": {
+        "type": "String"
+      }
+    }
+  },
+  "composerContextTooltip": "Context: {usedText} / {totalText} ({pct}%)",
+  "@composerContextTooltip": {
+    "placeholders": {
+      "usedText": {
+        "type": "String"
+      },
+      "totalText": {
+        "type": "String"
+      },
+      "pct": {
+        "type": "String"
+      }
+    }
+  },
+  "composerNoFolderAttachedTooltip": "No folder attached — click to choose a workspace",
+  "composerRunLocalShellTooltip": "Run local command (hidden from agent)",
+  "composerRunSharedShellTooltip": "Run shell command (shared with agent)",
+  "composerSteerButton": "Steer",
+  "composerSendNowButton": "Send now",
+  "composerSteerTooltip": "Steer active turn ({shortcut})",
+  "@composerSteerTooltip": {
+    "placeholders": {
+      "shortcut": {
+        "type": "String"
+      }
+    }
+  },
+  "composerInterruptSendTooltip": "Interrupt active turn & send immediately ({shortcut})",
+  "@composerInterruptSendTooltip": {
+    "placeholders": {
+      "shortcut": {
+        "type": "String"
+      }
+    }
+  },
+  "composerQueueButton": "Queue",
+  "composerQueueTooltip": "Queue follow-up ({shortcut})",
+  "@composerQueueTooltip": {
+    "placeholders": {
+      "shortcut": {
+        "type": "String"
+      }
+    }
+  },
+  "composerStopTurnTooltip": "Stop active turn",
+  "webChipCopiedUrlTooltip": "Copied URL",
+  "webChipCopyUrlTooltip": "Copy URL",
+  "webChipRefreshLiveTooltip": "Refresh live info",
+  "webChipCollapseCardTooltip": "Collapse card",
+  "webChipFetchingWithBrowser": "Fetching live details with built-in browser session…",
+  "webChipFetchingPreview": "Fetching live preview…",
+  "webChipVerifyInBrowser": "Complete verification in Built-in Browser.",
+  "webChipSignInForDetails": "Sign in once in Built-in Browser for live details.",
+  "webChipProvenancePublic": "Public",
+  "webChipOpenInBuiltInTooltip": "Open in Polyglot Built-in Browser",
+  "webChipPipelineStatus": "Pipeline: {status}",
+  "@webChipPipelineStatus": {
+    "placeholders": {
+      "status": {
+        "type": "String"
+      }
+    }
+  },
+  "toolSourceCountOne": "{count} source",
+  "@toolSourceCountOne": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "toolSourceCountMany": "{count} sources",
+  "@toolSourceCountMany": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "toolReviewAction": "Review ↗",
+  "toolCopyOutputTooltip": "Copy output",
+  "toolErrorOutputBadge": "ERROR OUTPUT",
+  "toolOutputBadge": "OUTPUT",
+  "toolScheduleRecurringCron": "Recurring cron · {timingLabel}",
+  "@toolScheduleRecurringCron": {
+    "placeholders": {
+      "timingLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "toolScheduleOneShotTimer": "One-shot timer · {timingLabel}",
+  "@toolScheduleOneShotTimer": {
+    "placeholders": {
+      "timingLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "toolCopyWakeupPromptTooltip": "Copy wakeup prompt",
+  "toolWakeupPromptBadge": "WAKEUP PROMPT",
+  "toolSearchTitleFallback": "Search",
+  "toolCopyQueryTooltip": "Copy query",
+  "toolSourcesHeading": "SOURCES ({count})",
+  "@toolSourcesHeading": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "toolKindRead": "READ",
+  "toolKindEdit": "EDIT",
+  "toolKindDelete": "DELETE",
+  "toolKindRun": "RUN",
+  "toolKindSearch": "SEARCH",
+  "toolKindFetch": "FETCH",
+  "toolKindThink": "THINK",
+  "toolSearchMetaMode": "mode: {mode}",
+  "@toolSearchMetaMode": {
+    "placeholders": {
+      "mode": {
+        "type": "String"
+      }
+    }
+  },
+  "toolSearchMetaDomain": "domain: {domain}",
+  "@toolSearchMetaDomain": {
+    "placeholders": {
+      "domain": {
+        "type": "String"
+      }
+    }
+  },
+  "toolSearchMetaFrom": "from {fromDate}",
+  "@toolSearchMetaFrom": {
+    "placeholders": {
+      "fromDate": {
+        "type": "String"
+      }
+    }
+  },
+  "toolSearchMetaTo": "to {toDate}",
+  "@toolSearchMetaTo": {
+    "placeholders": {
+      "toDate": {
+        "type": "String"
+      }
+    }
+  },
+  "toolSearchMetaLimit": "limit: {limit}",
+  "@toolSearchMetaLimit": {
+    "placeholders": {
+      "limit": {
+        "type": "int"
+      }
+    }
+  },
+  "toolScheduleBadgeCron": "CRON",
+  "toolScheduleBadgeTimer": "TIMER",
+  "toolScheduleFallbackTiming": "Scheduled",
+  "toolSchedulePillDaemon": "DAEMON",
+  "toolSchedulePillCancelOnReply": "CANCEL ON REPLY",
+  "toolSchedulePillMax": "MAX {maxIterations}",
+  "@toolSchedulePillMax": {
+    "placeholders": {
+      "maxIterations": {
+        "type": "int"
+      }
+    }
+  },
+  "toolScheduleSummaryCron": "Cron {timingLabel}",
+  "@toolScheduleSummaryCron": {
+    "placeholders": {
+      "timingLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "toolScheduleSummaryWait": "Wait {timingLabel}",
+  "@toolScheduleSummaryWait": {
+    "placeholders": {
+      "timingLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "toolScheduleChipCancelMsg": "cancel on message",
+  "toolScheduleChipCancelCond": "cancel on {cond}",
+  "@toolScheduleChipCancelCond": {
+    "placeholders": {
+      "cond": {
+        "type": "String"
+      }
+    }
+  },
+  "toolScheduleChipDaemon": "daemon",
+  "toolScheduleChipExactTiming": "exact timing",
+  "toolScheduleChipMaxRunsOne": "max {count} run",
+  "@toolScheduleChipMaxRunsOne": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "toolScheduleChipMaxRunsMany": "max {count} runs",
+  "@toolScheduleChipMaxRunsMany": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "transcriptStatIn": "↑ {count} in",
+  "@transcriptStatIn": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "transcriptStatOut": "↓ {count} out",
+  "@transcriptStatOut": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "transcriptStatCached": "{count} cached",
+  "@transcriptStatCached": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "transcriptStatThought": "{count} thought",
+  "@transcriptStatThought": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "transcriptStatTok": "{count} tok",
+  "@transcriptStatTok": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "transcriptQuoteTurnTooltip": "Quote & comment on this turn",
+  "transcriptCopyTurnTooltip": "Copy turn output",
+  "transcriptSourceSessionDeleted": "(source session deleted)",
+  "transcriptRefSessionDeleted": "Referenced session was deleted: {displayName}",
+  "@transcriptRefSessionDeleted": {
+    "placeholders": {
+      "displayName": {
+        "type": "String"
+      }
+    }
+  },
+  "transcriptOpenRefSession": "Open referenced session: {displayName}",
+  "@transcriptOpenRefSession": {
+    "placeholders": {
+      "displayName": {
+        "type": "String"
+      }
+    }
+  },
+  "transcriptImageLightbox": "Lightbox",
+  "transcriptSenderYou": "You",
+  "transcriptSteeredBadge": "Steered",
+  "transcriptSkillBadge": "SKILL · {label}",
+  "@transcriptSkillBadge": {
+    "placeholders": {
+      "label": {
+        "type": "String"
+      }
+    }
+  },
+  "transcriptCompatBadge": "Compat",
+  "transcriptGoalBadge": "GOAL",
+  "transcriptCopiedPromptTooltip": "Copied prompt",
+  "transcriptCopyPromptTooltip": "Copy prompt",
+  "transcriptShellRunning": "Running…",
+  "transcriptShellExitCode": "exit {code}",
+  "@transcriptShellExitCode": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "transcriptShellLocalOnly": "!! Local only",
+  "transcriptShellShared": "! Shared with agent",
+  "transcriptShellQueued": "! Queued for agent",
+  "transcriptShellStopTooltip": "Stop running command",
+  "transcriptShellQuoteTooltip": "Quote command output into composer",
+  "transcriptSwitchedProvider": "Switched provider",
+  "transcriptThoughtFor": "Thought for {seconds}s",
+  "@transcriptThoughtFor": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "transcriptThinkingSeconds": "Thinking… ({seconds}s)",
+  "@transcriptThinkingSeconds": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "transcriptGoalCompleted": "Goal completed",
+  "transcriptGoalCancelled": "Goal cancelled",
+  "transcriptConnectingAgent": "Connecting to agent…",
+  "transcriptPlanningGoal": "Planning goal{subSuffix}… ({stop} to stop)",
+  "@transcriptPlanningGoal": {
+    "placeholders": {
+      "subSuffix": {
+        "type": "String"
+      },
+      "stop": {
+        "type": "String"
+      }
+    }
+  },
+  "transcriptVerifyingGoal": "Verifying goal completion{subSuffix}… ({stop} to stop)",
+  "@transcriptVerifyingGoal": {
+    "placeholders": {
+      "subSuffix": {
+        "type": "String"
+      },
+      "stop": {
+        "type": "String"
+      }
+    }
+  },
+  "transcriptRunningGoalStep": "Running goal ({sub})… ({stop} to stop)",
+  "@transcriptRunningGoalStep": {
+    "placeholders": {
+      "sub": {
+        "type": "String"
+      },
+      "stop": {
+        "type": "String"
+      }
+    }
+  },
+  "transcriptRunningGoalAuto": "Running goal autonomously… ({stop} to stop)",
+  "@transcriptRunningGoalAuto": {
+    "placeholders": {
+      "stop": {
+        "type": "String"
+      }
+    }
+  },
+  "transcriptStreamingResponse": "Streaming response… ({stop} to stop)",
+  "@transcriptStreamingResponse": {
+    "placeholders": {
+      "stop": {
+        "type": "String"
+      }
+    }
+  },
+  "transcriptErrAuthRequired": "Authentication required",
+  "transcriptErrAgentExited": "Agent exited unexpectedly",
+  "transcriptErrConnection": "Agent connection error",
+  "transcriptErrSignIn": "Sign in…",
+  "transcriptErrOpenLog": "Open Log"
 }

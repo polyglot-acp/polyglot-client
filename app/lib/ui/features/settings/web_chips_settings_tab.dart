@@ -5,6 +5,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
 import '../../../services/web_chip_actions.dart';
 import '../../../services/web_chip_yaml_plugin.dart';
@@ -98,6 +99,28 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
     _ => 'host.company.com or *.corp.dev',
   };
 
+  static String _iconPreferenceLabel(
+    AppLocalizations l10n,
+    WebChipIconPreference pref,
+  ) => switch (pref) {
+    WebChipIconPreference.liveFaviconFirst => l10n.webChipsIconPrefLive,
+    WebChipIconPreference.bundledSvgFirst => l10n.webChipsIconPrefBundled,
+    WebChipIconPreference.minimalMonochrome => l10n.webChipsIconPrefMono,
+  };
+
+  static String _categoryLabel(
+    AppLocalizations l10n,
+    WebChipCategory category,
+  ) => switch (category) {
+    WebChipCategory.codeHosting => l10n.webChipsCatCodeHosting,
+    WebChipCategory.registriesDocs => l10n.webChipsCatRegistriesDocs,
+    WebChipCategory.researchQa => l10n.webChipsCatResearchQa,
+    WebChipCategory.socialMedia => l10n.webChipsCatSocialMedia,
+    WebChipCategory.designPm => l10n.webChipsCatDesignPm,
+    WebChipCategory.newsMedia => l10n.webChipsCatNewsMedia,
+    WebChipCategory.custom => l10n.webChipsCatCustom,
+  };
+
   @override
   void dispose() {
     _testerController.dispose();
@@ -159,12 +182,13 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
       previousFilePath: _editingYamlOriginalPath,
     );
     if (!mounted) return;
+    final l10n = context.l10n;
     setState(() {
       _showYamlEditor = false;
       _editingYamlOriginalPath = null;
       _yamlStatusBanner = saved.parseError == null
-          ? 'Hot-loaded "${saved.name}" (${saved.fileName}).'
-          : 'Saved "${saved.fileName}" with parse warnings.';
+          ? l10n.webChipsNoticeHotLoaded(saved.name, saved.fileName)
+          : l10n.webChipsNoticeSavedWarnings(saved.fileName);
       if (saved.isActive && saved.match.domains.isNotEmpty) {
         _testerController.text = saved.samplePreviewUrl;
       }
@@ -176,8 +200,9 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
     if (manager == null) return;
     final installed = await manager.installStarterPreset(preset);
     if (!mounted) return;
+    final l10n = context.l10n;
     setState(() {
-      _yamlStatusBanner = 'Loaded starter preset "${installed.name}".';
+      _yamlStatusBanner = l10n.webChipsNoticeStarterLoaded(installed.name);
       _testerController.text = installed.samplePreviewUrl;
     });
   }
@@ -185,20 +210,21 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
   Future<void> _importYamlFiles() async {
     final manager = widget.yamlPluginManager;
     if (manager == null) return;
-    const typeGroup = XTypeGroup(
-      label: 'YAML Web Chip Plugins',
-      extensions: <String>['yaml', 'yml'],
+    final typeGroup = XTypeGroup(
+      label: context.l10n.webChipsPickerYamlLabel,
+      extensions: const <String>['yaml', 'yml'],
     );
-    final files = await openFiles(acceptedTypeGroups: const [typeGroup]);
+    final files = await openFiles(acceptedTypeGroups: [typeGroup]);
     if (files.isEmpty) return;
     final imported = await manager.importFiles([
       for (final f in files) f.path,
     ]);
     if (!mounted || imported.isEmpty) return;
+    final l10n = context.l10n;
     setState(() {
       _yamlStatusBanner = imported.length == 1
-          ? 'Imported & hot-loaded "${imported.first.name}".'
-          : 'Imported & hot-loaded ${imported.length} YAML plugins.';
+          ? l10n.webChipsNoticeImportedOne(imported.first.name)
+          : l10n.webChipsNoticeImportedMany(imported.length);
       final firstActive = imported.where((p) => p.isActive).firstOrNull;
       if (firstActive != null) {
         _testerController.text = firstActive.samplePreviewUrl;
@@ -210,14 +236,15 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
     final manager = widget.yamlPluginManager;
     if (manager == null) return;
     final dirPath = await getDirectoryPath(
-      confirmButtonText: 'Import Plugin Suite',
+      confirmButtonText: context.l10n.webChipsPickerSuiteConfirm,
     );
     if (dirPath == null || dirPath.trim().isEmpty) return;
     final imported = await manager.importDirectory(dirPath);
     if (!mounted) return;
+    final l10n = context.l10n;
     if (imported.isEmpty) {
       setState(() {
-        _yamlStatusBanner = 'No .yaml or .yml plugin files found in that folder.';
+        _yamlStatusBanner = l10n.webChipsNoticeNoYamlInFolder;
       });
       return;
     }
@@ -227,8 +254,11 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
           if (p.suiteId != null) p.suiteId!,
       };
       _yamlStatusBanner = suites.length == 1
-          ? 'Imported suite "${suites.first}" (${imported.length} plugins hot-loaded).'
-          : 'Imported ${imported.length} YAML plugins across ${suites.length} suites.';
+          ? l10n.webChipsNoticeImportedSuite(suites.first, imported.length)
+          : l10n.webChipsNoticeImportedMultiSuite(
+              imported.length,
+              suites.length,
+            );
       final firstActive = imported.where((p) => p.isActive).firstOrNull;
       if (firstActive != null) {
         _testerController.text = firstActive.samplePreviewUrl;
@@ -359,6 +389,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
   }
 
   Widget _buildContent(BuildContext context) {
+    final l10n = context.l10n;
     final colors = context.colors;
     final isDark = context.isDark;
     final registry = widget.registry ?? WebChipRegistryScope.of(context);
@@ -403,10 +434,9 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
       children: [
         // 1. General Behavior & Progressive Disclosure
         SettingsSectionCard(
-          eyebrow: 'CHIP BEHAVIOR',
-          title: 'Structured Website Chips',
-          description:
-              'Turn supported links into compact inline chips with zero network latency. Click a chip to expand its full card inline; Ctrl/⌘+Click opens the URL directly.',
+          eyebrow: l10n.webChipsBehaviorEyebrow,
+          title: l10n.webChipsBehaviorTitle,
+          description: l10n.webChipsBehaviorDesc,
           trailing: SettingsToggleSwitch(
             value: settings.webChipPresetsEnabled,
             onChanged: (v) =>
@@ -423,7 +453,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Chip icon source',
+                          l10n.webChipsIconSourceTitle,
                           style: PolyglotTypography.uiLabel(
                             colors.textPrimary,
                             size: 12.5,
@@ -432,7 +462,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Use bundled brand SVGs, live favicons, or zero-network monochrome glyphs.',
+                          l10n.webChipsIconSourceDesc,
                           style: PolyglotTypography.uiLabel(
                             colors.textMuted,
                             size: 11.5,
@@ -447,7 +477,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                     value: settings.webChipIconPreference,
                     items: [
                       for (final item in WebChipIconPreference.values)
-                        (item, item.label),
+                        (item, _iconPreferenceLabel(l10n, item)),
                     ],
                     onChanged: (pref) => unawaited(
                       widget.settingsService.setWebChipIconPreference(pref),
@@ -457,9 +487,8 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
               ),
               const SettingsCardDivider(),
               SettingsToggleRow(
-                title: 'Inline expandable preview cards',
-                subtitle:
-                    'Clicking any Website Chip smoothly reveals its site-native card directly inside the message without leaving the conversation.',
+                title: l10n.webChipsInlineCardsTitle,
+                subtitle: l10n.webChipsInlineCardsSubtitle,
                 value: settings.interactiveWebChipsEnabled,
                 onChanged: (v) => unawaited(
                   widget.settingsService.setInteractiveWebChipsEnabled(v),
@@ -467,9 +496,8 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
               ),
               const SettingsCardDivider(),
               SettingsToggleRow(
-                title: 'Live authenticated metadata enrichment',
-                subtitle:
-                    'Uses Polyglot Built-in Browser cookies (and optional local gh CLI) to load live PR status, diff metrics, and rich page summaries.',
+                title: l10n.webChipsLiveEnrichTitle,
+                subtitle: l10n.webChipsLiveEnrichSubtitle,
                 value: settings.webChipLiveFetchEnabled,
                 onChanged: (v) => unawaited(
                   widget.settingsService.setWebChipLiveFetchEnabled(v),
@@ -483,12 +511,13 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
 
         // 2. Live URL Preview Sandbox
         SettingsSectionCard(
-          eyebrow: 'LIVE SANDBOX',
-          title: 'Preview Chip Resolution',
-          description:
-              'Paste any URL or pick a sample below to see which plugin matches and how the chip renders.',
+          eyebrow: l10n.webChipsSandboxEyebrow,
+          title: l10n.webChipsSandboxTitle,
+          description: l10n.webChipsSandboxDesc,
           trailing: SettingsButton(
-            label: _showCardPreview ? 'Hide Card' : 'Preview Card',
+            label: _showCardPreview
+                ? l10n.webChipsHideCard
+                : l10n.webChipsPreviewCard,
             variant: SettingsButtonVariant.quiet,
             compact: true,
             onTap: () => setState(() => _showCardPreview = !_showCardPreview),
@@ -546,8 +575,10 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                     const SizedBox(width: 10),
                     SettingsStatusBadge(
                       label: testMatch != null
-                          ? 'PLUGIN: ${testMatch.pluginId.toUpperCase()}'
-                          : 'FALLBACK: FAVICON',
+                          ? l10n.webChipsPluginBadge(
+                              testMatch.pluginId.toUpperCase(),
+                            )
+                          : l10n.webChipsFallbackFaviconBadge,
                       tone: testMatch != null
                           ? SettingsTone.accent
                           : SettingsTone.neutral,
@@ -585,12 +616,13 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
 
         // 3. Custom URL Rules & Self-Hosted Domains
         SettingsSectionCard(
-          eyebrow: 'CUSTOM PLUGINS (${settings.customWebChipRules.length})',
-          title: 'Custom URL Rules',
-          description:
-              'Bind self-hosted GitLab, GitHub, or Jira domains to built-in styles, or add custom regex rules for internal links.',
+          eyebrow: l10n.webChipsCustomPluginsEyebrow(
+            settings.customWebChipRules.length,
+          ),
+          title: l10n.webChipsCustomRulesTitle,
+          description: l10n.webChipsCustomRulesDesc,
           trailing: SettingsButton(
-            label: _showRuleForm ? 'Cancel' : 'Add Rule',
+            label: _showRuleForm ? l10n.commonCancel : l10n.webChipsAddRule,
             icon: _showRuleForm ? PolyglotIcons.close : Icons.add_rounded,
             variant: _showRuleForm
                 ? SettingsButtonVariant.quiet
@@ -618,14 +650,14 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                         SettingsSegmentedControl<_CustomRuleFormMode>(
                           value: _ruleFormMode,
                           expand: true,
-                          items: const [
+                          items: [
                             (
                               _CustomRuleFormMode.customPattern,
-                              'Custom Pattern',
+                              l10n.webChipsCustomPattern,
                             ),
                             (
                               _CustomRuleFormMode.builtInPreset,
-                              'Self-Hosted Preset',
+                              l10n.webChipsSelfHostedPreset,
                             ),
                           ],
                           onChanged: (mode) =>
@@ -637,7 +669,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                               _CustomRuleFormMode.builtInPreset &&
                           selectedPreset != null) ...[
                         Text(
-                          'Built-in style',
+                          l10n.webChipsBuiltInStyle,
                           style: PolyglotTypography.uiLabel(
                             colors.textSecondary,
                             size: 11,
@@ -674,7 +706,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                             Expanded(
                               child: SettingsTextField(
                                 controller: _ruleHostController,
-                                label: 'Host or URL *',
+                                label: l10n.webChipsHostOrUrlLabel,
                                 hintText: _hostHintForPreset(selectedPreset.id),
                                 mono: true,
                                 onSubmitted: (_) =>
@@ -685,7 +717,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                             Expanded(
                               child: SettingsTextField(
                                 controller: _ruleNameController,
-                                label: 'Display name (optional)',
+                                label: l10n.projectFolderDisplayNameOptional,
                                 hintText: selectedPreset.displayName,
                                 onSubmitted: (_) =>
                                     unawaited(_saveCustomRule(builtIns)),
@@ -699,7 +731,9 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                           children: [
                             Expanded(
                               child: Text(
-                                'Applies full ${selectedPreset.displayName} chips, card theme, quick actions & live API metadata.',
+                                l10n.webChipsSelfHostedApplyNote(
+                                  selectedPreset.displayName,
+                                ),
                                 style: PolyglotTypography.uiLabel(
                                   colors.textMuted,
                                   size: 11,
@@ -709,7 +743,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                             ),
                             const SizedBox(width: 10),
                             SettingsButton(
-                              label: 'Save Custom Rule',
+                              label: l10n.webChipsSaveCustomRule,
                               icon: PolyglotIcons.check,
                               variant: SettingsButtonVariant.primary,
                               compact: true,
@@ -724,15 +758,15 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                             Expanded(
                               child: SettingsTextField(
                                 controller: _ruleNameController,
-                                label: 'Display name',
-                                hintText: 'Internal Docs',
+                                label: l10n.projectFolderDisplayNameLabel,
+                                hintText: l10n.webChipsInternalDocsHint,
                               ),
                             ),
                             const SizedBox(width: 8),
                             Expanded(
                               child: SettingsTextField(
                                 controller: _ruleHostController,
-                                label: 'Host pattern *',
+                                label: l10n.webChipsHostPatternLabel,
                                 hintText: '*.corp.dev',
                                 mono: true,
                               ),
@@ -745,7 +779,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                             Expanded(
                               child: SettingsTextField(
                                 controller: _rulePathController,
-                                label: 'Path regex (optional)',
+                                label: l10n.webChipsPathRegexLabel,
                                 hintText: r'^/rfc/(\d+)',
                                 mono: true,
                               ),
@@ -754,7 +788,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                             Expanded(
                               child: SettingsTextField(
                                 controller: _ruleBadgeController,
-                                label: 'Kind badge (optional)',
+                                label: l10n.webChipsKindBadgeLabel,
                                 hintText: 'RFC / Wiki / Spec',
                               ),
                             ),
@@ -763,8 +797,9 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                         const SizedBox(height: 8),
                         SettingsTextField(
                           controller: _ruleTemplateController,
-                          label:
-                              'Label template (tokens: {site}, {host}, {slug}, {seg1}, {g1})',
+                          label: l10n.webChipsLabelTemplateLabel(
+                            '{site}, {host}, {slug}, {seg1}, {g1}',
+                          ),
                           hintText: '{site} #{g1} · {slug}',
                           mono: true,
                         ),
@@ -772,7 +807,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                         Align(
                           alignment: Alignment.centerRight,
                           child: SettingsButton(
-                            label: 'Save Custom Rule',
+                            label: l10n.webChipsSaveCustomRule,
                             icon: PolyglotIcons.check,
                             variant: SettingsButtonVariant.primary,
                             compact: true,
@@ -788,7 +823,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
               ],
               if (settings.customWebChipRules.isEmpty && !_showRuleForm)
                 Text(
-                  'No custom rules yet. Click Add Rule to map a self-hosted domain or custom URL pattern.',
+                  l10n.webChipsNoCustomRules,
                   style: PolyglotTypography.uiLabel(
                     colors.textMuted,
                     size: 11.5,
@@ -798,6 +833,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
               else
                 for (var i = 0; i < settings.customWebChipRules.length; i++)
                   _buildCustomRuleRow(
+                    l10n,
                     colors,
                     settings.customWebChipRules[i],
                     settings.webChipIconPreference,
@@ -812,10 +848,9 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
 
         // 4. Built-in Preset Plugins by Category
         SettingsSectionCard(
-          eyebrow: 'BUILT-IN PRESETS (${builtIns.length})',
-          title: 'Supported Website Plugins',
-          description:
-              'Filter by category and enable or disable individual site matchers.',
+          eyebrow: l10n.webChipsBuiltInEyebrow(builtIns.length),
+          title: l10n.webChipsBuiltInTitle,
+          description: l10n.webChipsBuiltInDesc,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -824,7 +859,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                 runSpacing: 6,
                 children: [
                   SettingsFilterChip(
-                    label: 'All (${builtIns.length})',
+                    label: l10n.webChipsAllCount(builtIns.length),
                     selected: _selectedCategory == null,
                     onTap: () => setState(() => _selectedCategory = null),
                   ),
@@ -832,7 +867,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                     (c) => c != WebChipCategory.custom,
                   ))
                     SettingsFilterChip(
-                      label: cat.label,
+                      label: _categoryLabel(l10n, cat),
                       selected: _selectedCategory == cat,
                       onTap: () => setState(() => _selectedCategory = cat),
                     ),
@@ -845,6 +880,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                   children: [
                     for (var i = 0; i < filtered.length; i++)
                       _buildPresetPluginRow(
+                        l10n,
                         colors,
                         filtered[i],
                         settings,
@@ -866,6 +902,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
     WebChipYamlPluginManager manager,
     WebChipIconPreference iconPreference,
   ) {
+    final l10n = context.l10n;
     final plugins = manager.plugins;
     final activeCount = manager.activePlugins.length;
     final installedIds = <String>{for (final p in plugins) p.id};
@@ -883,12 +920,11 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
         : null;
 
     return SettingsSectionCard(
-      eyebrow: 'YAML PLUGINS ($activeCount/${plugins.length} ACTIVE)',
-      title: 'Hot-Swappable Style Plugins',
-      description:
-          'Write or load .yaml presets to customize per-site pure or gradient colors, link & button bounding, card styling, and custom buttons with zero restart.',
+      eyebrow: l10n.webChipsYamlEyebrow(activeCount, plugins.length),
+      title: l10n.webChipsYamlTitle,
+      description: l10n.webChipsYamlDesc,
       trailing: SettingsButton(
-        label: _showYamlEditor ? 'Cancel' : 'New YAML',
+        label: _showYamlEditor ? l10n.commonCancel : l10n.webChipsNewYaml,
         icon: _showYamlEditor ? PolyglotIcons.close : Icons.add_rounded,
         variant: _showYamlEditor
             ? SettingsButtonVariant.quiet
@@ -904,7 +940,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
             children: [
               Expanded(
                 child: Text(
-                  'Starter presets',
+                  l10n.webChipsStarterPresets,
                   style: PolyglotTypography.uiLabel(
                     colors.textSecondary,
                     size: 11,
@@ -913,34 +949,33 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                 ),
               ),
               SettingsButton(
-                label: 'Import .yaml',
+                label: l10n.webChipsImportYaml,
                 icon: Icons.file_upload_outlined,
                 variant: SettingsButtonVariant.quiet,
                 compact: true,
-                tooltip: 'Import one or more .yaml plugin files',
+                tooltip: l10n.webChipsImportYamlTooltip,
                 onTap: () => unawaited(_importYamlFiles()),
               ),
               const SizedBox(width: 2),
               SettingsButton(
-                label: 'Import Suite',
+                label: l10n.webChipsImportSuite,
                 icon: Icons.create_new_folder_outlined,
                 variant: SettingsButtonVariant.quiet,
                 compact: true,
-                tooltip:
-                    'Batch-import a plugin suite folder (e.g. polyglot-chips/suites/aliyun)',
+                tooltip: l10n.webChipsImportSuiteTooltip,
                 onTap: () => unawaited(_importYamlFolder()),
               ),
               const SizedBox(width: 2),
               SettingsIconButton(
                 icon: Icons.refresh_rounded,
-                tooltip: 'Reload YAML plugins from disk',
+                tooltip: l10n.webChipsReloadDiskTooltip,
                 compact: true,
                 onTap: () => unawaited(manager.loadAll()),
               ),
               const SizedBox(width: 2),
               SettingsIconButton(
                 icon: Icons.folder_open_rounded,
-                tooltip: 'Open plugins folder (${manager.pluginsDirPath})',
+                tooltip: l10n.webChipsOpenFolderTooltip(manager.pluginsDirPath),
                 compact: true,
                 onTap: () => unawaited(_openYamlPluginsFolder()),
               ),
@@ -955,8 +990,10 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                 SettingsFilterChip(
                   label: preset.name,
                   selected: installedIds.contains(preset.id),
-                  tooltip:
-                      '${preset.summary}\nClick to load or reset ${preset.fileName}',
+                  tooltip: l10n.webChipsStarterPresetTooltip(
+                    preset.summary,
+                    preset.fileName,
+                  ),
                   leading: _ColorSwatchDot(argbs: preset.swatchArgbs),
                   onTap: () => unawaited(_installStarterPreset(preset)),
                 ),
@@ -992,7 +1029,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                       Expanded(
                         child: SettingsTextField(
                           controller: _yamlFileNameController,
-                          label: 'Plugin file name (.yaml)',
+                          label: l10n.webChipsPluginFileNameLabel,
                           hintText: 'github-sunset.yaml',
                           mono: true,
                           onChanged: (_) => setState(() {}),
@@ -1003,8 +1040,8 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                         padding: const EdgeInsets.only(bottom: 6),
                         child: SettingsStatusBadge(
                           label: draftPreview?.isValid == true
-                              ? 'VALID YAML'
-                              : 'CHECK YAML',
+                              ? l10n.webChipsValidYamlBadge
+                              : l10n.webChipsCheckYamlBadge,
                           tone: draftPreview?.isValid == true
                               ? SettingsTone.success
                               : SettingsTone.danger,
@@ -1014,7 +1051,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                   ),
                   const SizedBox(height: 10),
                   Text(
-                    'YAML definition',
+                    l10n.webChipsYamlDefinition,
                     style: PolyglotTypography.uiLabel(
                       colors.textSecondary,
                       size: 11,
@@ -1054,7 +1091,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                         isDense: true,
                         border: InputBorder.none,
                         contentPadding: EdgeInsets.zero,
-                        hintText: 'Write or paste a YAML Web Chip plugin...',
+                        hintText: l10n.webChipsYamlEditorHint,
                         hintStyle: PolyglotTypography.mono(
                           colors.textMuted,
                           size: 11.5,
@@ -1099,7 +1136,15 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              '${draftPreview.match.domains.join(', ')} · ${draftPreview.buttons.length} ${draftPreview.buttons.length == 1 ? 'button' : 'buttons'}',
+                              draftPreview.buttons.length == 1
+                                  ? l10n.webChipsDomainsButtonOne(
+                                      draftPreview.match.domains.join(', '),
+                                      draftPreview.buttons.length,
+                                    )
+                                  : l10n.webChipsDomainsButtonMany(
+                                      draftPreview.match.domains.join(', '),
+                                      draftPreview.buttons.length,
+                                    ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: PolyglotTypography.mono(
@@ -1115,7 +1160,9 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                   Row(
                     children: [
                       SettingsButton(
-                        label: _copiedEditorYaml ? 'Copied' : 'Copy YAML',
+                        label: _copiedEditorYaml
+                            ? l10n.commonCopied
+                            : l10n.webChipsCopyYaml,
                         icon: _copiedEditorYaml
                             ? PolyglotIcons.check
                             : PolyglotIcons.copy,
@@ -1125,14 +1172,14 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                       ),
                       const Spacer(),
                       SettingsButton(
-                        label: 'Discard',
+                        label: l10n.commonDiscard,
                         variant: SettingsButtonVariant.quiet,
                         compact: true,
                         onTap: _closeYamlEditor,
                       ),
                       const SizedBox(width: 8),
                       SettingsButton(
-                        label: 'Save & Hot-Load',
+                        label: l10n.webChipsSaveHotLoad,
                         icon: PolyglotIcons.check,
                         variant: SettingsButtonVariant.primary,
                         compact: true,
@@ -1148,7 +1195,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
           const SettingsCardDivider(),
           if (plugins.isEmpty)
             Text(
-              'No YAML plugins installed yet. Pick a starter preset above, click New YAML, or import a plugin suite folder.',
+              l10n.webChipsNoYamlInstalled,
               style: PolyglotTypography.uiLabel(
                 colors.textMuted,
                 size: 11.5,
@@ -1162,8 +1209,16 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                   Expanded(
                     child: Text(
                       manager.suites.isNotEmpty
-                          ? '${manager.suites.length} ${manager.suites.length == 1 ? 'suite' : 'suites'} · ${plugins.length} plugins'
-                          : '${plugins.length} plugins installed',
+                          ? (manager.suites.length == 1
+                                ? l10n.webChipsSuiteSummaryOne(
+                                    manager.suites.length,
+                                    plugins.length,
+                                  )
+                                : l10n.webChipsSuiteSummaryMany(
+                                    manager.suites.length,
+                                    plugins.length,
+                                  ))
+                          : l10n.webChipsPluginsInstalled(plugins.length),
                       style: PolyglotTypography.uiLabel(
                         colors.textMuted,
                         size: 11,
@@ -1172,8 +1227,8 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                   ),
                   SettingsButton(
                     label: activeCount == plugins.length
-                        ? 'Disable All'
-                        : 'Enable All',
+                        ? l10n.webChipsDisableAll
+                        : l10n.webChipsEnableAll,
                     variant: SettingsButtonVariant.quiet,
                     compact: true,
                     onTap: () => unawaited(
@@ -1186,6 +1241,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
             ],
             for (var i = 0; i < manager.suites.length; i++)
               _buildYamlSuiteGroup(
+                l10n,
                 colors,
                 manager,
                 manager.suites[i],
@@ -1195,6 +1251,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
               ),
             for (var i = 0; i < manager.standalonePlugins.length; i++)
               _buildYamlPluginRow(
+                l10n,
                 colors,
                 manager,
                 manager.standalonePlugins[i],
@@ -1207,13 +1264,17 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
   }
 
   Widget _buildYamlSuiteGroup(
+    AppLocalizations l10n,
     PolyglotColors colors,
     WebChipYamlPluginManager manager,
     WebChipYamlSuiteGroup suite, {
     required bool isLast,
   }) {
     final expanded = _expandedSuiteIds.contains(suite.id);
-    final countLabel = '${suite.activeCount}/${suite.totalCount} ACTIVE';
+    final countLabel = l10n.webChipsActiveCountBadge(
+      suite.activeCount,
+      suite.totalCount,
+    );
 
     return Container(
       key: ValueKey<String>('yaml-suite-${suite.id}'),
@@ -1317,7 +1378,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                                   ),
                                   SettingsStatusBadge(
                                     label: suite.hasErrors
-                                        ? 'CHECK SUITE'
+                                        ? l10n.webChipsCheckSuiteBadge
                                         : countLabel,
                                     tone: suite.hasErrors
                                         ? SettingsTone.danger
@@ -1345,7 +1406,10 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                 SettingsIconButton(
                   key: ValueKey<String>('yaml-suite-delete-${suite.id}'),
                   icon: PolyglotIcons.close,
-                  tooltip: 'Delete entire "${suite.name}" suite (${suite.totalCount} plugins)',
+                  tooltip: l10n.webChipsDeleteSuiteTooltip(
+                    suite.name,
+                    suite.totalCount,
+                  ),
                   danger: true,
                   compact: true,
                   onTap: () => unawaited(manager.deleteSuite(suite.id)),
@@ -1366,6 +1430,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                 children: [
                   for (var i = 0; i < suite.plugins.length; i++)
                     _buildYamlPluginRow(
+                      l10n,
                       colors,
                       manager,
                       suite.plugins[i],
@@ -1382,6 +1447,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
   }
 
   Widget _buildYamlPluginRow(
+    AppLocalizations l10n,
     PolyglotColors colors,
     WebChipYamlPluginManager manager,
     WebChipYamlPlugin plugin, {
@@ -1391,7 +1457,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
     final hasError = plugin.parseError != null;
     final domainsText = plugin.match.domains.isNotEmpty
         ? plugin.match.domains.join(', ')
-        : (plugin.match.urlRegex ?? 'No matcher');
+        : (plugin.match.urlRegex ?? l10n.webChipsNoMatcher);
 
     return Container(
       margin: EdgeInsets.only(bottom: isLast ? 0 : 6),
@@ -1497,14 +1563,19 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                                       ),
                                     ),
                                     if (hasError)
-                                      const SettingsStatusBadge(
-                                        label: 'INVALID YAML',
+                                      SettingsStatusBadge(
+                                        label: l10n.webChipsInvalidYamlBadge,
                                         tone: SettingsTone.danger,
                                       )
                                     else if (plugin.buttons.isNotEmpty)
                                       SettingsStatusBadge(
-                                        label:
-                                            '${plugin.buttons.length} ${plugin.buttons.length == 1 ? 'BUTTON' : 'BUTTONS'}',
+                                        label: plugin.buttons.length == 1
+                                            ? l10n.webChipsButtonBadgeOne(
+                                                plugin.buttons.length,
+                                              )
+                                            : l10n.webChipsButtonBadgeMany(
+                                                plugin.buttons.length,
+                                              ),
                                         tone: SettingsTone.accent,
                                       ),
                                   ],
@@ -1531,7 +1602,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
               const SizedBox(width: 8),
               SettingsIconButton(
                 icon: Icons.edit_outlined,
-                tooltip: 'Edit YAML plugin',
+                tooltip: l10n.webChipsEditYamlTooltip,
                 compact: true,
                 onTap: () => _openEditYamlEditor(plugin),
               ),
@@ -1544,7 +1615,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
               const SizedBox(width: 4),
               SettingsIconButton(
                 icon: PolyglotIcons.close,
-                tooltip: 'Delete YAML plugin',
+                tooltip: l10n.webChipsDeleteYamlTooltip,
                 danger: true,
                 compact: true,
                 onTap: () => unawaited(manager.deletePlugin(plugin.id)),
@@ -1564,6 +1635,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
   }
 
   Widget _buildCustomRuleRow(
+    AppLocalizations l10n,
     PolyglotColors colors,
     WebChipCustomRuleConfig rule,
     WebChipIconPreference iconPreference,
@@ -1574,7 +1646,9 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
         ? registry.byId(rule.presetId!)
         : null;
     final badgeLabel = rule.isPresetAlias
-        ? '${(presetPlugin?.displayName ?? rule.presetId!).toUpperCase()} STYLE'
+        ? l10n.webChipsPresetStyleBadge(
+            (presetPlugin?.displayName ?? rule.presetId!).toUpperCase(),
+          )
         : rule.kindBadge?.toUpperCase();
     final brandIconId = rule.isPresetAlias
         ? (presetPlugin?.brandIconId ?? rule.presetId)
@@ -1648,7 +1722,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
           const SizedBox(width: 4),
           SettingsIconButton(
             icon: PolyglotIcons.close,
-            tooltip: 'Delete custom rule',
+            tooltip: l10n.webChipsDeleteCustomRuleTooltip,
             danger: true,
             compact: true,
             onTap: () => unawaited(
@@ -1661,6 +1735,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
   }
 
   Widget _buildPresetPluginRow(
+    AppLocalizations l10n,
     PolyglotColors colors,
     WebChipPresetPlugin plugin,
     AppSettings settings, {
@@ -1716,12 +1791,16 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                           ),
                         ),
                         SettingsStatusBadge(
-                          label: plugin.category.label.toUpperCase(),
+                          label: _categoryLabel(
+                            l10n,
+                            plugin.category,
+                          ).toUpperCase(),
                         ),
                         if (aliases.isNotEmpty)
                           SettingsStatusBadge(
-                            label:
-                                '${aliases.length} ${aliases.length == 1 ? 'HOST' : 'HOSTS'}',
+                            label: aliases.length == 1
+                                ? l10n.webChipsHostBadgeOne(aliases.length)
+                                : l10n.webChipsHostBadgeMany(aliases.length),
                             tone: SettingsTone.accent,
                           ),
                       ],
@@ -1747,8 +1826,8 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                       ? PolyglotIcons.close
                       : Icons.add_link_rounded,
                   tooltip: isEditingHost
-                      ? 'Close self-hosted domain input'
-                      : 'Add self-hosted ${plugin.displayName} domain',
+                      ? l10n.webChipsCloseDomainInputTooltip
+                      : l10n.webChipsAddSelfHostedTooltip(plugin.displayName),
                   compact: true,
                   onTap: settings.webChipPresetsEnabled
                       ? () => _toggleInlineHostEditor(plugin.id)
@@ -1811,7 +1890,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                   ),
                   const SizedBox(width: 8),
                   SettingsButton(
-                    label: 'Add',
+                    label: l10n.commonAdd,
                     icon: PolyglotIcons.check,
                     variant: SettingsButtonVariant.primary,
                     onTap: () => unawaited(_saveInlinePluginHost(plugin)),
@@ -1878,10 +1957,12 @@ final class _PreviewChipBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final colors = context.colors;
     final isDark = context.isDark;
     final d = descriptor;
-    final label = d?.label ?? (Uri.tryParse(url)?.host ?? 'Invalid URL');
+    final label =
+        d?.label ?? (Uri.tryParse(url)?.host ?? l10n.webChipsInvalidUrl);
     final visuals = ResolvedWebChipInlineVisuals.resolve(
       d?.inlineStyle,
       colors: colors,
@@ -2002,8 +2083,10 @@ final class _PreviewCardStrip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final uri = Uri.tryParse(url);
-    final siteName = descriptor?.siteName ?? uri?.host ?? 'Website';
+    final siteName =
+        descriptor?.siteName ?? uri?.host ?? l10n.webChipsWebsiteFallback;
     final hasTopBar =
         theme.accentShape == WebChipCardAccentShape.topBar &&
         theme.accentColors.isNotEmpty;
@@ -2062,7 +2145,7 @@ final class _PreviewCardStrip extends StatelessWidget {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    '$siteName · Card & Buttons Preview',
+                    l10n.webChipsCardPreviewTitle(siteName),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.uiLabel(
@@ -2073,7 +2156,7 @@ final class _PreviewCardStrip extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  'THEME: ${theme.id.toUpperCase()}',
+                  l10n.webChipsThemeBadge(theme.id.toUpperCase()),
                   style: PolyglotTypography.monoBadge(
                     theme.headerMuted,
                     size: 9,
@@ -2091,7 +2174,7 @@ final class _PreviewCardStrip extends StatelessWidget {
               children: [
                 if (!theme.hideOpenButton)
                   _PreviewActionPill(
-                    label: theme.openButtonLabel ?? 'Open',
+                    label: theme.openButtonLabel ?? l10n.commonOpen,
                     theme: theme,
                     primary: true,
                   ),

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../agents/agent_adapter.dart';
 import '../../../agents/agent_profile.dart';
 import '../../../agents/agent_registry.dart';
+import '../../../l10n/l10n.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 
@@ -28,7 +29,7 @@ final class CustomAgentDialog extends StatefulWidget {
   }) => showGeneralDialog<AgentProfile>(
     context: context,
     barrierDismissible: true,
-    barrierLabel: 'Dismiss Custom ACP Agent editor',
+    barrierLabel: context.l10n.commonClose,
     barrierColor: Colors.black.withValues(alpha: 0.38),
     transitionDuration: PolyglotMotion.fast(context),
     pageBuilder: (_, _, _) => CustomAgentDialog(
@@ -158,6 +159,7 @@ final class _CustomAgentDialogState extends State<CustomAgentDialog> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final canSubmit =
         _nameCtrl.text.trim().isNotEmpty && _cmdCtrl.text.trim().isNotEmpty;
 
@@ -216,8 +218,10 @@ final class _CustomAgentDialogState extends State<CustomAgentDialog> {
                         children: [
                           Text(
                             widget.existing == null
-                                ? 'Add Custom ACP Agent'
-                                : 'Configure ${widget.existing!.name}',
+                                ? l10n.customAgentAddTitle
+                                : l10n.customAgentConfigureTitle(
+                                    widget.existing!.name,
+                                  ),
                             style: PolyglotTypography.uiLabel(
                               colors.textPrimary,
                               size: 14,
@@ -226,7 +230,7 @@ final class _CustomAgentDialogState extends State<CustomAgentDialog> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            'Connect any stdio JSON-RPC 2.0 ACP server',
+                            l10n.customAgentSubtitle,
                             style: PolyglotTypography.uiLabel(
                               colors.textMuted,
                               size: 11,
@@ -254,8 +258,8 @@ final class _CustomAgentDialogState extends State<CustomAgentDialog> {
                 ),
                 const SizedBox(height: 16),
                 _TonalInputField(
-                  label: 'Display name',
-                  hint: 'e.g. Claude Code (ACP)',
+                  label: l10n.projectFolderDisplayNameLabel,
+                  hint: l10n.customAgentNameHint,
                   controller: _nameCtrl,
                   onChanged: (_) => setState(() {}),
                 ),
@@ -266,7 +270,7 @@ final class _CustomAgentDialogState extends State<CustomAgentDialog> {
                     SizedBox(
                       width: 120,
                       child: _TonalInputField(
-                        label: 'Executable',
+                        label: l10n.customAgentExecutableLabel,
                         hint: 'npx',
                         controller: _cmdCtrl,
                         mono: true,
@@ -276,7 +280,7 @@ final class _CustomAgentDialogState extends State<CustomAgentDialog> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: _TonalInputField(
-                        label: 'Arguments',
+                        label: l10n.customAgentArgumentsLabel,
                         hint: '-y @zed-industries/claude-code-acp',
                         controller: _argsCtrl,
                         mono: true,
@@ -286,8 +290,8 @@ final class _CustomAgentDialogState extends State<CustomAgentDialog> {
                 ),
                 const SizedBox(height: 12),
                 _TonalInputField(
-                  label: 'Environment variables (optional)',
-                  hint: 'KEY=VALUE (one per line)',
+                  label: l10n.customAgentEnvLabel,
+                  hint: l10n.customAgentEnvHint,
                   controller: _envCtrl,
                   mono: true,
                 ),
@@ -319,11 +323,11 @@ final class _CustomAgentDialogState extends State<CustomAgentDialog> {
                         Expanded(
                           child: Text(
                             _handshake!.success
-                                ? 'Handshake OK · ACP v${_handshake!.protocolVersion}'
+                                ? '${l10n.customAgentHandshakeOk('${_handshake!.protocolVersion}')}'
                                       '${_handshake!.loadSession ? ' · loadSession' : ''}'
-                                      '${_handshake!.configOptionCount > 0 ? ' · ${_handshake!.configOptionCount} configOptions' : ''}'
+                                      '${_handshake!.configOptionCount > 0 ? l10n.customAgentHandshakeConfigOptions(_handshake!.configOptionCount) : ''}'
                                 : (_handshake!.errorMessage ??
-                                      'Handshake failed'),
+                                      l10n.customAgentHandshakeFailed),
                             style: PolyglotTypography.mono(
                               _handshake!.success
                                   ? colors.statusOk
@@ -356,7 +360,9 @@ final class _CustomAgentDialogState extends State<CustomAgentDialog> {
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(
-                            _testing ? 'Testing…' : 'Test handshake',
+                            _testing
+                                ? l10n.commonTesting
+                                : l10n.customAgentTestHandshake,
                             style: PolyglotTypography.uiLabel(
                               canSubmit ? colors.textPrimary : colors.textMuted,
                               size: 11.5,
@@ -376,7 +382,7 @@ final class _CustomAgentDialogState extends State<CustomAgentDialog> {
                             vertical: 8,
                           ),
                           child: Text(
-                            'Cancel',
+                            l10n.commonCancel,
                             style: PolyglotTypography.uiLabel(
                               colors.textSecondary,
                               size: 11.5,
@@ -404,7 +410,7 @@ final class _CustomAgentDialogState extends State<CustomAgentDialog> {
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(
-                            'Save agent',
+                            l10n.customAgentSave,
                             style: PolyglotTypography.uiLabel(
                               canSubmit
                                   ? colors.accentOnPrimary

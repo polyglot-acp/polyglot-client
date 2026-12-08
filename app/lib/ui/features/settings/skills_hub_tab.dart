@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
 import '../../../services/skills_registry.dart';
 import '../../design/polyglot_icons.dart';
@@ -90,9 +91,10 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
   }
 
   Future<void> _createSkill() async {
+    final l10n = context.l10n;
     final slug = _slugCtrl.text.trim();
     if (slug.isEmpty) {
-      setState(() => _statusMessage = 'Enter a skill slug (e.g. code-audit).');
+      setState(() => _statusMessage = l10n.skillsHubErrEmptySlug);
       return;
     }
     try {
@@ -100,10 +102,10 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
         rawSlug: slug,
         description: _descCtrl.text.trim().isNotEmpty
             ? _descCtrl.text.trim()
-            : 'Reusable cross-provider skill',
+            : l10n.skillsHubDefaultDesc,
         instructions: _bodyCtrl.text.trim().isNotEmpty
             ? _bodyCtrl.text.trim()
-            : 'Describe step-by-step instructions for the agent here.',
+            : l10n.skillsHubDefaultInstructions,
         workspaceScoped: _workspaceScoped,
         workspacePath: widget.workingDirectory,
       );
@@ -113,11 +115,14 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
       _bodyCtrl.clear();
       setState(() {
         _creating = false;
-        _statusMessage = 'Created /${created.slug} in ${created.source.label}.';
+        _statusMessage = l10n.skillsHubNoticeCreated(
+          created.slug,
+          created.source.label,
+        );
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _statusMessage = 'Could not create skill: $e');
+      setState(() => _statusMessage = l10n.skillsHubNoticeCreateFailed('$e'));
     }
   }
 
@@ -125,8 +130,7 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
     await widget.skillsRegistry.promoteToHub(skill);
     if (!mounted) return;
     setState(() {
-      _statusMessage =
-          'Promoted /${skill.slug} into ~/.polyglot/skills & ~/.agents/skills.';
+      _statusMessage = context.l10n.skillsHubNoticePromoted(skill.slug);
     });
   }
 
@@ -134,12 +138,16 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
     final removed = await widget.skillsRegistry.deleteEditableSkill(skill);
     if (!mounted || !removed) return;
     setState(() {
-      _statusMessage = 'Removed /${skill.slug} from ${skill.source.label}.';
+      _statusMessage = context.l10n.skillsHubNoticeRemoved(
+        skill.slug,
+        skill.source.label,
+      );
     });
   }
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final colors = context.colors;
 
     return ListenableBuilder(
@@ -181,7 +189,7 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
                     children: [
                       Flexible(
                         child: Text(
-                          'CENTRALIZED SKILLS HUB',
+                          l10n.skillsHubHeading,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: PolyglotTypography.uiLabel(
@@ -231,7 +239,9 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
                       ),
                       const SizedBox(width: 5),
                       Text(
-                        widget.skillsRegistry.isLoading ? 'Scanning…' : 'Rescan',
+                        widget.skillsRegistry.isLoading
+                            ? l10n.commonScanning
+                            : l10n.skillsHubRescan,
                         style: PolyglotTypography.uiLabel(
                           colors.textSecondary,
                           size: 11,
@@ -266,7 +276,7 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
                       ),
                       const SizedBox(width: 4),
                       Text(
-                        _creating ? 'Cancel' : 'New skill',
+                        _creating ? l10n.commonCancel : l10n.skillsHubNewSkill,
                         style: PolyglotTypography.uiLabel(
                           _creating
                               ? colors.textSecondary
@@ -282,7 +292,7 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
             ),
             const SizedBox(height: 6),
             Text(
-              'Skills from ~/.polyglot/skills, workspace .agents/skills, and enabled provider directories are unified in the slash picker and run cross-provider via Polyglot\'s 3-tier Compat Layer.',
+              l10n.skillsHubDesc,
               style: PolyglotTypography.uiLabel(
                 colors.textMuted,
                 size: 11.5,
@@ -326,7 +336,7 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
             // Optional inline Create Skill panel
             if (_creating) ...[
               const SizedBox(height: 12),
-              _buildCreateCard(colors),
+              _buildCreateCard(colors, l10n),
             ],
 
             // Federated sources toggles
@@ -341,7 +351,7 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'FEDERATED DISCOVERY SOURCES',
+                    l10n.skillsHubSourcesHeading,
                     style: PolyglotTypography.mono(
                       colors.textMuted,
                       size: 9.5,
@@ -395,7 +405,7 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
                       decoration: InputDecoration(
                         isDense: true,
                         border: InputBorder.none,
-                        hintText: 'Filter skills by name, source, or description…',
+                        hintText: l10n.skillsHubFilterHint,
                         hintStyle: PolyglotTypography.uiLabel(
                           colors.textMuted,
                           size: 12,
@@ -407,7 +417,7 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
                   if (_searchCtrl.text.isNotEmpty)
                     PolyglotIconButton(
                       icon: PolyglotIcons.close,
-                      tooltip: 'Clear filter',
+                      tooltip: l10n.skillsHubClearFilterTooltip,
                       size: 13,
                       padding: const EdgeInsets.all(3),
                       onPressed: () {
@@ -437,8 +447,8 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
                     const SizedBox(height: 8),
                     Text(
                       allSkills.isEmpty
-                          ? 'No skills discovered yet.'
-                          : 'No skills match "${_searchCtrl.text.trim()}".',
+                          ? l10n.skillsHubEmptyNone
+                          : l10n.skillsHubEmptyNoMatch(_searchCtrl.text.trim()),
                       style: PolyglotTypography.uiLabel(
                         colors.textSecondary,
                         size: 12.5,
@@ -446,7 +456,7 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Create a new skill in ~/.polyglot/skills or enable a federated provider source above.',
+                      l10n.skillsHubEmptySubtitle,
                       textAlign: TextAlign.center,
                       style: PolyglotTypography.uiLabel(
                         colors.textMuted,
@@ -483,7 +493,7 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
     );
   }
 
-  Widget _buildCreateCard(PolyglotColors colors) {
+  Widget _buildCreateCard(PolyglotColors colors, AppLocalizations l10n) {
     final hasWorkspace =
         widget.workingDirectory != null &&
         widget.workingDirectory!.trim().isNotEmpty;
@@ -500,7 +510,7 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
           Row(
             children: [
               Text(
-                'NEW SKILL (SKILL.MD)',
+                l10n.skillsHubCreateHeading,
                 style: PolyglotTypography.mono(
                   colors.textMuted,
                   size: 10,
@@ -513,13 +523,13 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     _ScopePill(
-                      label: 'Global Hub',
+                      label: l10n.skillsHubScopeGlobal,
                       selected: !_workspaceScoped,
                       onTap: () => setState(() => _workspaceScoped = false),
                     ),
                     const SizedBox(width: 4),
                     _ScopePill(
-                      label: 'Workspace',
+                      label: l10n.skillsHubScopeWorkspace,
                       selected: _workspaceScoped,
                       onTap: () => setState(() => _workspaceScoped = true),
                     ),
@@ -531,20 +541,20 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
           _inlineField(
             colors,
             controller: _slugCtrl,
-            hint: 'Slug (e.g. flutter-perf-audit)',
+            hint: l10n.skillsHubSlugHint,
             mono: true,
           ),
           const SizedBox(height: 8),
           _inlineField(
             colors,
             controller: _descCtrl,
-            hint: 'Short description shown in `/` picker',
+            hint: l10n.skillsHubShortDescHint,
           ),
           const SizedBox(height: 8),
           _inlineField(
             colors,
             controller: _bodyCtrl,
-            hint: 'Markdown instructions for the agent…',
+            hint: l10n.skillsHubInstructionsHint,
             maxLines: 4,
           ),
           const SizedBox(height: 10),
@@ -556,7 +566,7 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
               borderRadius: 7,
               backgroundColor: colors.accentPrimary,
               child: Text(
-                'Create SKILL.md',
+                l10n.skillsHubCreateButton,
                 style: PolyglotTypography.uiLabel(
                   Colors.white,
                   size: 11.5,
@@ -625,6 +635,7 @@ final class _SkillCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final colors = context.colors;
     return Container(
       padding: const EdgeInsets.fromLTRB(13, 11, 11, 11),
@@ -701,7 +712,7 @@ final class _SkillCard extends StatelessWidget {
                   borderRadius: 5,
                   backgroundColor: colors.bgElevated,
                   child: Text(
-                    'Inspect',
+                    l10n.skillsHubInspect,
                     style: PolyglotTypography.uiLabel(
                       colors.textSecondary,
                       size: 10.5,
@@ -719,7 +730,7 @@ final class _SkillCard extends StatelessWidget {
                   borderRadius: 5,
                   backgroundColor: colors.bgAccentSubtle,
                   child: Text(
-                    'Promote to Hub',
+                    l10n.skillsHubPromote,
                     style: PolyglotTypography.uiLabel(
                       colors.accentPrimary,
                       size: 10.5,
@@ -732,7 +743,7 @@ final class _SkillCard extends StatelessWidget {
                 const SizedBox(width: 4),
                 PolyglotIconButton(
                   icon: PolyglotIcons.clear,
-                  tooltip: 'Remove from ${skill.source.label}',
+                  tooltip: l10n.skillsHubRemoveTooltip(skill.source.label),
                   size: 13,
                   padding: const EdgeInsets.all(4),
                   onPressed: onDelete,
@@ -754,7 +765,7 @@ final class _SkillCard extends StatelessWidget {
           if (skill.requiredMcpHints.isNotEmpty) ...[
             const SizedBox(height: 6),
             Text(
-              'Uses MCP: ${skill.requiredMcpHints.join(' · ')}',
+              l10n.skillsHubUsesMcp(skill.requiredMcpHints.join(' · ')),
               style: PolyglotTypography.mono(
                 colors.accentSecondary,
                 size: 10,

@@ -1986,6 +1986,7 @@ final class _ComposerBarState extends State<ComposerBar> {
         _attachKey.currentContext?.findRenderObject() as RenderBox?;
     if (renderBox == null) return;
     final colors = context.colors;
+    final l10n = context.l10n;
 
     final action = await _showAnchoredMenu<String>(
       context: context,
@@ -1994,7 +1995,7 @@ final class _ComposerBarState extends State<ComposerBar> {
       minWidth: 224,
       maxWidth: 260,
       children: [
-        const _MenuSectionHeader(label: 'ADD CONTEXT'),
+        _MenuSectionHeader(label: l10n.composerAddContextHeading),
         _AnchoredMenuItem(
           onTap: () => Navigator.of(context).pop('image'),
           child: Row(
@@ -2002,7 +2003,7 @@ final class _ComposerBarState extends State<ComposerBar> {
               Icon(Icons.image_outlined, size: 15, color: colors.textSecondary),
               const SizedBox(width: 9),
               Text(
-                context.l10n.composerAttachImage,
+                l10n.composerAttachImage,
                 style: PolyglotTypography.uiLabel(
                   colors.textPrimary,
                   size: 12.5,
@@ -2024,7 +2025,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                 const SizedBox(width: 9),
                 Expanded(
                   child: Text(
-                    'Reference file or folder',
+                    l10n.composerRefFileOrFolder,
                     style: PolyglotTypography.uiLabel(
                       colors.textPrimary,
                       size: 12.5,
@@ -2045,7 +2046,7 @@ final class _ComposerBarState extends State<ComposerBar> {
               Icon(PolyglotIcons.changes, size: 15, color: colors.textSecondary),
               const SizedBox(width: 9),
               Text(
-                context.l10n.composerAttachFile,
+                l10n.composerAttachFile,
                 style: PolyglotTypography.uiLabel(
                   colors.textPrimary,
                   size: 12.5,
@@ -2061,7 +2062,7 @@ final class _ComposerBarState extends State<ComposerBar> {
               Icon(PolyglotIcons.folder, size: 15, color: colors.textSecondary),
               const SizedBox(width: 9),
               Text(
-                context.l10n.composerAttachFolder,
+                l10n.composerAttachFolder,
                 style: PolyglotTypography.uiLabel(
                   colors.textPrimary,
                   size: 12.5,
@@ -2077,13 +2078,13 @@ final class _ComposerBarState extends State<ComposerBar> {
     switch (action) {
       case 'image':
         final files = await openFiles(
-          acceptedTypeGroups: const [
+          acceptedTypeGroups: [
             XTypeGroup(
-              label: 'Images',
-              extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'],
+              label: l10n.composerImagesPickerLabel,
+              extensions: const ['png', 'jpg', 'jpeg', 'webp', 'gif'],
             ),
           ],
-          confirmButtonText: 'Attach Image',
+          confirmButtonText: l10n.composerAttachImageConfirm,
         );
         for (final xf in files) {
           final bytes = await xf.readAsBytes();
@@ -2123,7 +2124,7 @@ final class _ComposerBarState extends State<ComposerBar> {
             : null;
         final files = await openFiles(
           initialDirectory: initialDir,
-          confirmButtonText: 'Attach File',
+          confirmButtonText: l10n.composerAttachFileConfirm,
         );
         for (final xf in files) {
           final len = await xf.length();
@@ -2145,7 +2146,7 @@ final class _ComposerBarState extends State<ComposerBar> {
             : null;
         final dir = await getDirectoryPath(
           initialDirectory: initialDir,
-          confirmButtonText: 'Attach Folder',
+          confirmButtonText: l10n.composerAttachFolderConfirm,
         );
         if (dir != null && dir.trim().isNotEmpty && mounted) {
           setState(() {
@@ -2168,6 +2169,7 @@ final class _ComposerBarState extends State<ComposerBar> {
     if (renderBox == null) return;
 
     final colors = context.colors;
+    final l10n = context.l10n;
     final isFolderless =
         widget.workspacePath == null || widget.workspacePath!.trim().isEmpty;
     final rows = <Widget>[
@@ -2188,7 +2190,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    'No folder',
+                    l10n.composerNoFolder,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.uiLabel(
@@ -2198,7 +2200,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                     ),
                   ),
                   Text(
-                    'Start a general session without a project folder',
+                    l10n.composerNoFolderSubtitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.uiLabel(
@@ -2232,7 +2234,7 @@ final class _ComposerBarState extends State<ComposerBar> {
       ),
     ];
     if (widget.recentWorkspaces.isNotEmpty) {
-      rows.add(const _MenuSectionHeader(label: 'RECENT WORKSPACES'));
+      rows.add(_MenuSectionHeader(label: l10n.composerRecentWorkspaces));
       for (final ws in widget.recentWorkspaces) {
         final isSelected = _samePath(ws.path, widget.workspacePath);
         rows.add(
@@ -2316,7 +2318,7 @@ final class _ComposerBarState extends State<ComposerBar> {
             ),
             const SizedBox(width: 9),
             Text(
-              'Open another folder…',
+              l10n.composerOpenAnotherFolder,
               style: PolyglotTypography.uiLabel(colors.textPrimary, size: 12.5),
             ),
           ],
@@ -2345,7 +2347,7 @@ final class _ComposerBarState extends State<ComposerBar> {
           : null;
       final chosen = await getDirectoryPath(
         initialDirectory: initialDir,
-        confirmButtonText: 'Select Workspace',
+        confirmButtonText: l10n.commonSelectWorkspace,
       );
       if (chosen != null && chosen.trim().isNotEmpty) {
         onSelect(chosen);
@@ -2362,6 +2364,7 @@ final class _ComposerBarState extends State<ComposerBar> {
         _modelKey.currentContext?.findRenderObject() as RenderBox?;
     if (renderBox == null) return;
     final colors = context.colors;
+    final l10n = context.l10n;
 
     final registry = widget.agentRegistry;
     final rows = <Widget>[];
@@ -2392,7 +2395,14 @@ final class _ComposerBarState extends State<ComposerBar> {
                   for (final c in opt.options)
                     (c.value, c.name, c.description, false),
                 ]
-              : [(adapter.id, adapter.name, 'Default model', isActiveProvider)];
+              : [
+                  (
+                    adapter.id,
+                    adapter.name,
+                    l10n.composerDefaultModelDesc,
+                    isActiveProvider,
+                  ),
+                ];
         }
 
         if (i > 0) {
@@ -2430,7 +2440,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                 if (widget.isBusy) ...[
                   const Spacer(),
                   Text(
-                    'Next prompt',
+                    l10n.composerNextPromptTag,
                     style: PolyglotTypography.mono(
                       colors.accentPrimary.withValues(alpha: 0.9),
                       size: 9.5,
@@ -2531,7 +2541,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  'Add custom ACP agent…',
+                  l10n.cmdAddCustomAgent,
                   style: PolyglotTypography.uiLabel(
                     colors.accentPrimary,
                     size: 12,
@@ -2579,8 +2589,8 @@ final class _ComposerBarState extends State<ComposerBar> {
       maxWidth: 330,
       children: [
         _MenuSectionHeader(
-          label: 'MODEL · ${widget.agentName.toUpperCase()}',
-          trailing: '${options.length} available',
+          label: l10n.composerModelMenuHeading(widget.agentName.toUpperCase()),
+          trailing: l10n.composerModelsAvailable(options.length),
         ),
         for (final (id, name, desc, isCurrent) in options)
           _AnchoredMenuItem(
@@ -2648,6 +2658,7 @@ final class _ComposerBarState extends State<ComposerBar> {
         _thoughtKey.currentContext?.findRenderObject() as RenderBox?;
     if (renderBox == null) return;
     final colors = context.colors;
+    final l10n = context.l10n;
     final hasSpeed =
         widget.speedConfigOption != null && widget.onToggleFastMode != null;
 
@@ -2659,10 +2670,10 @@ final class _ComposerBarState extends State<ComposerBar> {
       maxWidth: 296,
       children: [
         _MenuSectionHeader(
-          label: 'REASONING EFFORT · ${widget.agentName.toUpperCase()}',
+          label: l10n.composerEffortMenuHeading(widget.agentName.toUpperCase()),
           trailing: widget.isBusy
-              ? 'Next prompt'
-              : '${opt.options.length} levels',
+              ? l10n.composerNextPromptTag
+              : l10n.composerEffortLevelsCount(opt.options.length),
         ),
         for (final choice in opt.options)
           _AnchoredMenuItem(
@@ -2754,7 +2765,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        'Fast mode',
+                        l10n.composerFastModeTitle,
                         style: PolyglotTypography.uiLabel(
                           colors.textPrimary,
                           size: 12,
@@ -2762,7 +2773,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                         ),
                       ),
                       Text(
-                        'Lower latency · priority tier',
+                        l10n.composerFastModeSubtitle,
                         style: PolyglotTypography.uiLabel(
                           colors.textMuted,
                           size: 10.5,
@@ -2801,6 +2812,7 @@ final class _ComposerBarState extends State<ComposerBar> {
     final renderBox = _modeKey.currentContext?.findRenderObject() as RenderBox?;
     if (renderBox == null) return;
     final colors = context.colors;
+    final l10n = context.l10n;
     final bypassColor = context.isDark
         ? const Color(0xFFF59E0B)
         : const Color(0xFFD97706);
@@ -2820,11 +2832,10 @@ final class _ComposerBarState extends State<ComposerBar> {
     }
     if (!hasBypassMode) {
       approvalModes.add(
-        const ModeInfo(
+        ModeInfo(
           id: SessionSnapshot.bypassPermissionsModeId,
-          name: SessionSnapshot.bypassPermissionsModeLabel,
-          description:
-              'Auto-approve all edits, commands, and computer use actions without asking.',
+          name: l10n.settingsModeBypassPermissions,
+          description: l10n.composerBypassPermissionsDesc,
         ),
       );
     }
@@ -2836,6 +2847,11 @@ final class _ComposerBarState extends State<ComposerBar> {
       final isSelected = mode.id == widget.currentModeId;
       final kind = approvalModeKindForId(mode.id);
       final isBypass = kind == ApprovalModeKind.bypass;
+      final displayName =
+          mode.id == SessionSnapshot.bypassPermissionsModeId ||
+              mode.name == SessionSnapshot.bypassPermissionsModeLabel
+          ? l10n.settingsModeBypassPermissions
+          : mode.name;
       final iconColor = isBypass
           ? bypassColor
           : (isSelected
@@ -2866,7 +2882,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    mode.name,
+                    displayName,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.uiLabel(
@@ -2914,7 +2930,7 @@ final class _ComposerBarState extends State<ComposerBar> {
       maxWidth: 340,
       children: [
         if (approvalModes.isNotEmpty) ...[
-          const _MenuSectionHeader(label: 'APPROVAL LEVEL'),
+          _MenuSectionHeader(label: l10n.composerApprovalLevelHeading),
           for (final mode in approvalModes) buildModeRow(mode),
         ],
         if (approvalModes.isNotEmpty &&
@@ -2928,11 +2944,12 @@ final class _ComposerBarState extends State<ComposerBar> {
             ),
           ),
         if (workflowModes.isNotEmpty) ...[
-          const _MenuSectionHeader(label: 'WORKFLOW'),
+          _MenuSectionHeader(label: l10n.composerWorkflowHeading),
           for (final mode in workflowModes) buildModeRow(mode),
         ],
         if (hasSeparateCollabPlan) ...[
-          if (workflowModes.isEmpty) const _MenuSectionHeader(label: 'WORKFLOW'),
+          if (workflowModes.isEmpty)
+            _MenuSectionHeader(label: l10n.composerWorkflowHeading),
           _AnchoredMenuItem(
             selected: widget.isCollaborationPlanEnabled,
             onTap: () => Navigator.of(context).pop<String>('__toggle_plan__'),
@@ -2951,7 +2968,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        'Plan workflow',
+                        l10n.composerPlanWorkflowTitle,
                         style: PolyglotTypography.uiLabel(
                           colors.textPrimary,
                           size: 12.5,
@@ -2959,7 +2976,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                         ),
                       ),
                       Text(
-                        'Draft a structured plan before applying edits.',
+                        l10n.composerPlanWorkflowSubtitle,
                         style: PolyglotTypography.uiLabel(
                           colors.textMuted,
                           size: 10.5,
@@ -3382,6 +3399,7 @@ final class _ComposerBarState extends State<ComposerBar> {
     required int minLines,
     required int maxLines,
   }) {
+    final l10n = context.l10n;
     final shellMode = _shellMode;
     final isShell = shellMode != null;
     final shellAccent = shellMode == ComposerShellMode.localOnly
@@ -3411,17 +3429,19 @@ final class _ComposerBarState extends State<ComposerBar> {
           contentPadding: EdgeInsets.zero,
           hintText: isShell
               ? (shellMode == ComposerShellMode.localOnly
-                    ? 'Run private local command (hidden from agent)…'
-                    : 'Run shell command (output shared with agent on next prompt)…')
+                    ? l10n.composerHintPrivateShell
+                    : l10n.composerHintSharedShell)
               : (widget.hasPendingPermission
-                    ? 'Agent is awaiting permission… (draft & queue next prompt)'
+                    ? l10n.composerHintAwaitingPermission
                     : (widget.isBusy
-                          ? _busyHintText()
+                          ? _busyHintText(l10n)
                           : (_activeWorkflowMode != null
                                 ? _activeWorkflowMode!.hintText
                                 : (widget.heroMode
-                                      ? 'Describe a feature, inspect a repo, or start a conversation…'
-                                      : 'Follow up with ${widget.agentName}… (/ commands, @ files, ! shell)')))),
+                                      ? l10n.composerHintHero
+                                      : l10n.composerHintDocked(
+                                          widget.agentName,
+                                        ))))),
           hintStyle: isShell
               ? PolyglotTypography.mono(
                   colors.textMuted,
@@ -3460,14 +3480,14 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 
   Widget _buildFocusModeButton(PolyglotColors colors) {
+    final l10n = context.l10n;
     final text = widget.controller.text;
     final isLongDraft = text.length >= 220 || '\n'.allMatches(text).length >= 3;
-    final tooltip = Platform.isMacOS
-        ? 'Focus mode — expand & live preview (⌘⇧E)'
-        : 'Focus mode — expand & live preview (Ctrl+Shift+E)';
+    final shortcut = Platform.isMacOS ? '⌘⇧E' : 'Ctrl+Shift+E';
+    final tooltip = l10n.composerFocusModeExpandTooltip(shortcut);
     return Semantics(
       button: true,
-      label: 'Focus mode',
+      label: l10n.composerFocusModeLabel,
       child: _GhostInlineTrigger(
         onTap: _openFocusMode,
         tooltip: tooltip,
@@ -3486,60 +3506,67 @@ final class _ComposerBarState extends State<ComposerBar> {
     );
   }
 
-  Widget _buildMarkdownPreviewToggle(PolyglotColors colors) => Tooltip(
-    message: _markdownPreviewMode
-        ? 'Return to Markdown editor'
-        : 'Preview formatted Markdown (LaTeX, Mermaid, code)',
-    child: MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () {
-          setState(() => _markdownPreviewMode = !_markdownPreviewMode);
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!mounted) return;
-            if (_markdownPreviewMode) {
-              _previewFocusNode.requestFocus();
-            } else {
-              widget.focusNode.requestFocus();
-            }
-          });
-        },
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-          decoration: BoxDecoration(
-            color: _markdownPreviewMode
-                ? colors.bgAccentSubtle
-                : colors.bgHover.withValues(alpha: 0.7),
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                _markdownPreviewMode ? PolyglotIcons.edit : PolyglotIcons.read,
-                size: 12,
-                color: _markdownPreviewMode
-                    ? colors.accentPrimary
-                    : colors.textSecondary,
-              ),
-              const SizedBox(width: 4),
-              Text(
-                _markdownPreviewMode ? 'Write' : 'Preview',
-                style: PolyglotTypography.uiLabel(
+  Widget _buildMarkdownPreviewToggle(PolyglotColors colors) {
+    final l10n = context.l10n;
+    return Tooltip(
+      message: _markdownPreviewMode
+          ? l10n.composerReturnToEditorTooltip
+          : l10n.composerPreviewMarkdownTooltip,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            setState(() => _markdownPreviewMode = !_markdownPreviewMode);
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted) return;
+              if (_markdownPreviewMode) {
+                _previewFocusNode.requestFocus();
+              } else {
+                widget.focusNode.requestFocus();
+              }
+            });
+          },
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+            decoration: BoxDecoration(
+              color: _markdownPreviewMode
+                  ? colors.bgAccentSubtle
+                  : colors.bgHover.withValues(alpha: 0.7),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
                   _markdownPreviewMode
+                      ? PolyglotIcons.edit
+                      : PolyglotIcons.read,
+                  size: 12,
+                  color: _markdownPreviewMode
                       ? colors.accentPrimary
                       : colors.textSecondary,
-                  size: 11,
-                  weight: FontWeight.w500,
                 ),
-              ),
-            ],
+                const SizedBox(width: 4),
+                Text(
+                  _markdownPreviewMode
+                      ? l10n.composerWriteTab
+                      : l10n.composerPreviewTab,
+                  style: PolyglotTypography.uiLabel(
+                    _markdownPreviewMode
+                        ? colors.accentPrimary
+                        : colors.textSecondary,
+                    size: 11,
+                    weight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget _buildMarkdownDraftPreview(
     PolyglotColors colors, {
@@ -3556,7 +3583,7 @@ final class _ComposerBarState extends State<ComposerBar> {
         child: SingleChildScrollView(
           child: widget.controller.text.trim().isEmpty
               ? Text(
-                  'Nothing to preview yet.',
+                  context.l10n.composerNothingToPreview,
                   style: PolyglotTypography.body(colors.textMuted, size: 13.5),
                 )
               : PolyglotMarkdownView(
@@ -3570,21 +3597,24 @@ final class _ComposerBarState extends State<ComposerBar> {
   );
 
   Widget _buildShellModePill(PolyglotColors colors, ComposerShellMode mode) {
+    final l10n = context.l10n;
     final isLocalOnly = mode == ComposerShellMode.localOnly;
     final accent = isLocalOnly ? colors.accentSecondary : colors.accentPrimary;
     final badgeBg = accent.withValues(alpha: context.isDark ? 0.16 : 0.12);
-    final label = isLocalOnly ? '!! Local shell' : '! Shell';
+    final label = isLocalOnly
+        ? l10n.composerLocalShellPill
+        : l10n.composerSharedShellPill;
     final subtitle = isLocalOnly
-        ? 'Private · hidden from agent'
-        : 'Shared with agent on next prompt';
+        ? l10n.composerLocalShellSubtitle
+        : l10n.composerSharedShellSubtitle;
     return Padding(
       padding: const EdgeInsets.only(bottom: 7),
       child: Row(
         children: [
           Tooltip(
             message: isLocalOnly
-                ? 'Click to switch to ! (shared with agent)'
-                : 'Click to switch to !! (private local-only)',
+                ? l10n.composerSwitchToSharedShellTooltip
+                : l10n.composerSwitchToLocalShellTooltip,
             child: MouseRegion(
               cursor: SystemMouseCursors.click,
               child: GestureDetector(
@@ -3643,7 +3673,7 @@ final class _ComposerBarState extends State<ComposerBar> {
           ),
           const SizedBox(width: 6),
           Tooltip(
-            message: 'Exit shell mode (Esc)',
+            message: l10n.composerExitShellTooltip,
             child: MouseRegion(
               cursor: SystemMouseCursors.click,
               child: GestureDetector(
@@ -3723,7 +3753,7 @@ final class _ComposerBarState extends State<ComposerBar> {
               ),
               const SizedBox(width: 6),
               Tooltip(
-                message: 'Exit ${mode.label} (Esc)',
+                message: context.l10n.composerExitModeTooltip(mode.label),
                 child: MouseRegion(
                   cursor: SystemMouseCursors.click,
                   child: GestureDetector(
@@ -3750,17 +3780,19 @@ final class _ComposerBarState extends State<ComposerBar> {
     );
   }
 
-  String _busyHintText() {
+  String _busyHintText(AppLocalizations l10n) {
     if (widget.onQueuePrompt == null && widget.onInstantSend == null) {
-      return 'Agent is responding…';
+      return l10n.composerHintResponding;
     }
     final modEnter = Platform.isMacOS ? '⌘Enter' : 'Ctrl+Enter';
-    final steerWord = widget.supportsNativeSteer ? 'steer' : 'interrupt & send';
+    final steerWord = widget.supportsNativeSteer
+        ? l10n.composerSteerActionWord
+        : l10n.composerInterruptActionWord;
     if (widget.busySubmitBehavior ==
         BusySubmitBehavior.enterSteersCtrlEnterQueues) {
-      return 'Draft follow-up… (Enter to $steerWord · $modEnter to queue)';
+      return l10n.composerBusyHintSteer(steerWord, modEnter);
     }
-    return 'Queue a follow-up… (Enter to queue · $modEnter to $steerWord)';
+    return l10n.composerBusyHintQueue(modEnter, steerWord);
   }
 
   /// Quiet borderless `+` attach button (images, `@` files, folders).
@@ -3768,7 +3800,7 @@ final class _ComposerBarState extends State<ComposerBar> {
   Widget _buildAttachPlusButton(PolyglotColors colors) => _GhostInlineTrigger(
     key: _attachKey,
     onTap: _showAttachMenu,
-    tooltip: 'Attach image or workspace file (@)',
+    tooltip: context.l10n.composerAttachTooltip,
     restingBackground: colors.bgHover.withValues(alpha: 0.65),
     padding: const EdgeInsets.all(5),
     child: Icon(
@@ -3926,7 +3958,7 @@ final class _ComposerBarState extends State<ComposerBar> {
       key: _modelKey,
       onTap: canOpen ? _showModelMenu : null,
       tooltip: widget.isBusy
-          ? '${widget.agentName} · $display (changes apply next prompt)'
+          ? context.l10n.composerModelBusyTooltip(widget.agentName, display)
           : '${widget.agentName} · $display',
       padding: showLabel
           ? EdgeInsets.symmetric(horizontal: compact ? 6 : 8, vertical: 4)
@@ -3983,8 +4015,9 @@ final class _ComposerBarState extends State<ComposerBar> {
     return _GhostInlineTrigger(
       key: _thoughtKey,
       onTap: interactive ? _showThoughtLevelMenu : null,
-      tooltip:
-          '${opt.name}: ${opt.currentLabel}${widget.isFastModeEnabled ? ' · Fast mode ON' : ''}',
+      tooltip: widget.isFastModeEnabled
+          ? context.l10n.composerEffortFastTooltip(opt.name, opt.currentLabel)
+          : '${opt.name}: ${opt.currentLabel}',
       padding: showLabel
           ? EdgeInsets.symmetric(horizontal: compact ? 5 : 7, vertical: 4)
           : const EdgeInsets.all(5),
@@ -4036,10 +4069,11 @@ final class _ComposerBarState extends State<ComposerBar> {
     bool showLabel = true,
     bool compact = false,
   }) {
+    final l10n = context.l10n;
     final interactive = widget.onSelectMode != null;
     String? matchedModeName;
     if (widget.currentModeId == SessionSnapshot.bypassPermissionsModeId) {
-      matchedModeName = SessionSnapshot.bypassPermissionsModeLabel;
+      matchedModeName = l10n.settingsModeBypassPermissions;
     } else {
       for (final m in widget.availableModes) {
         if (m.id == widget.currentModeId) {
@@ -4048,8 +4082,16 @@ final class _ComposerBarState extends State<ComposerBar> {
         }
       }
     }
+    final rawLabel =
+        widget.modeLabel ??
+        matchedModeName ??
+        widget.currentModeId ??
+        l10n.commonDefault;
     final label =
-        widget.modeLabel ?? matchedModeName ?? widget.currentModeId ?? 'Default';
+        widget.currentModeId == SessionSnapshot.bypassPermissionsModeId ||
+            rawLabel == SessionSnapshot.bypassPermissionsModeLabel
+        ? l10n.settingsModeBypassPermissions
+        : rawLabel;
     final kind = approvalModeKindForId(widget.currentModeId);
     final isPlan =
         kind == ApprovalModeKind.plan || widget.isCollaborationPlanEnabled;
@@ -4076,7 +4118,9 @@ final class _ComposerBarState extends State<ComposerBar> {
     return _GhostInlineTrigger(
       key: _modeKey,
       onTap: interactive ? _showModeMenu : null,
-      tooltip: isPlan ? 'Workflow: Plan ($label)' : 'Approval level: $label',
+      tooltip: isPlan
+          ? l10n.composerWorkflowPlanTooltip(label)
+          : l10n.composerApprovalLevelTooltip(label),
       padding: showLabel
           ? EdgeInsets.symmetric(horizontal: compact ? 5 : 7, vertical: 4)
           : const EdgeInsets.all(5),
@@ -4105,7 +4149,9 @@ final class _ComposerBarState extends State<ComposerBar> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 165),
                 child: Text(
-                  widget.isCollaborationPlanEnabled ? '$label · Plan' : label,
+                  widget.isCollaborationPlanEnabled
+                      ? l10n.composerModeWithPlan(label)
+                      : label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: PolyglotTypography.uiLabel(
@@ -4166,11 +4212,12 @@ final class _ComposerBarState extends State<ComposerBar> {
         ],
       ),
     );
+    final l10n = context.l10n;
     return _GhostInlineTrigger(
       onTap: widget.onOpenUsage,
       tooltip: widget.onOpenUsage != null
-          ? 'Context: $usedText / $totalText ($pct%) · Click to inspect Usage'
-          : 'Context: $usedText / $totalText ($pct%)',
+          ? l10n.composerContextTooltipClickable(usedText, totalText, pct)
+          : l10n.composerContextTooltip(usedText, totalText, pct),
       padding: EdgeInsets.zero,
       child: child,
     );
@@ -4182,6 +4229,7 @@ final class _ComposerBarState extends State<ComposerBar> {
     bool compact = false,
     double maxTextWidth = 145,
   }) {
+    final l10n = context.l10n;
     final ws = widget.workspacePath;
     final hasFolder = ws != null && ws.isNotEmpty;
     final interactive = widget.onSelectWorkspace != null;
@@ -4189,14 +4237,12 @@ final class _ComposerBarState extends State<ComposerBar> {
         ? (p.basename(p.normalize(ws)).isNotEmpty
               ? p.basename(p.normalize(ws))
               : ws)
-        : 'No folder';
+        : l10n.composerNoFolder;
 
     return _GhostInlineTrigger(
       key: _workspaceKey,
       onTap: interactive ? _showWorkspaceMenu : null,
-      tooltip: hasFolder
-          ? ws
-          : 'No folder attached — click to choose a workspace',
+      tooltip: hasFolder ? ws : l10n.composerNoFolderAttachedTooltip,
       padding: showLabel
           ? EdgeInsets.symmetric(horizontal: compact ? 6 : 8, vertical: 5)
           : const EdgeInsets.all(5),
@@ -4240,6 +4286,7 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 
   Widget _buildActionButton(PolyglotColors colors, {required bool canSend}) {
+    final l10n = context.l10n;
     final shellMode = _shellMode;
     if (shellMode != null) {
       final accent = shellMode == ComposerShellMode.localOnly
@@ -4249,8 +4296,8 @@ final class _ComposerBarState extends State<ComposerBar> {
           ? (context.isDark ? colors.bgCanvas : Colors.white)
           : colors.accentOnPrimary;
       final tip = shellMode == ComposerShellMode.localOnly
-          ? 'Run local command (hidden from agent)'
-          : 'Run shell command (shared with agent)';
+          ? l10n.composerRunLocalShellTooltip
+          : l10n.composerRunSharedShellTooltip;
       return Tooltip(
         message: tip,
         child: MouseRegion(
@@ -4290,12 +4337,15 @@ final class _ComposerBarState extends State<ComposerBar> {
         final steerOnEnter =
             widget.busySubmitBehavior ==
             BusySubmitBehavior.enterSteersCtrlEnterQueues;
-        final steerLabel = widget.supportsNativeSteer ? 'Steer' : 'Send now';
+        final steerShortcut = steerOnEnter ? 'Enter' : modEnter;
+        final queueShortcut = steerOnEnter ? modEnter : 'Enter';
+        final steerLabel = widget.supportsNativeSteer
+            ? l10n.composerSteerButton
+            : l10n.composerSendNowButton;
         final steerTooltip = widget.supportsNativeSteer
-            ? 'Steer active turn (${steerOnEnter ? 'Enter' : modEnter})'
-            : 'Interrupt active turn & send immediately (${steerOnEnter ? 'Enter' : modEnter})';
-        final queueTooltip =
-            'Queue follow-up (${steerOnEnter ? modEnter : 'Enter'})';
+            ? l10n.composerSteerTooltip(steerShortcut)
+            : l10n.composerInterruptSendTooltip(steerShortcut);
+        final queueTooltip = l10n.composerQueueTooltip(queueShortcut);
 
         return Row(
           mainAxisSize: MainAxisSize.min,
@@ -4332,7 +4382,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                           ),
                           const SizedBox(width: 4),
                           Text(
-                            'Queue',
+                            l10n.composerQueueButton,
                             style: PolyglotTypography.uiLabel(
                               steerOnEnter
                                   ? colors.textPrimary
@@ -4397,7 +4447,7 @@ final class _ComposerBarState extends State<ComposerBar> {
               ),
             const SizedBox(width: 5),
             Tooltip(
-              message: 'Stop active turn',
+              message: l10n.composerStopTurnTooltip,
               child: MouseRegion(
                 cursor: SystemMouseCursors.click,
                 child: GestureDetector(
@@ -4440,7 +4490,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                 Icon(PolyglotIcons.stop, size: 13, color: colors.statusDanger),
                 const SizedBox(width: 5),
                 Text(
-                  'Stop',
+                  l10n.commonStop,
                   style: PolyglotTypography.uiLabel(
                     colors.textPrimary,
                     size: 12,

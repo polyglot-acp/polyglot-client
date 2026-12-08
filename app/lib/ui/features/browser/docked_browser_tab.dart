@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../infra/managed_cdp_browser.dart';
 import '../../../infra/platform_browser.dart';
+import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
 import '../../../services/built_in_browser_service.dart';
 import '../../design/polyglot_icons.dart';
@@ -269,6 +270,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
 
     return ListenableBuilder(
       listenable: _mergedListenable,
@@ -281,10 +283,10 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
         final isLoading = _startingEngine || _engine.isLoading;
         final tabs = _engine.tabs.isNotEmpty
             ? _engine.tabs
-            : const <BrowserTabInfo>[
+            : <BrowserTabInfo>[
                 BrowserTabInfo(
                   id: 'placeholder-new-tab',
-                  title: 'New Tab',
+                  title: l10n.browserTabNewTab,
                   url: 'about:blank',
                   isActive: true,
                 ),
@@ -298,7 +300,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
           children: [
             // 1. Multi-tab strip
             if (settings.builtInBrowserEnabled)
-              _buildTabStrip(colors: colors, tabs: tabs),
+              _buildTabStrip(colors: colors, l10n: l10n, tabs: tabs),
 
             // 2. Compact navigation & URL toolbar
             Container(
@@ -308,7 +310,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
                 children: [
                   PolyglotIconButton(
                     icon: Icons.arrow_back_rounded,
-                    tooltip: 'Back',
+                    tooltip: l10n.browserTabBackTooltip,
                     size: 14,
                     padding: const EdgeInsets.all(5),
                     onPressed: _engine.canGoBack
@@ -317,7 +319,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
                   ),
                   PolyglotIconButton(
                     icon: Icons.arrow_forward_rounded,
-                    tooltip: 'Forward',
+                    tooltip: l10n.browserTabForwardTooltip,
                     size: 14,
                     padding: const EdgeInsets.all(5),
                     onPressed: _engine.canGoForward
@@ -328,7 +330,9 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
                     icon: isLoading
                         ? PolyglotIcons.close
                         : Icons.refresh_rounded,
-                    tooltip: isLoading ? 'Stop loading' : 'Reload',
+                    tooltip: isLoading
+                        ? l10n.browserTabStopLoadingTooltip
+                        : l10n.browserTabReloadTooltip,
                     size: 14,
                     padding: const EdgeInsets.all(5),
                     onPressed: _engine.isRunning && hasLivePage
@@ -385,7 +389,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
                                 contentPadding: const EdgeInsets.symmetric(
                                   vertical: 6,
                                 ),
-                                hintText: 'Enter URL or search…',
+                                hintText: l10n.browserTabAddressHint,
                                 hintStyle: PolyglotTypography.mono(
                                   colors.textMuted,
                                   size: 11.5,
@@ -400,8 +404,10 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
                   const SizedBox(width: 4),
                   if (domains.isNotEmpty)
                     Tooltip(
-                      message:
-                          'Signed-in sites (${domains.length}): ${domains.take(5).join(', ')} — click to refresh logins',
+                      message: l10n.browserTabSignedInTooltip(
+                        domains.length,
+                        domains.take(5).join(', '),
+                      ),
                       child: PolyglotChip(
                         onTap: () => unawaited(
                           widget.browserService.syncCookiesFromActiveWindow(),
@@ -436,7 +442,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
                     ),
                   PolyglotIconButton(
                     icon: Icons.picture_in_picture_alt_rounded,
-                    tooltip: 'Pop out into standalone window',
+                    tooltip: l10n.browserTabPopOutTooltip,
                     size: 14,
                     padding: const EdgeInsets.all(5),
                     onPressed: () => unawaited(_popOutCurrentPage()),
@@ -444,7 +450,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
                   if (hasLivePage)
                     PolyglotIconButton(
                       icon: Icons.open_in_new_rounded,
-                      tooltip: 'Open in system browser',
+                      tooltip: l10n.browserTabOpenSystemTooltip,
                       size: 13.5,
                       padding: const EdgeInsets.all(5),
                       onPressed: () =>
@@ -488,11 +494,11 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
                     fit: StackFit.expand,
                     children: [
                       if (!settings.builtInBrowserEnabled)
-                        _buildDisabledState(colors)
+                        _buildDisabledState(colors, l10n)
                       else if (_engine.lastError != null && !_engine.isRunning)
-                        _buildEngineErrorState(colors, _engine.lastError!)
+                        _buildEngineErrorState(colors, l10n, _engine.lastError!)
                       else if (!hasLivePage && !_startingEngine)
-                        _buildStartPage(colors)
+                        _buildStartPage(colors, l10n)
                       else
                         _LiveCdpViewport(
                           engine: _engine,
@@ -558,6 +564,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
 
   Widget _buildTabStrip({
     required PolyglotColors colors,
+    required AppLocalizations l10n,
     required List<BrowserTabInfo> tabs,
   }) {
     return Container(
@@ -600,7 +607,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
             padding: const EdgeInsets.only(bottom: 3),
             child: PolyglotIconButton(
               icon: Icons.add_rounded,
-              tooltip: 'New tab',
+              tooltip: l10n.browserTabNewTabTooltip,
               size: 14,
               padding: const EdgeInsets.all(4),
               onPressed: () => unawaited(_openNewTab()),
@@ -611,7 +618,11 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
     );
   }
 
-  Widget _buildEngineErrorState(PolyglotColors colors, String error) {
+  Widget _buildEngineErrorState(
+    PolyglotColors colors,
+    AppLocalizations l10n,
+    String error,
+  ) {
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
@@ -621,7 +632,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
             Icon(Icons.public_off_rounded, size: 28, color: colors.textMuted),
             const SizedBox(height: 10),
             Text(
-              'Side-panel browser unavailable',
+              l10n.browserTabUnavailableTitle,
               style: PolyglotTypography.uiLabel(
                 colors.textPrimary,
                 size: 13,
@@ -653,7 +664,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
                     vertical: 6,
                   ),
                   child: Text(
-                    'Pop out window ↗',
+                    l10n.browserTabPopOutAction,
                     style: PolyglotTypography.uiLabel(
                       colors.accentOnPrimary,
                       size: 11.5,
@@ -672,7 +683,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
                       vertical: 6,
                     ),
                     child: Text(
-                      'Browser Settings',
+                      l10n.browserTabBrowserSettings,
                       style: PolyglotTypography.uiLabel(
                         colors.textSecondary,
                         size: 11.5,
@@ -688,7 +699,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
     );
   }
 
-  Widget _buildStartPage(PolyglotColors colors) {
+  Widget _buildStartPage(PolyglotColors colors, AppLocalizations l10n) {
     final bookmarks = widget.browserService.importedBookmarks;
 
     return SingleChildScrollView(
@@ -718,7 +729,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Polyglot Docked Browser',
+                        l10n.browserTabStartTitle,
                         style: PolyglotTypography.uiLabel(
                           colors.textPrimary,
                           size: 13,
@@ -737,7 +748,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
                           vertical: 4,
                         ),
                         child: Text(
-                          'Settings',
+                          l10n.sidebarSettings,
                           style: PolyglotTypography.uiLabel(
                             colors.textSecondary,
                             size: 11,
@@ -749,7 +760,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Sign in once here so private link previews load automatically and your AI assistants can read or interact with live pages across tabs.',
+                  l10n.browserTabStartDesc,
                   style: PolyglotTypography.uiLabel(
                     colors.textMuted,
                     size: 11.5,
@@ -788,7 +799,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
           if (bookmarks.isNotEmpty) ...[
             const SizedBox(height: 14),
             Text(
-              'IMPORTED BOOKMARKS (${bookmarks.length})',
+              l10n.browserTabImportedBookmarks(bookmarks.length),
               style: PolyglotTypography.monoBadge(
                 colors.textMuted,
                 size: 10,
@@ -831,7 +842,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
     );
   }
 
-  Widget _buildDisabledState(PolyglotColors colors) {
+  Widget _buildDisabledState(PolyglotColors colors, AppLocalizations l10n) {
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
@@ -841,7 +852,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
             Icon(Icons.web_asset_off_rounded, size: 28, color: colors.textMuted),
             const SizedBox(height: 10),
             Text(
-              'Built-in Browser is disabled',
+              l10n.browserTabDisabledTitle,
               style: PolyglotTypography.uiLabel(
                 colors.textPrimary,
                 size: 13,
@@ -850,7 +861,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
             ),
             const SizedBox(height: 5),
             Text(
-              'Enable Polyglot Desktop Browser in Settings → Browser to browse and sign in right inside the side panel.',
+              l10n.browserTabDisabledDesc,
               textAlign: TextAlign.center,
               style: PolyglotTypography.uiLabel(
                 colors.textMuted,
@@ -869,7 +880,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
                   vertical: 6,
                 ),
                 child: Text(
-                  'Open Browser Settings',
+                  l10n.browserTabOpenBrowserSettings,
                   style: PolyglotTypography.uiLabel(
                     colors.accentOnPrimary,
                     size: 11.5,
@@ -909,6 +920,7 @@ final class _BrowserTabChipState extends State<_BrowserTabChip> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final active = widget.tab.isActive;
     final bg = active
         ? colors.bgSubtle
@@ -973,7 +985,9 @@ final class _BrowserTabChipState extends State<_BrowserTabChip> {
                 const SizedBox(width: 5),
                 Flexible(
                   child: Text(
-                    widget.tab.title.isEmpty ? 'New Tab' : widget.tab.title,
+                    widget.tab.title.isEmpty
+                        ? l10n.browserTabNewTab
+                        : widget.tab.title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.uiLabel(
@@ -1673,6 +1687,7 @@ final class _LiveCdpViewportState extends State<_LiveCdpViewport>
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final dpr = MediaQuery.devicePixelRatioOf(context);
 
     return LayoutBuilder(
@@ -1710,8 +1725,9 @@ final class _LiveCdpViewportState extends State<_LiveCdpViewport>
                         const SizedBox(height: 10),
                         Text(
                           widget.isStarting
-                              ? 'Starting side-panel browser…'
-                              : (widget.currentUrl ?? 'Loading page…'),
+                              ? l10n.browserTabStartingStatus
+                              : (widget.currentUrl ??
+                                    l10n.browserTabLoadingPage),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: PolyglotTypography.mono(

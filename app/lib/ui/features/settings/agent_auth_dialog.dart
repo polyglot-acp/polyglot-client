@@ -9,6 +9,7 @@ import '../../../agents/agent_detector.dart';
 import '../../../agents/agent_profile.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../infra/platform_browser.dart';
+import '../../../l10n/l10n.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/provider_icon.dart';
@@ -40,7 +41,7 @@ final class AgentAuthDialog extends StatefulWidget {
   }) => showGeneralDialog<bool>(
     context: context,
     barrierDismissible: true,
-    barrierLabel: 'Dismiss sign-in dialog',
+    barrierLabel: context.l10n.commonClose,
     barrierColor: Colors.black.withValues(alpha: 0.4),
     transitionDuration: PolyglotMotion.fast(context),
     pageBuilder: (_, _, _) => AgentAuthDialog(
@@ -69,8 +70,8 @@ final class AgentAuthDialog extends StatefulWidget {
 
 final class _AgentAuthDialogState extends State<AgentAuthDialog> {
   final TextEditingController _apiKeyController = TextEditingController();
-  late List<AuthMethod> _methods;
-  late String _selectedId;
+  List<AuthMethod> _methods = const [];
+  String _selectedId = '';
   bool _running = false;
   bool _signingOut = false;
   String? _error;
@@ -79,40 +80,38 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
   bool _copiedCode = false;
   bool _copiedLink = false;
 
-  static const AuthMethod _codexDeviceCodeFallback = AuthMethod(
-    id: 'chat-gpt-device-code',
-    name: 'ChatGPT (device code)',
-    description:
-        'Sign in to ChatGPT by opening a verification page and entering a one-time code.',
-  );
-
-  static const List<AuthMethod> _grokAuthMethods = [
-    AuthMethod(
-      id: GrokAgentAdapter.browserAuthMethodId,
-      name: 'Grok Subscription (Browser)',
-      description: 'Sign in with your Grok / X account in the browser.',
-    ),
-    AuthMethod(
-      id: GrokAgentAdapter.deviceAuthMethodId,
-      name: 'Grok (device code)',
-      description:
-          'Sign in to Grok by opening a verification page and entering a one-time code.',
-    ),
-  ];
-
   @override
-  void initState() {
-    super.initState();
-    _methods = _resolveInitialMethods();
-    _selectedId = _methods.first.id;
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _methods = _resolveMethods(context.l10n);
+    if (_selectedId.isEmpty || !_methods.any((m) => m.id == _selectedId)) {
+      _selectedId = _methods.first.id;
+    }
   }
 
-  List<AuthMethod> _resolveInitialMethods() {
+  List<AuthMethod> _resolveMethods(AppLocalizations l10n) {
+    final codexDeviceCodeFallback = AuthMethod(
+      id: 'chat-gpt-device-code',
+      name: l10n.agentAuthMethodChatGptDeviceName,
+      description: l10n.agentAuthMethodChatGptDeviceDesc,
+    );
+
     // Grok's live `initialize` advertises a single `grok.com` method whose
     // transport is selected via `_meta` (browser OIDC loopback vs device code).
     // Always present both native interactive methods symmetrically like Codex.
     if (widget.adapter.providerKind == AgentProviderKind.grok) {
-      return _grokAuthMethods;
+      return [
+        AuthMethod(
+          id: GrokAgentAdapter.browserAuthMethodId,
+          name: l10n.agentAuthMethodGrokBrowserName,
+          description: l10n.agentAuthMethodGrokBrowserDesc,
+        ),
+        AuthMethod(
+          id: GrokAgentAdapter.deviceAuthMethodId,
+          name: l10n.agentAuthMethodGrokDeviceName,
+          description: l10n.agentAuthMethodGrokDeviceDesc,
+        ),
+      ];
     }
 
     final cached = widget.agentRegistry.capabilitiesFor(widget.adapter.id);
@@ -124,28 +123,26 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
           !list.any((m) => m.id == 'chat-gpt-device-code')) {
         final chatGptIdx = list.indexWhere((m) => m.id == 'chat-gpt');
         if (chatGptIdx >= 0) {
-          list.insert(chatGptIdx + 1, _codexDeviceCodeFallback);
+          list.insert(chatGptIdx + 1, codexDeviceCodeFallback);
         } else {
-          list.add(_codexDeviceCodeFallback);
+          list.add(codexDeviceCodeFallback);
         }
       }
       return list;
     }
 
     if (widget.adapter.providerKind == AgentProviderKind.codex) {
-      return const [
+      return [
         AuthMethod(
           id: 'chat-gpt',
-          name: 'ChatGPT Subscription (OAuth)',
-          description:
-              'Sign in with your ChatGPT Plus / Pro account in the browser.',
+          name: l10n.agentAuthMethodChatGptOAuthName,
+          description: l10n.agentAuthMethodChatGptOAuthDesc,
         ),
-        _codexDeviceCodeFallback,
+        codexDeviceCodeFallback,
         AuthMethod(
           id: 'api-key',
-          name: 'OpenAI API Key',
-          description:
-              'Use a pay-as-you-go OPENAI_API_KEY from your environment or input.',
+          name: l10n.agentAuthMethodOpenAiKeyName,
+          description: l10n.agentAuthMethodOpenAiKeyDesc,
         ),
       ];
     }
@@ -153,8 +150,8 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
     return [
       AuthMethod(
         id: 'default',
-        name: 'Sign in with ${widget.adapter.name}',
-        description: 'Authenticate via ACP.',
+        name: l10n.agentAuthMethodGenericName(widget.adapter.name),
+        description: l10n.agentAuthMethodGenericDesc,
       ),
     ];
   }
@@ -295,6 +292,7 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final tier = widget.agentRegistry.tierLabelFor(widget.adapter.id);
     final signedIn = _isAlreadySignedIn;
     final fallbackId = _deviceCodeFallbackMethodId;
@@ -358,7 +356,7 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Sign in to ${widget.adapter.name}',
+                          l10n.agentAuthTitle(widget.adapter.name),
                           style: PolyglotTypography.uiLabel(
                             colors.textPrimary,
                             size: 14,
@@ -367,7 +365,7 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          'Choose an authentication method',
+                          l10n.agentAuthSubtitle,
                           style: PolyglotTypography.uiLabel(
                             colors.textMuted,
                             size: 11,
@@ -419,8 +417,8 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
                       Expanded(
                         child: Text(
                           tier != null && tier.isNotEmpty
-                              ? 'Currently signed in ($tier)'
-                              : 'Currently signed in',
+                              ? l10n.agentAuthSignedInWithTier(tier)
+                              : l10n.agentAuthSignedIn,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: PolyglotTypography.uiLabel(
@@ -431,7 +429,9 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
                       ),
                       const SizedBox(width: 8),
                       _QuietDialogChip(
-                        label: _signingOut ? 'Signing out…' : 'Sign out',
+                        label: _signingOut
+                            ? l10n.commonSigningOut
+                            : l10n.commonSignOut,
                         onTap: _signingOut ? null : _signOutOnly,
                       ),
                     ],
@@ -480,8 +480,7 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
                       isDense: true,
                       border: InputBorder.none,
                       contentPadding: EdgeInsets.zero,
-                      hintText:
-                          'Paste API key (or leave blank to use environment variable)',
+                      hintText: l10n.agentAuthApiKeyHint,
                       hintStyle: PolyglotTypography.uiLabel(
                         colors.textMuted,
                         size: 11.5,
@@ -496,7 +495,7 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
               // Live URL / Device-code verification card (from ACP elicitation)
               if (_urlPrompt != null) ...[
                 const SizedBox(height: 12),
-                _buildUrlVerificationCard(colors, _urlPrompt!),
+                _buildUrlVerificationCard(colors, l10n, _urlPrompt!),
               ] else if (_running) ...[
                 const SizedBox(height: 12),
                 Container(
@@ -522,8 +521,8 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
                           Expanded(
                             child: Text(
                               _selectedMethod.isApiKey
-                                  ? 'Verifying API key…'
-                                  : 'Opening your default browser to complete sign-in…',
+                                  ? l10n.agentAuthVerifyingKey
+                                  : l10n.agentAuthOpeningBrowser,
                               style: PolyglotTypography.uiLabel(
                                 colors.textSecondary,
                                 size: 11.5,
@@ -539,7 +538,9 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
                           child: GestureDetector(
                             onTap: () => unawaited(_switchToDeviceCode()),
                             child: Text(
-                              'Browser didn’t open? Switch to ${fallbackMethod.name} →',
+                              l10n.agentAuthFallbackDeviceCode(
+                                fallbackMethod.name,
+                              ),
                               style: PolyglotTypography.uiLabel(
                                 colors.accentPrimary,
                                 size: 11.5,
@@ -593,7 +594,7 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
-                          'Cancel',
+                          l10n.commonCancel,
                           style: PolyglotTypography.uiLabel(
                             colors.textSecondary,
                             size: 11.5,
@@ -622,7 +623,9 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(
-                            _running ? 'Waiting…' : 'Continue →',
+                            _running
+                                ? l10n.commonWaiting
+                                : l10n.agentAuthContinue,
                             style: PolyglotTypography.uiLabel(
                               colors.accentOnPrimary,
                               size: 11.5,
@@ -644,6 +647,7 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
 
   Widget _buildUrlVerificationCard(
     PolyglotColors colors,
+    AppLocalizations l10n,
     ElicitationRequest req,
   ) {
     final code = _extractDeviceCode(req.message, url: req.url);
@@ -673,7 +677,7 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Complete sign-in in your browser',
+                  l10n.agentAuthCompleteInBrowser,
                   style: PolyglotTypography.uiLabel(
                     colors.textPrimary,
                     size: 12,
@@ -703,7 +707,9 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
                   ),
                   const Spacer(),
                   _QuietDialogChip(
-                    label: _copiedCode ? 'Copied' : 'Copy code',
+                    label: _copiedCode
+                        ? l10n.commonCopied
+                        : l10n.agentAuthCopyCode,
                     onTap: () {
                       unawaited(Clipboard.setData(ClipboardData(text: code)));
                       setState(() => _copiedCode = true);
@@ -727,14 +733,16 @@ final class _AgentAuthDialogState extends State<AgentAuthDialog> {
             Row(
               children: [
                 _QuietDialogChip(
-                  label: 'Open in browser',
+                  label: l10n.agentAuthOpenInBrowser,
                   icon: PolyglotIcons.openInNew,
                   accent: true,
                   onTap: () => unawaited(PlatformBrowser.openUrl(url)),
                 ),
                 const SizedBox(width: 8),
                 _QuietDialogChip(
-                  label: _copiedLink ? 'Link copied' : 'Copy link',
+                  label: _copiedLink
+                      ? l10n.agentAuthLinkCopied
+                      : l10n.agentAuthCopyLink,
                   onTap: () {
                     unawaited(Clipboard.setData(ClipboardData(text: url)));
                     setState(() => _copiedLink = true);

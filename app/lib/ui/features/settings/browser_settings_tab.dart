@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../infra/chromium_profile_importer.dart';
+import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
 import '../../../services/built_in_browser_service.dart';
 import '../../design/polyglot_icons.dart';
@@ -150,93 +151,110 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
       brightness: Theme.of(context).brightness,
     );
     if (!mounted) return;
+    final l10n = context.l10n;
     setState(() {
       _statusTone = ok ? SettingsTone.success : SettingsTone.danger;
       _statusNotice = ok
-          ? 'Opened $url in Polyglot\'s side-panel browser. Sign in there and your private link previews will unlock automatically.'
-          : (widget.browserService.lastError ??
-                'Could not open the side-panel browser.');
+          ? l10n.browserNoticeOpenedUrl(url)
+          : (widget.browserService.lastError ?? l10n.browserNoticeOpenFailed);
     });
   }
 
   Future<void> _syncCookies() async {
     final count = await widget.browserService.syncCookiesFromActiveWindow();
     if (!mounted) return;
+    final l10n = context.l10n;
     setState(() {
       _statusTone = count > 0 ? SettingsTone.success : SettingsTone.neutral;
       _statusNotice = count > 0
-          ? 'Updated logins for ${widget.browserService.authenticatedDomains.length} signed-in sites.'
-          : 'No signed-in sites found yet — open a site above and sign in first.';
+          ? l10n.browserNoticeRefreshedLogins(
+              widget.browserService.authenticatedDomains.length,
+            )
+          : l10n.browserNoticeNoLoginsFound;
     });
   }
 
   Future<void> _clearSessionData() async {
     await widget.browserService.clearSessionData();
     if (!mounted) return;
+    final l10n = context.l10n;
     setState(() {
       _statusTone = SettingsTone.neutral;
-      _statusNotice =
-          'Signed out of all sites and cleared saved side-panel browser data.';
+      _statusNotice = l10n.browserNoticeSignedOutAll;
     });
   }
 
   Future<void> _copyToolchainCommand(String cmd, String description) async {
     await Clipboard.setData(ClipboardData(text: cmd));
     if (!mounted) return;
+    final l10n = context.l10n;
     setState(() {
       _statusTone = SettingsTone.accent;
-      _statusNotice =
-          'Copied $description to your clipboard. Paste and run it in a terminal: $cmd';
+      _statusNotice = l10n.browserNoticeCopiedCmd(description, cmd);
     });
   }
 
   Future<void> _importProfile(ChromiumProfileInfo profile) async {
     final result = await widget.browserService.importFromProfile(profile);
     if (!mounted) return;
+    final l10n = context.l10n;
     setState(() {
       if (result != null) {
         _statusTone = SettingsTone.success;
-        _statusNotice =
-            'Added ${result.bookmarks.length} bookmarks and ${result.history.length} recent pages from ${profile.browser.displayName} (${profile.displayName}) to your address bar suggestions.';
+        _statusNotice = l10n.browserNoticeImportedProfile(
+          result.bookmarks.length,
+          result.history.length,
+          profile.browser.displayName,
+          profile.displayName,
+        );
       } else {
         _statusTone = SettingsTone.warning;
         _statusNotice =
-            widget.browserService.lastError ?? 'Could not import profile data.';
+            widget.browserService.lastError ?? l10n.browserNoticeImportFailed;
       }
     });
   }
 
-  static String _modeLabel(BrowserMcpProvider provider) => switch (provider) {
-    BrowserMcpProvider.builtIn => 'Built-in',
-    BrowserMcpProvider.playwrightMcp => 'Playwright',
-    BrowserMcpProvider.chromeDevToolsMcp => 'DevTools',
+  static String _modeLabel(
+    AppLocalizations l10n,
+    BrowserMcpProvider provider,
+  ) => switch (provider) {
+    BrowserMcpProvider.builtIn => l10n.browserModeBuiltIn,
+    BrowserMcpProvider.playwrightMcp => l10n.browserModePlaywright,
+    BrowserMcpProvider.chromeDevToolsMcp => l10n.browserModeDevTools,
   };
 
   static String _modeOutcomeText({
+    required AppLocalizations l10n,
     required BrowserMcpProvider provider,
     required AppSettings settings,
   }) {
     switch (provider) {
       case BrowserMcpProvider.builtIn:
-        return 'AI opens and controls Polyglot\'s side-panel browser directly. Works out of the box with zero setup — great for reading pages, clicking, and typing.';
+        return l10n.browserOutcomeBuiltIn;
       case BrowserMcpProvider.playwrightMcp:
         if (settings.cdpAttachEnabled) {
-          return 'AI controls your linked Edge or Chrome window using Playwright across tabs, keeping all of your existing website logins.';
+          return l10n.browserOutcomePlaywrightExternal;
         }
-        return 'AI opens Polyglot\'s multi-tab side-panel browser automatically and uses Playwright for reliable form-filling, multi-tab workflows, and screenshots.';
+        return l10n.browserOutcomePlaywrightSide;
       case BrowserMcpProvider.chromeDevToolsMcp:
         if (settings.chromeDevToolsAutoConnect) {
-          return 'AI connects directly to your open Chrome window to inspect console logs, network activity, and screenshots — keeping your active logins.';
+          return l10n.browserOutcomeDevToolsAutoChrome;
         }
         if (settings.cdpAttachEnabled) {
-          return 'AI inspects your linked Edge or Chrome window with full developer tools, console logs, and network details.';
+          return l10n.browserOutcomeDevToolsExternal;
         }
-        return 'AI opens Polyglot\'s multi-tab side-panel browser automatically with full developer tools — console logs, network activity, and screenshots.';
+        return l10n.browserOutcomeDevToolsSide;
     }
   }
 
-  static String _friendlyBrowserName(String? rawVersion) {
-    if (rawVersion == null || rawVersion.isEmpty) return 'your browser';
+  static String _friendlyBrowserName(
+    AppLocalizations l10n,
+    String? rawVersion,
+  ) {
+    if (rawVersion == null || rawVersion.isEmpty) {
+      return l10n.browserYourBrowserFallback;
+    }
     if (rawVersion.contains('Edg/')) return 'Microsoft Edge';
     if (rawVersion.contains('Chrome/')) return 'Google Chrome';
     return rawVersion;
@@ -245,6 +263,7 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final browser = widget.browserService;
 
     return ListenableBuilder(
@@ -273,11 +292,11 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
 
             // 1. Side-Panel Built-in Browser
             SettingsSectionCard(
-              eyebrow: 'BUILT-IN BROWSER',
-              title: 'Polyglot Desktop Browser',
+              eyebrow: l10n.browserSettingsEyebrow,
+              title: l10n.browserSettingsTitle,
               description: settings.builtInBrowserEnabled
-                  ? 'Browse and sign in right inside Polyglot\'s side panel. Your logins automatically unlock private link previews and AI web tasks.'
-                  : 'Side-panel browser is turned off. Turn this on to browse inside Polyglot and unlock private link previews.',
+                  ? l10n.browserSettingsDescOn
+                  : l10n.browserSettingsDescOff,
               trailing: SettingsToggleSwitch(
                 value: settings.builtInBrowserEnabled,
                 onChanged: (v) => unawaited(
@@ -290,10 +309,10 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         SettingsToggleRow(
-                          title: 'Open web links inside Polyglot',
+                          title: l10n.browserOpenLinksTitle,
                           subtitle: settings.openWebLinksInBuiltInBrowser
-                              ? 'Clicking a web link or preview chip opens it inside Polyglot\'s side panel.'
-                              : 'Clicking a web link or preview chip opens it in your default desktop browser.',
+                              ? l10n.browserOpenLinksSubtitleOn
+                              : l10n.browserOpenLinksSubtitleOff,
                           value: settings.openWebLinksInBuiltInBrowser,
                           onChanged: (v) => unawaited(
                             widget.settingsService
@@ -302,7 +321,7 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                         ),
                         const SettingsCardDivider(),
                         Text(
-                          'Sign in to private sites',
+                          l10n.browserSignInPrivateSites,
                           style: PolyglotTypography.uiLabel(
                             colors.textPrimary,
                             size: 12,
@@ -323,11 +342,10 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                             ),
                             const SizedBox(width: 8),
                             SettingsButton(
-                              label: 'Open Side Browser',
+                              label: l10n.browserOpenSideBrowser,
                               icon: Icons.open_in_browser_rounded,
                               variant: SettingsButtonVariant.primary,
-                              tooltip:
-                                  'Opens this page inside Polyglot\'s side-panel Browser tab',
+                              tooltip: l10n.browserOpenSideBrowserTooltip,
                               onTap: () => unawaited(_openBrowser()),
                             ),
                           ],
@@ -335,11 +353,10 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                         if (browser.hasCheckedAvailability &&
                             !browser.isWebviewAvailable) ...[
                           const SizedBox(height: 10),
-                          const SettingsNoticeBanner(
+                          SettingsNoticeBanner(
                             tone: SettingsTone.warning,
                             icon: Icons.warning_amber_rounded,
-                            message:
-                                'No Chromium browser (Chrome or Edge) was detected for the side-panel browser. Install Chrome or Edge to unlock Built-in Browser.',
+                            message: l10n.browserNoChromiumWarning,
                           ),
                           const SizedBox(height: 8),
                           Wrap(
@@ -351,12 +368,12 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                                   key: const ValueKey<String>(
                                     'ask-agent-install-chromium',
                                   ),
-                                  label: 'Ask Agent to Install',
+                                  label: l10n.browserAskAgentInstall,
                                   icon: Icons.auto_awesome_rounded,
                                   variant: SettingsButtonVariant.primary,
                                   compact: true,
                                   tooltip:
-                                      'Pre-fills your chat input so your agent installs Chrome in one Enter',
+                                      l10n.browserAskAgentInstallChromeTooltip,
                                   onTap: () => widget.onDraftAgentPrompt!(
                                     BrowserSettingsTab.buildChromiumSetupPrompt(),
                                   ),
@@ -365,19 +382,19 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                                 key: const ValueKey<String>(
                                   'copy-install-chromium',
                                 ),
-                                label: 'Copy Install Command',
+                                label: l10n.browserCopyInstallCommand,
                                 icon: PolyglotIcons.copy,
                                 variant: SettingsButtonVariant.secondary,
                                 compact: true,
                                 onTap: () => unawaited(
                                   _copyToolchainCommand(
                                     BrowserSettingsTab.chromiumInstallCommand(),
-                                    'Chrome install command',
+                                    l10n.browserChromeInstallDesc,
                                   ),
                                 ),
                               ),
                               SettingsButton(
-                                label: 'Check Again',
+                                label: l10n.commonCheckAgain,
                                 icon: Icons.refresh_rounded,
                                 variant: SettingsButtonVariant.quiet,
                                 compact: true,
@@ -419,8 +436,10 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                                   Expanded(
                                     child: Text(
                                       domains.isNotEmpty
-                                          ? 'Signed-in sites (${domains.length})'
-                                          : 'No signed-in sites yet',
+                                          ? l10n.browserSignedInSitesCount(
+                                              domains.length,
+                                            )
+                                          : l10n.browserNoSignedInSitesYet,
                                       style: PolyglotTypography.uiLabel(
                                         domains.isNotEmpty
                                             ? colors.textPrimary
@@ -431,8 +450,8 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                                     ),
                                   ),
                                   if (domains.isNotEmpty)
-                                    const SettingsStatusBadge(
-                                      label: 'AUTO-SAVED',
+                                    SettingsStatusBadge(
+                                      label: l10n.browserAutoSavedBadge,
                                       tone: SettingsTone.success,
                                       showDot: true,
                                     ),
@@ -441,7 +460,7 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                               const SizedBox(height: 6),
                               if (domains.isEmpty)
                                 Text(
-                                  'Open GitHub, Linear, or Notion above and sign in once — Polyglot remembers your login automatically so private link previews load right in chat.',
+                                  l10n.browserSignedInSitesHint,
                                   style: PolyglotTypography.uiLabel(
                                     colors.textMuted,
                                     size: 11.5,
@@ -460,7 +479,9 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                                       ),
                                     if (domains.length > 10)
                                       SettingsStatusBadge(
-                                        label: '+${domains.length - 10} MORE',
+                                        label: l10n.browserMoreDomainsBadge(
+                                          domains.length - 10,
+                                        ),
                                       ),
                                   ],
                                 ),
@@ -470,21 +491,19 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                                 runSpacing: 6,
                                 children: [
                                   SettingsButton(
-                                    label: 'Refresh Logins',
+                                    label: l10n.browserRefreshLogins,
                                     icon: Icons.sync_rounded,
                                     variant: SettingsButtonVariant.secondary,
                                     compact: true,
-                                    tooltip:
-                                        'Checks your open browser now to pick up any fresh sign-ins',
+                                    tooltip: l10n.browserRefreshLoginsTooltip,
                                     onTap: () => unawaited(_syncCookies()),
                                   ),
                                   SettingsButton(
-                                    label: 'Sign Out & Clear',
+                                    label: l10n.browserSignOutClear,
                                     icon: Icons.delete_outline_rounded,
                                     variant: SettingsButtonVariant.quiet,
                                     compact: true,
-                                    tooltip:
-                                        'Clears all saved logins and browsing data from Polyglot\'s side browser',
+                                    tooltip: l10n.browserSignOutClearTooltip,
                                     onTap: () => unawaited(_clearSessionData()),
                                   ),
                                 ],
@@ -500,11 +519,11 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
 
             // 2. AI Web Browsing
             SettingsSectionCard(
-              eyebrow: 'AI BROWSING',
-              title: 'Let AI Browse the Web',
+              eyebrow: l10n.browserAiEyebrow,
+              title: l10n.browserAiTitle,
               description: settings.browserMcpEnabled
-                  ? 'Allow AI assistants in your chats to open web pages, read live content, fill forms, and take screenshots for you.'
-                  : 'AI assistants cannot open or interact with web pages. Turn this on to allow web tasks in chat.',
+                  ? l10n.browserAiDescOn
+                  : l10n.browserAiDescOff,
               trailing: SettingsToggleSwitch(
                 value: settings.browserMcpEnabled,
                 onChanged: (v) =>
@@ -523,7 +542,7 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    'Browsing Mode',
+                                    l10n.browserModeHeading,
                                     style: PolyglotTypography.uiLabel(
                                       colors.textPrimary,
                                       size: 12.5,
@@ -532,7 +551,7 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                                   ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    'Takes effect when starting a new chat session.',
+                                    l10n.browserModeEffectNote,
                                     style: PolyglotTypography.uiLabel(
                                       colors.textMuted,
                                       size: 11.5,
@@ -547,7 +566,7 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                               value: settings.browserMcpProvider,
                               items: [
                                 for (final p in BrowserMcpProvider.values)
-                                  (p, _modeLabel(p)),
+                                  (p, _modeLabel(l10n, p)),
                               ],
                               onChanged: (p) => unawaited(
                                 widget.settingsService.setBrowserMcpProvider(p),
@@ -567,6 +586,7 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                               Icons.developer_mode_rounded,
                           },
                           message: _modeOutcomeText(
+                            l10n: l10n,
                             provider: settings.browserMcpProvider,
                             settings: settings,
                           ),
@@ -576,8 +596,9 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                           SettingsNoticeBanner(
                             tone: SettingsTone.warning,
                             icon: Icons.warning_amber_rounded,
-                            message:
-                                'Node.js is needed for ${_modeLabel(settings.browserMcpProvider)} mode. Let your agent install it in one Enter, copy the install command, or switch to Built-in.',
+                            message: l10n.browserNodeMissingWarning(
+                              _modeLabel(l10n, settings.browserMcpProvider),
+                            ),
                           ),
                           const SizedBox(height: 8),
                           Wrap(
@@ -589,12 +610,16 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                                   key: const ValueKey<String>(
                                     'ask-agent-install-node',
                                   ),
-                                  label: 'Ask Agent to Set Up',
+                                  label: l10n.browserAskAgentSetup,
                                   icon: Icons.auto_awesome_rounded,
                                   variant: SettingsButtonVariant.primary,
                                   compact: true,
-                                  tooltip:
-                                      'Pre-fills your chat input so your agent installs Node.js and ${_modeLabel(settings.browserMcpProvider)} in one Enter',
+                                  tooltip: l10n.browserAskAgentSetupNodeTooltip(
+                                    _modeLabel(
+                                      l10n,
+                                      settings.browserMcpProvider,
+                                    ),
+                                  ),
                                   onTap: () => widget.onDraftAgentPrompt!(
                                     BrowserSettingsTab.buildBrowserToolchainSetupPrompt(
                                       provider: settings.browserMcpProvider,
@@ -606,19 +631,19 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                                 key: const ValueKey<String>(
                                   'copy-install-node',
                                 ),
-                                label: 'Copy Install Command',
+                                label: l10n.browserCopyInstallCommand,
                                 icon: PolyglotIcons.copy,
                                 variant: SettingsButtonVariant.secondary,
                                 compact: true,
                                 onTap: () => unawaited(
                                   _copyToolchainCommand(
                                     BrowserSettingsTab.nodeInstallCommand(),
-                                    'Node.js install command',
+                                    l10n.browserNodeInstallDesc,
                                   ),
                                 ),
                               ),
                               SettingsButton(
-                                label: 'Check Again',
+                                label: l10n.commonCheckAgain,
                                 icon: Icons.refresh_rounded,
                                 variant: SettingsButtonVariant.quiet,
                                 compact: true,
@@ -639,13 +664,21 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                                   key: ValueKey<String>(
                                     'ask-agent-setup-${settings.browserMcpProvider.name}',
                                   ),
-                                  label:
-                                      'Ask Agent to Set Up ${_modeLabel(settings.browserMcpProvider)}',
+                                  label: l10n.browserAskAgentSetupMode(
+                                    _modeLabel(
+                                      l10n,
+                                      settings.browserMcpProvider,
+                                    ),
+                                  ),
                                   icon: Icons.auto_awesome_rounded,
                                   variant: SettingsButtonVariant.secondary,
                                   compact: true,
-                                  tooltip:
-                                      'Pre-fills your chat input to pre-install & verify ${_modeLabel(settings.browserMcpProvider)} in one Enter',
+                                  tooltip: l10n.browserAskAgentSetupModeTooltip(
+                                    _modeLabel(
+                                      l10n,
+                                      settings.browserMcpProvider,
+                                    ),
+                                  ),
                                   onTap: () => widget.onDraftAgentPrompt!(
                                     BrowserSettingsTab.buildBrowserToolchainSetupPrompt(
                                       provider: settings.browserMcpProvider,
@@ -657,7 +690,7 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                                 key: ValueKey<String>(
                                   'copy-setup-${settings.browserMcpProvider.name}',
                                 ),
-                                label: 'Copy Setup Command',
+                                label: l10n.browserCopySetupCommand,
                                 icon: PolyglotIcons.copy,
                                 variant: SettingsButtonVariant.quiet,
                                 compact: true,
@@ -666,7 +699,12 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                                     BrowserSettingsTab.mcpToolchainCommand(
                                       settings.browserMcpProvider,
                                     ),
-                                    '${_modeLabel(settings.browserMcpProvider)} setup command',
+                                    l10n.browserModeSetupDesc(
+                                      _modeLabel(
+                                        l10n,
+                                        settings.browserMcpProvider,
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -677,10 +715,10 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                             BrowserMcpProvider.chromeDevToolsMcp) ...[
                           const SettingsCardDivider(),
                           SettingsToggleRow(
-                            title: 'Connect directly to my open Chrome',
+                            title: l10n.browserConnectOpenChromeTitle,
                             subtitle: settings.chromeDevToolsAutoConnect
-                                ? 'AI uses your open Chrome tabs and existing logins without signing in again (Chrome 144+ with remote debugging enabled).'
-                                : 'AI uses Polyglot\'s side-panel browser (or the linked browser below) instead.',
+                                ? l10n.browserConnectOpenChromeSubtitleOn
+                                : l10n.browserConnectOpenChromeSubtitleOff,
                             value: settings.chromeDevToolsAutoConnect,
                             onChanged: (v) => unawaited(
                               widget.settingsService
@@ -696,19 +734,18 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
 
             // 3. Desktop Browser Integration (Bookmarks + Reuse Existing Logins)
             SettingsSectionCard(
-              eyebrow: 'YOUR DESKTOP BROWSER',
-              title: 'Edge & Chrome Integration',
-              description:
-                  'Optionally bring your bookmarks into Polyglot\'s address bar or let Polyglot share logins from an already signed-in Edge or Chrome window.',
+              eyebrow: l10n.browserDesktopEyebrow,
+              title: l10n.browserDesktopTitle,
+              description: l10n.browserDesktopDesc,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   // Part A: Bookmarks & History suggestions
                   SettingsToggleRow(
-                    title: 'Suggest Edge or Chrome bookmarks in address bar',
+                    title: l10n.browserSuggestBookmarksTitle,
                     subtitle: settings.browserImportConsentGranted
-                        ? 'Imported bookmarks and recent sites appear as autocomplete suggestions. Turning this off removes them immediately.'
-                        : 'Polyglot never reads your Edge or Chrome profile unless you turn this on.',
+                        ? l10n.browserSuggestBookmarksSubtitleOn
+                        : l10n.browserSuggestBookmarksSubtitleOff,
                     value: settings.browserImportConsentGranted,
                     onChanged: (v) async {
                       if (v) {
@@ -725,8 +762,18 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                       SettingsNoticeBanner(
                         tone: SettingsTone.success,
                         icon: PolyglotIcons.check,
-                        message:
-                            '${browser.importedBookmarks.length} ${browser.importedBookmarks.length == 1 ? 'bookmark' : 'bookmarks'} and ${browser.importedHistory.length} ${browser.importedHistory.length == 1 ? 'recent page' : 'recent pages'} ready from ${browser.lastImport!.profile.browser.displayName} (${browser.lastImport!.profile.displayName}).',
+                        message: l10n.browserBookmarksReadySummary(
+                          browser.importedBookmarks.length,
+                          browser.importedBookmarks.length == 1
+                              ? l10n.browserBookmarkWordOne
+                              : l10n.browserBookmarkWordMany,
+                          browser.importedHistory.length,
+                          browser.importedHistory.length == 1
+                              ? l10n.browserHistoryWordOne
+                              : l10n.browserHistoryWordMany,
+                          browser.lastImport!.profile.browser.displayName,
+                          browser.lastImport!.profile.displayName,
+                        ),
                       ),
                       const SizedBox(height: 10),
                     ],
@@ -734,7 +781,7 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                       children: [
                         Expanded(
                           child: Text(
-                            'Only bookmarks and recent page titles are imported — your browser passwords and logins stay private.',
+                            l10n.browserBookmarksPrivacyNote,
                             style: PolyglotTypography.uiLabel(
                               colors.textMuted,
                               size: 11,
@@ -745,8 +792,8 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                         const SizedBox(width: 10),
                         SettingsButton(
                           label: browser.isDiscoveringProfiles
-                              ? 'Scanning…'
-                              : 'Refresh',
+                              ? l10n.commonScanning
+                              : l10n.commonRefresh,
                           icon: Icons.refresh_rounded,
                           variant: SettingsButtonVariant.secondary,
                           compact: true,
@@ -762,7 +809,7 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                     const SizedBox(height: 10),
                     if (browser.installations.isEmpty)
                       Text(
-                        'No Microsoft Edge or Google Chrome profiles were found on this computer.',
+                        l10n.browserNoProfilesFound,
                         style: PolyglotTypography.uiLabel(
                           colors.textMuted,
                           size: 11.5,
@@ -777,6 +824,7 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                       )
                         _buildInstallationGroup(
                           colors: colors,
+                          l10n: l10n,
                           installation: browser.installations[idx],
                           browser: browser,
                           isLast: idx == browser.installations.length - 1,
@@ -787,10 +835,10 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
 
                   // Part B: Reuse logins from an open Edge or Chrome window
                   SettingsToggleRow(
-                    title: 'Reuse logins from an open Edge or Chrome window',
+                    title: l10n.browserReuseLoginsTitle,
                     subtitle: settings.cdpAttachEnabled
-                        ? 'Private link previews and AI browsing use the websites you\'re signed into in that Edge or Chrome window.'
-                        : 'Polyglot uses its own side-panel browser instead of connecting to an external browser.',
+                        ? l10n.browserReuseLoginsSubtitleOn
+                        : l10n.browserReuseLoginsSubtitleOff,
                     value: settings.cdpAttachEnabled,
                     onChanged: (v) => unawaited(
                       widget.settingsService.setCdpAttachEnabled(v),
@@ -799,7 +847,7 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                   if (settings.cdpAttachEnabled) ...[
                     const SizedBox(height: 10),
                     Text(
-                      '1. Open a connectable browser window (or turn on Remote Debugging in Chrome):',
+                      l10n.browserCdpStep1,
                       style: PolyglotTypography.uiLabel(
                         colors.textSecondary,
                         size: 11.5,
@@ -812,12 +860,11 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                       runSpacing: 8,
                       children: [
                         SettingsButton(
-                          label: 'Open Connectable Edge',
+                          label: l10n.browserOpenConnectableEdge,
                           icon: Icons.launch_rounded,
                           variant: SettingsButtonVariant.secondary,
                           compact: true,
-                          tooltip:
-                              'Launches a dedicated Edge window that Polyglot can safely share logins with',
+                          tooltip: l10n.browserOpenConnectableEdgeTooltip,
                           onTap: () => unawaited(
                             browser.launchDebugBrowserProfile(
                               ChromiumBrowserKind.edge,
@@ -825,12 +872,11 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                           ),
                         ),
                         SettingsButton(
-                          label: 'Open Connectable Chrome',
+                          label: l10n.browserOpenConnectableChrome,
                           icon: Icons.launch_rounded,
                           variant: SettingsButtonVariant.secondary,
                           compact: true,
-                          tooltip:
-                              'Launches a dedicated Chrome window that Polyglot can safely share logins with',
+                          tooltip: l10n.browserOpenConnectableChromeTooltip,
                           onTap: () => unawaited(
                             browser.launchDebugBrowserProfile(
                               ChromiumBrowserKind.chrome,
@@ -838,12 +884,11 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                           ),
                         ),
                         SettingsButton(
-                          label: 'Copy Chrome Setup Link',
+                          label: l10n.browserCopyChromeSetupLink,
                           icon: PolyglotIcons.copy,
                           variant: SettingsButtonVariant.quiet,
                           compact: true,
-                          tooltip:
-                              'Copies chrome://inspect/#remote-debugging to paste into Chrome\'s address bar',
+                          tooltip: l10n.browserCopyChromeSetupLinkTooltip,
                           onTap: () async {
                             await Clipboard.setData(
                               const ClipboardData(
@@ -854,7 +899,7 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                             setState(() {
                               _statusTone = SettingsTone.accent;
                               _statusNotice =
-                                  'Copied setup link — paste it into Chrome\'s address bar and toggle Remote Debugging on.';
+                                  l10n.browserCopiedChromeSetupLinkNotice;
                             });
                           },
                         ),
@@ -862,7 +907,7 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      '2. Verify connection:',
+                      l10n.browserCdpStep2,
                       style: PolyglotTypography.uiLabel(
                         colors.textSecondary,
                         size: 11.5,
@@ -886,8 +931,8 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                         const SizedBox(width: 8),
                         SettingsButton(
                           label: browser.isProbingCdp
-                              ? 'Checking…'
-                              : 'Check Connection',
+                              ? l10n.commonChecking
+                              : l10n.browserCheckConnection,
                           icon: Icons.bolt_rounded,
                           variant: SettingsButtonVariant.primary,
                           loading: browser.isProbingCdp,
@@ -912,8 +957,22 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                             ? SettingsTone.success
                             : SettingsTone.warning,
                         message: cdpProbe.connected
-                            ? 'Connected to ${_friendlyBrowserName(cdpProbe.browserVersion)} (${cdpProbe.pages.length} open ${cdpProbe.pages.length == 1 ? 'tab' : 'tabs'}).'
-                            : 'No connectable browser detected yet. Click Open Connectable Edge/Chrome above, then try Check Connection again.',
+                            ? (cdpProbe.pages.length == 1
+                                  ? l10n.browserConnectedNoticeOne(
+                                      _friendlyBrowserName(
+                                        l10n,
+                                        cdpProbe.browserVersion,
+                                      ),
+                                      cdpProbe.pages.length,
+                                    )
+                                  : l10n.browserConnectedNoticeMany(
+                                      _friendlyBrowserName(
+                                        l10n,
+                                        cdpProbe.browserVersion,
+                                      ),
+                                      cdpProbe.pages.length,
+                                    ))
+                            : l10n.browserNotConnectedNotice,
                       ),
                     ],
                   ],
@@ -928,6 +987,7 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
 
   Widget _buildInstallationGroup({
     required PolyglotColors colors,
+    required AppLocalizations l10n,
     required ChromiumBrowserInstallation installation,
     required BuiltInBrowserService browser,
     required bool isLast,
@@ -968,8 +1028,12 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                   Expanded(
                     child: Text(
                       Platform.isMacOS
-                          ? 'macOS blocked reading ${installation.browser.displayName} profiles (Operation not permitted). Add /Applications/polyglot.app in System Settings → Privacy & Security → Full Disk Access (click "+" if not listed), reopen Polyglot, then click Refresh.'
-                          : 'Permission denied when reading ${installation.browser.displayName} profiles.',
+                          ? l10n.browserMacAccessDenied(
+                              installation.browser.displayName,
+                            )
+                          : l10n.browserGenericAccessDenied(
+                              installation.browser.displayName,
+                            ),
                       style: PolyglotTypography.uiLabel(
                         colors.textSecondary,
                         size: 11,
@@ -980,7 +1044,7 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                   if (Platform.isMacOS) ...[
                     const SizedBox(width: 10),
                     SettingsButton(
-                      label: 'Open Full Disk Access',
+                      label: l10n.browserOpenFullDiskAccess,
                       icon: Icons.arrow_forward_rounded,
                       variant: SettingsButtonVariant.primary,
                       compact: true,
@@ -996,7 +1060,7 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
             )
           else if (installation.profiles.isEmpty)
             Text(
-              'Installed, but no user profiles were found.',
+              l10n.browserInstalledNoProfiles,
               style: PolyglotTypography.uiLabel(
                 colors.textMuted,
                 size: 11,
@@ -1038,8 +1102,8 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '${prof.hasBookmarks ? 'Bookmarks ready' : 'No bookmarks'} · '
-                            '${prof.hasHistory ? 'Recent sites ready' : 'No history'}',
+                            '${prof.hasBookmarks ? l10n.browserBookmarksReady : l10n.browserNoBookmarks} · '
+                            '${prof.hasHistory ? l10n.browserRecentSitesReady : l10n.browserNoHistory}',
                             style: PolyglotTypography.uiLabel(
                               colors.textMuted,
                               size: 10.5,
@@ -1051,13 +1115,16 @@ final class _BrowserSettingsTabState extends State<BrowserSettingsTab> {
                     ),
                     const SizedBox(width: 10),
                     SettingsButton(
-                      label: browser.isImporting ? 'Importing…' : 'Import',
+                      label: browser.isImporting
+                          ? l10n.commonImporting
+                          : l10n.commonImport,
                       icon: Icons.download_rounded,
                       variant: SettingsButtonVariant.primary,
                       compact: true,
                       loading: browser.isImporting,
-                      tooltip:
-                          'Add bookmarks and recent sites from ${prof.displayName} to Polyglot\'s address bar',
+                      tooltip: l10n.browserImportProfileTooltip(
+                        prof.displayName,
+                      ),
                       onTap: !browser.isImporting
                           ? () => unawaited(_importProfile(prof))
                           : null,
