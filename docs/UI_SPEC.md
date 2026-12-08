@@ -54,8 +54,9 @@ Established on 2026-12-05 and updated through M3 (`v0.3.0-pre.1`). Source of tru
 - Auto-scrolling `/` slash-command picker (with `<task>` parameter hints and key-repeat `↑`/`↓`) and `@` workspace file/folder picker (MIT Catppuccin SVGs).
 
 ### Sessions sidebar
-- Grouped by **workspace** (project folder) plus folderless **General** threads; pinned sessions on top.
-- Row: title, fixed-brand provider icon(s), live status dot (running / needs attention / done / error).
+- Persistent collapsible **PROJECTS** section grouping sessions by logical **Project** (automatically aggregating Git worktrees sharing the same repository via `gitCommonDir`, with a quiet branch/worktree badge on secondary worktree sessions), plus **PINNED** sessions on top and ungrouped **TODAY / EARLIER** threads.
+- `+` on `PROJECTS` opens the calm Aerospace tonal `ProjectFolderDialog` (`SettingsTextField`, live `EXISTS` / `WILL CREATE` / `WORKTREE` status badge, recent workspace quick-chips, `SettingsToggleRow` options).
+- Row: title, fixed-brand provider icon(s), live status dot (running / needs attention / done / error), and optional worktree branch chip.
 
 ### Right Context Panel & Settings
 - **Right Context Panel tabs:** **Review** (diffs) | **Plan** | **Changes** (files touched) | **Usage** (5h/weekly quota bars) | **Log** (agent stderr / protocol, hidden from default prominence unless diagnostics enabled). Never opens on its own.
@@ -102,5 +103,6 @@ Established on 2026-12-05 and updated through M3 (`v0.3.0-pre.1`). Source of tru
 | **M2** | Tool summary rows, approval bar, Review / Plan / Changes tabs, plan pill, mode chip, OS notifications |
 | **M3 (`v0.3.0-pre.1`)** | Multi-provider sidebar & relay, unified model/effort/mode/speed controls, Usage tabs, auth & device-code sheets, QuestionPromptCard, `/goal` mode pill, `@` & `/` auto-scrolling popovers, attachments strip, `Fork & Review` |
 | **M4** | Built-in file previews & clickable links, rich slash commands, search & `.md` export, `en`/`zh-Hans` localization, shortcut rebinding, Quick-Prompt window, crash recovery & 10k-msg perf |
+| **M4.5** | Decoupled **Projects & Git Worktrees** sidebar + tonal `ProjectFolderDialog` + `polyglot_app` Local Control API (Phase 1); `@`-session references, inline turn **`Quote & Comment`**, and guarded agent ↔ session orchestration (Phases 2–3) |
 | **M5** | Independent deep-space atmosphere & icon pack layer, playful garnish, Godot pets, extensible preview plugins (`glTF`/3D) |
 | **M6** | Phone-friendly private-network remote PWA companion |

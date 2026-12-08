@@ -461,10 +461,8 @@ final class ComputerUseOverlayController {
 /// reveal) so `polyglot.app` appears cleanly in System Settings lists.
 final class MacOsPermissionsController {
   private var channel: FlutterMethodChannel?
-  private weak var flutterEngine: FlutterEngine?
 
-  init(mainMessenger: FlutterBinaryMessenger, flutterEngine: FlutterEngine) {
-    self.flutterEngine = flutterEngine
+  init(mainMessenger: FlutterBinaryMessenger) {
     let ch = FlutterMethodChannel(
       name: "polyglot/macos_permissions",
       binaryMessenger: mainMessenger
@@ -506,26 +504,6 @@ final class MacOsPermissionsController {
         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
         result(true)
       }
-    case "setAccessibilityBridgeEnabled":
-      let args = call.arguments as? [String: Any] ?? [:]
-      let enabled = (args["enabled"] as? Bool) ?? true
-      DispatchQueue.main.async { [weak self] in
-        let appElement = AXUIElementCreateApplication(
-          ProcessInfo.processInfo.processIdentifier
-        )
-        let axValue: CFTypeRef = enabled as CFBoolean
-        AXUIElementSetAttributeValue(
-          appElement,
-          "AXEnhancedUserInterface" as CFString,
-          axValue
-        )
-        if let engine = self?.flutterEngine,
-          engine.responds(to: NSSelectorFromString("setSemanticsEnabled:"))
-        {
-          engine.setValue(enabled, forKey: "semanticsEnabled")
-        }
-        result(true)
-      }
     default:
       result(FlutterMethodNotImplemented)
     }
@@ -560,8 +538,7 @@ class MainFlutterWindow: NSWindow {
       mainMessenger: flutterViewController.engine.binaryMessenger
     )
     self.macPermissions = MacOsPermissionsController(
-      mainMessenger: flutterViewController.engine.binaryMessenger,
-      flutterEngine: flutterViewController.engine
+      mainMessenger: flutterViewController.engine.binaryMessenger
     )
 
     installTrafficLightObservers()

@@ -54,6 +54,7 @@ import '../features/transcript/transcript_export_dialog.dart';
 import '../features/transcript/transcript_view.dart';
 import '../features/transcript/web_chip_interactive_card.dart';
 import 'context_panel.dart';
+import 'project_folder_dialog.dart';
 import 'sidebar_panel.dart';
 import 'title_bar.dart';
 
@@ -1760,240 +1761,21 @@ final class _AppShellState extends State<AppShell> {
     if (_paletteOpen) {
       setState(() => _paletteOpen = false);
     }
-    final pathController = TextEditingController(
-      text: widget.workspaceService.activeWorkspacePath ?? '',
+    await ProjectFolderDialog.showAdd(
+      context,
+      workspaceService: widget.workspaceService,
     );
-    final nameController = TextEditingController();
-    var createIfMissing = true;
-    String? errorText;
-
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          final colors = context.colors;
-          Future<void> submit() async {
-            final rawPath = pathController.text.trim();
-            final rawName = nameController.text.trim();
-            try {
-              await widget.workspaceService.addProjectFolder(
-                rawPath,
-                name: rawName.isEmpty ? null : rawName,
-                createIfMissing: createIfMissing,
-                selectActive: true,
-              );
-              if (dialogContext.mounted) {
-                Navigator.of(dialogContext).pop();
-              }
-            } on WorkspaceFolderException catch (err) {
-              setDialogState(() => errorText = err.message);
-            } catch (err) {
-              setDialogState(() => errorText = err.toString());
-            }
-          }
-
-          return AlertDialog(
-            backgroundColor: colors.bgElevated,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-              side: BorderSide(color: colors.borderSubtle),
-            ),
-            title: Text(
-              'Add or Create Project Folder',
-              style: PolyglotTypography.uiLabel(
-                colors.textPrimary,
-                size: 14,
-                weight: FontWeight.w600,
-              ),
-            ),
-            content: SizedBox(
-              width: 440,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: pathController,
-                          autofocus: true,
-                          style: PolyglotTypography.mono(
-                            colors.textPrimary,
-                            size: 12,
-                          ),
-                          decoration: const InputDecoration(
-                            labelText: 'Folder path',
-                            hintText: '~/projects/my-project',
-                            isDense: true,
-                            border: OutlineInputBorder(),
-                          ),
-                          onSubmitted: (_) => unawaited(submit()),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton(
-                        onPressed: () async {
-                          final picked = await getDirectoryPath(
-                            initialDirectory: pathController.text.trim().isNotEmpty
-                                ? pathController.text.trim()
-                                : widget.workspaceService.activeWorkspacePath,
-                            confirmButtonText: 'Select Folder',
-                          );
-                          if (picked != null && picked.trim().isNotEmpty) {
-                            setDialogState(() {
-                              pathController.text = picked;
-                              errorText = null;
-                            });
-                          }
-                        },
-                        child: const Text('Browse…'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: nameController,
-                    style: PolyglotTypography.uiLabel(
-                      colors.textPrimary,
-                      size: 12.5,
-                    ),
-                    decoration: const InputDecoration(
-                      labelText: 'Display name (optional)',
-                      hintText: 'Defaults to folder name',
-                      isDense: true,
-                      border: OutlineInputBorder(),
-                    ),
-                    onSubmitted: (_) => unawaited(submit()),
-                  ),
-                  const SizedBox(height: 10),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(6),
-                    onTap: () => setDialogState(
-                      () => createIfMissing = !createIfMissing,
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: Checkbox(
-                              value: createIfMissing,
-                              onChanged: (v) => setDialogState(
-                                () => createIfMissing = v ?? true,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Create folder on disk if it does not exist',
-                              style: PolyglotTypography.uiLabel(
-                                colors.textSecondary,
-                                size: 12,
-                                weight: FontWeight.w400,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  if (errorText != null) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      errorText!,
-                      style: PolyglotTypography.uiLabel(
-                        colors.statusDanger,
-                        size: 11.5,
-                        weight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(
-                onPressed: () => unawaited(submit()),
-                child: const Text('Save Folder'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-    pathController.dispose();
-    nameController.dispose();
   }
 
   Future<void> _openRenameProjectFolderDialog(ProjectFolder folder) async {
-    final controller = TextEditingController(text: folder.displayName);
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) {
-        final colors = dialogContext.colors;
-        Future<void> submit() async {
-          await widget.workspaceService.updateProjectFolder(
-            folder.id,
-            name: controller.text.trim(),
-            clearName: controller.text.trim().isEmpty,
-          );
-          if (dialogContext.mounted) {
-            Navigator.of(dialogContext).pop();
-          }
-        }
-
-        return AlertDialog(
-          backgroundColor: colors.bgElevated,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(color: colors.borderSubtle),
-          ),
-          title: Text(
-            'Rename Project Folder',
-            style: PolyglotTypography.uiLabel(
-              colors.textPrimary,
-              size: 14,
-              weight: FontWeight.w600,
-            ),
-          ),
-          content: SizedBox(
-            width: 360,
-            child: TextField(
-              controller: controller,
-              autofocus: true,
-              style: PolyglotTypography.uiLabel(colors.textPrimary, size: 12.5),
-              decoration: InputDecoration(
-                labelText: 'Display name',
-                helperText: folder.path,
-                helperMaxLines: 1,
-                isDense: true,
-                border: const OutlineInputBorder(),
-              ),
-              onSubmitted: (_) => unawaited(submit()),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => unawaited(submit()),
-              child: const Text('Save'),
-            ),
-          ],
-        );
-      },
+    if (_paletteOpen) {
+      setState(() => _paletteOpen = false);
+    }
+    await ProjectFolderDialog.showRename(
+      context,
+      workspaceService: widget.workspaceService,
+      folder: folder,
     );
-    controller.dispose();
   }
 
   void _handleUniversalSlashCommand(

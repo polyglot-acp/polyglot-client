@@ -39,9 +39,9 @@ final class LocalApiResponse {
 abstract interface class PolyglotLocalApiDelegate {
   String get appVersion;
 
-  Future<LocalApiResponse> listFolders();
+  Future<LocalApiResponse> listProjects({bool refreshWorktrees = false});
 
-  Future<LocalApiResponse> addFolder({
+  Future<LocalApiResponse> addProject({
     required String path,
     String? name,
     bool createIfMissing = false,
@@ -49,17 +49,34 @@ abstract interface class PolyglotLocalApiDelegate {
     bool pinned = false,
   });
 
-  Future<LocalApiResponse> updateFolder({
+  Future<LocalApiResponse> updateProject({
     required String idOrPath,
     String? name,
     bool clearName = false,
     bool? pinned,
   });
 
-  Future<LocalApiResponse> removeFolder({required String idOrPath});
+  Future<LocalApiResponse> removeProject({required String idOrPath});
+
+  Future<LocalApiResponse> listWorktrees({
+    required String projectIdOrPath,
+    bool refresh = true,
+  });
+
+  Future<LocalApiResponse> createWorktree({
+    required String projectIdOrPath,
+    String? branch,
+    String? worktreePath,
+    String? baseRef,
+    bool createBranch = true,
+    bool selectActive = false,
+    String? kind,
+    bool createIfMissing = false,
+  });
 
   Future<LocalApiResponse> listSessions({
-    String? folderPath,
+    String? projectId,
+    String? workspacePath,
     bool? pinned,
     int? limit,
   });
@@ -67,7 +84,8 @@ abstract interface class PolyglotLocalApiDelegate {
   Future<LocalApiResponse> getSession({required String sessionId});
 
   Future<LocalApiResponse> createSession({
-    String? folderPath,
+    String? projectId,
+    String? workspacePath,
     String? agentId,
     String? title,
     bool select = true,
@@ -78,7 +96,7 @@ abstract interface class PolyglotLocalApiDelegate {
     required String sessionId,
     String? title,
     bool? pinned,
-    String? folderPath,
+    String? workspacePath,
     bool? select,
   });
 
@@ -86,9 +104,10 @@ abstract interface class PolyglotLocalApiDelegate {
 }
 
 /// Unified local loopback control server (`127.0.0.1:0`) exposing:
-/// 1. Authenticated HTTP+JSON REST endpoints (`/v1/health`, `/v1/folders`,
-///    `/v1/sessions`) discoverable by external scripts and agents via a
-///    user-only (`0600`) `api.json` file in Polyglot's app data directory.
+/// 1. Authenticated HTTP+JSON REST endpoints (`/v1/health`, `/v1/projects`,
+///    `/v1/projects/{id}/worktrees`, `/v1/sessions`, plus legacy `/v1/folders`
+///    aliases) discoverable by external scripts and agents via a user-only
+///    (`0600`) `api.json` file in Polyglot's app data directory.
 /// 2. Streamable HTTP MCP endpoint (`/mcp`, server name `polyglot_app`)
 ///    attached directly to ACP sessions running inside Polyglot.
 ///
@@ -322,16 +341,20 @@ final class PolyglotLocalApiServer {
         'pid': pid,
         'endpoints': const <String, String>{
           'rest': '/v1',
+          'projects': '/v1/projects',
+          'sessions': '/v1/sessions',
           'mcp': '/mcp',
         },
       });
       return;
     }
 
-    if (resource == 'folders') {
+    if (resource == 'projects' || resource == 'folders') {
       if (restSegments.length == 1) {
         if (method == 'GET') {
-          final resp = await delegate.listFolders();
+          final refresh =
+              request.uri.queryParameters['refresh']?.toLowerCase() == 'true';
+          final resp = await delegate.listProjects(refreshWorktrees: refresh);
           await _writeJson(request.response, resp.body, statusCode: resp.statusCode);
           return;
         }
@@ -345,16 +368,16 @@ final class PolyglotLocalApiServer {
             );
             return;
           }
-          final path = body['path'];
+          final path = body['rootPath'] ?? body['path'];
           if (path is! String || path.trim().isEmpty) {
             await _writeJson(
               request.response,
-              <String, Object?>{'ok': false, 'error': 'Missing required string field "path"'},
+              <String, Object?>{'ok': false, 'error': 'Missing required string field "path" (or "rootPath")'},
               statusCode: HttpStatus.badRequest,
             );
             return;
           }
-          final resp = await delegate.addFolder(
+          final resp = await delegate.addProject(
             path: path,
             name: body['name'] is String ? body['name']! as String : null,
             createIfMissing: body['createIfMissing'] == true,
@@ -386,17 +409,65 @@ final class PolyglotLocalApiServer {
           }
           final hasNameKey = body.containsKey('name');
           final rawName = body['name'];
-          final resp = await delegate.updateFolder(
+          final resp = await delegate.updateProject(
             idOrPath: id,
             name: rawName is String ? rawName : null,
-            clearName: hasNameKey && (rawName == null || (rawName is String && rawName.trim().isEmpty)),
+            clearName:
+                hasNameKey &&
+                (rawName == null || (rawName is String && rawName.trim().isEmpty)),
             pinned: body['pinned'] is bool ? body['pinned']! as bool : null,
           );
           await _writeJson(request.response, resp.body, statusCode: resp.statusCode);
           return;
         }
         if (method == 'DELETE') {
-          final resp = await delegate.removeFolder(idOrPath: id);
+          final resp = await delegate.removeProject(idOrPath: id);
+          await _writeJson(request.response, resp.body, statusCode: resp.statusCode);
+          return;
+        }
+        await _writeJson(
+          request.response,
+          <String, Object?>{'ok': false, 'error': 'Method not allowed'},
+          statusCode: HttpStatus.methodNotAllowed,
+        );
+        return;
+      }
+
+      if (restSegments.length == 3 &&
+          (restSegments[2] == 'worktrees' || restSegments[2] == 'workspaces')) {
+        final id = Uri.decodeComponent(restSegments[1]);
+        if (method == 'GET') {
+          final refresh =
+              request.uri.queryParameters['refresh']?.toLowerCase() != 'false';
+          final resp = await delegate.listWorktrees(
+            projectIdOrPath: id,
+            refresh: refresh,
+          );
+          await _writeJson(request.response, resp.body, statusCode: resp.statusCode);
+          return;
+        }
+        if (method == 'POST') {
+          final body = await _readOptionalJsonBody(request);
+          if (body == null) {
+            await _writeJson(
+              request.response,
+              <String, Object?>{'ok': false, 'error': 'Expected JSON object body'},
+              statusCode: HttpStatus.badRequest,
+            );
+            return;
+          }
+          final resp = await delegate.createWorktree(
+            projectIdOrPath: id,
+            branch: body['branch'] is String ? body['branch']! as String : null,
+            worktreePath: body['path'] is String ? body['path']! as String : null,
+            baseRef: body['baseRef'] is String ? body['baseRef']! as String : null,
+            createBranch: body['createBranch'] is bool
+                ? body['createBranch']! as bool
+                : true,
+            selectActive: body['selectActive'] == true,
+            kind: body['kind'] is String ? body['kind']! as String : null,
+            createIfMissing: body['createIfMissing'] == true,
+          );
           await _writeJson(request.response, resp.body, statusCode: resp.statusCode);
           return;
         }
@@ -421,7 +492,8 @@ final class PolyglotLocalApiServer {
                     : (rawPinned.toLowerCase() == 'false' ? false : null));
           final limit = qp['limit'] != null ? int.tryParse(qp['limit']!) : null;
           final resp = await delegate.listSessions(
-            folderPath: qp['folderPath'],
+            projectId: qp['projectId'],
+            workspacePath: qp['workspacePath'] ?? qp['folderPath'],
             pinned: pinned,
             limit: limit,
           );
@@ -438,10 +510,12 @@ final class PolyglotLocalApiServer {
             );
             return;
           }
+          final rawWs = body['workspacePath'] ?? body['folderPath'];
           final resp = await delegate.createSession(
-            folderPath: body['folderPath'] is String
-                ? body['folderPath']! as String
+            projectId: body['projectId'] is String
+                ? body['projectId']! as String
                 : null,
+            workspacePath: rawWs is String ? rawWs : null,
             agentId: body['agentId'] is String ? body['agentId']! as String : null,
             title: body['title'] is String ? body['title']! as String : null,
             select: body['select'] is bool ? body['select']! as bool : true,
@@ -475,13 +549,12 @@ final class PolyglotLocalApiServer {
             );
             return;
           }
+          final rawWs = body['workspacePath'] ?? body['folderPath'];
           final resp = await delegate.updateSession(
             sessionId: sessionId,
             title: body['title'] is String ? body['title']! as String : null,
             pinned: body['pinned'] is bool ? body['pinned']! as bool : null,
-            folderPath: body['folderPath'] is String
-                ? body['folderPath']! as String
-                : null,
+            workspacePath: rawWs is String ? rawWs : null,
             select: body['select'] is bool ? body['select']! as bool : null,
           );
           await _writeJson(request.response, resp.body, statusCode: resp.statusCode);
@@ -631,17 +704,21 @@ final class PolyglotLocalApiServer {
   }) async {
     late final LocalApiResponse resp;
     switch (toolName) {
+      case 'polyglot_list_projects':
       case 'polyglot_list_folders':
-        resp = await delegate.listFolders();
+        resp = await delegate.listProjects(
+          refreshWorktrees: args['refresh'] == true,
+        );
+      case 'polyglot_add_project':
       case 'polyglot_add_folder':
-        final path = args['path'];
+        final path = args['rootPath'] ?? args['path'];
         if (path is! String || path.trim().isEmpty) {
           resp = LocalApiResponse.error(
             HttpStatus.badRequest,
             'Missing required string argument "path".',
           );
         } else {
-          resp = await delegate.addFolder(
+          resp = await delegate.addProject(
             path: path,
             name: args['name'] is String ? args['name']! as String : null,
             createIfMissing: args['createIfMissing'] == true,
@@ -649,8 +726,9 @@ final class PolyglotLocalApiServer {
             pinned: args['pinned'] == true,
           );
         }
+      case 'polyglot_update_project':
       case 'polyglot_update_folder':
-        final idOrPath = args['id'] ?? args['path'];
+        final idOrPath = args['id'] ?? args['projectId'] ?? args['path'];
         if (idOrPath is! String || idOrPath.trim().isEmpty) {
           resp = LocalApiResponse.error(
             HttpStatus.badRequest,
@@ -659,7 +737,7 @@ final class PolyglotLocalApiServer {
         } else {
           final hasName = args.containsKey('name');
           final rawName = args['name'];
-          resp = await delegate.updateFolder(
+          resp = await delegate.updateProject(
             idOrPath: idOrPath,
             name: rawName is String ? rawName : null,
             clearName:
@@ -668,30 +746,69 @@ final class PolyglotLocalApiServer {
             pinned: args['pinned'] is bool ? args['pinned']! as bool : null,
           );
         }
+      case 'polyglot_remove_project':
       case 'polyglot_remove_folder':
-        final idOrPath = args['id'] ?? args['path'];
+        final idOrPath = args['id'] ?? args['projectId'] ?? args['path'];
         if (idOrPath is! String || idOrPath.trim().isEmpty) {
           resp = LocalApiResponse.error(
             HttpStatus.badRequest,
             'Missing required string argument "id" (or "path").',
           );
         } else {
-          resp = await delegate.removeFolder(idOrPath: idOrPath);
+          resp = await delegate.removeProject(idOrPath: idOrPath);
+        }
+      case 'polyglot_list_worktrees':
+        final projectIdOrPath = args['projectId'] ?? args['id'] ?? args['path'];
+        if (projectIdOrPath is! String || projectIdOrPath.trim().isEmpty) {
+          resp = LocalApiResponse.error(
+            HttpStatus.badRequest,
+            'Missing required string argument "projectId" (or "path").',
+          );
+        } else {
+          resp = await delegate.listWorktrees(
+            projectIdOrPath: projectIdOrPath,
+            refresh: args['refresh'] is bool ? args['refresh']! as bool : true,
+          );
+        }
+      case 'polyglot_create_worktree':
+        final projectIdOrPath = args['projectId'] ?? args['id'];
+        if (projectIdOrPath is! String || projectIdOrPath.trim().isEmpty) {
+          resp = LocalApiResponse.error(
+            HttpStatus.badRequest,
+            'Missing required string argument "projectId".',
+          );
+        } else {
+          resp = await delegate.createWorktree(
+            projectIdOrPath: projectIdOrPath,
+            branch: args['branch'] is String ? args['branch']! as String : null,
+            worktreePath: args['path'] is String ? args['path']! as String : null,
+            baseRef: args['baseRef'] is String ? args['baseRef']! as String : null,
+            createBranch: args['createBranch'] is bool
+                ? args['createBranch']! as bool
+                : true,
+            selectActive: args['selectActive'] == true,
+            kind: args['kind'] is String ? args['kind']! as String : null,
+            createIfMissing: args['createIfMissing'] == true,
+          );
         }
       case 'polyglot_list_sessions':
         final rawLimit = args['limit'];
+        final rawWs = args['workspacePath'] ?? args['folderPath'];
         resp = await delegate.listSessions(
-          folderPath: args['folderPath'] is String
-              ? args['folderPath']! as String
+          projectId: args['projectId'] is String
+              ? args['projectId']! as String
               : null,
+          workspacePath: rawWs is String ? rawWs : null,
           pinned: args['pinned'] is bool ? args['pinned']! as bool : null,
           limit: rawLimit is num ? rawLimit.toInt() : null,
         );
       case 'polyglot_create_session':
+        final rawWs = args['workspacePath'] ?? args['folderPath'];
         resp = await delegate.createSession(
-          folderPath: args['folderPath'] is String
-              ? args['folderPath']! as String
+          projectId: args['projectId'] is String
+              ? args['projectId']! as String
               : null,
+          workspacePath: rawWs is String ? rawWs : null,
           agentId: args['agentId'] is String ? args['agentId']! as String : null,
           title: args['title'] is String ? args['title']! as String : null,
           select: args['select'] is bool ? args['select']! as bool : true,
@@ -705,13 +822,12 @@ final class PolyglotLocalApiServer {
             'Missing required string argument "id".',
           );
         } else {
+          final rawWs = args['workspacePath'] ?? args['folderPath'];
           resp = await delegate.updateSession(
             sessionId: sessionId,
             title: args['title'] is String ? args['title']! as String : null,
             pinned: args['pinned'] is bool ? args['pinned']! as bool : null,
-            folderPath: args['folderPath'] is String
-                ? args['folderPath']! as String
-                : null,
+            workspacePath: rawWs is String ? rawWs : null,
             select: args['select'] is bool ? args['select']! as bool : null,
           );
         }
@@ -754,9 +870,9 @@ final class PolyglotLocalApiServer {
   static const List<Map<String, Object?>> _mcpToolDefinitions =
       <Map<String, Object?>>[
         <String, Object?>{
-          'name': 'polyglot_list_folders',
+          'name': 'polyglot_list_projects',
           'description':
-              'List all project folders registered in Polyglot\'s sidebar Projects list along with the active workspace path and per-folder session counts.',
+              'List all logical projects registered in Polyglot\'s sidebar Projects list along with their discovered Git worktrees, linked workspaces, active workspace path, and session counts.',
           'annotations': <String, Object?>{
             'readOnlyHint': true,
             'destructiveHint': false,
@@ -765,13 +881,19 @@ final class PolyglotLocalApiServer {
           },
           'inputSchema': <String, Object?>{
             'type': 'object',
-            'properties': <String, Object?>{},
+            'properties': <String, Object?>{
+              'refresh': <String, Object?>{
+                'type': 'boolean',
+                'description':
+                    'When true, re-run git worktree discovery for all Git projects before returning.',
+              },
+            },
           },
         },
         <String, Object?>{
-          'name': 'polyglot_add_folder',
+          'name': 'polyglot_add_project',
           'description':
-              'Register an existing directory in Polyglot\'s sidebar Projects list, or create the directory on disk first when createIfMissing is true.',
+              'Register a directory as a logical Project in Polyglot (automatically linking to an existing Project if the path is a Git worktree of an already-registered repo), or create the directory on disk when createIfMissing is true.',
           'annotations': <String, Object?>{
             'readOnlyHint': false,
             'destructiveHint': false,
@@ -798,19 +920,19 @@ final class PolyglotLocalApiServer {
               },
               'selectActive': <String, Object?>{
                 'type': 'boolean',
-                'description': 'When true, also set this folder as the active workspace.',
+                'description': 'When true, also set this directory as the active workspace.',
               },
               'pinned': <String, Object?>{
                 'type': 'boolean',
-                'description': 'When true, pin this project folder to the top of Projects.',
+                'description': 'When true, pin this project to the top of Projects.',
               },
             },
           },
         },
         <String, Object?>{
-          'name': 'polyglot_update_folder',
+          'name': 'polyglot_update_project',
           'description':
-              'Rename a registered project folder\'s display alias or toggle its pinned state.',
+              'Rename a registered project\'s display alias or toggle its pinned state.',
           'annotations': <String, Object?>{
             'readOnlyHint': false,
             'destructiveHint': false,
@@ -823,7 +945,7 @@ final class PolyglotLocalApiServer {
             'properties': <String, Object?>{
               'id': <String, Object?>{
                 'type': 'string',
-                'description': 'Project folder id (or normalized path).',
+                'description': 'Project id (or normalized root/worktree path).',
               },
               'name': <String, Object?>{
                 'type': 'string',
@@ -831,15 +953,15 @@ final class PolyglotLocalApiServer {
               },
               'pinned': <String, Object?>{
                 'type': 'boolean',
-                'description': 'Pin or unpin the project folder.',
+                'description': 'Pin or unpin the project.',
               },
             },
           },
         },
         <String, Object?>{
-          'name': 'polyglot_remove_folder',
+          'name': 'polyglot_remove_project',
           'description':
-              'Remove a project folder from Polyglot\'s sidebar Projects list without deleting files on disk.',
+              'Remove a project from Polyglot\'s sidebar Projects list without deleting any files or worktrees on disk.',
           'annotations': <String, Object?>{
             'readOnlyHint': false,
             'destructiveHint': false,
@@ -852,7 +974,82 @@ final class PolyglotLocalApiServer {
             'properties': <String, Object?>{
               'id': <String, Object?>{
                 'type': 'string',
-                'description': 'Project folder id (or normalized path).',
+                'description': 'Project id (or normalized path).',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'polyglot_list_worktrees',
+          'description':
+              'List all concrete workspaces (main checkout, Git worktrees, and linked folders) belonging to a Project.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': true,
+            'destructiveHint': false,
+            'idempotentHint': true,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'required': <String>['projectId'],
+            'properties': <String, Object?>{
+              'projectId': <String, Object?>{
+                'type': 'string',
+                'description': 'Project id or directory path.',
+              },
+              'refresh': <String, Object?>{
+                'type': 'boolean',
+                'description': 'Re-query git worktree list --porcelain (default true).',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'polyglot_create_worktree',
+          'description':
+              'Create a new Git worktree (or attach a linked workspace folder when kind="linked_folder") under a registered Project.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': false,
+            'destructiveHint': false,
+            'idempotentHint': false,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'required': <String>['projectId'],
+            'properties': <String, Object?>{
+              'projectId': <String, Object?>{
+                'type': 'string',
+                'description': 'Owning project id or root path.',
+              },
+              'branch': <String, Object?>{
+                'type': 'string',
+                'description': 'Git branch name for the new worktree.',
+              },
+              'path': <String, Object?>{
+                'type': 'string',
+                'description':
+                    'Optional target directory path (defaults to sibling <repo>-<branch> for Git worktrees; required when kind="linked_folder").',
+              },
+              'baseRef': <String, Object?>{
+                'type': 'string',
+                'description': 'Optional base Git ref/commit when createBranch is true.',
+              },
+              'createBranch': <String, Object?>{
+                'type': 'boolean',
+                'description': 'Whether to pass -b <branch> to git worktree add (default true).',
+              },
+              'selectActive': <String, Object?>{
+                'type': 'boolean',
+                'description': 'Set the newly created worktree as the active workspace.',
+              },
+              'kind': <String, Object?>{
+                'type': 'string',
+                'description': 'Set to "linked_folder" to attach a non-Git workspace directory instead of creating a Git worktree.',
+              },
+              'createIfMissing': <String, Object?>{
+                'type': 'boolean',
+                'description': 'When kind="linked_folder", create the directory on disk if missing.',
               },
             },
           },
@@ -860,7 +1057,7 @@ final class PolyglotLocalApiServer {
         <String, Object?>{
           'name': 'polyglot_list_sessions',
           'description':
-              'List Polyglot sessions with optional folderPath, pinned, and limit filters.',
+              'List Polyglot sessions with optional projectId, workspacePath, pinned, and limit filters.',
           'annotations': <String, Object?>{
             'readOnlyHint': true,
             'destructiveHint': false,
@@ -870,9 +1067,14 @@ final class PolyglotLocalApiServer {
           'inputSchema': <String, Object?>{
             'type': 'object',
             'properties': <String, Object?>{
-              'folderPath': <String, Object?>{
+              'projectId': <String, Object?>{
                 'type': 'string',
-                'description': 'Optional directory path filter.',
+                'description':
+                    'Optional project id filter (matches sessions across all worktrees of that project).',
+              },
+              'workspacePath': <String, Object?>{
+                'type': 'string',
+                'description': 'Optional exact workspace/worktree directory filter.',
               },
               'pinned': <String, Object?>{
                 'type': 'boolean',
@@ -888,7 +1090,7 @@ final class PolyglotLocalApiServer {
         <String, Object?>{
           'name': 'polyglot_create_session',
           'description':
-              'Create and optionally select a new Polyglot session attached to an optional project folder.',
+              'Create and optionally select a new Polyglot session attached to a Project root or specific worktree/workspace directory.',
           'annotations': <String, Object?>{
             'readOnlyHint': false,
             'destructiveHint': false,
@@ -898,9 +1100,13 @@ final class PolyglotLocalApiServer {
           'inputSchema': <String, Object?>{
             'type': 'object',
             'properties': <String, Object?>{
-              'folderPath': <String, Object?>{
+              'projectId': <String, Object?>{
                 'type': 'string',
-                'description': 'Optional workspace folder path for the new session.',
+                'description': 'Optional project id (defaults workspacePath to the project rootPath).',
+              },
+              'workspacePath': <String, Object?>{
+                'type': 'string',
+                'description': 'Optional concrete workspace/worktree directory path for the new session.',
               },
               'agentId': <String, Object?>{
                 'type': 'string',
@@ -917,7 +1123,7 @@ final class PolyglotLocalApiServer {
               'createFolderIfMissing': <String, Object?>{
                 'type': 'boolean',
                 'description':
-                    'When true and folderPath is provided, create and register the directory if missing.',
+                    'When true and workspacePath is provided, create and register the directory if missing.',
               },
             },
           },
@@ -925,7 +1131,7 @@ final class PolyglotLocalApiServer {
         <String, Object?>{
           'name': 'polyglot_update_session',
           'description':
-              'Update a Polyglot session\'s title, pinned status, workspace folder path, or active selection.',
+              'Update a Polyglot session\'s title, pinned status, workspace directory, or active selection.',
           'annotations': <String, Object?>{
             'readOnlyHint': false,
             'destructiveHint': false,
@@ -948,9 +1154,9 @@ final class PolyglotLocalApiServer {
                 'type': 'boolean',
                 'description': 'Pin or unpin the session.',
               },
-              'folderPath': <String, Object?>{
+              'workspacePath': <String, Object?>{
                 'type': 'string',
-                'description': 'Workspace folder path to associate with the session (empty string clears folder).',
+                'description': 'Workspace/worktree path to associate with the session (empty string clears folder).',
               },
               'select': <String, Object?>{
                 'type': 'boolean',

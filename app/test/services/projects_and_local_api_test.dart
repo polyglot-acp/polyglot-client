@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/agents/agent_registry.dart';
+import 'package:polyglot/infra/git_worktree_inspector.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/polyglot_db.dart';
 import 'package:polyglot/infra/polyglot_local_api_server.dart';
@@ -420,7 +421,8 @@ void main() {
           'polyglot_app',
         );
 
-        // 2. tools/list exposes the 8 folder/session tools (no prompt send tool).
+        // 2. tools/list exposes the 10 canonical project/worktree/session tools
+        // (while legacy polyglot_*_folder aliases remain callable in tools/call).
         final listResp = await _sendJson(
           client,
           'POST',
@@ -441,17 +443,19 @@ void main() {
         expect(
           toolNames,
           containsAll(<String>[
-            'polyglot_list_folders',
-            'polyglot_add_folder',
-            'polyglot_update_folder',
-            'polyglot_remove_folder',
+            'polyglot_list_projects',
+            'polyglot_add_project',
+            'polyglot_update_project',
+            'polyglot_remove_project',
+            'polyglot_list_worktrees',
+            'polyglot_create_worktree',
             'polyglot_list_sessions',
             'polyglot_create_session',
             'polyglot_update_session',
             'polyglot_delete_session',
           ]),
         );
-        expect(toolNames.length, 8);
+        expect(toolNames.length, 10);
 
         // 3. tools/call -> polyglot_add_folder + polyglot_create_session.
         final mcpDir = p.join(tempRoot.path, 'mcp_project');
@@ -512,6 +516,159 @@ void main() {
         expect(createdPayload['ok'], isTrue);
         expect(sessionManager.sessions.length, 1);
         expect(sessionManager.sessions.first.state.displayTitle, 'MCP Session');
+      },
+    );
+
+    test(
+      'decouples Projects from Git worktrees, auto-groups worktree sessions, and serves /v1/projects/{id}/worktrees',
+      () async {
+        // Set up a synthetic Git main checkout + linked worktree on disk.
+        final mainRepo = p.join(tempRoot.path, 'polyglot_repo');
+        final mainGitDir = p.join(mainRepo, '.git');
+        final wtMetaDir = p.join(mainGitDir, 'worktrees', 'feat-wt');
+        final wtDir = p.join(tempRoot.path, 'polyglot_repo-feat-wt');
+        await Directory(wtMetaDir).create(recursive: true);
+        await Directory(wtDir).create(recursive: true);
+        await File(p.join(mainGitDir, 'HEAD')).writeAsString(
+          'ref: refs/heads/main\n',
+        );
+        await File(p.join(wtMetaDir, 'HEAD')).writeAsString(
+          'ref: refs/heads/feat/worktree-base\n',
+        );
+        await File(p.join(wtMetaDir, 'commondir')).writeAsString('../..\n');
+        await File(p.join(wtDir, '.git')).writeAsString(
+          'gitdir: $wtMetaDir\n',
+        );
+
+        // Verify zero-subprocess GitWorktreeInspector resolution.
+        expect(
+          GitWorktreeInspector.resolveGitCommonDirSync(mainRepo),
+          p.normalize(mainGitDir),
+        );
+        expect(
+          GitWorktreeInspector.resolveGitCommonDirSync(wtDir),
+          p.normalize(mainGitDir),
+        );
+        expect(
+          GitWorktreeInspector.resolveHeadBranchSync(wtDir),
+          'feat/worktree-base',
+        );
+
+        // Verify porcelain parser.
+        final parsed = GitWorktreeInspector.parsePorcelainWorktreeList(
+          'worktree $mainRepo\n'
+          'HEAD 1111111111111111111111111111111111111111\n'
+          'branch refs/heads/main\n'
+          '\n'
+          'worktree $wtDir\n'
+          'HEAD 2222222222222222222222222222222222222222\n'
+          'branch refs/heads/feat/worktree-base\n',
+        );
+        expect(parsed.length, 2);
+        expect(parsed[0].kind, WorkspaceKind.main);
+        expect(parsed[1].kind, WorkspaceKind.worktree);
+        expect(parsed[1].branch, 'feat/worktree-base');
+
+        final baseUrl = apiServer.baseUrl!;
+        final token = apiServer.authToken!;
+
+        // 1. Register main repo via POST /v1/projects.
+        final addMain = await _sendJson(
+          client,
+          'POST',
+          '$baseUrl/v1/projects',
+          bearerToken: token,
+          payload: <String, Object?>{'path': mainRepo, 'name': 'Polyglot Repo'},
+        );
+        expect(addMain.statusCode, HttpStatus.created);
+        final projectObj =
+            (addMain.body['project']! as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        final projectId = projectObj['id']! as String;
+        expect(projectObj['isGitRepo'], isTrue);
+        expect(projectObj['gitCommonDir'], p.normalize(mainGitDir));
+
+        // 2. Adding the linked worktree links under the EXISTING project rather
+        // than duplicating a second top-level project.
+        final addWt = await _sendJson(
+          client,
+          'POST',
+          '$baseUrl/v1/projects',
+          bearerToken: token,
+          payload: <String, Object?>{'path': wtDir},
+        );
+        expect(addWt.statusCode, HttpStatus.ok);
+        expect(addWt.body['linkedToExistingProject'], isTrue);
+        expect(workspaceService.projects.length, 1);
+
+        // 3. Create one session in main checkout and one in the linked worktree.
+        final sMain = await _sendJson(
+          client,
+          'POST',
+          '$baseUrl/v1/sessions',
+          bearerToken: token,
+          payload: <String, Object?>{
+            'projectId': projectId,
+            'title': 'Main Session',
+          },
+        );
+        expect(sMain.statusCode, HttpStatus.created);
+        final sWt = await _sendJson(
+          client,
+          'POST',
+          '$baseUrl/v1/sessions',
+          bearerToken: token,
+          payload: <String, Object?>{
+            'workspacePath': wtDir,
+            'title': 'Worktree Session',
+          },
+        );
+        expect(sWt.statusCode, HttpStatus.created);
+        final sWtObj =
+            (sWt.body['session']! as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        expect(sWtObj['projectId'], projectId);
+        expect(sWtObj['worktreeBranch'], 'feat/worktree-base');
+
+        // 4. GET /v1/sessions?projectId=... returns BOTH sessions across worktrees!
+        final byProject = await _sendJson(
+          client,
+          'GET',
+          '$baseUrl/v1/sessions?projectId=${Uri.encodeQueryComponent(projectId)}',
+          bearerToken: token,
+        );
+        expect(byProject.statusCode, HttpStatus.ok);
+        expect((byProject.body['sessions']! as List<Object?>).length, 2);
+
+        // 5. GET /v1/projects/{id}/worktrees lists main + linked worktree.
+        final wtList = await _sendJson(
+          client,
+          'GET',
+          '$baseUrl/v1/projects/${Uri.encodeComponent(projectId)}/worktrees?refresh=false',
+          bearerToken: token,
+        );
+        expect(wtList.statusCode, HttpStatus.ok);
+        expect((wtList.body['worktrees']! as List<Object?>).length, 2);
+
+        // 6. POST /v1/projects/{id}/worktrees with kind=linked_folder attaches a non-Git dir.
+        final linkedDir = p.join(tempRoot.path, 'extra_docs');
+        final attachResp = await _sendJson(
+          client,
+          'POST',
+          '$baseUrl/v1/projects/${Uri.encodeComponent(projectId)}/worktrees',
+          bearerToken: token,
+          payload: <String, Object?>{
+            'kind': 'linked_folder',
+            'path': linkedDir,
+            'createIfMissing': true,
+          },
+        );
+        expect(attachResp.statusCode, HttpStatus.created);
+        expect(Directory(linkedDir).existsSync(), isTrue);
+        expect(
+          workspaceService.resolveProjectForWorkspace(linkedDir)?.id,
+          projectId,
+        );
       },
     );
   });

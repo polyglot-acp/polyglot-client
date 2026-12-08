@@ -2359,32 +2359,12 @@ final class _ComposerBarState extends State<ComposerBar> {
                 Row(
                   children: [
                     Expanded(
-                      child: Wrap(
-                        spacing: 4,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(right: 4),
-                            child: _buildAttachPlusButton(colors),
-                          ),
-                          _buildUnifiedModelControl(colors),
-                          if (hasThoughtLevel) ...[
-                            _MicroDot(color: colors.textMuted),
-                            _buildInlineEffortControl(colors),
-                          ],
-                          if (hasModes) ...[
-                            _MicroDot(color: colors.textMuted),
-                            _buildInlineModeControl(colors),
-                          ],
-                          if (_markdownPreviewMode ||
-                              MarkdownInputActions.containsMarkdownSyntax(
-                                widget.controller.text,
-                              ))
-                            _buildMarkdownPreviewToggle(colors),
-                          _buildFocusModeButton(colors),
-                          _buildHeroWorkspaceChip(colors),
-                        ],
+                      child: _buildResponsiveToolbar(
+                        colors,
+                        hasThoughtLevel: hasThoughtLevel,
+                        hasModes: hasModes,
+                        includeWorkspace: true,
+                        includeContextMeter: false,
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -2416,32 +2396,12 @@ final class _ComposerBarState extends State<ComposerBar> {
                   ],
                 ),
                 const SizedBox(height: 6),
-                Wrap(
-                  spacing: 4,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(right: 4),
-                      child: _buildAttachPlusButton(colors),
-                    ),
-                    _buildUnifiedModelControl(colors),
-                    if (hasThoughtLevel) ...[
-                      _MicroDot(color: colors.textMuted),
-                      _buildInlineEffortControl(colors),
-                    ],
-                    if (hasModes) ...[
-                      _MicroDot(color: colors.textMuted),
-                      _buildInlineModeControl(colors),
-                    ],
-                    if (_markdownPreviewMode ||
-                        MarkdownInputActions.containsMarkdownSyntax(
-                          widget.controller.text,
-                        ))
-                      _buildMarkdownPreviewToggle(colors),
-                    _buildFocusModeButton(colors),
-                    if (widget.contextSize > 0) _buildContextRingMeter(colors),
-                  ],
+                _buildResponsiveToolbar(
+                  colors,
+                  hasThoughtLevel: hasThoughtLevel,
+                  hasModes: hasModes,
+                  includeWorkspace: false,
+                  includeContextMeter: widget.contextSize > 0,
                 ),
               ],
             ],
@@ -2871,9 +2831,143 @@ final class _ComposerBarState extends State<ComposerBar> {
     ),
   );
 
+  /// Single-line responsive composer toolbar that smoothly truncates chip
+  /// labels as horizontal space narrows, then collapses secondary controls to
+  /// icon-only (preserving full tooltips and click menus) without wrapping.
+  Widget _buildResponsiveToolbar(
+    PolyglotColors colors, {
+    required bool hasThoughtLevel,
+    required bool hasModes,
+    required bool includeWorkspace,
+    required bool includeContextMeter,
+  }) => LayoutBuilder(
+    builder: (context, constraints) {
+      final w = constraints.maxWidth;
+      final showMdPreview =
+          _markdownPreviewMode ||
+          MarkdownInputActions.containsMarkdownSyntax(widget.controller.text);
+      final mdBump = showMdPreview ? 28.0 : 0.0;
+
+      final showDots = includeWorkspace
+          ? w >= 540 + mdBump
+          : w >= 440 + mdBump;
+      final showEffortLabel = includeWorkspace
+          ? w >= 540 + mdBump
+          : w >= 440 + mdBump;
+      final showModeLabel = includeWorkspace
+          ? w >= 380 + mdBump
+          : w >= 320 + mdBump;
+      final showWorkspaceLabel = includeWorkspace && w >= 380 + mdBump;
+      final showContextLabel = includeContextMeter && w >= 380 + mdBump;
+      final showModelLabel = includeWorkspace
+          ? w >= 260 + mdBump
+          : w >= 240 + mdBump;
+      final compactPadding = !showDots;
+
+      final gap = compactPadding ? 3.0 : 4.0;
+      final children = <Widget>[
+        Padding(
+          padding: EdgeInsets.only(right: compactPadding ? 4 : 6),
+          child: _buildAttachPlusButton(colors),
+        ),
+        if (showModelLabel)
+          Flexible(
+            flex: 4,
+            child: _buildUnifiedModelControl(
+              colors,
+              showLabel: true,
+              compact: compactPadding,
+            ),
+          )
+        else
+          _buildUnifiedModelControl(colors, showLabel: false, compact: true),
+        if (hasThoughtLevel) ...[
+          SizedBox(width: gap),
+          if (showDots) ...[
+            _MicroDot(color: colors.textMuted),
+            SizedBox(width: gap),
+          ],
+          if (showEffortLabel)
+            Flexible(
+              flex: 2,
+              child: _buildInlineEffortControl(
+                colors,
+                showLabel: true,
+                compact: compactPadding,
+              ),
+            )
+          else
+            _buildInlineEffortControl(colors, showLabel: false, compact: true),
+        ],
+        if (hasModes) ...[
+          SizedBox(width: gap),
+          if (showDots) ...[
+            _MicroDot(color: colors.textMuted),
+            SizedBox(width: gap),
+          ],
+          if (showModeLabel)
+            Flexible(
+              flex: 4,
+              child: _buildInlineModeControl(
+                colors,
+                showLabel: true,
+                compact: compactPadding,
+              ),
+            )
+          else
+            _buildInlineModeControl(colors, showLabel: false, compact: true),
+        ],
+        if (showMdPreview) ...[
+          SizedBox(width: gap),
+          _buildMarkdownPreviewToggle(colors),
+        ],
+        SizedBox(width: gap),
+        _buildFocusModeButton(colors),
+        if (includeWorkspace) ...[
+          SizedBox(width: gap),
+          if (showWorkspaceLabel)
+            Flexible(
+              flex: 4,
+              child: _buildHeroWorkspaceChip(
+                colors,
+                showLabel: true,
+                compact: compactPadding,
+                maxTextWidth: w >= 620 ? 200 : 145,
+              ),
+            )
+          else
+            _buildHeroWorkspaceChip(colors, showLabel: false, compact: true),
+        ],
+        if (includeContextMeter) ...[
+          SizedBox(width: gap),
+          _buildContextRingMeter(colors, showLabel: showContextLabel),
+        ],
+      ];
+
+      if (w < 210) {
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: children,
+          ),
+        );
+      }
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: children,
+      );
+    },
+  );
+
   /// Unified `[ProviderIcon 6px ModelName 4px ⌄]` control — provider icon lives
   /// INSIDE the button with symmetric padding so spacing & Gestalt grouping are exact.
-  Widget _buildUnifiedModelControl(PolyglotColors colors) {
+  Widget _buildUnifiedModelControl(
+    PolyglotColors colors, {
+    bool showLabel = true,
+    bool compact = false,
+  }) {
     final canOpen =
         (widget.agentRegistry != null &&
             widget.onSwitchProviderModel != null) ||
@@ -2887,7 +2981,9 @@ final class _ComposerBarState extends State<ComposerBar> {
       tooltip: widget.isBusy
           ? '${widget.agentName} · $display (changes apply next prompt)'
           : '${widget.agentName} · $display',
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      padding: showLabel
+          ? EdgeInsets.symmetric(horizontal: compact ? 6 : 8, vertical: 4)
+          : const EdgeInsets.all(5),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -2896,29 +2992,31 @@ final class _ComposerBarState extends State<ComposerBar> {
             size: 13,
             branded: true,
           ),
-          const SizedBox(width: 6),
-          Flexible(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 185),
-              child: Text(
-                display,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: PolyglotTypography.uiLabel(
-                  colors.textPrimary,
-                  size: 11.5,
-                  weight: FontWeight.w500,
+          if (showLabel) ...[
+            const SizedBox(width: 6),
+            Flexible(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 185),
+                child: Text(
+                  display,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    colors.textPrimary,
+                    size: 11.5,
+                    weight: FontWeight.w500,
+                  ),
                 ),
               ),
             ),
-          ),
-          if (canOpen) ...[
-            const SizedBox(width: 4),
-            Icon(
-              PolyglotIcons.chevronDown,
-              size: 13.5,
-              color: colors.textMuted,
-            ),
+            if (canOpen) ...[
+              const SizedBox(width: 4),
+              Icon(
+                PolyglotIcons.chevronDown,
+                size: 13.5,
+                color: colors.textMuted,
+              ),
+            ],
           ],
         ],
       ),
@@ -2927,7 +3025,11 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   /// Borderless animated Moon-Phase reasoning effort trigger + bare vector
   /// `FastBoltGlyph` ONLY when Codex Fast mode is enabled (zero emoji!).
-  Widget _buildInlineEffortControl(PolyglotColors colors) {
+  Widget _buildInlineEffortControl(
+    PolyglotColors colors, {
+    bool showLabel = true,
+    bool compact = false,
+  }) {
     final opt = widget.thoughtLevelConfigOption!;
     final interactive = widget.onSelectThoughtLevel != null;
     final phase = lunarPhaseForOption(opt.options, opt.currentValue);
@@ -2936,6 +3038,9 @@ final class _ComposerBarState extends State<ComposerBar> {
       onTap: interactive ? _showThoughtLevelMenu : null,
       tooltip:
           '${opt.name}: ${opt.currentLabel}${widget.isFastModeEnabled ? ' · Fast mode ON' : ''}',
+      padding: showLabel
+          ? EdgeInsets.symmetric(horizontal: compact ? 5 : 7, vertical: 4)
+          : const EdgeInsets.all(5),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -2944,26 +3049,28 @@ final class _ComposerBarState extends State<ComposerBar> {
             size: 13.5,
             glowActive: phase > 0.02,
           ),
-          const SizedBox(width: 5.5),
-          Flexible(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 120),
-              child: Text(
-                opt.currentLabel,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: PolyglotTypography.uiLabel(
-                  colors.textSecondary,
-                  size: 11.5,
+          if (showLabel) ...[
+            const SizedBox(width: 5.5),
+            Flexible(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 120),
+                child: Text(
+                  opt.currentLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    colors.textSecondary,
+                    size: 11.5,
+                  ),
                 ),
               ),
             ),
-          ),
+          ],
           if (widget.isFastModeEnabled) ...[
-            const SizedBox(width: 4),
+            SizedBox(width: showLabel ? 4 : 2),
             FastBoltGlyph(color: colors.accentSecondary, size: 11.5),
           ],
-          if (interactive) ...[
+          if (showLabel && interactive) ...[
             const SizedBox(width: 3),
             Icon(
               PolyglotIcons.chevronDown,
@@ -2977,7 +3084,11 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 
   /// Borderless animated Approval Level / Plan Workflow trigger.
-  Widget _buildInlineModeControl(PolyglotColors colors) {
+  Widget _buildInlineModeControl(
+    PolyglotColors colors, {
+    bool showLabel = true,
+    bool compact = false,
+  }) {
     final interactive = widget.onSelectMode != null;
     String? matchedModeName;
     if (widget.currentModeId == SessionSnapshot.bypassPermissionsModeId) {
@@ -3019,6 +3130,9 @@ final class _ComposerBarState extends State<ComposerBar> {
       key: _modeKey,
       onTap: interactive ? _showModeMenu : null,
       tooltip: isPlan ? 'Workflow: Plan ($label)' : 'Approval level: $label',
+      padding: showLabel
+          ? EdgeInsets.symmetric(horizontal: compact ? 5 : 7, vertical: 4)
+          : const EdgeInsets.all(5),
       restingBackground: isPlan
           ? colors.bgAccentSubtle
           : (isBypass
@@ -3038,40 +3152,45 @@ final class _ComposerBarState extends State<ComposerBar> {
                 ? 1.0
                 : (isElevated ? 0.92 : 0.65),
           ),
-          const SizedBox(width: 5),
-          Flexible(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 165),
-              child: Text(
-                widget.isCollaborationPlanEnabled ? '$label · Plan' : label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: PolyglotTypography.uiLabel(
-                  fg,
-                  size: 11.5,
-                  weight: isPlan || isBypass
-                      ? FontWeight.w600
-                      : FontWeight.w500,
+          if (showLabel) ...[
+            const SizedBox(width: 5),
+            Flexible(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 165),
+                child: Text(
+                  widget.isCollaborationPlanEnabled ? '$label · Plan' : label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    fg,
+                    size: 11.5,
+                    weight: isPlan || isBypass
+                        ? FontWeight.w600
+                        : FontWeight.w500,
+                  ),
                 ),
               ),
             ),
-          ),
-          if (interactive) ...[
-            const SizedBox(width: 3),
-            Icon(
-              PolyglotIcons.chevronDown,
-              size: 13.5,
-              color: isPlan
-                  ? colors.accentPrimary
-                  : (isBypass ? bypassColor : colors.textMuted),
-            ),
+            if (interactive) ...[
+              const SizedBox(width: 3),
+              Icon(
+                PolyglotIcons.chevronDown,
+                size: 13.5,
+                color: isPlan
+                    ? colors.accentPrimary
+                    : (isBypass ? bypassColor : colors.textMuted),
+              ),
+            ],
           ],
         ],
       ),
     );
   }
 
-  Widget _buildContextRingMeter(PolyglotColors colors) {
+  Widget _buildContextRingMeter(
+    PolyglotColors colors, {
+    bool showLabel = true,
+  }) {
     final fraction = widget.contextSize > 0
         ? (widget.contextUsed / widget.contextSize).clamp(0.0, 1.0)
         : 0.0;
@@ -3079,20 +3198,24 @@ final class _ComposerBarState extends State<ComposerBar> {
     final usedText = _formatTokenCount(widget.contextUsed);
     final totalText = _formatTokenCount(widget.contextSize);
     final child = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+      padding: showLabel
+          ? const EdgeInsets.symmetric(horizontal: 5, vertical: 3)
+          : const EdgeInsets.all(5),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           OrbitalContextRing(fraction: fraction, size: 13.5),
-          const SizedBox(width: 6),
-          Text(
-            usedText,
-            style: PolyglotTypography.monoBadge(
-              colors.textMuted,
-              size: 10.5,
-              weight: FontWeight.w400,
+          if (showLabel) ...[
+            const SizedBox(width: 6),
+            Text(
+              usedText,
+              style: PolyglotTypography.monoBadge(
+                colors.textMuted,
+                size: 10.5,
+                weight: FontWeight.w400,
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );
@@ -3106,7 +3229,12 @@ final class _ComposerBarState extends State<ComposerBar> {
     );
   }
 
-  Widget _buildHeroWorkspaceChip(PolyglotColors colors) {
+  Widget _buildHeroWorkspaceChip(
+    PolyglotColors colors, {
+    bool showLabel = true,
+    bool compact = false,
+    double maxTextWidth = 145,
+  }) {
     final ws = widget.workspacePath;
     final hasFolder = ws != null && ws.isNotEmpty;
     final interactive = widget.onSelectWorkspace != null;
@@ -3122,7 +3250,9 @@ final class _ComposerBarState extends State<ComposerBar> {
       tooltip: hasFolder
           ? ws
           : 'No folder attached — click to choose a workspace',
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      padding: showLabel
+          ? EdgeInsets.symmetric(horizontal: compact ? 6 : 8, vertical: 5)
+          : const EdgeInsets.all(5),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -3131,29 +3261,31 @@ final class _ComposerBarState extends State<ComposerBar> {
             size: 13.5,
             color: hasFolder ? colors.textSecondary : colors.textMuted,
           ),
-          const SizedBox(width: 5.5),
-          Flexible(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 145),
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: PolyglotTypography.uiLabel(
-                  hasFolder ? colors.textSecondary : colors.textMuted,
-                  size: 11.5,
-                  weight: FontWeight.w500,
+          if (showLabel) ...[
+            const SizedBox(width: 5.5),
+            Flexible(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxTextWidth),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    hasFolder ? colors.textSecondary : colors.textMuted,
+                    size: 11.5,
+                    weight: FontWeight.w500,
+                  ),
                 ),
               ),
             ),
-          ),
-          if (interactive) ...[
-            const SizedBox(width: 3),
-            Icon(
-              PolyglotIcons.chevronDown,
-              size: 13.5,
-              color: colors.textMuted,
-            ),
+            if (interactive) ...[
+              const SizedBox(width: 3),
+              Icon(
+                PolyglotIcons.chevronDown,
+                size: 13.5,
+                color: colors.textMuted,
+              ),
+            ],
           ],
         ],
       ),

@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/semantics.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'agents/agent_registry.dart';
@@ -221,6 +220,9 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     if (attachRollingLogs && _settingsService.settings.localApiEnabled) {
       unawaited(_localApiServer.ensureStarted());
     }
+    if (attachRollingLogs) {
+      unawaited(_workspaceService.refreshAllProjectWorktrees());
+    }
     _commandRegistry = CommandRegistry();
     _commandRegistry.setCustomShortcuts(_settingsService.settings.customShortcuts);
     _settingsService.addListener(_syncCustomShortcuts);
@@ -252,36 +254,24 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     );
   }
 
-  static const MethodChannel _macPermissionsChannel = MethodChannel(
-    'polyglot/macos_permissions',
-  );
-
-  /// On macOS, Flutter does not populate `AXUIElement` accessibility trees
-  /// until VoiceOver or an explicit [SemanticsHandle] + native AX bridge
-  /// activation requests semantics. Enable both on demand while Computer Use
-  /// is turned on so macOS backends (e.g. Peekaboo) can inspect Polyglot's
-  /// own controls too.
+  /// On macOS, keep Dart semantics active when Computer Use is enabled without
+  /// forcing the private native `FlutterEngine.semanticsEnabled` KVC bridge
+  /// (which triggers a Flutter 3.50 `ui::AXTree` reparenting SIGSEGV when
+  /// collapsing/expanding panels). Polyglot's own controls are exposed directly
+  /// over the Local Control API / `polyglot_app` MCP instead.
   void _syncComputerUseSemantics() {
     if (kIsWeb ||
         !Platform.isMacOS ||
         Platform.environment.containsKey('FLUTTER_TEST')) {
       return;
     }
-    final enabled = _settingsService.settings.computerUseEnabled;
-    if (enabled) {
+    if (_settingsService.settings.computerUseEnabled) {
       _computerUseSemanticsHandle ??=
           SemanticsBinding.instance.ensureSemantics();
     } else {
       _computerUseSemanticsHandle?.dispose();
       _computerUseSemanticsHandle = null;
     }
-    unawaited(
-      _macPermissionsChannel
-          .invokeMethod<bool>('setAccessibilityBridgeEnabled', <String, Object?>{
-            'enabled': enabled,
-          })
-          .catchError((Object _) => false),
-    );
   }
 
   void _onAppAppearanceSettingsChanged() {

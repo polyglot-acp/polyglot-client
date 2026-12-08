@@ -3,6 +3,7 @@ import 'dart:io';
 import '../agents/agent_profile.dart';
 import '../agents/agent_registry.dart';
 import '../infra/diagnostics_bundle.dart';
+import '../infra/git_worktree_inspector.dart';
 import '../infra/polyglot_local_api_server.dart';
 import '../session/session_controller.dart';
 import 'app_settings.dart';
@@ -31,35 +32,32 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
   SessionManager get _sessions => getSessionManager();
 
   @override
-  Future<LocalApiResponse> listFolders() async {
+  Future<LocalApiResponse> listProjects({bool refreshWorktrees = false}) async {
+    if (refreshWorktrees) {
+      await workspaceService.refreshAllProjectWorktrees();
+    }
     final sessions = _sessions.sessions;
-    final folders = <Map<String, Object?>>[];
-    for (final folder in workspaceService.projectFolders) {
-      final existsOnDisk = await workspaceService.exists(folder.path);
-      final count = sessions
-          .where(
-            (s) =>
-                s.state.hasWorkspace &&
-                WorkspaceService.samePath(s.state.workspacePath, folder.path),
-          )
-          .length;
-      folders.add(
-        _serializeFolder(
-          folder,
+    final projects = <Map<String, Object?>>[];
+    for (final project in workspaceService.projects) {
+      final existsOnDisk = await workspaceService.exists(project.rootPath);
+      projects.add(
+        _serializeProject(
+          project,
           existsOnDisk: existsOnDisk,
-          sessionCount: count,
+          sessions: sessions,
         ),
       );
     }
     return LocalApiResponse.ok(<String, Object?>{
       'ok': true,
       'activeWorkspacePath': workspaceService.activeWorkspacePath,
-      'folders': folders,
+      'projects': projects,
+      'folders': projects,
     });
   }
 
   @override
-  Future<LocalApiResponse> addFolder({
+  Future<LocalApiResponse> addProject({
     required String path,
     String? name,
     bool createIfMissing = false,
@@ -74,25 +72,18 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
         selectActive: selectActive,
         pinned: pinned,
       );
-      final count = _sessions.sessions
-          .where(
-            (s) =>
-                s.state.hasWorkspace &&
-                WorkspaceService.samePath(
-                  s.state.workspacePath,
-                  result.folder.path,
-                ),
-          )
-          .length;
+      final serialized = _serializeProject(
+        result.folder,
+        existsOnDisk: true,
+        sessions: _sessions.sessions,
+      );
       final payload = <String, Object?>{
         'ok': true,
         'createdOnDisk': result.createdOnDisk,
         'alreadyRegistered': result.alreadyRegistered,
-        'folder': _serializeFolder(
-          result.folder,
-          existsOnDisk: true,
-          sessionCount: count,
-        ),
+        'linkedToExistingProject': result.linkedToExistingProject,
+        'project': serialized,
+        'folder': serialized,
       };
       return result.alreadyRegistered
           ? LocalApiResponse.ok(payload)
@@ -103,7 +94,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
   }
 
   @override
-  Future<LocalApiResponse> updateFolder({
+  Future<LocalApiResponse> updateProject({
     required String idOrPath,
     String? name,
     bool clearName = false,
@@ -118,34 +109,29 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     if (updated == null) {
       return LocalApiResponse.error(
         HttpStatus.notFound,
-        'Project folder not found: $idOrPath',
+        'Project not found: $idOrPath',
       );
     }
-    final existsOnDisk = await workspaceService.exists(updated.path);
-    final count = _sessions.sessions
-        .where(
-          (s) =>
-              s.state.hasWorkspace &&
-              WorkspaceService.samePath(s.state.workspacePath, updated.path),
-        )
-        .length;
+    final existsOnDisk = await workspaceService.exists(updated.rootPath);
+    final serialized = _serializeProject(
+      updated,
+      existsOnDisk: existsOnDisk,
+      sessions: _sessions.sessions,
+    );
     return LocalApiResponse.ok(<String, Object?>{
       'ok': true,
-      'folder': _serializeFolder(
-        updated,
-        existsOnDisk: existsOnDisk,
-        sessionCount: count,
-      ),
+      'project': serialized,
+      'folder': serialized,
     });
   }
 
   @override
-  Future<LocalApiResponse> removeFolder({required String idOrPath}) async {
+  Future<LocalApiResponse> removeProject({required String idOrPath}) async {
     final removed = await workspaceService.removeProjectFolder(idOrPath);
     if (!removed) {
       return LocalApiResponse.error(
         HttpStatus.notFound,
-        'Project folder not found: $idOrPath',
+        'Project not found: $idOrPath',
       );
     }
     return const LocalApiResponse.ok(<String, Object?>{
@@ -155,21 +141,137 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
   }
 
   @override
+  Future<LocalApiResponse> listWorktrees({
+    required String projectIdOrPath,
+    bool refresh = true,
+  }) async {
+    final project =
+        workspaceService.findProjectById(projectIdOrPath) ??
+        workspaceService.resolveProjectForWorkspace(projectIdOrPath);
+    if (project == null) {
+      return LocalApiResponse.error(
+        HttpStatus.notFound,
+        'Project not found: $projectIdOrPath',
+      );
+    }
+    final workspaces = refresh
+        ? await workspaceService.refreshProjectWorktrees(project.id)
+        : workspaceService.workspacesForProject(project.id);
+    final sessions = _sessions.sessions;
+    return LocalApiResponse.ok(<String, Object?>{
+      'ok': true,
+      'projectId': project.id,
+      'projectName': project.displayName,
+      'rootPath': project.rootPath,
+      'worktrees': workspaces
+          .map((ws) => _serializeWorkspace(ws, sessions))
+          .toList(growable: false),
+    });
+  }
+
+  @override
+  Future<LocalApiResponse> createWorktree({
+    required String projectIdOrPath,
+    String? branch,
+    String? worktreePath,
+    String? baseRef,
+    bool createBranch = true,
+    bool selectActive = false,
+    String? kind,
+    bool createIfMissing = false,
+  }) async {
+    try {
+      if (kind == WorkspaceKind.linkedFolder.wireValue ||
+          kind == 'linkedFolder') {
+        if (worktreePath == null || worktreePath.trim().isEmpty) {
+          return LocalApiResponse.error(
+            HttpStatus.badRequest,
+            'Missing required string field "path" for linked_folder.',
+          );
+        }
+        final updated = await workspaceService.attachWorkspaceFolder(
+          projectIdOrPath,
+          worktreePath,
+          createIfMissing: createIfMissing,
+        );
+        if (updated == null) {
+          return LocalApiResponse.error(
+            HttpStatus.notFound,
+            'Project not found: $projectIdOrPath',
+          );
+        }
+        final normalized = WorkspaceService.normalizePath(worktreePath);
+        if (selectActive) {
+          await workspaceService.selectWorkspace(normalized);
+        }
+        return LocalApiResponse.created(<String, Object?>{
+          'ok': true,
+          'projectId': updated.id,
+          'worktree': GitWorktreeEntry(
+            path: normalized,
+            kind: WorkspaceKind.linkedFolder,
+            existsOnDisk: Directory(normalized).existsSync(),
+          ).toJson(sessionCount: 0),
+        });
+      }
+
+      if (branch == null || branch.trim().isEmpty) {
+        return LocalApiResponse.error(
+          HttpStatus.badRequest,
+          'Missing required string field "branch".',
+        );
+      }
+
+      final created = await workspaceService.createProjectWorktree(
+        projectIdOrPath: projectIdOrPath,
+        branch: branch,
+        worktreePath: worktreePath,
+        baseRef: baseRef,
+        createBranch: createBranch,
+        selectActive: selectActive,
+      );
+      final project =
+          workspaceService.findProjectById(projectIdOrPath) ??
+          workspaceService.resolveProjectForWorkspace(projectIdOrPath);
+      return LocalApiResponse.created(<String, Object?>{
+        'ok': true,
+        'projectId': project?.id,
+        'worktree': _serializeWorkspace(created, _sessions.sessions),
+      });
+    } on WorkspaceFolderException catch (err) {
+      return LocalApiResponse.error(err.statusCode, err.message);
+    }
+  }
+
+  @override
   Future<LocalApiResponse> listSessions({
-    String? folderPath,
+    String? projectId,
+    String? workspacePath,
     bool? pinned,
     int? limit,
   }) async {
-    final normalizedFilter = (folderPath != null && folderPath.trim().isNotEmpty)
-        ? WorkspaceService.normalizePath(folderPath)
+    final projectFilter = (projectId != null && projectId.trim().isNotEmpty)
+        ? projectId.trim()
+        : null;
+    final normalizedWsFilter =
+        (workspacePath != null && workspacePath.trim().isNotEmpty)
+        ? WorkspaceService.normalizePath(workspacePath)
         : null;
     final activeId = _sessions.activeSessionId;
+
     var list = _sessions.sessions.where((controller) {
       final st = controller.state;
       if (pinned != null && st.pinned != pinned) return false;
-      if (normalizedFilter != null) {
+      if (projectFilter != null) {
+        if (!st.hasWorkspace) return false;
+        final owner = workspaceService.resolveProjectForWorkspace(
+          st.workspacePath,
+        );
+        if (owner == null || owner.id != projectFilter) return false;
+      }
+      if (normalizedWsFilter != null) {
         if (!st.hasWorkspace ||
-            !WorkspaceService.samePath(st.workspacePath, normalizedFilter)) {
+            !WorkspaceService.samePath(st.workspacePath, normalizedWsFilter)) {
           return false;
         }
       }
@@ -207,23 +309,43 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
 
   @override
   Future<LocalApiResponse> createSession({
-    String? folderPath,
+    String? projectId,
+    String? workspacePath,
     String? agentId,
     String? title,
     bool select = true,
     bool createFolderIfMissing = false,
   }) async {
     var effectiveWorkspace = '';
-    if (folderPath != null && folderPath.trim().isNotEmpty) {
+    if (workspacePath != null && workspacePath.trim().isNotEmpty) {
       try {
         final added = await workspaceService.addProjectFolder(
-          folderPath,
+          workspacePath,
           createIfMissing: createFolderIfMissing,
           selectActive: select,
         );
-        effectiveWorkspace = added.folder.path;
+        effectiveWorkspace = WorkspaceService.normalizePath(workspacePath);
+        if (added.folder.rootPath.isNotEmpty &&
+            WorkspaceService.samePath(
+              added.folder.rootPath,
+              effectiveWorkspace,
+            )) {
+          effectiveWorkspace = added.folder.rootPath;
+        }
       } on WorkspaceFolderException catch (err) {
         return LocalApiResponse.error(err.statusCode, err.message);
+      }
+    } else if (projectId != null && projectId.trim().isNotEmpty) {
+      final project = workspaceService.findProjectById(projectId.trim());
+      if (project == null) {
+        return LocalApiResponse.error(
+          HttpStatus.notFound,
+          'Project not found: $projectId',
+        );
+      }
+      effectiveWorkspace = project.rootPath;
+      if (select) {
+        await workspaceService.selectWorkspace(effectiveWorkspace);
       }
     }
 
@@ -262,7 +384,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     required String sessionId,
     String? title,
     bool? pinned,
-    String? folderPath,
+    String? workspacePath,
     bool? select,
   }) async {
     final controller = _sessions.sessionById(sessionId);
@@ -273,8 +395,8 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       );
     }
 
-    if (folderPath != null) {
-      final trimmed = folderPath.trim();
+    if (workspacePath != null) {
+      final trimmed = workspacePath.trim();
       if (trimmed.isEmpty) {
         _sessions.moveSessionToWorkspace(sessionId, '');
       } else {
@@ -337,31 +459,69 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
             : AgentPresets.agy());
   }
 
-  Map<String, Object?> _serializeFolder(
-    ProjectFolder folder, {
+  Map<String, Object?> _serializeWorkspace(
+    GitWorktreeEntry ws,
+    List<SessionController> sessions,
+  ) {
+    final count = sessions
+        .where(
+          (s) =>
+              s.state.hasWorkspace &&
+              WorkspaceService.samePath(s.state.workspacePath, ws.path),
+        )
+        .length;
+    return ws.toJson(sessionCount: count);
+  }
+
+  Map<String, Object?> _serializeProject(
+    ProjectRecord project, {
     required bool existsOnDisk,
-    required int sessionCount,
-  }) => <String, Object?>{
-    'id': folder.id,
-    'path': folder.path,
-    'name': folder.name,
-    'displayName': folder.displayName,
-    'pinned': folder.pinned,
-    'exists': existsOnDisk,
-    'sessionCount': sessionCount,
-    'createdAtMs': folder.createdAtMs,
-  };
+    required List<SessionController> sessions,
+  }) {
+    final workspaces = workspaceService.workspacesForProject(project.id);
+    final totalSessions = sessions.where((s) {
+      if (!s.state.hasWorkspace) return false;
+      final owner = workspaceService.resolveProjectForWorkspace(
+        s.state.workspacePath,
+      );
+      return owner?.id == project.id;
+    }).length;
+    return <String, Object?>{
+      'id': project.id,
+      'rootPath': project.rootPath,
+      'path': project.rootPath,
+      'name': project.name,
+      'displayName': project.displayName,
+      'gitCommonDir': project.gitCommonDir,
+      'isGitRepo': project.isGitRepo,
+      'pinned': project.pinned,
+      'exists': existsOnDisk,
+      'sessionCount': totalSessions,
+      'workspaces': workspaces
+          .map((ws) => _serializeWorkspace(ws, sessions))
+          .toList(growable: false),
+      'createdAtMs': project.createdAtMs,
+    };
+  }
 
   Map<String, Object?> _serializeSession(
     SessionController controller, {
     required String? activeSessionId,
   }) {
     final st = controller.state;
+    final ownerProject = st.hasWorkspace
+        ? workspaceService.resolveProjectForWorkspace(st.workspacePath)
+        : null;
+    final wsInfo = st.hasWorkspace
+        ? workspaceService.resolveWorkspaceInfo(st.workspacePath)
+        : null;
     return <String, Object?>{
       'id': st.id,
       'title': st.displayTitle,
       'customTitle': st.title,
+      'projectId': ownerProject?.id,
       'workspacePath': st.workspacePath,
+      'worktreeBranch': wsInfo?.branch,
       'hasWorkspace': st.hasWorkspace,
       'agentId': st.agentProfileId,
       'pinned': st.pinned,

@@ -418,19 +418,28 @@ final class WebChipCustomRuleConfig {
 }
 
 /// Immutable user settings persisted locally as JSON.
-/// A persistent project directory shown in Polyglot's sidebar `Projects`
-/// section and managed via both the UI and Polyglot's Local Control API.
-final class ProjectFolder {
-  const ProjectFolder({
+/// Backward-compatible alias for [ProjectRecord].
+typedef ProjectFolder = ProjectRecord;
+
+/// A logical project shown in Polyglot's sidebar `Projects` section and managed
+/// via both the UI and Polyglot's Local Control API.
+///
+/// Decoupled from concrete execution workspaces: a single [ProjectRecord] owns
+/// its primary [rootPath], automatically aggregates any Git worktrees sharing
+/// [gitCommonDir], and may also hold explicit [extraWorkspacePaths].
+final class ProjectRecord {
+  const ProjectRecord({
     required this.id,
-    required this.path,
+    required String path,
     this.name,
+    this.gitCommonDir,
+    this.extraWorkspacePaths = const <String>[],
     this.pinned = false,
     this.createdAtMs = 0,
-  });
+  }) : rootPath = path;
 
-  factory ProjectFolder.fromJson(Map<String, Object?> json) {
-    final rawPath = json['path'];
+  factory ProjectRecord.fromJson(Map<String, Object?> json) {
+    final rawPath = json['rootPath'] ?? json['path'];
     final normalizedPath = rawPath is String && rawPath.trim().isNotEmpty
         ? p.normalize(rawPath.trim())
         : '';
@@ -442,60 +451,108 @@ final class ProjectFolder {
     final name = rawName is String && rawName.trim().isNotEmpty
         ? rawName.trim()
         : null;
+    final rawGitCommon = json['gitCommonDir'];
+    final gitCommonDir =
+        rawGitCommon is String && rawGitCommon.trim().isNotEmpty
+        ? p.normalize(rawGitCommon.trim())
+        : null;
+    final extras = <String>[];
+    final seenExtras = <String>{};
+    final rawExtras = json['extraWorkspacePaths'];
+    if (rawExtras is List<Object?>) {
+      for (final item in rawExtras) {
+        if (item is! String) continue;
+        final trimmed = item.trim();
+        if (trimmed.isEmpty) continue;
+        final norm = p.normalize(trimmed);
+        if (norm.toLowerCase() == normalizedPath.toLowerCase()) continue;
+        if (seenExtras.add(norm.toLowerCase())) {
+          extras.add(norm);
+        }
+      }
+    }
     final rawPinned = json['pinned'];
     final rawCreated = json['createdAtMs'];
-    return ProjectFolder(
+    return ProjectRecord(
       id: id,
       path: normalizedPath,
       name: name,
+      gitCommonDir: gitCommonDir,
+      extraWorkspacePaths: List<String>.unmodifiable(extras),
       pinned: rawPinned is bool ? rawPinned : false,
       createdAtMs: rawCreated is num ? rawCreated.toInt() : 0,
     );
   }
 
-  /// Stable identifier for this project entry.
+  /// Stable identifier for this logical project.
   final String id;
 
-  /// Normalized absolute path to the project directory on disk.
-  final String path;
+  /// Normalized absolute path to the project's primary root directory on disk.
+  final String rootPath;
 
-  /// Optional custom display name overriding the folder basename.
+  /// Alias of [rootPath] kept for backward compatibility.
+  String get path => rootPath;
+
+  /// Optional custom display name overriding the root directory basename.
   final String? name;
 
-  /// Whether this project folder is pinned to the top of the `Projects` list.
+  /// Canonical Git common directory (`.git`) when this project is backed by a
+  /// Git repository; used to automatically group all linked Git worktrees.
+  final String? gitCommonDir;
+
+  /// Additional explicitly linked workspace/worktree directories belonging to
+  /// this logical project.
+  final List<String> extraWorkspacePaths;
+
+  /// Whether this project is pinned to the top of the `Projects` list.
   final bool pinned;
 
   /// Creation timestamp in milliseconds since Unix epoch.
   final int createdAtMs;
 
-  /// User-visible label: custom [name] when set, otherwise the directory basename.
+  /// Whether this project is backed by a detected Git repository.
+  bool get isGitRepo => gitCommonDir != null && gitCommonDir!.isNotEmpty;
+
+  /// User-visible label: custom [name] when set, otherwise the root basename.
   String get displayName {
     final custom = name?.trim();
     if (custom != null && custom.isNotEmpty) return custom;
-    final normalized = p.normalize(path);
+    final normalized = p.normalize(rootPath);
     final base = p.basename(normalized);
     return base.isNotEmpty ? base : normalized;
   }
 
-  ProjectFolder copyWith({
+  ProjectRecord copyWith({
     String? id,
     String? path,
+    String? rootPath,
     String? name,
     bool clearName = false,
+    String? gitCommonDir,
+    bool clearGitCommonDir = false,
+    List<String>? extraWorkspacePaths,
     bool? pinned,
     int? createdAtMs,
-  }) => ProjectFolder(
+  }) => ProjectRecord(
     id: id ?? this.id,
-    path: path ?? this.path,
+    path: rootPath ?? path ?? this.rootPath,
     name: clearName ? null : (name ?? this.name),
+    gitCommonDir: clearGitCommonDir
+        ? null
+        : (gitCommonDir ?? this.gitCommonDir),
+    extraWorkspacePaths: extraWorkspacePaths ?? this.extraWorkspacePaths,
     pinned: pinned ?? this.pinned,
     createdAtMs: createdAtMs ?? this.createdAtMs,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
     'id': id,
-    'path': path,
+    'rootPath': rootPath,
+    'path': rootPath,
     'name': ?name,
+    'gitCommonDir': ?gitCommonDir,
+    if (extraWorkspacePaths.isNotEmpty)
+      'extraWorkspacePaths': extraWorkspacePaths,
     'pinned': pinned,
     'createdAtMs': createdAtMs,
   };
@@ -615,15 +672,15 @@ final class AppSettings {
               .toList(growable: false)
         : const <String>[];
 
-    final parsedProjects = <ProjectFolder>[];
+    final parsedProjects = <ProjectRecord>[];
     final seenProjectPaths = <String>{};
-    final rawProjects = json['projectFolders'];
+    final rawProjects = json['projects'] ?? json['projectFolders'];
     if (rawProjects is List<Object?>) {
       for (final item in rawProjects) {
         if (item is! Map<Object?, Object?>) continue;
-        final folder = ProjectFolder.fromJson(item.cast<String, Object?>());
-        if (folder.path.isEmpty) continue;
-        final dedupKey = folder.path.toLowerCase();
+        final folder = ProjectRecord.fromJson(item.cast<String, Object?>());
+        if (folder.rootPath.isEmpty) continue;
+        final dedupKey = folder.rootPath.toLowerCase();
         if (!seenProjectPaths.add(dedupKey)) continue;
         parsedProjects.add(folder);
       }
@@ -1418,6 +1475,9 @@ final class AppSettings {
     'accentColorId': accentColorId,
     'themePreference': themePreference.wireValue,
     'recentWorkspaces': recentWorkspaces,
+    'projects': projectFolders
+        .map((folder) => folder.toJson())
+        .toList(growable: false),
     'projectFolders': projectFolders
         .map((folder) => folder.toJson())
         .toList(growable: false),
