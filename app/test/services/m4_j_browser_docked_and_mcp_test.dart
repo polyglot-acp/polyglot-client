@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -20,6 +20,8 @@ import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/browser/docked_browser_tab.dart';
 import 'package:polyglot/ui/features/settings/browser_settings_tab.dart';
 import 'package:polyglot/ui/shell/context_panel.dart';
+
+final class _PassthroughHttpOverrides extends HttpOverrides {}
 
 final class _FakeRunner implements ProcessRunner {
   _FakeRunner({this.npxPath});
@@ -1233,6 +1235,434 @@ void main() {
         if (Platform.isWindows) {
           expect(lockFile.existsSync(), isFalse);
         }
+      },
+    );
+
+    test(
+      'ManagedCdpBrowserEngine defaults to zero background PNG stalls, uses JPEG initial preview, applies decode-paced screencastFrameAck backpressure, and supports fire-and-forget keyboard input',
+      () async {
+        final prevOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        final cdpServer = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        final tmp = Directory.systemTemp.createTempSync('pg_cdp_backpressure_');
+        addTearDown(() async {
+          HttpOverrides.global = prevOverrides;
+          await cdpServer.close(force: true);
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+
+        final screenshotCalls = <Map<String, Object?>>[];
+        final ackedSessions = <int>[];
+        final insertedTexts = <String>[];
+        final dispatchedKeys = <Map<String, Object?>>[];
+        const fakeJpeg = <int>[0xFF, 0xD8, 0xFF, 0xD9];
+
+        cdpServer.listen((HttpRequest req) async {
+          if (req.uri.path == '/json/version') {
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(
+              jsonEncode({
+                'Browser': 'Edg/158.0.0.0',
+                'webSocketDebuggerUrl':
+                    'ws://127.0.0.1:${cdpServer.port}/devtools/browser/main',
+              }),
+            );
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/json/list') {
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(
+              jsonEncode([
+                {
+                  'id': 'tab-bp',
+                  'type': 'page',
+                  'title': 'GitHub Login',
+                  'url': 'https://github.com/login',
+                  'webSocketDebuggerUrl':
+                      'ws://127.0.0.1:${cdpServer.port}/devtools/page/tab-bp',
+                },
+              ]),
+            );
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/devtools/browser/main' &&
+              WebSocketTransformer.isUpgradeRequest(req)) {
+            final ws = await WebSocketTransformer.upgrade(req);
+            ws.listen((dynamic raw) {
+              final msg = jsonDecode(raw as String) as Map<String, Object?>;
+              ws.add(
+                jsonEncode({
+                  'id': msg['id'],
+                  'result': const <String, Object?>{},
+                }),
+              );
+            });
+            return;
+          }
+          if (req.uri.path == '/devtools/page/tab-bp' &&
+              WebSocketTransformer.isUpgradeRequest(req)) {
+            final ws = await WebSocketTransformer.upgrade(req);
+            ws.listen((dynamic raw) {
+              final msg = jsonDecode(raw as String) as Map<String, Object?>;
+              final method = msg['method']! as String;
+              final params =
+                  (msg['params'] as Map<String, Object?>?) ??
+                  const <String, Object?>{};
+              if (method == 'Page.screencastFrameAck') {
+                final sid = params['sessionId'];
+                if (sid is int) ackedSessions.add(sid);
+                return;
+              }
+              if (method == 'Input.insertText') {
+                insertedTexts.add((params['text'] as String?) ?? '');
+                // No reply sent -> verifies fireAndForget never blocks!
+                return;
+              }
+              if (method == 'Input.dispatchKeyEvent') {
+                dispatchedKeys.add(params);
+                return;
+              }
+              if (method == 'Page.captureScreenshot') {
+                screenshotCalls.add(params);
+                ws.add(
+                  jsonEncode({
+                    'id': msg['id'],
+                    'result': const <String, Object?>{},
+                  }),
+                );
+                return;
+              }
+              if (method == 'Page.startScreencast') {
+                ws.add(
+                  jsonEncode({
+                    'id': msg['id'],
+                    'result': const <String, Object?>{},
+                  }),
+                );
+                ws.add(
+                  jsonEncode({
+                    'method': 'Page.screencastFrame',
+                    'params': {
+                      'data': base64Encode(fakeJpeg),
+                      'sessionId': 42,
+                      'metadata': {'deviceWidth': 900, 'deviceHeight': 600},
+                    },
+                  }),
+                );
+                return;
+              }
+              ws.add(
+                jsonEncode({
+                  'id': msg['id'],
+                  'result': const <String, Object?>{},
+                }),
+              );
+            });
+            return;
+          }
+          req.response.statusCode = 404;
+          await req.response.close();
+        });
+
+        final engine = ManagedCdpBrowserEngine(
+          userDataDir: p.join(tmp.path, 'profile'),
+          initialDeviceScaleFactor: 1.5,
+        );
+        addTearDown(() async => engine.dispose());
+
+        // Default settleFrameDelay is Duration.zero so caret blinks never
+        // trigger 880ms Windows PNG capture stalls.
+        expect(engine.settleFrameDelay, Duration.zero);
+
+        // Attach a live viewport listener to activate decode-paced ack.
+        int? receivedSessionId;
+        void onFrame() {
+          receivedSessionId = engine.frameNotifier.value?.screencastSessionId;
+        }
+
+        engine.frameNotifier.addListener(onFrame);
+        addTearDown(() => engine.frameNotifier.removeListener(onFrame));
+
+        engine.setViewportSize(900, 600, deviceScaleFactor: 1.5);
+        engine.setViewportVisible(true);
+        await engine.ensureRunning(
+          externalEndpointUrl: 'http://127.0.0.1:${cdpServer.port}',
+        );
+
+        await Future<void>.delayed(const Duration(milliseconds: 35));
+        expect(receivedSessionId, 42);
+        // Ack is deferred until the renderer decodes and calls ackScreencastFrame!
+        expect(ackedSessions, isEmpty);
+        engine.ackScreencastFrame(receivedSessionId);
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        expect(ackedSessions, const <int>[42]);
+
+        // Initial preview uses fast JPEG (not PNG), and no follow-up PNG
+        // settle capture fires even after waiting > 300ms.
+        expect(screenshotCalls, hasLength(1));
+        expect(screenshotCalls.first['format'], 'jpeg');
+        await Future<void>.delayed(const Duration(milliseconds: 320));
+        expect(screenshotCalls, hasLength(1));
+
+        // Fire-and-forget text & key dispatch return immediately without RPC replies.
+        await engine.insertText('secret!@#', fireAndForget: true);
+        await engine.dispatchKeyEvent(
+          type: 'keyDown',
+          key: 'Enter',
+          code: 'Enter',
+          windowsVirtualKeyCode: 13,
+          text: '\r',
+          fireAndForget: true,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        expect(insertedTexts, const <String>['secret!@#']);
+        expect(dispatchedKeys, hasLength(1));
+        expect(dispatchedKeys.first['type'], 'keyDown');
+        expect(dispatchedKeys.first['text'], '\r');
+      },
+    );
+
+    testWidgets(
+      'DockedBrowserTab attaches TextInput with a valid viewId (required by Flutter Windows), commits text via Input.insertText, and dispatches Enter with text=\\r',
+      (tester) async {
+        final tmp = Directory.systemTemp.createTempSync('pg_docked_typing_');
+        HttpServer? cdpServer;
+        addTearDown(() async {
+          await cdpServer?.close(force: true);
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+
+        // Valid 1x1 transparent PNG so RawImage renders the live viewport.
+        final tinyPngBytes = base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        );
+        final insertedTexts = <String>[];
+        final dispatchedKeys = <Map<String, Object?>>[];
+
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        late final BuiltInBrowserService browserService;
+        await tester.runAsync(() async {
+          await settingsService.setBuiltInBrowserEnabled(true);
+          browserService = BuiltInBrowserService(
+            settingsService: settingsService,
+            paths: AppPaths(appDataDir: tmp.path),
+            processRunner: _FakeRunner(),
+          );
+          await HttpOverrides.runWithHttpOverrides(() async {
+            final server = await HttpServer.bind(
+              InternetAddress.loopbackIPv4,
+              0,
+            );
+            cdpServer = server;
+            server.listen((HttpRequest req) async {
+              if (req.uri.path == '/json/version') {
+                req.response.headers.contentType = ContentType.json;
+                req.response.write(
+                  jsonEncode({
+                    'Browser': 'Edg/158.0.0.0',
+                    'webSocketDebuggerUrl':
+                        'ws://127.0.0.1:${server.port}/devtools/browser/main',
+                  }),
+                );
+                await req.response.close();
+                return;
+              }
+              if (req.uri.path == '/json/list') {
+                req.response.headers.contentType = ContentType.json;
+                req.response.write(
+                  jsonEncode([
+                    {
+                      'id': 'tab-login',
+                      'type': 'page',
+                      'title': 'Sign in to GitHub',
+                      'url': 'https://github.com/login',
+                      'webSocketDebuggerUrl':
+                          'ws://127.0.0.1:${server.port}/devtools/page/tab-login',
+                    },
+                  ]),
+                );
+                await req.response.close();
+                return;
+              }
+              if (req.uri.path == '/devtools/browser/main' &&
+                  WebSocketTransformer.isUpgradeRequest(req)) {
+                final ws = await WebSocketTransformer.upgrade(req);
+                ws.listen((dynamic raw) {
+                  final msg = jsonDecode(raw as String) as Map<String, Object?>;
+                  ws.add(
+                    jsonEncode({
+                      'id': msg['id'],
+                      'result': const <String, Object?>{},
+                    }),
+                  );
+                });
+                return;
+              }
+              if (req.uri.path == '/devtools/page/tab-login' &&
+                  WebSocketTransformer.isUpgradeRequest(req)) {
+                final ws = await WebSocketTransformer.upgrade(req);
+                ws.listen((dynamic raw) {
+                  final msg = jsonDecode(raw as String) as Map<String, Object?>;
+                  final method = msg['method']! as String;
+                  final params =
+                      (msg['params'] as Map<String, Object?>?) ??
+                      const <String, Object?>{};
+                  if (method == 'Input.insertText') {
+                    insertedTexts.add((params['text'] as String?) ?? '');
+                    return;
+                  }
+                  if (method == 'Input.dispatchKeyEvent') {
+                    dispatchedKeys.add(params);
+                    return;
+                  }
+                  if (method == 'Page.startScreencast') {
+                    ws.add(
+                      jsonEncode({
+                        'id': msg['id'],
+                        'result': const <String, Object?>{},
+                      }),
+                    );
+                    ws.add(
+                      jsonEncode({
+                        'method': 'Page.screencastFrame',
+                        'params': {
+                          'data': base64Encode(tinyPngBytes),
+                          'sessionId': 9,
+                          'metadata': {'deviceWidth': 800, 'deviceHeight': 600},
+                        },
+                      }),
+                    );
+                    return;
+                  }
+                  ws.add(
+                    jsonEncode({
+                      'id': msg['id'],
+                      'result': const <String, Object?>{},
+                    }),
+                  );
+                });
+                return;
+              }
+              req.response.statusCode = 404;
+              await req.response.close();
+            });
+
+            browserService.cdpEngine.setViewportVisible(true);
+            await browserService.cdpEngine.ensureRunning(
+              externalEndpointUrl: 'http://127.0.0.1:${server.port}',
+            );
+            await Future<void>.delayed(const Duration(milliseconds: 60));
+          }, _PassthroughHttpOverrides());
+        });
+        addTearDown(browserService.dispose);
+        expect(browserService.cdpEngine.isRunning, isTrue);
+        expect(browserService.cdpEngine.frameNotifier.value, isNotNull);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'supernova',
+            ),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SizedBox(
+                width: 800,
+                height: 600,
+                child: DockedBrowserTab(
+                  browserService: browserService,
+                  settingsService: settingsService,
+                  isVisible: true,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.runAsync(() async {
+          final deadline = DateTime.now().add(const Duration(seconds: 3));
+          while (DateTime.now().isBefore(deadline)) {
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+            if (find.byType(RawImage).evaluate().isNotEmpty) break;
+          }
+        });
+        await tester.pump();
+        if (find.byType(RawImage).evaluate().isEmpty) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 200)),
+          );
+          await tester.pump();
+          await tester.pump();
+        }
+
+        expect(find.byType(RawImage), findsOneWidget);
+
+        // Tap the live viewport to focus it and open the TextInputConnection.
+        await tester.tap(find.byType(RawImage));
+        await tester.pump();
+
+        // Flutter Windows TextInputPlugin rejects TextInput.setClient when
+        // viewId is null; assert that DockedBrowserTab supplies an integer
+        // viewId and valid collapsed selection (offset 0).
+        final setClientCall = tester.testTextInput.log.lastWhere(
+          (c) => c.method == 'TextInput.setClient',
+        );
+        final clientConfig =
+            (setClientCall.arguments as List<dynamic>)[1]
+                as Map<dynamic, dynamic>;
+        expect(clientConfig['viewId'], isA<int>());
+        expect(
+          tester.testTextInput.editingState?['selectionBase'],
+          0,
+        );
+
+        // Simulate OS TextInput committing ASCII and CJK characters.
+        tester.testTextInput.updateEditingValue(
+          const TextEditingValue(
+            text: 'octocat@github.com',
+            selection: TextSelection.collapsed(offset: 18),
+          ),
+        );
+        await tester.pump();
+        tester.testTextInput.updateEditingValue(
+          const TextEditingValue(
+            text: '你好',
+            selection: TextSelection.collapsed(offset: 2),
+          ),
+        );
+        await tester.pump();
+
+        // Press Enter -> sends keyDown with text='\r' (submits HTML forms!).
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+
+        await tester.runAsync(() async {
+          final deadline = DateTime.now().add(const Duration(seconds: 3));
+          while (DateTime.now().isBefore(deadline) &&
+              (insertedTexts.length < 2 ||
+                  !dispatchedKeys.any(
+                    (k) =>
+                        k['type'] == 'keyDown' &&
+                        k['key'] == 'Enter' &&
+                        k['text'] == '\r',
+                  ))) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+        });
+        expect(insertedTexts, const <String>['octocat@github.com', '你好']);
+        expect(
+          dispatchedKeys.any(
+            (k) => k['type'] == 'keyDown' && k['key'] == 'Enter' && k['text'] == '\r',
+          ),
+          isTrue,
+        );
       },
     );
   });

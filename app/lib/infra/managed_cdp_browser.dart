@@ -74,6 +74,7 @@ final class BrowserViewportFrame {
     required this.deviceHeight,
     required this.revision,
     this.isLossless = false,
+    this.screencastSessionId,
   });
 
   final Uint8List bytes;
@@ -81,9 +82,20 @@ final class BrowserViewportFrame {
   final double deviceHeight;
   final int revision;
 
-  /// `true` when this frame came from a lossless PNG snapshot (initial preview
-  /// or post-motion settle frame); `false` for live JPEG screencast frames.
+  /// `true` when this frame came from a lossless PNG snapshot (e.g. opt-in
+  /// post-motion settle frame); `false` for live JPEG screencast frames.
   final bool isLossless;
+
+  /// CDP `Page.screencastFrame` session ID awaiting decode-paced
+  /// `Page.screencastFrameAck` backpressure, or `null` for one-shot snapshots.
+  final int? screencastSessionId;
+}
+
+final class _ViewportFrameNotifier
+    extends ValueNotifier<BrowserViewportFrame?> {
+  _ViewportFrameNotifier() : super(null);
+
+  bool get hasActiveListeners => hasListeners;
 }
 
 /// Unified cross-platform (Windows, macOS, Linux) managed Chromium CDP browser
@@ -113,7 +125,7 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     this.onLiveNavigation,
     this.onPageFinished,
     double? initialDeviceScaleFactor,
-    this.settleFrameDelay = const Duration(milliseconds: 280),
+    this.settleFrameDelay = Duration.zero,
   }) : _importer = importer ?? ChromiumProfileImporter(),
        _deviceScaleFactor = resolveDefaultDeviceScaleFactor(
          detectedDpr: initialDeviceScaleFactor,
@@ -294,8 +306,11 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
 
   /// High-frequency viewport frame notifier (isolated from `ChangeNotifier` so
   /// 30fps screencast frames repaint only the canvas, not the whole shell).
-  final ValueNotifier<BrowserViewportFrame?> frameNotifier =
-      ValueNotifier<BrowserViewportFrame?>(null);
+  final _ViewportFrameNotifier _frameNotifier = _ViewportFrameNotifier();
+  ValueNotifier<BrowserViewportFrame?> get frameNotifier => _frameNotifier;
+
+  int? _pendingScreencastAckSessionId;
+  Timer? _screencastAckFallbackTimer;
 
   Process? _managedProcess;
   bool _attachedExternal = false;
@@ -1327,16 +1342,34 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     }
   }
 
-  void _handleScreencastFrame(Map<String, Object?> params) {
-    final sessionId = params['sessionId'];
-    if (sessionId is int) {
-      // Immediately ack fire-and-forget so Chromium keeps streaming smoothly.
+  /// Acknowledges a `Page.screencastFrame` once the UI viewport finishes
+  /// decoding it, giving Chromium true decode-paced backpressure so heavy
+  /// pages never build a multi-frame WebSocket lag backlog.
+  void ackScreencastFrame(int? sessionId) {
+    if (sessionId == null || _disposed || _pageWs == null) return;
+    if (_pendingScreencastAckSessionId == sessionId) {
+      _pendingScreencastAckSessionId = null;
+      _screencastAckFallbackTimer?.cancel();
+      _screencastAckFallbackTimer = null;
       _sendPageFireAndForget('Page.screencastFrameAck', <String, Object?>{
         'sessionId': sessionId,
       });
     }
+  }
+
+  void _handleScreencastFrame(Map<String, Object?> params) {
+    final sessionId = params['sessionId'] is int
+        ? params['sessionId']! as int
+        : null;
     final data = params['data'] as String?;
-    if (data == null || data.isEmpty) return;
+    if (data == null || data.isEmpty) {
+      if (sessionId != null) {
+        _sendPageFireAndForget('Page.screencastFrameAck', <String, Object?>{
+          'sessionId': sessionId,
+        });
+      }
+      return;
+    }
     try {
       final bytes = base64Decode(data);
       final meta = params['metadata'];
@@ -1347,15 +1380,44 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
       final h =
           (metaMap?['deviceHeight'] as num?)?.toDouble() ??
           _viewportHeight.toDouble();
+      final deferAck = sessionId != null && _frameNotifier.hasActiveListeners;
+      if (sessionId != null) {
+        if (deferAck) {
+          final prevSession = _pendingScreencastAckSessionId;
+          if (prevSession != null && prevSession != sessionId) {
+            _sendPageFireAndForget(
+              'Page.screencastFrameAck',
+              <String, Object?>{'sessionId': prevSession},
+            );
+          }
+          _pendingScreencastAckSessionId = sessionId;
+          _screencastAckFallbackTimer?.cancel();
+          _screencastAckFallbackTimer = Timer(
+            const Duration(milliseconds: 150),
+            () => ackScreencastFrame(sessionId),
+          );
+        } else {
+          _sendPageFireAndForget('Page.screencastFrameAck', <String, Object?>{
+            'sessionId': sessionId,
+          });
+        }
+      }
       _frameRevision += 1;
       frameNotifier.value = BrowserViewportFrame(
         bytes: bytes,
         deviceWidth: w > 0 ? w : _viewportWidth.toDouble(),
         deviceHeight: h > 0 ? h : _viewportHeight.toDouble(),
         revision: _frameRevision,
+        screencastSessionId: deferAck ? sessionId : null,
       );
       _scheduleCrispSettleFrame();
-    } catch (_) {}
+    } catch (_) {
+      if (sessionId != null) {
+        _sendPageFireAndForget('Page.screencastFrameAck', <String, Object?>{
+          'sessionId': sessionId,
+        });
+      }
+    }
   }
 
   void _updateActiveTabLoading(bool loading, {required double progress}) {
@@ -1564,7 +1626,8 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     final expectedTab = _activeTabId;
     try {
       final res = await _sendPageRpc('Page.captureScreenshot', const {
-        'format': 'png',
+        'format': 'jpeg',
+        'quality': 90,
       });
       if (_disposed ||
           !_viewportVisible ||
@@ -1588,7 +1651,7 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
               ? prevFrame.deviceHeight
               : _viewportHeight.toDouble(),
           revision: _frameRevision,
-          isLossless: true,
+          isLossless: false,
         );
       }
     } catch (_) {}
@@ -1597,6 +1660,9 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
   Future<void> _stopScreencastInternal() async {
     _settleFrameTimer?.cancel();
     _settleFrameTimer = null;
+    _screencastAckFallbackTimer?.cancel();
+    _screencastAckFallbackTimer = null;
+    _pendingScreencastAckSessionId = null;
     if (_pageWs == null || !_screencastRunning) {
       _screencastRunning = false;
       return;
@@ -1800,31 +1866,42 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     String? text,
     int modifiers = 0,
     List<String>? commands,
+    bool fireAndForget = false,
   }) async {
     if (_pageWs == null) return;
     _inputEpoch += 1;
     _settleFrameTimer?.cancel();
+    final params = <String, Object?>{
+      'type': type,
+      'key': ?key,
+      'code': ?code,
+      'windowsVirtualKeyCode': ?windowsVirtualKeyCode,
+      'nativeVirtualKeyCode': ?windowsVirtualKeyCode,
+      'text': ?text,
+      'unmodifiedText': ?text,
+      if (modifiers != 0) 'modifiers': modifiers,
+      if (commands != null && commands.isNotEmpty) 'commands': commands,
+    };
+    if (fireAndForget) {
+      _sendPageFireAndForget('Input.dispatchKeyEvent', params);
+      return;
+    }
     try {
-      await _sendPageRpc('Input.dispatchKeyEvent', <String, Object?>{
-        'type': type,
-        'key': ?key,
-        'code': ?code,
-        'windowsVirtualKeyCode': ?windowsVirtualKeyCode,
-        'nativeVirtualKeyCode': ?windowsVirtualKeyCode,
-        'text': ?text,
-        'unmodifiedText': ?text,
-        if (modifiers != 0) 'modifiers': modifiers,
-        if (commands != null && commands.isNotEmpty) 'commands': commands,
-      });
+      await _sendPageRpc('Input.dispatchKeyEvent', params);
     } catch (_) {}
   }
 
-  Future<void> insertText(String text) async {
+  Future<void> insertText(String text, {bool fireAndForget = false}) async {
     if (_pageWs == null || text.isEmpty) return;
     _inputEpoch += 1;
     _settleFrameTimer?.cancel();
+    final params = <String, Object?>{'text': text};
+    if (fireAndForget) {
+      _sendPageFireAndForget('Input.insertText', params);
+      return;
+    }
     try {
-      await _sendPageRpc('Input.insertText', <String, Object?>{'text': text});
+      await _sendPageRpc('Input.insertText', params);
     } catch (_) {}
   }
 
@@ -1885,6 +1962,9 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     _settleFrameTimer?.cancel();
     _settleFrameTimer = null;
     _settleCaptureInFlight = false;
+    _screencastAckFallbackTimer?.cancel();
+    _screencastAckFallbackTimer = null;
+    _pendingScreencastAckSessionId = null;
     _screencastRunning = false;
     _attachedPageTabId = null;
     for (final c in _pagePending.values) {
@@ -1940,6 +2020,9 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     _settleFrameTimer?.cancel();
     _settleFrameTimer = null;
     _settleCaptureInFlight = false;
+    _screencastAckFallbackTimer?.cancel();
+    _screencastAckFallbackTimer = null;
+    _pendingScreencastAckSessionId = null;
     final ws = _browserWs;
     if (!_attachedExternal && ws != null) {
       try {

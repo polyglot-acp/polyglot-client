@@ -1183,12 +1183,18 @@ final class _LiveCdpViewport extends StatefulWidget {
 
 final class _LiveCdpViewportState extends State<_LiveCdpViewport>
     with TextInputClient {
+  static const TextEditingValue _readyImeValue = TextEditingValue(
+    text: '',
+    selection: TextSelection.collapsed(offset: 0),
+  );
+
   final FocusNode _focusNode = FocusNode(debugLabel: 'cdp-browser-viewport');
   TextInputConnection? _textInputConnection;
-  TextEditingValue _imeValue = TextEditingValue.empty;
+  TextEditingValue _imeValue = _readyImeValue;
 
   DateTime? _lastClickTime;
   Offset? _lastClickPos;
+  Offset? _lastPointerLocal;
   int _clickStreak = 0;
   String _pressedButton = 'left';
 
@@ -1264,6 +1270,8 @@ final class _LiveCdpViewportState extends State<_LiveCdpViewport>
   @override
   void dispose() {
     _inputCoalescer.dispose();
+    widget.engine.ackScreencastFrame(_pendingDecodeFrame?.screencastSessionId);
+    _pendingDecodeFrame = null;
     widget.engine.frameNotifier.removeListener(_onFrameUpdated);
     _closeTextInput();
     _focusNode.removeListener(_onFocusChanged);
@@ -1277,6 +1285,7 @@ final class _LiveCdpViewportState extends State<_LiveCdpViewport>
   void _onFrameUpdated() {
     final frame = widget.engine.frameNotifier.value;
     if (frame == null) {
+      widget.engine.ackScreencastFrame(_pendingDecodeFrame?.screencastSessionId);
       _pendingDecodeFrame = null;
       _lastQueuedRevision = -1;
       if (_decodedImage != null || _latestFrame != null) {
@@ -1299,6 +1308,11 @@ final class _LiveCdpViewportState extends State<_LiveCdpViewport>
     if (frame.revision == _lastQueuedRevision) return;
     _lastQueuedRevision = frame.revision;
     _latestFrame = frame;
+    final superseded = _pendingDecodeFrame;
+    if (superseded != null &&
+        superseded.screencastSessionId != frame.screencastSessionId) {
+      widget.engine.ackScreencastFrame(superseded.screencastSessionId);
+    }
     _pendingDecodeFrame = frame;
     if (!_decoding) {
       unawaited(_drainDecodeQueue());
@@ -1333,6 +1347,7 @@ final class _LiveCdpViewportState extends State<_LiveCdpViewport>
           // Ignore malformed/stub bytes gracefully (e.g., synthetic test bytes).
         } finally {
           codec?.dispose();
+          widget.engine.ackScreencastFrame(next.screencastSessionId);
         }
       }
     } finally {
@@ -1369,26 +1384,51 @@ final class _LiveCdpViewportState extends State<_LiveCdpViewport>
   }
 
   void _openTextInput() {
-    if (_textInputConnection != null && _textInputConnection!.attached) return;
-    _imeValue = TextEditingValue.empty;
+    if (_textInputConnection != null && _textInputConnection!.attached) {
+      _syncImeGeometry();
+      return;
+    }
+    if (!mounted) return;
+    final viewId =
+        View.maybeOf(context)?.viewId ??
+        WidgetsBinding.instance.platformDispatcher.implicitView?.viewId;
+    _imeValue = _readyImeValue;
     final conn = TextInput.attach(
       this,
-      const TextInputConfiguration(
+      TextInputConfiguration(
+        viewId: viewId,
         inputType: TextInputType.text,
         inputAction: TextInputAction.newline,
         autocorrect: false,
         enableSuggestions: false,
       ),
     );
+    _textInputConnection = conn;
+    _syncImeGeometry();
     conn.setEditingState(_imeValue);
     conn.show();
-    _textInputConnection = conn;
+  }
+
+  void _syncImeGeometry() {
+    final conn = _textInputConnection;
+    if (conn == null || !conn.attached || !mounted) return;
+    final renderObject = context.findRenderObject();
+    if (renderObject is! RenderBox || !renderObject.hasSize) return;
+    conn.setEditableSizeAndTransform(
+      renderObject.size,
+      renderObject.getTransformTo(null),
+    );
+    final anchor =
+        _lastPointerLocal ?? Offset(renderObject.size.width * 0.5, 48);
+    final caretRect = Rect.fromLTWH(anchor.dx, anchor.dy, 1, 20);
+    conn.setCaretRect(caretRect);
+    conn.setComposingRect(caretRect);
   }
 
   void _closeTextInput() {
     _textInputConnection?.close();
     _textInputConnection = null;
-    _imeValue = TextEditingValue.empty;
+    _imeValue = _readyImeValue;
   }
 
   // --- TextInputClient (native ASCII + CJK IME commit forwarding) ---
@@ -1405,9 +1445,9 @@ final class _LiveCdpViewportState extends State<_LiveCdpViewport>
     // syllables are not prematurely inserted.
     if (value.composing.isCollapsed && value.text.isNotEmpty) {
       final committed = value.text;
-      _imeValue = TextEditingValue.empty;
+      _imeValue = _readyImeValue;
       _textInputConnection?.setEditingState(_imeValue);
-      unawaited(widget.engine.insertText(committed));
+      unawaited(widget.engine.insertText(committed, fireAndForget: true));
     } else {
       _imeValue = value;
     }
@@ -1416,7 +1456,7 @@ final class _LiveCdpViewportState extends State<_LiveCdpViewport>
   @override
   void performAction(TextInputAction action) {
     if (action == TextInputAction.newline || action == TextInputAction.done) {
-      unawaited(_sendSpecialKey('Enter', 'Enter', 13));
+      unawaited(_sendSpecialKey('Enter', 'Enter', 13, text: '\r'));
     }
   }
 
@@ -1482,15 +1522,18 @@ final class _LiveCdpViewportState extends State<_LiveCdpViewport>
     String code,
     int vk, {
     int modifiers = 0,
+    String? text,
     List<String>? commands,
   }) async {
     await widget.engine.dispatchKeyEvent(
-      type: 'rawKeyDown',
+      type: text != null ? 'keyDown' : 'rawKeyDown',
       key: key,
       code: code,
       windowsVirtualKeyCode: vk,
+      text: text,
       modifiers: modifiers,
       commands: commands,
+      fireAndForget: true,
     );
     await widget.engine.dispatchKeyEvent(
       type: 'keyUp',
@@ -1498,11 +1541,18 @@ final class _LiveCdpViewportState extends State<_LiveCdpViewport>
       code: code,
       windowsVirtualKeyCode: vk,
       modifiers: modifiers,
+      fireAndForget: true,
     );
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+
+    // Do not steal Space, Enter, Backspace, Escape, or Arrow keys while the
+    // native OS IME is actively composing CJK/dead-key candidates.
+    if (_imeValue.composing.isValid && !_imeValue.composing.isCollapsed) {
       return KeyEventResult.ignored;
     }
 
@@ -1520,7 +1570,7 @@ final class _LiveCdpViewportState extends State<_LiveCdpViewport>
           final data = await Clipboard.getData(Clipboard.kTextPlain);
           final text = data?.text;
           if (text != null && text.isNotEmpty) {
-            await widget.engine.insertText(text);
+            await widget.engine.insertText(text, fireAndForget: true);
           }
         }());
         return KeyEventResult.handled;
@@ -1591,13 +1641,19 @@ final class _LiveCdpViewportState extends State<_LiveCdpViewport>
     ].first();
 
     if (special != null) {
-      if (logical == LogicalKeyboardKey.space) {
-        unawaited(widget.engine.insertText(' '));
-      } else {
-        unawaited(
-          _sendSpecialKey(special.$1, special.$2, special.$3, modifiers: mods),
-        );
-      }
+      final isEnter =
+          logical == LogicalKeyboardKey.enter ||
+          logical == LogicalKeyboardKey.numpadEnter;
+      final isSpace = logical == LogicalKeyboardKey.space;
+      unawaited(
+        _sendSpecialKey(
+          special.$1,
+          special.$2,
+          special.$3,
+          modifiers: mods,
+          text: isEnter ? '\r' : (isSpace ? ' ' : null),
+        ),
+      );
       return KeyEventResult.handled;
     }
 
@@ -1606,7 +1662,7 @@ final class _LiveCdpViewportState extends State<_LiveCdpViewport>
     if (_textInputConnection == null || !_textInputConnection!.attached) {
       final ch = event.character;
       if (ch != null && ch.isNotEmpty && ch.codeUnitAt(0) >= 32) {
-        unawaited(widget.engine.insertText(ch));
+        unawaited(widget.engine.insertText(ch, fireAndForget: true));
         return KeyEventResult.handled;
       }
     }
@@ -1686,7 +1742,11 @@ final class _LiveCdpViewportState extends State<_LiveCdpViewport>
                       }
                     },
                     onPointerDown: (ev) {
+                      _lastPointerLocal = ev.localPosition;
                       _focusNode.requestFocus();
+                      if (_focusNode.hasFocus) {
+                        _openTextInput();
+                      }
                       final mapped = _mapLocalToViewport(
                         ev.localPosition,
                         size,
