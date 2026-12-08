@@ -1,7 +1,324 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
+import '../../services/web_chip_actions.dart';
 import '../../services/web_chip_css_extractor.dart';
+import '../../services/web_chip_yaml_plugin.dart';
 import 'polyglot_theme.dart';
+
+/// Builds a [LinearGradient] from a UI-free [WebChipYamlGradientSpec] using
+/// standard CSS degree semantics (`0°` = left→right, `90°` = top→bottom,
+/// `135°` = top-left→bottom-right).
+LinearGradient buildWebChipLinearGradient(WebChipYamlGradientSpec spec) {
+  final rad = spec.angleDeg * math.pi / 180.0;
+  final dx = math.cos(rad);
+  final dy = math.sin(rad);
+  return LinearGradient(
+    begin: Alignment(-dx, -dy),
+    end: Alignment(dx, dy),
+    colors: [for (final argb in spec.colorArgbs) Color(argb)],
+  );
+}
+
+/// Resolved inline chip / link badge visual properties shared by `_WebUrlChip`,
+/// `_InlineDomainBadge`, and Settings' live preview sandbox so all surfaces
+/// paint YAML pure/gradient fills, bounding boxes, and typography identically.
+@immutable
+final class ResolvedWebChipInlineVisuals {
+  const ResolvedWebChipInlineVisuals({
+    required this.hasCustomStyle,
+    required this.backgroundColor,
+    required this.backgroundGradient,
+    required this.borderColor,
+    required this.borderWidth,
+    required this.borderRadius,
+    required this.paddingX,
+    required this.paddingY,
+    required this.maxWidth,
+    required this.textColor,
+    required this.iconColor,
+    required this.iconOverrideColor,
+    required this.arrowColor,
+    required this.badgeBackground,
+    required this.badgeTextColor,
+    required this.badgeRadius,
+    required this.fontSize,
+    required this.fontWeight,
+    required this.mono,
+    required this.showIcon,
+    required this.showBadge,
+    required this.showArrow,
+  });
+
+  final bool hasCustomStyle;
+  final Color? backgroundColor;
+  final LinearGradient? backgroundGradient;
+  final Color borderColor;
+  final double borderWidth;
+  final double borderRadius;
+  final double paddingX;
+  final double paddingY;
+  final double maxWidth;
+  final Color textColor;
+  final Color iconColor;
+  final Color? iconOverrideColor;
+  final Color arrowColor;
+  final Color badgeBackground;
+  final Color badgeTextColor;
+  final double badgeRadius;
+  final double fontSize;
+  final FontWeight fontWeight;
+  final bool mono;
+  final bool showIcon;
+  final bool showBadge;
+  final bool showArrow;
+
+  static ResolvedWebChipInlineVisuals resolve(
+    WebChipYamlChipStyle? rawStyle, {
+    required PolyglotColors colors,
+    required bool isDark,
+    required bool hovered,
+    required bool expanded,
+    bool compact = false,
+  }) {
+    final active = hovered || expanded;
+    if (rawStyle == null || !rawStyle.hasVisualOverrides) {
+      return ResolvedWebChipInlineVisuals(
+        hasCustomStyle: false,
+        backgroundColor: expanded
+            ? colors.bgAccentSubtle.withValues(alpha: 0.42)
+            : colors.bgSubtle,
+        backgroundGradient: null,
+        borderColor: active
+            ? colors.accentPrimary.withValues(alpha: expanded ? 0.65 : 0.5)
+            : colors.borderSubtle.withValues(alpha: compact ? 0.78 : 0.9),
+        borderWidth: 1.0,
+        borderRadius: compact ? 4.0 : 5.0,
+        paddingX: compact ? 5.0 : 6.0,
+        paddingY: compact ? 1.5 : 2.0,
+        maxWidth: compact ? 196.0 : 310.0,
+        textColor: active
+            ? colors.accentPrimary
+            : (compact ? colors.textMuted : colors.textPrimary),
+        iconColor: active ? colors.accentPrimary : colors.textMuted,
+        iconOverrideColor: null,
+        arrowColor: compact
+            ? (active ? colors.accentPrimary : colors.textMuted)
+            : colors.accentPrimary,
+        badgeBackground: colors.bgAccentSubtle,
+        badgeTextColor: colors.accentPrimary,
+        badgeRadius: 3.5,
+        fontSize: compact ? 9.5 : 11.0,
+        fontWeight: FontWeight.w500,
+        mono: true,
+        showIcon: true,
+        showBadge: true,
+        showArrow: true,
+      );
+    }
+
+    final s = rawStyle.resolvedForBrightness(isDark: isDark);
+    final palette = s.presetName != null
+        ? WebChipYamlPresets.paletteByName(s.presetName!)
+        : null;
+    final mode =
+        s.backgroundStyle ??
+        (s.gradient != null
+            ? WebChipColorStyle.gradient
+            : (s.backgroundArgb != null || s.colorArgb != null || palette != null
+                  ? WebChipColorStyle.pure
+                  : WebChipColorStyle.tinted));
+
+    Color? bgColor;
+    LinearGradient? bgGradient;
+    Color textColor;
+    Color borderColor;
+    Color badgeBg;
+    Color badgeFg;
+    double defaultBorderWidth = 1.0;
+
+    switch (mode) {
+      case WebChipColorStyle.gradient:
+        final gradSpec =
+            s.gradient ??
+            (palette != null
+                ? WebChipYamlGradientSpec(
+                    colorArgbs: palette.gradientArgbs,
+                    angleDeg: palette.angleDeg,
+                  )
+                : (s.colorArgb != null
+                      ? WebChipYamlGradientSpec(
+                          colorArgbs: <int>[
+                            s.colorArgb!,
+                            WebChipCardTheme._blendArgb(
+                              s.colorArgb!,
+                              isDark ? 0xFF000000 : 0xFFFFFFFF,
+                              0.25,
+                            ),
+                          ],
+                          angleDeg: 135,
+                        )
+                      : null));
+        if (gradSpec != null) {
+          bgGradient = buildWebChipLinearGradient(gradSpec);
+          final firstStop = gradSpec.colorArgbs.first;
+          final autoFg = Color(
+            WebChipYamlParser.readableForegroundFor(firstStop),
+          );
+          textColor = s.textArgb != null ? Color(s.textArgb!) : autoFg;
+          borderColor = s.borderArgb != null
+              ? Color(s.borderArgb!)
+              : autoFg.withValues(alpha: 0.28);
+          badgeBg = s.badgeBackgroundArgb != null
+              ? Color(s.badgeBackgroundArgb!)
+              : autoFg.withValues(alpha: 0.22);
+          badgeFg = s.badgeTextArgb != null ? Color(s.badgeTextArgb!) : autoFg;
+        } else {
+          bgColor = colors.bgSubtle;
+          textColor = s.textArgb != null
+              ? Color(s.textArgb!)
+              : colors.textPrimary;
+          borderColor = s.borderArgb != null
+              ? Color(s.borderArgb!)
+              : colors.borderSubtle;
+          badgeBg = s.badgeBackgroundArgb != null
+              ? Color(s.badgeBackgroundArgb!)
+              : colors.bgAccentSubtle;
+          badgeFg = s.badgeTextArgb != null
+              ? Color(s.badgeTextArgb!)
+              : colors.accentPrimary;
+        }
+      case WebChipColorStyle.pure:
+        final baseArgb =
+            s.backgroundArgb ?? s.colorArgb ?? palette?.pureArgb ?? colors.accentPrimary.toARGB32();
+        bgColor = Color(baseArgb);
+        final autoFg = Color(WebChipYamlParser.readableForegroundFor(baseArgb));
+        textColor = s.textArgb != null ? Color(s.textArgb!) : autoFg;
+        borderColor = s.borderArgb != null ? Color(s.borderArgb!) : bgColor;
+        badgeBg = s.badgeBackgroundArgb != null
+            ? Color(s.badgeBackgroundArgb!)
+            : autoFg.withValues(alpha: 0.22);
+        badgeFg = s.badgeTextArgb != null ? Color(s.badgeTextArgb!) : autoFg;
+      case WebChipColorStyle.tinted:
+        final accentArgb =
+            s.colorArgb ?? s.backgroundArgb ?? palette?.pureArgb ?? colors.accentPrimary.toARGB32();
+        final accent = Color(accentArgb);
+        bgColor = s.backgroundArgb != null
+            ? Color(s.backgroundArgb!)
+            : accent.withValues(alpha: isDark ? 0.20 : 0.12);
+        borderColor = s.borderArgb != null
+            ? Color(s.borderArgb!)
+            : accent.withValues(alpha: isDark ? 0.45 : 0.34);
+        textColor = s.textArgb != null
+            ? Color(s.textArgb!)
+            : Color.lerp(
+                accent,
+                isDark ? Colors.white : Colors.black,
+                isDark ? 0.45 : 0.28,
+              )!;
+        badgeBg = s.badgeBackgroundArgb != null
+            ? Color(s.badgeBackgroundArgb!)
+            : accent.withValues(alpha: isDark ? 0.30 : 0.18);
+        badgeFg = s.badgeTextArgb != null ? Color(s.badgeTextArgb!) : textColor;
+      case WebChipColorStyle.outlined:
+        final accentArgb =
+            s.borderArgb ?? s.colorArgb ?? palette?.pureArgb ?? colors.accentPrimary.toARGB32();
+        final accent = Color(accentArgb);
+        bgColor = s.backgroundArgb != null
+            ? Color(s.backgroundArgb!)
+            : Colors.transparent;
+        borderColor = s.borderArgb != null ? Color(s.borderArgb!) : accent;
+        defaultBorderWidth = 1.25;
+        textColor = s.textArgb != null
+            ? Color(s.textArgb!)
+            : Color.lerp(
+                accent,
+                isDark ? Colors.white : Colors.black,
+                isDark ? 0.38 : 0.20,
+              )!;
+        badgeBg = s.badgeBackgroundArgb != null
+            ? Color(s.badgeBackgroundArgb!)
+            : accent.withValues(alpha: 0.16);
+        badgeFg = s.badgeTextArgb != null ? Color(s.badgeTextArgb!) : textColor;
+    }
+
+    if (active) {
+      if (s.hoverBackgroundArgb != null) {
+        bgColor = Color(s.hoverBackgroundArgb!);
+        bgGradient = null;
+      } else if (bgColor != null && bgGradient == null) {
+        bgColor = Color.lerp(
+          bgColor,
+          isDark ? Colors.white : Colors.black,
+          0.08,
+        );
+      }
+      if (s.hoverTextArgb != null) {
+        textColor = Color(s.hoverTextArgb!);
+      }
+      if (s.hoverBorderArgb != null) {
+        borderColor = Color(s.hoverBorderArgb!);
+      } else {
+        borderColor = Color.lerp(
+          borderColor,
+          isDark ? Colors.white : Colors.black,
+          0.18,
+        )!;
+      }
+    }
+
+    final iconColor = s.iconArgb != null ? Color(s.iconArgb!) : textColor;
+    final arrowColor = s.arrowArgb != null
+        ? Color(s.arrowArgb!)
+        : textColor.withValues(alpha: 0.85);
+    final weight = switch (s.fontWeight) {
+      WebChipYamlFontWeight.normal => FontWeight.w400,
+      WebChipYamlFontWeight.medium => FontWeight.w500,
+      WebChipYamlFontWeight.semibold => FontWeight.w600,
+      WebChipYamlFontWeight.bold => FontWeight.w700,
+      null => FontWeight.w500,
+    };
+
+    final radius = s.borderRadius ?? (compact ? 4.0 : 5.0);
+    final padX = s.paddingX != null
+        ? (compact ? (s.paddingX! * 0.78).clamp(3.0, 14.0) : s.paddingX!)
+        : (compact ? 5.0 : 6.0);
+    final padY = s.paddingY != null
+        ? (compact ? (s.paddingY! * 0.75).clamp(1.0, 8.0) : s.paddingY!)
+        : (compact ? 1.5 : 2.0);
+    final fontSize = s.fontSize != null
+        ? (compact ? (s.fontSize! - 1.5).clamp(8.5, 14.0) : s.fontSize!)
+        : (compact ? 9.5 : 11.0);
+
+    return ResolvedWebChipInlineVisuals(
+      hasCustomStyle: true,
+      backgroundColor: bgGradient == null ? bgColor : null,
+      backgroundGradient: bgGradient,
+      borderColor: borderColor,
+      borderWidth: s.borderWidth ?? defaultBorderWidth,
+      borderRadius: radius,
+      paddingX: padX,
+      paddingY: padY,
+      maxWidth: compact
+          ? (s.maxWidth != null ? (s.maxWidth! * 0.65).clamp(110.0, 260.0) : 196.0)
+          : (s.maxWidth ?? 310.0),
+      textColor: textColor,
+      iconColor: iconColor,
+      iconOverrideColor: s.iconArgb != null ? Color(s.iconArgb!) : null,
+      arrowColor: arrowColor,
+      badgeBackground: badgeBg,
+      badgeTextColor: badgeFg,
+      badgeRadius: s.badgeRadius ?? 3.5,
+      fontSize: fontSize,
+      fontWeight: weight,
+      mono: s.mono ?? true,
+      showIcon: s.showIcon ?? true,
+      showBadge: s.showBadge ?? true,
+      showArrow: s.showArrow ?? true,
+    );
+  }
+}
 
 /// Structural accent geometry distinguishing website card families so adjacent
 /// cards never look like clones of each other.
@@ -88,6 +405,21 @@ final class WebChipCardTheme {
     this.titleBottomRule = false,
     this.uppercaseStatus = false,
     this.isDarkSurface = false,
+    this.surfaceGradient,
+    this.headerGradient,
+    this.primaryButtonGradient,
+    this.borderWidth = 1.0,
+    this.accentThickness = 3.0,
+    this.bodyPaddingX = 14.0,
+    this.bodyPaddingY = 12.0,
+    this.buttonBorderWidth = 1.0,
+    this.buttonPaddingX,
+    this.buttonPaddingY,
+    this.buttonStyle,
+    this.primaryButtonBorder,
+    this.hideOpenButton = false,
+    this.openButtonLabel,
+    this.openButtonIcon,
   });
 
   final String id;
@@ -159,6 +491,372 @@ final class WebChipCardTheme {
   /// True when the card's body surface itself is dark (e.g. Linear obsidian or
   /// any card in app dark mode).
   final bool isDarkSurface;
+
+  /// Optional YAML plugin gradient & bounding overrides.
+  final LinearGradient? surfaceGradient;
+  final LinearGradient? headerGradient;
+  final LinearGradient? primaryButtonGradient;
+  final double borderWidth;
+  final double accentThickness;
+  final double bodyPaddingX;
+  final double bodyPaddingY;
+  final double buttonBorderWidth;
+  final double? buttonPaddingX;
+  final double? buttonPaddingY;
+  final WebChipButtonVisualStyle? buttonStyle;
+  final Color? primaryButtonBorder;
+  final bool hideOpenButton;
+  final String? openButtonLabel;
+  final WebChipActionIcon? openButtonIcon;
+
+  /// Returns a copy of this card theme with any non-null properties overridden.
+  WebChipCardTheme copyWith({
+    String? id,
+    Color? surface,
+    Color? headerBg,
+    Color? footerBg,
+    Color? border,
+    Color? divider,
+    Color? headerText,
+    Color? headerMuted,
+    Color? headerIconColor,
+    Color? bodyTitle,
+    Color? bodySubtitle,
+    Color? bodyText,
+    Color? bodyMuted,
+    Color? primaryBg,
+    Color? primaryFg,
+    Color? secondaryBg,
+    Color? secondaryFg,
+    Color? secondaryBorder,
+    Color? badgeBg,
+    Color? badgeFg,
+    Color? metricBg,
+    Color? metricBorder,
+    Color? metricValueColor,
+    Color? metricLabelColor,
+    Color? statusOkFg,
+    Color? statusWarnFg,
+    Color? statusDangerFg,
+    Color? statusInfoFg,
+    Color? statusNeutralFg,
+    bool? solidStatusPill,
+    double? borderRadius,
+    double? buttonRadius,
+    WebChipCardAccentShape? accentShape,
+    List<Color>? accentColors,
+    WebChipMetricsLayout? metricsLayout,
+    bool? serifTitle,
+    bool? monoTitle,
+    bool? titleBottomRule,
+    bool? uppercaseStatus,
+    bool? isDarkSurface,
+    LinearGradient? surfaceGradient,
+    LinearGradient? headerGradient,
+    LinearGradient? primaryButtonGradient,
+    double? borderWidth,
+    double? accentThickness,
+    double? bodyPaddingX,
+    double? bodyPaddingY,
+    double? buttonBorderWidth,
+    double? buttonPaddingX,
+    double? buttonPaddingY,
+    WebChipButtonVisualStyle? buttonStyle,
+    Color? primaryButtonBorder,
+    bool? hideOpenButton,
+    String? openButtonLabel,
+    WebChipActionIcon? openButtonIcon,
+  }) => WebChipCardTheme(
+    id: id ?? this.id,
+    surface: surface ?? this.surface,
+    headerBg: headerBg ?? this.headerBg,
+    footerBg: footerBg ?? this.footerBg,
+    border: border ?? this.border,
+    divider: divider ?? this.divider,
+    headerText: headerText ?? this.headerText,
+    headerMuted: headerMuted ?? this.headerMuted,
+    headerIconColor: headerIconColor ?? this.headerIconColor,
+    bodyTitle: bodyTitle ?? this.bodyTitle,
+    bodySubtitle: bodySubtitle ?? this.bodySubtitle,
+    bodyText: bodyText ?? this.bodyText,
+    bodyMuted: bodyMuted ?? this.bodyMuted,
+    primaryBg: primaryBg ?? this.primaryBg,
+    primaryFg: primaryFg ?? this.primaryFg,
+    secondaryBg: secondaryBg ?? this.secondaryBg,
+    secondaryFg: secondaryFg ?? this.secondaryFg,
+    secondaryBorder: secondaryBorder ?? this.secondaryBorder,
+    badgeBg: badgeBg ?? this.badgeBg,
+    badgeFg: badgeFg ?? this.badgeFg,
+    metricBg: metricBg ?? this.metricBg,
+    metricBorder: metricBorder ?? this.metricBorder,
+    metricValueColor: metricValueColor ?? this.metricValueColor,
+    metricLabelColor: metricLabelColor ?? this.metricLabelColor,
+    statusOkFg: statusOkFg ?? this.statusOkFg,
+    statusWarnFg: statusWarnFg ?? this.statusWarnFg,
+    statusDangerFg: statusDangerFg ?? this.statusDangerFg,
+    statusInfoFg: statusInfoFg ?? this.statusInfoFg,
+    statusNeutralFg: statusNeutralFg ?? this.statusNeutralFg,
+    solidStatusPill: solidStatusPill ?? this.solidStatusPill,
+    borderRadius: borderRadius ?? this.borderRadius,
+    buttonRadius: buttonRadius ?? this.buttonRadius,
+    accentShape: accentShape ?? this.accentShape,
+    accentColors: accentColors ?? this.accentColors,
+    metricsLayout: metricsLayout ?? this.metricsLayout,
+    serifTitle: serifTitle ?? this.serifTitle,
+    monoTitle: monoTitle ?? this.monoTitle,
+    titleBottomRule: titleBottomRule ?? this.titleBottomRule,
+    uppercaseStatus: uppercaseStatus ?? this.uppercaseStatus,
+    isDarkSurface: isDarkSurface ?? this.isDarkSurface,
+    surfaceGradient: surfaceGradient ?? this.surfaceGradient,
+    headerGradient: headerGradient ?? this.headerGradient,
+    primaryButtonGradient: primaryButtonGradient ?? this.primaryButtonGradient,
+    borderWidth: borderWidth ?? this.borderWidth,
+    accentThickness: accentThickness ?? this.accentThickness,
+    bodyPaddingX: bodyPaddingX ?? this.bodyPaddingX,
+    bodyPaddingY: bodyPaddingY ?? this.bodyPaddingY,
+    buttonBorderWidth: buttonBorderWidth ?? this.buttonBorderWidth,
+    buttonPaddingX: buttonPaddingX ?? this.buttonPaddingX,
+    buttonPaddingY: buttonPaddingY ?? this.buttonPaddingY,
+    buttonStyle: buttonStyle ?? this.buttonStyle,
+    primaryButtonBorder: primaryButtonBorder ?? this.primaryButtonBorder,
+    hideOpenButton: hideOpenButton ?? this.hideOpenButton,
+    openButtonLabel: openButtonLabel ?? this.openButtonLabel,
+    openButtonIcon: openButtonIcon ?? this.openButtonIcon,
+  );
+
+  /// Layers a YAML plugin's [WebChipYamlCardStyle] cleanly on top of this base
+  /// theme so concise YAML overrides (e.g. just `headerGradient` or
+  /// `buttonRadius`) preserve every unset site-native token.
+  WebChipCardTheme applyYamlOverlay(
+    WebChipYamlPlugin plugin, {
+    required bool isDark,
+  }) {
+    final c = plugin.card.resolvedForBrightness(isDark: isDark);
+    if (!c.hasOverrides) return this;
+
+    final palette = c.presetName != null
+        ? WebChipYamlPresets.paletteByName(c.presetName!)
+        : null;
+    final brandArgb = c.colorArgb ?? palette?.pureArgb;
+
+    final LinearGradient? resolvedSurfaceGrad = c.surfaceGradient != null
+        ? buildWebChipLinearGradient(c.surfaceGradient!)
+        : null;
+    LinearGradient? resolvedHeaderGrad = c.headerGradient != null
+        ? buildWebChipLinearGradient(c.headerGradient!)
+        : null;
+    LinearGradient? resolvedPrimaryBtnGrad = c.primaryButtonGradient != null
+        ? buildWebChipLinearGradient(c.primaryButtonGradient!)
+        : null;
+
+    Color? resolvedHeaderBg =
+        c.headerBackgroundArgb != null ? Color(c.headerBackgroundArgb!) : null;
+    Color? resolvedPrimaryBg = c.primaryButtonBackgroundArgb != null
+        ? Color(c.primaryButtonBackgroundArgb!)
+        : null;
+    Color? resolvedPrimaryFg = c.primaryButtonTextArgb != null
+        ? Color(c.primaryButtonTextArgb!)
+        : null;
+    Color? resolvedHeaderText =
+        c.headerTextArgb != null ? Color(c.headerTextArgb!) : null;
+    Color? resolvedHeaderMuted =
+        c.headerMutedArgb != null ? Color(c.headerMutedArgb!) : null;
+    Color? resolvedHeaderIcon =
+        c.headerIconArgb != null ? Color(c.headerIconArgb!) : null;
+    Color? resolvedBadgeBg =
+        c.badgeBackgroundArgb != null ? Color(c.badgeBackgroundArgb!) : null;
+    Color? resolvedBadgeFg =
+        c.badgeTextArgb != null ? Color(c.badgeTextArgb!) : null;
+    List<Color>? resolvedAccentColors = c.accentArgbs != null
+        ? [for (final argb in c.accentArgbs!) Color(argb)]
+        : null;
+    final WebChipCardAccentShape? resolvedAccentShape = switch (c.accentShape) {
+      WebChipYamlAccentShape.none => WebChipCardAccentShape.none,
+      WebChipYamlAccentShape.topBar => WebChipCardAccentShape.topBar,
+      WebChipYamlAccentShape.leftRail => WebChipCardAccentShape.leftRail,
+      null => null,
+    };
+
+    if (palette != null) {
+      if (c.backgroundStyle == WebChipColorStyle.gradient &&
+          resolvedHeaderGrad == null) {
+        resolvedHeaderGrad = buildWebChipLinearGradient(
+          WebChipYamlGradientSpec(
+            colorArgbs: palette.gradientArgbs,
+            angleDeg: palette.angleDeg,
+          ),
+        );
+      }
+      resolvedPrimaryBtnGrad ??=
+          c.buttonStyle == WebChipButtonVisualStyle.gradient
+          ? buildWebChipLinearGradient(
+              WebChipYamlGradientSpec(
+                colorArgbs: palette.gradientArgbs,
+                angleDeg: palette.angleDeg,
+              ),
+            )
+          : null;
+      resolvedAccentColors ??= [
+        for (final argb in palette.gradientArgbs) Color(argb),
+      ];
+    }
+
+    if (brandArgb != null) {
+      resolvedPrimaryBg ??= Color(brandArgb);
+      resolvedPrimaryFg ??=
+          Color(WebChipYamlParser.readableForegroundFor(brandArgb));
+      resolvedAccentColors ??= <Color>[Color(brandArgb)];
+      if (c.backgroundStyle == WebChipColorStyle.pure &&
+          resolvedHeaderBg == null &&
+          resolvedHeaderGrad == null) {
+        resolvedHeaderBg = Color(brandArgb);
+        final headerFgArgb = WebChipYamlParser.readableForegroundFor(brandArgb);
+        resolvedHeaderText ??= Color(headerFgArgb);
+        resolvedHeaderMuted ??= Color(headerFgArgb).withValues(alpha: 0.78);
+        resolvedHeaderIcon ??= Color(headerFgArgb);
+        resolvedBadgeBg ??= Color(headerFgArgb).withValues(alpha: 0.18);
+        resolvedBadgeFg ??= Color(headerFgArgb);
+      }
+    }
+
+    // If a custom gradient header was given without explicit header text colors,
+    // pick readable contrast against the first gradient stop.
+    if (resolvedHeaderGrad != null) {
+      final firstStop = resolvedHeaderGrad.colors.first.toARGB32();
+      final fgArgb = WebChipYamlParser.readableForegroundFor(firstStop);
+      resolvedHeaderBg ??= Color(firstStop);
+      resolvedHeaderText ??= Color(fgArgb);
+      resolvedHeaderMuted ??= Color(fgArgb).withValues(alpha: 0.8);
+      resolvedHeaderIcon ??= Color(fgArgb);
+      resolvedBadgeBg ??= Color(fgArgb).withValues(alpha: 0.2);
+      resolvedBadgeFg ??= Color(fgArgb);
+    } else if (c.headerBackgroundArgb != null) {
+      final fgArgb =
+          WebChipYamlParser.readableForegroundFor(c.headerBackgroundArgb!);
+      resolvedHeaderText ??= Color(fgArgb);
+      resolvedHeaderMuted ??= Color(fgArgb).withValues(alpha: 0.78);
+      resolvedHeaderIcon ??= Color(fgArgb);
+    }
+
+    if (resolvedPrimaryBtnGrad != null) {
+      final firstStop = resolvedPrimaryBtnGrad.colors.first.toARGB32();
+      resolvedPrimaryBg ??= Color(firstStop);
+      resolvedPrimaryFg ??=
+          Color(WebChipYamlParser.readableForegroundFor(firstStop));
+    } else if (c.primaryButtonBackgroundArgb != null) {
+      resolvedPrimaryFg ??= Color(
+        WebChipYamlParser.readableForegroundFor(c.primaryButtonBackgroundArgb!),
+      );
+    }
+
+    final resolvedSurface =
+        c.surfaceArgb != null ? Color(c.surfaceArgb!) : null;
+    final resolvedIsDark = resolvedSurface != null
+        ? WebChipCssExtractor.relativeLuminance(resolvedSurface.toARGB32()) <
+              0.25
+        : (resolvedSurfaceGrad != null
+              ? WebChipCssExtractor.relativeLuminance(
+                      resolvedSurfaceGrad.colors.first.toARGB32(),
+                    ) <
+                    0.25
+              : null);
+
+    final resolvedMetricsLayout = switch (c.metricsLayout) {
+      WebChipYamlMetricsLayout.pills => WebChipMetricsLayout.pills,
+      WebChipYamlMetricsLayout.githubDiffBar =>
+        WebChipMetricsLayout.githubDiffBar,
+      WebChipYamlMetricsLayout.gitlabPipelineBar =>
+        WebChipMetricsLayout.gitlabPipelineBar,
+      WebChipYamlMetricsLayout.packageScoreboard =>
+        WebChipMetricsLayout.packageScoreboard,
+      WebChipYamlMetricsLayout.editorialStrip =>
+        WebChipMetricsLayout.editorialStrip,
+      null => null,
+    };
+
+    return copyWith(
+      id: plugin.registryId,
+      surface: resolvedSurface,
+      surfaceGradient: resolvedSurfaceGrad,
+      headerBg: resolvedHeaderBg,
+      headerGradient: resolvedHeaderGrad,
+      headerText: resolvedHeaderText,
+      headerMuted: resolvedHeaderMuted,
+      headerIconColor: resolvedHeaderIcon,
+      footerBg: c.footerBackgroundArgb != null
+          ? Color(c.footerBackgroundArgb!)
+          : null,
+      border: c.borderArgb != null ? Color(c.borderArgb!) : null,
+      borderWidth: c.borderWidth,
+      divider: c.dividerArgb != null ? Color(c.dividerArgb!) : null,
+      borderRadius: c.borderRadius,
+      bodyPaddingX: c.paddingX,
+      bodyPaddingY: c.paddingY,
+      accentShape: resolvedAccentShape ??
+          (resolvedAccentColors != null &&
+                  accentShape == WebChipCardAccentShape.none &&
+                  resolvedHeaderGrad == null
+              ? WebChipCardAccentShape.topBar
+              : null),
+      accentColors: resolvedAccentColors,
+      accentThickness: c.accentThickness,
+      bodyTitle: c.titleArgb != null ? Color(c.titleArgb!) : null,
+      bodySubtitle: c.subtitleArgb != null ? Color(c.subtitleArgb!) : null,
+      bodyText: c.bodyArgb != null ? Color(c.bodyArgb!) : null,
+      bodyMuted: c.mutedArgb != null ? Color(c.mutedArgb!) : null,
+      serifTitle: c.serifTitle,
+      monoTitle: c.monoTitle,
+      titleBottomRule: c.titleBottomRule,
+      uppercaseStatus: c.uppercaseStatus,
+      solidStatusPill: c.solidStatusPill,
+      metricsLayout: resolvedMetricsLayout,
+      badgeBg: resolvedBadgeBg,
+      badgeFg: resolvedBadgeFg,
+      metricBg: c.metricBackgroundArgb != null
+          ? Color(c.metricBackgroundArgb!)
+          : null,
+      metricBorder: c.metricBorderArgb != null
+          ? Color(c.metricBorderArgb!)
+          : null,
+      metricValueColor: c.metricValueArgb != null
+          ? Color(c.metricValueArgb!)
+          : null,
+      metricLabelColor: c.metricLabelArgb != null
+          ? Color(c.metricLabelArgb!)
+          : null,
+      statusOkFg: c.statusOkArgb != null ? Color(c.statusOkArgb!) : null,
+      statusWarnFg: c.statusWarnArgb != null ? Color(c.statusWarnArgb!) : null,
+      statusDangerFg:
+          c.statusDangerArgb != null ? Color(c.statusDangerArgb!) : null,
+      statusInfoFg: c.statusInfoArgb != null ? Color(c.statusInfoArgb!) : null,
+      statusNeutralFg:
+          c.statusNeutralArgb != null ? Color(c.statusNeutralArgb!) : null,
+      primaryBg: resolvedPrimaryBg,
+      primaryFg: resolvedPrimaryFg,
+      primaryButtonGradient: resolvedPrimaryBtnGrad,
+      primaryButtonBorder: c.primaryButtonBorderArgb != null
+          ? Color(c.primaryButtonBorderArgb!)
+          : null,
+      secondaryBg: c.secondaryButtonBackgroundArgb != null
+          ? Color(c.secondaryButtonBackgroundArgb!)
+          : null,
+      secondaryFg: c.secondaryButtonTextArgb != null
+          ? Color(c.secondaryButtonTextArgb!)
+          : null,
+      secondaryBorder: c.secondaryButtonBorderArgb != null
+          ? Color(c.secondaryButtonBorderArgb!)
+          : null,
+      buttonStyle: c.buttonStyle,
+      buttonRadius: c.buttonRadius,
+      buttonBorderWidth: c.buttonBorderWidth,
+      buttonPaddingX: c.buttonPaddingX,
+      buttonPaddingY: c.buttonPaddingY,
+      hideOpenButton: c.hideOpenButton,
+      openButtonLabel: c.openButtonLabel,
+      openButtonIcon: c.openButtonIcon,
+      isDarkSurface: resolvedIsDark,
+    );
+  }
 
   /// True when the card's header strip itself is dark (e.g. pub.dev `#1C2834`,
   /// arXiv `#B31B1B`, PyPI `#006DAD`, Linear `#161718`, or extracted dark nav).
@@ -435,14 +1133,36 @@ final class WebChipSiteThemeRegistry {
   static final WebChipSiteThemeRegistry shared = WebChipSiteThemeRegistry();
 
   final List<WebChipSiteThemeProvider> _providers = [];
+  final List<WebChipYamlPlugin> _yamlPlugins = [];
 
   List<WebChipSiteThemeProvider> get providers =>
       List<WebChipSiteThemeProvider>.unmodifiable(_providers);
+
+  List<WebChipYamlPlugin> get yamlPlugins =>
+      List<WebChipYamlPlugin>.unmodifiable(_yamlPlugins);
 
   void register(WebChipSiteThemeProvider provider) {
     _providers.removeWhere((p) => p.id == provider.id);
     _providers.add(provider);
     _sort();
+  }
+
+  void unregister(String id) {
+    _providers.removeWhere((p) => p.id == id);
+  }
+
+  /// Hot-swaps active YAML card style overlays in descending priority order.
+  void syncYamlPlugins(List<WebChipYamlPlugin> plugins) {
+    final active = plugins
+        .where((p) => p.isActive && p.card.hasOverrides)
+        .toList(growable: false)
+      ..sort((a, b) {
+        final byPrio = b.priority.compareTo(a.priority);
+        return byPrio != 0 ? byPrio : a.id.compareTo(b.id);
+      });
+    _yamlPlugins
+      ..clear()
+      ..addAll(active);
   }
 
   void _sort() {
@@ -453,9 +1173,12 @@ final class WebChipSiteThemeRegistry {
   }
 
   /// Returns `true` when [uri] (or its resolved built-in [pluginId]) is already
-  /// backed by a static built-in or registered theme provider, allowing live
-  /// services to skip runtime stylesheet downloads for maximum performance.
+  /// backed by a static built-in, YAML overlay, or registered theme provider,
+  /// allowing live services to skip runtime stylesheet downloads.
   bool hasStaticThemeFor(Uri uri, {String? pluginId}) {
+    for (final yaml in _yamlPlugins) {
+      if (yaml.match.matchUri(uri) != null) return true;
+    }
     if (pluginId != null &&
         WebChipCssExtractor.hasStaticBuiltInTheme(uri, presetId: pluginId)) {
       return true;
@@ -515,26 +1238,50 @@ final class WebChipSiteThemeRegistry {
     String? statusLabel,
     WebChipExtractedCssTokens? extractedCss,
   }) {
+    WebChipYamlPlugin? matchedYaml;
+    if (uri != null) {
+      for (final yaml in _yamlPlugins) {
+        if (yaml.match.matchUri(uri) != null) {
+          matchedYaml = yaml;
+          break;
+        }
+      }
+    }
+
+    final effectiveBasePluginId =
+        (matchedYaml?.extendsPreset != null &&
+            matchedYaml!.extendsPreset!.toLowerCase() != 'none')
+        ? matchedYaml.extendsPreset
+        : pluginId;
+
+    WebChipCardTheme? baseTheme;
     if (uri != null) {
       for (final provider in _providers) {
         final matched = provider.resolve(
           uri,
           isDark: isDark,
           appColors: appColors,
-          pluginId: pluginId,
+          pluginId: effectiveBasePluginId,
           statusLabel: statusLabel,
         );
-        if (matched != null) return matched;
+        if (matched != null) {
+          baseTheme = matched;
+          break;
+        }
       }
     }
-    if (extractedCss != null && extractedCss.hasUsableSignal) {
-      return WebChipCardTheme.fromExtractedCss(
-        extractedCss,
-        appColors: appColors,
-        isDark: isDark,
-      );
+    baseTheme ??= (extractedCss != null && extractedCss.hasUsableSignal)
+        ? WebChipCardTheme.fromExtractedCss(
+            extractedCss,
+            appColors: appColors,
+            isDark: isDark,
+          )
+        : WebChipCardTheme.fallback(appColors, isDark: isDark);
+
+    if (matchedYaml != null) {
+      return baseTheme.applyYamlOverlay(matchedYaml, isDark: isDark);
     }
-    return WebChipCardTheme.fallback(appColors, isDark: isDark);
+    return baseTheme;
   }
 }
 

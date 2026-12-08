@@ -25,12 +25,15 @@ import 'services/computer_use_service.dart';
 import 'services/local_api_service.dart';
 import 'services/shell_assistant_service.dart';
 import 'services/skills_registry.dart';
+import 'services/web_chip_actions.dart';
 import 'services/web_chip_live_service.dart';
+import 'services/web_chip_yaml_plugin.dart';
 import 'services/workspace_service.dart';
 import 'session/agent_state_event.dart';
 import 'session/session_controller.dart';
 import 'ui/design/polyglot_theme.dart';
 import 'ui/design/web_chip_presets.dart';
+import 'ui/design/web_chip_site_theme.dart';
 import 'ui/shell/app_shell.dart';
 
 /// Composition root creating all backend layers once and wiring the UI shell.
@@ -76,6 +79,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late final ShellAssistantService _shellAssistantService;
   late final ComposerHistoryService _composerHistoryService;
   late final WebChipPresetRegistry _webChipRegistry;
+  late final WebChipYamlPluginManager _webChipYamlPluginManager;
   late ThemePreference _themePreference;
   late LocalePreference _localePreference;
   late String _accentColorId;
@@ -87,6 +91,17 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   void _syncWebChipRegistry() {
     _webChipRegistry.syncFromSettings(_settingsService.settings);
     WebChipPresetRegistry.shared.syncFromSettings(_settingsService.settings);
+  }
+
+  void _syncWebChipYamlPlugins() {
+    final plugins = _webChipYamlPluginManager.plugins;
+    _webChipRegistry.syncYamlPlugins(plugins);
+    WebChipPresetRegistry.shared.syncYamlPlugins(plugins);
+    WebChipSiteThemeRegistry.shared.syncYamlPlugins(plugins);
+    syncYamlPluginsToActionsRegistry(
+      WebChipSiteActionsRegistry.shared,
+      plugins,
+    );
   }
 
   @override
@@ -205,6 +220,17 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _webChipRegistry = WebChipPresetRegistry();
     _syncWebChipRegistry();
     _settingsService.addListener(_syncWebChipRegistry);
+    _webChipYamlPluginManager = WebChipYamlPluginManager(
+      pluginsDirPath: _paths.webChipPluginsDirPath,
+    );
+    _webChipYamlPluginManager.addListener(_syncWebChipYamlPlugins);
+    if (attachRollingLogs) {
+      unawaited(
+        _webChipYamlPluginManager.loadAll().then(
+          (_) => _webChipYamlPluginManager.startWatching(),
+        ),
+      );
+    }
     _syncProxyEnvironment();
     _settingsService.addListener(_syncProxyEnvironment);
     _syncComputerUseSemantics();
@@ -317,6 +343,8 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   @override
   void dispose() {
     _settingsService.removeListener(_syncWebChipRegistry);
+    _webChipYamlPluginManager.removeListener(_syncWebChipYamlPlugins);
+    _webChipYamlPluginManager.dispose();
     _settingsService.removeListener(_syncProxyEnvironment);
     _webChipRegistry.dispose();
     unawaited(_sessionManager.closeAll());
@@ -397,6 +425,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
           inputHistory: _composerHistoryService,
           browserService: _browserService,
           webChipLiveService: _webChipLiveService,
+          webChipYamlPluginManager: _webChipYamlPluginManager,
           computerUseService: _computerUseService,
         ),
       ),

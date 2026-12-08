@@ -17,6 +17,7 @@ import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/web_chip_brand_icons.dart';
 import '../../design/web_chip_presets.dart';
+import '../../design/web_chip_site_theme.dart';
 import '../markdown/markdown_code_card.dart';
 import '../markdown/markdown_html_block.dart';
 import '../markdown/markdown_mermaid_card.dart';
@@ -1271,7 +1272,7 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final radius = BorderRadius.circular(5);
+    final isDark = context.isDark;
     final d = widget.descriptor;
     final liveScope = WebChipLiveScope.maybeOf(context);
     final canExpand =
@@ -1282,6 +1283,14 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
           context,
         )?.isExpanded(widget.url, slotKey: widget.slotKey) ??
         false;
+    final visuals = ResolvedWebChipInlineVisuals.resolve(
+      d?.inlineStyle,
+      colors: colors,
+      isDark: isDark,
+      hovered: _hovered,
+      expanded: isExpanded,
+    );
+    final radius = BorderRadius.circular(visuals.borderRadius);
     final hintLine = canExpand
         ? 'Click to ${isExpanded ? 'collapse' : 'expand'} card · Ctrl+Click to open'
         : null;
@@ -1290,6 +1299,18 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
       ?hintLine,
       widget.url,
     ].join('\n');
+    final labelStyle = visuals.mono
+        ? PolyglotTypography.mono(
+            visuals.textColor,
+            size: visuals.fontSize,
+            weight: visuals.fontWeight,
+            height: 1.2,
+          )
+        : PolyglotTypography.uiLabel(
+            visuals.textColor,
+            size: visuals.fontSize,
+            weight: visuals.fontWeight,
+          );
     return SelectionContainer.disabled(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 1.5),
@@ -1317,75 +1338,79 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
                 }
               },
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 310),
+                constraints: BoxConstraints(maxWidth: visuals.maxWidth),
                 child: Stack(
                   fit: StackFit.passthrough,
                   children: [
                     Positioned.fill(
                       child: DecoratedBox(
                         decoration: BoxDecoration(
-                          color: isExpanded
-                              ? colors.bgAccentSubtle.withValues(alpha: 0.42)
-                              : colors.bgSubtle,
+                          color: visuals.backgroundColor,
+                          gradient: visuals.backgroundGradient,
                           borderRadius: radius,
-                          border: Border.all(
-                            color: (isExpanded || _hovered)
-                                ? colors.accentPrimary.withValues(
-                                    alpha: isExpanded ? 0.65 : 0.5,
-                                  )
-                                : colors.borderSubtle.withValues(alpha: 0.9),
-                          ),
+                          border: visuals.borderWidth > 0
+                              ? Border.all(
+                                  color: visuals.borderColor,
+                                  width: visuals.borderWidth,
+                                )
+                              : null,
                         ),
                       ),
                     ),
-                    Positioned.fill(
-                      child: AnimatedOpacity(
-                        opacity: (_hovered && !isExpanded) ? 1.0 : 0.0,
-                        duration: PolyglotMotion.fast(context),
-                        curve: PolyglotMotion.easeOut,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: colors.bgAccentSubtle.withValues(alpha: 0.45),
-                            borderRadius: radius,
+                    if (!visuals.hasCustomStyle)
+                      Positioned.fill(
+                        child: AnimatedOpacity(
+                          opacity: (_hovered && !isExpanded) ? 1.0 : 0.0,
+                          duration: PolyglotMotion.fast(context),
+                          curve: PolyglotMotion.easeOut,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: colors.bgAccentSubtle.withValues(
+                                alpha: 0.45,
+                              ),
+                              borderRadius: radius,
+                            ),
                           ),
                         ),
                       ),
-                    ),
                     Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: visuals.paddingX,
+                        vertical: visuals.paddingY,
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
-                          WebChipIcon(
-                            urlOrHost: widget.url,
-                            brandIconId: d?.brandIconId,
-                            size: 13,
-                            iconPreference: widget.iconPreference,
-                            fallbackColor: (isExpanded || _hovered)
-                                ? colors.accentPrimary
-                                : colors.textMuted,
-                          ),
-                          const SizedBox(width: 5),
-                          if (d?.kindBadge != null) ...[
+                          if (visuals.showIcon) ...[
+                            WebChipIcon(
+                              urlOrHost: widget.url,
+                              brandIconId: d?.brandIconId,
+                              size: 13,
+                              iconPreference: widget.iconPreference,
+                              fallbackColor: visuals.iconColor,
+                              overrideColor: visuals.iconOverrideColor,
+                            ),
+                            const SizedBox(width: 5),
+                          ],
+                          if (visuals.showBadge && d?.kindBadge != null) ...[
                             Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 4,
                                 vertical: 0.5,
                               ),
                               decoration: BoxDecoration(
-                                color: colors.bgAccentSubtle,
-                                borderRadius: BorderRadius.circular(3.5),
+                                color: visuals.badgeBackground,
+                                borderRadius: BorderRadius.circular(
+                                  visuals.badgeRadius,
+                                ),
                               ),
                               child: Text(
                                 d!.kindBadge!,
                                 maxLines: 1,
                                 softWrap: false,
                                 style: PolyglotTypography.monoBadge(
-                                  colors.accentPrimary,
+                                  visuals.badgeTextColor,
                                   size: 9,
                                   weight: FontWeight.w600,
                                 ),
@@ -1398,34 +1423,29 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
                               widget.label,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: PolyglotTypography.mono(
-                                (isExpanded || _hovered)
-                                    ? colors.accentPrimary
-                                    : colors.textPrimary,
-                                size: 11,
-                                weight: FontWeight.w500,
-                                height: 1.2,
-                              ),
+                              style: labelStyle,
                             ),
                           ),
-                          const SizedBox(width: 4),
-                          if (canExpand)
-                            AnimatedRotation(
-                              turns: isExpanded ? 0.5 : 0.0,
-                              duration: PolyglotMotion.fast(context),
-                              curve: PolyglotMotion.easeOut,
-                              child: Icon(
-                                Icons.keyboard_arrow_down_rounded,
-                                size: 13,
-                                color: colors.accentPrimary,
+                          if (visuals.showArrow) ...[
+                            const SizedBox(width: 4),
+                            if (canExpand)
+                              AnimatedRotation(
+                                turns: isExpanded ? 0.5 : 0.0,
+                                duration: PolyglotMotion.fast(context),
+                                curve: PolyglotMotion.easeOut,
+                                child: Icon(
+                                  Icons.keyboard_arrow_down_rounded,
+                                  size: 13,
+                                  color: visuals.arrowColor,
+                                ),
+                              )
+                            else
+                              Icon(
+                                Icons.north_east_rounded,
+                                size: 11,
+                                color: visuals.arrowColor,
                               ),
-                            )
-                          else
-                            Icon(
-                              Icons.north_east_rounded,
-                              size: 11,
-                              color: colors.accentPrimary,
-                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -1470,7 +1490,7 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final radius = BorderRadius.circular(4);
+    final isDark = context.isDark;
     final d = widget.descriptor;
     final liveScope = WebChipLiveScope.maybeOf(context);
     final canExpand =
@@ -1481,6 +1501,15 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
           context,
         )?.isExpanded(widget.url, slotKey: widget.slotKey) ??
         false;
+    final visuals = ResolvedWebChipInlineVisuals.resolve(
+      d?.inlineStyle,
+      colors: colors,
+      isDark: isDark,
+      hovered: _hovered,
+      expanded: isExpanded,
+      compact: true,
+    );
+    final radius = BorderRadius.circular(visuals.borderRadius);
     final hintLine = canExpand
         ? 'Click to ${isExpanded ? 'collapse' : 'expand'} card · Ctrl+Click to open'
         : null;
@@ -1516,96 +1545,94 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
                 }
               },
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 196),
+                constraints: BoxConstraints(maxWidth: visuals.maxWidth),
                 child: Stack(
                   fit: StackFit.passthrough,
                   children: [
                     Positioned.fill(
                       child: DecoratedBox(
                         decoration: BoxDecoration(
-                          color: isExpanded
-                              ? colors.bgAccentSubtle.withValues(alpha: 0.42)
-                              : colors.bgSubtle,
+                          color: visuals.backgroundColor,
+                          gradient: visuals.backgroundGradient,
                           borderRadius: radius,
-                          border: Border.all(
-                            color: (isExpanded || _hovered)
-                                ? colors.accentPrimary.withValues(
-                                    alpha: isExpanded ? 0.65 : 0.45,
-                                  )
-                                : colors.borderSubtle.withValues(alpha: 0.78),
-                          ),
+                          border: visuals.borderWidth > 0
+                              ? Border.all(
+                                  color: visuals.borderColor,
+                                  width: visuals.borderWidth,
+                                )
+                              : null,
                         ),
                       ),
                     ),
-                    Positioned.fill(
-                      child: AnimatedOpacity(
-                        opacity: (_hovered && !isExpanded) ? 1.0 : 0.0,
-                        duration: PolyglotMotion.fast(context),
-                        curve: PolyglotMotion.easeOut,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: colors.bgAccentSubtle.withValues(alpha: 0.45),
-                            borderRadius: radius,
+                    if (!visuals.hasCustomStyle)
+                      Positioned.fill(
+                        child: AnimatedOpacity(
+                          opacity: (_hovered && !isExpanded) ? 1.0 : 0.0,
+                          duration: PolyglotMotion.fast(context),
+                          curve: PolyglotMotion.easeOut,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: colors.bgAccentSubtle.withValues(
+                                alpha: 0.45,
+                              ),
+                              borderRadius: radius,
+                            ),
                           ),
                         ),
                       ),
-                    ),
                     Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 5,
-                        vertical: 1.5,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: visuals.paddingX,
+                        vertical: visuals.paddingY,
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          WebChipIcon(
-                            urlOrHost: widget.url,
-                            brandIconId: d?.brandIconId,
-                            size: 10.5,
-                            borderRadius: 2.5,
-                            iconPreference: widget.iconPreference,
-                            fallbackColor: (isExpanded || _hovered)
-                                ? colors.accentPrimary
-                                : colors.textMuted,
-                          ),
-                          const SizedBox(width: 3.5),
+                          if (visuals.showIcon) ...[
+                            WebChipIcon(
+                              urlOrHost: widget.url,
+                              brandIconId: d?.brandIconId,
+                              size: 10.5,
+                              borderRadius: 2.5,
+                              iconPreference: widget.iconPreference,
+                              fallbackColor: visuals.iconColor,
+                              overrideColor: visuals.iconOverrideColor,
+                            ),
+                            const SizedBox(width: 3.5),
+                          ],
                           Flexible(
                             child: Text(
                               widget.host,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: PolyglotTypography.mono(
-                                (isExpanded || _hovered)
-                                    ? colors.accentPrimary
-                                    : colors.textMuted,
-                                size: 9.5,
-                                weight: FontWeight.w500,
+                                visuals.textColor,
+                                size: visuals.fontSize,
+                                weight: visuals.fontWeight,
                                 height: 1.2,
                               ),
                             ),
                           ),
-                          const SizedBox(width: 2.5),
-                          if (canExpand)
-                            AnimatedRotation(
-                              turns: isExpanded ? 0.5 : 0.0,
-                              duration: PolyglotMotion.fast(context),
-                              curve: PolyglotMotion.easeOut,
-                              child: Icon(
-                                Icons.keyboard_arrow_down_rounded,
-                                size: 11.5,
-                                color: (isExpanded || _hovered)
-                                    ? colors.accentPrimary
-                                    : colors.textMuted,
+                          if (visuals.showArrow) ...[
+                            const SizedBox(width: 2.5),
+                            if (canExpand)
+                              AnimatedRotation(
+                                turns: isExpanded ? 0.5 : 0.0,
+                                duration: PolyglotMotion.fast(context),
+                                curve: PolyglotMotion.easeOut,
+                                child: Icon(
+                                  Icons.keyboard_arrow_down_rounded,
+                                  size: 11.5,
+                                  color: visuals.arrowColor,
+                                ),
+                              )
+                            else
+                              Icon(
+                                Icons.north_east_rounded,
+                                size: 9.5,
+                                color: visuals.arrowColor,
                               ),
-                            )
-                          else
-                            Icon(
-                              Icons.north_east_rounded,
-                              size: 9.5,
-                              color: (isExpanded || _hovered)
-                                  ? colors.accentPrimary
-                                  : colors.textMuted,
-                            ),
+                          ],
                         ],
                       ),
                     ),

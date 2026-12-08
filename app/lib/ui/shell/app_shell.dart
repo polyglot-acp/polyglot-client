@@ -32,6 +32,7 @@ import '../../services/computer_use_service.dart';
 import '../../services/shell_assistant_service.dart';
 import '../../services/skills_registry.dart';
 import '../../services/web_chip_live_service.dart';
+import '../../services/web_chip_yaml_plugin.dart';
 import '../../services/workspace_service.dart';
 import '../../session/agent_state_event.dart';
 import '../../session/session_controller.dart';
@@ -78,6 +79,7 @@ final class AppShell extends StatefulWidget {
     this.inputHistory,
     this.browserService,
     this.webChipLiveService,
+    this.webChipYamlPluginManager,
     this.computerUseService,
     this.autoDetectOnInit = true,
     this.globalHotkeyBackend,
@@ -94,6 +96,7 @@ final class AppShell extends StatefulWidget {
   final ComposerHistoryService? inputHistory;
   final BuiltInBrowserService? browserService;
   final WebChipLiveService? webChipLiveService;
+  final WebChipYamlPluginManager? webChipYamlPluginManager;
   final ComputerUseService? computerUseService;
   final bool autoDetectOnInit;
   final GlobalHotkeyBackend? globalHotkeyBackend;
@@ -2058,6 +2061,7 @@ final class _AppShellState extends State<AppShell> {
         commandRegistry: widget.commandRegistry,
         browserService: widget.browserService,
         computerUseService: widget.computerUseService,
+        webChipYamlPluginManager: widget.webChipYamlPluginManager,
         quickPromptHealth: _quickPromptHealth,
         onOpenQuickPrompt: _toggleQuickPromptMode,
         onPreviewSkill: (skill) => _openFileLink(

@@ -10,6 +10,7 @@ import '../../../services/built_in_browser_service.dart';
 import '../../../services/web_chip_actions.dart';
 import '../../../services/web_chip_css_extractor.dart';
 import '../../../services/web_chip_live_service.dart';
+import '../../../services/web_chip_yaml_plugin.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/web_chip_brand_icons.dart';
@@ -644,30 +645,33 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
     }
   }
 
-  String? _effectivePluginId(Uri? uri) =>
-      widget.descriptor?.pluginId ??
+  String? _effectivePluginId(Uri? uri, WebChipDescriptor? descriptor) =>
+      descriptor?.basePresetId ??
+      descriptor?.pluginId ??
       (uri != null
           ? widget.settingsService.settings.resolveAliasedWebChipPresetId(uri)
           : null);
 
-  List<WebChipQuickAction> _resolveActions(Uri? uri) {
+  List<WebChipQuickAction> _resolveActions(
+    Uri? uri,
+    WebChipDescriptor? descriptor,
+  ) {
     final liveActions = _info?.actions;
-    final raw = (liveActions != null && liveActions.isNotEmpty)
-        ? liveActions
-        : (uri != null
-              ? WebChipSiteActionsRegistry.shared.resolve(
-                  uri,
-                  title: _info?.title ?? widget.descriptor?.label,
-                  presetId: _effectivePluginId(uri),
-                )
-              : const <WebChipQuickAction>[]);
+    final raw = uri != null
+        ? WebChipSiteActionsRegistry.shared.resolve(
+            uri,
+            title: _info?.title ?? descriptor?.label,
+            presetId: _effectivePluginId(uri, descriptor),
+            liveActions: liveActions,
+          )
+        : (liveActions ?? const <WebChipQuickAction>[]);
     return raw
         .where(
           (a) =>
               a.kind != WebChipActionKind.askAgent ||
               widget.onInsertIntoComposer != null,
         )
-        .take(3)
+        .take(5)
         .toList(growable: false);
   }
 
@@ -685,20 +689,25 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
     WebChipActionIcon.branch => Icons.fork_right_rounded,
     WebChipActionIcon.play => Icons.play_arrow_rounded,
     WebChipActionIcon.sparkle => Icons.auto_awesome_rounded,
+    WebChipActionIcon.link => Icons.link_rounded,
+    WebChipActionIcon.code => Icons.code_rounded,
+    WebChipActionIcon.star => Icons.star_outline_rounded,
+    WebChipActionIcon.bolt => Icons.bolt_rounded,
   };
 
   @override
   Widget build(BuildContext context) {
     final appColors = context.colors;
     final isDark = context.isDark;
-    final d = widget.descriptor;
-    final info = _info;
+    final registry = WebChipRegistryScope.of(context);
     final uri = Uri.tryParse(widget.url);
+    final d = (uri != null ? registry.resolve(uri) : null) ?? widget.descriptor;
+    final info = _info;
     final hasSession = uri != null && widget.browserService.hasSessionForUri(uri);
-    final siteActions = _resolveActions(uri);
+    final siteActions = _resolveActions(uri, d);
     final builtInEnabled = widget.settingsService.settings.builtInBrowserEnabled;
 
-    final effectivePluginId = _effectivePluginId(uri);
+    final effectivePluginId = _effectivePluginId(uri, d);
     final theme = WebChipSiteThemeRegistry.shared.resolve(
       uri: uri,
       isDark: isDark,
@@ -719,11 +728,19 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (hasTopBar) _buildAccentStrip(theme.accentColors, horizontal: true),
+        if (hasTopBar)
+          _buildAccentStrip(
+            theme.accentColors,
+            horizontal: true,
+            thickness: theme.accentThickness,
+          ),
         // Header strip (site chrome + identity + status pill + quiet utilities)
         Container(
           padding: const EdgeInsets.fromLTRB(13, 9.5, 8, 9),
-          color: theme.headerBg,
+          decoration: BoxDecoration(
+            color: theme.headerGradient == null ? theme.headerBg : null,
+            gradient: theme.headerGradient,
+          ),
           child: Row(
             children: [
               WebChipIcon(
@@ -810,7 +827,12 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
           alignment: Alignment.topLeft,
           clipBehavior: Clip.antiAlias,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 11),
+            padding: EdgeInsets.fromLTRB(
+              theme.bodyPaddingX,
+              theme.bodyPaddingY,
+              theme.bodyPaddingX,
+              (theme.bodyPaddingY - 1).clamp(6.0, 28.0),
+            ),
             child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
@@ -998,91 +1020,103 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
         ),
         Divider(height: 1, thickness: 1, color: theme.divider),
         // Calm single-row site-contextual hot-path bar
-        Container(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-          color: theme.footerBg,
-          child: Row(
-            children: [
-              _ActionChip(
-                label: 'Open',
-                tooltip: builtInEnabled
-                    ? 'Open in Polyglot Built-in Browser'
-                    : 'Open in system browser',
-                icon: builtInEnabled
-                    ? Icons.web_rounded
-                    : Icons.north_east_rounded,
-                primary: true,
-                theme: theme,
-                onTap: () => _openTargetUrl(widget.url),
-              ),
-              if (siteActions.isNotEmpty) ...[
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 7),
-                  child: Container(
-                    width: 1,
-                    height: 14,
-                    color: theme.divider,
+        if (!theme.hideOpenButton || siteActions.isNotEmpty)
+          Container(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            color: theme.footerBg,
+            child: Row(
+              children: [
+                if (!theme.hideOpenButton)
+                  _ActionChip(
+                    label: theme.openButtonLabel ?? 'Open',
+                    tooltip: builtInEnabled
+                        ? 'Open in Polyglot Built-in Browser'
+                        : 'Open in system browser',
+                    icon: theme.openButtonIcon != null
+                        ? _iconForAction(theme.openButtonIcon!)
+                        : (builtInEnabled
+                              ? Icons.web_rounded
+                              : Icons.north_east_rounded),
+                    primary: true,
+                    theme: theme,
+                    onTap: () => _openTargetUrl(widget.url),
                   ),
-                ),
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (var i = 0; i < siteActions.length; i++) ...[
-                          if (i > 0) const SizedBox(width: 6),
-                          Builder(
-                            builder: (_) {
-                              final action = siteActions[i];
-                              final isCopied = _copiedActionId == action.id;
-                              return _ActionChip(
-                                label: isCopied ? 'Copied' : action.label,
-                                tooltip: action.tooltip,
-                                icon: isCopied
-                                    ? PolyglotIcons.check
-                                    : _iconForAction(action.icon),
-                                theme: theme,
-                                accentTint: isCopied ? theme.statusOkFg : null,
-                                onTap: () => _runQuickAction(action),
-                              );
-                            },
-                          ),
+                if (siteActions.isNotEmpty) ...[
+                  if (!theme.hideOpenButton)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 7),
+                      child: Container(
+                        width: 1,
+                        height: 14,
+                        color: theme.divider,
+                      ),
+                    ),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          for (var i = 0; i < siteActions.length; i++) ...[
+                            if (i > 0) const SizedBox(width: 6),
+                            Builder(
+                              builder: (_) {
+                                final action = siteActions[i];
+                                final isCopied = _copiedActionId == action.id;
+                                return _ActionChip(
+                                  label: isCopied ? 'Copied' : action.label,
+                                  tooltip: action.tooltip,
+                                  icon: isCopied
+                                      ? PolyglotIcons.check
+                                      : _iconForAction(action.icon),
+                                  theme: theme,
+                                  action: action,
+                                  accentTint: isCopied
+                                      ? theme.statusOkFg
+                                      : null,
+                                  onTap: () => _runQuickAction(action),
+                                );
+                              },
+                            ),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
                   ),
-                ),
+                ],
               ],
-            ],
+            ),
           ),
-        ),
       ],
     );
 
-    // Strictly FLAT, shadowless container defined solely by crisp 1px borders.
+    // Strictly FLAT, shadowless container defined solely by crisp borders.
     return Container(
       key: const ValueKey<String>('web-chip-interactive-card'),
       decoration: BoxDecoration(
-        color: theme.surface,
+        color: theme.surfaceGradient == null ? theme.surface : null,
+        gradient: theme.surfaceGradient,
         borderRadius: BorderRadius.circular(theme.borderRadius),
-        border: Border.all(color: theme.border, width: 1),
+        border: theme.borderWidth > 0
+            ? Border.all(color: theme.border, width: theme.borderWidth)
+            : null,
       ),
       clipBehavior: Clip.antiAlias,
       child: hasLeftRail
           ? Stack(
               children: [
                 Padding(
-                  padding: const EdgeInsets.only(left: 3),
+                  padding: EdgeInsets.only(left: theme.accentThickness),
                   child: contentColumn,
                 ),
                 Positioned(
                   left: 0,
                   top: 0,
                   bottom: 0,
-                  width: 3,
+                  width: theme.accentThickness,
                   child: _buildAccentStrip(
                     theme.accentColors,
                     horizontal: false,
+                    thickness: theme.accentThickness,
                   ),
                 ),
               ],
@@ -1091,7 +1125,11 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
     );
   }
 
-  Widget _buildAccentStrip(List<Color> colors, {required bool horizontal}) {
+  Widget _buildAccentStrip(
+    List<Color> colors, {
+    required bool horizontal,
+    double thickness = 3,
+  }) {
     final decoration = colors.length == 1
         ? BoxDecoration(color: colors.first)
         : BoxDecoration(
@@ -1102,8 +1140,8 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
             ),
           );
     return Container(
-      height: horizontal ? 3 : null,
-      width: horizontal ? null : 3,
+      height: horizontal ? thickness : null,
+      width: horizontal ? null : thickness,
       decoration: decoration,
     );
   }
@@ -1603,6 +1641,7 @@ final class _ActionChip extends StatelessWidget {
     this.tooltip,
     this.primary = false,
     this.accentTint,
+    this.action,
   });
 
   final String label;
@@ -1612,34 +1651,146 @@ final class _ActionChip extends StatelessWidget {
   final String? tooltip;
   final bool primary;
   final Color? accentTint;
+  final WebChipQuickAction? action;
 
   @override
   Widget build(BuildContext context) {
-    final fg = primary ? theme.primaryFg : (accentTint ?? theme.secondaryFg);
+    final effectiveStyle = action?.buttonStyle ??
+        (primary ? WebChipButtonVisualStyle.primary : theme.buttonStyle);
+    final radius = action?.borderRadius ?? theme.buttonRadius;
+    final borderWidth = action?.borderWidth ?? theme.buttonBorderWidth;
+    final padX = theme.buttonPaddingX ?? (primary ? 10.0 : 8.0);
+    final padY = theme.buttonPaddingY ?? 4.5;
+
+    LinearGradient? bgGradient;
+    if (action?.gradientArgbs != null && action!.gradientArgbs!.length >= 2) {
+      bgGradient = buildWebChipLinearGradient(
+        WebChipYamlGradientSpec(
+          colorArgbs: action!.gradientArgbs!,
+          angleDeg: action!.gradientAngleDeg ?? 90,
+        ),
+      );
+    } else if (primary && theme.primaryButtonGradient != null) {
+      bgGradient = theme.primaryButtonGradient;
+    } else if (effectiveStyle == WebChipButtonVisualStyle.gradient &&
+        theme.primaryButtonGradient != null) {
+      bgGradient = theme.primaryButtonGradient;
+    }
+
+    Color? bgColor;
+    Color fgColor;
+    Color? borderColor;
+
+    if (bgGradient != null) {
+      bgColor = null;
+      final firstStop = bgGradient.colors.first.toARGB32();
+      fgColor = accentTint ??
+          (action?.textArgb != null
+              ? Color(action!.textArgb!)
+              : (primary
+                    ? theme.primaryFg
+                    : Color(
+                        WebChipYamlParser.readableForegroundFor(firstStop),
+                      )));
+      borderColor = action?.borderArgb != null
+          ? Color(action!.borderArgb!)
+          : (primary ? theme.primaryButtonBorder : null);
+    } else if (action?.backgroundArgb != null) {
+      bgColor = Color(action!.backgroundArgb!);
+      fgColor = accentTint ??
+          (action?.textArgb != null
+              ? Color(action!.textArgb!)
+              : Color(
+                  WebChipYamlParser.readableForegroundFor(
+                    action!.backgroundArgb!,
+                  ),
+                ));
+      borderColor = action?.borderArgb != null
+          ? Color(action!.borderArgb!)
+          : null;
+    } else {
+      switch (effectiveStyle) {
+        case WebChipButtonVisualStyle.primary:
+        case WebChipButtonVisualStyle.filled:
+          bgColor = theme.primaryBg;
+          fgColor = accentTint ??
+              (action?.textArgb != null
+                  ? Color(action!.textArgb!)
+                  : theme.primaryFg);
+          borderColor = action?.borderArgb != null
+              ? Color(action!.borderArgb!)
+              : theme.primaryButtonBorder;
+        case WebChipButtonVisualStyle.tonal:
+          bgColor = theme.primaryBg.withValues(alpha: 0.14);
+          fgColor = accentTint ??
+              (action?.textArgb != null
+                  ? Color(action!.textArgb!)
+                  : theme.primaryBg);
+          borderColor = action?.borderArgb != null
+              ? Color(action!.borderArgb!)
+              : theme.primaryBg.withValues(alpha: 0.25);
+        case WebChipButtonVisualStyle.outlined:
+          bgColor = Colors.transparent;
+          fgColor = accentTint ??
+              (action?.textArgb != null
+                  ? Color(action!.textArgb!)
+                  : theme.secondaryFg);
+          borderColor = action?.borderArgb != null
+              ? Color(action!.borderArgb!)
+              : theme.secondaryBorder;
+        case WebChipButtonVisualStyle.ghost:
+          bgColor = Colors.transparent;
+          fgColor = accentTint ??
+              (action?.textArgb != null
+                  ? Color(action!.textArgb!)
+                  : theme.secondaryFg);
+          borderColor = action?.borderArgb != null
+              ? Color(action!.borderArgb!)
+              : null;
+        case WebChipButtonVisualStyle.secondary:
+        case WebChipButtonVisualStyle.gradient:
+        case null:
+          bgColor = primary ? theme.primaryBg : theme.secondaryBg;
+          fgColor = accentTint ??
+              (action?.textArgb != null
+                  ? Color(action!.textArgb!)
+                  : (primary ? theme.primaryFg : theme.secondaryFg));
+          borderColor = action?.borderArgb != null
+              ? Color(action!.borderArgb!)
+              : (primary ? theme.primaryButtonBorder : theme.secondaryBorder);
+      }
+    }
+
+    final isStrongWeight =
+        primary ||
+        effectiveStyle == WebChipButtonVisualStyle.primary ||
+        effectiveStyle == WebChipButtonVisualStyle.filled ||
+        effectiveStyle == WebChipButtonVisualStyle.gradient;
+
     final chip = InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(theme.buttonRadius),
+      borderRadius: BorderRadius.circular(radius),
       child: Container(
-        padding: EdgeInsets.symmetric(
-          horizontal: primary ? 10 : 8,
-          vertical: 4.5,
-        ),
+        padding: EdgeInsets.symmetric(horizontal: padX, vertical: padY),
         decoration: BoxDecoration(
-          color: primary ? theme.primaryBg : theme.secondaryBg,
-          borderRadius: BorderRadius.circular(theme.buttonRadius),
-          border: primary ? null : Border.all(color: theme.secondaryBorder),
+          color: bgColor,
+          gradient: bgGradient,
+          borderRadius: BorderRadius.circular(radius),
+          border: (borderColor != null && borderWidth > 0)
+              ? Border.all(color: borderColor, width: borderWidth)
+              : null,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 12, color: fg),
+            Icon(icon, size: 12, color: fgColor),
             const SizedBox(width: 4.5),
             Text(
               label,
               style: PolyglotTypography.uiLabel(
-                fg,
+                fgColor,
                 size: 11,
-                weight: primary ? FontWeight.w600 : FontWeight.w500,
+                weight: isStrongWeight ? FontWeight.w600 : FontWeight.w500,
               ),
             ),
           ],

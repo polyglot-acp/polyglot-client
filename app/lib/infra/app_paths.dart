@@ -50,6 +50,11 @@ final class AppPaths {
   /// shell commands for terminal-style `↑` / `↓` recall across restarts.
   String get composerHistoryFilePath => p.join(appDataDir, 'input_history.json');
 
+  /// Directory storing user-authored hot-swappable YAML Web Chip plugins
+  /// (`*.yaml` / `*.yml`) that customize per-site colors, gradients, bounding,
+  /// and interactive card buttons.
+  String get webChipPluginsDirPath => p.join(appDataDir, 'web_chip_plugins');
+
   /// Ensures [appDataDir] exists on disk.
   Future<Directory> ensureAppDataDir() =>
       Directory(appDataDir).create(recursive: true);

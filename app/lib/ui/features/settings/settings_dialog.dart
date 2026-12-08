@@ -14,6 +14,7 @@ import '../../../services/built_in_browser_service.dart';
 import '../../../services/command_registry.dart';
 import '../../../services/computer_use_service.dart';
 import '../../../services/skills_registry.dart';
+import '../../../services/web_chip_yaml_plugin.dart';
 import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -60,6 +61,7 @@ final class SettingsDialog extends StatefulWidget {
     this.commandRegistry,
     this.browserService,
     this.computerUseService,
+    this.webChipYamlPluginManager,
     this.quickPromptHealth = QuickPromptHotkeyHealth.disabled,
     this.onOpenQuickPrompt,
     this.onPreviewSkill,
@@ -75,6 +77,7 @@ final class SettingsDialog extends StatefulWidget {
   final CommandRegistry? commandRegistry;
   final BuiltInBrowserService? browserService;
   final ComputerUseService? computerUseService;
+  final WebChipYamlPluginManager? webChipYamlPluginManager;
   final QuickPromptHotkeyHealth quickPromptHealth;
   final VoidCallback? onOpenQuickPrompt;
   final ValueChanged<PolyglotSkill>? onPreviewSkill;
@@ -91,6 +94,7 @@ final class SettingsDialog extends StatefulWidget {
     CommandRegistry? commandRegistry,
     BuiltInBrowserService? browserService,
     ComputerUseService? computerUseService,
+    WebChipYamlPluginManager? webChipYamlPluginManager,
     QuickPromptHotkeyHealth quickPromptHealth =
         QuickPromptHotkeyHealth.disabled,
     VoidCallback? onOpenQuickPrompt,
@@ -114,6 +118,7 @@ final class SettingsDialog extends StatefulWidget {
         commandRegistry: commandRegistry,
         browserService: browserService,
         computerUseService: computerUseService,
+        webChipYamlPluginManager: webChipYamlPluginManager,
         quickPromptHealth: quickPromptHealth,
         onOpenQuickPrompt: onOpenQuickPrompt,
         onPreviewSkill: onPreviewSkill,
@@ -194,7 +199,8 @@ final class _SettingsDialogState extends State<SettingsDialog> {
         oldWidget.agentRegistry != widget.agentRegistry ||
         oldWidget.skillsRegistry != widget.skillsRegistry ||
         oldWidget.browserService != widget.browserService ||
-        oldWidget.computerUseService != widget.computerUseService) {
+        oldWidget.computerUseService != widget.computerUseService ||
+        oldWidget.webChipYamlPluginManager != widget.webChipYamlPluginManager) {
       _rebuildMergedListenable();
     }
   }
@@ -207,6 +213,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
       ?widget.skillsRegistry,
       ?widget.browserService,
       ?widget.computerUseService,
+      ?widget.webChipYamlPluginManager,
     ]);
   }
 
@@ -627,6 +634,8 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                     : const SizedBox.shrink(),
                               SettingsTab.webChips => WebChipsSettingsTab(
                                 settingsService: widget.settingsService,
+                                yamlPluginManager:
+                                    widget.webChipYamlPluginManager,
                               ),
                               SettingsTab.browser =>
                                 widget.browserService != null

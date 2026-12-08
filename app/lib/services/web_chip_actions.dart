@@ -28,6 +28,22 @@ enum WebChipActionIcon {
   branch,
   play,
   sparkle,
+  link,
+  code,
+  star,
+  bolt,
+}
+
+/// Visual treatment for an interactive card action button (settable by YAML
+/// Web Chip plugins for both the card's default buttons and individual buttons).
+enum WebChipButtonVisualStyle {
+  primary,
+  secondary,
+  filled,
+  tonal,
+  outlined,
+  ghost,
+  gradient,
 }
 
 /// Site-contextual hot-path action rendered in the single-row footer of an
@@ -41,6 +57,14 @@ final class WebChipQuickAction {
     required this.icon,
     required this.payload,
     this.tooltip,
+    this.buttonStyle,
+    this.backgroundArgb,
+    this.gradientArgbs,
+    this.gradientAngleDeg,
+    this.textArgb,
+    this.borderArgb,
+    this.borderWidth,
+    this.borderRadius,
   });
 
   final String id;
@@ -52,6 +76,16 @@ final class WebChipQuickAction {
   /// composer prompt snippet for [askAgent].
   final String payload;
   final String? tooltip;
+
+  /// Optional per-button visual overrides authored in a YAML Web Chip plugin.
+  final WebChipButtonVisualStyle? buttonStyle;
+  final int? backgroundArgb;
+  final List<int>? gradientArgbs;
+  final double? gradientAngleDeg;
+  final int? textArgb;
+  final int? borderArgb;
+  final double? borderWidth;
+  final double? borderRadius;
 }
 
 /// Pluggable contract providing site-specific hot-path actions for a URI.
@@ -60,6 +94,11 @@ abstract base class WebChipSiteActionProvider {
 
   String get id;
   int get priority => 50;
+
+  /// When `true` and this provider returns non-empty actions for a URI, its
+  /// buttons are prepended before the underlying built-in site actions instead
+  /// of replacing them completely.
+  bool get mergeWithFallbackActions => false;
 
   /// Returns up to 3 concise contextual hot-path actions for [uri], or `null`
   /// if this provider does not handle [uri].
@@ -120,6 +159,14 @@ final class WebChipSiteActionsRegistry {
     _sort();
   }
 
+  void unregister(String id) {
+    _providers.removeWhere((p) => p.id == id);
+  }
+
+  void unregisterWhere(bool Function(WebChipSiteActionProvider) test) {
+    _providers.removeWhere(test);
+  }
+
   void _sort() {
     _providers.sort((a, b) {
       final byPrio = b.priority.compareTo(a.priority);
@@ -127,19 +174,67 @@ final class WebChipSiteActionsRegistry {
     });
   }
 
-  /// Resolves up to 3 concise contextual hot-path actions for [uri].
+  /// Resolves contextual hot-path actions for [uri].
   ///
-  /// When [presetId] matches a registered site action provider (e.g. from a
-  /// user-configured self-hosted GitLab/GitHub/Jira host alias), that provider
-  /// is tried first with `forceMatch: true`.
+  /// - High-priority YAML plugin providers (`id` starting with `yaml:`) run
+  ///   first. When a plugin sets `mergeWithFallbackActions == true`, its custom
+  ///   buttons are prepended before the matched built-in/live actions (up to 5).
+  ///   Otherwise, its custom buttons replace the defaults cleanly (up to 6).
+  /// - When [presetId] matches a registered site action provider (e.g. from a
+  ///   user-configured self-hosted GitLab/GitHub/Jira host alias), that provider
+  ///   is tried before built-in domain matchers.
   List<WebChipQuickAction> resolve(
     Uri uri, {
     String? title,
     String? presetId,
+    List<WebChipQuickAction>? liveActions,
   }) {
     final normalizedPreset = presetId?.trim().toLowerCase();
+
+    // 1. Check high-priority YAML action providers first so user plugins can
+    //    either augment or completely override both built-in and live actions.
+    for (final provider in _providers) {
+      if (!provider.id.startsWith('yaml:')) continue;
+      final yamlMatched = provider.actionsFor(uri, title: title);
+      if (yamlMatched == null || yamlMatched.isEmpty) continue;
+      if (!provider.mergeWithFallbackActions) {
+        return List<WebChipQuickAction>.unmodifiable(yamlMatched.take(6));
+      }
+      final fallback = (liveActions != null && liveActions.isNotEmpty)
+          ? liveActions
+          : _resolveBuiltIn(
+              uri,
+              title: title,
+              normalizedPreset: normalizedPreset,
+            );
+      final seen = <String>{for (final a in yamlMatched) a.id};
+      final merged = <WebChipQuickAction>[
+        ...yamlMatched,
+        for (final a in fallback)
+          if (seen.add(a.id)) a,
+      ];
+      return List<WebChipQuickAction>.unmodifiable(merged.take(5));
+    }
+
+    if (liveActions != null && liveActions.isNotEmpty) {
+      return List<WebChipQuickAction>.unmodifiable(liveActions.take(3));
+    }
+
+    return _resolveBuiltIn(
+      uri,
+      title: title,
+      normalizedPreset: normalizedPreset,
+    );
+  }
+
+  List<WebChipQuickAction> _resolveBuiltIn(
+    Uri uri, {
+    String? title,
+    String? normalizedPreset,
+  }) {
     if (normalizedPreset != null && normalizedPreset.isNotEmpty) {
       for (final provider in _providers) {
+        if (provider.id.startsWith('yaml:')) continue;
         if (provider.id == normalizedPreset) {
           final matched = provider.actionsForAliased(uri, title: title);
           if (matched != null && matched.isNotEmpty) {
@@ -150,6 +245,7 @@ final class WebChipSiteActionsRegistry {
       }
     }
     for (final provider in _providers) {
+      if (provider.id.startsWith('yaml:')) continue;
       final matched = provider.actionsFor(uri, title: title);
       if (matched != null && matched.isNotEmpty) {
         return List<WebChipQuickAction>.unmodifiable(matched.take(3));

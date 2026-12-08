@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../services/app_settings.dart';
+import '../../services/web_chip_yaml_plugin.dart';
 import '../features/markdown/markdown_perf_cache.dart';
 
 /// Semantic category grouping website chip preset plugins in Settings & docs.
@@ -32,6 +33,9 @@ final class WebChipDescriptor {
     this.kindBadge,
     this.brandIconId,
     this.tooltipSubtitle,
+    this.inlineStyle,
+    this.yamlPluginId,
+    this.basePresetId,
   });
 
   /// ID of the plugin that produced this descriptor.
@@ -60,6 +64,16 @@ final class WebChipDescriptor {
 
   /// Optional enriched tooltip header line displayed above the full URL.
   final String? tooltipSubtitle;
+
+  /// Optional inline chip visual style authored in a hot-swappable YAML plugin.
+  final WebChipYamlChipStyle? inlineStyle;
+
+  /// Non-null when produced by a hot-swappable [WebChipYamlPlugin].
+  final String? yamlPluginId;
+
+  /// Optional underlying built-in preset ID inherited by a YAML plugin (e.g.
+  /// `github` or `linear`) so card themes and live actions stay intact.
+  final String? basePresetId;
 
   String get effectiveCompactBadge =>
       (compactBadge != null && compactBadge!.trim().isNotEmpty)
@@ -140,6 +154,8 @@ final class WebChipPresetRegistry extends ChangeNotifier {
   final List<WebChipPresetPlugin> _externalPlugins = <WebChipPresetPlugin>[];
   final List<CustomRuleWebChipPlugin> _customRulePlugins =
       <CustomRuleWebChipPlugin>[];
+  final List<WebChipYamlPresetPlugin> _yamlPlugins =
+      <WebChipYamlPresetPlugin>[];
   final Set<String> _disabledPluginIds;
 
   bool _presetsEnabled = true;
@@ -179,12 +195,14 @@ final class WebChipPresetRegistry extends ChangeNotifier {
         ..._externalPlugins,
       ]);
 
-  /// All registered plugins (custom rules + extensions + built-ins), sorted by
-  /// descending priority (memoized until plugin registration/settings mutate).
+  /// All registered plugins (YAML + custom rules + extensions + built-ins),
+  /// sorted by descending priority (memoized until plugin registration or
+  /// settings mutate).
   List<WebChipPresetPlugin> get allPlugins {
     final cached = _sortedPluginsCache;
     if (cached != null) return cached;
     final combined = <WebChipPresetPlugin>[
+      ..._yamlPlugins,
       ..._customRulePlugins,
       ..._externalPlugins,
       ..._builtInPlugins,
@@ -193,6 +211,39 @@ final class WebChipPresetRegistry extends ChangeNotifier {
     return _sortedPluginsCache = List<WebChipPresetPlugin>.unmodifiable(
       combined,
     );
+  }
+
+  /// Active hot-swappable YAML preset plugins currently registered.
+  List<WebChipYamlPresetPlugin> get yamlPlugins =>
+      List<WebChipYamlPresetPlugin>.unmodifiable(_yamlPlugins);
+
+  /// Hot-swaps all registered YAML plugins in one atomic update, invalidating
+  /// the resolution cache and incrementing [revision] so open transcripts and
+  /// Settings previews repaint immediately without restart.
+  void syncYamlPlugins(List<WebChipYamlPlugin> plugins) {
+    final active = plugins.where((p) => p.isActive).toList(growable: false);
+    _yamlPlugins
+      ..clear()
+      ..addAll(
+        active.map(
+          (plugin) => WebChipYamlPresetPlugin(
+            plugin,
+            resolveBasePreset: _findTargetPresetPlugin,
+            resolveBuiltInFallback: _resolveBuiltInDescriptorForYaml,
+          ),
+        ),
+      );
+    _invalidateCaches();
+    notifyListeners();
+  }
+
+  WebChipDescriptor? _resolveBuiltInDescriptorForYaml(Uri uri) {
+    for (final plugin in _builtInPlugins) {
+      if (_disabledPluginIds.contains(plugin.id)) continue;
+      final candidate = plugin.match(uri);
+      if (candidate != null) return candidate;
+    }
+    return null;
   }
 
   List<WebChipPresetPlugin> get _enabledSortedPlugins {
@@ -407,6 +458,136 @@ final class WebChipRegistryScope
         .getElementForInheritedWidgetOfExactType<WebChipRegistryScope>();
     final widget = element?.widget as WebChipRegistryScope?;
     return widget?.notifier ?? WebChipPresetRegistry.shared;
+  }
+}
+
+// ============================================================================
+// Hot-Swappable YAML Web Chip Plugin Adapter
+// ============================================================================
+
+/// Adapts a user-authored [WebChipYamlPlugin] into a high-priority
+/// [WebChipPresetPlugin].
+///
+/// When `extends` is not `'none'` and `chip.labelTemplate` is omitted, base
+/// semantic formatting (e.g. GitHub `owner/repo#42` + `PR` badge + brand icon)
+/// is preserved automatically while layering the YAML plugin's colors,
+/// gradients, bounding, badges, and overrides on top.
+final class WebChipYamlPresetPlugin extends WebChipPresetPlugin {
+  WebChipYamlPresetPlugin(
+    this.plugin, {
+    this.resolveBasePreset,
+    this.resolveBuiltInFallback,
+  });
+
+  final WebChipYamlPlugin plugin;
+  final WebChipPresetPlugin? Function(String id)? resolveBasePreset;
+  final WebChipDescriptor? Function(Uri uri)? resolveBuiltInFallback;
+
+  @override
+  String get id => plugin.registryId;
+
+  @override
+  String get displayName => plugin.name;
+
+  @override
+  String get description => plugin.description.isNotEmpty
+      ? plugin.description
+      : plugin.match.domains.join(', ');
+
+  @override
+  WebChipCategory get category => WebChipCategory.custom;
+
+  @override
+  int get priority => plugin.priority;
+
+  @override
+  String? get brandIconId => plugin.chip.icon;
+
+  @override
+  List<String> get sampleDomains => plugin.match.domains;
+
+  @override
+  bool get isCustom => true;
+
+  @override
+  WebChipDescriptor? match(Uri uri) {
+    if (!plugin.isActive) return null;
+    final matched = plugin.match.matchUri(uri);
+    if (matched == null) return null;
+
+    final chip = plugin.chip;
+    final rawExtends = plugin.extendsPreset?.trim().toLowerCase();
+    WebChipDescriptor? base;
+    if (rawExtends != 'none') {
+      if (rawExtends != null && rawExtends.isNotEmpty) {
+        final target = resolveBasePreset?.call(rawExtends);
+        base =
+            target?.match(uri) ??
+            target?.matchAliased(uri, customSiteName: chip.siteName);
+      } else {
+        base = resolveBuiltInFallback?.call(uri);
+      }
+    }
+
+    final host = _normalizeHost(uri.host);
+    final segs = _nonEmptySegments(uri);
+    final slug = segs.isNotEmpty ? _humanizeSlug(segs.last) : host;
+    final siteName = chip.siteName ?? base?.siteName ?? plugin.name;
+
+    final String label;
+    if (chip.labelTemplate != null && chip.labelTemplate!.isNotEmpty) {
+      final expanded = WebChipYamlPlugin.expandTemplate(
+        chip.labelTemplate!,
+        uri,
+        siteName: siteName,
+        title: base?.label,
+        pathMatch: matched.pathMatch,
+        urlMatch: matched.urlMatch,
+      );
+      label = expanded.isNotEmpty
+          ? _truncate(expanded, 56)
+          : (base?.label ?? '$siteName · $slug');
+    } else if (base != null) {
+      label = base.label;
+    } else if (segs.isNotEmpty) {
+      label = _truncate('$siteName · $slug', 56);
+    } else {
+      label = _truncate(siteName, 56);
+    }
+
+    final String? kindBadge;
+    if (chip.showBadge == false) {
+      kindBadge = null;
+    } else if (chip.badge != null) {
+      kindBadge = chip.badge!.isEmpty ? null : chip.badge;
+    } else {
+      kindBadge = base?.kindBadge;
+    }
+
+    final compactBadge = chip.compactBadge ??
+        base?.compactBadge ??
+        (kindBadge != null ? '$siteName $kindBadge' : siteName);
+
+    final brandIconId = chip.icon ?? base?.brandIconId ?? 'custom';
+    final tooltipSubtitle =
+        chip.tooltip ??
+        base?.tooltipSubtitle ??
+        'YAML plugin · ${plugin.name}';
+
+    return WebChipDescriptor(
+      pluginId: id,
+      siteName: siteName,
+      label: label,
+      compactBadge: compactBadge,
+      kindBadge: kindBadge,
+      category: base?.category ?? WebChipCategory.custom,
+      brandIconId: brandIconId,
+      tooltipSubtitle: tooltipSubtitle,
+      inlineStyle: chip,
+      yamlPluginId: plugin.id,
+      basePresetId: base?.pluginId ??
+          (rawExtends != null && rawExtends != 'none' ? rawExtends : null),
+    );
   }
 }
 
