@@ -79,6 +79,9 @@ final class _ProjectWorktreesDialogState extends State<ProjectWorktreesDialog> {
     super.initState();
     widget.workspaceService.addListener(_onWorkspaceServiceChanged);
     _queryCtrl.addListener(_onQueryChanged);
+    if (widget.project.isGitRepo) {
+      unawaited(_refreshWorktrees());
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _queryFocus.requestFocus();
     });

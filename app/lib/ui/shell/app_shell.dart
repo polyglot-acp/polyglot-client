@@ -38,6 +38,7 @@ import '../../session/transcript_models.dart';
 import '../design/glow_layer.dart';
 import '../design/polyglot_theme.dart';
 import '../design/shortcut_key_bridge.dart';
+import '../features/composer/composer_overlays.dart';
 import '../features/composer/markdown_text_controller.dart';
 import '../features/empty/empty_state_view.dart';
 import '../features/palette/command_palette.dart';
@@ -186,7 +187,55 @@ final class _AppShellState extends State<AppShell> {
   String? _draftModelId;
   String? _draftThoughtLevel;
   String? _draftModeId;
+  final ComposerAttachmentInbox _composerAttachmentInbox =
+      ComposerAttachmentInbox();
+  int _sessionRefCounter = 0;
   late Listenable _shellListenable;
+
+  List<SessionReferenceOption> _buildAvailableSessionReferences({
+    String? excludeSessionId,
+  }) {
+    final result = <SessionReferenceOption>[];
+    for (final c in widget.sessionManager.sessions) {
+      final st = c.state;
+      if (excludeSessionId != null && st.id == excludeSessionId) continue;
+      final owner = st.hasWorkspace
+          ? widget.workspaceService.resolveProjectForWorkspace(st.workspacePath)
+          : null;
+      final wsInfo = st.hasWorkspace
+          ? widget.workspaceService.resolveWorkspaceInfo(st.workspacePath)
+          : null;
+      result.add(
+        SessionReferenceOption(
+          id: st.id,
+          title: st.displayTitle,
+          projectName: owner?.displayName,
+          workspacePath: st.hasWorkspace ? st.workspacePath : null,
+          worktreeBranch: wsInfo?.branch,
+          agentId: st.agentProfileId,
+        ),
+      );
+    }
+    return List<SessionReferenceOption>.unmodifiable(result);
+  }
+
+  void _referenceSessionInActiveComposer(String sessionId) {
+    final target = widget.sessionManager.sessionById(sessionId);
+    if (target == null) return;
+    final st = target.state;
+    final owner = st.hasWorkspace
+        ? widget.workspaceService.resolveProjectForWorkspace(st.workspacePath)
+        : null;
+    _composerAttachmentInbox.enqueue(
+      ComposerAttachment.session(
+        id: 'sessref-${DateTime.now().microsecondsSinceEpoch}-${++_sessionRefCounter}',
+        sessionId: st.id,
+        title: st.displayTitle,
+        projectName: owner?.displayName,
+        workspacePath: st.hasWorkspace ? st.workspacePath : null,
+      ),
+    );
+  }
 
   void _rebuildShellListenable() {
     _shellListenable = Listenable.merge([
@@ -448,6 +497,7 @@ final class _AppShellState extends State<AppShell> {
       }
     }
     widget.sessionManager.removeListener(_onSessionManagerChanged);
+    _composerAttachmentInbox.dispose();
     widget.workspaceService.removeListener(_onSkillsTriggerChanged);
     widget.settingsService.removeListener(_onSettingsChanged);
     widget.browserService?.registerDockedHost(null);
@@ -1359,6 +1409,17 @@ final class _AppShellState extends State<AppShell> {
         lower.startsWith('data:image/') ||
         PolyglotImageCodec.isSvgSource(normalized);
 
+    if (!isRemoteOrData) {
+      final resolvedLocal = DesktopWindow.resolveLocalPath(
+        normalized,
+        workspacePath: ws,
+      );
+      if (FileSystemEntity.isDirectorySync(resolvedLocal)) {
+        unawaited(DesktopWindow.openInDefaultApp(resolvedLocal));
+        return;
+      }
+    }
+
     if (!settings.openFileLinksInPreview &&
         !isRemoteOrData &&
         !isImageTarget) {
@@ -1874,6 +1935,33 @@ final class _AppShellState extends State<AppShell> {
     );
   }
 
+  Future<void> _runShellFromEmptyState(
+    String command, {
+    required bool sharedWithAgent,
+  }) async {
+    final ws = widget.workspaceService.activeWorkspacePath ?? '';
+    final adapter =
+        widget.agentRegistry.adapterById(_effectiveDraftAgentId) ??
+        widget.agentRegistry.defaultAdapter;
+    final settings = widget.settingsService.settings;
+    final override = settings.executableOverrideFor(adapter.id);
+    final controller = widget.sessionManager.createSession(
+      profile: adapter.profile,
+      workspacePath: ws,
+      executableOverride: override,
+      autoCancelPermissions: false,
+      preferredModelId: _draftModelId ?? settings.preferredModelId,
+      preferredThoughtLevel:
+          _draftThoughtLevel ?? settings.preferredThoughtLevel,
+      preferredModeId: _draftModeId ?? settings.preferredModeId,
+      onPermissionRequested: _handlePermissionNotification,
+    );
+    await controller.runLocalShellCommand(
+      command,
+      sharedWithAgent: sharedWithAgent,
+    );
+  }
+
   Future<void> _openForkReview(SessionController session) async {
     if (_paletteOpen) {
       setState(() => _paletteOpen = false);
@@ -2069,9 +2157,11 @@ final class _AppShellState extends State<AppShell> {
 
         return CallbackShortcuts(
           bindings: _buildShortcuts(),
-          child: Focus(
+          child: FocusScope(
             autofocus: true,
-            child: Scaffold(
+            child: Focus(
+              autofocus: true,
+              child: Scaffold(
               backgroundColor: colors.bgCanvas,
               body: PolyglotWindowScope(
                 isWindowFocused: _isWindowFocused,
@@ -2192,6 +2282,14 @@ final class _AppShellState extends State<AppShell> {
                                           attachments,
                                         ),
                                       ),
+                                  onRunShellCommand:
+                                      (cmd, {required sharedWithAgent}) =>
+                                          unawaited(
+                                            _runShellFromEmptyState(
+                                              cmd,
+                                              sharedWithAgent: sharedWithAgent,
+                                            ),
+                                          ),
                                   onOpenSettings: _openSettings,
                                   onOpenAgentsSettings: () => _openSettings(
                                     initialTab: SettingsTab.agents,
@@ -2199,6 +2297,14 @@ final class _AppShellState extends State<AppShell> {
                                   onAddCustomAgent: () =>
                                       unawaited(_openAddCustomAgent()),
                                   hubSkills: _skillsRegistry.skills,
+                                  availableSessions:
+                                      _buildAvailableSessionReferences(),
+                                  existingSessionIds: {
+                                    for (final s
+                                        in widget.sessionManager.sessions)
+                                      s.state.id,
+                                  },
+                                  attachmentInbox: _composerAttachmentInbox,
                                   droppedFilesStream: _dropBridge.droppedPaths,
                                   onUniversalCommand: (actionId, args) =>
                                       _handleUniversalSlashCommand(
@@ -2267,6 +2373,19 @@ final class _AppShellState extends State<AppShell> {
                                   busySubmitBehavior:
                                       settings.busySubmitBehavior,
                                   skillsRegistry: _skillsRegistry,
+                                  availableSessions:
+                                      _buildAvailableSessionReferences(
+                                        excludeSessionId:
+                                            activeSession.state.id,
+                                      ),
+                                  existingSessionIds: {
+                                    for (final s
+                                        in widget.sessionManager.sessions)
+                                      s.state.id,
+                                  },
+                                  attachmentInbox: _composerAttachmentInbox,
+                                  onOpenSession: (id) =>
+                                      widget.sessionManager.selectSession(id),
                                   droppedFilesStream: _dropBridge.droppedPaths,
                                   onUniversalCommand: (actionId, args) =>
                                       _handleUniversalSlashCommand(
@@ -2290,6 +2409,7 @@ final class _AppShellState extends State<AppShell> {
                           elevatedOverlay: floatPanels,
                           onAddProjectFolder: () =>
                               unawaited(_openAddProjectFolderDialog()),
+                          onReferenceSession: _referenceSessionInActiveComposer,
                           onNewSessionInFolder: (folderPath) => unawaited(
                             _startNewSessionInFolder(
                               folderPath,
@@ -2565,6 +2685,7 @@ final class _AppShellState extends State<AppShell> {
                   ],
                 ),
               ),
+            ),
             ),
           ),
         );

@@ -75,12 +75,14 @@ final class SessionController extends ChangeNotifier {
     this.shouldAttachLocalApiMcp,
     this.shouldPersistQueue,
     this.defaultSkillsRegistry,
+    ProcessRunner? processRunner,
     AgentCapabilityProfile? cachedCapabilities,
     String? initialTitle,
     String? parentSessionId,
     DateTime Function()? clock,
   }) : _profile = profile,
        _preferredModeId = preferredModeId,
+       _processRunner = processRunner ?? IoProcessRunner(),
        _clock = clock ?? DateTime.now,
        _state = SessionSnapshot(
          id: id,
@@ -119,10 +121,12 @@ final class SessionController extends ChangeNotifier {
     this.shouldAttachLocalApiMcp,
     this.shouldPersistQueue,
     this.defaultSkillsRegistry,
+    ProcessRunner? processRunner,
     DateTime Function()? clock,
   }) : _preferredModelId = snapshot.currentModelId,
        _preferredThoughtLevel = snapshot.thoughtLevelConfigOption?.currentValue,
        _preferredModeId = snapshot.currentModeId,
+       _processRunner = processRunner ?? IoProcessRunner(),
        _clock = clock ?? DateTime.now,
        _state = snapshot.copyWith(
          isColdRestored: true,
@@ -164,6 +168,7 @@ final class SessionController extends ChangeNotifier {
   final SkillsRegistry? defaultSkillsRegistry;
   final AgentStateEventBus _eventBus;
   final AgentConnectionFactory _connectAgent;
+  final ProcessRunner _processRunner;
   final DateTime Function() _clock;
 
   SessionSnapshot _state;
@@ -199,6 +204,25 @@ final class SessionController extends ChangeNotifier {
   /// Optional structured handoff context prepended on the very next prompt
   /// (populated after in-thread provider relay or Tier-3 cold restart fallback).
   String? _pendingHandoffContext;
+
+  /// Completed `!cmd` local shell entries buffered to be injected automatically
+  /// on the very next outgoing prompt (`!!cmd` entries never enter this list).
+  final List<LocalShellEntry> _pendingShellContextEntries = <LocalShellEntry>[];
+  final Map<String, ManagedProcess> _runningShellProcesses =
+      <String, ManagedProcess>{};
+  final Set<String> _cancelledShellEntryIds = <String>{};
+
+  /// Number of completed `!cmd` shell executions queued for the next prompt.
+  int get pendingShellContextCount => _pendingShellContextEntries.length;
+
+  /// Requests termination of an in-flight inline `!cmd` / `!!cmd` process.
+  bool cancelLocalShellCommand(String entryId) {
+    final proc = _runningShellProcesses[entryId];
+    if (proc == null) return false;
+    _cancelledShellEntryIds.add(entryId);
+    proc.kill();
+    return true;
+  }
 
   /// Active ACP agent profile for this session.
   AgentProfile get profile => _profile;
@@ -1424,6 +1448,23 @@ final class SessionController extends ChangeNotifier {
     final handoff = _pendingHandoffContext;
     _pendingHandoffContext = null;
 
+    final pendingShells = List<LocalShellEntry>.of(_pendingShellContextEntries);
+    _pendingShellContextEntries.clear();
+    if (pendingShells.isNotEmpty) {
+      final deliveredIds = pendingShells.map((e) => e.id).toSet();
+      _state = _state.copyWith(
+        entries: List<TranscriptEntry>.unmodifiable(
+          _state.entries.map(
+            (e) => e is LocalShellEntry && deliveredIds.contains(e.id)
+                ? e.copyWith(contextDelivered: true)
+                : e,
+          ),
+        ),
+      );
+      notifyListeners();
+      _persistNow();
+    }
+
     final promptBody = StringBuffer();
     if (effectiveSystemPrefix != null &&
         effectiveSystemPrefix.trim().isNotEmpty) {
@@ -1434,6 +1475,14 @@ final class SessionController extends ChangeNotifier {
       promptBody.writeln(
         '<polyglot_handoff_context>\n$handoff\n</polyglot_handoff_context>',
       );
+      promptBody.writeln();
+    }
+    if (pendingShells.isNotEmpty) {
+      promptBody.writeln('<polyglot_local_shell_context>');
+      for (final sh in pendingShells) {
+        promptBody.writeln(sh.formatForAgentContext());
+      }
+      promptBody.writeln('</polyglot_local_shell_context>');
       promptBody.writeln();
     }
     promptBody.write(wireText);
@@ -1475,9 +1524,22 @@ final class SessionController extends ChangeNotifier {
     } catch (error) {
       if (_disposed || myGeneration != _turnGeneration) return;
       _activeTurnStartedAt = null;
-      // Preserve unsent handoff context if the turn failed before completion.
+      // Preserve unsent handoff & shell context if the turn failed before completion.
       if (handoff != null && handoff.isNotEmpty && _pendingHandoffContext == null) {
         _pendingHandoffContext = handoff;
+      }
+      if (pendingShells.isNotEmpty) {
+        _pendingShellContextEntries.insertAll(0, pendingShells);
+        final restoredIds = pendingShells.map((e) => e.id).toSet();
+        _state = _state.copyWith(
+          entries: List<TranscriptEntry>.unmodifiable(
+            _state.entries.map(
+              (e) => e is LocalShellEntry && restoredIds.contains(e.id)
+                  ? e.copyWith(contextDelivered: false)
+                  : e,
+            ),
+          ),
+        );
       }
       // If unexpected-exit crash recovery is already running or replaced the
       // dead connection, don't overwrite the recovery state with a stale error.
@@ -1651,6 +1713,245 @@ final class SessionController extends ChangeNotifier {
       attachments: target.attachments,
       skillsRegistry: skillsRegistry ?? defaultSkillsRegistry,
     );
+  }
+
+  /// Runs a local shell command directly from the composer (`!cmd` or `!!cmd`)
+  /// without triggering an immediate ACP agent turn.
+  ///
+  /// When [sharedWithAgent] is `true` (`!cmd`), the command and its output are
+  /// buffered into [_pendingShellContextEntries] and automatically injected
+  /// into the very next outgoing prompt. When `false` (`!!cmd`), execution is
+  /// strictly local/private and never enters agent context.
+  Future<LocalShellEntry?> runLocalShellCommand(
+    String rawCommand, {
+    required bool sharedWithAgent,
+    Duration timeout = const Duration(seconds: 60),
+  }) async {
+    final command = rawCommand.trim();
+    if (command.isEmpty || _disposed) return null;
+
+    ensureEntriesLoaded();
+    final startedAt = _clock();
+    final rawWorkspace = _state.workspacePath.trim();
+    final cwd =
+        (rawWorkspace.isNotEmpty && Directory(rawWorkspace).existsSync())
+        ? rawWorkspace
+        : (Platform.environment['HOME'] ??
+              Platform.environment['USERPROFILE'] ??
+              Directory.current.path);
+
+    final entryId = _nextEntryId();
+    final runningEntry = LocalShellEntry(
+      id: entryId,
+      timestamp: startedAt,
+      command: command,
+      workingDirectory: cwd,
+      isRunning: true,
+      sharedWithAgent: sharedWithAgent,
+    );
+
+    final nextTitle =
+        (_state.title == null || _state.title!.trim().isEmpty)
+        ? (command.length > 48 ? '${command.substring(0, 48)}…' : command)
+        : null;
+    _state = _state.copyWith(
+      title: nextTitle,
+      entries: List<TranscriptEntry>.unmodifiable([
+        ..._state.entries,
+        runningEntry,
+      ]),
+      updatedAt: startedAt,
+    );
+    notifyListeners();
+    _persistNow();
+
+    final String executable;
+    final List<String> args;
+    if (Platform.isWindows) {
+      executable = Platform.environment['COMSPEC'] ?? 'cmd.exe';
+      args = <String>['/c', command];
+    } else {
+      final envShell = Platform.environment['SHELL']?.trim();
+      executable = (envShell != null && envShell.isNotEmpty)
+          ? envShell
+          : '/bin/sh';
+      args = <String>['-c', command];
+    }
+
+    const nonInteractiveEnv = <String, String>{
+      'PAGER': 'cat',
+      'GIT_PAGER': 'cat',
+      'GIT_TERMINAL_PROMPT': '0',
+      'DEBIAN_FRONTEND': 'noninteractive',
+    };
+
+    String out = '';
+    String err = '';
+    int exitCode = -1;
+    var timedOut = false;
+
+    try {
+      final proc = await _processRunner.start(
+        executable,
+        args,
+        workingDirectory: cwd,
+        environment: nonInteractiveEnv,
+      );
+      _runningShellProcesses[entryId] = proc;
+      // Close stdin immediately (EOF) so interactive REPLs / stdin readers
+      // (`python3`, `node`, `cat`, `read`) exit cleanly instead of hanging.
+      unawaited(proc.stdin.close().catchError((_) {}));
+
+      final outBuf = StringBuffer();
+      final errBuf = StringBuffer();
+      Timer? streamFlushTimer;
+
+      void flushLiveOutput() {
+        streamFlushTimer?.cancel();
+        streamFlushTimer = null;
+        if (_disposed) return;
+        _state = _state.copyWith(
+          entries: List<TranscriptEntry>.unmodifiable(
+            _state.entries.map(
+              (e) => e is LocalShellEntry && e.id == entryId
+                  ? e.copyWith(
+                      stdout: outBuf.toString(),
+                      stderr: errBuf.toString(),
+                    )
+                  : e,
+            ),
+          ),
+        );
+        notifyListeners();
+      }
+
+      void scheduleLiveFlush() {
+        streamFlushTimer ??= Timer(
+          const Duration(milliseconds: 50),
+          flushLiveOutput,
+        );
+      }
+
+      final outDone = Completer<void>();
+      final errDone = Completer<void>();
+      final outSub = proc.stdout
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .listen(
+            (chunk) {
+              outBuf.write(chunk);
+              scheduleLiveFlush();
+            },
+            onDone: () {
+              if (!outDone.isCompleted) outDone.complete();
+            },
+            onError: (_) {
+              if (!outDone.isCompleted) outDone.complete();
+            },
+          );
+      final errSub = proc.stderr
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .listen(
+            (chunk) {
+              errBuf.write(chunk);
+              scheduleLiveFlush();
+            },
+            onDone: () {
+              if (!errDone.isCompleted) errDone.complete();
+            },
+            onError: (_) {
+              if (!errDone.isCompleted) errDone.complete();
+            },
+          );
+
+      try {
+        exitCode = await proc.exitCode.timeout(
+          timeout,
+          onTimeout: () {
+            timedOut = true;
+            proc.kill();
+            return -1;
+          },
+        );
+      } finally {
+        streamFlushTimer?.cancel();
+        _runningShellProcesses.remove(entryId);
+      }
+
+      final wasCancelled = _cancelledShellEntryIds.remove(entryId);
+      if (wasCancelled || timedOut) {
+        unawaited(outSub.cancel());
+        unawaited(errSub.cancel());
+      } else {
+        await Future.wait(<Future<void>>[
+          outDone.future.timeout(
+            const Duration(milliseconds: 300),
+            onTimeout: () {},
+          ),
+          errDone.future.timeout(
+            const Duration(milliseconds: 300),
+            onTimeout: () {},
+          ),
+        ]);
+        await outSub.cancel();
+        await errSub.cancel();
+      }
+
+      out = outBuf.toString();
+      err = errBuf.toString();
+      if (timedOut) {
+        final note = '[Timed out after ${timeout.inSeconds}s]';
+        err = err.trim().isEmpty ? note : '${err.trimRight()}\n$note';
+      } else if (wasCancelled) {
+        const note = '[Stopped by user]';
+        err = err.trim().isEmpty ? note : '${err.trimRight()}\n$note';
+      }
+    } on UnimplementedError {
+      // Fallback for test doubles that only implement ProcessRunner.run.
+      try {
+        final result = await _processRunner.run(
+          executable,
+          args,
+          workingDirectory: cwd,
+          environment: nonInteractiveEnv,
+          timeout: timeout,
+        );
+        out = result.stdout;
+        err = result.stderr;
+        exitCode = result.exitCode;
+      } catch (e) {
+        err = e.toString();
+        exitCode = -1;
+      }
+    } catch (e) {
+      _runningShellProcesses.remove(entryId);
+      _cancelledShellEntryIds.remove(entryId);
+      err = e.toString();
+      exitCode = -1;
+    }
+
+    if (_disposed) return null;
+    final finishedAt = _clock();
+    final elapsedMs = finishedAt.difference(startedAt).inMilliseconds;
+    final completedEntry = runningEntry.copyWith(
+      stdout: out,
+      stderr: err,
+      exitCode: exitCode,
+      isRunning: false,
+      durationMs: elapsedMs < 0 ? 0 : elapsedMs,
+    );
+
+    _state = _state.copyWith(
+      entries: List<TranscriptEntry>.unmodifiable(
+        _state.entries.map((e) => e.id == entryId ? completedEntry : e),
+      ),
+      updatedAt: finishedAt,
+    );
+    if (sharedWithAgent) {
+      _pendingShellContextEntries.add(completedEntry);
+    }
+    notifyListeners();
+    _persistNow();
+    return completedEntry;
   }
 
   /// Dispatches a prompt immediately even while a turn is running:
@@ -2961,6 +3262,11 @@ final class SessionController extends ChangeNotifier {
       _persistNow();
     }
     _disposed = true;
+    for (final proc in _runningShellProcesses.values) {
+      proc.kill();
+    }
+    _runningShellProcesses.clear();
+    _cancelledShellEntryIds.clear();
     _chunkFlushTimer?.cancel();
     _chunkFlushTimer = null;
     _persistDebounceTimer?.cancel();
@@ -3118,6 +3424,7 @@ final class SessionManager extends ChangeNotifier {
         shouldAttachLocalApiMcp: shouldAttachLocalApiMcp,
         shouldPersistQueue: shouldPersistQueue,
         defaultSkillsRegistry: defaultSkillsRegistry,
+        processRunner: processRunner,
         clock: _clock,
       );
       _sessions.add(controller);
@@ -3170,6 +3477,7 @@ final class SessionManager extends ChangeNotifier {
       shouldAttachLocalApiMcp: shouldAttachLocalApiMcp,
       shouldPersistQueue: shouldPersistQueue,
       defaultSkillsRegistry: defaultSkillsRegistry,
+      processRunner: processRunner,
       clock: _clock,
     );
     _sessions.insert(0, controller);
@@ -3375,8 +3683,15 @@ final class SessionManager extends ChangeNotifier {
   }
 
   /// Switches the active session by [sessionId].
-  void selectSession(String? sessionId) {
-    if (_activeSessionId == sessionId) return;
+  ///
+  /// Passing `null` returns to the empty hero view. Passing a non-null
+  /// [sessionId] that no longer exists (for example, a deleted referenced
+  /// session) returns `false` without altering [_activeSessionId].
+  bool selectSession(String? sessionId) {
+    if (sessionId != null && !_sessions.any((s) => s.state.id == sessionId)) {
+      return false;
+    }
+    if (_activeSessionId == sessionId) return true;
     _activeSessionId = sessionId;
     final selected = activeSession;
     if (selected != null) {
@@ -3387,6 +3702,7 @@ final class SessionManager extends ChangeNotifier {
       }
     }
     notifyListeners();
+    return true;
   }
 
   /// Closes and removes a session by [sessionId] (optionally deleting from SQLite).

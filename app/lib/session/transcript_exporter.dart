@@ -140,6 +140,20 @@ abstract final class TranscriptExporter {
             )
             ..writeln();
 
+        case final LocalShellEntry shell:
+          final scopeTag = shell.sharedWithAgent ? 'Shell (!)' : 'Local Shell (!!)';
+          buf
+            ..writeln('### $scopeTag: `${shell.command}`')
+            ..writeln();
+          final out = shell.combinedOutput;
+          if (out.isNotEmpty) {
+            buf
+              ..writeln('```text')
+              ..writeln(out)
+              ..writeln('```')
+              ..writeln();
+          }
+
         case final ThoughtEntry thought:
           if (!options.includeThoughts) break;
           final text = thought.text.trim();

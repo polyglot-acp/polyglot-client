@@ -474,5 +474,137 @@ void main() {
       ).state;
       expect(state.pendingQuestion, isNull);
     });
+
+    test(
+      'delayed tool_call(ask_question) arriving after elicitation/create never downgrades live elicitation',
+      () {
+        var seq = 0;
+        String nextId() => 'e-${++seq}';
+        final now = DateTime.utc(2026, 12, 8, 16, 19);
+        var state = const SessionSnapshot(
+          id: 's-agy',
+          agentProfileId: 'agy',
+          workspacePath: '',
+          status: SessionStatus.running,
+        );
+
+        // 1. Live `elicitation/create` arrives and runs synchronously before
+        // queued `session/update` stream events.
+        final livePrompt = PendingQuestionPrompt.fromElicitationRequest(
+          ElicitationRequest.fromJson(const {
+            'elicitationId': 'elicit-4',
+            'toolCallId': 'call_16980383484201086890',
+            'mode': 'form',
+            'message': 'The agent has 3 questions.',
+            'requestedSchema': {
+              'type': 'object',
+              'properties': {
+                'q1': {
+                  'type': 'string',
+                  'title': 'Which date cutoff?',
+                  'oneOf': [
+                    {'const': '1', 'title': '(Recommended) Before Monday'},
+                    {'const': '2', 'title': 'Older than 7 days'},
+                  ],
+                },
+                'q1_other': {'type': 'string', 'title': 'Other'},
+                'q2': {
+                  'type': 'string',
+                  'title': 'What should be removed?',
+                  'oneOf': [
+                    {'const': '1', 'title': '(Recommended) Remove matching'},
+                  ],
+                },
+                'q2_other': {'type': 'string', 'title': 'Other'},
+                'q3': {
+                  'type': 'array',
+                  'title': 'Which exceptions?',
+                  'items': {
+                    'anyOf': [
+                      {'const': '1', 'title': '(Recommended) Skip current'},
+                      {'const': '2', 'title': 'Skip dirty'},
+                    ],
+                  },
+                },
+                'q3_other': {'type': 'string', 'title': 'Other'},
+              },
+            },
+          }),
+          now: now,
+        );
+        state = SessionReducer.setPendingQuestion(
+          state,
+          prompt: livePrompt,
+          now: now,
+        ).state;
+        expect(state.pendingQuestion?.mode, QuestionReplyMode.elicitationForm);
+
+        // 2. Queued `tool_call(ask_question)` arrives one microtask later.
+        state = SessionReducer.reduceUpdate(
+          state,
+          const ToolCallStartUpdate(
+            toolCallId: 'call_16980383484201086890',
+            name: 'ask_question',
+            title: 'Run ask_question',
+            status: ToolCallStatus.inProgress,
+            rawInput: {
+              'questions': [
+                {
+                  'question': 'Which date cutoff?',
+                  'options': ['(Recommended) Before Monday'],
+                  'is_multi_select': false,
+                },
+              ],
+            },
+          ),
+          now: now,
+          nextEntryId: nextId,
+        ).state;
+
+        expect(state.pendingQuestion?.mode, QuestionReplyMode.elicitationForm);
+        expect(state.pendingQuestion?.id, 'elicit-4');
+        expect(state.pendingQuestion?.questions.map((q) => q.id), [
+          'q1',
+          'q2',
+          'q3',
+        ]);
+        expect(state.entries.whereType<ToolCallEntry>(), isEmpty);
+
+        // 3. Queued `tool_call_update(ask_question)` with different toolCallId
+        // from `elicitationId` also must not downgrade the live elicitation.
+        state = SessionReducer.reduceUpdate(
+          state,
+          const ToolCallPatchUpdate(
+            toolCallId: 'call_16980383484201086890',
+            name: 'ask_question',
+            status: ToolCallStatus.pending,
+            rawInput: {
+              'questions': [
+                {
+                  'question': 'Which date cutoff?',
+                  'options': ['(Recommended) Before Monday'],
+                },
+              ],
+            },
+          ),
+          now: now,
+          nextEntryId: nextId,
+        ).state;
+
+        expect(state.pendingQuestion?.mode, QuestionReplyMode.elicitationForm);
+        expect(
+          state.pendingQuestion!.buildElicitationContent(const {
+            'q1': UserQuestionAnswer(selectedValues: ['1']),
+            'q2': UserQuestionAnswer(selectedValues: ['1']),
+            'q3': UserQuestionAnswer(selectedValues: ['1']),
+          }),
+          {
+            'q1': '1',
+            'q2': '1',
+            'q3': ['1'],
+          },
+        );
+      },
+    );
   });
 }

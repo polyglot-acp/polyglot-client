@@ -7,7 +7,7 @@ import 'package:path/path.dart' as p;
 import '../infra/clipboard_image.dart';
 
 /// Category of an item attached to a composer prompt turn.
-enum ComposerAttachmentKind { file, folder, image }
+enum ComposerAttachmentKind { file, folder, image, session, quote }
 
 /// Immutable attachment shown in the uniform 28px single-line composer strip
 /// and serialized into ACP prompt content blocks on submit.
@@ -21,6 +21,13 @@ final class ComposerAttachment {
     this.mimeType,
     this.bytes,
     this.byteSize,
+    this.sourceSessionId,
+    this.sourceEntryId,
+    this.turnIndex,
+    this.agentId,
+    this.quotedText,
+    this.projectName,
+    this.workspacePath,
   });
 
   factory ComposerAttachment.file({
@@ -68,6 +75,58 @@ final class ComposerAttachment {
     byteSize: bytes.length,
   );
 
+  /// Reference to another Polyglot session (`@` session picker or sidebar action).
+  factory ComposerAttachment.session({
+    required String id,
+    required String sessionId,
+    required String title,
+    String? projectName,
+    String? workspacePath,
+  }) => ComposerAttachment(
+    id: id,
+    kind: ComposerAttachmentKind.session,
+    displayName: title.trim().isEmpty ? sessionId : title.trim(),
+    sourceSessionId: sessionId,
+    projectName: (projectName != null && projectName.trim().isNotEmpty)
+        ? projectName.trim()
+        : null,
+    workspacePath: (workspacePath != null && workspacePath.trim().isNotEmpty)
+        ? workspacePath.trim()
+        : null,
+  );
+
+  /// Inline excerpt quoted from an assistant turn (or code block) for review/commenting.
+  factory ComposerAttachment.quote({
+    required String id,
+    required String sourceSessionId,
+    required String sourceEntryId,
+    required String quotedText,
+    int? turnIndex,
+    String? agentId,
+    String? displayName,
+  }) {
+    final cleaned = quotedText.trim();
+    final oneLine = cleaned.replaceAll(RegExp(r'\s+'), ' ');
+    final preview = oneLine.length <= 44
+        ? oneLine
+        : '${oneLine.substring(0, 44)}…';
+    final effectiveDisplay = (displayName != null && displayName.trim().isNotEmpty)
+        ? displayName.trim()
+        : (turnIndex != null && turnIndex > 0
+              ? 'Turn $turnIndex: $preview'
+              : preview);
+    return ComposerAttachment(
+      id: id,
+      kind: ComposerAttachmentKind.quote,
+      displayName: effectiveDisplay.isEmpty ? 'Quoted excerpt' : effectiveDisplay,
+      sourceSessionId: sourceSessionId,
+      sourceEntryId: sourceEntryId,
+      turnIndex: turnIndex,
+      agentId: agentId,
+      quotedText: cleaned,
+    );
+  }
+
   final String id;
   final ComposerAttachmentKind kind;
   final String displayName;
@@ -76,6 +135,13 @@ final class ComposerAttachment {
   final String? mimeType;
   final Uint8List? bytes;
   final int? byteSize;
+  final String? sourceSessionId;
+  final String? sourceEntryId;
+  final int? turnIndex;
+  final String? agentId;
+  final String? quotedText;
+  final String? projectName;
+  final String? workspacePath;
 
   /// Concise human-readable file size badge (`214 KB`, `1.2 MB`).
   String? get formattedSize {
@@ -212,6 +278,13 @@ final class ComposerAttachment {
     'relativePath': ?relativePath,
     'mimeType': ?mimeType,
     'byteSize': ?byteSize,
+    'sourceSessionId': ?sourceSessionId,
+    'sourceEntryId': ?sourceEntryId,
+    'turnIndex': ?turnIndex,
+    'agentId': ?agentId,
+    'quotedText': ?quotedText,
+    'projectName': ?projectName,
+    'workspacePath': ?workspacePath,
     if (path == null && bytes != null && bytes!.length <= 512 * 1024)
       'bytesBase64': base64Encode(bytes!),
   };
@@ -221,6 +294,8 @@ final class ComposerAttachment {
     final kind = switch (rawKind) {
       'folder' => ComposerAttachmentKind.folder,
       'image' => ComposerAttachmentKind.image,
+      'session' => ComposerAttachmentKind.session,
+      'quote' => ComposerAttachmentKind.quote,
       _ => ComposerAttachmentKind.file,
     };
     Uint8List? decodedBytes;
@@ -233,6 +308,7 @@ final class ComposerAttachment {
       }
     }
     final rawSize = json['byteSize'];
+    final rawTurn = json['turnIndex'];
     return ComposerAttachment(
       id: (json['id'] as String?) ?? 'att-restored',
       kind: kind,
@@ -242,6 +318,13 @@ final class ComposerAttachment {
       mimeType: json['mimeType'] as String?,
       bytes: decodedBytes,
       byteSize: rawSize is num ? rawSize.toInt() : decodedBytes?.length,
+      sourceSessionId: json['sourceSessionId'] as String?,
+      sourceEntryId: json['sourceEntryId'] as String?,
+      turnIndex: rawTurn is num ? rawTurn.toInt() : null,
+      agentId: json['agentId'] as String?,
+      quotedText: json['quotedText'] as String?,
+      projectName: json['projectName'] as String?,
+      workspacePath: json['workspacePath'] as String?,
     );
   }
 }

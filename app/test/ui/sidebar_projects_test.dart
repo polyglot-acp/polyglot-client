@@ -211,7 +211,10 @@ void main() {
 
       await tester.runAsync(() async {
         await tester.tap(find.text('Create & Add'));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        final deadline = DateTime.now().add(const Duration(seconds: 2));
+        while (created == null && DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
       });
       await tester.pumpAndSettle();
 
@@ -223,9 +226,15 @@ void main() {
   );
 
   testWidgets(
-    'ProjectFolderDialog.showRename updates project display name',
+    'ProjectFolderDialog.showEdit updates project display name and rebinds folder path',
     (tester) async {
       final existing = workspaceService.projectFolders.first;
+      late String relocatedDir;
+      await tester.runAsync(() async {
+        relocatedDir = p.join(tempRoot.path, 'alpha_relocated');
+        await Directory(relocatedDir).create(recursive: true);
+      });
+
       final theme = buildPolyglotTheme(
         brightness: Brightness.dark,
         accentId: 'supernova',
@@ -242,13 +251,13 @@ void main() {
               builder: (context) => Center(
                 child: ElevatedButton(
                   onPressed: () async {
-                    updated = await ProjectFolderDialog.showRename(
+                    updated = await ProjectFolderDialog.showEdit(
                       context,
                       workspaceService: workspaceService,
                       folder: existing,
                     );
                   },
-                  child: const Text('Open Rename'),
+                  child: const Text('Open Edit'),
                 ),
               ),
             ),
@@ -256,24 +265,40 @@ void main() {
         ),
       );
 
-      await tester.tap(find.text('Open Rename'));
+      await tester.tap(find.text('Open Edit'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Rename Project Folder'), findsOneWidget);
-      await tester.enterText(find.byType(TextField), 'Alpha Renamed');
+      expect(find.text('Edit Project Folder'), findsOneWidget);
+      final fields = find.byType(TextField);
+      expect(fields, findsNWidgets(2));
+      // First field is Folder path, second field is Display name.
+      await tester.enterText(fields.at(0), relocatedDir);
+      await tester.enterText(fields.at(1), 'Alpha Relocated');
       await tester.pump();
 
+      expect(find.text('Relocate & Save'), findsOneWidget);
       await tester.runAsync(() async {
-        await tester.tap(find.text('Save name'));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await tester.tap(find.text('Relocate & Save'));
+        final deadline = DateTime.now().add(const Duration(seconds: 3));
+        while (updated == null && DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
       });
       await tester.pumpAndSettle();
 
       expect(updated, isNotNull);
-      expect(updated!.displayName, 'Alpha Renamed');
+      expect(updated!.id, existing.id);
+      expect(updated!.displayName, 'Alpha Relocated');
       expect(
-        workspaceService.findProjectById(existing.id)?.displayName,
-        'Alpha Renamed',
+        WorkspaceService.samePath(updated!.rootPath, relocatedDir),
+        isTrue,
+      );
+      expect(
+        WorkspaceService.samePath(
+          workspaceService.findProjectById(existing.id)!.rootPath,
+          relocatedDir,
+        ),
+        isTrue,
       );
     },
   );
@@ -422,7 +447,7 @@ void main() {
       await tester.tap(menuButton);
       await tester.pumpAndSettle();
 
-      final renameFinder = find.text('Rename');
+      final renameFinder = find.text('Edit project…');
       expect(renameFinder, findsOneWidget);
       final menuElement = tester.element(renameFinder);
       expect(

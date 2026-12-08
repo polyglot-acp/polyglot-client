@@ -1443,6 +1443,31 @@ ON CONFLICT(agent_id) DO UPDATE SET
               'summaryNote': ?summaryNote,
             },
           ),
+        LocalShellEntry(
+          :final command,
+          :final workingDirectory,
+          :final stdout,
+          :final stderr,
+          :final exitCode,
+          :final isRunning,
+          :final sharedWithAgent,
+          :final contextDelivered,
+          :final durationMs,
+        ) =>
+          _SerializedEntry(
+            kind: 'local_shell',
+            payload: <String, Object?>{
+              'command': command,
+              'workingDirectory': workingDirectory,
+              'stdout': stdout,
+              'stderr': stderr,
+              'exitCode': ?exitCode,
+              'isRunning': isRunning,
+              'sharedWithAgent': sharedWithAgent,
+              'contextDelivered': contextDelivered,
+              'durationMs': ?durationMs,
+            },
+          ),
       };
 
   static TranscriptEntry? _deserializeEntry(Row row) {
@@ -1552,6 +1577,19 @@ ON CONFLICT(agent_id) DO UPDATE SET
         toAgentName: (payload['toAgentName'] as String?) ?? 'Agent',
         toModelLabel: (payload['toModelLabel'] as String?) ?? modelLabel,
         summaryNote: payload['summaryNote'] as String?,
+      ),
+      'local_shell' => LocalShellEntry(
+        id: id,
+        timestamp: ts,
+        command: (payload['command'] as String?) ?? '',
+        workingDirectory: (payload['workingDirectory'] as String?) ?? '',
+        stdout: (payload['stdout'] as String?) ?? '',
+        stderr: (payload['stderr'] as String?) ?? '',
+        exitCode: (payload['exitCode'] as num?)?.toInt(),
+        isRunning: false,
+        sharedWithAgent: (payload['sharedWithAgent'] as bool?) ?? true,
+        contextDelivered: (payload['contextDelivered'] as bool?) ?? false,
+        durationMs: (payload['durationMs'] as num?)?.toInt(),
       ),
       _ => null,
     };

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 
 import 'json_helpers.dart';
@@ -175,9 +176,14 @@ final class JsonRpcPeer {
   final Map<Object, _PendingRequest> _pending = <Object, _PendingRequest>{};
   final Map<String, JsonRpcRequestHandler> _requestHandlers =
       <String, JsonRpcRequestHandler>{};
+  final Queue<void Function()> _inboundQueue = Queue<void Function()>();
+  bool _inboundDrainScheduled = false;
 
+  // Delivered synchronously from inside [_drainNextInbound] (which already runs
+  // on a microtask) so notifications finish reducing before the next queued
+  // inbound request, response, or EOF frame executes.
   final StreamController<JsonRpcNotification> _notifications =
-      StreamController<JsonRpcNotification>.broadcast();
+      StreamController<JsonRpcNotification>.broadcast(sync: true);
   final StreamController<AcpWireLogEntry> _wireLogs =
       StreamController<AcpWireLogEntry>.broadcast();
   final StreamController<AcpTransportException> _protocolErrors =
@@ -300,17 +306,23 @@ final class JsonRpcPeer {
     final method = optionalString(map, 'method');
 
     if (method != null && hasId) {
-      unawaited(_handleIncomingRequest(map['id']!, method, map['params']));
+      final requestId = map['id']!;
+      final params = map['params'];
+      _enqueueInbound(
+        () => unawaited(_handleIncomingRequest(requestId, method, params)),
+      );
       return;
     }
 
     if (method != null) {
-      _handleIncomingNotification(method, map['params']);
+      final params = map['params'];
+      _enqueueInbound(() => _handleIncomingNotification(method, params));
       return;
     }
 
     if (hasId) {
-      _handleIncomingResponse(map['id']!, map);
+      final responseId = map['id']!;
+      _enqueueInbound(() => _handleIncomingResponse(responseId, map));
       return;
     }
 
@@ -319,6 +331,32 @@ final class JsonRpcPeer {
         'Received JSON-RPC object without method or id.',
       ),
     );
+  }
+
+  /// Enqueues an inbound frame action on a single FIFO microtask queue so
+  /// notifications, incoming request prologues, responses, and EOF run in
+  /// strict wire order without ever blocking on long-running request handlers.
+  void _enqueueInbound(void Function() action) {
+    if (_closed) return;
+    _inboundQueue.add(action);
+    if (!_inboundDrainScheduled) {
+      _inboundDrainScheduled = true;
+      scheduleMicrotask(_drainNextInbound);
+    }
+  }
+
+  void _drainNextInbound() {
+    _inboundDrainScheduled = false;
+    if (_closed || _inboundQueue.isEmpty) return;
+    final next = _inboundQueue.removeFirst();
+    try {
+      next();
+    } finally {
+      if (!_closed && _inboundQueue.isNotEmpty && !_inboundDrainScheduled) {
+        _inboundDrainScheduled = true;
+        scheduleMicrotask(_drainNextInbound);
+      }
+    }
   }
 
   void _handleIncomingNotification(String method, Object? rawParams) {
@@ -468,12 +506,18 @@ final class JsonRpcPeer {
   }
 
   void _handleStreamDone() {
+    _enqueueInbound(_finishStreamDone);
+  }
+
+  void _finishStreamDone() {
+    if (_closed) return;
     _failPendingRequests(
       const AcpTransportException(
         'ACP connection closed before response arrived.',
       ),
     );
     _closed = true;
+    _inboundQueue.clear();
     if (!_doneCompleter.isCompleted) {
       _doneCompleter.complete();
     }
@@ -498,6 +542,7 @@ final class JsonRpcPeer {
       return;
     }
     _closed = true;
+    _inboundQueue.clear();
     _failPendingRequests(
       const AcpTransportException('ACP peer closed while request was pending.'),
     );

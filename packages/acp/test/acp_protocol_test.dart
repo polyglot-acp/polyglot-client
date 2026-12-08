@@ -1117,5 +1117,335 @@ void main() {
         await incoming.close();
       },
     );
+
+    test(
+      'preserves strict FIFO wire order across notifications, incoming requests, and RPC responses in the same burst',
+      () async {
+        final incoming = StreamController<String>();
+        final outgoing = <Map<String, Object?>>[];
+        final timeline = <String>[];
+        final elicitationGate = Completer<ElicitationResponse>();
+
+        final peer = JsonRpcPeer(
+          incomingLines: incoming.stream,
+          writeLine: (line) => outgoing.add(
+            (jsonDecode(line) as Map<Object?, Object?>).cast<String, Object?>(),
+          ),
+        );
+        final client = AcpClient(
+          peer: peer,
+          onElicitationRequest: (req) {
+            timeline.add('elicitation/create:${req.toolCallId}');
+            return elicitationGate.future;
+          },
+        );
+        final updateSub = client.updates.listen((ev) {
+          switch (ev.update) {
+            case ToolCallStartUpdate(:final toolCallId):
+              timeline.add('tool_call:$toolCallId');
+            case ToolCallPatchUpdate(:final toolCallId):
+              timeline.add('tool_call_update:$toolCallId');
+            case AgentMessageChunkUpdate():
+              timeline.add('agent_message_chunk');
+            default:
+              timeline.add(ev.update.runtimeType.toString());
+          }
+        });
+
+        final promptFuture = client
+            .prompt(
+              sessionId: 'sess-fifo',
+              prompt: const [TextContent('Clean old worktrees')],
+            )
+            .then((res) {
+              timeline.add('prompt:${res.stopReason.name}');
+              return res;
+            });
+        await Future<void>.delayed(Duration.zero);
+        final promptId = outgoing.last['id'];
+
+        // Emit all 5 frames in one synchronous burst (same chunk as stdout).
+        incoming
+          ..add(
+            jsonEncode(<String, Object?>{
+              'jsonrpc': '2.0',
+              'method': 'session/update',
+              'params': <String, Object?>{
+                'sessionId': 'sess-fifo',
+                'update': <String, Object?>{
+                  'sessionUpdate': 'tool_call',
+                  'toolCallId': 'call_1',
+                  'name': 'ask_question',
+                  'status': 'in_progress',
+                  'title': 'Run ask_question',
+                },
+              },
+            }),
+          )
+          ..add(
+            jsonEncode(<String, Object?>{
+              'jsonrpc': '2.0',
+              'method': 'session/update',
+              'params': <String, Object?>{
+                'sessionId': 'sess-fifo',
+                'update': <String, Object?>{
+                  'sessionUpdate': 'tool_call_update',
+                  'toolCallId': 'call_1',
+                  'name': 'ask_question',
+                  'status': 'pending',
+                },
+              },
+            }),
+          )
+          ..add(
+            jsonEncode(<String, Object?>{
+              'jsonrpc': '2.0',
+              'id': 'elicit-4',
+              'method': 'elicitation/create',
+              'params': <String, Object?>{
+                'sessionId': 'sess-fifo',
+                'toolCallId': 'call_1',
+                'mode': 'form',
+                'message': 'Pick cutoff',
+                'requestedSchema': <String, Object?>{
+                  'type': 'object',
+                  'properties': <String, Object?>{
+                    'q1': <String, Object?>{'type': 'string', 'title': 'Q1'},
+                  },
+                },
+              },
+            }),
+          )
+          ..add(
+            jsonEncode(<String, Object?>{
+              'jsonrpc': '2.0',
+              'method': 'session/update',
+              'params': <String, Object?>{
+                'sessionId': 'sess-fifo',
+                'update': <String, Object?>{
+                  'sessionUpdate': 'agent_message_chunk',
+                  'content': <String, Object?>{'type': 'text', 'text': 'Done.'},
+                },
+              },
+            }),
+          )
+          ..add(
+            jsonEncode(<String, Object?>{
+              'jsonrpc': '2.0',
+              'id': promptId,
+              'result': <String, Object?>{'stopReason': 'end_turn'},
+            }),
+          );
+
+        final res = await promptFuture;
+        expect(res.stopReason, equals(StopReason.endTurn));
+        expect(timeline, equals([
+          'tool_call:call_1',
+          'tool_call_update:call_1',
+          'elicitation/create:call_1',
+          'agent_message_chunk',
+          'prompt:endTurn',
+        ]));
+
+        elicitationGate.complete(const ElicitationResponse.cancel());
+        await Future<void>.delayed(Duration.zero);
+        await updateSub.cancel();
+        await client.close();
+        await incoming.close();
+      },
+    );
+
+    test(
+      'never blocks subsequent frames while waiting on interactive or non-standard vendor requests',
+      () async {
+        final incoming = StreamController<String>();
+        final outgoing = <Map<String, Object?>>[];
+        final standardWait = Completer<ElicitationResponse>();
+        final customVendorWait = Completer<Map<String, Object?>>();
+        final seenEvents = <String>[];
+
+        final peer = JsonRpcPeer(
+          incomingLines: incoming.stream,
+          writeLine: (line) => outgoing.add(
+            (jsonDecode(line) as Map<Object?, Object?>).cast<String, Object?>(),
+          ),
+        );
+        // Non-standard vendor interactive RPC that is not on any whitelist.
+        peer.registerRequestHandler('_vendor/custom_user_prompt', (req) {
+          seenEvents.add('vendor_request_started:${req.id}');
+          return customVendorWait.future;
+        });
+
+        final client = AcpClient(
+          peer: peer,
+          onElicitationRequest: (req) {
+            seenEvents.add('elicitation_started:${req.elicitationId}');
+            return standardWait.future;
+          },
+        );
+        final updateSub = client.updates.listen((ev) {
+          if (ev.update is AgentMessageChunkUpdate) {
+            seenEvents.add('update_after_waits');
+          }
+        });
+        final completeSub = client.elicitationCompletions.listen((ev) {
+          seenEvents.add('elicitation_complete:${ev.elicitationId}');
+        });
+
+        incoming
+          ..add(
+            jsonEncode(<String, Object?>{
+              'jsonrpc': '2.0',
+              'id': 'req-std',
+              'method': 'elicitation/create',
+              'params': <String, Object?>{
+                'sessionId': 'sess-wait',
+                'elicitationId': 'e-1',
+                'mode': 'form',
+                'message': 'Wait for human',
+              },
+            }),
+          )
+          ..add(
+            jsonEncode(<String, Object?>{
+              'jsonrpc': '2.0',
+              'id': 'req-vendor',
+              'method': '_vendor/custom_user_prompt',
+              'params': <String, Object?>{'prompt': 'Non-standard prompt'},
+            }),
+          )
+          ..add(
+            jsonEncode(<String, Object?>{
+              'jsonrpc': '2.0',
+              'method': 'session/update',
+              'params': <String, Object?>{
+                'sessionId': 'sess-wait',
+                'update': <String, Object?>{
+                  'sessionUpdate': 'agent_message_chunk',
+                  'content': <String, Object?>{'type': 'text', 'text': 'Still flowing'},
+                },
+              },
+            }),
+          )
+          ..add(
+            jsonEncode(<String, Object?>{
+              'jsonrpc': '2.0',
+              'method': 'elicitation/complete',
+              'params': <String, Object?>{'elicitationId': 'e-1'},
+            }),
+          );
+
+        await Future<void>.delayed(Duration.zero);
+
+        // Both waiting requests started in FIFO order, and later notifications
+        // flowed right through without deadlocking.
+        expect(seenEvents, equals([
+          'elicitation_started:e-1',
+          'vendor_request_started:req-vendor',
+          'update_after_waits',
+          'elicitation_complete:e-1',
+        ]));
+
+        // Completing both long-running handlers later still replies cleanly.
+        standardWait.complete(
+          const ElicitationResponse.accept(<String, Object?>{'q1': '1'}),
+        );
+        customVendorWait.complete(const <String, Object?>{'ok': true});
+        await Future<void>.delayed(Duration.zero);
+
+        expect(
+          outgoing.where((m) => m['id'] == 'req-std').single['result'],
+          isNotNull,
+        );
+        expect(
+          outgoing.where((m) => m['id'] == 'req-vendor').single['result'],
+          equals(const <String, Object?>{'ok': true}),
+        );
+
+        await updateSub.cancel();
+        await completeSub.cancel();
+        await client.close();
+        await incoming.close();
+      },
+    );
+
+    test(
+      'drains trailing notifications before EOF resolves done and drops queued frames on explicit close',
+      () async {
+        final incoming = StreamController<String>();
+        final client = AcpClient(
+          peer: JsonRpcPeer(incomingLines: incoming.stream, writeLine: (_) {}),
+        );
+        final timeline = <String>[];
+        final sub = client.updates.listen((ev) {
+          if (ev.update is AgentMessageChunkUpdate) {
+            final text =
+                ((ev.update as AgentMessageChunkUpdate).content as TextContent)
+                    .text;
+            timeline.add('chunk:$text');
+          }
+        });
+        final doneFuture = client.done.then((_) => timeline.add('done'));
+
+        incoming
+          ..add(
+            jsonEncode(<String, Object?>{
+              'jsonrpc': '2.0',
+              'method': 'session/update',
+              'params': <String, Object?>{
+                'sessionId': 'sess-eof',
+                'update': <String, Object?>{
+                  'sessionUpdate': 'agent_message_chunk',
+                  'content': <String, Object?>{'type': 'text', 'text': 'tail-1'},
+                },
+              },
+            }),
+          )
+          ..add(
+            jsonEncode(<String, Object?>{
+              'jsonrpc': '2.0',
+              'method': 'session/update',
+              'params': <String, Object?>{
+                'sessionId': 'sess-eof',
+                'update': <String, Object?>{
+                  'sessionUpdate': 'agent_message_chunk',
+                  'content': <String, Object?>{'type': 'text', 'text': 'tail-2'},
+                },
+              },
+            }),
+          );
+        unawaited(incoming.close());
+
+        await doneFuture;
+        expect(timeline, equals(['chunk:tail-1', 'chunk:tail-2', 'done']));
+        await sub.cancel();
+
+        // Explicit close immediately discards unread queued frames without throwing.
+        final incoming2 = StreamController<String>();
+        final client2 = AcpClient(
+          peer: JsonRpcPeer(incomingLines: incoming2.stream, writeLine: (_) {}),
+        );
+        final dropped = <SessionUpdateEvent>[];
+        final sub2 = client2.updates.listen(dropped.add);
+        incoming2.add(
+          jsonEncode(<String, Object?>{
+            'jsonrpc': '2.0',
+            'method': 'session/update',
+            'params': <String, Object?>{
+              'sessionId': 'sess-close',
+              'update': <String, Object?>{
+                'sessionUpdate': 'agent_message_chunk',
+                'content': <String, Object?>{'type': 'text', 'text': 'stale'},
+              },
+            },
+          }),
+        );
+        await client2.close();
+        await Future<void>.delayed(Duration.zero);
+        expect(dropped, isEmpty);
+        await sub2.cancel();
+        await incoming2.close();
+      },
+    );
   });
 }

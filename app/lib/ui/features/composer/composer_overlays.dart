@@ -12,6 +12,54 @@ import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/provider_icon.dart';
 
+/// Lightweight candidate session shown inside the `@` context picker.
+final class SessionReferenceOption {
+  const SessionReferenceOption({
+    required this.id,
+    required this.title,
+    this.projectName,
+    this.workspacePath,
+    this.worktreeBranch,
+    this.agentId,
+  });
+
+  final String id;
+  final String title;
+  final String? projectName;
+  final String? workspacePath;
+  final String? worktreeBranch;
+  final String? agentId;
+
+  String get subtitle {
+    final parts = <String>[
+      if (projectName != null && projectName!.isNotEmpty) projectName!,
+      if (worktreeBranch != null && worktreeBranch!.isNotEmpty) worktreeBranch!,
+    ];
+    return parts.join(' · ');
+  }
+}
+
+/// Lightweight event bridge allowing external widgets (such as assistant turn
+/// `Quote & Comment` or sidebar `Reference in active session`) to inject
+/// [ComposerAttachment] items directly into the active [ComposerBar].
+final class ComposerAttachmentInbox extends ChangeNotifier {
+  final List<ComposerAttachment> _pending = <ComposerAttachment>[];
+
+  bool get hasPending => _pending.isNotEmpty;
+
+  void enqueue(ComposerAttachment attachment) {
+    _pending.add(attachment);
+    notifyListeners();
+  }
+
+  List<ComposerAttachment> takePending() {
+    if (_pending.isEmpty) return const <ComposerAttachment>[];
+    final batch = List<ComposerAttachment>.unmodifiable(_pending);
+    _pending.clear();
+    return batch;
+  }
+}
+
 /// Uniform 28px single-line attachment strip with automatic `+N more ⌄`
 /// overflow collapse so large batches of files/images never distort the composer.
 final class ComposerAttachmentStrip extends StatelessWidget {
@@ -20,12 +68,14 @@ final class ComposerAttachmentStrip extends StatelessWidget {
     required this.attachments,
     required this.onRemove,
     this.onTapAttachment,
+    this.existingSessionIds,
     this.maxVisible = 3,
   });
 
   final List<ComposerAttachment> attachments;
   final ValueChanged<String> onRemove;
   final ValueChanged<ComposerAttachment>? onTapAttachment;
+  final Set<String>? existingSessionIds;
   final int maxVisible;
 
   @override
@@ -50,6 +100,17 @@ final class ComposerAttachmentStrip extends StatelessWidget {
                       if (i > 0) const SizedBox(width: 6),
                       _UniformAttachmentChip(
                         attachment: visible[i],
+                        isDeletedSession:
+                            (visible[i].kind ==
+                                    ComposerAttachmentKind.session ||
+                                visible[i].kind ==
+                                    ComposerAttachmentKind.quote) &&
+                            visible[i].sourceSessionId != null &&
+                            visible[i].sourceSessionId!.isNotEmpty &&
+                            existingSessionIds != null &&
+                            !existingSessionIds!.contains(
+                              visible[i].sourceSessionId,
+                            ),
                         onTap: onTapAttachment != null
                             ? () => onTapAttachment!(visible[i])
                             : null,
@@ -80,11 +141,13 @@ final class _UniformAttachmentChip extends StatefulWidget {
   const _UniformAttachmentChip({
     required this.attachment,
     required this.onRemove,
+    this.isDeletedSession = false,
     this.onTap,
   });
 
   final ComposerAttachment attachment;
   final VoidCallback onRemove;
+  final bool isDeletedSession;
   final VoidCallback? onTap;
 
   @override
@@ -101,74 +164,108 @@ final class _UniformAttachmentChipState extends State<_UniformAttachmentChip> {
     final sizeLabel = att.kind == ComposerAttachmentKind.image
         ? att.formattedSize
         : null;
+    final tooltipText = switch (att.kind) {
+      ComposerAttachmentKind.quote => [
+        att.quotedText != null && att.quotedText!.isNotEmpty
+            ? (att.quotedText!.length > 260
+                  ? '${att.quotedText!.substring(0, 260)}…'
+                  : att.quotedText!)
+            : att.displayName,
+        if (widget.isDeletedSession) '(source session deleted)',
+      ].join(' '),
+      ComposerAttachmentKind.session =>
+        widget.isDeletedSession
+            ? 'Referenced session was deleted: ${att.displayName}'
+            : [
+                'Session: ${att.displayName}',
+                if (att.projectName != null && att.projectName!.isNotEmpty)
+                  att.projectName!,
+                if (att.workspacePath != null && att.workspacePath!.isNotEmpty)
+                  att.workspacePath!,
+              ].join(' · '),
+      _ => att.path ?? att.displayName,
+    };
 
-    return MouseRegion(
-      cursor: widget.onTap != null
-          ? SystemMouseCursors.click
-          : SystemMouseCursors.basic,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onTap,
-        child: Container(
-        height: 28,
-        padding: const EdgeInsets.fromLTRB(6, 0, 7, 0),
-        decoration: BoxDecoration(
-          color: _hovered
-              ? colors.bgHover
-              : (context.isDark ? colors.bgCanvas : colors.bgSubtle),
-          borderRadius: BorderRadius.circular(7),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _AttachmentLeadingIcon(
-              attachment: att,
-              colors: colors,
-              imageSize: 18,
-              iconSize: 14,
-            ),
-            const SizedBox(width: 6),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 165),
-              child: Text(
-                att.displayName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: PolyglotTypography.uiLabel(
-                  colors.textPrimary,
-                  size: 11.5,
-                  weight: FontWeight.w500,
-                ),
+    return Tooltip(
+      message: tooltipText,
+      waitDuration: const Duration(milliseconds: 450),
+      child: MouseRegion(
+        cursor: widget.onTap != null
+            ? SystemMouseCursors.click
+            : SystemMouseCursors.basic,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: Container(
+          height: 28,
+          padding: const EdgeInsets.fromLTRB(6, 0, 7, 0),
+          decoration: BoxDecoration(
+            color: _hovered
+                ? colors.bgHover
+                : (context.isDark ? colors.bgCanvas : colors.bgSubtle),
+            borderRadius: BorderRadius.circular(7),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _AttachmentLeadingIcon(
+                attachment: att,
+                colors: colors,
+                imageSize: 18,
+                iconSize: 14,
               ),
-            ),
-            if (sizeLabel != null) ...[
-              const SizedBox(width: 5),
-              Text(
-                sizeLabel,
-                style: PolyglotTypography.mono(colors.textMuted, size: 10),
-              ),
-            ],
-            const SizedBox(width: 5),
-            MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: widget.onRemove,
-                child: Padding(
-                  padding: const EdgeInsets.all(2),
-                  child: Icon(
-                    PolyglotIcons.close,
-                    size: 12,
-                    color: _hovered ? colors.textPrimary : colors.textMuted,
+              const SizedBox(width: 6),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 165),
+                child: Text(
+                  att.displayName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    widget.isDeletedSession
+                        ? colors.textMuted
+                        : colors.textPrimary,
+                    size: 11.5,
+                    weight: FontWeight.w500,
                   ),
                 ),
               ),
-            ),
-          ],
+              if (widget.isDeletedSession) ...[
+                const SizedBox(width: 5),
+                Text(
+                  'Deleted',
+                  style: PolyglotTypography.mono(colors.textMuted, size: 9.5),
+                ),
+              ],
+              if (sizeLabel != null) ...[
+                const SizedBox(width: 5),
+                Text(
+                  sizeLabel,
+                  style: PolyglotTypography.mono(colors.textMuted, size: 10),
+                ),
+              ],
+              const SizedBox(width: 5),
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onRemove,
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: Icon(
+                      PolyglotIcons.close,
+                      size: 12,
+                      color: _hovered ? colors.textPrimary : colors.textMuted,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
-      ),
+        ),
       ),
     );
   }
@@ -228,6 +325,18 @@ final class _AttachmentLeadingIcon extends StatelessWidget {
         return PolyglotFileIcon(
           filePath: attachment.path ?? attachment.displayName,
           size: iconSize,
+        );
+      case ComposerAttachmentKind.session:
+        return Icon(
+          Icons.forum_outlined,
+          size: iconSize,
+          color: colors.accentPrimary,
+        );
+      case ComposerAttachmentKind.quote:
+        return Icon(
+          Icons.format_quote_rounded,
+          size: iconSize,
+          color: colors.accentSecondary,
         );
     }
   }
@@ -1159,8 +1268,8 @@ final class _GoalMiniAction extends StatelessWidget {
   }
 }
 
-/// Border-diet floating `@` workspace file & folder context picker using real
-/// bundled MIT Catppuccin SVGs (`mocha` / `latte`).
+/// Border-diet floating `@` context picker covering Polyglot sessions and
+/// workspace files/folders using real bundled MIT Catppuccin SVGs.
 final class WorkspaceMentionPopover extends StatefulWidget {
   const WorkspaceMentionPopover({
     super.key,
@@ -1169,6 +1278,8 @@ final class WorkspaceMentionPopover extends StatefulWidget {
     required this.selectedIndex,
     required this.isLoading,
     required this.onSelect,
+    this.sessions = const <SessionReferenceOption>[],
+    this.onSelectSession,
     this.maxHeight = 248,
     this.margin = const EdgeInsets.only(bottom: 8),
     this.shadowBelow = false,
@@ -1176,12 +1287,16 @@ final class WorkspaceMentionPopover extends StatefulWidget {
 
   final String query;
   final List<WorkspaceContextItem> items;
+  final List<SessionReferenceOption> sessions;
   final int selectedIndex;
   final bool isLoading;
   final ValueChanged<WorkspaceContextItem> onSelect;
+  final ValueChanged<SessionReferenceOption>? onSelectSession;
   final double maxHeight;
   final EdgeInsetsGeometry margin;
   final bool shadowBelow;
+
+  int get totalCount => sessions.length + items.length;
 
   @override
   State<WorkspaceMentionPopover> createState() =>
@@ -1203,7 +1318,7 @@ final class _WorkspaceMentionPopoverState
   void didUpdateWidget(covariant WorkspaceMentionPopover oldWidget) {
     super.didUpdateWidget(oldWidget);
     final listChanged =
-        widget.items.length != oldWidget.items.length ||
+        widget.totalCount != oldWidget.totalCount ||
         widget.query != oldWidget.query;
     if (listChanged) {
       WidgetsBinding.instance.addPostFrameCallback(
@@ -1221,13 +1336,13 @@ final class _WorkspaceMentionPopoverState
   }
 
   void _ensureSelectedVisible() {
-    if (!mounted || widget.items.isEmpty) return;
+    if (!mounted || widget.totalCount == 0) return;
     if (!_scrollController.hasClients) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _scrollController.hasClients) {
           _scrollIndexIntoView(
             _scrollController,
-            widget.selectedIndex.clamp(0, widget.items.length - 1),
+            widget.selectedIndex.clamp(0, widget.totalCount - 1),
             _rowHeight,
           );
         }
@@ -1236,7 +1351,7 @@ final class _WorkspaceMentionPopoverState
     }
     _scrollIndexIntoView(
       _scrollController,
-      widget.selectedIndex.clamp(0, widget.items.length - 1),
+      widget.selectedIndex.clamp(0, widget.totalCount - 1),
       _rowHeight,
     );
   }
@@ -1245,6 +1360,14 @@ final class _WorkspaceMentionPopoverState
   Widget build(BuildContext context) {
     final colors = context.colors;
     final isDark = context.isDark;
+    final total = widget.totalCount;
+    final headerTitle = widget.sessions.isNotEmpty
+        ? (widget.query.isEmpty
+              ? 'ADD CONTEXT · SESSIONS & FILES'
+              : 'ADD CONTEXT · @${widget.query}')
+        : (widget.query.isEmpty
+              ? 'ADD WORKSPACE CONTEXT'
+              : 'ADD WORKSPACE CONTEXT · @${widget.query}');
 
     return Container(
       margin: widget.margin,
@@ -1273,9 +1396,7 @@ final class _WorkspaceMentionPopoverState
               children: [
                 Expanded(
                   child: Text(
-                    widget.query.isEmpty
-                        ? 'ADD WORKSPACE CONTEXT'
-                        : 'ADD WORKSPACE CONTEXT · @${widget.query}',
+                    headerTitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.mono(
@@ -1289,7 +1410,7 @@ final class _WorkspaceMentionPopoverState
                 Text(
                   widget.isLoading
                       ? 'Scanning…'
-                      : '${widget.items.length} ${widget.items.length == 1 ? 'match' : 'matches'}',
+                      : '$total ${total == 1 ? 'match' : 'matches'}',
                   style: PolyglotTypography.mono(
                     colors.textMuted.withValues(alpha: 0.8),
                     size: 10,
@@ -1298,11 +1419,11 @@ final class _WorkspaceMentionPopoverState
               ],
             ),
           ),
-          if (widget.items.isEmpty && !widget.isLoading)
+          if (total == 0 && !widget.isLoading)
             Padding(
               padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
               child: Text(
-                'No matching workspace files or folders.',
+                'No matching sessions, files, or folders.',
                 style: PolyglotTypography.uiLabel(
                   colors.textMuted,
                   size: 11.5,
@@ -1317,10 +1438,84 @@ final class _WorkspaceMentionPopoverState
                 padding: EdgeInsets.zero,
                 shrinkWrap: true,
                 itemExtent: _rowHeight,
-                itemCount: widget.items.length,
+                itemCount: total,
                 itemBuilder: (context, index) {
-                  final item = widget.items[index];
                   final active = index == widget.selectedIndex;
+                  if (index < widget.sessions.length) {
+                    final session = widget.sessions[index];
+                    final sub = session.subtitle;
+                    return _TonalPopoverRow(
+                      selected: active,
+                      onTap: () => widget.onSelectSession?.call(session),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.forum_outlined,
+                            size: 14.5,
+                            color: colors.accentPrimary,
+                          ),
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: Row(
+                              children: [
+                                Flexible(
+                                  flex: 2,
+                                  child: Text(
+                                    session.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: PolyglotTypography.uiLabel(
+                                      colors.textPrimary,
+                                      size: 12,
+                                      weight: active
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                                if (sub.isNotEmpty) ...[
+                                  const SizedBox(width: 7),
+                                  Flexible(
+                                    flex: 1,
+                                    child: Text(
+                                      sub,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: PolyglotTypography.mono(
+                                        colors.textMuted,
+                                        size: 10.5,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colors.bgAccentSubtle,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              'Session',
+                              style: PolyglotTypography.mono(
+                                colors.accentPrimary,
+                                size: 9.5,
+                                weight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }
+
+                  final item = widget.items[index - widget.sessions.length];
                   return _TonalPopoverRow(
                     selected: active,
                     onTap: () => widget.onSelect(item),

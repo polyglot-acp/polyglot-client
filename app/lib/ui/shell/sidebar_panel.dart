@@ -35,6 +35,7 @@ final class SidebarPanel extends StatefulWidget {
     required this.onOpenSettings,
     this.onSelectSearchHit,
     this.onTogglePinSession,
+    this.onReferenceSession,
     this.workspaceService,
     this.onAddProjectFolder,
     this.onNewSessionInFolder,
@@ -59,6 +60,7 @@ final class SidebarPanel extends StatefulWidget {
   final void Function(TranscriptSearchHit hit, String query)? onSelectSearchHit;
   final ValueChanged<String> onCloseSession;
   final ValueChanged<String>? onTogglePinSession;
+  final ValueChanged<String>? onReferenceSession;
   final WorkspaceService? workspaceService;
   final VoidCallback? onAddProjectFolder;
   final ValueChanged<String>? onNewSessionInFolder;
@@ -554,6 +556,9 @@ final class _SidebarPanelState extends State<SidebarPanel> {
       onTogglePin: widget.onTogglePinSession != null
           ? () => widget.onTogglePinSession!(controller.state.id)
           : null,
+      onReference: widget.onReferenceSession != null
+          ? () => widget.onReferenceSession!(controller.state.id)
+          : null,
     );
   }
 }
@@ -1033,7 +1038,7 @@ final class _ProjectFolderRowState extends State<_ProjectFolderRow> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Rename',
+                    'Edit project…',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.uiLabel(
@@ -1384,6 +1389,7 @@ final class _SidebarSessionRow extends StatefulWidget {
     required this.onClose,
     this.worktreeLabel,
     this.onTogglePin,
+    this.onReference,
     this.agentRegistry,
   });
 
@@ -1395,6 +1401,7 @@ final class _SidebarSessionRow extends StatefulWidget {
   final VoidCallback onTap;
   final VoidCallback onClose;
   final VoidCallback? onTogglePin;
+  final VoidCallback? onReference;
 
   @override
   State<_SidebarSessionRow> createState() => _SidebarSessionRowState();
@@ -1671,6 +1678,19 @@ final class _SidebarSessionRowState extends State<_SidebarSessionRow> {
                         ),
                         if (_hovered) ...[
                           const SizedBox(width: 4),
+                          if (widget.onReference != null &&
+                              !widget.isSelected) ...[
+                            _SessionRowActionIcon(
+                              icon: Icons.alternate_email_rounded,
+                              iconSize: 12.5,
+                              tooltip: 'Reference in active session',
+                              iconColor: colors.textMuted,
+                              hoverIconColor: colors.accentPrimary,
+                              hoverBackgroundColor: pinHoverBg,
+                              onTap: widget.onReference!,
+                            ),
+                            const SizedBox(width: 2),
+                          ],
                           if (widget.onTogglePin != null) ...[
                             _SessionRowActionIcon(
                               icon: state.pinned

@@ -101,6 +101,30 @@ abstract interface class PolyglotLocalApiDelegate {
   });
 
   Future<LocalApiResponse> deleteSession({required String sessionId});
+
+  Future<LocalApiResponse> readSession({
+    required String sessionId,
+    int? tailTurns,
+    int? fromEntry,
+    int? maxEntries,
+    bool includeThoughts = false,
+    bool includeToolOutput = false,
+    bool includePlan = true,
+    bool includeDiffs = false,
+    int? maxCharsPerEntry,
+  });
+
+  Future<LocalApiResponse> searchSessions({
+    required String query,
+    String? projectId,
+    int? limit,
+  });
+
+  Future<LocalApiResponse> readSessionDiffs({
+    required String sessionId,
+    bool includeContent = false,
+    int? maxCharsPerDiff,
+  });
 }
 
 /// Unified local loopback control server (`127.0.0.1:0`) exposing:
@@ -395,6 +419,41 @@ final class PolyglotLocalApiServer {
         return;
       }
 
+      if (restSegments.length == 2 && restSegments[1] == 'search') {
+        if (method != 'GET') {
+          await _writeJson(
+            request.response,
+            <String, Object?>{'ok': false, 'error': 'Method not allowed'},
+            statusCode: HttpStatus.methodNotAllowed,
+          );
+          return;
+        }
+        final qp = request.uri.queryParameters;
+        final query = (qp['q'] ?? qp['query'] ?? '').trim();
+        if (query.isEmpty) {
+          await _writeJson(
+            request.response,
+            <String, Object?>{
+              'ok': false,
+              'error': 'Missing required query parameter "q" (or "query").',
+            },
+            statusCode: HttpStatus.badRequest,
+          );
+          return;
+        }
+        final resp = await delegate.searchSessions(
+          query: query,
+          projectId: qp['projectId'],
+          limit: qp['limit'] != null ? int.tryParse(qp['limit']!) : null,
+        );
+        await _writeJson(
+          request.response,
+          resp.body,
+          statusCode: resp.statusCode,
+        );
+        return;
+      }
+
       if (restSegments.length == 2) {
         final id = Uri.decodeComponent(restSegments[1]);
         if (method == 'PATCH') {
@@ -478,6 +537,71 @@ final class PolyglotLocalApiServer {
         );
         return;
       }
+
+      if (restSegments.length == 3) {
+        final sessionId = Uri.decodeComponent(restSegments[1]);
+        final sub = restSegments[2];
+        if (sub == 'transcript') {
+          if (method != 'GET') {
+            await _writeJson(
+              request.response,
+              <String, Object?>{'ok': false, 'error': 'Method not allowed'},
+              statusCode: HttpStatus.methodNotAllowed,
+            );
+            return;
+          }
+          final qp = request.uri.queryParameters;
+          final resp = await delegate.readSession(
+            sessionId: sessionId,
+            tailTurns: qp['tailTurns'] != null
+                ? int.tryParse(qp['tailTurns']!)
+                : null,
+            fromEntry: qp['fromEntry'] != null
+                ? int.tryParse(qp['fromEntry']!)
+                : null,
+            maxEntries: qp['maxEntries'] != null
+                ? int.tryParse(qp['maxEntries']!)
+                : null,
+            includeThoughts: qp['includeThoughts']?.toLowerCase() == 'true',
+            includeToolOutput: qp['includeToolOutput']?.toLowerCase() == 'true',
+            includePlan: qp['includePlan']?.toLowerCase() != 'false',
+            includeDiffs: qp['includeDiffs']?.toLowerCase() == 'true',
+            maxCharsPerEntry: qp['maxCharsPerEntry'] != null
+                ? int.tryParse(qp['maxCharsPerEntry']!)
+                : null,
+          );
+          await _writeJson(
+            request.response,
+            resp.body,
+            statusCode: resp.statusCode,
+          );
+          return;
+        }
+        if (sub == 'diffs') {
+          if (method != 'GET') {
+            await _writeJson(
+              request.response,
+              <String, Object?>{'ok': false, 'error': 'Method not allowed'},
+              statusCode: HttpStatus.methodNotAllowed,
+            );
+            return;
+          }
+          final qp = request.uri.queryParameters;
+          final resp = await delegate.readSessionDiffs(
+            sessionId: sessionId,
+            includeContent: qp['includeContent']?.toLowerCase() == 'true',
+            maxCharsPerDiff: qp['maxCharsPerDiff'] != null
+                ? int.tryParse(qp['maxCharsPerDiff']!)
+                : null,
+          );
+          await _writeJson(
+            request.response,
+            resp.body,
+            statusCode: resp.statusCode,
+          );
+          return;
+        }
+      }
     }
 
     if (resource == 'sessions') {
@@ -532,6 +656,41 @@ final class PolyglotLocalApiServer {
         return;
       }
 
+      if (restSegments.length == 2 && restSegments[1] == 'search') {
+        if (method != 'GET') {
+          await _writeJson(
+            request.response,
+            <String, Object?>{'ok': false, 'error': 'Method not allowed'},
+            statusCode: HttpStatus.methodNotAllowed,
+          );
+          return;
+        }
+        final qp = request.uri.queryParameters;
+        final query = (qp['q'] ?? qp['query'] ?? '').trim();
+        if (query.isEmpty) {
+          await _writeJson(
+            request.response,
+            <String, Object?>{
+              'ok': false,
+              'error': 'Missing required query parameter "q" (or "query").',
+            },
+            statusCode: HttpStatus.badRequest,
+          );
+          return;
+        }
+        final resp = await delegate.searchSessions(
+          query: query,
+          projectId: qp['projectId'],
+          limit: qp['limit'] != null ? int.tryParse(qp['limit']!) : null,
+        );
+        await _writeJson(
+          request.response,
+          resp.body,
+          statusCode: resp.statusCode,
+        );
+        return;
+      }
+
       if (restSegments.length == 2) {
         final sessionId = Uri.decodeComponent(restSegments[1]);
         if (method == 'GET') {
@@ -571,6 +730,71 @@ final class PolyglotLocalApiServer {
           statusCode: HttpStatus.methodNotAllowed,
         );
         return;
+      }
+
+      if (restSegments.length == 3) {
+        final sessionId = Uri.decodeComponent(restSegments[1]);
+        final sub = restSegments[2];
+        if (sub == 'transcript') {
+          if (method != 'GET') {
+            await _writeJson(
+              request.response,
+              <String, Object?>{'ok': false, 'error': 'Method not allowed'},
+              statusCode: HttpStatus.methodNotAllowed,
+            );
+            return;
+          }
+          final qp = request.uri.queryParameters;
+          final resp = await delegate.readSession(
+            sessionId: sessionId,
+            tailTurns: qp['tailTurns'] != null
+                ? int.tryParse(qp['tailTurns']!)
+                : null,
+            fromEntry: qp['fromEntry'] != null
+                ? int.tryParse(qp['fromEntry']!)
+                : null,
+            maxEntries: qp['maxEntries'] != null
+                ? int.tryParse(qp['maxEntries']!)
+                : null,
+            includeThoughts: qp['includeThoughts']?.toLowerCase() == 'true',
+            includeToolOutput: qp['includeToolOutput']?.toLowerCase() == 'true',
+            includePlan: qp['includePlan']?.toLowerCase() != 'false',
+            includeDiffs: qp['includeDiffs']?.toLowerCase() == 'true',
+            maxCharsPerEntry: qp['maxCharsPerEntry'] != null
+                ? int.tryParse(qp['maxCharsPerEntry']!)
+                : null,
+          );
+          await _writeJson(
+            request.response,
+            resp.body,
+            statusCode: resp.statusCode,
+          );
+          return;
+        }
+        if (sub == 'diffs') {
+          if (method != 'GET') {
+            await _writeJson(
+              request.response,
+              <String, Object?>{'ok': false, 'error': 'Method not allowed'},
+              statusCode: HttpStatus.methodNotAllowed,
+            );
+            return;
+          }
+          final qp = request.uri.queryParameters;
+          final resp = await delegate.readSessionDiffs(
+            sessionId: sessionId,
+            includeContent: qp['includeContent']?.toLowerCase() == 'true',
+            maxCharsPerDiff: qp['maxCharsPerDiff'] != null
+                ? int.tryParse(qp['maxCharsPerDiff']!)
+                : null,
+          );
+          await _writeJson(
+            request.response,
+            resp.body,
+            statusCode: resp.statusCode,
+          );
+          return;
+        }
       }
     }
 
@@ -840,6 +1064,64 @@ final class PolyglotLocalApiServer {
           );
         } else {
           resp = await delegate.deleteSession(sessionId: sessionId);
+        }
+      case 'polyglot_read_session':
+        final sessionId = args['id'] ?? args['sessionId'];
+        if (sessionId is! String || sessionId.trim().isEmpty) {
+          resp = LocalApiResponse.error(
+            HttpStatus.badRequest,
+            'Missing required string argument "id" (or "sessionId").',
+          );
+        } else {
+          final rawTail = args['tailTurns'];
+          final rawFrom = args['fromEntry'];
+          final rawMax = args['maxEntries'];
+          final rawMaxChars = args['maxCharsPerEntry'];
+          resp = await delegate.readSession(
+            sessionId: sessionId,
+            tailTurns: rawTail is num ? rawTail.toInt() : null,
+            fromEntry: rawFrom is num ? rawFrom.toInt() : null,
+            maxEntries: rawMax is num ? rawMax.toInt() : null,
+            includeThoughts: args['includeThoughts'] == true,
+            includeToolOutput: args['includeToolOutput'] == true,
+            includePlan: args['includePlan'] is bool
+                ? args['includePlan']! as bool
+                : true,
+            includeDiffs: args['includeDiffs'] == true,
+            maxCharsPerEntry: rawMaxChars is num ? rawMaxChars.toInt() : null,
+          );
+        }
+      case 'polyglot_search_sessions':
+        final query = args['query'] ?? args['q'];
+        if (query is! String || query.trim().isEmpty) {
+          resp = LocalApiResponse.error(
+            HttpStatus.badRequest,
+            'Missing required string argument "query".',
+          );
+        } else {
+          final rawLimit = args['limit'];
+          resp = await delegate.searchSessions(
+            query: query,
+            projectId: args['projectId'] is String
+                ? args['projectId']! as String
+                : null,
+            limit: rawLimit is num ? rawLimit.toInt() : null,
+          );
+        }
+      case 'polyglot_read_session_diffs':
+        final sessionId = args['id'] ?? args['sessionId'];
+        if (sessionId is! String || sessionId.trim().isEmpty) {
+          resp = LocalApiResponse.error(
+            HttpStatus.badRequest,
+            'Missing required string argument "id" (or "sessionId").',
+          );
+        } else {
+          final rawMaxChars = args['maxCharsPerDiff'];
+          resp = await delegate.readSessionDiffs(
+            sessionId: sessionId,
+            includeContent: args['includeContent'] == true,
+            maxCharsPerDiff: rawMaxChars is num ? rawMaxChars.toInt() : null,
+          );
         }
       default:
         return <String, Object?>{
@@ -1181,6 +1463,122 @@ final class PolyglotLocalApiServer {
               'id': <String, Object?>{
                 'type': 'string',
                 'description': 'Session ID to delete.',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'polyglot_read_session',
+          'description':
+              'Read bounded transcript entries, active plan, and optional diff summaries from another Polyglot session by ID.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': true,
+            'destructiveHint': false,
+            'idempotentHint': true,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'required': <String>['id'],
+            'properties': <String, Object?>{
+              'id': <String, Object?>{
+                'type': 'string',
+                'description': 'Target Polyglot session ID.',
+              },
+              'tailTurns': <String, Object?>{
+                'type': 'integer',
+                'description':
+                    'Return the last N user/assistant turns (default 12, max 100; ignored when fromEntry is set).',
+              },
+              'fromEntry': <String, Object?>{
+                'type': 'integer',
+                'description':
+                    'Optional 0-based transcript entry offset for forward pagination.',
+              },
+              'maxEntries': <String, Object?>{
+                'type': 'integer',
+                'description': 'Maximum transcript entries to return (default 80, max 200).',
+              },
+              'includeThoughts': <String, Object?>{
+                'type': 'boolean',
+                'description': 'Include collapsed agent reasoning blocks (default false).',
+              },
+              'includeToolOutput': <String, Object?>{
+                'type': 'boolean',
+                'description': 'Include truncated tool call outputs (default false).',
+              },
+              'includePlan': <String, Object?>{
+                'type': 'boolean',
+                'description': 'Include the session\'s current task plan (default true).',
+              },
+              'includeDiffs': <String, Object?>{
+                'type': 'boolean',
+                'description': 'Include modified file diff summaries (default false).',
+              },
+              'maxCharsPerEntry': <String, Object?>{
+                'type': 'integer',
+                'description': 'Character cap per returned entry (default 8000, max 32000).',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'polyglot_search_sessions',
+          'description':
+              'Full-text search across Polyglot sessions (titles and transcripts) using Polyglot\'s SQLite FTS5 index, optionally scoped to a projectId.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': true,
+            'destructiveHint': false,
+            'idempotentHint': true,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'required': <String>['query'],
+            'properties': <String, Object?>{
+              'query': <String, Object?>{
+                'type': 'string',
+                'description': 'Search keywords or phrase.',
+              },
+              'projectId': <String, Object?>{
+                'type': 'string',
+                'description':
+                    'Optional project id to restrict matches to sessions belonging to that project (across all worktrees).',
+              },
+              'limit': <String, Object?>{
+                'type': 'integer',
+                'description': 'Maximum matching sessions to return (default 20, max 100).',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'polyglot_read_session_diffs',
+          'description':
+              'Read the structured list of file edits/diffs (and optionally bounded old/new text) produced in a Polyglot session.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': true,
+            'destructiveHint': false,
+            'idempotentHint': true,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'required': <String>['id'],
+            'properties': <String, Object?>{
+              'id': <String, Object?>{
+                'type': 'string',
+                'description': 'Target Polyglot session ID.',
+              },
+              'includeContent': <String, Object?>{
+                'type': 'boolean',
+                'description':
+                    'Include bounded oldText/newText bodies in addition to file path and line deltas (default false).',
+              },
+              'maxCharsPerDiff': <String, Object?>{
+                'type': 'integer',
+                'description':
+                    'Character cap per oldText/newText field when includeContent is true (default 6000, max 24000).',
               },
             },
           },

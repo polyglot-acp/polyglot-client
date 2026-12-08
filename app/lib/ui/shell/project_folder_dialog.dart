@@ -36,7 +36,7 @@ final class ProjectFolderDialog extends StatefulWidget {
   final WorkspaceService workspaceService;
   final ProjectFolder? existingFolder;
 
-  bool get _isRename => existingFolder != null;
+  bool get _isEdit => existingFolder != null;
 
   /// Opens the tonal `Add Project Folder` modal. Returns the added/updated
   /// [ProjectFolder], or `null` if cancelled.
@@ -49,19 +49,31 @@ final class ProjectFolderDialog extends StatefulWidget {
     dialog: ProjectFolderDialog._(workspaceService: workspaceService),
   );
 
-  /// Opens the tonal `Rename Project Folder` modal. Returns the updated
+  /// Opens the tonal `Edit Project Folder` modal to update display name and/or
+  /// rebind the project's root folder on disk. Returns the updated
   /// [ProjectFolder], or `null` if cancelled.
-  static Future<ProjectFolder?> showRename(
+  static Future<ProjectFolder?> showEdit(
     BuildContext context, {
     required WorkspaceService workspaceService,
     required ProjectFolder folder,
   }) => _show(
     context,
-    barrierLabel: 'Dismiss Rename Project Folder',
+    barrierLabel: 'Dismiss Edit Project Folder',
     dialog: ProjectFolderDialog._(
       workspaceService: workspaceService,
       existingFolder: folder,
     ),
+  );
+
+  /// Alias for [showEdit] retained for existing callers.
+  static Future<ProjectFolder?> showRename(
+    BuildContext context, {
+    required WorkspaceService workspaceService,
+    required ProjectFolder folder,
+  }) => showEdit(
+    context,
+    workspaceService: workspaceService,
+    folder: folder,
   );
 
   static Future<ProjectFolder?> _show(
@@ -115,9 +127,16 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
       _pathCtrl = TextEditingController(text: existing.path);
       _nameCtrl = TextEditingController(text: existing.name ?? '');
       _pinned = existing.pinned;
-      _probeState = _PathProbeState.registered;
+      _createIfMissing = false;
+      _probePathSync(existing.path);
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _nameFocus.requestFocus();
+        if (mounted) {
+          if (_probeState == _PathProbeState.missing) {
+            _pathFocus.requestFocus();
+          } else {
+            _nameFocus.requestFocus();
+          }
+        }
       });
     } else {
       final initialWs = widget.workspaceService.activeWorkspacePath ?? '';
@@ -139,6 +158,14 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
     super.dispose();
   }
 
+  bool get _pathChangedInEdit {
+    final existing = widget.existingFolder;
+    if (existing == null) return false;
+    final normalized = WorkspaceService.normalizePath(_pathCtrl.text);
+    return normalized.isNotEmpty &&
+        !WorkspaceService.samePath(normalized, existing.path);
+  }
+
   void _probePathSync(String raw) {
     _matchedParentProjectName = null;
     final normalized = WorkspaceService.normalizePath(raw);
@@ -150,17 +177,22 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
       _probeState = _PathProbeState.invalid;
       return;
     }
-    if (widget.workspaceService.findProjectByPath(normalized) != null) {
+    final existing = widget.existingFolder;
+    final exactMatch = widget.workspaceService.findProjectByPath(normalized);
+    if (exactMatch != null &&
+        (existing == null || exactMatch.id != existing.id)) {
       _probeState = _PathProbeState.registered;
       return;
     }
-    final owningProject = widget.workspaceService.resolveProjectForWorkspace(
-      normalized,
-    );
-    if (owningProject != null) {
-      _matchedParentProjectName = owningProject.displayName;
-      _probeState = _PathProbeState.worktreeOfExisting;
-      return;
+    if (existing == null) {
+      final owningProject = widget.workspaceService.resolveProjectForWorkspace(
+        normalized,
+      );
+      if (owningProject != null) {
+        _matchedParentProjectName = owningProject.displayName;
+        _probeState = _PathProbeState.worktreeOfExisting;
+        return;
+      }
     }
     try {
       final type = FileSystemEntity.typeSync(normalized);
@@ -181,7 +213,9 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
   }
 
   String get _derivedBasenameHint {
-    final raw = widget.existingFolder?.path ?? _pathCtrl.text;
+    final raw = _pathCtrl.text.trim().isNotEmpty
+        ? _pathCtrl.text
+        : (widget.existingFolder?.path ?? '');
     final normalized = WorkspaceService.normalizePath(raw);
     if (normalized.isEmpty) return 'Defaults to folder name';
     final base = p.basename(normalized);
@@ -189,7 +223,7 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
   }
 
   List<WorkspaceEntry> get _unregisteredRecents {
-    if (widget._isRename) return const <WorkspaceEntry>[];
+    if (widget._isEdit) return const <WorkspaceEntry>[];
     final registered = widget.workspaceService.projectFolders;
     final all = widget.workspaceService.recentWorkspaces(limit: 8);
     return all
@@ -204,12 +238,22 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
 
   bool get _canSubmit {
     if (_submitting) return false;
-    if (widget._isRename) return true;
     final trimmed = _pathCtrl.text.trim();
     if (trimmed.isEmpty) return false;
     if (_probeState == _PathProbeState.invalid ||
         _probeState == _PathProbeState.existsFile) {
       return false;
+    }
+    if (widget._isEdit) {
+      if (_pathChangedInEdit && _probeState == _PathProbeState.registered) {
+        return false;
+      }
+      if (_pathChangedInEdit &&
+          _probeState == _PathProbeState.missing &&
+          !_createIfMissing) {
+        return false;
+      }
+      return true;
     }
     if (_probeState == _PathProbeState.missing && !_createIfMissing) {
       return false;
@@ -244,9 +288,11 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
     try {
       final rawName = _nameCtrl.text.trim();
       ProjectFolder? result;
-      if (widget._isRename) {
+      if (widget._isEdit) {
         result = await widget.workspaceService.updateProjectFolder(
           widget.existingFolder!.id,
+          rootPath: _pathChangedInEdit ? _pathCtrl.text.trim() : null,
+          createIfMissing: _createIfMissing,
           name: rawName,
           clearName: rawName.isEmpty,
         );
@@ -289,11 +335,16 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
       tone: SettingsTone.success,
       showDot: true,
     ),
-    _PathProbeState.registered => const SettingsStatusBadge(
-      label: 'IN PROJECTS',
-      tone: SettingsTone.neutral,
-      icon: PolyglotIcons.check,
-    ),
+    _PathProbeState.registered => widget._isEdit
+        ? const SettingsStatusBadge(
+            label: 'USED BY OTHER PROJECT',
+            tone: SettingsTone.danger,
+          )
+        : const SettingsStatusBadge(
+            label: 'IN PROJECTS',
+            tone: SettingsTone.neutral,
+            icon: PolyglotIcons.check,
+          ),
     _PathProbeState.worktreeOfExisting => SettingsStatusBadge(
       label: 'WORKTREE · ${_matchedParentProjectName ?? 'PROJECT'}',
       tone: SettingsTone.accent,
@@ -322,12 +373,12 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final isRename = widget._isRename;
+    final isEdit = widget._isEdit;
     final recents = _unregisteredRecents;
-    final statusBadge = isRename ? null : _buildPathStatusBadge();
+    final statusBadge = _buildPathStatusBadge();
 
-    final submitLabel = isRename
-        ? 'Save name'
+    final submitLabel = isEdit
+        ? (_pathChangedInEdit ? 'Relocate & Save' : 'Save changes')
         : (_probeState == _PathProbeState.missing && _createIfMissing
               ? 'Create & Add'
               : (_probeState == _PathProbeState.worktreeOfExisting
@@ -347,7 +398,7 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
         shadowColor: Colors.transparent,
         insetPadding: const EdgeInsets.all(24),
         child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: isRename ? 430 : 496),
+          constraints: const BoxConstraints(maxWidth: 496),
           child: Container(
             padding: const EdgeInsets.fromLTRB(22, 20, 22, 20),
             decoration: BoxDecoration(
@@ -383,7 +434,7 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
                         ),
                         child: Center(
                           child: Icon(
-                            isRename
+                            isEdit
                                 ? PolyglotIcons.edit
                                 : PolyglotIcons.folderOpen,
                             size: 16,
@@ -397,8 +448,8 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              isRename
-                                  ? 'Rename Project Folder'
+                              isEdit
+                                  ? 'Edit Project Folder'
                                   : 'Add Project Folder',
                               style: PolyglotTypography.uiLabel(
                                 colors.textPrimary,
@@ -408,21 +459,16 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              isRename
-                                  ? widget.existingFolder!.path
+                              isEdit
+                                  ? 'Update display name or rebind this project to another directory'
                                   : 'Bind an existing workspace or create a new directory on disk',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: isRename
-                                  ? PolyglotTypography.mono(
-                                      colors.textMuted,
-                                      size: 10.5,
-                                    )
-                                  : PolyglotTypography.uiLabel(
-                                      colors.textMuted,
-                                      size: 11,
-                                      weight: FontWeight.w400,
-                                    ),
+                              style: PolyglotTypography.uiLabel(
+                                colors.textMuted,
+                                size: 11,
+                                weight: FontWeight.w400,
+                              ),
                             ),
                           ],
                         ),
@@ -437,96 +483,96 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
                     ],
                   ),
                   const SizedBox(height: 16),
-                  if (!isRename) ...[
-                    if (recents.isNotEmpty) ...[
+                  if (!isEdit && recents.isNotEmpty) ...[
+                    Text(
+                      'RECENT WORKSPACES',
+                      style: PolyglotTypography.monoBadge(
+                        colors.textMuted,
+                        size: 10,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final ws in recents)
+                          _RecentWorkspaceChip(
+                            entry: ws,
+                            selected: WorkspaceService.samePath(
+                              ws.path,
+                              WorkspaceService.normalizePath(_pathCtrl.text),
+                            ),
+                            onTap: () {
+                              setState(() {
+                                _pathCtrl.text = ws.path;
+                                _errorText = null;
+                                _probePathSync(ws.path);
+                              });
+                            },
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+                  Row(
+                    children: [
                       Text(
-                        'RECENT WORKSPACES',
-                        style: PolyglotTypography.monoBadge(
-                          colors.textMuted,
-                          size: 10,
+                        'Folder path',
+                        style: PolyglotTypography.uiLabel(
+                          colors.textSecondary,
+                          size: 11.5,
                           weight: FontWeight.w500,
                         ),
                       ),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          for (final ws in recents)
-                            _RecentWorkspaceChip(
-                              entry: ws,
-                              selected: WorkspaceService.samePath(
-                                ws.path,
-                                WorkspaceService.normalizePath(_pathCtrl.text),
-                              ),
-                              onTap: () {
-                                setState(() {
-                                  _pathCtrl.text = ws.path;
-                                  _errorText = null;
-                                  _probePathSync(ws.path);
-                                });
-                              },
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 14),
+                      const Spacer(),
+                      ?statusBadge,
                     ],
-                    Row(
-                      children: [
-                        Text(
-                          'Folder path',
-                          style: PolyglotTypography.uiLabel(
-                            colors.textSecondary,
-                            size: 11.5,
-                            weight: FontWeight.w500,
-                          ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: SettingsTextField(
+                          controller: _pathCtrl,
+                          focusNode: _pathFocus,
+                          hintText: '~/projects/my-project',
+                          leadingIcon: PolyglotIcons.folder,
+                          mono: true,
+                          showClear: true,
+                          onChanged: (value) {
+                            setState(() {
+                              _errorText = null;
+                              _probePathSync(value);
+                            });
+                          },
+                          onSubmitted: (_) => unawaited(_submit()),
                         ),
-                        const Spacer(),
-                        ?statusBadge,
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Expanded(
-                          child: SettingsTextField(
-                            controller: _pathCtrl,
-                            focusNode: _pathFocus,
-                            hintText: '~/projects/my-project',
-                            leadingIcon: PolyglotIcons.folder,
-                            mono: true,
-                            showClear: true,
-                            onChanged: (value) {
-                              setState(() {
-                                _errorText = null;
-                                _probePathSync(value);
-                              });
-                            },
-                            onSubmitted: (_) => unawaited(_submit()),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        SettingsButton(
-                          label: 'Browse…',
-                          icon: PolyglotIcons.folderOpen,
-                          variant: SettingsButtonVariant.secondary,
-                          onTap: _submitting ? null : () => unawaited(_browseFolder()),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                  ],
+                      ),
+                      const SizedBox(width: 8),
+                      SettingsButton(
+                        label: 'Browse…',
+                        icon: PolyglotIcons.folderOpen,
+                        variant: SettingsButtonVariant.secondary,
+                        onTap: _submitting ? null : () => unawaited(_browseFolder()),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
                   SettingsTextField(
                     controller: _nameCtrl,
                     focusNode: _nameFocus,
-                    label: isRename ? 'Display name' : 'Display name (optional)',
+                    label: isEdit ? 'Display name' : 'Display name (optional)',
                     hintText: _derivedBasenameHint,
                     showClear: true,
                     onChanged: (_) => setState(() => _errorText = null),
                     onSubmitted: (_) => unawaited(_submit()),
                   ),
-                  if (!isRename) ...[
+                  if (!isEdit ||
+                      (_pathChangedInEdit &&
+                          _probeState == _PathProbeState.missing)) ...[
                     const SizedBox(height: 14),
                     Container(
                       padding: const EdgeInsets.symmetric(
@@ -553,14 +599,16 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
                               _errorText = null;
                             }),
                           ),
-                          const SettingsCardDivider(verticalMargin: 10),
-                          SettingsToggleRow(
-                            title: 'Pin to top of Projects',
-                            subtitle:
-                                'Keep this folder pinned above other projects in the sidebar.',
-                            value: _pinned,
-                            onChanged: (v) => setState(() => _pinned = v),
-                          ),
+                          if (!isEdit) ...[
+                            const SettingsCardDivider(verticalMargin: 10),
+                            SettingsToggleRow(
+                              title: 'Pin to top of Projects',
+                              subtitle:
+                                  'Keep this folder pinned above other projects in the sidebar.',
+                              value: _pinned,
+                              onChanged: (v) => setState(() => _pinned = v),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -576,7 +624,7 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
                   const SizedBox(height: 16),
                   Row(
                     children: [
-                      if (!isRename)
+                      if (!isEdit)
                         Expanded(
                           child: Text(
                             'Removing later never deletes disk files',
@@ -600,7 +648,7 @@ final class _ProjectFolderDialogState extends State<ProjectFolderDialog> {
                       const SizedBox(width: 8),
                       SettingsButton(
                         label: submitLabel,
-                        icon: isRename
+                        icon: isEdit
                             ? PolyglotIcons.check
                             : PolyglotIcons.newSession,
                         variant: SettingsButtonVariant.primary,

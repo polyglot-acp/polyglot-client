@@ -473,15 +473,54 @@ abstract class AgentAdapter {
               description: 'Workspace folder reference',
             ),
           );
+        case ComposerAttachmentKind.session:
+          final sessionId = att.sourceSessionId;
+          if (sessionId == null || sessionId.trim().isEmpty) continue;
+          final attrs = <String>[
+            'id="${_escapeXmlAttr(sessionId)}"',
+            'title="${_escapeXmlAttr(att.displayName)}"',
+            if (att.projectName != null && att.projectName!.isNotEmpty)
+              'project="${_escapeXmlAttr(att.projectName!)}"',
+            if (att.workspacePath != null && att.workspacePath!.isNotEmpty)
+              'workspace="${_escapeXmlAttr(att.workspacePath!)}"',
+          ];
+          contextNotes.add(
+            '<polyglot_referenced_session ${attrs.join(' ')}>\n'
+            'Use polyglot_read_session or polyglot_read_session_diffs (MCP server polyglot_app) with id="$sessionId" to inspect its transcript, plan, or diffs on demand.\n'
+            '</polyglot_referenced_session>',
+          );
+        case ComposerAttachmentKind.quote:
+          final quoted = att.quotedText;
+          if (quoted == null || quoted.trim().isEmpty) continue;
+          final attrs = <String>[
+            if (att.sourceSessionId != null && att.sourceSessionId!.isNotEmpty)
+              'session_id="${_escapeXmlAttr(att.sourceSessionId!)}"',
+            if (att.sourceEntryId != null && att.sourceEntryId!.isNotEmpty)
+              'entry_id="${_escapeXmlAttr(att.sourceEntryId!)}"',
+            if (att.turnIndex != null && att.turnIndex! > 0)
+              'turn="${att.turnIndex}"',
+            if (att.agentId != null && att.agentId!.isNotEmpty)
+              'agent="${_escapeXmlAttr(att.agentId!)}"',
+          ];
+          final openTag = attrs.isEmpty
+              ? '<polyglot_quote>'
+              : '<polyglot_quote ${attrs.join(' ')}>';
+          contextNotes.add('$openTag\n${quoted.trim()}\n</polyglot_quote>');
       }
     }
 
     final finalText = contextNotes.isEmpty
         ? text
-        : '${contextNotes.join('\n')}\n\n$text';
+        : '${contextNotes.join('\n\n')}\n\n$text';
     blocks.insert(0, TextContent(finalText));
     return List<ContentBlock>.unmodifiable(blocks);
   }
+
+  static String _escapeXmlAttr(String raw) => raw
+      .replaceAll('&', '&amp;')
+      .replaceAll('"', '&quot;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;');
 
   /// Resolves a normalized [AgentConfigSlot] against raw ACP [configOptions].
   static ConfigOption? findOptionForSlot(

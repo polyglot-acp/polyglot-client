@@ -68,10 +68,14 @@ final class AcpClient {
   final JsonRpcPeer _peer;
   PermissionRequestHandler? _onPermissionRequest;
   ElicitationRequestHandler? _onElicitationRequest;
+  // Forwarded synchronously from [JsonRpcPeer.notifications] (which itself
+  // drains from a microtask FIFO queue) so `session/update` and
+  // `elicitation/complete` listeners always run before subsequent inbound
+  // requests or RPC responses in the same wire burst.
   final StreamController<SessionUpdateEvent> _updates =
-      StreamController<SessionUpdateEvent>.broadcast();
+      StreamController<SessionUpdateEvent>.broadcast(sync: true);
   final StreamController<ElicitationCompleteEvent> _elicitationCompletions =
-      StreamController<ElicitationCompleteEvent>.broadcast();
+      StreamController<ElicitationCompleteEvent>.broadcast(sync: true);
   final StreamController<AcpTransportException> _parseErrors =
       StreamController<AcpTransportException>.broadcast();
   late final StreamSubscription<JsonRpcNotification> _notificationSub;

@@ -175,13 +175,30 @@ final class GitWorktreeInspector {
 
   /// Lists all Git worktrees belonging to [repoPath].
   ///
+  /// When [repoPath] no longer exists on disk (e.g. a linked worktree that was
+  /// removed) but [fallbackGitCommonDir] still exists, queries
+  /// `git --git-dir <fallbackGitCommonDir> worktree list --porcelain` so
+  /// surviving worktrees remain discoverable for auto-healing.
+  ///
   /// Non-Git directories return a single [WorkspaceKind.main] entry without
   /// invoking `git`.
-  Future<List<GitWorktreeEntry>> listWorktrees(String repoPath) async {
+  Future<List<GitWorktreeEntry>> listWorktrees(
+    String repoPath, {
+    String? fallbackGitCommonDir,
+  }) async {
     final normalized = p.normalize(repoPath.trim());
     if (normalized.isEmpty) return const <GitWorktreeEntry>[];
 
-    final commonDir = resolveGitCommonDirSync(normalized);
+    final localCommonDir = resolveGitCommonDirSync(normalized);
+    final normalizedFallback = fallbackGitCommonDir?.trim().isNotEmpty == true
+        ? p.normalize(fallbackGitCommonDir!.trim())
+        : null;
+    final usableFallback =
+        normalizedFallback != null && Directory(normalizedFallback).existsSync()
+        ? normalizedFallback
+        : null;
+    final commonDir = localCommonDir ?? usableFallback;
+
     if (commonDir == null) {
       return <GitWorktreeEntry>[
         GitWorktreeEntry(
@@ -192,10 +209,16 @@ final class GitWorktreeInspector {
       ];
     }
 
+    final useRepoCwd =
+        localCommonDir != null && Directory(normalized).existsSync();
+    final gitArgs = useRepoCwd
+        ? <String>['-C', normalized, 'worktree', 'list', '--porcelain']
+        : <String>['--git-dir', commonDir, 'worktree', 'list', '--porcelain'];
+
     try {
       final output = await _processRunner.run(
         'git',
-        <String>['-C', normalized, 'worktree', 'list', '--porcelain'],
+        gitArgs,
         timeout: const Duration(seconds: 6),
       );
       if (output.succeeded && output.stdout.trim().isNotEmpty) {
@@ -208,6 +231,22 @@ final class GitWorktreeInspector {
       // Fall back to direct filesystem metadata when `git` is unavailable.
     }
 
+    if (!useRepoCwd) {
+      final mainCheckout = p.basename(commonDir) == '.git'
+          ? p.normalize(p.dirname(commonDir))
+          : null;
+      if (mainCheckout != null && Directory(mainCheckout).existsSync()) {
+        return <GitWorktreeEntry>[
+          GitWorktreeEntry(
+            path: mainCheckout,
+            kind: WorkspaceKind.main,
+            branch: resolveHeadBranchSync(mainCheckout),
+            existsOnDisk: true,
+          ),
+        ];
+      }
+    }
+
     return <GitWorktreeEntry>[
       GitWorktreeEntry(
         path: normalized,
@@ -216,6 +255,24 @@ final class GitWorktreeInspector {
         existsOnDisk: Directory(normalized).existsSync(),
       ),
     ];
+  }
+
+  /// Selects the best surviving on-disk root path from [entries] when a
+  /// project's recorded `rootPath` has been deleted:
+  /// 1. The non-bare main working tree ([WorkspaceKind.main]), when present.
+  /// 2. For bare-repo worktrees, a surviving `main` or `master` checkout.
+  /// 3. Otherwise the first surviving worktree on disk.
+  static String? resolveBestSurvivingRoot(List<GitWorktreeEntry> entries) {
+    final surviving = entries.where((e) => e.existsOnDisk).toList();
+    if (surviving.isEmpty) return null;
+    for (final entry in surviving) {
+      if (entry.kind == WorkspaceKind.main) return entry.path;
+    }
+    for (final entry in surviving) {
+      final branch = entry.branch?.trim();
+      if (branch == 'main' || branch == 'master') return entry.path;
+    }
+    return surviving.first.path;
   }
 
   /// Parses `git worktree list --porcelain` stdout into typed [GitWorktreeEntry]
@@ -227,15 +284,20 @@ final class GitWorktreeInspector {
     String? branch;
     var isDetached = false;
     var isBare = false;
+    var sawBare = false;
 
     void flush() {
       final rawPath = currentPath;
-      if (rawPath != null && rawPath.isNotEmpty && !isBare) {
+      if (isBare) {
+        sawBare = true;
+      } else if (rawPath != null && rawPath.isNotEmpty) {
         final normalized = p.normalize(rawPath);
         entries.add(
           GitWorktreeEntry(
             path: normalized,
-            kind: entries.isEmpty ? WorkspaceKind.main : WorkspaceKind.worktree,
+            kind: (!sawBare && entries.isEmpty)
+                ? WorkspaceKind.main
+                : WorkspaceKind.worktree,
             branch: branch,
             headCommit: headCommit,
             isDetached: isDetached,

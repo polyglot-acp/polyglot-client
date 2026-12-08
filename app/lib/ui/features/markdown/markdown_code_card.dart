@@ -14,11 +14,13 @@ final class MarkdownCodeCard extends StatefulWidget {
     required this.language,
     required this.code,
     this.trailingActions = const [],
+    this.onQuote,
   });
 
   final String language;
   final String code;
   final List<Widget> trailingActions;
+  final VoidCallback? onQuote;
 
   @override
   State<MarkdownCodeCard> createState() => _MarkdownCodeCardState();
@@ -110,31 +112,67 @@ final class _MarkdownCodeCardState extends State<MarkdownCodeCard> {
                   action,
                   const SizedBox(width: 6),
                 ],
-                PolyglotChip(
-                  onTap: _copyCode,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
+                if (widget.onQuote != null) ...[
+                  SelectionContainer.disabled(
+                    child: PolyglotChip(
+                      onTap: widget.onQuote,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      borderRadius: 6,
+                      backgroundColor: colors.bgHover,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.format_quote_rounded,
+                            size: 12.5,
+                            color: colors.accentSecondary,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Quote',
+                            style: PolyglotTypography.uiLabel(
+                              colors.textSecondary,
+                              size: 11,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
-                  borderRadius: 6,
-                  backgroundColor: colors.bgHover,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        _copied ? PolyglotIcons.check : PolyglotIcons.copy,
-                        size: 12,
-                        color: _copied ? colors.statusOk : colors.textSecondary,
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        _copied ? 'Copied' : 'Copy',
-                        style: PolyglotTypography.uiLabel(
-                          _copied ? colors.statusOk : colors.textSecondary,
-                          size: 11,
+                  const SizedBox(width: 6),
+                ],
+                SelectionContainer.disabled(
+                  child: PolyglotChip(
+                    onTap: _copyCode,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    borderRadius: 6,
+                    backgroundColor: colors.bgHover,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _copied ? PolyglotIcons.check : PolyglotIcons.copy,
+                          size: 12,
+                          color: _copied
+                              ? colors.statusOk
+                              : colors.textSecondary,
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 5),
+                        Text(
+                          _copied ? 'Copied' : 'Copy',
+                          style: PolyglotTypography.uiLabel(
+                            _copied ? colors.statusOk : colors.textSecondary,
+                            size: 11,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ],

@@ -271,9 +271,16 @@ final class IoProcessRunner implements ProcessRunner {
       environment: _resolveEnvironment(environment),
       runInShell: needsShell,
     );
+    // Close stdin immediately so commands that read stdin (e.g. `python3`,
+    // `node`, `cat`) receive EOF right away instead of hanging until timeout.
+    unawaited(process.stdin.close().catchError((_) {}));
 
-    final stdoutFuture = process.stdout.transform(utf8.decoder).join();
-    final stderrFuture = process.stderr.transform(utf8.decoder).join();
+    final stdoutFuture = process.stdout
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join();
+    final stderrFuture = process.stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join();
 
     Future<int> exitFuture = process.exitCode;
     if (timeout != null) {

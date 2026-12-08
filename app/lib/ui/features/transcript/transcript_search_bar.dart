@@ -63,6 +63,7 @@ String _searchableTextForEntry(TranscriptEntry entry) => switch (entry) {
   ].join('\n'),
   final ProviderHandoffEntry h =>
       '${h.toAgentName} ${h.toModelLabel ?? ''} ${h.summaryNote ?? ''}',
+  final LocalShellEntry s => '${s.command}\n${s.stdout}\n${s.stderr}',
 };
 
 /// Renders an excerpt containing [kSearchHighlightStart]..[kSearchHighlightEnd]

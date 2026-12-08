@@ -15,6 +15,7 @@ import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
 import '../../design/provider_icon.dart';
 import '../composer/composer_bar.dart';
+import '../composer/composer_overlays.dart';
 
 /// Calm aerospace Empty State with unified multi-agent Hero Composer and
 /// ultra-minimal icon-only bottom agent status strip (hover/click reveals info).
@@ -42,6 +43,10 @@ final class EmptyStateView extends StatelessWidget {
     this.hubSkills = const [],
     this.onUniversalCommand,
     this.droppedFilesStream,
+    this.availableSessions = const <SessionReferenceOption>[],
+    this.existingSessionIds,
+    this.attachmentInbox,
+    this.onRunShellCommand,
   });
 
   final TextEditingController composerController;
@@ -66,6 +71,11 @@ final class EmptyStateView extends StatelessWidget {
   final List<PolyglotSkill> hubSkills;
   final void Function(String actionId, String args)? onUniversalCommand;
   final Stream<List<String>>? droppedFilesStream;
+  final List<SessionReferenceOption> availableSessions;
+  final Set<String>? existingSessionIds;
+  final ComposerAttachmentInbox? attachmentInbox;
+  final void Function(String command, {required bool sharedWithAgent})?
+  onRunShellCommand;
 
   @override
   Widget build(BuildContext context) {
@@ -207,6 +217,10 @@ final class EmptyStateView extends StatelessWidget {
                                       cached?.commands ??
                                       const <AvailableCommand>[],
                                   hubSkills: hubSkills,
+                                  availableSessions: availableSessions,
+                                  existingSessionIds: existingSessionIds,
+                                  attachmentInbox: attachmentInbox,
+                                  onRunShellCommand: onRunShellCommand,
                                   onUniversalCommand: onUniversalCommand,
                                   droppedFilesStream: droppedFilesStream,
                                   onSubmit: onSubmitPrompt,

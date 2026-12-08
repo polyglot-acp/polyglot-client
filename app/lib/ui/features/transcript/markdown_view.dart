@@ -1,8 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:material_ui/material_ui.dart';
@@ -40,6 +41,8 @@ final class PolyglotMarkdownView extends StatelessWidget {
     this.workspacePath,
     this.onOpenFileLink,
     this.onOpenImage,
+    this.onQuoteSelection,
+    this.onSelectionTextChanged,
     this.selectable = true,
     this.baseTextStyle,
   });
@@ -53,6 +56,14 @@ final class PolyglotMarkdownView extends StatelessWidget {
 
   /// Invoked when the user clicks an inline image (`path` or `url`).
   final ValueChanged<String>? onOpenImage;
+
+  /// Optional callback invoked when the user selects text and chooses
+  /// `Quote & Comment`, or clicks `Quote` on a fenced code block.
+  final ValueChanged<String>? onQuoteSelection;
+
+  /// Optional callback invoked whenever the user's free-text selection inside
+  /// this markdown view changes (empty string when cleared).
+  final ValueChanged<String>? onSelectionTextChanged;
   final bool selectable;
   final TextStyle? baseTextStyle;
 
@@ -154,6 +165,13 @@ final class PolyglotMarkdownView extends StatelessWidget {
         );
 
         if (!selectable) return content;
+        if (onQuoteSelection != null) {
+          return _QuotableSelectionArea(
+            onQuoteSelection: onQuoteSelection!,
+            onSelectionTextChanged: onSelectionTextChanged,
+            child: content,
+          );
+        }
         return SelectionArea(child: content);
       },
     );
@@ -310,7 +328,19 @@ final class PolyglotMarkdownView extends StatelessWidget {
         },
       );
     }
-    return MarkdownCodeCard(language: name.trim(), code: code);
+    return MarkdownCodeCard(
+      language: name.trim(),
+      code: code,
+      onQuote: onQuoteSelection != null
+          ? () {
+              final fenceLang = name.trim();
+              final snippet = fenceLang.isNotEmpty
+                  ? '```$fenceLang\n$code\n```'
+                  : '```\n$code\n```';
+              onQuoteSelection!(snippet);
+            }
+          : null,
+    );
   }
 
   Widget _buildGptMarkdown(
@@ -363,6 +393,11 @@ final class PolyglotMarkdownView extends StatelessWidget {
       final labelText = details.label.isNotEmpty
           ? details.label
           : fileTarget.path;
+      final resolvedLocal = DesktopWindow.resolveLocalPath(
+        fileTarget.path,
+        workspacePath: workspacePath,
+      );
+      final isDirectory = FileSystemEntity.isDirectorySync(resolvedLocal);
       return WidgetSpan(
         alignment: PlaceholderAlignment.middle,
         child: SelectionContainer.disabled(
@@ -391,7 +426,10 @@ final class PolyglotMarkdownView extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      PolyglotFileIcon(filePath: fileTarget.path, size: 12),
+                      if (isDirectory)
+                        const PolyglotFolderIcon(size: 12.5)
+                      else
+                        PolyglotFileIcon(filePath: fileTarget.path, size: 12),
                       const SizedBox(width: 5),
                       Flexible(
                         child: Text(
@@ -1575,6 +1613,305 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
                 ),
               ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Wraps selectable markdown content with:
+/// 1. An instant floating Aerospace tonal pill (`Quote` + `Copy`) whenever
+///    the user drag-selects or double-clicks any span of text.
+/// 2. A native right-click context menu action (`Quote & Comment`).
+final class _QuotableSelectionArea extends StatefulWidget {
+  const _QuotableSelectionArea({
+    required this.onQuoteSelection,
+    required this.child,
+    this.onSelectionTextChanged,
+  });
+
+  final ValueChanged<String> onQuoteSelection;
+  final ValueChanged<String>? onSelectionTextChanged;
+  final Widget child;
+
+  @override
+  State<_QuotableSelectionArea> createState() => _QuotableSelectionAreaState();
+}
+
+final class _QuotableSelectionAreaState extends State<_QuotableSelectionArea> {
+  final FocusNode _selectionFocusNode = FocusNode(
+    debugLabel: 'markdown-selection',
+  );
+  String _selectedText = '';
+  bool _pointerDown = false;
+  bool _interactingWithPill = false;
+  Offset? _lastPointerGlobalPos;
+  OverlayEntry? _floatingPillEntry;
+
+  @override
+  void dispose() {
+    _removeFloatingPill();
+    _selectionFocusNode.dispose();
+    super.dispose();
+  }
+
+  void _removeFloatingPill() {
+    _floatingPillEntry?.remove();
+    _floatingPillEntry = null;
+  }
+
+  void _scheduleFloatingPillIfSelected() {
+    scheduleMicrotask(() {
+      if (!mounted || _pointerDown) return;
+      final quoted = _selectedText.trim();
+      if (quoted.isEmpty) {
+        if (!_interactingWithPill) _removeFloatingPill();
+        return;
+      }
+      _showFloatingPill(quoted);
+    });
+  }
+
+  Offset _resolveAnchorOffset() {
+    if (_lastPointerGlobalPos != null) return _lastPointerGlobalPos!;
+    final box = context.findRenderObject() as RenderBox?;
+    if (box != null && box.hasSize) {
+      return box.localToGlobal(Offset(box.size.width / 2, 0));
+    }
+    return const Offset(160, 120);
+  }
+
+  void _showFloatingPill(String quoted) {
+    _removeFloatingPill();
+    final overlay = Overlay.maybeOf(context);
+    if (overlay == null) return;
+
+    final screen = MediaQuery.sizeOf(context);
+    final anchor = _resolveAnchorOffset();
+    const pillApproxWidth = 152.0;
+    const pillApproxHeight = 34.0;
+    final left = (anchor.dx - pillApproxWidth / 2).clamp(
+      12.0,
+      (screen.width - pillApproxWidth - 12.0).clamp(12.0, double.infinity),
+    );
+    final aboveTop = anchor.dy - pillApproxHeight - 12.0;
+    final top = aboveTop >= 12.0
+        ? aboveTop
+        : (anchor.dy + 14.0).clamp(
+            12.0,
+            (screen.height - pillApproxHeight - 12.0).clamp(
+              12.0,
+              double.infinity,
+            ),
+          );
+
+    final entry = OverlayEntry(
+      builder: (overlayContext) {
+        final colors = overlayContext.colors;
+        final isDark = overlayContext.isDark;
+        return Positioned(
+          left: left,
+          top: top,
+          child: Listener(
+            onPointerDown: (_) => _interactingWithPill = true,
+            child: Material(
+              type: MaterialType.transparency,
+              child: Container(
+                key: const ValueKey<String>('floating-selection-quote-pill'),
+                height: 32,
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                decoration: BoxDecoration(
+                  color: colors.bgElevated,
+                  borderRadius: BorderRadius.circular(9),
+                  border: Border.all(
+                    color: colors.accentPrimary.withValues(
+                      alpha: isDark ? 0.42 : 0.36,
+                    ),
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: isDark ? 0.44 : 0.14),
+                      offset: const Offset(0, 6),
+                      blurRadius: 18,
+                      spreadRadius: -3,
+                    ),
+                  ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _FloatingPillButton(
+                      key: const ValueKey<String>(
+                        'floating-selection-quote-button',
+                      ),
+                      icon: Icons.format_quote_rounded,
+                      label: 'Quote',
+                      color: colors.accentPrimary,
+                      onTap: () {
+                        _interactingWithPill = false;
+                        _removeFloatingPill();
+                        _selectedText = '';
+                        widget.onSelectionTextChanged?.call('');
+                        _selectionFocusNode.unfocus();
+                        widget.onQuoteSelection(quoted);
+                      },
+                    ),
+                    Container(
+                      width: 1,
+                      height: 14,
+                      margin: const EdgeInsets.symmetric(horizontal: 2),
+                      color: colors.borderSubtle.withValues(alpha: 0.7),
+                    ),
+                    _FloatingPillButton(
+                      key: const ValueKey<String>(
+                        'floating-selection-copy-button',
+                      ),
+                      icon: PolyglotIcons.copy,
+                      label: 'Copy',
+                      color: colors.textSecondary,
+                      onTap: () {
+                        _interactingWithPill = false;
+                        _removeFloatingPill();
+                        _selectedText = '';
+                        widget.onSelectionTextChanged?.call('');
+                        _selectionFocusNode.unfocus();
+                        unawaited(
+                          Clipboard.setData(ClipboardData(text: quoted)),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    _floatingPillEntry = entry;
+    overlay.insert(entry);
+  }
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    behavior: HitTestBehavior.translucent,
+    onPointerDown: (event) {
+      _pointerDown = true;
+      _interactingWithPill = false;
+      _lastPointerGlobalPos = event.position;
+      _removeFloatingPill();
+    },
+    onPointerMove: (event) {
+      _lastPointerGlobalPos = event.position;
+    },
+    onPointerUp: (event) {
+      _pointerDown = false;
+      _lastPointerGlobalPos = event.position;
+      _scheduleFloatingPillIfSelected();
+    },
+    onPointerSignal: (event) {
+      if (event is PointerScrollEvent) {
+        _removeFloatingPill();
+      }
+    },
+    child: SelectionArea(
+      focusNode: _selectionFocusNode,
+      onSelectionChanged: (selected) {
+        final next = selected?.plainText ?? '';
+        _selectedText = next;
+        final trimmed = next.trim();
+        widget.onSelectionTextChanged?.call(trimmed);
+        if (trimmed.isEmpty) {
+          if (!_interactingWithPill) {
+            _removeFloatingPill();
+          }
+        } else if (!_pointerDown) {
+          _scheduleFloatingPillIfSelected();
+        }
+      },
+      contextMenuBuilder: (context, selectableRegionState) {
+        _removeFloatingPill();
+        final items = List<ContextMenuButtonItem>.of(
+          selectableRegionState.contextMenuButtonItems,
+        );
+        final quoted = _selectedText.trim();
+        if (quoted.isNotEmpty) {
+          items.insert(
+            0,
+            ContextMenuButtonItem(
+              label: 'Quote & Comment',
+              onPressed: () {
+                selectableRegionState.hideToolbar();
+                selectableRegionState.clearSelection();
+                _selectedText = '';
+                widget.onSelectionTextChanged?.call('');
+                widget.onQuoteSelection(quoted);
+              },
+            ),
+          );
+        }
+        return AdaptiveTextSelectionToolbar.buttonItems(
+          anchors: selectableRegionState.contextMenuAnchors,
+          buttonItems: items,
+        );
+      },
+      child: widget.child,
+    ),
+  );
+}
+
+final class _FloatingPillButton extends StatefulWidget {
+  const _FloatingPillButton({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
+  @override
+  State<_FloatingPillButton> createState() => _FloatingPillButtonState();
+}
+
+final class _FloatingPillButtonState extends State<_FloatingPillButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: _hovered ? colors.bgHover : Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(widget.icon, size: 13.5, color: widget.color),
+              const SizedBox(width: 4),
+              Text(
+                widget.label,
+                style: PolyglotTypography.uiLabel(
+                  widget.color,
+                  size: 11.5,
+                  weight: FontWeight.w600,
+                ),
+              ),
+            ],
           ),
         ),
       ),

@@ -33,6 +33,16 @@ import 'composer_overlays.dart';
 import 'markdown_text_controller.dart';
 import 'prompt_queue_tray.dart';
 
+/// Inline shell execution mode triggered by typing `!` (agent-aware) or `!!`
+/// (local-only private) at the start of the composer textarea.
+enum ComposerShellMode {
+  /// `!cmd`: executes locally and buffers command + output for the next agent prompt.
+  agentAware,
+
+  /// `!!cmd`: executes locally only; hidden from the agent and cross-session readers.
+  localOnly,
+}
+
 /// Aerospace Composer supporting Hero (empty state) and Docked (active
 /// transcript) presentations with:
 /// - Uniform 28px single-line attachment strip + `+N more ⌄` overflow
@@ -101,6 +111,10 @@ final class ComposerBar extends StatefulWidget {
     this.onClearQueuedPrompts,
     this.onPauseQueue,
     this.onResumeQueue,
+    this.availableSessions = const <SessionReferenceOption>[],
+    this.existingSessionIds,
+    this.attachmentInbox,
+    this.onRunShellCommand,
   });
 
   final TextEditingController controller;
@@ -113,6 +127,14 @@ final class ComposerBar extends StatefulWidget {
   final bool isBusy;
   final String? workspacePath;
   final List<WorkspaceEntry> recentWorkspaces;
+  final List<SessionReferenceOption> availableSessions;
+  final Set<String>? existingSessionIds;
+  final ComposerAttachmentInbox? attachmentInbox;
+
+  /// Callback invoked when submitting an inline `!cmd` (`sharedWithAgent: true`)
+  /// or `!!cmd` (`sharedWithAgent: false`) local shell command.
+  final void Function(String command, {required bool sharedWithAgent})?
+  onRunShellCommand;
   final AgentRegistry? agentRegistry;
 
   /// Null when in an active session whose workspace `cwd` is fixed.
@@ -210,6 +232,7 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   // Active workflow mode pill (`/goal`, `/plan`, `/browser`, `/schedule`, etc.).
   ComposerWorkflowMode? _activeWorkflowMode;
+  ComposerShellMode? _shellMode;
 
   // Compact `Write | Preview` Markdown preview toggle for formatted drafts.
   bool _markdownPreviewMode = false;
@@ -224,7 +247,11 @@ final class _ComposerBarState extends State<ComposerBar> {
   int? _dismissedMentionOffset;
   String? _dismissedMentionToken;
   List<WorkspaceContextItem> _mentionMatches = const [];
+  List<SessionReferenceOption> _mentionSessionMatches = const [];
   int _mentionSelectedIndex = 0;
+
+  int get _mentionTotalCount =>
+      _mentionSessionMatches.length + _mentionMatches.length;
   bool _mentionScanning = false;
   int _mentionSearchEpoch = 0;
 
@@ -260,6 +287,21 @@ final class _ComposerBarState extends State<ComposerBar> {
     _previewFocusNode.addListener(_onFocusChange);
     widget.controller.addListener(_onTextChange);
     _subscribeDroppedFiles();
+    widget.attachmentInbox?.addListener(_drainAttachmentInbox);
+    _drainAttachmentInbox(focusComposer: false);
+  }
+
+  void _drainAttachmentInbox({bool focusComposer = true}) {
+    final inbox = widget.attachmentInbox;
+    if (inbox == null || !inbox.hasPending) return;
+    final incoming = inbox.takePending();
+    if (incoming.isEmpty || !mounted) return;
+    _addUniqueAttachments(incoming);
+    if (focusComposer) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.focusNode.requestFocus();
+      });
+    }
   }
 
   void _subscribeDroppedFiles() {
@@ -297,13 +339,20 @@ final class _ComposerBarState extends State<ComposerBar> {
     setState(() {
       for (final att in incoming) {
         final dup =
-            att.path != null &&
-            _attachments.any(
-              (existing) =>
-                  existing.path != null &&
-                  existing.path == att.path &&
-                  existing.kind == att.kind,
-            );
+            (att.path != null &&
+                _attachments.any(
+                  (existing) =>
+                      existing.path != null &&
+                      existing.path == att.path &&
+                      existing.kind == att.kind,
+                )) ||
+            (att.kind == ComposerAttachmentKind.session &&
+                att.sourceSessionId != null &&
+                _attachments.any(
+                  (existing) =>
+                      existing.kind == ComposerAttachmentKind.session &&
+                      existing.sourceSessionId == att.sourceSessionId,
+                ));
         if (!dup) {
           _attachments.add(att);
         }
@@ -324,6 +373,11 @@ final class _ComposerBarState extends State<ComposerBar> {
     }
     if (oldWidget.droppedFilesStream != widget.droppedFilesStream) {
       _subscribeDroppedFiles();
+    }
+    if (oldWidget.attachmentInbox != widget.attachmentInbox) {
+      oldWidget.attachmentInbox?.removeListener(_drainAttachmentInbox);
+      widget.attachmentInbox?.addListener(_drainAttachmentInbox);
+      _drainAttachmentInbox(focusComposer: false);
     }
     if (oldWidget.isBusy != widget.isBusy) {
       final nextBusy = widget.isBusy;
@@ -350,6 +404,7 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   @override
   void dispose() {
+    widget.attachmentInbox?.removeListener(_drainAttachmentInbox);
     unawaited(_droppedFilesSub?.cancel());
     widget.focusNode.removeListener(_onFocusChange);
     _previewFocusNode.removeListener(_onFocusChange);
@@ -442,6 +497,53 @@ final class _ComposerBarState extends State<ComposerBar> {
   void _updateInlinePopovers({bool allowControllerMutation = true}) {
     if (_focusDialogOpen) return;
     final text = widget.controller.text;
+
+    // Detect leading `!` (agent-aware shell) or `!!` (local-only private shell)
+    // and transition smoothly into Aerospace terminal command mode.
+    if (widget.onRunShellCommand != null && _activeWorkflowMode == null) {
+      if (_shellMode == null && text.startsWith('!')) {
+        if (!allowControllerMutation) {
+          _schedulePostFramePopoverUpdate();
+          return;
+        }
+        final isDouble = text.startsWith('!!');
+        final remainder = text.substring(isDouble ? 2 : 1);
+        _shellMode = isDouble
+            ? ComposerShellMode.localOnly
+            : ComposerShellMode.agentAware;
+        _markdownPreviewMode = false;
+        _dismissedSlashToken = null;
+        _clearSlashState();
+        _unsupportedNotice = null;
+        _clearMentionState();
+        widget.controller.value = TextEditingValue(
+          text: remainder,
+          selection: TextSelection.collapsed(offset: remainder.length),
+        );
+        return;
+      }
+      if (_shellMode == ComposerShellMode.agentAware && text.startsWith('!')) {
+        if (!allowControllerMutation) {
+          _schedulePostFramePopoverUpdate();
+          return;
+        }
+        final remainder = text.substring(1);
+        _shellMode = ComposerShellMode.localOnly;
+        widget.controller.value = TextEditingValue(
+          text: remainder,
+          selection: TextSelection.collapsed(offset: remainder.length),
+        );
+        return;
+      }
+    }
+
+    if (_shellMode != null) {
+      _clearSlashState();
+      _clearMentionState();
+      _unsupportedNotice = null;
+      return;
+    }
+
     // Automatically promote `/<workflow> <...>` into a crisp WorkflowModePill
     // when the active provider supports that workflow mode (or cross-provider
     // `/goal` & `/plan`).
@@ -535,9 +637,11 @@ final class _ComposerBarState extends State<ComposerBar> {
     }
     _clearSlashState();
 
-    // 2. Check `@` workspace mention trigger
+    // 2. Check `@` context mention trigger (sessions + workspace files/folders)
     final ws = widget.workspacePath;
-    if (ws != null && ws.isNotEmpty) {
+    final hasWs = ws != null && ws.isNotEmpty;
+    final hasSessions = widget.availableSessions.isNotEmpty;
+    if (hasWs || hasSessions) {
       final atMatch = RegExp(r'(?:^|\s)@([^\s@]*)$').firstMatch(beforeCursor);
       if (atMatch != null) {
         final query = atMatch.group(1) ?? '';
@@ -547,11 +651,20 @@ final class _ComposerBarState extends State<ComposerBar> {
           _clearMentionState();
           return;
         }
-        if (_activeMentionQuery != query || _mentionStartOffset != atIndex) {
+        final sessionMatches = _filterSessionMentions(query);
+        if (_activeMentionQuery != query ||
+            _mentionStartOffset != atIndex ||
+            sessionMatches.length != _mentionSessionMatches.length) {
           _activeMentionQuery = query;
           _mentionStartOffset = atIndex;
+          _mentionSessionMatches = sessionMatches;
           _mentionSelectedIndex = 0;
-          unawaited(_runWorkspaceSearch(ws, query));
+          if (hasWs) {
+            unawaited(_runWorkspaceSearch(ws, query));
+          } else {
+            _mentionMatches = const [];
+            _mentionScanning = false;
+          }
         }
         return;
       }
@@ -559,10 +672,33 @@ final class _ComposerBarState extends State<ComposerBar> {
     _clearMentionState();
   }
 
+  List<SessionReferenceOption> _filterSessionMentions(String query) {
+    final all = widget.availableSessions;
+    if (all.isEmpty) return const <SessionReferenceOption>[];
+    final trimmed = query.trim().toLowerCase();
+    if (trimmed.isEmpty) {
+      return all.take(5).toList(growable: false);
+    }
+    final tokens = trimmed
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty)
+        .toList(growable: false);
+    return all
+        .where((s) {
+          final hay =
+              '${s.title} ${s.projectName ?? ''} ${s.worktreeBranch ?? ''} ${s.id}'
+                  .toLowerCase();
+          return tokens.every(hay.contains);
+        })
+        .take(6)
+        .toList(growable: false);
+  }
+
   void _clearMentionState() {
     _activeMentionQuery = null;
     _mentionStartOffset = -1;
     _mentionMatches = const [];
+    _mentionSessionMatches = const [];
     _mentionSelectedIndex = 0;
     _mentionScanning = false;
   }
@@ -580,7 +716,9 @@ final class _ComposerBarState extends State<ComposerBar> {
     setState(() {
       _mentionMatches = matches;
       _mentionScanning = false;
-      if (_mentionSelectedIndex >= matches.length) _mentionSelectedIndex = 0;
+      if (_mentionSelectedIndex >= _mentionTotalCount) {
+        _mentionSelectedIndex = 0;
+      }
     });
   }
 
@@ -633,6 +771,45 @@ final class _ComposerBarState extends State<ComposerBar> {
       selection: TextSelection.collapsed(offset: inserted.length),
     );
     setState(_clearSlashState);
+    _syncPopoverOverlay();
+    widget.focusNode.requestFocus();
+  }
+
+  void _applyMentionSession(SessionReferenceOption session) {
+    final text = widget.controller.text;
+    final sel = widget.controller.selection;
+    final cursor = sel.isValid && sel.baseOffset >= 0
+        ? sel.baseOffset.clamp(0, text.length)
+        : text.length;
+    if (_mentionStartOffset >= 0 && _mentionStartOffset <= cursor) {
+      final nextText =
+          '${text.substring(0, _mentionStartOffset)}${text.substring(cursor)}';
+      widget.controller.value = TextEditingValue(
+        text: nextText,
+        selection: TextSelection.collapsed(offset: _mentionStartOffset),
+      );
+    }
+
+    final alreadyAttached = _attachments.any(
+      (a) =>
+          a.kind == ComposerAttachmentKind.session &&
+          a.sourceSessionId == session.id,
+    );
+    if (!alreadyAttached) {
+      _attachments.add(
+        ComposerAttachment.session(
+          id: 'att-${++_attCounter}',
+          sessionId: session.id,
+          title: session.title,
+          projectName: session.projectName,
+          workspacePath: session.workspacePath,
+        ),
+      );
+    }
+    _dismissedMentionOffset = null;
+    _dismissedMentionToken = null;
+    _clearMentionState();
+    setState(() {});
     _syncPopoverOverlay();
     widget.focusNode.requestFocus();
   }
@@ -904,7 +1081,31 @@ final class _ComposerBarState extends State<ComposerBar> {
     );
   }
 
+  void _submitShellCommand() {
+    final mode = _shellMode;
+    final runner = widget.onRunShellCommand;
+    if (mode == null || runner == null) return;
+    final cmd = widget.controller.text.trim();
+    if (cmd.isEmpty) {
+      widget.focusNode.requestFocus();
+      return;
+    }
+    widget.controller.clear();
+    setState(() {
+      _shellMode = null;
+      _clearSlashState();
+      _clearMentionState();
+    });
+    _syncPopoverOverlay();
+    runner(cmd, sharedWithAgent: mode == ComposerShellMode.agentAware);
+    widget.focusNode.requestFocus();
+  }
+
   void _submitIfReady() {
+    if (_shellMode != null) {
+      _submitShellCommand();
+      return;
+    }
     if (widget.isBusy) {
       _queueCurrentDraft();
       return;
@@ -1031,19 +1232,19 @@ final class _ComposerBarState extends State<ComposerBar> {
         _syncPopoverOverlay();
         return KeyEventResult.handled;
       }
-      if (_mentionMatches.isNotEmpty) {
+      if (_mentionTotalCount > 0) {
         if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
           setState(
             () => _mentionSelectedIndex =
-                (_mentionSelectedIndex + 1) % _mentionMatches.length,
+                (_mentionSelectedIndex + 1) % _mentionTotalCount,
           );
           return KeyEventResult.handled;
         }
         if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
           setState(
             () => _mentionSelectedIndex =
-                (_mentionSelectedIndex - 1 + _mentionMatches.length) %
-                _mentionMatches.length,
+                (_mentionSelectedIndex - 1 + _mentionTotalCount) %
+                _mentionTotalCount,
           );
           return KeyEventResult.handled;
         }
@@ -1051,7 +1252,15 @@ final class _ComposerBarState extends State<ComposerBar> {
             (event.logicalKey == LogicalKeyboardKey.tab ||
                 event.logicalKey == LogicalKeyboardKey.enter ||
                 event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
-          _applyMentionItem(_mentionMatches[_mentionSelectedIndex]);
+          if (_mentionSelectedIndex < _mentionSessionMatches.length) {
+            _applyMentionSession(_mentionSessionMatches[_mentionSelectedIndex]);
+          } else {
+            _applyMentionItem(
+              _mentionMatches[
+                _mentionSelectedIndex - _mentionSessionMatches.length
+              ],
+            );
+          }
           return KeyEventResult.handled;
         }
       }
@@ -1098,6 +1307,23 @@ final class _ComposerBarState extends State<ComposerBar> {
       }
     }
 
+    // Graceful exit/step-down for inline `!` / `!!` shell command mode.
+    if (_shellMode != null) {
+      if (event.logicalKey == LogicalKeyboardKey.escape) {
+        setState(() => _shellMode = null);
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.backspace &&
+          widget.controller.text.isEmpty) {
+        setState(() {
+          _shellMode = _shellMode == ComposerShellMode.localOnly
+              ? ComposerShellMode.agentAware
+              : null;
+        });
+        return KeyEventResult.handled;
+      }
+    }
+
     // Exit active Workflow mode cleanly on Backspace or Esc when input is empty.
     if (_activeWorkflowMode != null &&
         widget.controller.text.isEmpty &&
@@ -1111,6 +1337,14 @@ final class _ComposerBarState extends State<ComposerBar> {
         event.logicalKey == LogicalKeyboardKey.enter ||
         event.logicalKey == LogicalKeyboardKey.numpadEnter;
     if (!isEnter) return KeyEventResult.ignored;
+
+    if (_shellMode != null) {
+      if (HardwareKeyboard.instance.isShiftPressed) {
+        return KeyEventResult.ignored;
+      }
+      _submitShellCommand();
+      return KeyEventResult.handled;
+    }
 
     if (HardwareKeyboard.instance.isControlPressed ||
         HardwareKeyboard.instance.isMetaPressed) {
@@ -2253,13 +2487,32 @@ final class _ComposerBarState extends State<ComposerBar> {
     final colors = context.colors;
     final isDark = context.isDark;
     final activeMode = _activeWorkflowMode;
-    final canSend =
-        (activeMode != null
-            ? (!activeMode.requiresArgument ||
-                  widget.controller.text.trim().isNotEmpty)
-            : (widget.controller.text.trim().isNotEmpty ||
-                  _attachments.isNotEmpty)) &&
-        !widget.isBusy;
+    final shellMode = _shellMode;
+    final canSend = shellMode != null
+        ? widget.controller.text.trim().isNotEmpty
+        : ((activeMode != null
+                  ? (!activeMode.requiresArgument ||
+                        widget.controller.text.trim().isNotEmpty)
+                  : (widget.controller.text.trim().isNotEmpty ||
+                        _attachments.isNotEmpty)) &&
+              !widget.isBusy);
+    final shellAccent = shellMode == ComposerShellMode.localOnly
+        ? colors.accentSecondary
+        : colors.accentPrimary;
+    final surfaceColor = shellMode != null
+        ? Color.alphaBlend(
+            shellAccent.withValues(alpha: isDark ? 0.08 : 0.045),
+            colors.bgElevated,
+          )
+        : colors.bgElevated;
+    final restingBorderColor = shellMode != null
+        ? shellAccent.withValues(alpha: isDark ? 0.52 : 0.48)
+        : (widget.heroMode
+              ? colors.borderStrong.withValues(alpha: 0.85)
+              : colors.borderSubtle.withValues(alpha: 0.7));
+    final focusBorderColor = shellMode != null
+        ? shellAccent.withValues(alpha: isDark ? 0.75 : 0.72)
+        : colors.accentPrimary.withValues(alpha: isDark ? 0.48 : 0.45);
     final radius = BorderRadius.circular(widget.heroMode ? 16 : 14);
 
     final heroShadows = widget.heroMode
@@ -2302,13 +2555,11 @@ final class _ComposerBarState extends State<ComposerBar> {
         Positioned.fill(
           child: DecoratedBox(
             decoration: BoxDecoration(
-              color: colors.bgElevated,
+              color: surfaceColor,
               borderRadius: radius,
               border: Border.all(
-                color: widget.heroMode
-                    ? colors.borderStrong.withValues(alpha: 0.85)
-                    : colors.borderSubtle.withValues(alpha: 0.7),
-                width: widget.heroMode ? 1.1 : 1.0,
+                color: restingBorderColor,
+                width: widget.heroMode || shellMode != null ? 1.15 : 1.0,
               ),
               boxShadow: heroShadows,
             ),
@@ -2324,10 +2575,8 @@ final class _ComposerBarState extends State<ComposerBar> {
                 decoration: BoxDecoration(
                   borderRadius: radius,
                   border: Border.all(
-                    color: colors.accentPrimary.withValues(
-                      alpha: isDark ? 0.48 : 0.45,
-                    ),
-                    width: widget.heroMode ? 1.2 : 1.1,
+                    color: focusBorderColor,
+                    width: widget.heroMode || shellMode != null ? 1.3 : 1.1,
                   ),
                 ),
               ),
@@ -2342,6 +2591,7 @@ final class _ComposerBarState extends State<ComposerBar> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (shellMode != null) _buildShellModePill(colors, shellMode),
               if (_activeWorkflowMode != null)
                 _buildWorkflowModePill(colors, _activeWorkflowMode!),
               if (_attachments.isNotEmpty)
@@ -2349,6 +2599,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                   attachments: _attachments,
                   onTapAttachment: _openAttachmentPreview,
                   onRemove: _removeAttachment,
+                  existingSessionIds: widget.existingSessionIds,
                 ),
               if (widget.heroMode) ...[
                 if (_markdownPreviewMode)
@@ -2373,6 +2624,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                 ),
               ] else ...[
                 Row(
+                  key: const ValueKey<String>('composer-docked-input-row'),
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     Expanded(
@@ -2547,9 +2799,11 @@ final class _ComposerBarState extends State<ComposerBar> {
           )
         : WorkspaceMentionPopover(
             query: _activeMentionQuery!,
+            sessions: _mentionSessionMatches,
             items: _mentionMatches,
             selectedIndex: _mentionSelectedIndex,
             isLoading: _mentionScanning,
+            onSelectSession: _applyMentionSession,
             onSelect: _applyMentionItem,
             maxHeight: maxHeight,
             margin: EdgeInsets.zero,
@@ -2582,39 +2836,83 @@ final class _ComposerBarState extends State<ComposerBar> {
     PolyglotColors colors, {
     required int minLines,
     required int maxLines,
-  }) => Focus(
-    onKeyEvent: _handleKeyEvent,
-    child: TextField(
-      controller: widget.controller,
-      focusNode: widget.focusNode,
-      minLines: minLines,
-      maxLines: maxLines,
-      keyboardType: TextInputType.multiline,
-      textInputAction: TextInputAction.newline,
-      style: PolyglotTypography.body(
-        colors.textPrimary,
-        size: widget.heroMode ? 15 : 13.5,
-      ),
-      decoration: InputDecoration(
-        isDense: true,
-        border: InputBorder.none,
-        contentPadding: EdgeInsets.zero,
-        hintText: widget.hasPendingPermission
-            ? 'Agent is awaiting permission… (draft & queue next prompt)'
-            : (widget.isBusy
-                  ? _busyHintText()
-                  : (_activeWorkflowMode != null
-                        ? _activeWorkflowMode!.hintText
-                        : (widget.heroMode
-                              ? 'Describe a feature, inspect a repo, or start a conversation…'
-                              : 'Follow up with ${widget.agentName}… (/ commands, @ files)'))),
-        hintStyle: PolyglotTypography.body(
-          widget.heroMode ? colors.textSecondary : colors.textMuted,
-          size: widget.heroMode ? 15 : 13.5,
+  }) {
+    final shellMode = _shellMode;
+    final isShell = shellMode != null;
+    final shellAccent = shellMode == ComposerShellMode.localOnly
+        ? colors.accentSecondary
+        : colors.accentPrimary;
+    final field = Focus(
+      onKeyEvent: _handleKeyEvent,
+      child: TextField(
+        controller: widget.controller,
+        focusNode: widget.focusNode,
+        minLines: minLines,
+        maxLines: maxLines,
+        keyboardType: TextInputType.multiline,
+        textInputAction: TextInputAction.newline,
+        style: isShell
+            ? PolyglotTypography.mono(
+                colors.textPrimary,
+                size: widget.heroMode ? 13.5 : 12.5,
+              )
+            : PolyglotTypography.body(
+                colors.textPrimary,
+                size: widget.heroMode ? 15 : 13.5,
+              ),
+        decoration: InputDecoration(
+          isDense: true,
+          border: InputBorder.none,
+          contentPadding: EdgeInsets.zero,
+          hintText: isShell
+              ? (shellMode == ComposerShellMode.localOnly
+                    ? 'Run private local command (hidden from agent)…'
+                    : 'Run shell command (output shared with agent on next prompt)…')
+              : (widget.hasPendingPermission
+                    ? 'Agent is awaiting permission… (draft & queue next prompt)'
+                    : (widget.isBusy
+                          ? _busyHintText()
+                          : (_activeWorkflowMode != null
+                                ? _activeWorkflowMode!.hintText
+                                : (widget.heroMode
+                                      ? 'Describe a feature, inspect a repo, or start a conversation…'
+                                      : 'Follow up with ${widget.agentName}… (/ commands, @ files, ! shell)')))),
+          hintStyle: isShell
+              ? PolyglotTypography.mono(
+                  colors.textMuted,
+                  size: widget.heroMode ? 13 : 12,
+                )
+              : PolyglotTypography.body(
+                  widget.heroMode ? colors.textSecondary : colors.textMuted,
+                  size: widget.heroMode ? 15 : 13.5,
+                ),
         ),
       ),
-    ),
-  );
+    );
+    return Row(
+      key: const ValueKey<String>('composer-text-row'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (isShell)
+          Padding(
+            key: const ValueKey<String>('composer-shell-prompt-prefix'),
+            padding: EdgeInsets.only(top: widget.heroMode ? 2 : 1.5, right: 8),
+            child: Text(
+              shellMode == ComposerShellMode.localOnly ? '!! \$' : '! \$',
+              style: PolyglotTypography.mono(
+                shellAccent,
+                size: widget.heroMode ? 13.5 : 12.5,
+                weight: FontWeight.w700,
+              ),
+            ),
+          ),
+        Expanded(
+          key: const ValueKey<String>('composer-input-expanded'),
+          child: field,
+        ),
+      ],
+    );
+  }
 
   Widget _buildFocusModeButton(PolyglotColors colors) {
     final text = widget.controller.text;
@@ -2725,6 +3023,106 @@ final class _ComposerBarState extends State<ComposerBar> {
       ),
     ),
   );
+
+  Widget _buildShellModePill(PolyglotColors colors, ComposerShellMode mode) {
+    final isLocalOnly = mode == ComposerShellMode.localOnly;
+    final accent = isLocalOnly ? colors.accentSecondary : colors.accentPrimary;
+    final badgeBg = accent.withValues(alpha: context.isDark ? 0.16 : 0.12);
+    final label = isLocalOnly ? '!! Local shell' : '! Shell';
+    final subtitle = isLocalOnly
+        ? 'Private · hidden from agent'
+        : 'Shared with agent on next prompt';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 7),
+      child: Row(
+        children: [
+          Tooltip(
+            message: isLocalOnly
+                ? 'Click to switch to ! (shared with agent)'
+                : 'Click to switch to !! (private local-only)',
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                key: const ValueKey<String>('composer-shell-mode-pill'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  setState(() {
+                    _shellMode = isLocalOnly
+                        ? ComposerShellMode.agentAware
+                        : ComposerShellMode.localOnly;
+                  });
+                  widget.focusNode.requestFocus();
+                },
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(8, 3.5, 8, 3.5),
+                  decoration: BoxDecoration(
+                    color: badgeBg,
+                    borderRadius: BorderRadius.circular(7),
+                    border: Border.all(
+                      color: accent.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        isLocalOnly
+                            ? Icons.visibility_off_outlined
+                            : Icons.terminal_rounded,
+                        size: 13,
+                        color: accent,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        label,
+                        style: PolyglotTypography.mono(
+                          accent,
+                          size: 11,
+                          weight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        subtitle,
+                        style: PolyglotTypography.uiLabel(
+                          colors.textSecondary,
+                          size: 11,
+                          weight: FontWeight.w400,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Tooltip(
+            message: 'Exit shell mode (Esc)',
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                key: const ValueKey<String>('composer-shell-mode-exit'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  setState(() => _shellMode = null);
+                  widget.focusNode.requestFocus();
+                },
+                child: Padding(
+                  padding: const EdgeInsets.all(3),
+                  child: Icon(
+                    PolyglotIcons.close,
+                    size: 12.5,
+                    color: colors.textMuted,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _buildWorkflowModePill(
     PolyglotColors colors,
@@ -3293,6 +3691,47 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 
   Widget _buildActionButton(PolyglotColors colors, {required bool canSend}) {
+    final shellMode = _shellMode;
+    if (shellMode != null) {
+      final accent = shellMode == ComposerShellMode.localOnly
+          ? colors.accentSecondary
+          : colors.accentPrimary;
+      final onAccent = shellMode == ComposerShellMode.localOnly
+          ? (context.isDark ? colors.bgCanvas : Colors.white)
+          : colors.accentOnPrimary;
+      final tip = shellMode == ComposerShellMode.localOnly
+          ? 'Run local command (hidden from agent)'
+          : 'Run shell command (shared with agent)';
+      return Tooltip(
+        message: tip,
+        child: MouseRegion(
+          cursor: canSend
+              ? SystemMouseCursors.click
+              : SystemMouseCursors.basic,
+          child: GestureDetector(
+            key: const ValueKey<String>('composer-shell-run-button'),
+            behavior: HitTestBehavior.opaque,
+            onTap: canSend ? _submitShellCommand : null,
+            child: Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: canSend ? accent : colors.bgHover,
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Center(
+                child: Icon(
+                  Icons.play_arrow_rounded,
+                  size: 18,
+                  color: canSend ? onAccent : colors.textMuted,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     if (widget.isBusy) {
       final hasQueueOrSteer =
           _hasDraft &&

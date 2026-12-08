@@ -6,6 +6,7 @@ import '../infra/diagnostics_bundle.dart';
 import '../infra/git_worktree_inspector.dart';
 import '../infra/polyglot_local_api_server.dart';
 import '../session/session_controller.dart';
+import '../session/transcript_models.dart';
 import 'app_settings.dart';
 import 'workspace_service.dart';
 
@@ -445,6 +446,326 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       'ok': true,
       'deleted': true,
     });
+  }
+
+  @override
+  Future<LocalApiResponse> readSession({
+    required String sessionId,
+    int? tailTurns,
+    int? fromEntry,
+    int? maxEntries,
+    bool includeThoughts = false,
+    bool includeToolOutput = false,
+    bool includePlan = true,
+    bool includeDiffs = false,
+    int? maxCharsPerEntry,
+  }) async {
+    final controller = _sessions.sessionById(sessionId);
+    if (controller == null) {
+      return LocalApiResponse.error(
+        HttpStatus.notFound,
+        'Session not found: $sessionId',
+      );
+    }
+    controller.ensureEntriesLoaded();
+    final st = controller.state;
+    final allEntries = st.entries;
+
+    final effectiveMaxEntries = (maxEntries ?? 80).clamp(1, 200);
+    final effectiveTailTurns = (tailTurns ?? 12).clamp(1, 100);
+    final effectiveMaxChars = (maxCharsPerEntry ?? 8000).clamp(256, 32000);
+
+    // Compute 1-based turn index for every entry (incrementing on UserPromptEntry).
+    final turnIndices = List<int>.filled(allEntries.length, 0);
+    final turnStartOffsets = <int>[];
+    var currentTurn = 0;
+    for (var i = 0; i < allEntries.length; i++) {
+      if (allEntries[i] is UserPromptEntry) {
+        currentTurn++;
+        turnStartOffsets.add(i);
+      }
+      turnIndices[i] = currentTurn;
+    }
+
+    int startIndex;
+    if (fromEntry != null) {
+      startIndex = fromEntry.clamp(0, allEntries.length);
+    } else if (turnStartOffsets.length > effectiveTailTurns) {
+      startIndex = turnStartOffsets[turnStartOffsets.length - effectiveTailTurns];
+    } else {
+      startIndex = 0;
+    }
+
+    final serializedEntries = <Map<String, Object?>>[];
+    var nextIndex = startIndex;
+    for (var i = startIndex; i < allEntries.length; i++) {
+      nextIndex = i + 1;
+      final entry = allEntries[i];
+      if (!includeThoughts && entry is ThoughtEntry) continue;
+      if (entry is LocalShellEntry && !entry.sharedWithAgent) continue;
+      serializedEntries.add(
+        _serializeTranscriptEntry(
+          entry,
+          index: i,
+          turnIndex: turnIndices[i],
+          includeToolOutput: includeToolOutput,
+          maxChars: effectiveMaxChars,
+        ),
+      );
+      if (serializedEntries.length >= effectiveMaxEntries) break;
+    }
+
+    final payload = <String, Object?>{
+      'ok': true,
+      'session': _serializeSession(
+        controller,
+        activeSessionId: _sessions.activeSessionId,
+      ),
+      'totalEntries': allEntries.length,
+      'totalTurns': currentTurn,
+      'returnedFromIndex': startIndex,
+      'nextEntryIndex': nextIndex,
+      'hasMore': nextIndex < allEntries.length,
+      'entries': serializedEntries,
+    };
+
+    if (includePlan) {
+      payload['plan'] = st.plan
+          .map(
+            (p) => <String, Object?>{
+              'content': p.content,
+              'status': p.status,
+              if (p.priority != null) 'priority': p.priority,
+            },
+          )
+          .toList(growable: false);
+    }
+    if (includeDiffs) {
+      payload['diffs'] = st.allDiffs
+          .map(
+            (d) => <String, Object?>{
+              'id': d.id,
+              'path': d.path,
+              'displayPath': d.displayPath,
+              'addedLines': d.addedLines,
+              'removedLines': d.removedLines,
+              'status': d.status.name,
+            },
+          )
+          .toList(growable: false);
+    }
+    return LocalApiResponse.ok(payload);
+  }
+
+  @override
+  Future<LocalApiResponse> searchSessions({
+    required String query,
+    String? projectId,
+    int? limit,
+  }) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      return LocalApiResponse.error(
+        HttpStatus.badRequest,
+        'Search query cannot be empty.',
+      );
+    }
+    final effectiveLimit = (limit ?? 20).clamp(1, 100);
+    final projectFilter = (projectId != null && projectId.trim().isNotEmpty)
+        ? projectId.trim()
+        : null;
+
+    // Over-fetch slightly when filtering by projectId so we still fill limit.
+    final rawHits = _sessions.searchSessions(
+      trimmed,
+      limit: projectFilter != null
+          ? (effectiveLimit * 3).clamp(effectiveLimit, 150)
+          : effectiveLimit,
+    );
+
+    final serializedHits = <Map<String, Object?>>[];
+    for (final hit in rawHits) {
+      final controller = _sessions.sessionById(hit.sessionId);
+      final wsPath = controller?.state.workspacePath ?? '';
+      final ownerProject = wsPath.isNotEmpty
+          ? workspaceService.resolveProjectForWorkspace(wsPath)
+          : null;
+      if (projectFilter != null && ownerProject?.id != projectFilter) {
+        continue;
+      }
+      serializedHits.add(<String, Object?>{
+        'sessionId': hit.sessionId,
+        'sessionTitle': hit.sessionTitle,
+        'projectId': ownerProject?.id,
+        'projectName': ownerProject?.displayName,
+        'workspacePath': wsPath,
+        'activeAgentId': hit.activeAgentId,
+        'entryId': hit.entryId,
+        'snippet': hit.snippet,
+        'matchCount': hit.matchCount,
+        'updatedAt': controller?.state.updatedAt?.toUtc().toIso8601String(),
+      });
+      if (serializedHits.length >= effectiveLimit) break;
+    }
+
+    return LocalApiResponse.ok(<String, Object?>{
+      'ok': true,
+      'query': trimmed,
+      'projectId': ?projectFilter,
+      'totalHits': serializedHits.length,
+      'hits': serializedHits,
+    });
+  }
+
+  @override
+  Future<LocalApiResponse> readSessionDiffs({
+    required String sessionId,
+    bool includeContent = false,
+    int? maxCharsPerDiff,
+  }) async {
+    final controller = _sessions.sessionById(sessionId);
+    if (controller == null) {
+      return LocalApiResponse.error(
+        HttpStatus.notFound,
+        'Session not found: $sessionId',
+      );
+    }
+    controller.ensureEntriesLoaded();
+    final st = controller.state;
+    final effectiveMaxChars = (maxCharsPerDiff ?? 6000).clamp(256, 24000);
+
+    final diffs = st.allDiffs.map((d) {
+      final map = <String, Object?>{
+        'id': d.id,
+        'toolCallId': d.toolCallId,
+        'path': d.path,
+        'displayPath': d.displayPath,
+        'addedLines': d.addedLines,
+        'removedLines': d.removedLines,
+        'status': d.status.name,
+      };
+      if (includeContent) {
+        final (oldText, oldTrunc) = _truncate(d.oldText ?? '', effectiveMaxChars);
+        final (newText, newTrunc) = _truncate(d.newText, effectiveMaxChars);
+        map['oldText'] = d.oldText == null ? null : oldText;
+        map['newText'] = newText;
+        if (oldTrunc || newTrunc) {
+          map['truncated'] = true;
+        }
+      }
+      return map;
+    }).toList(growable: false);
+
+    return LocalApiResponse.ok(<String, Object?>{
+      'ok': true,
+      'sessionId': st.id,
+      'sessionTitle': st.displayTitle,
+      'workspacePath': st.workspacePath,
+      'diffCount': diffs.length,
+      'diffs': diffs,
+    });
+  }
+
+  static (String, bool) _truncate(String text, int maxChars) {
+    if (text.length <= maxChars) return (text, false);
+    return ('${text.substring(0, maxChars)}\n…[truncated]', true);
+  }
+
+  Map<String, Object?> _serializeTranscriptEntry(
+    TranscriptEntry entry, {
+    required int index,
+    required int turnIndex,
+    required bool includeToolOutput,
+    required int maxChars,
+  }) {
+    final base = <String, Object?>{
+      'index': index,
+      'turnIndex': turnIndex,
+      'id': entry.id,
+      'timestamp': entry.timestamp.toUtc().toIso8601String(),
+    };
+    switch (entry) {
+      case UserPromptEntry():
+        final (text, truncated) = _truncate(entry.text, maxChars);
+        return <String, Object?>{
+          ...base,
+          'type': 'user_prompt',
+          'text': text,
+          if (truncated) 'truncated': true,
+          if (entry.attachments.isNotEmpty)
+            'attachments': entry.attachments
+                .map((a) => a.toJson())
+                .toList(growable: false),
+          if (entry.isSteered) 'isSteered': true,
+        };
+      case AssistantMessageEntry():
+        final (text, truncated) = _truncate(entry.text, maxChars);
+        return <String, Object?>{
+          ...base,
+          'type': 'assistant_message',
+          'text': text,
+          if (truncated) 'truncated': true,
+          if (entry.isStreaming) 'isStreaming': true,
+          if (entry.agentId != null) 'agentId': entry.agentId,
+          if (entry.modelLabel != null) 'modelLabel': entry.modelLabel,
+        };
+      case ThoughtEntry():
+        final (text, truncated) = _truncate(entry.text, maxChars);
+        return <String, Object?>{
+          ...base,
+          'type': 'thought',
+          'text': text,
+          if (truncated) 'truncated': true,
+          if (entry.agentId != null) 'agentId': entry.agentId,
+        };
+      case ProviderHandoffEntry():
+        return <String, Object?>{
+          ...base,
+          'type': 'provider_handoff',
+          'fromAgentId': entry.fromAgentId,
+          'toAgentId': entry.toAgentId,
+          'toAgentName': entry.toAgentName,
+          if (entry.toModelLabel != null) 'toModelLabel': entry.toModelLabel,
+          if (entry.summaryNote != null) 'summaryNote': entry.summaryNote,
+        };
+      case LocalShellEntry():
+        final map = <String, Object?>{
+          ...base,
+          'type': 'local_shell',
+          'command': entry.command,
+          'workingDirectory': entry.workingDirectory,
+          'exitCode': entry.exitCode,
+          'sharedWithAgent': entry.sharedWithAgent,
+        };
+        if (includeToolOutput && entry.combinedOutput.isNotEmpty) {
+          final (out, truncated) = _truncate(entry.combinedOutput, maxChars);
+          map['output'] = out;
+          if (truncated) map['outputTruncated'] = true;
+        }
+        return map;
+      case ToolCallEntry():
+        final map = <String, Object?>{
+          ...base,
+          'type': 'tool_call',
+          'toolCallId': entry.toolCallId,
+          'title': entry.title,
+          'status': entry.status.name,
+          if (entry.kind != null) 'kind': entry.kind,
+          if (entry.agentId != null) 'agentId': entry.agentId,
+          if (entry.commandPreview != null) 'command': entry.commandPreview,
+          if (entry.hasDiff)
+            'diffFiles': entry.diffs.map((d) => d.path).toList(growable: false),
+        };
+        if (includeToolOutput && entry.rawOutput != null) {
+          final (out, truncated) = _truncate(
+            entry.rawOutput.toString(),
+            maxChars,
+          );
+          map['output'] = out;
+          if (truncated) map['truncated'] = true;
+        }
+        return map;
+    }
   }
 
   AgentProfile? _resolveAgentProfile(String? requestedAgentId) {

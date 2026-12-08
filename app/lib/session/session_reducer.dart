@@ -398,7 +398,7 @@ abstract final class SessionReducer {
         case ProviderHandoffEntry(:final fromAgentId, :final toAgentId):
           addParticipant(fromAgentId);
           addParticipant(toAgentId);
-        case UserPromptEntry():
+        case UserPromptEntry() || LocalShellEntry():
           break;
       }
     }
@@ -1202,10 +1202,18 @@ abstract final class SessionReducer {
           (entry) =>
               entry is ToolCallEntry && entry.toolCallId == tool.toolCallId,
         );
+      // Never downgrade a live mid-turn ACP `elicitation/create` prompt back
+      // to a turn-based `followUpPrompt` if the `tool_call` notification
+      // arrives after `elicitation/create` due to async stream scheduling.
+      final hasLiveElicitation =
+          state.pendingQuestion != null &&
+          state.pendingQuestion!.mode != QuestionReplyMode.followUpPrompt;
       return SessionReduceResult(
         state.copyWith(
           entries: List<TranscriptEntry>.unmodifiable(entries),
-          pendingQuestion: askQuestion,
+          pendingQuestion: hasLiveElicitation
+              ? state.pendingQuestion
+              : askQuestion,
         ),
       );
     }
@@ -1304,11 +1312,11 @@ abstract final class SessionReducer {
           ),
         );
       }
-      // Never downgrade a live mid-turn ACP `elicitation/create` form prompt
-      // back to a turn-based `followUpPrompt` when a status patch arrives.
+      // Never downgrade a live mid-turn ACP `elicitation/create` prompt back
+      // to a turn-based `followUpPrompt` when a status patch arrives.
       final alreadyLiveForm =
-          state.pendingQuestion?.id == patch.toolCallId &&
-          state.pendingQuestion?.mode == QuestionReplyMode.elicitationForm;
+          state.pendingQuestion != null &&
+          state.pendingQuestion!.mode != QuestionReplyMode.followUpPrompt;
       if (alreadyLiveForm) {
         return SessionReduceResult(
           state.copyWith(

@@ -1,10 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:polyglot/agents/agent_adapter.dart';
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/agents/agent_registry.dart';
+import 'package:polyglot/agents/composer_attachment.dart';
 import 'package:polyglot/infra/git_worktree_inspector.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/polyglot_db.dart';
@@ -15,6 +18,7 @@ import 'package:polyglot/services/local_api_service.dart';
 import 'package:polyglot/services/workspace_service.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_controller.dart';
+import 'package:polyglot/session/transcript_models.dart';
 
 final class _NoopProcessRunner implements ProcessRunner {
   const _NoopProcessRunner();
@@ -453,9 +457,12 @@ void main() {
             'polyglot_create_session',
             'polyglot_update_session',
             'polyglot_delete_session',
+            'polyglot_read_session',
+            'polyglot_search_sessions',
+            'polyglot_read_session_diffs',
           ]),
         );
-        expect(toolNames.length, 10);
+        expect(toolNames.length, 13);
 
         // 3. tools/call -> polyglot_add_folder + polyglot_create_session.
         final mcpDir = p.join(tempRoot.path, 'mcp_project');
@@ -669,6 +676,466 @@ void main() {
           workspaceService.resolveProjectForWorkspace(linkedDir)?.id,
           projectId,
         );
+      },
+    );
+
+    test(
+      'serves read-only cross-session REST & MCP APIs (transcript, search, diffs) and serializes session/quote attachments',
+      () async {
+        final baseUrl = apiServer.baseUrl!;
+        final mcpUrl = '$baseUrl/mcp';
+        final token = apiServer.authToken!;
+
+        final repoDir = p.join(tempRoot.path, 'cross_repo');
+        await Directory(repoDir).create(recursive: true);
+        final addedProj = await workspaceService.addProjectFolder(
+          repoDir,
+          name: 'Cross Repo',
+        );
+        final projectId = addedProj.folder.id;
+
+        // Seed a persisted session directly into SQLite with transcript, plan, and file diff.
+        const seededId = 'sess-seed-read-1';
+        final now = DateTime.now().toUtc();
+        final seededSnap = SessionSnapshot(
+          id: seededId,
+          agentProfileId: AgentPresets.agy().id,
+          workspacePath: repoDir,
+          title: 'Auth Token Investigation',
+          status: SessionStatus.idle,
+          activityState: AgentActivityState.done,
+          entries: <TranscriptEntry>[
+            UserPromptEntry(
+              id: 'e-1',
+              timestamp: now.subtract(const Duration(minutes: 2)),
+              text: 'Why does refresh token rotation return 401?',
+            ),
+            ThoughtEntry(
+              id: 'e-2',
+              timestamp: now.subtract(const Duration(minutes: 1)),
+              text: 'Inspecting JWT verifier clock skew',
+              startedAt: now.subtract(const Duration(minutes: 1)),
+              completedAt: now.subtract(const Duration(seconds: 55)),
+              agentId: AgentPresets.agy().id,
+            ),
+            ToolCallEntry(
+              id: 'e-3',
+              timestamp: now.subtract(const Duration(seconds: 50)),
+              toolCallId: 'tc-edit-auth',
+              title: 'Edit auth_verifier.dart',
+              kind: 'edit',
+              status: ToolCallStatus.completed,
+              content: <ToolCallContent>[
+                ToolCallDiffContent(
+                  path: p.join(repoDir, 'lib', 'auth_verifier.dart'),
+                  oldText: 'const skew = Duration.zero;',
+                  newText: 'const skew = Duration(seconds: 30);',
+                ),
+              ],
+            ),
+            AssistantMessageEntry(
+              id: 'e-4',
+              timestamp: now.subtract(const Duration(seconds: 40)),
+              text: 'Root cause: missing clock skew leeway in auth_verifier.dart.',
+              isStreaming: false,
+              agentId: AgentPresets.agy().id,
+              modelLabel: 'Gemini 4 Neon',
+            ),
+          ],
+          plan: const <PlanEntry>[
+            PlanEntry(content: 'Add 30s clock skew leeway', status: 'completed'),
+          ],
+          createdAt: now.subtract(const Duration(minutes: 2)),
+          updatedAt: now,
+        );
+        database.saveSession(seededSnap);
+        sessionManager.restoreFromDatabase();
+
+        // 1. REST GET /v1/sessions/{id}/transcript (default omits thoughts, includes plan).
+        final trResp = await _sendJson(
+          client,
+          'GET',
+          '$baseUrl/v1/sessions/$seededId/transcript?includeDiffs=true',
+          bearerToken: token,
+        );
+        expect(trResp.statusCode, HttpStatus.ok);
+        expect(trResp.body['ok'], isTrue);
+        expect(trResp.body['totalTurns'], 1);
+        final trEntries = (trResp.body['entries']! as List<Object?>)
+            .cast<Map<Object?, Object?>>();
+        expect(trEntries.map((e) => e['type']).toList(), <String>[
+          'user_prompt',
+          'tool_call',
+          'assistant_message',
+        ]);
+        expect((trResp.body['plan']! as List<Object?>).length, 1);
+        expect((trResp.body['diffs']! as List<Object?>).length, 1);
+
+        // 2. REST GET /v1/sessions/search?q=...&projectId=...
+        final searchResp = await _sendJson(
+          client,
+          'GET',
+          '$baseUrl/v1/sessions/search?q=${Uri.encodeQueryComponent('clock skew')}&projectId=${Uri.encodeQueryComponent(projectId)}',
+          bearerToken: token,
+        );
+        expect(searchResp.statusCode, HttpStatus.ok);
+        final hits = (searchResp.body['hits']! as List<Object?>)
+            .cast<Map<Object?, Object?>>();
+        expect(hits.length, 1);
+        expect(hits.first['sessionId'], seededId);
+        expect(hits.first['projectId'], projectId);
+
+        // 3. REST GET /v1/sessions/{id}/diffs?includeContent=true
+        final diffsResp = await _sendJson(
+          client,
+          'GET',
+          '$baseUrl/v1/sessions/$seededId/diffs?includeContent=true',
+          bearerToken: token,
+        );
+        expect(diffsResp.statusCode, HttpStatus.ok);
+        final diffsList = (diffsResp.body['diffs']! as List<Object?>)
+            .cast<Map<Object?, Object?>>();
+        expect(diffsList.length, 1);
+        expect(diffsList.first['newText'], contains('Duration(seconds: 30)'));
+
+        // 4. MCP polyglot_read_session + polyglot_search_sessions + polyglot_read_session_diffs
+        final mcpRead = await _sendJson(
+          client,
+          'POST',
+          mcpUrl,
+          bearerToken: token,
+          payload: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 20,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_read_session',
+              'arguments': <String, Object?>{
+                'id': seededId,
+                'includeThoughts': true,
+              },
+            },
+          },
+        );
+        final mcpReadText =
+            (((mcpRead.body['result']! as Map<Object?, Object?>)['content']!
+                        as List<Object?>)
+                    .first!
+                as Map<Object?, Object?>)['text']!
+                as String;
+        final mcpReadPayload =
+            (jsonDecode(mcpReadText) as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        expect(mcpReadPayload['ok'], isTrue);
+        expect((mcpReadPayload['entries']! as List<Object?>).length, 4);
+
+        final mcpDiffs = await _sendJson(
+          client,
+          'POST',
+          mcpUrl,
+          bearerToken: token,
+          payload: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 21,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_read_session_diffs',
+              'arguments': <String, Object?>{'id': seededId},
+            },
+          },
+        );
+        final mcpDiffsText =
+            (((mcpDiffs.body['result']! as Map<Object?, Object?>)['content']!
+                        as List<Object?>)
+                    .first!
+                as Map<Object?, Object?>)['text']!
+                as String;
+        final mcpDiffsPayload =
+            (jsonDecode(mcpDiffsText) as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        expect(mcpDiffsPayload['diffCount'], 1);
+
+        // 5. Attachment JSON round-trip + AgentAdapter XML prompt block serialization.
+        final sessionAtt = ComposerAttachment.session(
+          id: 'att-s1',
+          sessionId: seededId,
+          title: 'Auth Token Investigation',
+          projectName: 'Cross Repo',
+          workspacePath: repoDir,
+        );
+        final quoteAtt = ComposerAttachment.quote(
+          id: 'att-q1',
+          sourceSessionId: seededId,
+          sourceEntryId: 'e-4',
+          quotedText: 'missing clock skew leeway in auth_verifier.dart',
+          turnIndex: 1,
+          agentId: AgentPresets.agy().id,
+        );
+        expect(
+          ComposerAttachment.fromJson(sessionAtt.toJson()).sourceSessionId,
+          seededId,
+        );
+        expect(
+          ComposerAttachment.fromJson(quoteAtt.toJson()).quotedText,
+          'missing clock skew leeway in auth_verifier.dart',
+        );
+
+        final adapter = AgentAdapterFactory.forProfile(AgentPresets.agy());
+        final blocks = await adapter.buildPromptBlocks(
+          text: 'Please double check this fix.',
+          attachments: <ComposerAttachment>[sessionAtt, quoteAtt],
+          capabilities: const PromptCapabilities(),
+        );
+        final promptText = (blocks.first as TextContent).text;
+        expect(
+          promptText,
+          contains('<polyglot_referenced_session id="$seededId"'),
+        );
+        expect(promptText, contains('polyglot_read_session'));
+        expect(
+          promptText,
+          contains(
+            '<polyglot_quote session_id="$seededId" entry_id="e-4" turn="1"',
+          ),
+        );
+        expect(
+          promptText,
+          contains('missing clock skew leeway in auth_verifier.dart'),
+        );
+        expect(promptText, endsWith('Please double check this fix.'));
+      },
+    );
+
+    test(
+      'event-driven Git worktree watcher refreshes cached worktrees automatically after external git worktree add/remove',
+      () async {
+        final gitRepo = p.join(tempRoot.path, 'watched_repo');
+        await Directory(gitRepo).create(recursive: true);
+        final init = await Process.run('git', <String>[
+          'init',
+          '-b',
+          'main',
+        ], workingDirectory: gitRepo);
+        if (init.exitCode != 0) return; // Skip cleanly if git is unavailable.
+        await Process.run('git', <String>[
+          'config',
+          'user.email',
+          'test@polyglot.local',
+        ], workingDirectory: gitRepo);
+        await Process.run('git', <String>[
+          'config',
+          'user.name',
+          'Polyglot Test',
+        ], workingDirectory: gitRepo);
+        await File(p.join(gitRepo, 'README.md')).writeAsString('hello\n');
+        await Process.run('git', <String>[
+          'add',
+          '.',
+        ], workingDirectory: gitRepo);
+        await Process.run('git', <String>[
+          'commit',
+          '-m',
+          'init',
+        ], workingDirectory: gitRepo);
+
+        final watchedService = WorkspaceService(
+          settingsService: settingsService,
+          worktreeWatchDebounce: const Duration(milliseconds: 80),
+        );
+        addTearDown(watchedService.dispose);
+
+        final added = await watchedService.addProjectFolder(gitRepo);
+        final projectId = added.folder.id;
+        expect(watchedService.workspacesForProject(projectId).length, 1);
+
+        // External `git worktree add` triggers automatic debounced refresh (zero polling).
+        final wtPath = p.join(tempRoot.path, 'watched_repo_wt1');
+        final addWt = await Process.run('git', <String>[
+          'worktree',
+          'add',
+          '-b',
+          'feat/auto-watch',
+          wtPath,
+        ], workingDirectory: gitRepo);
+        expect(addWt.exitCode, 0, reason: addWt.stderr.toString());
+
+        Future<void> waitForCount(int expected) async {
+          final deadline = DateTime.now().add(const Duration(seconds: 5));
+          while (DateTime.now().isBefore(deadline)) {
+            if (watchedService.workspacesForProject(projectId).length ==
+                expected) {
+              return;
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 80));
+          }
+        }
+
+        await waitForCount(2);
+        expect(watchedService.workspacesForProject(projectId).length, 2);
+
+        // External `git worktree remove` also auto-updates back to 1!
+        final rmWt = await Process.run('git', <String>[
+          'worktree',
+          'remove',
+          '--force',
+          wtPath,
+        ], workingDirectory: gitRepo);
+        expect(rmWt.exitCode, 0, reason: rmWt.stderr.toString());
+
+        await waitForCount(1);
+        expect(watchedService.workspacesForProject(projectId).length, 1);
+      },
+    );
+
+    test(
+      'auto-heals project rootPath via fallback gitCommonDir when recorded worktree is deleted, anchors new linked worktrees to main checkout, and supports manual rootPath rebinding',
+      () async {
+        final resolvedTemp = await tempRoot.resolveSymbolicLinks();
+        final gitRepo = p.join(resolvedTemp, 'heal_repo');
+        await Directory(gitRepo).create(recursive: true);
+        final initRes = await Process.run('git', const <String>[
+          'init',
+        ], workingDirectory: gitRepo);
+        if (initRes.exitCode != 0) return;
+
+        await Process.run('git', const <String>[
+          'config',
+          'user.email',
+          'test@polyglot.local',
+        ], workingDirectory: gitRepo);
+        await Process.run('git', const <String>[
+          'config',
+          'user.name',
+          'Polyglot Test',
+        ], workingDirectory: gitRepo);
+        await File(p.join(gitRepo, 'README.md')).writeAsString('# heal\n');
+        await Process.run('git', const <String>[
+          'add',
+          '.',
+        ], workingDirectory: gitRepo);
+        await Process.run('git', const <String>[
+          'commit',
+          '-m',
+          'init',
+        ], workingDirectory: gitRepo);
+
+        final wtPath = p.join(resolvedTemp, 'heal_repo_wt1');
+        final addWt = await Process.run('git', <String>[
+          'worktree',
+          'add',
+          '-b',
+          'feat/temp-wt',
+          wtPath,
+        ], workingDirectory: gitRepo);
+        expect(addWt.exitCode, 0, reason: addWt.stderr.toString());
+
+        // 1. Adding a linked worktree as a new project anchors rootPath to main
+        // checkout while keeping the chosen worktree as active workspace.
+        final addedFromWt = await workspaceService.addProjectFolder(
+          wtPath,
+          selectActive: true,
+        );
+        expect(
+          WorkspaceService.samePath(addedFromWt.folder.rootPath, gitRepo),
+          isTrue,
+        );
+        expect(
+          WorkspaceService.samePath(
+            workspaceService.activeWorkspacePath!,
+            wtPath,
+          ),
+          isTrue,
+        );
+
+        // 2. Simulate a legacy/existing project whose rootPath pointed to the
+        // linked worktree that gets deleted on disk while gitCommonDir survives.
+        final commonDir = GitWorktreeInspector.resolveGitCommonDirSync(gitRepo)!;
+        await settingsService.update((current) {
+          final mutated = current.projectFolders
+              .map(
+                (f) => f.id == addedFromWt.folder.id
+                    ? f.copyWith(rootPath: wtPath, gitCommonDir: commonDir)
+                    : f,
+              )
+              .toList(growable: false);
+          return current.copyWith(
+            projectFolders: List<ProjectRecord>.unmodifiable(mutated),
+          );
+        });
+        await workspaceService.selectWorkspace(wtPath);
+
+        final rmWt = await Process.run('git', <String>[
+          'worktree',
+          'remove',
+          '--force',
+          wtPath,
+        ], workingDirectory: gitRepo);
+        expect(rmWt.exitCode, 0, reason: rmWt.stderr.toString());
+        expect(Directory(wtPath).existsSync(), isFalse);
+
+        final refreshed = await workspaceService.refreshProjectWorktrees(
+          addedFromWt.folder.id,
+        );
+        expect(refreshed.any((e) => e.existsOnDisk), isTrue);
+        final healedProject = workspaceService.findProjectById(
+          addedFromWt.folder.id,
+        )!;
+        expect(
+          WorkspaceService.samePath(healedProject.rootPath, gitRepo),
+          isTrue,
+        );
+        expect(
+          WorkspaceService.samePath(
+            workspaceService.activeWorkspacePath!,
+            gitRepo,
+          ),
+          isTrue,
+        );
+
+        // 3. Bare-repo porcelain fallback picks surviving `main` worktree over
+        // arbitrary feature worktrees without falsely tagging them WorkspaceKind.main.
+        final bareWtFeat = p.join(tempRoot.path, 'bare_wt_feat');
+        final bareWtMain = p.join(tempRoot.path, 'bare_wt_main');
+        await Directory(bareWtFeat).create(recursive: true);
+        await Directory(bareWtMain).create(recursive: true);
+        final parsedBare = GitWorktreeInspector.parsePorcelainWorktreeList('''
+worktree ${p.join(tempRoot.path, 'repo.git')}
+bare
+
+worktree $bareWtFeat
+HEAD 1111111
+branch refs/heads/feat/abc
+
+worktree $bareWtMain
+HEAD 2222222
+branch refs/heads/main
+''');
+        expect(parsedBare.length, 2);
+        expect(parsedBare.every((e) => e.kind == WorkspaceKind.worktree), isTrue);
+        expect(
+          WorkspaceService.samePath(
+            GitWorktreeInspector.resolveBestSurvivingRoot(parsedBare)!,
+            bareWtMain,
+          ),
+          isTrue,
+        );
+
+        // 4. Manual rootPath rebinding via updateProjectFolder preserves id/name
+        // and updates gitCommonDir (clearing it when moving to a non-Git folder).
+        final plainDir = p.join(tempRoot.path, 'plain_rebind_dir');
+        await Directory(plainDir).create(recursive: true);
+        final rebound = await workspaceService.updateProjectFolder(
+          healedProject.id,
+          rootPath: plainDir,
+          name: 'Rebound Project',
+          pinned: true,
+        );
+        expect(rebound, isNotNull);
+        expect(rebound!.id, healedProject.id);
+        expect(rebound.displayName, 'Rebound Project');
+        expect(rebound.pinned, isTrue);
+        expect(WorkspaceService.samePath(rebound.rootPath, plainDir), isTrue);
+        expect(rebound.gitCommonDir, isNull);
       },
     );
   });
