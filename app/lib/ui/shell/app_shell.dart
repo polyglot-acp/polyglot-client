@@ -272,10 +272,7 @@ final class _AppShellState extends State<AppShell> {
     _skillsRegistry = widget.skillsRegistry ?? SkillsRegistry();
     _ownsSkillsRegistry = widget.skillsRegistry == null;
     _rebuildShellListenable();
-    _draftAgentId = s.defaultAgentId;
-    _draftModelId = s.preferredModelId;
-    _draftThoughtLevel = s.preferredThoughtLevel;
-    _draftModeId = s.preferredModeId;
+    _applySettingsToDraft(s);
 
     // Instant 0% idle CPU cold restore of persisted SQLite session headers
     // (entries hydrate lazily on first open for < 1 s startup at scale).
@@ -382,8 +379,38 @@ final class _AppShellState extends State<AppShell> {
     }
   }
 
+  void _applySettingsToDraft(AppSettings s) {
+    final agentId = s.defaultAgentId;
+    _draftAgentId = agentId;
+    _draftModelId = s.preferredModelForAgent(agentId);
+    _draftThoughtLevel = s.preferredThoughtLevelForAgent(agentId);
+    _draftModeId = s.preferredModeForAgent(agentId);
+  }
+
   void _onSettingsChanged() {
     final s = widget.settingsService.settings;
+    final nextAgent = s.defaultAgentId;
+    final nextModel = s.preferredModelForAgent(nextAgent);
+    final nextThought = s.preferredThoughtLevelForAgent(nextAgent);
+    final nextMode = s.preferredModeForAgent(nextAgent);
+    final draftChanged =
+        _draftAgentId != nextAgent ||
+        _draftModelId != nextModel ||
+        _draftThoughtLevel != nextThought ||
+        _draftModeId != nextMode;
+    if (draftChanged && mounted) {
+      setState(() {
+        _draftAgentId = nextAgent;
+        _draftModelId = nextModel;
+        _draftThoughtLevel = nextThought;
+        _draftModeId = nextMode;
+      });
+    } else if (draftChanged) {
+      _draftAgentId = nextAgent;
+      _draftModelId = nextModel;
+      _draftThoughtLevel = nextThought;
+      _draftModeId = nextMode;
+    }
     widget.commandRegistry.setCustomShortcuts(s.customShortcuts);
     if (widget.autoDetectOnInit || widget.globalHotkeyBackend != null) {
       _syncGlobalQuickPromptHotkey();
@@ -1273,9 +1300,11 @@ final class _AppShellState extends State<AppShell> {
         workspacePath: '',
         executableOverride: settings.executableOverrideFor(adapter.id),
         autoCancelPermissions: false,
-        preferredModelId: settings.preferredModelId,
-        preferredThoughtLevel: settings.preferredThoughtLevel,
-        preferredModeId: settings.preferredModeId,
+        preferredModelId: settings.preferredModelForAgent(adapter.id),
+        preferredThoughtLevel: settings.preferredThoughtLevelForAgent(
+          adapter.id,
+        ),
+        preferredModeId: settings.preferredModeForAgent(adapter.id),
         onPermissionRequested: _handlePermissionNotification,
       );
     } else {
@@ -1571,31 +1600,48 @@ final class _AppShellState extends State<AppShell> {
   }
 
   void _selectDraftProviderModel(String agentId, String? modelId) {
+    final settings = widget.settingsService.settings;
+    final sameAgent = agentId == _effectiveDraftAgentId;
     final cached = widget.agentRegistry.capabilitiesFor(agentId);
+    final rawModelOpt = cached?.optionForSlot(AgentConfigSlot.model);
+    final savedModelForAgent = settings.preferredModelForAgent(agentId);
     final effectiveModelId =
-        modelId ?? cached?.optionForSlot(AgentConfigSlot.model)?.currentValue;
+        modelId ??
+        (savedModelForAgent != null &&
+                (rawModelOpt == null ||
+                    rawModelOpt.options.any(
+                      (o) => o.value == savedModelForAgent,
+                    ))
+            ? savedModelForAgent
+            : rawModelOpt?.currentValue);
+
     final thoughtOpt = cached?.thoughtLevelForModel(effectiveModelId);
+    final desiredThought = sameAgent
+        ? (_draftThoughtLevel ?? settings.preferredThoughtLevelForAgent(agentId))
+        : settings.preferredThoughtLevelForAgent(agentId);
     final nextThoughtLevel = thoughtOpt == null
-        ? null
-        : ((_draftThoughtLevel != null &&
-                  thoughtOpt.options.any(
-                    (o) => o.value == _draftThoughtLevel,
-                  ))
-              ? _draftThoughtLevel
-              : thoughtOpt.currentValue);
+        ? desiredThought
+        : AgentAdapter.resolvePreferredThoughtLevel(thoughtOpt, desiredThought);
+
+    final modeOpt = cached?.optionForSlot(AgentConfigSlot.mode);
+    final desiredMode = sameAgent
+        ? (_draftModeId ?? settings.preferredModeForAgent(agentId))
+        : settings.preferredModeForAgent(agentId);
+    final nextModeId = desiredMode == SessionSnapshot.bypassPermissionsModeId
+        ? SessionSnapshot.bypassPermissionsModeId
+        : (AgentAdapter.resolvePreferredModeId(modeOpt, desiredMode) ??
+              desiredMode);
+
     setState(() {
       _draftAgentId = agentId;
       _draftModelId = effectiveModelId;
       _draftThoughtLevel = nextThoughtLevel;
-      _draftModeId = cached?.optionForSlot(AgentConfigSlot.mode)?.currentValue;
+      _draftModeId = nextModeId;
     });
     unawaited(widget.settingsService.setDefaultAgentId(agentId));
-    if (effectiveModelId != null) {
-      unawaited(widget.settingsService.setPreferredModelId(effectiveModelId));
-    }
-    if (nextThoughtLevel != null) {
+    if (modelId != null) {
       unawaited(
-        widget.settingsService.setPreferredThoughtLevel(nextThoughtLevel),
+        widget.settingsService.setPreferredModelId(modelId, agentId: agentId),
       );
     }
     if (cached == null ||
@@ -1611,7 +1657,12 @@ final class _AppShellState extends State<AppShell> {
 
   void _selectSessionModel(SessionController session, String modelId) {
     final cached = widget.agentRegistry.capabilitiesFor(session.profile.id);
-    unawaited(widget.settingsService.setPreferredModelId(modelId));
+    unawaited(
+      widget.settingsService.setPreferredModelId(
+        modelId,
+        agentId: session.profile.id,
+      ),
+    );
     unawaited(session.selectModel(modelId, cachedCapabilities: cached));
     if (!session.state.isConnected &&
         (cached == null || !cached.hasThoughtLevelMetadataForModel(modelId))) {
@@ -1637,14 +1688,26 @@ final class _AppShellState extends State<AppShell> {
       }
       return;
     }
-    final override = widget.settingsService.settings.executableOverrideFor(
-      agentId,
-    );
+    final settings = widget.settingsService.settings;
+    final override = settings.executableOverrideFor(agentId);
     final cached = widget.agentRegistry.capabilitiesFor(agentId);
+    final effectiveModel = modelId ?? settings.preferredModelForAgent(agentId);
+    final targetThought = settings.preferredThoughtLevelForAgent(agentId);
+    final targetMode = session.state.bypassPermissions
+        ? SessionSnapshot.bypassPermissionsModeId
+        : settings.preferredModeForAgent(agentId);
+    unawaited(widget.settingsService.setDefaultAgentId(agentId));
+    if (modelId != null) {
+      unawaited(
+        widget.settingsService.setPreferredModelId(modelId, agentId: agentId),
+      );
+    }
     unawaited(
       session.switchProvider(
         targetProfile: adapter.profile,
-        targetModelId: modelId,
+        targetModelId: effectiveModel,
+        targetThoughtLevel: targetThought,
+        targetModeId: targetMode,
         executableOverride: override,
         cachedCapabilities: cached,
       ),
@@ -1652,12 +1715,22 @@ final class _AppShellState extends State<AppShell> {
   }
 
   void _selectSessionThoughtLevel(SessionController session, String level) {
-    unawaited(widget.settingsService.setPreferredThoughtLevel(level));
+    unawaited(
+      widget.settingsService.setPreferredThoughtLevel(
+        level,
+        agentId: session.profile.id,
+      ),
+    );
     unawaited(session.selectThoughtLevel(level));
   }
 
   void _selectSessionMode(SessionController session, String modeId) {
-    unawaited(widget.settingsService.setPreferredModeId(modeId));
+    unawaited(
+      widget.settingsService.setPreferredModeId(
+        modeId,
+        agentId: session.profile.id,
+      ),
+    );
     unawaited(session.selectMode(modeId));
   }
 
@@ -1669,12 +1742,14 @@ final class _AppShellState extends State<AppShell> {
   }
 
   void _startNewSessionView() {
-    if (_transcriptSearchOpen) {
-      setState(() {
+    final s = widget.settingsService.settings;
+    setState(() {
+      if (_transcriptSearchOpen) {
         _transcriptSearchOpen = false;
         _transcriptJumpEntryId = null;
-      });
-    }
+      }
+      _applySettingsToDraft(s);
+    });
     widget.sessionManager.selectSession(null);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && !_paletteOpen) {
@@ -1931,10 +2006,13 @@ final class _AppShellState extends State<AppShell> {
       workspacePath: ws,
       executableOverride: override,
       autoCancelPermissions: false,
-      preferredModelId: _draftModelId ?? settings.preferredModelId,
+      preferredModelId:
+          _draftModelId ?? settings.preferredModelForAgent(adapter.id),
       preferredThoughtLevel:
-          _draftThoughtLevel ?? settings.preferredThoughtLevel,
-      preferredModeId: _draftModeId ?? settings.preferredModeId,
+          _draftThoughtLevel ??
+          settings.preferredThoughtLevelForAgent(adapter.id),
+      preferredModeId:
+          _draftModeId ?? settings.preferredModeForAgent(adapter.id),
       onPermissionRequested: _handlePermissionNotification,
     );
     await controller.sendPrompt(
@@ -1959,10 +2037,13 @@ final class _AppShellState extends State<AppShell> {
       workspacePath: ws,
       executableOverride: override,
       autoCancelPermissions: false,
-      preferredModelId: _draftModelId ?? settings.preferredModelId,
+      preferredModelId:
+          _draftModelId ?? settings.preferredModelForAgent(adapter.id),
       preferredThoughtLevel:
-          _draftThoughtLevel ?? settings.preferredThoughtLevel,
-      preferredModeId: _draftModeId ?? settings.preferredModeId,
+          _draftThoughtLevel ??
+          settings.preferredThoughtLevelForAgent(adapter.id),
+      preferredModeId:
+          _draftModeId ?? settings.preferredModeForAgent(adapter.id),
       onPermissionRequested: _handlePermissionNotification,
     );
     await controller.runLocalShellCommand(
@@ -2291,7 +2372,10 @@ final class _AppShellState extends State<AppShell> {
                                     setState(() => _draftThoughtLevel = lvl);
                                     unawaited(
                                       widget.settingsService
-                                          .setPreferredThoughtLevel(lvl),
+                                          .setPreferredThoughtLevel(
+                                            lvl,
+                                            agentId: _effectiveDraftAgentId,
+                                          ),
                                     );
                                   },
                                   onSelectMode: (mode) {
@@ -2299,6 +2383,7 @@ final class _AppShellState extends State<AppShell> {
                                     unawaited(
                                       widget.settingsService.setPreferredModeId(
                                         mode,
+                                        agentId: _effectiveDraftAgentId,
                                       ),
                                     );
                                   },

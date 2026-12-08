@@ -549,6 +549,133 @@ abstract class AgentAdapter {
     }
     return null;
   }
+
+  static int? _thoughtEffortRank(String raw) {
+    final key = raw.trim().toLowerCase().replaceAll(RegExp(r'[\s-]+'), '_');
+    return switch (key) {
+      'off' || 'none' || 'disabled' || '0' => 0,
+      'minimal' || 'min' => 1,
+      'low' || 'fast' || 'light' => 2,
+      'medium' || 'med' || 'moderate' || 'balanced' || 'default' || 'normal' =>
+        3,
+      'high' || 'deep' || 'thorough' => 4,
+      'xhigh' || 'extra_high' || 'extra' || 'very_high' || 'max' || 'maximum' =>
+        5,
+      _ => null,
+    };
+  }
+
+  /// Resolves a user's preferred thinking level against [thoughtOpt]'s
+  /// available choices, matching exact values first, then equivalent aliases,
+  /// and finally clamping to the nearest supported effort rank (e.g. `xhigh`
+  /// gracefully resolves to `high` on models capped at `high`).
+  static String? resolvePreferredThoughtLevel(
+    ConfigOption? thoughtOpt,
+    String? preferred,
+  ) {
+    if (thoughtOpt == null || thoughtOpt.options.isEmpty) return null;
+    final trimmed = preferred?.trim();
+    if (trimmed == null || trimmed.isEmpty) return thoughtOpt.currentValue;
+
+    for (final choice in thoughtOpt.options) {
+      if (choice.value == trimmed) return choice.value;
+    }
+    final lower = trimmed.toLowerCase();
+    for (final choice in thoughtOpt.options) {
+      if (choice.value.toLowerCase() == lower) return choice.value;
+    }
+
+    final targetRank = _thoughtEffortRank(trimmed);
+    if (targetRank == null) return thoughtOpt.currentValue;
+
+    // Pick the closest ranked choice (preferring nearest lower/equal rank on tie
+    // so e.g. `xhigh` (5) clamps cleanly to `high` (4)).
+    ConfigOptionChoice? best;
+    var bestDist = 999;
+    var bestRank = -1;
+    for (final choice in thoughtOpt.options) {
+      final rank = _thoughtEffortRank(choice.value);
+      if (rank == null) continue;
+      final dist = (rank - targetRank).abs();
+      if (dist < bestDist || (dist == bestDist && rank > bestRank)) {
+        best = choice;
+        bestDist = dist;
+        bestRank = rank;
+      }
+    }
+    return best?.value ?? thoughtOpt.currentValue;
+  }
+
+  static int? _approvalModeTier(String raw) {
+    final key = raw.trim().toLowerCase().replaceAll(RegExp(r'[\s_]+'), '-');
+    return switch (key) {
+      'plan' || 'read-only' || 'readonly' || 'ask-only' || 'architect' => 0,
+      'default' || 'ask' || 'suggest' || 'standard' || 'normal' => 1,
+      'accept-edits' ||
+      'acceptedits' ||
+      'workspace-write' ||
+      'workspace-access' ||
+      'auto-edit' =>
+        2,
+      'auto' || 'auto-review' || 'auto-approve' => 3,
+      'full-access' ||
+      'danger-full-access' ||
+      'yolo' ||
+      'dontask' ||
+      'bypasspermissions' =>
+        4,
+      _ => null,
+    };
+  }
+
+  /// Resolves a user's preferred approval / execution mode against [modeOpt].
+  ///
+  /// Always preserves client-side `'bypass-permissions'` across all providers,
+  /// matches exact IDs first, and otherwise maps across equivalent approval
+  /// tiers when switching providers (e.g. Codex `full-access` <-> Antigravity
+  /// `auto`, Codex `read-only` <-> Antigravity `plan`).
+  static String? resolvePreferredModeId(
+    ConfigOption? modeOpt,
+    String? preferred,
+  ) {
+    final trimmed = preferred?.trim();
+    if (trimmed == 'bypass-permissions') return 'bypass-permissions';
+    if (modeOpt == null || modeOpt.options.isEmpty) {
+      return (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+    }
+    if (trimmed == null || trimmed.isEmpty) return modeOpt.currentValue;
+
+    for (final choice in modeOpt.options) {
+      if (choice.value == trimmed) return choice.value;
+    }
+    final lower = trimmed.toLowerCase();
+    for (final choice in modeOpt.options) {
+      if (choice.value.toLowerCase() == lower) return choice.value;
+    }
+
+    final targetTier = _approvalModeTier(trimmed);
+    if (targetTier == null) return modeOpt.currentValue;
+
+    // Exact semantic tier match first; if unavailable (e.g. `full-access` (4)
+    // on an agent whose max is `auto` (3)), pick the nearest supported tier
+    // without silently jumping from permissive back to read-only.
+    ConfigOptionChoice? best;
+    var bestDist = 999;
+    var bestTier = -1;
+    for (final choice in modeOpt.options) {
+      final tier = _approvalModeTier(choice.value);
+      if (tier == null) continue;
+      // Never escalate a read-only/plan preference into an auto-approve tier.
+      if (targetTier == 0 && tier > 1) continue;
+      final dist = (tier - targetTier).abs();
+      if (dist < bestDist || (dist == bestDist && tier < bestTier)) {
+        best = choice;
+        bestDist = dist;
+        bestTier = tier;
+      }
+    }
+    return best?.value ?? modeOpt.currentValue;
+  }
 }
 
 /// Built-in adapter for Google Antigravity (`agy acp`).

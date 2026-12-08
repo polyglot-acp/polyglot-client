@@ -131,6 +131,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   active_tier_label TEXT,
   active_goal_json TEXT,
   queued_prompts_json TEXT,
+  bypass_permissions INTEGER NOT NULL DEFAULT 0,
   created_at_ms INTEGER NOT NULL,
   updated_at_ms INTEGER NOT NULL
 );
@@ -195,6 +196,11 @@ CREATE TABLE IF NOT EXISTS session_provider_sessions (
       if (!cols.any((row) => row['name'] == 'queued_prompts_json')) {
         _db.execute(
           'ALTER TABLE sessions ADD COLUMN queued_prompts_json TEXT;',
+        );
+      }
+      if (!cols.any((row) => row['name'] == 'bypass_permissions')) {
+        _db.execute(
+          'ALTER TABLE sessions ADD COLUMN bypass_permissions INTEGER NOT NULL DEFAULT 0;',
         );
       }
     } catch (_) {
@@ -334,8 +340,8 @@ INSERT INTO sessions (
   id, workspace_path, title, active_agent_id, acp_session_id, pinned,
   parent_session_id, participating_agents_json, plan_json, config_options_json,
   commands_json, usage_json, active_tier_label, active_goal_json,
-  queued_prompts_json, created_at_ms, updated_at_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  queued_prompts_json, bypass_permissions, created_at_ms, updated_at_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
   workspace_path = excluded.workspace_path,
   title = excluded.title,
@@ -351,6 +357,7 @@ ON CONFLICT(id) DO UPDATE SET
   active_tier_label = excluded.active_tier_label,
   active_goal_json = excluded.active_goal_json,
   queued_prompts_json = excluded.queued_prompts_json,
+  bypass_permissions = excluded.bypass_permissions,
   updated_at_ms = excluded.updated_at_ms;
 ''',
         [
@@ -369,6 +376,7 @@ ON CONFLICT(id) DO UPDATE SET
           snapshot.activeTierLabel,
           activeGoalJson,
           queuedPromptsJson,
+          snapshot.bypassPermissions ? 1 : 0,
           createdMs,
           updatedMs,
         ],
@@ -950,6 +958,7 @@ INNER JOIN (
       entriesLoaded: entriesLoaded,
       persistedEntryCount: persistedEntryCount,
       pinned: (row['pinned'] as int? ?? 0) != 0,
+      bypassPermissions: (row['bypass_permissions'] as int? ?? 0) != 0,
       parentSessionId: row['parent_session_id'] as String?,
       participatingAgentIds: List<String>.unmodifiable(participating),
       activeTierLabel: row['active_tier_label'] as String?,

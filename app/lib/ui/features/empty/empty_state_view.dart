@@ -106,23 +106,25 @@ final class EmptyStateView extends StatelessWidget {
         final effectiveModelId = modelOpt?.currentValue ?? selectedModelId;
 
         final rawThoughtOpt = cached?.thoughtLevelForModel(effectiveModelId);
-        final thoughtOpt =
-            (rawThoughtOpt != null &&
-                selectedThoughtLevel != null &&
-                rawThoughtOpt.options.any(
-                  (o) => o.value == selectedThoughtLevel,
-                ))
-            ? rawThoughtOpt.copyWith(currentValue: selectedThoughtLevel)
+        final resolvedThought = AgentAdapter.resolvePreferredThoughtLevel(
+          rawThoughtOpt,
+          selectedThoughtLevel,
+        );
+        final thoughtOpt = (rawThoughtOpt != null && resolvedThought != null)
+            ? rawThoughtOpt.copyWith(currentValue: resolvedThought)
             : rawThoughtOpt;
 
         final isBypassSelected =
             selectedModeId == SessionSnapshot.bypassPermissionsModeId;
         final rawModeOpt = cached?.optionForSlot(AgentConfigSlot.mode);
+        final resolvedMode = isBypassSelected
+            ? SessionSnapshot.bypassPermissionsModeId
+            : AgentAdapter.resolvePreferredModeId(rawModeOpt, selectedModeId);
         final modeOpt =
             (rawModeOpt != null &&
-                selectedModeId != null &&
-                rawModeOpt.options.any((o) => o.value == selectedModeId))
-            ? rawModeOpt.copyWith(currentValue: selectedModeId)
+                resolvedMode != null &&
+                rawModeOpt.options.any((o) => o.value == resolvedMode))
+            ? rawModeOpt.copyWith(currentValue: resolvedMode)
             : rawModeOpt;
 
         final availableModes = modeOpt != null

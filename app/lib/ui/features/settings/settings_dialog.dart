@@ -15,6 +15,7 @@ import '../../../services/command_registry.dart';
 import '../../../services/computer_use_service.dart';
 import '../../../services/skills_registry.dart';
 import '../../../services/web_chip_yaml_plugin.dart';
+import '../../../session/transcript_models.dart';
 import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -804,7 +805,9 @@ final class _SettingsDialogState extends State<SettingsDialog> {
             onTap: () => unawaited(_openAddCustomAgent()),
           ),
         ),
-        const SizedBox(height: 22),
+        const SizedBox(height: 18),
+        _buildSessionDefaultsSection(colors, settings, defaultId),
+        const SizedBox(height: 20),
         Divider(
           height: 1,
           thickness: 1,
@@ -865,6 +868,160 @@ final class _SettingsDialogState extends State<SettingsDialog> {
           ),
         ],
       ],
+    );
+  }
+
+  Widget _buildSessionDefaultsSection(
+    PolyglotColors colors,
+    AppSettings settings,
+    String defaultAgentId,
+  ) {
+    final defaultAdapter =
+        widget.agentRegistry.adapterById(defaultAgentId) ??
+        widget.agentRegistry.defaultAdapter;
+    final caps = widget.agentRegistry.capabilitiesFor(defaultAdapter.id);
+    final savedModel = settings.preferredModelForAgent(defaultAdapter.id);
+    final rawModelOpt = caps?.optionForSlot(AgentConfigSlot.model);
+    final effectiveModelId =
+        (savedModel != null &&
+            (rawModelOpt == null ||
+                rawModelOpt.options.any((o) => o.value == savedModel)))
+        ? savedModel
+        : rawModelOpt?.currentValue;
+
+    // Build Approval / Permission Mode choices for the active default agent.
+    final modeOpt = caps?.optionForSlot(AgentConfigSlot.mode);
+    final modeChoices = <(String? value, String label)>[
+      (null, 'Agent default'),
+      if (modeOpt != null && modeOpt.options.isNotEmpty)
+        for (final c in modeOpt.options)
+          if (c.value != SessionSnapshot.bypassPermissionsModeId)
+            (c.value, c.name)
+      else ...const [
+        ('plan', 'Plan'),
+        ('default', 'Ask before edits'),
+        ('accept-edits', 'Accept edits'),
+        ('auto', 'Auto'),
+      ],
+      (
+        SessionSnapshot.bypassPermissionsModeId,
+        SessionSnapshot.bypassPermissionsModeLabel,
+      ),
+    ];
+    final rawSavedMode = settings.preferredModeForAgent(defaultAdapter.id);
+    final resolvedSavedMode = rawSavedMode == null
+        ? null
+        : (rawSavedMode == SessionSnapshot.bypassPermissionsModeId
+              ? SessionSnapshot.bypassPermissionsModeId
+              : (modeOpt != null
+                    ? AgentAdapter.resolvePreferredModeId(modeOpt, rawSavedMode)
+                    : rawSavedMode));
+
+    // Build Thinking Level choices for the default agent / model.
+    final thoughtOpt = caps?.thoughtLevelForModel(effectiveModelId);
+    final thoughtChoices = <(String? value, String label)>[
+      (null, 'Agent default'),
+      if (thoughtOpt != null && thoughtOpt.options.isNotEmpty)
+        for (final c in thoughtOpt.options) (c.value, c.name)
+      else ...const [
+        ('low', 'Low'),
+        ('medium', 'Medium'),
+        ('high', 'High'),
+        ('xhigh', 'Extra'),
+      ],
+    ];
+    final rawSavedThought = settings.preferredThoughtLevelForAgent(
+      defaultAdapter.id,
+    );
+    final resolvedSavedThought = rawSavedThought == null
+        ? null
+        : (thoughtOpt != null
+              ? AgentAdapter.resolvePreferredThoughtLevel(
+                  thoughtOpt,
+                  rawSavedThought,
+                )
+              : rawSavedThought);
+
+    return SettingsSectionCard(
+      eyebrow: 'SESSION DEFAULTS · ${defaultAdapter.name.toUpperCase()}',
+      title: 'Default Approval & Thinking',
+      description:
+          'Remembered per agent and automatically applied to new chats, Quick-Prompt, and provider switches.',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Default approval level',
+            style: PolyglotTypography.uiLabel(
+              colors.textSecondary,
+              size: 11.5,
+              weight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            key: const ValueKey<String>('settings-default-approval-chips'),
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final (value, label) in modeChoices)
+                SettingsFilterChip(
+                  key: ValueKey<String>(
+                    'settings-default-mode-${value ?? 'agent-default'}',
+                  ),
+                  label: label,
+                  selected: resolvedSavedMode == value,
+                  onTap: () => unawaited(
+                    widget.settingsService.setPreferredModeId(
+                      value,
+                      agentId: defaultAdapter.id,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SettingsCardDivider(),
+          Text(
+            'Default thinking level',
+            style: PolyglotTypography.uiLabel(
+              colors.textSecondary,
+              size: 11.5,
+              weight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            key: const ValueKey<String>('settings-default-thinking-chips'),
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final (value, label) in thoughtChoices)
+                SettingsFilterChip(
+                  key: ValueKey<String>(
+                    'settings-default-thought-${value ?? 'agent-default'}',
+                  ),
+                  label: label,
+                  selected: resolvedSavedThought == value,
+                  onTap: () => unawaited(
+                    widget.settingsService.setPreferredThoughtLevel(
+                      value,
+                      agentId: defaultAdapter.id,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Models with fewer thinking levels automatically clamp to their closest supported effort.',
+            style: PolyglotTypography.uiLabel(
+              colors.textMuted,
+              size: 11,
+              weight: FontWeight.w400,
+            ),
+          ),
+        ],
+      ),
     );
   }
 

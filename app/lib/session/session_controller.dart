@@ -2261,6 +2261,7 @@ final class SessionController extends ChangeNotifier {
     required AgentProfile targetProfile,
     String? targetModelId,
     String? targetThoughtLevel,
+    String? targetModeId,
     String? executableOverride,
     AgentCapabilityProfile? cachedCapabilities,
   }) async {
@@ -2335,10 +2336,15 @@ final class SessionController extends ChangeNotifier {
     _profile = targetProfile;
     _executableOverride = executableOverride;
     _preferredModelId = targetModelId;
-    _preferredThoughtLevel = targetThoughtLevel;
+    final desiredThought = targetThoughtLevel ?? _preferredThoughtLevel;
+    final desiredMode = _state.bypassPermissions
+        ? SessionSnapshot.bypassPermissionsModeId
+        : (targetModeId ?? _preferredModeId);
+    _preferredThoughtLevel = desiredThought;
+    _preferredModeId = desiredMode;
     _pendingHandoffContext = handoff;
 
-    // Pre-select desired model & its model-bound reasoning scale in cached
+    // Pre-select desired model, reasoning scale, and approval mode in cached
     // configOptions for instant UI display.
     final baseOptions = cachedCapabilities != null
         ? cachedCapabilities.configOptionsForModel(targetModelId)
@@ -2354,19 +2360,41 @@ final class SessionController extends ChangeNotifier {
         cachedOptions,
         AgentConfigSlot.thoughtLevel,
       );
-      if (boundThought == null) {
-        _preferredThoughtLevel = null;
-      } else if (_preferredThoughtLevel == null ||
-          !boundThought.options.any((c) => c.value == _preferredThoughtLevel)) {
-        _preferredThoughtLevel = boundThought.currentValue;
-      } else {
-        cachedOptions = cachedOptions
-            .map(
-              (opt) => opt.id == boundThought.id
-                  ? opt.copyWith(currentValue: _preferredThoughtLevel!)
-                  : opt,
-            )
-            .toList(growable: false);
+      if (boundThought != null) {
+        final resolvedThought = AgentAdapter.resolvePreferredThoughtLevel(
+          boundThought,
+          desiredThought,
+        );
+        if (resolvedThought != null) {
+          cachedOptions = cachedOptions
+              .map(
+                (opt) => opt.id == boundThought.id
+                    ? opt.copyWith(currentValue: resolvedThought)
+                    : opt,
+              )
+              .toList(growable: false);
+        }
+      }
+      final boundMode = AgentAdapter.findOptionForSlot(
+        cachedOptions,
+        AgentConfigSlot.mode,
+      );
+      if (boundMode != null &&
+          desiredMode != null &&
+          desiredMode != SessionSnapshot.bypassPermissionsModeId) {
+        final resolvedMode = AgentAdapter.resolvePreferredModeId(
+          boundMode,
+          desiredMode,
+        );
+        if (resolvedMode != null) {
+          cachedOptions = cachedOptions
+              .map(
+                (opt) => opt.id == boundMode.id
+                    ? opt.copyWith(currentValue: resolvedMode)
+                    : opt,
+              )
+              .toList(growable: false);
+        }
       }
     }
 
@@ -2901,7 +2929,8 @@ final class SessionController extends ChangeNotifier {
 
     if (modeId == SessionSnapshot.bypassPermissionsModeId) {
       if (!_state.bypassPermissions) {
-        _updateState(_state.copyWith(bypassPermissions: true), persist: false);
+        _updateState(_state.copyWith(bypassPermissions: true));
+        _persistNow();
       }
       final pending = _state.pendingPermission;
       if (pending != null) {
@@ -2918,7 +2947,8 @@ final class SessionController extends ChangeNotifier {
     }
 
     if (_state.bypassPermissions) {
-      _updateState(_state.copyWith(bypassPermissions: false), persist: false);
+      _updateState(_state.copyWith(bypassPermissions: false));
+      _persistNow();
     }
 
     // If switching to accept-edits while an edit permission prompt is already
@@ -3092,10 +3122,14 @@ final class SessionController extends ChangeNotifier {
     final prefThought = _preferredThoughtLevel;
     if (prefThought != null && prefThought.isNotEmpty) {
       final thoughtOpt = _state.thoughtLevelConfigOption;
+      final resolvedThought = AgentAdapter.resolvePreferredThoughtLevel(
+        thoughtOpt,
+        prefThought,
+      );
       if (thoughtOpt != null &&
-          thoughtOpt.currentValue != prefThought &&
-          thoughtOpt.options.any((o) => o.value == prefThought)) {
-        await selectThoughtLevel(prefThought);
+          resolvedThought != null &&
+          thoughtOpt.currentValue != resolvedThought) {
+        await selectThoughtLevel(resolvedThought);
       }
     }
     final prefMode = _preferredModeId;
@@ -3103,10 +3137,14 @@ final class SessionController extends ChangeNotifier {
       await selectMode(SessionSnapshot.bypassPermissionsModeId);
     } else if (prefMode != null && prefMode.isNotEmpty) {
       final modeOpt = _state.modeConfigOption;
+      final resolvedMode = AgentAdapter.resolvePreferredModeId(
+        modeOpt,
+        prefMode,
+      );
       if (modeOpt != null &&
-          modeOpt.currentValue != prefMode &&
-          modeOpt.options.any((o) => o.value == prefMode)) {
-        await selectMode(prefMode);
+          resolvedMode != null &&
+          modeOpt.currentValue != resolvedMode) {
+        await selectMode(resolvedMode);
       }
     }
   }

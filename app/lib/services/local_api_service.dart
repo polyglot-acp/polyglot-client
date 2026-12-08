@@ -363,9 +363,9 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       profile: profile,
       workspacePath: effectiveWorkspace,
       executableOverride: settings.executableOverrideFor(profile.id),
-      preferredModelId: settings.preferredModelId,
-      preferredThoughtLevel: settings.preferredThoughtLevel,
-      preferredModeId: settings.preferredModeId,
+      preferredModelId: settings.preferredModelForAgent(profile.id),
+      preferredThoughtLevel: settings.preferredThoughtLevelForAgent(profile.id),
+      preferredModeId: settings.preferredModeForAgent(profile.id),
       initialTitle: (title != null && title.trim().isNotEmpty)
           ? title.trim()
           : null,

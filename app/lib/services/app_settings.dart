@@ -571,6 +571,9 @@ final class AppSettings {
     this.preferredModelId,
     this.preferredThoughtLevel,
     this.preferredModeId,
+    this.preferredModelByAgent = const {},
+    this.preferredThoughtLevelByAgent = const {},
+    this.preferredModeByAgent = const {},
     this.glowEffectsEnabled = true,
     this.fileIconThemeId = defaultFileIconThemeId,
     this.sidebarWidth = defaultSidebarWidth,
@@ -694,9 +697,28 @@ final class AppSettings {
     final accent = json['accentColorId'];
     final theme = json['themePreference'];
     final firstRun = json['hasCompletedFirstRun'];
+    Map<String, String> parseStringMap(Object? raw) {
+      if (raw is! Map<Object?, Object?>) return const {};
+      final out = <String, String>{};
+      for (final MapEntry(:key, :value) in raw.entries) {
+        if (key is String &&
+            key.trim().isNotEmpty &&
+            value is String &&
+            value.trim().isNotEmpty) {
+          out[key.trim()] = value.trim();
+        }
+      }
+      return Map<String, String>.unmodifiable(out);
+    }
+
     final prefModel = json['preferredModelId'];
     final prefThought = json['preferredThoughtLevel'];
     final prefMode = json['preferredModeId'];
+    final prefModelByAgent = parseStringMap(json['preferredModelByAgent']);
+    final prefThoughtByAgent = parseStringMap(
+      json['preferredThoughtLevelByAgent'],
+    );
+    final prefModeByAgent = parseStringMap(json['preferredModeByAgent']);
     final glowEnabled = json['glowEffectsEnabled'];
     final iconTheme = json['fileIconThemeId'];
     final rawSidebarWidth = json['sidebarWidth'];
@@ -760,6 +782,9 @@ final class AppSettings {
       preferredModeId: prefMode is String && prefMode.trim().isNotEmpty
           ? prefMode.trim()
           : null,
+      preferredModelByAgent: prefModelByAgent,
+      preferredThoughtLevelByAgent: prefThoughtByAgent,
+      preferredModeByAgent: prefModeByAgent,
       glowEffectsEnabled: glowEnabled is bool ? glowEnabled : true,
       fileIconThemeId: iconTheme is String && iconTheme.trim().isNotEmpty
           ? iconTheme.trim()
@@ -1036,6 +1061,31 @@ final class AppSettings {
   /// Last execution mode chosen by the user (e.g. `default`, `plan`, `auto`).
   final String? preferredModeId;
 
+  /// Per-agent remembered model IDs (`agentId -> modelId`).
+  final Map<String, String> preferredModelByAgent;
+
+  /// Per-agent remembered thinking effort levels (`agentId -> level`).
+  final Map<String, String> preferredThoughtLevelByAgent;
+
+  /// Per-agent remembered approval / execution mode IDs (`agentId -> modeId`,
+  /// including `bypass-permissions`).
+  final Map<String, String> preferredModeByAgent;
+
+  /// Returns the preferred model ID for [agentId], falling back to the global
+  /// [preferredModelId] when no per-agent preference exists yet.
+  String? preferredModelForAgent(String agentId) =>
+      preferredModelByAgent[agentId] ?? preferredModelId;
+
+  /// Returns the preferred thinking level for [agentId], falling back to the
+  /// global [preferredThoughtLevel].
+  String? preferredThoughtLevelForAgent(String agentId) =>
+      preferredThoughtLevelByAgent[agentId] ?? preferredThoughtLevel;
+
+  /// Returns the preferred approval / execution mode for [agentId], falling
+  /// back to the global [preferredModeId].
+  String? preferredModeForAgent(String agentId) =>
+      preferredModeByAgent[agentId] ?? preferredModeId;
+
   /// Whether the optional independent Glow Layer renders behind active icons.
   final bool glowEffectsEnabled;
 
@@ -1307,8 +1357,14 @@ final class AppSettings {
     bool? localApiEnabled,
     bool? hasCompletedFirstRun,
     String? preferredModelId,
+    bool clearPreferredModelId = false,
     String? preferredThoughtLevel,
+    bool clearPreferredThoughtLevel = false,
     String? preferredModeId,
+    bool clearPreferredModeId = false,
+    Map<String, String>? preferredModelByAgent,
+    Map<String, String>? preferredThoughtLevelByAgent,
+    Map<String, String>? preferredModeByAgent,
     bool? glowEffectsEnabled,
     String? fileIconThemeId,
     double? sidebarWidth,
@@ -1390,9 +1446,19 @@ final class AppSettings {
     projectFolders: projectFolders ?? this.projectFolders,
     localApiEnabled: localApiEnabled ?? this.localApiEnabled,
     hasCompletedFirstRun: hasCompletedFirstRun ?? this.hasCompletedFirstRun,
-    preferredModelId: preferredModelId ?? this.preferredModelId,
-    preferredThoughtLevel: preferredThoughtLevel ?? this.preferredThoughtLevel,
-    preferredModeId: preferredModeId ?? this.preferredModeId,
+    preferredModelId: clearPreferredModelId
+        ? null
+        : (preferredModelId ?? this.preferredModelId),
+    preferredThoughtLevel: clearPreferredThoughtLevel
+        ? null
+        : (preferredThoughtLevel ?? this.preferredThoughtLevel),
+    preferredModeId: clearPreferredModeId
+        ? null
+        : (preferredModeId ?? this.preferredModeId),
+    preferredModelByAgent: preferredModelByAgent ?? this.preferredModelByAgent,
+    preferredThoughtLevelByAgent:
+        preferredThoughtLevelByAgent ?? this.preferredThoughtLevelByAgent,
+    preferredModeByAgent: preferredModeByAgent ?? this.preferredModeByAgent,
     glowEffectsEnabled: glowEffectsEnabled ?? this.glowEffectsEnabled,
     fileIconThemeId: fileIconThemeId ?? this.fileIconThemeId,
     sidebarWidth: sidebarWidth ?? this.sidebarWidth,
@@ -1517,6 +1583,12 @@ final class AppSettings {
     'preferredModelId': ?preferredModelId,
     'preferredThoughtLevel': ?preferredThoughtLevel,
     'preferredModeId': ?preferredModeId,
+    if (preferredModelByAgent.isNotEmpty)
+      'preferredModelByAgent': preferredModelByAgent,
+    if (preferredThoughtLevelByAgent.isNotEmpty)
+      'preferredThoughtLevelByAgent': preferredThoughtLevelByAgent,
+    if (preferredModeByAgent.isNotEmpty)
+      'preferredModeByAgent': preferredModeByAgent,
     'glowEffectsEnabled': glowEffectsEnabled,
     'fileIconThemeId': fileIconThemeId,
     'sidebarWidth': sidebarWidth,
@@ -1667,17 +1739,71 @@ final class SettingsService extends ChangeNotifier {
   Future<void> markFirstRunCompleted() =>
       update((current) => current.copyWith(hasCompletedFirstRun: true));
 
-  /// Saves the preferred model ID so new sessions reuse it when offered.
-  Future<void> setPreferredModelId(String modelId) =>
-      update((current) => current.copyWith(preferredModelId: modelId));
+  /// Saves or clears the preferred model ID so new sessions reuse it when
+  /// offered. When [agentId] is supplied, also persists per-agent memory.
+  Future<void> setPreferredModelId(String? modelId, {String? agentId}) {
+    final trimmed = modelId?.trim();
+    return update((current) {
+      final map = Map<String, String>.of(current.preferredModelByAgent);
+      if (trimmed == null || trimmed.isEmpty) {
+        if (agentId != null) map.remove(agentId);
+        return current.copyWith(
+          clearPreferredModelId:
+              agentId == null || agentId == current.defaultAgentId,
+          preferredModelByAgent: Map<String, String>.unmodifiable(map),
+        );
+      }
+      if (agentId != null) map[agentId] = trimmed;
+      return current.copyWith(
+        preferredModelId: trimmed,
+        preferredModelByAgent: Map<String, String>.unmodifiable(map),
+      );
+    });
+  }
 
-  /// Saves the preferred thinking effort level so new sessions reuse it.
-  Future<void> setPreferredThoughtLevel(String level) =>
-      update((current) => current.copyWith(preferredThoughtLevel: level));
+  /// Saves or clears the preferred thinking effort level so new sessions reuse
+  /// it. When [agentId] is supplied, also persists per-agent memory.
+  Future<void> setPreferredThoughtLevel(String? level, {String? agentId}) {
+    final trimmed = level?.trim();
+    return update((current) {
+      final map = Map<String, String>.of(current.preferredThoughtLevelByAgent);
+      if (trimmed == null || trimmed.isEmpty) {
+        if (agentId != null) map.remove(agentId);
+        return current.copyWith(
+          clearPreferredThoughtLevel:
+              agentId == null || agentId == current.defaultAgentId,
+          preferredThoughtLevelByAgent: Map<String, String>.unmodifiable(map),
+        );
+      }
+      if (agentId != null) map[agentId] = trimmed;
+      return current.copyWith(
+        preferredThoughtLevel: trimmed,
+        preferredThoughtLevelByAgent: Map<String, String>.unmodifiable(map),
+      );
+    });
+  }
 
-  /// Saves the preferred execution mode ID so new sessions reuse it.
-  Future<void> setPreferredModeId(String modeId) =>
-      update((current) => current.copyWith(preferredModeId: modeId));
+  /// Saves or clears the preferred approval / execution mode ID so new sessions
+  /// reuse it. When [agentId] is supplied, also persists per-agent memory.
+  Future<void> setPreferredModeId(String? modeId, {String? agentId}) {
+    final trimmed = modeId?.trim();
+    return update((current) {
+      final map = Map<String, String>.of(current.preferredModeByAgent);
+      if (trimmed == null || trimmed.isEmpty) {
+        if (agentId != null) map.remove(agentId);
+        return current.copyWith(
+          clearPreferredModeId:
+              agentId == null || agentId == current.defaultAgentId,
+          preferredModeByAgent: Map<String, String>.unmodifiable(map),
+        );
+      }
+      if (agentId != null) map[agentId] = trimmed;
+      return current.copyWith(
+        preferredModeId: trimmed,
+        preferredModeByAgent: Map<String, String>.unmodifiable(map),
+      );
+    });
+  }
 
   /// Toggles the optional independent Glow Layer on or off.
   Future<void> setGlowEffectsEnabled(bool enabled) =>
