@@ -1221,11 +1221,15 @@ final class ComputerUseService extends ChangeNotifier
         }
       }
 
+      final ext = _engine.platform == 'windows' ? 'jpg' : 'png';
       final path = p.join(
         paths.computerUseDirPath,
-        'cu_capture_${DateTime.now().millisecondsSinceEpoch}.png',
+        'cu_capture_${DateTime.now().millisecondsSinceEpoch}.$ext',
       );
       final result = await _engine.captureScreenshot(path);
+      final mimeType =
+          (result.data?['mimeType'] as String?) ??
+          (ext == 'jpg' ? 'image/jpeg' : 'image/png');
       String? inlineBase64;
       int? sizeBytes;
       if (result.ok) {
@@ -1245,7 +1249,7 @@ final class ComputerUseService extends ChangeNotifier
         'sizeBytes': ?sizeBytes,
         PolyglotComputerUseMcpServer.imageBase64Key: ?inlineBase64,
         if (inlineBase64 != null)
-          PolyglotComputerUseMcpServer.imageMimeTypeKey: 'image/png',
+          PolyglotComputerUseMcpServer.imageMimeTypeKey: mimeType,
       };
     });
   }

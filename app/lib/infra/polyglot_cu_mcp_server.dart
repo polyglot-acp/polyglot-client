@@ -377,7 +377,7 @@ final class PolyglotComputerUseMcpServer {
     <String, Object?>{
       'name': 'cu_screenshot',
       'description':
-          'Capture a desktop or window screenshot PNG and return it as an inline MCP image block alongside metadata.',
+          'Capture a desktop or window screenshot (JPEG/PNG) and return it as an inline MCP image block alongside desktopBounds and scaleX/scaleY coordinate metadata.',
       'inputSchema': <String, Object?>{
         'type': 'object',
         'properties': <String, Object?>{
@@ -398,7 +398,7 @@ final class PolyglotComputerUseMcpServer {
     <String, Object?>{
       'name': 'cu_click',
       'description':
-          'Send a mouse click at absolute desktop coordinates (x, y) or target a semantic elementId/selector via the active backend.',
+          'Send a mouse click at absolute physical desktop coordinates (x, y) — map downscaled cu_screenshot image pixels via desktopBounds.left + x*scaleX and desktopBounds.top + y*scaleY — or target a semantic elementId/selector via the active backend.',
       'inputSchema': <String, Object?>{
         'type': 'object',
         'properties': <String, Object?>{

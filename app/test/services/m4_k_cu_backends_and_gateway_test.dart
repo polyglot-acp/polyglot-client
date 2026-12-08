@@ -2495,5 +2495,218 @@ void main() {
         expect(cuService.runState, isNot(ComputerUseRunState.pausedByUser));
       },
     );
+
+    test(
+      'Windows built-in Computer Use enables Per-Monitor V2 DPI awareness across capture, cursor, UIA, pointer actions, and uiAccess helper, and returns downscaled JPEG + coordinate metadata',
+      () async {
+        // 1. Metadata parser handles full physical 4K -> 1440px downscale,
+        // multi-monitor negative origins, and legacy "WxH" fallback.
+        final parsed4k = ComputerUseEngine.parseWindowsScreenshotMetadata(
+          '{"left":-1920,"top":0,"desktopWidth":5760,"desktopHeight":2160,"imageWidth":1440,"imageHeight":540}',
+          path: r'C:\tmp\cap.jpg',
+          mimeType: 'image/jpeg',
+        );
+        expect(parsed4k['mimeType'], 'image/jpeg');
+        expect(parsed4k['dimensions'], '1440x540');
+        expect(parsed4k['desktopDimensions'], '5760x2160');
+        expect(parsed4k['desktopBounds'], <String, int>{
+          'left': -1920,
+          'top': 0,
+          'width': 5760,
+          'height': 2160,
+        });
+        expect(parsed4k['imageWidth'], 1440);
+        expect(parsed4k['imageHeight'], 540);
+        expect(parsed4k['scaleX'], 4.0);
+        expect(parsed4k['scaleY'], 4.0);
+        expect(parsed4k['coordinateSpace'], 'physical_desktop_px');
+
+        final parsedLegacy = ComputerUseEngine.parseWindowsScreenshotMetadata(
+          '1920x1080',
+          path: r'C:\tmp\legacy.png',
+          mimeType: 'image/png',
+        );
+        expect(parsedLegacy['mimeType'], 'image/png');
+        expect(parsedLegacy['desktopDimensions'], '1920x1080');
+        expect(parsedLegacy['scaleX'], 1.0);
+        expect(parsedLegacy['scaleY'], 1.0);
+
+        // 2. Verify all Windows PowerShell helpers enable Per-Monitor V2 DPI
+        // awareness and builtin mcpScreenshot emits image/jpeg + scale metadata.
+        final tmp = Directory.systemTemp.createTempSync('polyglot_cu_dpi_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+
+        final commands = <String>[];
+        final fakeJpegBytes = <int>[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0xFF, 0xD9];
+        final runner = _FakeProcessRunner((exe, args) async {
+          final script = args.isNotEmpty ? args.last : '';
+          commands.add(script);
+          if (script.contains('PolyglotWinFg')) {
+            return CommandOutput(
+              exitCode: 0,
+              stdout: jsonEncode(const <String, Object?>{
+                'title': 'Polyglot',
+                'processName': 'polyglot',
+                'pid': 100,
+                'isElevated': false,
+              }),
+              stderr: '',
+            );
+          }
+          if (script.contains('PolyglotWinCapture')) {
+            final match = RegExp(
+              r"Capture\('([^']+)'",
+            ).firstMatch(script);
+            if (match != null) {
+              final targetPath = match.group(1)!.replaceAll("''", "'");
+              File(targetPath).writeAsBytesSync(fakeJpegBytes);
+            }
+            return const CommandOutput(
+              exitCode: 0,
+              stdout:
+                  '{"left":0,"top":0,"desktopWidth":3840,"desktopHeight":2160,"imageWidth":1440,"imageHeight":810}',
+              stderr: '',
+            );
+          }
+          if (script.contains('PolyglotWinCursor')) {
+            return const CommandOutput(
+              exitCode: 0,
+              stdout: '2400,1350',
+              stderr: '',
+            );
+          }
+          if (script.contains('UIAutomationClient')) {
+            return const CommandOutput(
+              exitCode: 0,
+              stdout: '{"ok":true,"window":"Polyglot","nodes":[]}',
+              stderr: '',
+            );
+          }
+          return const CommandOutput(exitCode: 0, stdout: '', stderr: '');
+        });
+
+        final engine = ComputerUseEngine(
+          processRunner: runner,
+          platformOverride: 'windows',
+          windowsHelperPathOverride: p.join(tmp.path, 'missing_helper.exe'),
+        );
+
+        final cursor = await engine.getCursorPosition(useElevatedHelper: false);
+        expect(cursor, (x: 2400, y: 1350));
+        expect(commands.last, contains('SetProcessDpiAwarenessContext'));
+        expect(commands.last, contains('SetProcessDPIAware'));
+
+        await engine.inspectUiTree(windowTitleContains: 'Polyglot');
+        expect(commands.last, contains('SetProcessDpiAwarenessContext'));
+
+        await engine.clickAt(3000, 1800, useElevatedHelper: false);
+        expect(commands.last, contains('SetProcessDpiAwarenessContext'));
+        expect(commands.last, contains('EnableDpiAwareness()'));
+
+        await engine.drag(
+          fromX: 100,
+          fromY: 200,
+          toX: 3000,
+          toY: 1800,
+          useElevatedHelper: false,
+        );
+        expect(commands.last, contains('SetProcessDpiAwarenessContext'));
+        expect(commands.last, contains('EnableDpiAwareness()'));
+
+        await engine.scroll(deltaY: 3, x: 2500, y: 1400);
+        expect(commands.last, contains('SetProcessDpiAwarenessContext'));
+        expect(commands.last, contains('EnableDpiAwareness()'));
+
+        // Built-in Windows mcpScreenshot -> .jpg, image/jpeg, 1440px downscale metadata.
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        await settingsService.setComputerUseEnabled(true);
+        await settingsService.setComputerUseMcpEnabled(true);
+        await settingsService.setComputerUseBackend(
+          ComputerUseBackendId.builtin,
+        );
+
+        final cuService = ComputerUseService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmp.path),
+          processRunner: runner,
+          engine: engine,
+          overlayBridge: _FakeOverlayBridge(),
+          killSwitchHotkeyBackend: _FakeGlobalHotkeyBackend(),
+          isMacOverride: false,
+        );
+        addTearDown(cuService.dispose);
+
+        final mcp = PolyglotComputerUseMcpServer(delegate: cuService);
+        await mcp.ensureStarted();
+        addTearDown(mcp.close);
+
+        final shotResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+          'jsonrpc': '2.0',
+          'id': 42,
+          'method': 'tools/call',
+          'params': <String, Object?>{
+            'name': 'cu_screenshot',
+            'arguments': <String, Object?>{},
+          },
+        });
+        final blocks =
+            (((shotResp['body']! as Map<String, Object?>)['result']!
+                        as Map<String, Object?>)['content']!
+                    as List<Object?>)
+                .cast<Map<String, Object?>>();
+        expect(blocks.length, 2);
+        expect(blocks[0]['type'], 'image');
+        expect(blocks[0]['mimeType'], 'image/jpeg');
+        expect(base64Decode(blocks[0]['data']! as String), fakeJpegBytes);
+
+        final metaJson =
+            jsonDecode(blocks[1]['text']! as String) as Map<String, Object?>;
+        expect(metaJson['ok'], isTrue);
+        expect(metaJson['backend'], 'builtin');
+        final data = metaJson['data']! as Map<String, Object?>;
+        expect((data['path']! as String).endsWith('.jpg'), isTrue);
+        expect(data['mimeType'], 'image/jpeg');
+        expect(data['dimensions'], '1440x810');
+        expect(data['desktopDimensions'], '3840x2160');
+        expect(data['desktopBounds'], <String, Object?>{
+          'left': 0,
+          'top': 0,
+          'width': 3840,
+          'height': 2160,
+        });
+        expect((data['scaleX']! as num).toDouble(), closeTo(3840 / 1440, 1e-6));
+        expect((data['scaleY']! as num).toDouble(), closeTo(2160 / 810, 1e-6));
+        expect(data['coordinateSpace'], 'physical_desktop_px');
+
+        final captureScript = commands.lastWhere(
+          (c) => c.contains('PolyglotWinCapture'),
+        );
+        expect(captureScript, contains('SetProcessDpiAwarenessContext'));
+        expect(captureScript, contains('GetSystemMetrics(76)'));
+        expect(captureScript, contains('HighQualityBicubic'));
+        expect(captureScript, contains('1440, 85'));
+
+        // 3. Embedded & repository Windows uiAccess setup scripts stay in sync
+        // with PerMonitorV2 DPI manifest + runtime enablement.
+        const embeddedScript = ComputerUseEngine.windowsElevatedSetupScriptSource;
+        expect(embeddedScript, contains('<dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>'));
+        expect(embeddedScript, contains('SetProcessDpiAwarenessContext'));
+        expect(embeddedScript, contains('EnablePerMonitorDpiAwareness();'));
+
+        final repoScriptFile = File(
+          p.normalize(p.join('..', 'scripts', 'setup_windows_uiaccess.ps1')),
+        );
+        if (repoScriptFile.existsSync()) {
+          final repoScript = repoScriptFile.readAsStringSync();
+          expect(repoScript, contains('<dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>'));
+          expect(repoScript, contains('SetProcessDpiAwarenessContext'));
+          expect(repoScript, contains('EnablePerMonitorDpiAwareness();'));
+        }
+      },
+    );
   });
 }

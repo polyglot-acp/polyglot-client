@@ -63,6 +63,12 @@ $manifestPath = Join-Path $env:TEMP 'polyglot_cu_helper.manifest'
       </requestedPrivileges>
     </security>
   </trustInfo>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+    </windowsSettings>
+  </application>
 </assembly>
 '@ | Set-Content -Path $manifestPath -Encoding UTF8
 
@@ -117,6 +123,15 @@ public static class Program {
   static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int nIndex);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT pt);
+  [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+  [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+
+  static void EnablePerMonitorDpiAwareness() {
+    try {
+      if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
+    } catch {}
+    try { SetProcessDPIAware(); } catch {}
+  }
 
   static INPUT MouseAbs(int x, int y, uint flags) {
     int vx = GetSystemMetrics(76);
@@ -139,8 +154,9 @@ public static class Program {
   }
 
   public static int Main(string[] args) {
+    EnablePerMonitorDpiAwareness();
     if (args.Length == 0 || args[0] == "--version") {
-      Console.WriteLine("polyglot-cu-helper 1.1 (uiAccess=true)");
+      Console.WriteLine("polyglot-cu-helper 1.2 (uiAccess=true, perMonitorDpiV2)");
       return 0;
     }
     if (args[0] == "--cursor") {

@@ -130,6 +130,27 @@ final class ComputerUseEngine {
 
   static const String defaultMacBundleIdentifier = 'io.github.eicc27.polyglot';
 
+  /// Default maximum pixel edge (width or height) for downscaled Windows
+  /// built-in screenshots, matching Peekaboo / Terminator (`1440px`) so LLM
+  /// vision payloads stay compact while preserving UI legibility.
+  static const int defaultScreenshotMaxDimension = 1440;
+
+  /// Default JPEG encoder quality (`1..100`) when saving `.jpg`/`.jpeg`
+  /// screenshots on Windows.
+  static const int defaultScreenshotJpegQuality = 85;
+
+  /// Shared Win32 C# methods enabling Per-Monitor V2 DPI awareness
+  /// (`DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (IntPtr)(-4)`) inside
+  /// DPI-unaware `powershell.exe` child processes, with `SetProcessDPIAware()`
+  /// fallback on older Windows builds.
+  static const String _winDpiAwarenessMethodsCs = '''
+            [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+            [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+            public static void EnableDpiAwareness() {
+              try { if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return; } catch {}
+              try { SetProcessDPIAware(); } catch {}
+            }''';
+
   final ProcessRunner _runner;
   final String? _platformOverride;
   final String? _windowsHelperPathOverride;
@@ -188,7 +209,23 @@ final class ComputerUseEngine {
           '-NoProfile',
           '-NonInteractive',
           '-Command',
-          r'Add-Type -AssemblyName System.Windows.Forms; $p = [System.Windows.Forms.Cursor]::Position; Write-Output "$($p.X),$($p.Y)"',
+          '''
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class PolyglotWinCursor {
+            [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+$_winDpiAwarenessMethodsCs
+            [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT pt);
+            public static string Read() {
+              EnableDpiAwareness();
+              POINT pt;
+              return GetCursorPos(out pt) ? (pt.X + "," + pt.Y) : "";
+            }
+          }
+"@
+          [PolyglotWinCursor]::Read()
+          ''',
         ],
         timeout: const Duration(seconds: 4),
       );
@@ -746,6 +783,14 @@ final class ComputerUseEngine {
           '-Command',
           '''
           [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class PolyglotWinDpi {
+$_winDpiAwarenessMethodsCs
+          }
+"@
+          [PolyglotWinDpi]::EnableDpiAwareness()
           Add-Type -AssemblyName UIAutomationClient
           \$root = [System.Windows.Automation.AutomationElement]::RootElement
           \$cond = [System.Windows.Automation.Condition]::TrueCondition
@@ -832,11 +877,114 @@ final class ComputerUseEngine {
     );
   }
 
+  static String _screenshotMimeTypeForPath(String path) {
+    final lower = path.toLowerCase();
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
+      return 'image/jpeg';
+    }
+    return 'image/png';
+  }
+
+  /// Parses stdout from the Windows built-in screenshot helper into structured
+  /// coordinate-space metadata, with a backwards-compatible fallback for
+  /// legacy `"WxH"` stdout strings.
+  static Map<String, Object?> parseWindowsScreenshotMetadata(
+    String rawStdout, {
+    required String path,
+    required String mimeType,
+  }) {
+    final trimmed = rawStdout.trim();
+    if (trimmed.startsWith('{')) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is Map<Object?, Object?>) {
+          final left = (decoded['left'] as num?)?.toInt() ?? 0;
+          final top = (decoded['top'] as num?)?.toInt() ?? 0;
+          final desktopW = (decoded['desktopWidth'] as num?)?.toInt();
+          final desktopH = (decoded['desktopHeight'] as num?)?.toInt();
+          final imageW = (decoded['imageWidth'] as num?)?.toInt() ?? desktopW;
+          final imageH = (decoded['imageHeight'] as num?)?.toInt() ?? desktopH;
+          if (desktopW != null &&
+              desktopH != null &&
+              desktopW > 0 &&
+              desktopH > 0 &&
+              imageW != null &&
+              imageH != null &&
+              imageW > 0 &&
+              imageH > 0) {
+            return <String, Object?>{
+              'path': path,
+              'mimeType': mimeType,
+              'dimensions': '${imageW}x$imageH',
+              'desktopDimensions': '${desktopW}x$desktopH',
+              'desktopBounds': <String, int>{
+                'left': left,
+                'top': top,
+                'width': desktopW,
+                'height': desktopH,
+              },
+              'imageWidth': imageW,
+              'imageHeight': imageH,
+              'scaleX': desktopW / imageW,
+              'scaleY': desktopH / imageH,
+              'coordinateSpace': 'physical_desktop_px',
+            };
+          }
+        }
+      } catch (_) {}
+    }
+
+    final legacyMatch = RegExp(r'^(\d+)x(\d+)$').firstMatch(trimmed);
+    if (legacyMatch != null) {
+      final w = int.parse(legacyMatch.group(1)!);
+      final h = int.parse(legacyMatch.group(2)!);
+      if (w > 0 && h > 0) {
+        return <String, Object?>{
+          'path': path,
+          'mimeType': mimeType,
+          'dimensions': '${w}x$h',
+          'desktopDimensions': '${w}x$h',
+          'desktopBounds': <String, int>{
+            'left': 0,
+            'top': 0,
+            'width': w,
+            'height': h,
+          },
+          'imageWidth': w,
+          'imageHeight': h,
+          'scaleX': 1.0,
+          'scaleY': 1.0,
+          'coordinateSpace': 'physical_desktop_px',
+        };
+      }
+    }
+
+    return <String, Object?>{
+      'path': path,
+      'mimeType': mimeType,
+      'dimensions': trimmed,
+    };
+  }
+
   /// Captures a desktop screenshot to [outputPath].
-  Future<ComputerUseActionResult> captureScreenshot(String outputPath) async {
+  ///
+  /// On Windows, enables Per-Monitor V2 DPI awareness before reading virtual
+  /// screen bounds (`GetSystemMetrics(76..79)`) so scaled HiDPI displays
+  /// capture the entire physical desktop without cropping, downscales cleanly
+  /// to at most [maxDimension] pixels along the longest edge (when positive),
+  /// encodes JPEG (quality [jpegQuality]) for `.jpg`/`.jpeg` targets or PNG
+  /// otherwise, and returns `desktopBounds` + `scaleX`/`scaleY` metadata.
+  Future<ComputerUseActionResult> captureScreenshot(
+    String outputPath, {
+    int maxDimension = defaultScreenshotMaxDimension,
+    int jpegQuality = defaultScreenshotJpegQuality,
+  }) async {
     await Directory(p.dirname(outputPath)).create(recursive: true);
     if (_platform == 'windows') {
       final escaped = outputPath.replaceAll("'", "''");
+      final safeMaxDim = maxDimension < 0 ? 0 : maxDimension;
+      final clampedQuality = jpegQuality.clamp(1, 100);
+      final mimeType = _screenshotMimeTypeForPath(outputPath);
       final out = await _runner.run(
         'powershell.exe',
         <String>[
@@ -844,29 +992,106 @@ final class ComputerUseEngine {
           '-NonInteractive',
           '-Command',
           '''
-          Add-Type -AssemblyName System.Windows.Forms
-          Add-Type -AssemblyName System.Drawing
-          \$bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
-          \$bmp = New-Object System.Drawing.Bitmap \$bounds.Width, \$bounds.Height
-          \$gfx = [System.Drawing.Graphics]::FromImage(\$bmp)
-          \$gfx.CopyFromScreen(\$bounds.Location, [System.Drawing.Point]::Empty, \$bounds.Size)
-          \$bmp.Save('$escaped', [System.Drawing.Imaging.ImageFormat]::Png)
-          \$gfx.Dispose()
-          \$bmp.Dispose()
-          Write-Output "\$(\$bounds.Width)x\$(\$bounds.Height)"
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
+          using System;
+          using System.Drawing;
+          using System.Drawing.Drawing2D;
+          using System.Drawing.Imaging;
+          using System.Globalization;
+          using System.Runtime.InteropServices;
+          public static class PolyglotWinCapture {
+$_winDpiAwarenessMethodsCs
+            [DllImport("user32.dll")] static extern int GetSystemMetrics(int nIndex);
+            public static string Capture(string path, int maxDim, long quality) {
+              EnableDpiAwareness();
+              int vx = GetSystemMetrics(76);
+              int vy = GetSystemMetrics(77);
+              int vw = Math.Max(1, GetSystemMetrics(78));
+              int vh = Math.Max(1, GetSystemMetrics(79));
+              int outW = vw;
+              int outH = vh;
+              if (maxDim > 0 && Math.Max(vw, vh) > maxDim) {
+                double ratio = (double)maxDim / Math.Max(vw, vh);
+                outW = Math.Max(1, (int)Math.Round(vw * ratio));
+                outH = Math.Max(1, (int)Math.Round(vh * ratio));
+              }
+              using (var raw = new Bitmap(vw, vh)) {
+                using (var gfx = Graphics.FromImage(raw)) {
+                  gfx.CopyFromScreen(vx, vy, 0, 0, new Size(vw, vh), CopyPixelOperation.SourceCopy);
+                }
+                Bitmap target = raw;
+                Bitmap resized = null;
+                try {
+                  if (outW != vw || outH != vh) {
+                    resized = new Bitmap(outW, outH);
+                    using (var rg = Graphics.FromImage(resized)) {
+                      rg.CompositingQuality = CompositingQuality.HighQuality;
+                      rg.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                      rg.SmoothingMode = SmoothingMode.HighQuality;
+                      rg.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                      rg.DrawImage(raw, 0, 0, outW, outH);
+                    }
+                    target = resized;
+                  }
+                  bool isJpeg = path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)
+                    || path.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase);
+                  if (isJpeg) {
+                    ImageCodecInfo jpegCodec = null;
+                    foreach (var codec in ImageCodecInfo.GetImageEncoders()) {
+                      if (string.Equals(codec.MimeType, "image/jpeg", StringComparison.OrdinalIgnoreCase)) {
+                        jpegCodec = codec;
+                        break;
+                      }
+                    }
+                    if (jpegCodec != null) {
+                      using (var ep = new EncoderParameters(1)) {
+                        ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, Math.Max(1L, Math.Min(100L, quality)));
+                        target.Save(path, jpegCodec, ep);
+                      }
+                    } else {
+                      target.Save(path, ImageFormat.Jpeg);
+                    }
+                  } else {
+                    target.Save(path, ImageFormat.Png);
+                  }
+                } finally {
+                  if (resized != null) resized.Dispose();
+                }
+              }
+              return string.Format(
+                CultureInfo.InvariantCulture,
+                "{{\\"left\\":{0},\\"top\\":{1},\\"desktopWidth\\":{2},\\"desktopHeight\\":{3},\\"imageWidth\\":{4},\\"imageHeight\\":{5}}}",
+                vx, vy, vw, vh, outW, outH
+              );
+            }
+          }
+"@
+          [PolyglotWinCapture]::Capture('$escaped', $safeMaxDim, $clampedQuality)
           ''',
         ],
-        timeout: const Duration(seconds: 8),
+        timeout: const Duration(seconds: 10),
       );
+      final meta = parseWindowsScreenshotMetadata(
+        out.stdout,
+        path: outputPath,
+        mimeType: mimeType,
+      );
+      final imageDims = (meta['dimensions'] as String?) ?? '';
+      final desktopDims = meta['desktopDimensions'] as String?;
+      final summary = !out.succeeded
+          ? 'Windows screenshot capture failed.'
+          : (desktopDims != null &&
+                    imageDims.isNotEmpty &&
+                    desktopDims != imageDims
+                ? 'Captured Windows desktop ($desktopDims physical, downscaled to $imageDims; map image coords via desktopBounds.left + x*scaleX, desktopBounds.top + y*scaleY)'
+                : (imageDims.isNotEmpty
+                      ? 'Captured Windows desktop ($imageDims)'
+                      : 'Captured Windows desktop'));
       return ComputerUseActionResult(
         ok: out.succeeded && File(outputPath).existsSync(),
-        summary: out.succeeded
-            ? 'Captured Windows desktop (${out.stdout.trim()})'
-            : 'Windows screenshot capture failed.',
-        data: <String, Object?>{
-          'path': outputPath,
-          'dimensions': out.stdout.trim(),
-        },
+        summary: summary,
+        data: meta,
         error: out.succeeded ? null : out.stderr.trim(),
       );
     }
@@ -882,7 +1107,10 @@ final class ComputerUseEngine {
         summary: out.succeeded
             ? 'Captured macOS desktop screenshot.'
             : 'macOS screencapture failed (check Screen Recording permission).',
-        data: <String, Object?>{'path': outputPath},
+        data: <String, Object?>{
+          'path': outputPath,
+          'mimeType': _screenshotMimeTypeForPath(outputPath),
+        },
         error: out.succeeded ? null : out.stderr.trim(),
       );
     }
@@ -946,10 +1174,12 @@ final class ComputerUseEngine {
           using System;
           using System.Runtime.InteropServices;
           public static class PolyglotWinInput {
+$_winDpiAwarenessMethodsCs
             [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
             [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
           }
 "@
+          [PolyglotWinInput]::EnableDpiAwareness()
           [PolyglotWinInput]::SetCursorPos($x, $y) | Out-Null
           for (\$i = 0; \$i -lt $reps; \$i++) {
             [PolyglotWinInput]::mouse_event($downFlag, 0, 0, 0, [UIntPtr]::Zero)
@@ -1040,10 +1270,12 @@ final class ComputerUseEngine {
           using System;
           using System.Runtime.InteropServices;
           public static class PolyglotWinDrag {
+$_winDpiAwarenessMethodsCs
             [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
             [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
           }
 "@
+          [PolyglotWinDrag]::EnableDpiAwareness()
           [PolyglotWinDrag]::SetCursorPos($fromX, $fromY) | Out-Null
           [PolyglotWinDrag]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
           for (\$i = 1; \$i -le 10; \$i++) {
@@ -1395,10 +1627,12 @@ end run
           using System;
           using System.Runtime.InteropServices;
           public static class PolyglotWinScroll {
+$_winDpiAwarenessMethodsCs
             [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
             [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, int d, UIntPtr e);
           }
 "@
+          [PolyglotWinScroll]::EnableDpiAwareness()
           $moveLine
           if ($wheelY -ne 0) { [PolyglotWinScroll]::mouse_event(0x0800, 0, 0, $wheelY, [UIntPtr]::Zero) }
           if ($wheelX -ne 0) { [PolyglotWinScroll]::mouse_event(0x1000, 0, 0, $wheelX, [UIntPtr]::Zero) }
@@ -1889,6 +2123,12 @@ $manifestPath = Join-Path $env:TEMP 'polyglot_cu_helper.manifest'
       </requestedPrivileges>
     </security>
   </trustInfo>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+    </windowsSettings>
+  </application>
 </assembly>
 '@ | Set-Content -Path $manifestPath -Encoding UTF8
 
@@ -1943,6 +2183,15 @@ public static class Program {
   static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int nIndex);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT pt);
+  [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+  [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+
+  static void EnablePerMonitorDpiAwareness() {
+    try {
+      if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
+    } catch {}
+    try { SetProcessDPIAware(); } catch {}
+  }
 
   static INPUT MouseAbs(int x, int y, uint flags) {
     int vx = GetSystemMetrics(76);
@@ -1965,8 +2214,9 @@ public static class Program {
   }
 
   public static int Main(string[] args) {
+    EnablePerMonitorDpiAwareness();
     if (args.Length == 0 || args[0] == "--version") {
-      Console.WriteLine("polyglot-cu-helper 1.1 (uiAccess=true)");
+      Console.WriteLine("polyglot-cu-helper 1.2 (uiAccess=true, perMonitorDpiV2)");
       return 0;
     }
     if (args[0] == "--cursor") {

@@ -641,6 +641,7 @@ final class SettingsFilterChip extends StatefulWidget {
     this.selected = false,
     this.mono = false,
     this.leading,
+    this.tooltip,
     this.onTap,
     this.onRemove,
   });
@@ -649,6 +650,7 @@ final class SettingsFilterChip extends StatefulWidget {
   final bool selected;
   final bool mono;
   final Widget? leading;
+  final String? tooltip;
   final VoidCallback? onTap;
   final VoidCallback? onRemove;
 
@@ -675,7 +677,7 @@ final class _SettingsFilterChipState extends State<SettingsFilterChip> {
         ? colors.accentPrimary
         : (_hovered && clickable ? colors.textPrimary : colors.textSecondary);
 
-    return MouseRegion(
+    final chip = MouseRegion(
       cursor: clickable ? SystemMouseCursors.click : SystemMouseCursors.basic,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
@@ -703,23 +705,28 @@ final class _SettingsFilterChipState extends State<SettingsFilterChip> {
                 widget.leading!,
                 const SizedBox(width: 5.5),
               ],
-              Text(
-                widget.label,
-                style: widget.mono
-                    ? PolyglotTypography.mono(
-                        fg,
-                        size: 11,
-                        weight: widget.selected
-                            ? FontWeight.w600
-                            : FontWeight.w500,
-                      )
-                    : PolyglotTypography.uiLabel(
-                        fg,
-                        size: 11.5,
-                        weight: widget.selected
-                            ? FontWeight.w600
-                            : FontWeight.w400,
-                      ),
+              Flexible(
+                child: Text(
+                  widget.label,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  style: widget.mono
+                      ? PolyglotTypography.mono(
+                          fg,
+                          size: 11,
+                          weight: widget.selected
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                        )
+                      : PolyglotTypography.uiLabel(
+                          fg,
+                          size: 11.5,
+                          weight: widget.selected
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                        ),
+                ),
               ),
               if (widget.onRemove != null) ...[
                 const SizedBox(width: 4),
@@ -730,6 +737,8 @@ final class _SettingsFilterChipState extends State<SettingsFilterChip> {
         ),
       ),
     );
+    if (widget.tooltip == null) return chip;
+    return Tooltip(message: widget.tooltip!, child: chip);
   }
 }
 

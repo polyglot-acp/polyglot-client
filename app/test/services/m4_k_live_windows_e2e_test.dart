@@ -1079,8 +1079,30 @@ rl.on('line', (line) => {
                       as List<Object?>)
                   .cast<Map<String, Object?>>();
           expect(shotBlocks[0]['type'], 'image');
-          final png = base64Decode(shotBlocks[0]['data']! as String);
-          expect(png.length, greaterThan(1024));
+          expect(shotBlocks[0]['mimeType'], 'image/jpeg');
+          final imgBytes = base64Decode(shotBlocks[0]['data']! as String);
+          expect(imgBytes.length, greaterThan(1024));
+          expect(imgBytes.length, lessThan(1024 * 1024));
+          // Valid JPEG SOI marker (0xFF 0xD8).
+          expect(imgBytes[0], 0xFF);
+          expect(imgBytes[1], 0xD8);
+
+          final shotMeta =
+              jsonDecode(shotBlocks[1]['text']! as String)
+                  as Map<String, Object?>;
+          final shotData = shotMeta['data']! as Map<String, Object?>;
+          final imageW = (shotData['imageWidth']! as num).toInt();
+          final imageH = (shotData['imageHeight']! as num).toInt();
+          final bounds = shotData['desktopBounds']! as Map<String, Object?>;
+          final desktopW = (bounds['width']! as num).toInt();
+          final desktopH = (bounds['height']! as num).toInt();
+          expect(imageW, lessThanOrEqualTo(1440));
+          expect(imageH, lessThanOrEqualTo(1440));
+          expect(desktopW, greaterThanOrEqualTo(imageW));
+          expect(desktopH, greaterThanOrEqualTo(imageH));
+          expect(shotData['coordinateSpace'], 'physical_desktop_px');
+          expect((shotData['scaleX']! as num).toDouble(), greaterThanOrEqualTo(1.0));
+          expect((shotData['scaleY']! as num).toDouble(), greaterThanOrEqualTo(1.0));
         },
         skip: !_runInteractiveDesktopE2e
             ? 'Run from an interactive Windows desktop with --dart-define=RUN_INTERACTIVE_DESKTOP_E2E=true'

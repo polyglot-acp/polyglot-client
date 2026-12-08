@@ -1013,6 +1013,8 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                           SettingsFilterChip(
                             label:
                                 '${w.processName}${w.isElevated ? ' [Admin]' : ''}: ${w.title}',
+                            tooltip:
+                                '${w.processName}${w.isElevated ? ' [Admin]' : ''}: ${w.title}',
                             mono: true,
                           ),
                       ],
