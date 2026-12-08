@@ -8,12 +8,12 @@ import '../../services/web_chip_yaml_plugin.dart';
 import 'polyglot_theme.dart';
 
 /// Builds a [LinearGradient] from a UI-free [WebChipYamlGradientSpec] using
-/// standard CSS degree semantics (`0°` = left→right, `90°` = top→bottom,
-/// `135°` = top-left→bottom-right).
+/// standard CSS `linear-gradient()` degree semantics (`0°` = bottom→top,
+/// `90°` = left→right, `135°` = top-left→bottom-right, `180°` = top→bottom).
 LinearGradient buildWebChipLinearGradient(WebChipYamlGradientSpec spec) {
   final rad = spec.angleDeg * math.pi / 180.0;
-  final dx = math.cos(rad);
-  final dy = math.sin(rad);
+  final dx = math.sin(rad);
+  final dy = -math.cos(rad);
   return LinearGradient(
     begin: Alignment(-dx, -dy),
     end: Alignment(dx, dy),
@@ -720,22 +720,27 @@ final class WebChipCardTheme {
     }
 
     // If a custom gradient header was given without explicit header text colors,
-    // pick readable contrast against the first gradient stop.
+    // pick readable contrast against the first gradient stop; when headerText
+    // IS explicitly provided (e.g. `#FFFFFF`), inherit it for header badges too.
     if (resolvedHeaderGrad != null) {
       final firstStop = resolvedHeaderGrad.colors.first.toARGB32();
       final fgArgb = WebChipYamlParser.readableForegroundFor(firstStop);
       resolvedHeaderBg ??= Color(firstStop);
       resolvedHeaderText ??= Color(fgArgb);
-      resolvedHeaderMuted ??= Color(fgArgb).withValues(alpha: 0.8);
-      resolvedHeaderIcon ??= Color(fgArgb);
-      resolvedBadgeBg ??= Color(fgArgb).withValues(alpha: 0.2);
-      resolvedBadgeFg ??= Color(fgArgb);
+      final effectiveHeaderFg = resolvedHeaderText;
+      resolvedHeaderMuted ??= effectiveHeaderFg.withValues(alpha: 0.8);
+      resolvedHeaderIcon ??= effectiveHeaderFg;
+      resolvedBadgeBg ??= effectiveHeaderFg.withValues(alpha: 0.2);
+      resolvedBadgeFg ??= effectiveHeaderFg;
     } else if (c.headerBackgroundArgb != null) {
       final fgArgb =
           WebChipYamlParser.readableForegroundFor(c.headerBackgroundArgb!);
       resolvedHeaderText ??= Color(fgArgb);
-      resolvedHeaderMuted ??= Color(fgArgb).withValues(alpha: 0.78);
-      resolvedHeaderIcon ??= Color(fgArgb);
+      final effectiveHeaderFg = resolvedHeaderText;
+      resolvedHeaderMuted ??= effectiveHeaderFg.withValues(alpha: 0.78);
+      resolvedHeaderIcon ??= effectiveHeaderFg;
+      resolvedBadgeBg ??= effectiveHeaderFg.withValues(alpha: 0.18);
+      resolvedBadgeFg ??= effectiveHeaderFg;
     }
 
     if (resolvedPrimaryBtnGrad != null) {
@@ -1134,6 +1139,8 @@ final class WebChipSiteThemeRegistry {
 
   final List<WebChipSiteThemeProvider> _providers = [];
   final List<WebChipYamlPlugin> _yamlPlugins = [];
+  WebChipYamlHostIndex<WebChipYamlPlugin> _yamlHostIndex =
+      WebChipYamlHostIndex<WebChipYamlPlugin>.empty();
 
   List<WebChipSiteThemeProvider> get providers =>
       List<WebChipSiteThemeProvider>.unmodifiable(_providers);
@@ -1151,7 +1158,8 @@ final class WebChipSiteThemeRegistry {
     _providers.removeWhere((p) => p.id == id);
   }
 
-  /// Hot-swaps active YAML card style overlays in descending priority order.
+  /// Hot-swaps active YAML card style overlays in descending priority order
+  /// with an O(1) host/suffix lookup index.
   void syncYamlPlugins(List<WebChipYamlPlugin> plugins) {
     final active = plugins
         .where((p) => p.isActive && p.card.hasOverrides)
@@ -1163,6 +1171,12 @@ final class WebChipSiteThemeRegistry {
     _yamlPlugins
       ..clear()
       ..addAll(active);
+    _yamlHostIndex = WebChipYamlHostIndex<WebChipYamlPlugin>.build(
+      active,
+      domainsOf: (p) => p.match.domains,
+      priorityOf: (p) => p.priority,
+      idOf: (p) => p.id,
+    );
   }
 
   void _sort() {
@@ -1176,7 +1190,7 @@ final class WebChipSiteThemeRegistry {
   /// backed by a static built-in, YAML overlay, or registered theme provider,
   /// allowing live services to skip runtime stylesheet downloads.
   bool hasStaticThemeFor(Uri uri, {String? pluginId}) {
-    for (final yaml in _yamlPlugins) {
+    for (final yaml in _yamlHostIndex.candidatesForHost(uri.host)) {
       if (yaml.match.matchUri(uri) != null) return true;
     }
     if (pluginId != null &&
@@ -1240,7 +1254,7 @@ final class WebChipSiteThemeRegistry {
   }) {
     WebChipYamlPlugin? matchedYaml;
     if (uri != null) {
-      for (final yaml in _yamlPlugins) {
+      for (final yaml in _yamlHostIndex.candidatesForHost(uri.host)) {
         if (yaml.match.matchUri(uri) != null) {
           matchedYaml = yaml;
           break;

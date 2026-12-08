@@ -65,6 +65,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
   final FocusNode _yamlSourceFocusNode = FocusNode();
   bool _copiedEditorYaml = false;
   String? _yamlStatusBanner;
+  final Set<String> _expandedSuiteIds = <String>{};
 
   @override
   void initState() {
@@ -181,21 +182,56 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
     });
   }
 
-  Future<void> _importYamlFile() async {
+  Future<void> _importYamlFiles() async {
     final manager = widget.yamlPluginManager;
     if (manager == null) return;
     const typeGroup = XTypeGroup(
       label: 'YAML Web Chip Plugins',
       extensions: <String>['yaml', 'yml'],
     );
-    final file = await openFile(acceptedTypeGroups: const [typeGroup]);
-    if (file == null) return;
-    final imported = await manager.importFromFile(file.path);
-    if (!mounted || imported == null) return;
+    final files = await openFiles(acceptedTypeGroups: const [typeGroup]);
+    if (files.isEmpty) return;
+    final imported = await manager.importFiles([
+      for (final f in files) f.path,
+    ]);
+    if (!mounted || imported.isEmpty) return;
     setState(() {
-      _yamlStatusBanner = 'Imported & hot-loaded "${imported.name}".';
-      if (imported.isActive) {
-        _testerController.text = imported.samplePreviewUrl;
+      _yamlStatusBanner = imported.length == 1
+          ? 'Imported & hot-loaded "${imported.first.name}".'
+          : 'Imported & hot-loaded ${imported.length} YAML plugins.';
+      final firstActive = imported.where((p) => p.isActive).firstOrNull;
+      if (firstActive != null) {
+        _testerController.text = firstActive.samplePreviewUrl;
+      }
+    });
+  }
+
+  Future<void> _importYamlFolder() async {
+    final manager = widget.yamlPluginManager;
+    if (manager == null) return;
+    final dirPath = await getDirectoryPath(
+      confirmButtonText: 'Import Plugin Suite',
+    );
+    if (dirPath == null || dirPath.trim().isEmpty) return;
+    final imported = await manager.importDirectory(dirPath);
+    if (!mounted) return;
+    if (imported.isEmpty) {
+      setState(() {
+        _yamlStatusBanner = 'No .yaml or .yml plugin files found in that folder.';
+      });
+      return;
+    }
+    setState(() {
+      final suites = <String>{
+        for (final p in imported)
+          if (p.suiteId != null) p.suiteId!,
+      };
+      _yamlStatusBanner = suites.length == 1
+          ? 'Imported suite "${suites.first}" (${imported.length} plugins hot-loaded).'
+          : 'Imported ${imported.length} YAML plugins across ${suites.length} suites.';
+      final firstActive = imported.where((p) => p.isActive).firstOrNull;
+      if (firstActive != null) {
+        _testerController.text = firstActive.samplePreviewUrl;
       }
     });
   }
@@ -862,7 +898,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Prebuilt one-click starter presets + quiet file utilities
+          // Prebuilt one-click starter presets + quiet file/suite utilities
           Row(
             children: [
               Expanded(
@@ -880,7 +916,18 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                 icon: Icons.file_upload_outlined,
                 variant: SettingsButtonVariant.quiet,
                 compact: true,
-                onTap: () => unawaited(_importYamlFile()),
+                tooltip: 'Import one or more .yaml plugin files',
+                onTap: () => unawaited(_importYamlFiles()),
+              ),
+              const SizedBox(width: 2),
+              SettingsButton(
+                label: 'Import Suite',
+                icon: Icons.create_new_folder_outlined,
+                variant: SettingsButtonVariant.quiet,
+                compact: true,
+                tooltip:
+                    'Batch-import a plugin suite folder (e.g. polyglot-chips/suites/aliyun)',
+                onTap: () => unawaited(_importYamlFolder()),
               ),
               const SizedBox(width: 2),
               SettingsIconButton(
@@ -1097,21 +1144,197 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
           const SettingsCardDivider(),
           if (plugins.isEmpty)
             Text(
-              'No YAML plugins installed yet. Pick a starter preset above, click New YAML, or drop .yaml files into your plugins folder.',
+              'No YAML plugins installed yet. Pick a starter preset above, click New YAML, or import a plugin suite folder.',
               style: PolyglotTypography.uiLabel(
                 colors.textMuted,
                 size: 11.5,
                 weight: FontWeight.w400,
               ),
             )
-          else
-            for (var i = 0; i < plugins.length; i++)
+          else ...[
+            if (plugins.length >= 2) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      manager.suites.isNotEmpty
+                          ? '${manager.suites.length} ${manager.suites.length == 1 ? 'suite' : 'suites'} · ${plugins.length} plugins'
+                          : '${plugins.length} plugins installed',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 11,
+                      ),
+                    ),
+                  ),
+                  SettingsButton(
+                    label: activeCount == plugins.length
+                        ? 'Disable All'
+                        : 'Enable All',
+                    variant: SettingsButtonVariant.quiet,
+                    compact: true,
+                    onTap: () => unawaited(
+                      manager.setAllEnabled(activeCount != plugins.length),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+            ],
+            for (var i = 0; i < manager.suites.length; i++)
+              _buildYamlSuiteGroup(
+                colors,
+                manager,
+                manager.suites[i],
+                isLast:
+                    i == manager.suites.length - 1 &&
+                    manager.standalonePlugins.isEmpty,
+              ),
+            for (var i = 0; i < manager.standalonePlugins.length; i++)
               _buildYamlPluginRow(
                 colors,
                 manager,
-                plugins[i],
-                isLast: i == plugins.length - 1,
+                manager.standalonePlugins[i],
+                isLast: i == manager.standalonePlugins.length - 1,
               ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildYamlSuiteGroup(
+    PolyglotColors colors,
+    WebChipYamlPluginManager manager,
+    WebChipYamlSuiteGroup suite, {
+    required bool isLast,
+  }) {
+    final expanded = _expandedSuiteIds.contains(suite.id);
+    final countLabel = '${suite.activeCount}/${suite.totalCount} ACTIVE';
+
+    return Container(
+      key: ValueKey<String>('yaml-suite-${suite.id}'),
+      margin: EdgeInsets.only(bottom: isLast ? 0 : 8),
+      decoration: BoxDecoration(
+        color: colors.bgCanvas,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: suite.hasErrors
+              ? colors.statusDanger.withValues(alpha: 0.45)
+              : colors.borderSubtle.withValues(alpha: 0.75),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8.5),
+            child: Row(
+              children: [
+                Expanded(
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => setState(() {
+                        if (expanded) {
+                          _expandedSuiteIds.remove(suite.id);
+                        } else {
+                          _expandedSuiteIds.add(suite.id);
+                        }
+                      }),
+                      child: Opacity(
+                        opacity: suite.anyEnabled || suite.hasErrors ? 1.0 : 0.56,
+                        child: Row(
+                          children: [
+                            Icon(
+                              expanded
+                                  ? Icons.keyboard_arrow_down_rounded
+                                  : Icons.keyboard_arrow_right_rounded,
+                              size: 16,
+                              color: colors.textMuted,
+                            ),
+                            const SizedBox(width: 4),
+                            _ColorSwatchDot(
+                              argbs: suite.swatchArgbs,
+                              size: 16,
+                              radius: 4.5,
+                            ),
+                            const SizedBox(width: 9),
+                            Expanded(
+                              child: Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(
+                                    suite.name,
+                                    style: PolyglotTypography.uiLabel(
+                                      colors.textPrimary,
+                                      size: 12,
+                                      weight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  SettingsStatusBadge(
+                                    label: suite.hasErrors
+                                        ? 'CHECK SUITE'
+                                        : countLabel,
+                                    tone: suite.hasErrors
+                                        ? SettingsTone.danger
+                                        : (suite.anyEnabled
+                                              ? SettingsTone.accent
+                                              : SettingsTone.neutral),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SettingsToggleSwitch(
+                  key: ValueKey<String>('yaml-suite-toggle-${suite.id}'),
+                  value: suite.anyEnabled,
+                  onChanged: (v) =>
+                      unawaited(manager.setSuiteEnabled(suite.id, v)),
+                ),
+                const SizedBox(width: 4),
+                SettingsIconButton(
+                  key: ValueKey<String>('yaml-suite-delete-${suite.id}'),
+                  icon: PolyglotIcons.close,
+                  tooltip: 'Delete entire "${suite.name}" suite (${suite.totalCount} plugins)',
+                  danger: true,
+                  compact: true,
+                  onTap: () => unawaited(manager.deleteSuite(suite.id)),
+                ),
+              ],
+            ),
+          ),
+          if (expanded) ...[
+            Divider(
+              height: 1,
+              thickness: 1,
+              color: colors.borderSubtle.withValues(alpha: 0.45),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var i = 0; i < suite.plugins.length; i++)
+                    _buildYamlPluginRow(
+                      colors,
+                      manager,
+                      suite.plugins[i],
+                      isLast: i == suite.plugins.length - 1,
+                      nested: true,
+                    ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1122,6 +1345,7 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
     WebChipYamlPluginManager manager,
     WebChipYamlPlugin plugin, {
     required bool isLast,
+    bool nested = false,
   }) {
     final hasError = plugin.parseError != null;
     final domainsText = plugin.match.domains.isNotEmpty
@@ -1132,12 +1356,12 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
       margin: EdgeInsets.only(bottom: isLast ? 0 : 6),
       padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
       decoration: BoxDecoration(
-        color: colors.bgCanvas,
-        borderRadius: BorderRadius.circular(8),
+        color: nested ? colors.bgSubtle : colors.bgCanvas,
+        borderRadius: BorderRadius.circular(nested ? 7 : 8),
         border: Border.all(
           color: hasError
               ? colors.statusDanger.withValues(alpha: 0.45)
-              : colors.borderSubtle.withValues(alpha: 0.7),
+              : colors.borderSubtle.withValues(alpha: nested ? 0.5 : 0.7),
         ),
       ),
       child: Column(

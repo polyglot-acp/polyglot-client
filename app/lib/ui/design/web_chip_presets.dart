@@ -156,6 +156,9 @@ final class WebChipPresetRegistry extends ChangeNotifier {
       <CustomRuleWebChipPlugin>[];
   final List<WebChipYamlPresetPlugin> _yamlPlugins =
       <WebChipYamlPresetPlugin>[];
+  WebChipYamlHostIndex<WebChipYamlPresetPlugin> _yamlHostIndex =
+      WebChipYamlHostIndex<WebChipYamlPresetPlugin>.empty();
+  List<WebChipPresetPlugin>? _enabledNonYamlCache;
   final Set<String> _disabledPluginIds;
 
   bool _presetsEnabled = true;
@@ -179,6 +182,7 @@ final class WebChipPresetRegistry extends ChangeNotifier {
   void _invalidateCaches() {
     _sortedPluginsCache = null;
     _enabledPluginsCache = null;
+    _enabledNonYamlCache = null;
     _resolveCache.clear();
     _revision++;
   }
@@ -233,8 +237,30 @@ final class WebChipPresetRegistry extends ChangeNotifier {
           ),
         ),
       );
+    _yamlHostIndex = WebChipYamlHostIndex<WebChipYamlPresetPlugin>.build(
+      _yamlPlugins,
+      domainsOf: (p) => p.plugin.match.domains,
+      priorityOf: (p) => p.priority,
+      idOf: (p) => p.id,
+    );
     _invalidateCaches();
     notifyListeners();
+  }
+
+  List<WebChipPresetPlugin> get _enabledNonYamlPlugins {
+    final cached = _enabledNonYamlCache;
+    if (cached != null) return cached;
+    if (!_presetsEnabled) {
+      return _enabledNonYamlCache = const <WebChipPresetPlugin>[];
+    }
+    final list = <WebChipPresetPlugin>[
+      ..._customRulePlugins,
+      ..._externalPlugins,
+      ..._builtInPlugins,
+    ]..sort((a, b) => b.priority.compareTo(a.priority));
+    return _enabledNonYamlCache = List<WebChipPresetPlugin>.unmodifiable(
+      list.where((p) => isPluginEnabled(p.id)),
+    );
   }
 
   WebChipDescriptor? _resolveBuiltInDescriptorForYaml(Uri uri) {
@@ -380,8 +406,25 @@ final class WebChipPresetRegistry extends ChangeNotifier {
     if (cached != null) return cached.descriptor;
 
     WebChipDescriptor? matched;
-    for (final plugin in _enabledSortedPlugins) {
-      final candidate = plugin.match(uri);
+    final yamlCandidates = _yamlHostIndex.candidatesForHost(uri.host);
+    final nonYaml = _enabledNonYamlPlugins;
+
+    // Two-pointer priority merge over the O(1) host-filtered YAML candidates
+    // and the small fixed built-in/custom list: preserves exact priority
+    // ordering while staying O(1) even with 1,000+ installed YAML plugins.
+    var yi = 0;
+    var ni = 0;
+    while (yi < yamlCandidates.length || ni < nonYaml.length) {
+      final WebChipPresetPlugin next;
+      if (yi < yamlCandidates.length &&
+          (ni >= nonYaml.length ||
+              yamlCandidates[yi].priority >= nonYaml[ni].priority)) {
+        next = yamlCandidates[yi++];
+        if (_disabledPluginIds.contains(next.id)) continue;
+      } else {
+        next = nonYaml[ni++];
+      }
+      final candidate = next.match(uri);
       if (candidate != null) {
         matched = candidate;
         break;
@@ -542,6 +585,7 @@ final class WebChipYamlPresetPlugin extends WebChipPresetPlugin {
         siteName: siteName,
         title: base?.label,
         pathMatch: matched.pathMatch,
+        fragmentMatch: matched.fragmentMatch,
         urlMatch: matched.urlMatch,
       );
       label = expanded.isNotEmpty

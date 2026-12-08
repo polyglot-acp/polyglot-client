@@ -81,31 +81,41 @@ final class WebChipYamlGradientSpec {
 /// Result of matching a [Uri] against a [WebChipYamlMatchSpec].
 @immutable
 final class WebChipYamlMatchResult {
-  const WebChipYamlMatchResult({this.pathMatch, this.urlMatch});
+  const WebChipYamlMatchResult({
+    this.pathMatch,
+    this.urlMatch,
+    this.fragmentMatch,
+  });
 
   final RegExpMatch? pathMatch;
   final RegExpMatch? urlMatch;
+  final RegExpMatch? fragmentMatch;
 }
 
-/// Domain, path, regex, and scheme matching rules for a YAML Web Chip plugin.
+/// Domain, path, fragment, regex, and scheme matching rules for a YAML Web Chip
+/// plugin.
 @immutable
 final class WebChipYamlMatchSpec {
   const WebChipYamlMatchSpec({
     this.domains = const <String>[],
     this.pathPrefix,
     this.pathRegex,
+    this.fragmentRegex,
     this.urlRegex,
     this.schemes = const <String>['http', 'https'],
     this.compiledPathRegex,
+    this.compiledFragmentRegex,
     this.compiledUrlRegex,
   });
 
   final List<String> domains;
   final String? pathPrefix;
   final String? pathRegex;
+  final String? fragmentRegex;
   final String? urlRegex;
   final List<String> schemes;
   final RegExp? compiledPathRegex;
+  final RegExp? compiledFragmentRegex;
   final RegExp? compiledUrlRegex;
 
   bool get hasMatcher =>
@@ -171,13 +181,23 @@ final class WebChipYamlMatchSpec {
       if (pathMatch == null) return null;
     }
 
+    RegExpMatch? fragmentMatch;
+    if (compiledFragmentRegex != null) {
+      fragmentMatch = compiledFragmentRegex!.firstMatch(uri.fragment);
+      if (fragmentMatch == null) return null;
+    }
+
     RegExpMatch? urlMatch;
     if (compiledUrlRegex != null) {
       urlMatch = compiledUrlRegex!.firstMatch(uri.toString());
       if (urlMatch == null) return null;
     }
 
-    return WebChipYamlMatchResult(pathMatch: pathMatch, urlMatch: urlMatch);
+    return WebChipYamlMatchResult(
+      pathMatch: pathMatch,
+      fragmentMatch: fragmentMatch,
+      urlMatch: urlMatch,
+    );
   }
 }
 
@@ -620,6 +640,7 @@ final class WebChipYamlButtonSpec {
     String? title,
     String? siteName,
     RegExpMatch? pathMatch,
+    RegExpMatch? fragmentMatch,
     RegExpMatch? urlMatch,
   }) {
     final resolvedLabel = WebChipYamlPlugin.expandTemplate(
@@ -628,6 +649,7 @@ final class WebChipYamlButtonSpec {
       siteName: siteName,
       title: title,
       pathMatch: pathMatch,
+      fragmentMatch: fragmentMatch,
       urlMatch: urlMatch,
     );
     final resolvedPayload = WebChipYamlPlugin.expandTemplate(
@@ -636,6 +658,7 @@ final class WebChipYamlButtonSpec {
       siteName: siteName,
       title: title,
       pathMatch: pathMatch,
+      fragmentMatch: fragmentMatch,
       urlMatch: urlMatch,
     );
     final resolvedTooltip = tooltip != null
@@ -645,6 +668,7 @@ final class WebChipYamlButtonSpec {
             siteName: siteName,
             title: title,
             pathMatch: pathMatch,
+            fragmentMatch: fragmentMatch,
             urlMatch: urlMatch,
           )
         : null;
@@ -678,6 +702,8 @@ final class WebChipYamlPlugin {
     this.description = '',
     this.author,
     this.version,
+    this.suiteId,
+    this.suiteName,
     this.enabled = true,
     this.priority = 95,
     this.extendsPreset,
@@ -694,6 +720,14 @@ final class WebChipYamlPlugin {
   final String description;
   final String? author;
   final String? version;
+
+  /// Optional suite / pack identifier grouping related YAML plugins (e.g.
+  /// `aliyun`, `aws`) for batch enable/disable, import, and deletion.
+  final String? suiteId;
+
+  /// Optional human-readable suite display name (e.g. `Alibaba Cloud (Aliyun)`).
+  final String? suiteName;
+
   final bool enabled;
   final int priority;
 
@@ -792,13 +826,15 @@ final class WebChipYamlPlugin {
   ///
   /// Supported tokens: `{url}`, `{origin}`, `{scheme}`, `{host}`, `{path}`,
   /// `{query}`, `{fragment}`, `{site}`, `{title}`, `{slug}`, `{last}`,
-  /// `{seg1}`..`{seg5}`, `{g1}`..`{g5}`.
+  /// `{seg1}`..`{seg5}`, `{fseg1}`..`{fseg5}` (hash-route segments),
+  /// `{q:key}` (query parameter from URI or hash fragment), and `{g1}`..`{g5}`.
   static String expandTemplate(
     String template,
     Uri uri, {
     String? siteName,
     String? title,
     RegExpMatch? pathMatch,
+    RegExpMatch? fragmentMatch,
     RegExpMatch? urlMatch,
   }) {
     final host = WebChipYamlMatchSpec.normalizeDomainPattern(uri.host);
@@ -818,6 +854,24 @@ final class WebChipYamlPlugin {
         ? title.trim()
         : slug;
 
+    // Parse SPA hash-route segments & hash query parameters (e.g. `#/a/b?region=cn-hangzhou`).
+    final frag = uri.fragment;
+    final fragQIdx = frag.indexOf('?');
+    final fragPath = fragQIdx >= 0 ? frag.substring(0, fragQIdx) : frag;
+    final fragQuery = fragQIdx >= 0 ? frag.substring(fragQIdx + 1) : '';
+    final fsegs = fragPath
+        .split('/')
+        .where((s) => s.isNotEmpty)
+        .toList(growable: false);
+    Map<String, String>? fragQueryParams;
+    if (fragQuery.isNotEmpty) {
+      try {
+        fragQueryParams = Uri.splitQueryString(fragQuery);
+      } catch (_) {
+        fragQueryParams = null;
+      }
+    }
+
     var out = template
         .replaceAll('{url}', uri.toString())
         .replaceAll('{origin}', origin)
@@ -833,15 +887,30 @@ final class WebChipYamlPlugin {
 
     for (var i = 0; i < 5; i++) {
       out = out.replaceAll('{seg${i + 1}}', i < segs.length ? segs[i] : '');
+      out = out.replaceAll('{fseg${i + 1}}', i < fsegs.length ? fsegs[i] : '');
     }
 
-    final captureMatch = pathMatch ?? urlMatch;
+    if (out.contains('{q:')) {
+      out = out.replaceAllMapped(
+        RegExp(r'\{q:([a-zA-Z0-9_.-]+)\}'),
+        (m) {
+          final key = m.group(1)!;
+          return uri.queryParameters[key] ?? fragQueryParams?[key] ?? '';
+        },
+      );
+    }
+
+    final captureMatch = pathMatch ?? fragmentMatch ?? urlMatch;
     if (captureMatch != null) {
       for (var g = 1; g <= captureMatch.groupCount; g++) {
         out = out.replaceAll('{g$g}', captureMatch.group(g) ?? '');
       }
     }
-    return out.trim();
+    // Clear any unpopulated capture placeholders cleanly.
+    if (out.contains('{g')) {
+      out = out.replaceAll(RegExp(r'\{g[1-9]\}'), '');
+    }
+    return out.replaceAll(RegExp(r'\s+·\s*$'), '').replaceAll(RegExp(r'^\s*·\s+'), '').trim();
   }
 
   static String _humanizeSlug(String raw) {
@@ -1350,6 +1419,7 @@ abstract final class WebChipYamlParser {
     String yamlText, {
     String? filePath,
     String? fallbackId,
+    String? inferredSuiteId,
   }) {
     final derivedId = _sanitizeId(
       fallbackId ??
@@ -1363,6 +1433,7 @@ abstract final class WebChipYamlParser {
       return WebChipYamlPlugin(
         id: derivedId,
         name: derivedId,
+        suiteId: inferredSuiteId,
         match: const WebChipYamlMatchSpec(),
         rawYaml: yamlText,
         filePath: filePath,
@@ -1372,6 +1443,7 @@ abstract final class WebChipYamlParser {
       return WebChipYamlPlugin(
         id: derivedId,
         name: derivedId,
+        suiteId: inferredSuiteId,
         match: const WebChipYamlMatchSpec(),
         rawYaml: yamlText,
         filePath: filePath,
@@ -1383,6 +1455,7 @@ abstract final class WebChipYamlParser {
       return WebChipYamlPlugin(
         id: derivedId,
         name: derivedId,
+        suiteId: inferredSuiteId,
         match: const WebChipYamlMatchSpec(),
         rawYaml: yamlText,
         filePath: filePath,
@@ -1401,6 +1474,35 @@ abstract final class WebChipYamlParser {
     final description = _readString(root, const ['description', 'summary']) ?? '';
     final author = _readString(root, const ['author']);
     final version = _readString(root, const ['version']);
+
+    String? suiteId;
+    String? suiteName = _readString(
+      root,
+      const ['suiteName', 'suite_name', 'packName', 'pack_name', 'groupName', 'group_name'],
+    );
+    final rawSuiteObj = root['suite'] ?? root['pack'] ?? root['group'];
+    if (rawSuiteObj is Map) {
+      final suiteMap = _toStringMap(rawSuiteObj);
+      final rawSuiteId = _readString(suiteMap, const ['id', 'slug']);
+      if (rawSuiteId != null && rawSuiteId.isNotEmpty) {
+        suiteId = _sanitizeId(rawSuiteId);
+      }
+      suiteName ??= _readString(suiteMap, const ['name', 'title', 'label']);
+    } else if (rawSuiteObj != null) {
+      final s = rawSuiteObj.toString().trim();
+      if (s.isNotEmpty) suiteId = _sanitizeId(s);
+    }
+    final explicitSuiteId = _readString(
+      root,
+      const ['suiteId', 'suite_id', 'packId', 'pack_id', 'groupId', 'group_id'],
+    );
+    if (explicitSuiteId != null && explicitSuiteId.isNotEmpty) {
+      suiteId = _sanitizeId(explicitSuiteId);
+    }
+    suiteId ??= (inferredSuiteId != null && inferredSuiteId.trim().isNotEmpty)
+        ? _sanitizeId(inferredSuiteId)
+        : null;
+
     final enabled = _readBool(root, const ['enabled']) ?? true;
     final priority =
         (_readInt(root, const ['priority']) ?? 95).clamp(1, 100);
@@ -1457,6 +1559,8 @@ abstract final class WebChipYamlParser {
       description: description,
       author: author,
       version: version,
+      suiteId: suiteId,
+      suiteName: suiteName,
       enabled: enabled,
       priority: priority,
       extendsPreset: extendsPreset,
@@ -1647,6 +1751,10 @@ abstract final class WebChipYamlParser {
       map,
       const ['pathRegex', 'path_regex', 'pathPattern', 'path_pattern'],
     );
+    final fragmentRegex = _readString(
+      map,
+      const ['fragmentRegex', 'fragment_regex', 'hashRegex', 'hash_regex'],
+    );
     final urlRegex = _readString(
       map,
       const ['urlRegex', 'url_regex', 'urlPattern', 'url_pattern'],
@@ -1658,6 +1766,15 @@ abstract final class WebChipYamlParser {
         compiledPath = RegExp(pathRegex, caseSensitive: false);
       } on FormatException catch (e) {
         errors.add('Invalid match.pathRegex: ${e.message}.');
+      }
+    }
+
+    RegExp? compiledFragment;
+    if (fragmentRegex != null && fragmentRegex.isNotEmpty) {
+      try {
+        compiledFragment = RegExp(fragmentRegex, caseSensitive: false);
+      } on FormatException catch (e) {
+        errors.add('Invalid match.fragmentRegex: ${e.message}.');
       }
     }
 
@@ -1674,11 +1791,13 @@ abstract final class WebChipYamlParser {
       domains: List<String>.unmodifiable(domains),
       pathPrefix: pathPrefix,
       pathRegex: pathRegex,
+      fragmentRegex: fragmentRegex,
       urlRegex: urlRegex,
       schemes: schemes.isEmpty
           ? const <String>['http', 'https']
           : List<String>.unmodifiable(schemes),
       compiledPathRegex: compiledPath,
+      compiledFragmentRegex: compiledFragment,
       compiledUrlRegex: compiledUrl,
     );
   }
@@ -2132,6 +2251,176 @@ abstract final class WebChipYamlParser {
   }
 }
 
+/// O(1) domain & wildcard suffix lookup index allowing Polyglot's YAML Web Chip
+/// registries to scale cleanly to hundreds or thousands of plugins without
+/// linear per-URL scans.
+final class WebChipYamlHostIndex<T> {
+  WebChipYamlHostIndex._({
+    required this._exactHost,
+    required this._wildcardSuffix,
+    required this._globalWildcards,
+    required this._comparator,
+  });
+
+  factory WebChipYamlHostIndex.empty() => WebChipYamlHostIndex<T>._(
+    exactHost: const {},
+    wildcardSuffix: const {},
+    globalWildcards: const [],
+    comparator: (_, _) => 0,
+  );
+
+  factory WebChipYamlHostIndex.build(
+    Iterable<T> items, {
+    required List<String> Function(T item) domainsOf,
+    required int Function(T item) priorityOf,
+    required String Function(T item) idOf,
+  }) {
+    int cmp(T a, T b) {
+      final byPrio = priorityOf(b).compareTo(priorityOf(a));
+      return byPrio != 0 ? byPrio : idOf(a).compareTo(idOf(b));
+    }
+
+    final exactHost = <String, List<T>>{};
+    final wildcardSuffix = <String, List<T>>{};
+    final globalWildcards = <T>[];
+
+    for (final item in items) {
+      final domains = domainsOf(item);
+      if (domains.isEmpty) {
+        globalWildcards.add(item);
+        continue;
+      }
+      var addedGlobal = false;
+      for (final raw in domains) {
+        final norm = WebChipYamlMatchSpec.normalizeDomainPattern(raw);
+        if (norm.isEmpty) continue;
+        if (norm == '*') {
+          if (!addedGlobal) {
+            globalWildcards.add(item);
+            addedGlobal = true;
+          }
+        } else if (norm.startsWith('*.')) {
+          final suffix = norm.substring(2);
+          if (suffix.isNotEmpty) {
+            (wildcardSuffix[suffix] ??= <T>[]).add(item);
+          }
+        } else {
+          (exactHost[norm] ??= <T>[]).add(item);
+        }
+      }
+    }
+
+    for (final list in exactHost.values) {
+      list.sort(cmp);
+    }
+    for (final list in wildcardSuffix.values) {
+      list.sort(cmp);
+    }
+    globalWildcards.sort(cmp);
+
+    return WebChipYamlHostIndex<T>._(
+      exactHost: exactHost,
+      wildcardSuffix: wildcardSuffix,
+      globalWildcards: List<T>.unmodifiable(globalWildcards),
+      comparator: cmp,
+    );
+  }
+
+  final Map<String, List<T>> _exactHost;
+  final Map<String, List<T>> _wildcardSuffix;
+  final List<T> _globalWildcards;
+  final int Function(T a, T b) _comparator;
+
+  bool get isEmpty =>
+      _exactHost.isEmpty &&
+      _wildcardSuffix.isEmpty &&
+      _globalWildcards.isEmpty;
+
+  /// Returns priority-sorted candidates that could match [rawHost] in O(1)
+  /// expected time (at most 1 exact lookup + ~2–4 dot-suffix lookups).
+  List<T> candidatesForHost(String rawHost) {
+    if (isEmpty) return const [];
+    final host = WebChipYamlMatchSpec.normalizeDomainPattern(rawHost);
+    if (host.isEmpty) return _globalWildcards;
+
+    final exact = _exactHost[host];
+    List<T>? singleBucket = exact;
+    List<T>? merged;
+
+    void addBucket(List<T>? bucket) {
+      if (bucket == null || bucket.isEmpty) return;
+      if (merged != null) {
+        for (final item in bucket) {
+          if (!merged!.contains(item)) merged!.add(item);
+        }
+        return;
+      }
+      if (singleBucket == null) {
+        singleBucket = bucket;
+      } else {
+        merged = <T>[...singleBucket!];
+        for (final item in bucket) {
+          if (!merged!.contains(item)) merged!.add(item);
+        }
+      }
+    }
+
+    // Check `*.host` itself (e.g. `*.aliyun.com` matches `aliyun.com`) and all
+    // parent domain suffixes (`console.aliyun.com`, `aliyun.com`).
+    addBucket(_wildcardSuffix[host]);
+    var dot = host.indexOf('.');
+    while (dot >= 0 && dot + 1 < host.length) {
+      final suffix = host.substring(dot + 1);
+      addBucket(_wildcardSuffix[suffix]);
+      dot = host.indexOf('.', dot + 1);
+    }
+
+    addBucket(_globalWildcards);
+
+    if (merged != null) {
+      merged!.sort(_comparator);
+      return merged!;
+    }
+    return singleBucket ?? const [];
+  }
+}
+
+/// Logical batch suite grouping multiple related [WebChipYamlPlugin]s (e.g.
+/// `Alibaba Cloud (Aliyun)` containing SLS, ARMS, RocketMQ, PolarDB, Docs).
+@immutable
+final class WebChipYamlSuiteGroup {
+  const WebChipYamlSuiteGroup({
+    required this.id,
+    required this.name,
+    required this.plugins,
+  });
+
+  final String id;
+  final String name;
+  final List<WebChipYamlPlugin> plugins;
+
+  int get totalCount => plugins.length;
+  int get activeCount => plugins.where((p) => p.isActive).length;
+  int get enabledCount => plugins.where((p) => p.enabled).length;
+  bool get allEnabled => plugins.isNotEmpty && enabledCount == plugins.length;
+  bool get anyEnabled => enabledCount > 0;
+  bool get hasErrors => plugins.any((p) => p.parseError != null);
+
+  /// Up to 4 distinct representative swatch colors sampled across the suite.
+  List<int> get swatchArgbs {
+    final out = <int>[];
+    for (final plugin in plugins) {
+      for (final argb in plugin.previewSwatchArgbs) {
+        if (!out.contains(argb)) {
+          out.add(argb);
+          if (out.length >= 4) return out;
+        }
+      }
+    }
+    return out.isEmpty ? const <int>[0xFF6366F1] : out;
+  }
+}
+
 /// Adapts a [WebChipYamlPlugin]'s `buttons:` section into a prioritized
 /// [WebChipSiteActionProvider] for [WebChipSiteActionsRegistry].
 final class WebChipYamlSiteActionProvider extends WebChipSiteActionProvider {
@@ -2149,6 +2438,9 @@ final class WebChipYamlSiteActionProvider extends WebChipSiteActionProvider {
   bool get mergeWithFallbackActions => !plugin.replaceBuiltInButtons;
 
   @override
+  List<String> get indexedDomains => plugin.match.domains;
+
+  @override
   List<WebChipQuickAction>? actionsFor(Uri uri, {String? title}) {
     if (!plugin.isActive || plugin.buttons.isEmpty) return null;
     final matched = plugin.match.matchUri(uri);
@@ -2160,6 +2452,7 @@ final class WebChipYamlSiteActionProvider extends WebChipSiteActionProvider {
             title: title,
             siteName: plugin.chip.siteName ?? plugin.name,
             pathMatch: matched.pathMatch,
+            fragmentMatch: matched.fragmentMatch,
             urlMatch: matched.urlMatch,
           ),
         )
@@ -2173,19 +2466,34 @@ void syncYamlPluginsToActionsRegistry(
   WebChipSiteActionsRegistry registry,
   List<WebChipYamlPlugin> plugins,
 ) {
-  registry.unregisterWhere((p) => p.id.startsWith('yaml:'));
-  for (final plugin in plugins) {
-    if (!plugin.isActive || plugin.buttons.isEmpty) continue;
-    registry.register(WebChipYamlSiteActionProvider(plugin));
-  }
+  final yamlProviders = <WebChipSiteActionProvider>[
+    for (final plugin in plugins)
+      if (plugin.isActive && plugin.buttons.isNotEmpty)
+        WebChipYamlSiteActionProvider(plugin),
+  ];
+  registry.syncYamlActionProviders(yamlProviders);
+}
+
+final class _CachedPluginFile {
+  const _CachedPluginFile({
+    required this.modified,
+    required this.size,
+    required this.plugin,
+  });
+
+  final DateTime modified;
+  final int size;
+  final WebChipYamlPlugin plugin;
 }
 
 /// Manages hot-swappable YAML Web Chip plugins stored as `*.yaml` / `*.yml`
-/// files inside [pluginsDirPath].
+/// files inside [pluginsDirPath] (including nested suite subdirectories like
+/// `aliyun/*.yaml`).
 ///
-/// Supports instant in-app CRUD (create, edit, enable/disable, import, delete,
-/// install starter presets) AND optional live filesystem watching so external
-/// edits take effect immediately without restarting Polyglot.
+/// Supports instant single-plugin & batch suite operations (create, edit,
+/// enable/disable single or suite, import files or entire suite folders, delete
+/// single or suite), incremental `(mtime, size)` stat caching for fast scaling
+/// to 500+ plugins, and recursive live filesystem watching.
 final class WebChipYamlPluginManager extends ChangeNotifier {
   WebChipYamlPluginManager({
     required this.pluginsDirPath,
@@ -2195,19 +2503,68 @@ final class WebChipYamlPluginManager extends ChangeNotifier {
   final String pluginsDirPath;
   final Duration debounceDuration;
 
+  static const int _maxScanDepth = 3;
+  static const Set<String> _ignoredDirNames = <String>{
+    '.git',
+    '.github',
+    'node_modules',
+    '.dart_tool',
+  };
+
   List<WebChipYamlPlugin> _plugins = const <WebChipYamlPlugin>[];
+  final Map<String, _CachedPluginFile> _fileCache = <String, _CachedPluginFile>{};
   StreamSubscription<FileSystemEvent>? _watchSub;
   Timer? _debounceTimer;
   bool _disposed = false;
   bool _loading = false;
+  int _lastParsedFileCount = 0;
+  int _lastCacheHitCount = 0;
 
   List<WebChipYamlPlugin> get plugins => _plugins;
 
   List<WebChipYamlPlugin> get activePlugins =>
       _plugins.where((p) => p.isActive).toList(growable: false);
 
+  /// Plugins grouped by `suiteId` (sorted alphabetically by suite display name)
+  /// for batch management in Settings.
+  List<WebChipYamlSuiteGroup> get suites {
+    final grouped = <String, List<WebChipYamlPlugin>>{};
+    final displayNames = <String, String>{};
+    for (final plugin in _plugins) {
+      final sid = plugin.suiteId;
+      if (sid == null || sid.isEmpty) continue;
+      (grouped[sid] ??= <WebChipYamlPlugin>[]).add(plugin);
+      if (plugin.suiteName != null && plugin.suiteName!.isNotEmpty) {
+        displayNames[sid] ??= plugin.suiteName!;
+      }
+    }
+    final result = <WebChipYamlSuiteGroup>[
+      for (final entry in grouped.entries)
+        WebChipYamlSuiteGroup(
+          id: entry.key,
+          name: displayNames[entry.key] ?? _humanizeSuiteId(entry.key),
+          plugins: List<WebChipYamlPlugin>.unmodifiable(entry.value),
+        ),
+    ]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    return List<WebChipYamlSuiteGroup>.unmodifiable(result);
+  }
+
+  /// Plugins that do not belong to any named suite/pack.
+  List<WebChipYamlPlugin> get standalonePlugins =>
+      _plugins.where((p) => p.suiteId == null || p.suiteId!.isEmpty).toList(
+            growable: false,
+          );
+
   bool get isWatching => _watchSub != null;
   bool get isLoading => _loading;
+  int get lastParsedFileCount => _lastParsedFileCount;
+  int get lastCacheHitCount => _lastCacheHitCount;
+
+  static String _humanizeSuiteId(String suiteId) => suiteId
+      .split(RegExp(r'[-_]+'))
+      .where((w) => w.isNotEmpty)
+      .map((w) => '${w[0].toUpperCase()}${w.substring(1)}')
+      .join(' ');
 
   WebChipYamlPlugin? byId(String id) {
     for (final plugin in _plugins) {
@@ -2216,14 +2573,54 @@ final class WebChipYamlPluginManager extends ChangeNotifier {
     return null;
   }
 
-  /// Scans [pluginsDirPath] for `*.yaml` / `*.yml` files, parses all plugins,
-  /// and notifies listeners so registries hot-swap immediately.
+  Future<List<File>> _collectYamlFiles(Directory dir, int depth) async {
+    if (depth > _maxScanDepth) return const <File>[];
+    final files = <File>[];
+    try {
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is File) {
+          final ext = p.extension(entity.path).toLowerCase();
+          if (ext == '.yaml' || ext == '.yml') {
+            files.add(entity);
+          }
+        } else if (entity is Directory && depth < _maxScanDepth) {
+          final name = p.basename(entity.path);
+          if (name.startsWith('.') || _ignoredDirNames.contains(name)) {
+            continue;
+          }
+          files.addAll(await _collectYamlFiles(entity, depth + 1));
+        }
+      }
+    } catch (error) {
+      debugPrint('WebChipYamlPluginManager._collectYamlFiles failed: $error');
+    }
+    return files;
+  }
+
+  String? _inferSuiteIdFromPath(String filePath) {
+    final rel = p.relative(filePath, from: pluginsDirPath);
+    final parts = p.split(rel);
+    if (parts.length >= 2) {
+      final topDir = parts.first;
+      if (topDir.isNotEmpty && topDir != '.' && topDir != '..') {
+        return topDir;
+      }
+    }
+    return null;
+  }
+
+  /// Recursively scans [pluginsDirPath] (up to 3 levels deep) for `*.yaml` /
+  /// `*.yml` files using an incremental `(mtime, size)` stat cache so only
+  /// modified files are re-parsed.
   Future<void> loadAll() async {
     if (_disposed) return;
     _loading = true;
     final dir = Directory(pluginsDirPath);
     if (!await dir.exists()) {
       _loading = false;
+      _fileCache.clear();
+      _lastParsedFileCount = 0;
+      _lastCacheHitCount = 0;
       if (_plugins.isNotEmpty) {
         _plugins = const <WebChipYamlPlugin>[];
         notifyListeners();
@@ -2231,34 +2628,55 @@ final class WebChipYamlPluginManager extends ChangeNotifier {
       return;
     }
 
-    final loaded = <WebChipYamlPlugin>[];
-    try {
-      await for (final entity in dir.list(followLinks: false)) {
-        if (entity is! File) continue;
-        final ext = p.extension(entity.path).toLowerCase();
-        if (ext != '.yaml' && ext != '.yml') continue;
+    final yamlFiles = await _collectYamlFiles(dir, 0);
+    final seenPaths = <String>{};
+    var parsedCount = 0;
+    var hitCount = 0;
+
+    final loaded = await Future.wait<WebChipYamlPlugin>(
+      yamlFiles.map((file) async {
+        final normPath = p.normalize(file.path);
+        seenPaths.add(normPath);
         try {
-          final content = await entity.readAsString();
-          loaded.add(
-            WebChipYamlParser.parse(content, filePath: entity.path),
+          final stat = await file.stat();
+          final cached = _fileCache[normPath];
+          if (cached != null &&
+              cached.size == stat.size &&
+              cached.modified == stat.modified) {
+            hitCount++;
+            return cached.plugin;
+          }
+          final content = await file.readAsString();
+          parsedCount++;
+          final plugin = WebChipYamlParser.parse(
+            content,
+            filePath: file.path,
+            inferredSuiteId: _inferSuiteIdFromPath(file.path),
           );
+          _fileCache[normPath] = _CachedPluginFile(
+            modified: stat.modified,
+            size: stat.size,
+            plugin: plugin,
+          );
+          return plugin;
         } catch (error) {
-          final fallbackId = p.basenameWithoutExtension(entity.path);
-          loaded.add(
-            WebChipYamlPlugin(
-              id: fallbackId,
-              name: fallbackId,
-              match: const WebChipYamlMatchSpec(),
-              rawYaml: '',
-              filePath: entity.path,
-              parseError: 'Could not read plugin file: $error',
-            ),
+          parsedCount++;
+          final fallbackId = p.basenameWithoutExtension(file.path);
+          return WebChipYamlPlugin(
+            id: fallbackId,
+            name: fallbackId,
+            suiteId: _inferSuiteIdFromPath(file.path),
+            match: const WebChipYamlMatchSpec(),
+            rawYaml: '',
+            filePath: file.path,
+            parseError: 'Could not read plugin file: $error',
           );
         }
-      }
-    } catch (error) {
-      debugPrint('WebChipYamlPluginManager.loadAll failed: $error');
-    }
+      }),
+    );
+
+    final hadRemoved = _fileCache.keys.any((k) => !seenPaths.contains(k));
+    _fileCache.removeWhere((k, _) => !seenPaths.contains(k));
 
     loaded.sort((a, b) {
       final byPrio = b.priority.compareTo(a.priority);
@@ -2268,13 +2686,22 @@ final class WebChipYamlPluginManager extends ChangeNotifier {
     });
 
     _loading = false;
+    _lastParsedFileCount = parsedCount;
+    _lastCacheHitCount = hitCount;
     if (_disposed) return;
+
+    // Skip redundant notifications (e.g. OS watcher echo right after our own
+    // write) when every single file was a stat-cache hit and nothing changed.
+    final unchanged =
+        parsedCount == 0 && !hadRemoved && loaded.length == _plugins.length;
+    if (unchanged) return;
+
     _plugins = List<WebChipYamlPlugin>.unmodifiable(loaded);
     notifyListeners();
   }
 
-  /// Starts watching [pluginsDirPath] for external file additions, edits, or
-  /// deletions and debounces hot-reloads.
+  /// Starts watching [pluginsDirPath] (including nested suite folders) for
+  /// external file additions, edits, or deletions and debounces hot-reloads.
   Future<void> startWatching() async {
     if (_disposed || _watchSub != null) return;
     try {
@@ -2282,10 +2709,18 @@ final class WebChipYamlPluginManager extends ChangeNotifier {
       if (!await dir.exists()) {
         await dir.create(recursive: true);
       }
-      _watchSub = dir.watch(recursive: false).listen(
+      Stream<FileSystemEvent> stream;
+      try {
+        stream = dir.watch(recursive: true);
+      } catch (_) {
+        stream = dir.watch(recursive: false);
+      }
+      _watchSub = stream.listen(
         (event) {
           final ext = p.extension(event.path).toLowerCase();
-          if (ext != '.yaml' && ext != '.yml') return;
+          if (ext != '.yaml' && ext != '.yml' && event is! FileSystemDeleteEvent) {
+            return;
+          }
           _scheduleReload();
         },
         onError: (Object error) {
@@ -2324,20 +2759,41 @@ final class WebChipYamlPluginManager extends ChangeNotifier {
     return base;
   }
 
-  /// Writes [yamlSource] to `<pluginsDirPath>/<fileName>` and immediately
-  /// hot-reloads all plugins.
+  static String _normalizeSuiteDirName(String raw) {
+    final cleaned = raw
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9_-]+'), '-')
+        .replaceAll(RegExp(r'-+'), '-')
+        .replaceAll(RegExp(r'^-+|-+$'), '');
+    return cleaned.isEmpty ? 'suite' : cleaned;
+  }
+
+  /// Writes [yamlSource] to `<pluginsDirPath>/[suiteDir/]<fileName>` and
+  /// immediately hot-reloads changed plugins. Preserves existing suite folders
+  /// when editing a file already inside a suite subdirectory.
   Future<WebChipYamlPlugin> savePluginYaml({
     required String fileName,
     required String yamlSource,
     String? previousFilePath,
+    String? suiteDirName,
   }) async {
-    final dir = Directory(pluginsDirPath);
+    final safeName = normalizeFileName(fileName);
+    final String targetDir;
+    if (suiteDirName != null && suiteDirName.trim().isNotEmpty) {
+      targetDir = p.join(pluginsDirPath, _normalizeSuiteDirName(suiteDirName));
+    } else if (previousFilePath != null) {
+      targetDir = p.dirname(previousFilePath);
+    } else {
+      targetDir = pluginsDirPath;
+    }
+    final dir = Directory(targetDir);
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
-    final safeName = normalizeFileName(fileName);
-    final targetPath = p.join(pluginsDirPath, safeName);
+    final targetPath = p.join(targetDir, safeName);
     await File(targetPath).writeAsString(yamlSource);
+    _fileCache.remove(p.normalize(targetPath));
 
     // If the user renamed an existing plugin file, remove the old file cleanly.
     if (previousFilePath != null &&
@@ -2346,6 +2802,7 @@ final class WebChipYamlPluginManager extends ChangeNotifier {
       if (await oldFile.exists()) {
         await oldFile.delete();
       }
+      _fileCache.remove(p.normalize(previousFilePath));
     }
 
     await loadAll();
@@ -2353,7 +2810,11 @@ final class WebChipYamlPluginManager extends ChangeNotifier {
       (plugin) =>
           plugin.filePath != null &&
           p.normalize(plugin.filePath!) == p.normalize(targetPath),
-      orElse: () => WebChipYamlParser.parse(yamlSource, filePath: targetPath),
+      orElse: () => WebChipYamlParser.parse(
+        yamlSource,
+        filePath: targetPath,
+        inferredSuiteId: _inferSuiteIdFromPath(targetPath),
+      ),
     );
   }
 
@@ -2363,8 +2824,8 @@ final class WebChipYamlPluginManager extends ChangeNotifier {
   ) =>
       savePluginYaml(fileName: preset.fileName, yamlSource: preset.yaml);
 
-  /// Hot-loads or hot-unloads [pluginId] by toggling `enabled:` in its YAML
-  /// file and immediately refreshing registries.
+  /// Hot-loads or hot-unloads a single [pluginId] by toggling `enabled:` in its
+  /// YAML file and immediately refreshing registries.
   Future<void> setPluginEnabled(String pluginId, bool enabled) async {
     final plugin = byId(pluginId);
     if (plugin == null || plugin.filePath == null) return;
@@ -2373,6 +2834,48 @@ final class WebChipYamlPluginManager extends ChangeNotifier {
       enabled,
     );
     await File(plugin.filePath!).writeAsString(updatedYaml);
+    _fileCache.remove(p.normalize(plugin.filePath!));
+    await loadAll();
+  }
+
+  /// Atomically hot-loads or hot-unloads EVERY plugin in [suiteId] with a
+  /// single reload & registry notification pass.
+  Future<void> setSuiteEnabled(String suiteId, bool enabled) async {
+    final targets = _plugins
+        .where(
+          (p) => p.suiteId == suiteId && p.filePath != null && p.enabled != enabled,
+        )
+        .toList(growable: false);
+    if (targets.isEmpty) return;
+    await Future.wait(
+      targets.map((plugin) async {
+        final updatedYaml = WebChipYamlParser.rewriteEnabledFlag(
+          plugin.rawYaml,
+          enabled,
+        );
+        await File(plugin.filePath!).writeAsString(updatedYaml);
+        _fileCache.remove(p.normalize(plugin.filePath!));
+      }),
+    );
+    await loadAll();
+  }
+
+  /// Atomically enables or disables ALL installed YAML plugins in one pass.
+  Future<void> setAllEnabled(bool enabled) async {
+    final targets = _plugins
+        .where((p) => p.filePath != null && p.enabled != enabled)
+        .toList(growable: false);
+    if (targets.isEmpty) return;
+    await Future.wait(
+      targets.map((plugin) async {
+        final updatedYaml = WebChipYamlParser.rewriteEnabledFlag(
+          plugin.rawYaml,
+          enabled,
+        );
+        await File(plugin.filePath!).writeAsString(updatedYaml);
+        _fileCache.remove(p.normalize(plugin.filePath!));
+      }),
+    );
     await loadAll();
   }
 
@@ -2384,17 +2887,151 @@ final class WebChipYamlPluginManager extends ChangeNotifier {
     if (await file.exists()) {
       await file.delete();
     }
+    _fileCache.remove(p.normalize(plugin.filePath!));
+    await _cleanupEmptyParentDir(p.dirname(plugin.filePath!));
     await loadAll();
+  }
+
+  /// Atomically deletes all `.yaml` files belonging to [suiteId] and removes
+  /// any emptied suite folder in one reload pass.
+  Future<void> deleteSuite(String suiteId) async {
+    final targets = _plugins
+        .where((p) => p.suiteId == suiteId && p.filePath != null)
+        .toList(growable: false);
+    if (targets.isEmpty) return;
+    final parentDirs = <String>{};
+    await Future.wait(
+      targets.map((plugin) async {
+        final file = File(plugin.filePath!);
+        if (await file.exists()) {
+          await file.delete();
+        }
+        _fileCache.remove(p.normalize(plugin.filePath!));
+        parentDirs.add(p.dirname(plugin.filePath!));
+      }),
+    );
+    for (final dirPath in parentDirs) {
+      await _cleanupEmptyParentDir(dirPath);
+    }
+    await loadAll();
+  }
+
+  Future<void> _cleanupEmptyParentDir(String dirPath) async {
+    if (p.normalize(dirPath) == p.normalize(pluginsDirPath)) return;
+    try {
+      final dir = Directory(dirPath);
+      if (await dir.exists() && await dir.list().isEmpty) {
+        await dir.delete();
+      }
+    } catch (_) {
+      // Best-effort cleanup.
+    }
   }
 
   /// Imports an external `.yaml` / `.yml` file into [pluginsDirPath] and
   /// immediately hot-loads it.
-  Future<WebChipYamlPlugin?> importFromFile(String sourceFilePath) async {
+  Future<WebChipYamlPlugin?> importFromFile(
+    String sourceFilePath, {
+    String? targetSuiteDir,
+  }) async {
     final source = File(sourceFilePath);
     if (!await source.exists()) return null;
     final content = await source.readAsString();
     final baseName = normalizeFileName(p.basename(sourceFilePath));
-    return savePluginYaml(fileName: baseName, yamlSource: content);
+    return savePluginYaml(
+      fileName: baseName,
+      yamlSource: content,
+      suiteDirName: targetSuiteDir,
+    );
+  }
+
+  /// Batch-imports multiple `.yaml` / `.yml` files in a single write & hot-load
+  /// pass.
+  Future<List<WebChipYamlPlugin>> importFiles(
+    List<String> sourceFilePaths, {
+    String? targetSuiteDir,
+  }) async {
+    if (sourceFilePaths.isEmpty) return const <WebChipYamlPlugin>[];
+    final targetDir = (targetSuiteDir != null && targetSuiteDir.trim().isNotEmpty)
+        ? p.join(pluginsDirPath, _normalizeSuiteDirName(targetSuiteDir))
+        : pluginsDirPath;
+    await Directory(targetDir).create(recursive: true);
+
+    final importedPaths = <String>{};
+    await Future.wait(
+      sourceFilePaths.map((srcPath) async {
+        final src = File(srcPath);
+        if (!await src.exists()) return;
+        final content = await src.readAsString();
+        final destPath = p.join(targetDir, normalizeFileName(p.basename(srcPath)));
+        await File(destPath).writeAsString(content);
+        _fileCache.remove(p.normalize(destPath));
+        importedPaths.add(p.normalize(destPath));
+      }),
+    );
+    await loadAll();
+    return _plugins
+        .where(
+          (plugin) =>
+              plugin.filePath != null &&
+              importedPaths.contains(p.normalize(plugin.filePath!)),
+        )
+        .toList(growable: false);
+  }
+
+  /// Batch-imports an entire directory of `.yaml` / `.yml` files (such as a
+  /// suite folder like `polyglot-chips/suites/aliyun` OR a multi-suite root
+  /// like `polyglot-chips/suites`) in a single atomic hot-load pass.
+  Future<List<WebChipYamlPlugin>> importDirectory(
+    String sourceDirPath, {
+    String? suiteDirName,
+  }) async {
+    final sourceDir = Directory(sourceDirPath);
+    if (!await sourceDir.exists()) return const <WebChipYamlPlugin>[];
+    final files = await _collectYamlFiles(sourceDir, 0);
+    if (files.isEmpty) return const <WebChipYamlPlugin>[];
+
+    // Check if files live directly in `sourceDir` (single suite folder like
+    // `.../aliyun/`) vs. inside subdirectories (multi-suite root like `.../suites/`).
+    final hasRootYamls = files.any(
+      (f) => p.normalize(p.dirname(f.path)) == p.normalize(sourceDir.path),
+    );
+    final defaultSuiteFolder = _normalizeSuiteDirName(
+      suiteDirName ?? p.basename(sourceDir.path),
+    );
+
+    final importedPaths = <String>{};
+    await Future.wait(
+      files.map((srcFile) async {
+        final rel = p.relative(srcFile.path, from: sourceDir.path);
+        final relParts = p.split(rel);
+        final String destDir;
+        if (relParts.length >= 2) {
+          // Preserve nested suite subfolder (e.g. `suites/aliyun/sls.yaml` -> `aliyun/`).
+          final sub = _normalizeSuiteDirName(relParts.first);
+          destDir = p.join(pluginsDirPath, sub);
+        } else if (hasRootYamls) {
+          destDir = p.join(pluginsDirPath, defaultSuiteFolder);
+        } else {
+          destDir = pluginsDirPath;
+        }
+        await Directory(destDir).create(recursive: true);
+        final destPath = p.join(destDir, normalizeFileName(p.basename(srcFile.path)));
+        final content = await srcFile.readAsString();
+        await File(destPath).writeAsString(content);
+        _fileCache.remove(p.normalize(destPath));
+        importedPaths.add(p.normalize(destPath));
+      }),
+    );
+
+    await loadAll();
+    return _plugins
+        .where(
+          (plugin) =>
+              plugin.filePath != null &&
+              importedPaths.contains(p.normalize(plugin.filePath!)),
+        )
+        .toList(growable: false);
   }
 
   @override

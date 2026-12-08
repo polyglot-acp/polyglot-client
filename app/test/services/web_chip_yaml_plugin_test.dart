@@ -718,5 +718,351 @@ buttons:
         );
       },
     );
+
+    testWidgets(
+      'WebChipsSettingsTab groups suite plugins into a collapsible card with batch toggle & delete',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 1200);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final tmpDir = Directory.systemTemp.createTempSync('polyglot_suite_ui_');
+        addTearDown(() {
+          if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+        });
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmpDir.path, 'settings.json')),
+        );
+        final registry = WebChipPresetRegistry();
+        final manager = WebChipYamlPluginManager(
+          pluginsDirPath: p.join(tmpDir.path, 'web_chip_plugins'),
+        );
+        void syncAll() {
+          registry.syncYamlPlugins(manager.plugins);
+          WebChipSiteThemeRegistry.shared.syncYamlPlugins(manager.plugins);
+          syncYamlPluginsToActionsRegistry(
+            WebChipSiteActionsRegistry.shared,
+            manager.plugins,
+          );
+        }
+
+        manager.addListener(syncAll);
+        await tester.runAsync(() async {
+          await manager.savePluginYaml(
+            suiteDirName: 'aliyun',
+            fileName: 'aliyun-sls.yaml',
+            yamlSource: '''
+id: aliyun-sls
+name: Aliyun SLS
+suite: aliyun
+suiteName: Alibaba Cloud (Aliyun)
+enabled: true
+match:
+  domains: [sls.console.aliyun.com]
+chip:
+  style: pure
+  color: "#0284C7"
+''',
+          );
+          await manager.savePluginYaml(
+            suiteDirName: 'aliyun',
+            fileName: 'aliyun-arms.yaml',
+            yamlSource: '''
+id: aliyun-arms
+name: Aliyun ARMS
+suite: aliyun
+suiteName: Alibaba Cloud (Aliyun)
+enabled: true
+match:
+  domains: [arms.console.aliyun.com]
+chip:
+  style: gradient
+  gradient: ["#7C3AED", "#2563EB"]
+''',
+          );
+        });
+        addTearDown(() {
+          manager.removeListener(syncAll);
+          manager.dispose();
+          registry.dispose();
+          settingsService.dispose();
+        });
+
+        await tester.pumpWidget(
+          WebChipRegistryScope(
+            registry: registry,
+            child: MaterialApp(
+              theme: buildPolyglotTheme(
+                brightness: Brightness.dark,
+                accentId: 'orbit',
+              ),
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  child: ListenableBuilder(
+                    listenable: Listenable.merge([
+                      settingsService,
+                      manager,
+                      registry,
+                    ]),
+                    builder: (_, _) => WebChipsSettingsTab(
+                      settingsService: settingsService,
+                      registry: registry,
+                      yamlPluginManager: manager,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        Future<void> pumpUntil(bool Function() condition) async {
+          for (var i = 0; i < 40; i++) {
+            if (condition()) break;
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 25)),
+            );
+            await tester.pump();
+          }
+          await tester.pumpAndSettle();
+        }
+
+        // Suite renders collapsed by default (keeps UI compact at scale!)
+        expect(find.text('Alibaba Cloud (Aliyun)'), findsOneWidget);
+        expect(find.text('2/2 ACTIVE'), findsOneWidget);
+        expect(find.text('Aliyun SLS'), findsNothing);
+
+        // Batch toggle suite OFF in one click
+        final suiteToggle = find.byKey(
+          const ValueKey<String>('yaml-suite-toggle-aliyun'),
+        );
+        await tester.ensureVisible(suiteToggle);
+        await tester.tap(suiteToggle);
+        await pumpUntil(() => manager.activePlugins.isEmpty);
+        expect(find.text('0/2 ACTIVE'), findsOneWidget);
+
+        // Expand suite to inspect individual services
+        await tester.tap(find.text('Alibaba Cloud (Aliyun)'));
+        await tester.pumpAndSettle();
+        expect(find.text('Aliyun SLS'), findsOneWidget);
+        expect(find.text('Aliyun ARMS'), findsOneWidget);
+
+        // Batch delete entire suite in one click
+        final suiteDelete = find.byKey(
+          const ValueKey<String>('yaml-suite-delete-aliyun'),
+        );
+        await tester.ensureVisible(suiteDelete);
+        await tester.tap(suiteDelete);
+        await pumpUntil(() => manager.plugins.isEmpty);
+        expect(find.text('Alibaba Cloud (Aliyun)'), findsNothing);
+      },
+    );
+  });
+
+  group('Suite batching, SPA tokens, visual fixes & 500-plugin scaling', () {
+    test(
+      'expands SPA hash-route {fsegN}, {q:param}, and fragmentRegex accurately',
+      () {
+        final armsPlugin = WebChipYamlParser.parse('''
+id: aliyun-arms
+name: Aliyun ARMS
+suite: aliyun
+suiteName: Alibaba Cloud (Aliyun)
+match:
+  domains: [arms.console.aliyun.com]
+  fragmentRegex: "^/tracing/app/([^/?]+)"
+chip:
+  siteName: ARMS
+  badge: APM
+  labelTemplate: "ARMS · {g1} · {q:region}"
+buttons:
+  - id: traces
+    label: Traces
+    action: openUrl
+    url: "{origin}/#/tracing/app/{fseg3}/traces?region={q:region}"
+''');
+        expect(armsPlugin.isValid, isTrue, reason: armsPlugin.parseError);
+        expect(armsPlugin.suiteId, 'aliyun');
+        expect(armsPlugin.suiteName, 'Alibaba Cloud (Aliyun)');
+
+        final uri = Uri.parse(
+          'https://arms.console.aliyun.com/#/tracing/app/orders-svc/overview?region=cn-hangzhou',
+        );
+        final matched = armsPlugin.match.matchUri(uri);
+        expect(matched, isNotNull);
+        final label = WebChipYamlPlugin.expandTemplate(
+          armsPlugin.chip.labelTemplate!,
+          uri,
+          fragmentMatch: matched!.fragmentMatch,
+        );
+        expect(label, 'ARMS · orders-svc · cn-hangzhou');
+
+        final btn = armsPlugin.buttons.single.instantiate(
+          uri,
+          fragmentMatch: matched.fragmentMatch,
+        );
+        expect(
+          btn.payload,
+          'https://arms.console.aliyun.com/#/tracing/app/orders-svc/traces?region=cn-hangzhou',
+        );
+      },
+    );
+
+    test(
+      'batch directory import, single-notify suite toggle, and incremental stat cache',
+      () async {
+        final root = Directory.systemTemp.createTempSync('polyglot_batch_');
+        final srcSuite = Directory(p.join(root.path, 'src', 'aliyun'))
+          ..createSync(recursive: true);
+        final pluginsDir = p.join(root.path, 'web_chip_plugins');
+        addTearDown(() {
+          if (root.existsSync()) root.deleteSync(recursive: true);
+        });
+
+        for (var i = 0; i < 6; i++) {
+          File(p.join(srcSuite.path, 'svc-$i.yaml')).writeAsStringSync('''
+id: aliyun-svc-$i
+name: Aliyun Service $i
+suite: aliyun
+suiteName: Alibaba Cloud (Aliyun)
+enabled: true
+match:
+  domains: [svc$i.console.aliyun.com]
+chip:
+  style: pure
+  color: "#FF6A00"
+''');
+        }
+
+        final manager = WebChipYamlPluginManager(pluginsDirPath: pluginsDir);
+        addTearDown(manager.dispose);
+        var notifyCount = 0;
+        manager.addListener(() => notifyCount++);
+
+        // 1. Batch import folder triggers ONE notification
+        final imported = await manager.importDirectory(srcSuite.path);
+        expect(imported, hasLength(6));
+        expect(manager.suites, hasLength(1));
+        expect(manager.suites.single.id, 'aliyun');
+        expect(manager.suites.single.activeCount, 6);
+        expect(notifyCount, 1);
+
+        // 2. Re-running loadAll with unchanged files hits 100% stat cache & emits 0 notifications
+        await manager.loadAll();
+        expect(manager.lastParsedFileCount, 0);
+        expect(manager.lastCacheHitCount, 6);
+        expect(notifyCount, 1);
+
+        // 3. Batch disable entire suite in ONE notification
+        await manager.setSuiteEnabled('aliyun', false);
+        expect(manager.activePlugins, isEmpty);
+        expect(manager.suites.single.activeCount, 0);
+        expect(notifyCount, 2);
+
+        // 4. Editing 1 plugin preserves its `aliyun/` subfolder and hits stat cache for the other 5!
+        final svc0 = manager.byId('aliyun-svc-0')!;
+        expect(p.basename(p.dirname(svc0.filePath!)), 'aliyun');
+        await manager.savePluginYaml(
+          fileName: svc0.fileName,
+          previousFilePath: svc0.filePath,
+          yamlSource: WebChipYamlParser.rewriteEnabledFlag(svc0.rawYaml, true),
+        );
+        expect(manager.lastParsedFileCount, 1);
+        expect(manager.lastCacheHitCount, 5);
+        expect(manager.activePlugins, hasLength(1));
+        expect(
+          p.basename(p.dirname(manager.byId('aliyun-svc-0')!.filePath!)),
+          'aliyun',
+        );
+
+        // 5. Batch delete entire suite removes all files & empty subfolder
+        await manager.deleteSuite('aliyun');
+        expect(manager.plugins, isEmpty);
+        expect(Directory(p.join(pluginsDir, 'aliyun')).existsSync(), isFalse);
+      },
+    );
+
+    test(
+      'scales to 500 YAML plugins with O(1) host index and fixes gradient angle + header badge contrast',
+      () {
+        final presetRegistry = WebChipPresetRegistry();
+        final themeRegistry = WebChipSiteThemeRegistry();
+        final actionsRegistry = WebChipSiteActionsRegistry();
+        addTearDown(presetRegistry.dispose);
+
+        final plugins = <WebChipYamlPlugin>[
+          for (var i = 0; i < 500; i++)
+            WebChipYamlParser.parse('''
+id: svc-$i
+name: Service $i
+suite: cloud-${i % 10}
+enabled: true
+priority: ${80 + (i % 20)}
+match:
+  domains: [svc-$i.internal.example.com]
+chip:
+  style: gradient
+  gradient:
+    colors: ["#EA580C", "#DB2777", "#7C3AED"]
+    angle: 135
+card:
+  headerGradient:
+    colors: ["#EA580C", "#DB2777", "#7C3AED"]
+    angle: 135
+  headerText: "#FFFFFF"
+buttons:
+  - id: open_$i
+    label: Inspect $i
+    action: openUrl
+    url: "{url}/details"
+'''),
+        ];
+
+        presetRegistry.syncYamlPlugins(plugins);
+        themeRegistry.syncYamlPlugins(plugins);
+        syncYamlPluginsToActionsRegistry(actionsRegistry, plugins);
+
+        final colors = buildPolyglotTheme(
+          brightness: Brightness.dark,
+          accentId: 'orbit',
+        ).extension<PolyglotColors>()!;
+
+        // Measure 100 cold-miss lookups across 500 plugins
+        final sw = Stopwatch()..start();
+        for (var i = 0; i < 100; i++) {
+          final idx = i * 5;
+          final uri = Uri.parse('https://svc-$idx.internal.example.com/item/1');
+          final desc = presetRegistry.resolve(uri);
+          expect(desc?.pluginId, 'yaml:svc-$idx');
+          final theme = themeRegistry.resolve(
+            uri: uri,
+            isDark: true,
+            appColors: colors,
+          );
+          expect(theme.id, 'yaml:svc-$idx');
+          // Explicit white headerText must inherit onto badgeFg (not dark text!)
+          expect(theme.badgeFg, const Color(0xFFFFFFFF));
+          // CSS 135deg gradient must run top-left (-x, -y) -> bottom-right (+x, +y)
+          final grad = theme.headerGradient!;
+          final begin = grad.begin as Alignment;
+          final end = grad.end as Alignment;
+          expect(begin.x, lessThan(0));
+          expect(begin.y, lessThan(0));
+          expect(end.x, greaterThan(0));
+          expect(end.y, greaterThan(0));
+
+          final actions = actionsRegistry.resolve(uri);
+          expect(actions.first.id, 'open_$idx');
+        }
+        sw.stop();
+        // 100 cold misses across 500 plugins (preset + card theme + actions)
+        // should complete well under 250ms even on slow CI runners.
+        expect(sw.elapsedMilliseconds, lessThan(250));
+      },
+    );
   });
 }

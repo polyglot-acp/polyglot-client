@@ -100,6 +100,10 @@ abstract base class WebChipSiteActionProvider {
   /// of replacing them completely.
   bool get mergeWithFallbackActions => false;
 
+  /// Optional list of host patterns (exact or `*.suffix`) used by
+  /// [WebChipSiteActionsRegistry] for O(1) indexed YAML lookup at scale.
+  List<String> get indexedDomains => const <String>[];
+
   /// Returns up to 3 concise contextual hot-path actions for [uri], or `null`
   /// if this provider does not handle [uri].
   List<WebChipQuickAction>? actionsFor(Uri uri, {String? title});
@@ -149,6 +153,9 @@ final class WebChipSiteActionsRegistry {
   static final WebChipSiteActionsRegistry shared = WebChipSiteActionsRegistry();
 
   final List<WebChipSiteActionProvider> _providers = [];
+  final Map<String, List<WebChipSiteActionProvider>> _yamlExactHost = {};
+  final Map<String, List<WebChipSiteActionProvider>> _yamlWildcardSuffix = {};
+  final List<WebChipSiteActionProvider> _yamlGlobalProviders = [];
 
   List<WebChipSiteActionProvider> get providers =>
       List<WebChipSiteActionProvider>.unmodifiable(_providers);
@@ -157,14 +164,114 @@ final class WebChipSiteActionsRegistry {
     _providers.removeWhere((p) => p.id == provider.id);
     _providers.add(provider);
     _sort();
+    if (provider.id.startsWith('yaml:')) {
+      _rebuildYamlHostIndex();
+    }
   }
 
   void unregister(String id) {
     _providers.removeWhere((p) => p.id == id);
+    if (id.startsWith('yaml:')) {
+      _rebuildYamlHostIndex();
+    }
   }
 
   void unregisterWhere(bool Function(WebChipSiteActionProvider) test) {
     _providers.removeWhere(test);
+    _rebuildYamlHostIndex();
+  }
+
+  /// Atomically replaces all YAML action providers and builds an O(1) domain
+  /// lookup index in one pass (avoids O(N^2) sorts when loading large suites).
+  void syncYamlActionProviders(List<WebChipSiteActionProvider> yamlProviders) {
+    _providers.removeWhere((p) => p.id.startsWith('yaml:'));
+    _providers.addAll(yamlProviders);
+    _sort();
+    _rebuildYamlHostIndex();
+  }
+
+  void _rebuildYamlHostIndex() {
+    _yamlExactHost.clear();
+    _yamlWildcardSuffix.clear();
+    _yamlGlobalProviders.clear();
+    for (final provider in _providers) {
+      if (!provider.id.startsWith('yaml:')) continue;
+      final domains = provider.indexedDomains;
+      if (domains.isEmpty) {
+        _yamlGlobalProviders.add(provider);
+        continue;
+      }
+      var addedGlobal = false;
+      for (final raw in domains) {
+        var norm = raw.trim().toLowerCase();
+        if (norm.startsWith('www.')) norm = norm.substring(4);
+        if (norm.isEmpty) continue;
+        if (norm == '*') {
+          if (!addedGlobal) {
+            _yamlGlobalProviders.add(provider);
+            addedGlobal = true;
+          }
+        } else if (norm.startsWith('*.')) {
+          final suffix = norm.substring(2);
+          if (suffix.isNotEmpty) {
+            (_yamlWildcardSuffix[suffix] ??= <WebChipSiteActionProvider>[])
+                .add(provider);
+          }
+        } else {
+          (_yamlExactHost[norm] ??= <WebChipSiteActionProvider>[])
+              .add(provider);
+        }
+      }
+    }
+  }
+
+  List<WebChipSiteActionProvider> _yamlCandidatesFor(Uri uri) {
+    if (_yamlExactHost.isEmpty &&
+        _yamlWildcardSuffix.isEmpty &&
+        _yamlGlobalProviders.isEmpty) {
+      return const <WebChipSiteActionProvider>[];
+    }
+    final host = _normHost(uri);
+    final exact = _yamlExactHost[host];
+    List<WebChipSiteActionProvider>? single = exact;
+    List<WebChipSiteActionProvider>? merged;
+
+    void addBucket(List<WebChipSiteActionProvider>? bucket) {
+      if (bucket == null || bucket.isEmpty) return;
+      if (merged != null) {
+        for (final p in bucket) {
+          if (!merged!.contains(p)) merged!.add(p);
+        }
+        return;
+      }
+      if (single == null) {
+        single = bucket;
+      } else {
+        merged = <WebChipSiteActionProvider>[...single!];
+        for (final p in bucket) {
+          if (!merged!.contains(p)) merged!.add(p);
+        }
+      }
+    }
+
+    if (host.isNotEmpty) {
+      addBucket(_yamlWildcardSuffix[host]);
+      var dot = host.indexOf('.');
+      while (dot >= 0 && dot + 1 < host.length) {
+        addBucket(_yamlWildcardSuffix[host.substring(dot + 1)]);
+        dot = host.indexOf('.', dot + 1);
+      }
+    }
+    addBucket(_yamlGlobalProviders);
+
+    if (merged != null) {
+      merged!.sort((a, b) {
+        final byPrio = b.priority.compareTo(a.priority);
+        return byPrio != 0 ? byPrio : a.id.compareTo(b.id);
+      });
+      return merged!;
+    }
+    return single ?? const <WebChipSiteActionProvider>[];
   }
 
   void _sort() {
@@ -176,10 +283,11 @@ final class WebChipSiteActionsRegistry {
 
   /// Resolves contextual hot-path actions for [uri].
   ///
-  /// - High-priority YAML plugin providers (`id` starting with `yaml:`) run
-  ///   first. When a plugin sets `mergeWithFallbackActions == true`, its custom
-  ///   buttons are prepended before the matched built-in/live actions (up to 5).
-  ///   Otherwise, its custom buttons replace the defaults cleanly (up to 6).
+  /// - High-priority YAML plugin providers (`id` starting with `yaml:`) are
+  ///   indexed in O(1) by host/suffix and run first. When a plugin sets
+  ///   `mergeWithFallbackActions == true`, its custom buttons are prepended
+  ///   before the matched built-in/live actions (up to 5). Otherwise, its custom
+  ///   buttons replace the defaults cleanly (up to 6).
   /// - When [presetId] matches a registered site action provider (e.g. from a
   ///   user-configured self-hosted GitLab/GitHub/Jira host alias), that provider
   ///   is tried before built-in domain matchers.
@@ -191,10 +299,9 @@ final class WebChipSiteActionsRegistry {
   }) {
     final normalizedPreset = presetId?.trim().toLowerCase();
 
-    // 1. Check high-priority YAML action providers first so user plugins can
+    // 1. Check O(1)-indexed YAML action providers first so user plugins can
     //    either augment or completely override both built-in and live actions.
-    for (final provider in _providers) {
-      if (!provider.id.startsWith('yaml:')) continue;
+    for (final provider in _yamlCandidatesFor(uri)) {
       final yamlMatched = provider.actionsFor(uri, title: title);
       if (yamlMatched == null || yamlMatched.isEmpty) continue;
       if (!provider.mergeWithFallbackActions) {
