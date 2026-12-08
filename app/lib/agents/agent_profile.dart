@@ -134,16 +134,41 @@ final class AgentProfile {
 
 /// Built-in agent profile presets supported in M3 (Antigravity + Codex).
 abstract final class AgentPresets {
+  /// Relative `--app-data-dir` name under `~/.gemini/` used when Antigravity
+  /// runs in Polyglot's custom Gemini API key / custom endpoint mode so the
+  /// user's global `~/.gemini/antigravity-cli/settings.json` stays untouched.
+  static const String agyCustomApiAppDataDir = 'polyglot-agy-api';
+
   /// Built-in preset for Google Antigravity (`agy acp`).
-  static AgentProfile agy({Map<String, String>? environment}) {
+  ///
+  /// When [useCustomApi] is `true`, launches `agy acp --app-data-dir polyglot-agy-api`
+  /// with `GEMINI_API_KEY` (and optional `GOOGLE_GEMINI_BASE_URL`) injected.
+  static AgentProfile agy({
+    Map<String, String>? environment,
+    bool useCustomApi = false,
+    String apiKey = '',
+    String baseUrl = '',
+  }) {
     final env = environment ?? Platform.environment;
+    final trimmedKey = apiKey.trim();
+    final trimmedBaseUrl = baseUrl.trim();
+    final customEnv = useCustomApi
+        ? Map<String, String>.unmodifiable(<String, String>{
+            if (trimmedKey.isNotEmpty) 'GEMINI_API_KEY': trimmedKey,
+            if (trimmedBaseUrl.isNotEmpty)
+              'GOOGLE_GEMINI_BASE_URL': trimmedBaseUrl,
+          })
+        : const <String, String>{};
     return AgentProfile(
       id: 'agy',
       name: 'Antigravity',
       command: 'agy',
-      args: const ['acp'],
+      args: useCustomApi
+          ? const ['acp', '--app-data-dir', agyCustomApiAppDataDir]
+          : const ['acp'],
+      env: customEnv,
       versionArgs: const ['--version'],
-      authCheckArgs: const ['usage'],
+      authCheckArgs: useCustomApi ? const [] : const ['usage'],
       loginCommandHint: 'agy',
       fallbackSearchPaths: _agyFallbackPaths(env),
       isBuiltIn: true,

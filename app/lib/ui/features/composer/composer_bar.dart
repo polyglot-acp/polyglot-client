@@ -16,6 +16,8 @@ import '../../../agents/composer_attachment.dart';
 import '../../../infra/clipboard_image.dart';
 import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
+import '../../../services/composer_history_service.dart';
+import '../../../services/shell_assistant_service.dart';
 import '../../../services/skills_registry.dart';
 import '../../../services/workspace_file_indexer.dart';
 import '../../../services/workspace_service.dart';
@@ -115,6 +117,8 @@ final class ComposerBar extends StatefulWidget {
     this.existingSessionIds,
     this.attachmentInbox,
     this.onRunShellCommand,
+    this.shellAssistant,
+    this.inputHistory,
   });
 
   final TextEditingController controller;
@@ -135,6 +139,14 @@ final class ComposerBar extends StatefulWidget {
   /// or `!!cmd` (`sharedWithAgent: false`) local shell command.
   final void Function(String command, {required bool sharedWithAgent})?
   onRunShellCommand;
+
+  /// Optional shell intelligence service powering real zsh syntax-highlighting
+  /// plugin integration and cross-platform `Tab` completion in `!` / `!!` mode.
+  final ShellAssistantService? shellAssistant;
+
+  /// Optional shared input history store powering terminal-style `↑` / `↓`
+  /// recall across prompts and inline `!` / `!!` shell commands.
+  final ComposerHistoryService? inputHistory;
   final AgentRegistry? agentRegistry;
 
   /// Null when in an active session whose workspace `cwd` is fixed.
@@ -233,6 +245,33 @@ final class _ComposerBarState extends State<ComposerBar> {
   // Active workflow mode pill (`/goal`, `/plan`, `/browser`, `/schedule`, etc.).
   ComposerWorkflowMode? _activeWorkflowMode;
   ComposerShellMode? _shellMode;
+  ShellCompletionResult? _shellCompletion;
+  int _shellCompletionSelectedIndex = 0;
+  int _shellCompletionEpoch = 0;
+  int _shellHighlightEpoch = 0;
+  bool _shellHighlightInFlight = false;
+  ({String text, String? cwd})? _pendingShellHighlight;
+  String? _lastShellHighlightQueryText;
+  String? _lastShellHighlightQueryCwd;
+  String _lastObservedShellText = '';
+  bool _suppressNextShellCompletionClear = false;
+
+  // Terminal-style `↑` / `↓` input history navigation state across the entire
+  // composer (normal prompts + `!` / `!!` commands).
+  ComposerHistoryService? _fallbackInputHistory;
+  int _historyIndex = -1;
+  String _historyDraftText = '';
+  ComposerShellMode? _historyDraftShellMode;
+  ComposerWorkflowMode? _historyDraftWorkflowMode;
+  List<ComposerHistoryEntry> _historySnapshot = const <ComposerHistoryEntry>[];
+  String? _historyLastRecalledText;
+  bool _suppressHistoryResetOnTextChange = false;
+
+  ComposerHistoryService get _effectiveInputHistory =>
+      widget.inputHistory ??
+      (_fallbackInputHistory ??= ComposerHistoryService(
+        loadOsShellHistory: false,
+      ));
 
   // Compact `Write | Preview` Markdown preview toggle for formatted drafts.
   bool _markdownPreviewMode = false;
@@ -261,7 +300,12 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   bool get _hasSlashPopover => !_slashCatalog.isEmpty;
   bool get _hasMentionPopover => _activeMentionQuery != null;
-  bool get _hasAnyPopover => _hasSlashPopover || _hasMentionPopover;
+  bool get _hasShellCompletionPopover =>
+      _shellMode != null &&
+      _shellCompletion != null &&
+      !_shellCompletion!.isEmpty;
+  bool get _hasAnyPopover =>
+      _hasSlashPopover || _hasMentionPopover || _hasShellCompletionPopover;
   bool _supportsWorkflowMode(ComposerWorkflowMode mode) {
     if (mode == ComposerWorkflowMode.plan) return true;
     if (mode == ComposerWorkflowMode.goal) {
@@ -288,6 +332,7 @@ final class _ComposerBarState extends State<ComposerBar> {
     widget.controller.addListener(_onTextChange);
     _subscribeDroppedFiles();
     widget.attachmentInbox?.addListener(_drainAttachmentInbox);
+    widget.shellAssistant?.addListener(_onShellAssistantChanged);
     _drainAttachmentInbox(focusComposer: false);
   }
 
@@ -379,6 +424,13 @@ final class _ComposerBarState extends State<ComposerBar> {
       widget.attachmentInbox?.addListener(_drainAttachmentInbox);
       _drainAttachmentInbox(focusComposer: false);
     }
+    if (oldWidget.shellAssistant != widget.shellAssistant) {
+      oldWidget.shellAssistant?.removeListener(_onShellAssistantChanged);
+      widget.shellAssistant?.addListener(_onShellAssistantChanged);
+      if (_shellMode != null) {
+        _syncShellHighlight(immediate: true);
+      }
+    }
     if (oldWidget.isBusy != widget.isBusy) {
       final nextBusy = widget.isBusy;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -398,12 +450,20 @@ final class _ComposerBarState extends State<ComposerBar> {
         oldWidget.hubSkills != widget.hubSkills ||
         oldWidget.workspacePath != widget.workspacePath) {
       _updateInlinePopovers(allowControllerMutation: false);
+      if (_shellMode != null &&
+          oldWidget.workspacePath != widget.workspacePath) {
+        _syncShellHighlight(immediate: true);
+      }
       _syncPopoverOverlay();
     }
   }
 
   @override
   void dispose() {
+    _pendingShellHighlight = null;
+    _fallbackInputHistory?.dispose();
+    _fallbackInputHistory = null;
+    widget.shellAssistant?.removeListener(_onShellAssistantChanged);
     widget.attachmentInbox?.removeListener(_drainAttachmentInbox);
     unawaited(_droppedFilesSub?.cancel());
     widget.focusNode.removeListener(_onFocusChange);
@@ -423,6 +483,11 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   void _onTextChange() {
     if (_focusDialogOpen) return;
+    if (!_suppressHistoryResetOnTextChange &&
+        _historyIndex >= 0 &&
+        widget.controller.text != _historyLastRecalledText) {
+      _resetHistoryBrowsing();
+    }
     _updateInlinePopovers();
     if (mounted) setState(() {});
     _syncPopoverOverlay();
@@ -494,6 +559,393 @@ final class _ComposerBarState extends State<ComposerBar> {
     _slashSelectedIndex = 0;
   }
 
+  void _clearShellCompletionState() {
+    _shellCompletion = null;
+    _shellCompletionSelectedIndex = 0;
+    _shellCompletionEpoch++;
+  }
+
+  void _resetHistoryBrowsing() {
+    _historyIndex = -1;
+    _historyDraftText = '';
+    _historyDraftShellMode = null;
+    _historyDraftWorkflowMode = null;
+    _historySnapshot = const <ComposerHistoryEntry>[];
+    _historyLastRecalledText = null;
+  }
+
+  void _applyComposerHistoryValue({
+    required String text,
+    required ComposerShellMode? shellMode,
+    required ComposerWorkflowMode? workflowMode,
+    required bool isHistoryRecall,
+  }) {
+    final safeWorkflow =
+        (shellMode == null &&
+            workflowMode != null &&
+            _supportsWorkflowMode(workflowMode))
+        ? workflowMode
+        : null;
+    _suppressHistoryResetOnTextChange = true;
+    try {
+      _clearSlashState();
+      _clearMentionState();
+      _clearShellCompletionState();
+      _unsupportedNotice = null;
+      if (shellMode == null) {
+        _exitShellMode();
+        _activeWorkflowMode = safeWorkflow;
+      } else {
+        _activeWorkflowMode = null;
+        _markdownPreviewMode = false;
+        _shellMode = shellMode;
+      }
+      if (isHistoryRecall) {
+        // Prevent leading `/command` or trailing `@mention` popovers from
+        // opening mid-skim and intercepting subsequent `↑`/`↓` keypresses.
+        _dismissedSlashToken = _leadingSlashToken(text);
+        final lastAt = text.lastIndexOf('@');
+        if (lastAt >= 0) {
+          _dismissedMentionOffset = lastAt;
+          _dismissedMentionToken = _mentionTokenAt(text, lastAt);
+        } else {
+          _dismissedMentionOffset = null;
+          _dismissedMentionToken = null;
+        }
+        _historyLastRecalledText = text;
+      } else {
+        _dismissedSlashToken = null;
+        _dismissedMentionOffset = null;
+        _dismissedMentionToken = null;
+      }
+      widget.controller.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+      if (shellMode != null) {
+        _syncShellHighlight(immediate: true);
+      }
+      setState(() {});
+      _syncPopoverOverlay();
+    } finally {
+      _suppressHistoryResetOnTextChange = false;
+    }
+  }
+
+  bool _handleHistoryArrow({required bool up}) {
+    if (_hasAnyPopover) return false;
+    if (HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed ||
+        HardwareKeyboard.instance.isAltPressed ||
+        HardwareKeyboard.instance.isShiftPressed) {
+      return false;
+    }
+
+    final text = widget.controller.text;
+    final sel = widget.controller.selection;
+    if (sel.isValid && !sel.isCollapsed) return false;
+    final cursor = sel.isValid && sel.baseOffset >= 0
+        ? sel.baseOffset.clamp(0, text.length)
+        : text.length;
+    final beforeCursor = text.substring(0, cursor);
+    final afterCursor = text.substring(cursor);
+    final atRecallBoundary =
+        _historyIndex >= 0 &&
+        text == _historyLastRecalledText &&
+        cursor == text.length;
+
+    if (up) {
+      final onFirstLine = !beforeCursor.contains('\n');
+      if (!onFirstLine && !atRecallBoundary) return false;
+
+      if (_historyIndex == -1) {
+        final shellOnly = _shellMode != null;
+        final snapshot = _effectiveInputHistory.entriesForNavigation(
+          shellOnly: shellOnly,
+          defaultShellKind: _shellMode == ComposerShellMode.localOnly
+              ? ComposerHistoryKind.shellLocalOnly
+              : ComposerHistoryKind.shellAgentAware,
+        );
+        if (snapshot.isEmpty) return false;
+        _historyDraftText = text;
+        _historyDraftShellMode = _shellMode;
+        _historyDraftWorkflowMode = _activeWorkflowMode;
+        _historySnapshot = snapshot;
+        _historyIndex = 0;
+      } else {
+        if (_historyIndex + 1 >= _historySnapshot.length) {
+          return true;
+        }
+        _historyIndex++;
+      }
+
+      final entry = _historySnapshot[_historyIndex];
+      final nextShellMode = switch (entry.kind) {
+        ComposerHistoryKind.shellAgentAware =>
+          widget.onRunShellCommand != null
+              ? ComposerShellMode.agentAware
+              : null,
+        ComposerHistoryKind.shellLocalOnly =>
+          widget.onRunShellCommand != null
+              ? ComposerShellMode.localOnly
+              : null,
+        ComposerHistoryKind.prompt => null,
+      };
+      final nextWorkflow = entry.workflowModeName != null
+          ? ComposerWorkflowMode.fromCommandName(entry.workflowModeName!)
+          : null;
+      _applyComposerHistoryValue(
+        text: entry.text,
+        shellMode: nextShellMode,
+        workflowMode: nextWorkflow,
+        isHistoryRecall: true,
+      );
+      return true;
+    }
+
+    // ArrowDown: only active while browsing history.
+    if (_historyIndex < 0) return false;
+    final onLastLine = !afterCursor.contains('\n');
+    if (!onLastLine && !atRecallBoundary) return false;
+
+    if (_historyIndex == 0) {
+      final draftText = _historyDraftText;
+      final draftShell = _historyDraftShellMode;
+      final draftWorkflow = _historyDraftWorkflowMode;
+      _resetHistoryBrowsing();
+      _applyComposerHistoryValue(
+        text: draftText,
+        shellMode: draftShell,
+        workflowMode: draftWorkflow,
+        isHistoryRecall: false,
+      );
+      return true;
+    }
+
+    _historyIndex--;
+    final entry = _historySnapshot[_historyIndex];
+    final nextShellMode = switch (entry.kind) {
+      ComposerHistoryKind.shellAgentAware =>
+        widget.onRunShellCommand != null ? ComposerShellMode.agentAware : null,
+      ComposerHistoryKind.shellLocalOnly =>
+        widget.onRunShellCommand != null ? ComposerShellMode.localOnly : null,
+      ComposerHistoryKind.prompt => null,
+    };
+    final nextWorkflow = entry.workflowModeName != null
+        ? ComposerWorkflowMode.fromCommandName(entry.workflowModeName!)
+        : null;
+    _applyComposerHistoryValue(
+      text: entry.text,
+      shellMode: nextShellMode,
+      workflowMode: nextWorkflow,
+      isHistoryRecall: true,
+    );
+    return true;
+  }
+
+  void _onShellAssistantChanged() {
+    if (!mounted || _shellMode == null) return;
+    _syncShellHighlight(immediate: true, force: true);
+  }
+
+  void _exitShellMode() {
+    _pendingShellHighlight = null;
+    _shellHighlightInFlight = false;
+    _shellHighlightEpoch++;
+    _shellMode = null;
+    _lastShellHighlightQueryText = null;
+    _lastShellHighlightQueryCwd = null;
+    _lastObservedShellText = '';
+    _clearShellCompletionState();
+    final ctrl = widget.controller;
+    if (ctrl is MarkdownTextEditingController) {
+      ctrl.setShellHighlight(active: false);
+    }
+  }
+
+  void _syncShellHighlight({bool immediate = false, bool force = false}) {
+    final ctrl = widget.controller;
+    if (_shellMode == null) {
+      _pendingShellHighlight = null;
+      _shellHighlightInFlight = false;
+      _shellHighlightEpoch++;
+      _lastShellHighlightQueryText = null;
+      _lastShellHighlightQueryCwd = null;
+      if (ctrl is MarkdownTextEditingController) {
+        ctrl.setShellHighlight(active: false);
+      }
+      return;
+    }
+
+    final text = ctrl.text;
+    final cwd = widget.workspacePath;
+
+    // Ensure Markdown styling is disabled while in shell mode without
+    // wiping projected spans for the current command.
+    if (ctrl is MarkdownTextEditingController && !ctrl.isShellModeActive) {
+      ctrl.setShellHighlight(active: true);
+    }
+
+    final assistant = widget.shellAssistant;
+    if (assistant == null) return;
+    if (text.isEmpty) {
+      _pendingShellHighlight = null;
+      _shellHighlightEpoch++;
+      _lastShellHighlightQueryText = '';
+      _lastShellHighlightQueryCwd = cwd;
+      if (ctrl is MarkdownTextEditingController) {
+        ctrl.setShellHighlight(active: true, text: '', spans: const []);
+      }
+      unawaited(assistant.ensureReady());
+      return;
+    }
+
+    if (!force &&
+        _lastShellHighlightQueryText == text &&
+        _lastShellHighlightQueryCwd == cwd) {
+      return;
+    }
+    _lastShellHighlightQueryText = text;
+    _lastShellHighlightQueryCwd = cwd;
+
+    // Zero-delay in-flight coalescing: dispatch immediately if idle (~1-3ms
+    // local IPC), or coalesce bursts into a single latest-wins follow-up
+    // without artificial debounce frames.
+    if (_shellHighlightInFlight && !force) {
+      _pendingShellHighlight = (text: text, cwd: cwd);
+      return;
+    }
+
+    unawaited(_dispatchShellHighlight(text: text, cwd: cwd));
+  }
+
+  Future<void> _dispatchShellHighlight({
+    required String text,
+    required String? cwd,
+  }) async {
+    final assistant = widget.shellAssistant;
+    if (assistant == null || !mounted || _shellMode == null) return;
+
+    final epoch = ++_shellHighlightEpoch;
+    _shellHighlightInFlight = true;
+    _pendingShellHighlight = null;
+
+    try {
+      final spans = await assistant.highlight(text, cwd: cwd);
+      if (!mounted || _shellMode == null || epoch != _shellHighlightEpoch) {
+        return;
+      }
+      final ctrl = widget.controller;
+      if (ctrl is MarkdownTextEditingController) {
+        // Apply even if the user already typed another character: controller's
+        // prefix/suffix projection carries these fresh spans smoothly onto the
+        // newest text while the coalesced follow-up query completes.
+        ctrl.setShellHighlight(active: true, text: text, spans: spans);
+      }
+    } finally {
+      if (epoch == _shellHighlightEpoch) {
+        _shellHighlightInFlight = false;
+        final next = _pendingShellHighlight;
+        _pendingShellHighlight = null;
+        if (next != null && mounted && _shellMode != null) {
+          unawaited(_dispatchShellHighlight(text: next.text, cwd: next.cwd));
+        }
+      }
+    }
+  }
+
+  Future<void> _triggerShellTabCompletion() async {
+    final assistant = widget.shellAssistant;
+    if (assistant == null || _shellMode == null) return;
+    final text = widget.controller.text;
+    final sel = widget.controller.selection;
+    final cursor = sel.isValid && sel.baseOffset >= 0
+        ? sel.baseOffset.clamp(0, text.length)
+        : text.length;
+    final epoch = ++_shellCompletionEpoch;
+
+    final result = await assistant.complete(
+      text,
+      cursorOffset: cursor,
+      cwd: widget.workspacePath,
+    );
+    if (!mounted ||
+        epoch != _shellCompletionEpoch ||
+        _shellMode == null ||
+        widget.controller.text != text) {
+      return;
+    }
+
+    if (result.isEmpty) {
+      if (_shellCompletion != null) {
+        setState(_clearShellCompletionState);
+        _syncPopoverOverlay();
+      }
+      return;
+    }
+
+    if (result.items.length == 1) {
+      _applyShellCompletionItem(result.items.first, result);
+      return;
+    }
+
+    var effectiveResult = result;
+    if (result.commonPrefix.length > result.prefix.length &&
+        result.replaceStart >= 0 &&
+        result.replaceEnd <= text.length &&
+        result.replaceStart <= result.replaceEnd) {
+      final expanded =
+          '${text.substring(0, result.replaceStart)}${result.commonPrefix}${text.substring(result.replaceEnd)}';
+      final nextCursor = result.replaceStart + result.commonPrefix.length;
+      _suppressNextShellCompletionClear = true;
+      widget.controller.value = TextEditingValue(
+        text: expanded,
+        selection: TextSelection.collapsed(offset: nextCursor),
+      );
+      _suppressNextShellCompletionClear = false;
+      effectiveResult = ShellCompletionResult(
+        replaceStart: result.replaceStart,
+        replaceEnd: nextCursor,
+        prefix: result.commonPrefix,
+        commonPrefix: result.commonPrefix,
+        items: result.items,
+      );
+    }
+
+    setState(() {
+      _shellCompletion = effectiveResult;
+      _shellCompletionSelectedIndex = 0;
+    });
+    _syncPopoverOverlay();
+  }
+
+  void _applyShellCompletionItem(
+    ShellCompletionItem item, [
+    ShellCompletionResult? explicitResult,
+  ]) {
+    final result = explicitResult ?? _shellCompletion;
+    if (result == null) return;
+    final text = widget.controller.text;
+    final start = result.replaceStart.clamp(0, text.length);
+    final end = result.replaceEnd.clamp(start, text.length);
+    final after = text.substring(end);
+    final needsSpace =
+        item.appendSpaceOnComplete &&
+        (after.isEmpty || (!after.startsWith(' ') && !after.startsWith('\t')));
+    final insertion = needsSpace ? '${item.value} ' : item.value;
+    final nextText = '${text.substring(0, start)}$insertion$after';
+    final nextCursor = start + insertion.length;
+
+    _clearShellCompletionState();
+    widget.controller.value = TextEditingValue(
+      text: nextText,
+      selection: TextSelection.collapsed(offset: nextCursor),
+    );
+    setState(() {});
+    _syncPopoverOverlay();
+    widget.focusNode.requestFocus();
+  }
+
   void _updateInlinePopovers({bool allowControllerMutation = true}) {
     if (_focusDialogOpen) return;
     final text = widget.controller.text;
@@ -516,10 +968,12 @@ final class _ComposerBarState extends State<ComposerBar> {
         _clearSlashState();
         _unsupportedNotice = null;
         _clearMentionState();
+        _clearShellCompletionState();
         widget.controller.value = TextEditingValue(
           text: remainder,
           selection: TextSelection.collapsed(offset: remainder.length),
         );
+        _syncShellHighlight(immediate: true);
         return;
       }
       if (_shellMode == ComposerShellMode.agentAware && text.startsWith('!')) {
@@ -529,10 +983,12 @@ final class _ComposerBarState extends State<ComposerBar> {
         }
         final remainder = text.substring(1);
         _shellMode = ComposerShellMode.localOnly;
+        _clearShellCompletionState();
         widget.controller.value = TextEditingValue(
           text: remainder,
           selection: TextSelection.collapsed(offset: remainder.length),
         );
+        _syncShellHighlight(immediate: true);
         return;
       }
     }
@@ -541,6 +997,12 @@ final class _ComposerBarState extends State<ComposerBar> {
       _clearSlashState();
       _clearMentionState();
       _unsupportedNotice = null;
+      final textChanged = text != _lastObservedShellText;
+      _lastObservedShellText = text;
+      if (textChanged && !_suppressNextShellCompletionClear) {
+        _clearShellCompletionState();
+      }
+      _syncShellHighlight();
       return;
     }
 
@@ -1060,6 +1522,14 @@ final class _ComposerBarState extends State<ComposerBar> {
         : rawText;
 
     final snapshot = List<ComposerAttachment>.unmodifiable(_attachments);
+    if (rawText.isNotEmpty) {
+      _effectiveInputHistory.record(
+        rawText,
+        kind: ComposerHistoryKind.prompt,
+        workflowModeName: activeMode?.slashName,
+      );
+    }
+    _resetHistoryBrowsing();
     _dismissedSlashToken = null;
     _dismissedMentionOffset = null;
     _dismissedMentionToken = null;
@@ -1090,9 +1560,16 @@ final class _ComposerBarState extends State<ComposerBar> {
       widget.focusNode.requestFocus();
       return;
     }
+    _effectiveInputHistory.record(
+      cmd,
+      kind: mode == ComposerShellMode.localOnly
+          ? ComposerHistoryKind.shellLocalOnly
+          : ComposerHistoryKind.shellAgentAware,
+    );
+    _resetHistoryBrowsing();
     widget.controller.clear();
     setState(() {
-      _shellMode = null;
+      _exitShellMode();
       _clearSlashState();
       _clearMentionState();
     });
@@ -1266,6 +1743,50 @@ final class _ComposerBarState extends State<ComposerBar> {
       }
     }
 
+    if (_hasShellCompletionPopover) {
+      final items = _shellCompletion!.items;
+      final count = items.length;
+      if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+        setState(
+          () => _shellCompletionSelectedIndex =
+              (_shellCompletionSelectedIndex + 1) % count,
+        );
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+        setState(
+          () => _shellCompletionSelectedIndex =
+              (_shellCompletionSelectedIndex - 1 + count) % count,
+        );
+        return KeyEventResult.handled;
+      }
+      if (isKeyDown && event.logicalKey == LogicalKeyboardKey.escape) {
+        setState(_clearShellCompletionState);
+        _syncPopoverOverlay();
+        return KeyEventResult.handled;
+      }
+      if (isKeyDown &&
+          (event.logicalKey == LogicalKeyboardKey.tab ||
+              event.logicalKey == LogicalKeyboardKey.enter ||
+              event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+        _applyShellCompletionItem(
+          items[_shellCompletionSelectedIndex.clamp(0, count - 1)],
+        );
+        return KeyEventResult.handled;
+      }
+    }
+
+    if (!_hasAnyPopover) {
+      if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
+          _handleHistoryArrow(up: true)) {
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
+          _handleHistoryArrow(up: false)) {
+        return KeyEventResult.handled;
+      }
+    }
+
     if (!isKeyDown) return KeyEventResult.ignored;
 
     // Desktop Markdown formatting shortcuts (Ctrl/Cmd+B/I/E, Ctrl/Cmd+Shift+K)
@@ -1307,19 +1828,33 @@ final class _ComposerBarState extends State<ComposerBar> {
       }
     }
 
-    // Graceful exit/step-down for inline `!` / `!!` shell command mode.
+    // Graceful exit/step-down and Tab completion for inline `!` / `!!` shell mode.
     if (_shellMode != null) {
+      if (event.logicalKey == LogicalKeyboardKey.tab &&
+          !HardwareKeyboard.instance.isControlPressed &&
+          !HardwareKeyboard.instance.isMetaPressed &&
+          !HardwareKeyboard.instance.isAltPressed) {
+        unawaited(_triggerShellTabCompletion());
+        return KeyEventResult.handled;
+      }
       if (event.logicalKey == LogicalKeyboardKey.escape) {
-        setState(() => _shellMode = null);
+        setState(() {
+          _resetHistoryBrowsing();
+          _exitShellMode();
+        });
+        _syncPopoverOverlay();
         return KeyEventResult.handled;
       }
       if (event.logicalKey == LogicalKeyboardKey.backspace &&
           widget.controller.text.isEmpty) {
         setState(() {
-          _shellMode = _shellMode == ComposerShellMode.localOnly
-              ? ComposerShellMode.agentAware
-              : null;
+          if (_shellMode == ComposerShellMode.localOnly) {
+            _shellMode = ComposerShellMode.agentAware;
+          } else {
+            _exitShellMode();
+          }
         });
+        _syncPopoverOverlay();
         return KeyEventResult.handled;
       }
     }
@@ -2797,6 +3332,16 @@ final class _ComposerBarState extends State<ComposerBar> {
             margin: EdgeInsets.zero,
             shadowBelow: openBelow,
           )
+        : _hasShellCompletionPopover
+        ? ShellCompletionPopover(
+            items: _shellCompletion!.items,
+            selectedIndex: _shellCompletionSelectedIndex,
+            prefix: _shellCompletion!.prefix,
+            onSelect: _applyShellCompletionItem,
+            maxHeight: maxHeight,
+            margin: EdgeInsets.zero,
+            shadowBelow: openBelow,
+          )
         : WorkspaceMentionPopover(
             query: _activeMentionQuery!,
             sessions: _mentionSessionMatches,
@@ -3105,7 +3650,11 @@ final class _ComposerBarState extends State<ComposerBar> {
                 key: const ValueKey<String>('composer-shell-mode-exit'),
                 behavior: HitTestBehavior.opaque,
                 onTap: () {
-                  setState(() => _shellMode = null);
+                  setState(() {
+                    _resetHistoryBrowsing();
+                    _exitShellMode();
+                  });
+                  _syncPopoverOverlay();
                   widget.focusNode.requestFocus();
                 },
                 child: Padding(

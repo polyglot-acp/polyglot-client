@@ -6,6 +6,8 @@ import '../../../agents/agent_detector.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../l10n/l10n.dart';
+import '../../../services/composer_history_service.dart';
+import '../../../services/shell_assistant_service.dart';
 import '../../../services/skills_registry.dart';
 import '../../../services/workspace_service.dart';
 import '../../../session/transcript_models.dart';
@@ -47,6 +49,8 @@ final class EmptyStateView extends StatelessWidget {
     this.existingSessionIds,
     this.attachmentInbox,
     this.onRunShellCommand,
+    this.shellAssistant,
+    this.inputHistory,
   });
 
   final TextEditingController composerController;
@@ -76,6 +80,8 @@ final class EmptyStateView extends StatelessWidget {
   final ComposerAttachmentInbox? attachmentInbox;
   final void Function(String command, {required bool sharedWithAgent})?
   onRunShellCommand;
+  final ShellAssistantService? shellAssistant;
+  final ComposerHistoryService? inputHistory;
 
   @override
   Widget build(BuildContext context) {
@@ -221,6 +227,8 @@ final class EmptyStateView extends StatelessWidget {
                                   existingSessionIds: existingSessionIds,
                                   attachmentInbox: attachmentInbox,
                                   onRunShellCommand: onRunShellCommand,
+                                  shellAssistant: shellAssistant,
+                                  inputHistory: inputHistory,
                                   onUniversalCommand: onUniversalCommand,
                                   droppedFilesStream: droppedFilesStream,
                                   onSubmit: onSubmitPrompt,

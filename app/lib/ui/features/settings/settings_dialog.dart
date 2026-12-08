@@ -21,6 +21,7 @@ import '../../design/provider_icon.dart';
 import '../../design/web_chip_presets.dart';
 import '../usage/usage_widgets.dart';
 import 'agent_auth_dialog.dart';
+import 'antigravity_config_dialog.dart';
 import 'browser_settings_tab.dart';
 import 'computer_use_settings_tab.dart';
 import 'custom_agent_dialog.dart';
@@ -303,6 +304,10 @@ final class _SettingsDialogState extends State<SettingsDialog> {
   }
 
   Future<void> _openAuthenticate(AgentAdapter adapter) async {
+    if (adapter is AntigravityAgentAdapter && adapter.isCustomApiMode) {
+      await _openAntigravityConfig();
+      return;
+    }
     await AgentAuthDialog.show(
       context,
       adapter: adapter,
@@ -311,7 +316,20 @@ final class _SettingsDialogState extends State<SettingsDialog> {
     );
   }
 
+  Future<void> _openAntigravityConfig() async {
+    await AntigravityConfigDialog.show(
+      context,
+      settingsService: widget.settingsService,
+      agentRegistry: widget.agentRegistry,
+      workingDirectory: widget.workingDirectory,
+    );
+  }
+
   void _configureBuiltInAgent(String agentId) {
+    if (agentId == 'agy') {
+      unawaited(_openAntigravityConfig());
+      return;
+    }
     setState(() => _activeTab = SettingsTab.workspace);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _execFocusNodes[agentId]?.requestFocus();

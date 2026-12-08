@@ -27,7 +27,9 @@ import '../../l10n/l10n.dart';
 import '../../services/app_settings.dart';
 import '../../services/built_in_browser_service.dart';
 import '../../services/command_registry.dart';
+import '../../services/composer_history_service.dart';
 import '../../services/computer_use_service.dart';
+import '../../services/shell_assistant_service.dart';
 import '../../services/skills_registry.dart';
 import '../../services/web_chip_live_service.dart';
 import '../../services/workspace_service.dart';
@@ -72,6 +74,8 @@ final class AppShell extends StatefulWidget {
     required this.agentRegistry,
     required this.logBuffer,
     this.skillsRegistry,
+    this.shellAssistant,
+    this.inputHistory,
     this.browserService,
     this.webChipLiveService,
     this.computerUseService,
@@ -86,6 +90,8 @@ final class AppShell extends StatefulWidget {
   final AgentRegistry agentRegistry;
   final LogBuffer logBuffer;
   final SkillsRegistry? skillsRegistry;
+  final ShellAssistantService? shellAssistant;
+  final ComposerHistoryService? inputHistory;
   final BuiltInBrowserService? browserService;
   final WebChipLiveService? webChipLiveService;
   final ComputerUseService? computerUseService;
@@ -2305,6 +2311,8 @@ final class _AppShellState extends State<AppShell> {
                                       s.state.id,
                                   },
                                   attachmentInbox: _composerAttachmentInbox,
+                                  shellAssistant: widget.shellAssistant,
+                                  inputHistory: widget.inputHistory,
                                   droppedFilesStream: _dropBridge.droppedPaths,
                                   onUniversalCommand: (actionId, args) =>
                                       _handleUniversalSlashCommand(
@@ -2373,6 +2381,8 @@ final class _AppShellState extends State<AppShell> {
                                   busySubmitBehavior:
                                       settings.busySubmitBehavior,
                                   skillsRegistry: _skillsRegistry,
+                                  shellAssistant: widget.shellAssistant,
+                                  inputHistory: widget.inputHistory,
                                   availableSessions:
                                       _buildAvailableSessionReferences(
                                         excludeSessionId:

@@ -46,6 +46,10 @@ final class AppPaths {
   /// Local Control API server is running (`{host, port, baseUrl, mcpUrl, token}`).
   String get localApiDiscoveryFilePath => p.join(appDataDir, 'api.json');
 
+  /// Persisted JSON history of recent composer prompts and inline `!`/`!!`
+  /// shell commands for terminal-style `↑` / `↓` recall across restarts.
+  String get composerHistoryFilePath => p.join(appDataDir, 'input_history.json');
+
   /// Ensures [appDataDir] exists on disk.
   Future<Directory> ensureAppDataDir() =>
       Directory(appDataDir).create(recursive: true);

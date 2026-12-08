@@ -246,6 +246,26 @@ final class LocalShellEntry extends TranscriptEntry {
     durationMs: durationMs ?? this.durationMs,
   );
 
+  static final RegExp _ansiOscPattern = RegExp(
+    r'\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)',
+  );
+  static final RegExp _ansiCsiPattern = RegExp(
+    r'\x1B\[[0-9;?<>!=:\x20-\x2F]*[@A-Za-z~`^]',
+  );
+  static final RegExp _ansiEscPattern = RegExp(
+    r'\x1B(?:\([A-Za-z0-9]|\)[A-Za-z0-9]|[=>78DEHMc])',
+  );
+
+  static String _stripAnsi(String input) {
+    if (!input.contains('\x1B') && !input.contains('\r')) return input;
+    return input
+        .replaceAll(_ansiOscPattern, '')
+        .replaceAll(_ansiCsiPattern, '')
+        .replaceAll(_ansiEscPattern, '')
+        .replaceAll('\r\n', '\n')
+        .replaceAll('\r', '');
+  }
+
   /// Formats this command and its output into a bounded XML block for
   /// injection into the next prompt when [sharedWithAgent] is `true`.
   String formatForAgentContext({int maxOutputChars = 12000}) {
@@ -254,8 +274,8 @@ final class LocalShellEntry extends TranscriptEntry {
         '<user_shell_command cwd="$workingDirectory" exit_code="${exitCode ?? -1}">',
       )
       ..writeln('<command>$command</command>');
-    final out = stdout.trimRight();
-    final err = stderr.trimRight();
+    final out = _stripAnsi(stdout).trimRight();
+    final err = _stripAnsi(stderr).trimRight();
     if (out.isNotEmpty) {
       final clipped = out.length > maxOutputChars
           ? '${out.substring(0, maxOutputChars)}\n... [truncated ${out.length - maxOutputChars} chars]'

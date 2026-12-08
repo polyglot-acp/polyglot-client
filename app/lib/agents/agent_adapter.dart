@@ -553,10 +553,74 @@ abstract class AgentAdapter {
 
 /// Built-in adapter for Google Antigravity (`agy acp`).
 final class AntigravityAgentAdapter extends AgentAdapter {
-  const AntigravityAgentAdapter(super.profile);
+  const AntigravityAgentAdapter(super.profile, {this.environment});
+
+  final Map<String, String>? environment;
+
+  /// Whether this profile is configured to use Polyglot's isolated Gemini API
+  /// key / custom endpoint mode (`--app-data-dir polyglot-agy-api`).
+  bool get isCustomApiMode =>
+      profile.args.contains(AgentPresets.agyCustomApiAppDataDir) ||
+      profile.env.containsKey('GEMINI_API_KEY');
+
+  /// Concise tier badge shown when running in custom Gemini API key mode.
+  String get customApiTierLabel {
+    final rawBase = profile.env['GOOGLE_GEMINI_BASE_URL']?.trim() ?? '';
+    if (rawBase.isNotEmpty) {
+      final parsed = Uri.tryParse(rawBase);
+      if (parsed != null && parsed.host.isNotEmpty) {
+        return 'API · ${parsed.host}';
+      }
+      return 'Custom API';
+    }
+    return 'Gemini API Key';
+  }
+
+  /// Ensures `~/.gemini/polyglot-agy-api/settings.json` exists with
+  /// `"modelProvider": "gemini"` while preserving any other CLI settings keys
+  /// and leaving `~/.gemini/antigravity-cli/settings.json` untouched.
+  static String? ensureCustomApiSettingsFile({
+    Map<String, String>? environment,
+  }) {
+    final home = AppPaths.userHomeDir(environment: environment);
+    if (home == null || home.isEmpty) return null;
+    final dirPath = p.join(
+      home,
+      '.gemini',
+      AgentPresets.agyCustomApiAppDataDir,
+    );
+    final filePath = p.join(dirPath, 'settings.json');
+    try {
+      final dir = Directory(dirPath);
+      if (!dir.existsSync()) {
+        dir.createSync(recursive: true);
+      }
+      final file = File(filePath);
+      final map = <String, Object?>{};
+      if (file.existsSync()) {
+        try {
+          final decoded = jsonDecode(file.readAsStringSync());
+          if (decoded is Map<String, Object?>) {
+            map.addAll(decoded);
+          }
+        } catch (_) {
+          // Overwrite malformed isolated settings file cleanly.
+        }
+      }
+      if (map['modelProvider'] != 'gemini') {
+        map['modelProvider'] = 'gemini';
+        file.writeAsStringSync(
+          const JsonEncoder.withIndent('  ').convert(map),
+        );
+      }
+      return filePath;
+    } catch (_) {
+      return null;
+    }
+  }
 
   @override
-  bool get supportsSubscriptionQuota => true;
+  bool get supportsSubscriptionQuota => !isCustomApiMode;
 
   /// Antigravity (`agy acp`) connects to Streamable HTTP MCP servers passed in
   /// `session/new` / `session/resume` / `session/load` with Bearer headers
@@ -565,12 +629,63 @@ final class AntigravityAgentAdapter extends AgentAdapter {
   bool supportsHttpMcp(AgentCapabilities capabilities) => true;
 
   @override
+  Future<AgentConnection> connect(
+    ProcessRunner runner, {
+    required String workingDirectory,
+    String? executableOverride,
+    LogBuffer? logBuffer,
+    PermissionRequestHandler? onPermissionRequest,
+    ElicitationRequestHandler? onElicitationRequest,
+    ValueChanged<String>? onStderrLine,
+  }) async {
+    if (isCustomApiMode) {
+      ensureCustomApiSettingsFile(environment: environment);
+    }
+    return super.connect(
+      runner,
+      workingDirectory: workingDirectory,
+      executableOverride: executableOverride,
+      logBuffer: logBuffer,
+      onPermissionRequest: onPermissionRequest,
+      onElicitationRequest: onElicitationRequest,
+      onStderrLine: onStderrLine,
+    );
+  }
+
+  @override
   Future<AgentDetectionResult> detect(
     ProcessRunner runner, {
     String? executableOverride,
     bool checkAuth = true,
   }) async {
     final detector = AgentDetector(processRunner: runner);
+    if (isCustomApiMode) {
+      ensureCustomApiSettingsFile(environment: environment);
+      final base = await detector.detect(
+        profile,
+        executableOverride: executableOverride,
+        checkAuth: false,
+      );
+      if (!base.installed) {
+        return base;
+      }
+      final key = profile.env['GEMINI_API_KEY']?.trim() ?? '';
+      if (key.isEmpty) {
+        return base.copyWith(
+          authStatus: AgentAuthStatus.notSignedIn,
+          statusDetail:
+              'Enter a Gemini API key in Settings → Agents → Antigravity.',
+        );
+      }
+      return base.copyWith(
+        authStatus: AgentAuthStatus.signedIn,
+        tierLabel: customApiTierLabel,
+        statusDetail: profile.env['GOOGLE_GEMINI_BASE_URL']?.trim().isNotEmpty ==
+                true
+            ? 'Custom endpoint: ${profile.env['GOOGLE_GEMINI_BASE_URL']}'
+            : 'Using custom Gemini API key',
+      );
+    }
     return detector.detect(
       profile,
       executableOverride: executableOverride,
@@ -1560,7 +1675,10 @@ abstract final class AgentAdapterFactory {
     AgentProfile profile, {
     Map<String, String>? environment,
   }) => switch (profile.providerKind) {
-    AgentProviderKind.antigravity => AntigravityAgentAdapter(profile),
+    AgentProviderKind.antigravity => AntigravityAgentAdapter(
+      profile,
+      environment: environment,
+    ),
     AgentProviderKind.codex => CodexAgentAdapter(
       profile,
       environment: environment,

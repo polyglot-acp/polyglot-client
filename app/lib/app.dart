@@ -20,8 +20,10 @@ import 'l10n/l10n.dart';
 import 'services/app_settings.dart';
 import 'services/built_in_browser_service.dart';
 import 'services/command_registry.dart';
+import 'services/composer_history_service.dart';
 import 'services/computer_use_service.dart';
 import 'services/local_api_service.dart';
+import 'services/shell_assistant_service.dart';
 import 'services/skills_registry.dart';
 import 'services/web_chip_live_service.dart';
 import 'services/workspace_service.dart';
@@ -71,6 +73,8 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late final SessionManager _sessionManager;
   late final CommandRegistry _commandRegistry;
   late final SkillsRegistry _skillsRegistry;
+  late final ShellAssistantService _shellAssistantService;
+  late final ComposerHistoryService _composerHistoryService;
   late final WebChipPresetRegistry _webChipRegistry;
   late ThemePreference _themePreference;
   late LocalePreference _localePreference;
@@ -189,6 +193,15 @@ final class _PolyglotAppState extends State<PolyglotApp> {
           : null,
     );
     _skillsRegistry = SkillsRegistry();
+    _shellAssistantService = ShellAssistantService(
+      processRunner: _processRunner,
+    );
+    _composerHistoryService = ComposerHistoryService(
+      storageFilePath: attachRollingLogs ? _paths.composerHistoryFilePath : null,
+    );
+    if (attachRollingLogs) {
+      unawaited(_composerHistoryService.load());
+    }
     _webChipRegistry = WebChipPresetRegistry();
     _syncWebChipRegistry();
     _settingsService.addListener(_syncWebChipRegistry);
@@ -216,6 +229,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       shouldAttachLocalApiMcp: () => _settingsService.settings.localApiEnabled,
       shouldPersistQueue: () => _settingsService.settings.persistPromptQueue,
       defaultSkillsRegistry: _skillsRegistry,
+      shellAssistant: _shellAssistantService,
     );
     if (attachRollingLogs && _settingsService.settings.localApiEnabled) {
       unawaited(_localApiServer.ensureStarted());
@@ -329,6 +343,8 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _settingsService.removeListener(_onAppAppearanceSettingsChanged);
     _commandRegistry.dispose();
     _skillsRegistry.dispose();
+    _shellAssistantService.dispose();
+    _composerHistoryService.dispose();
     if (_ownsSettingsService) {
       _settingsService.dispose();
     }
@@ -377,6 +393,8 @@ final class _PolyglotAppState extends State<PolyglotApp> {
           agentRegistry: _agentRegistry,
           logBuffer: _logBuffer,
           skillsRegistry: _skillsRegistry,
+          shellAssistant: _shellAssistantService,
+          inputHistory: _composerHistoryService,
           browserService: _browserService,
           webChipLiveService: _webChipLiveService,
           computerUseService: _computerUseService,

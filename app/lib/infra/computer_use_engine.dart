@@ -19,6 +19,8 @@ final class ComputerUseCheckItem {
     required this.detail,
     required this.status,
     this.actionLabel,
+    this.staleAfterSignatureChange = false,
+    this.adHocSignatureRisk = false,
   });
 
   final String id;
@@ -26,6 +28,16 @@ final class ComputerUseCheckItem {
   final String detail;
   final ComputerUseCheckStatus status;
   final String? actionLabel;
+
+  /// `true` on macOS when this permission was previously granted to an earlier
+  /// binary `CDHash` and is now rejected after an app update/reinstall (even
+  /// though System Settings may still display the toggle as ON).
+  final bool staleAfterSignatureChange;
+
+  /// `true` on macOS when the running bundle uses an ad-hoc signature and this
+  /// permission is not currently granted, meaning a stale ON toggle from a
+  /// previous install may be blocking re-granting.
+  final bool adHocSignatureRisk;
 }
 
 /// Complete live OS readiness report for Computer Use (`M4-K`).
@@ -110,13 +122,19 @@ final class ComputerUseEngine {
     ProcessRunner? processRunner,
     String? platformOverride,
     String? windowsHelperPathOverride,
+    String? macTccStateFilePath,
   }) : _runner = processRunner ?? const IoProcessRunner(),
        _platformOverride = platformOverride?.trim(),
-       _windowsHelperPathOverride = windowsHelperPathOverride?.trim();
+       _windowsHelperPathOverride = windowsHelperPathOverride?.trim(),
+       _macTccStateFilePath = macTccStateFilePath?.trim();
+
+  static const String defaultMacBundleIdentifier = 'io.github.eicc27.polyglot';
 
   final ProcessRunner _runner;
   final String? _platformOverride;
   final String? _windowsHelperPathOverride;
+  final String? _macTccStateFilePath;
+  String? _detectedMacBundleId;
 
   String get _platform =>
       _platformOverride ??
@@ -450,15 +468,54 @@ final class ComputerUseEngine {
       } catch (_) {}
     }
 
+    String? currentCdHash;
     try {
       final sig = await _runner.run(
         '/usr/bin/codesign',
         <String>['-dvv', Platform.resolvedExecutable],
         timeout: const Duration(seconds: 4),
       );
-      final combined = '${sig.stdout}\n${sig.stderr}'.toLowerCase();
-      adHocSigned = combined.contains('signature=adhoc');
+      final parsed = parseMacCodesignInfo('${sig.stdout}\n${sig.stderr}');
+      adHocSigned = parsed.adHocSigned;
+      currentCdHash = parsed.cdHash;
+      if (parsed.bundleIdentifier != null) {
+        _detectedMacBundleId = parsed.bundleIdentifier;
+      }
     } catch (_) {}
+
+    final storedTcc = _readMacTccGrantState();
+    final prevAxCdHash = storedTcc['accessibilityCdHash'];
+    final prevScreenCdHash = storedTcc['screenRecordingCdHash'];
+
+    if (currentCdHash != null && currentCdHash.isNotEmpty) {
+      var changed = false;
+      if (axTrusted && prevAxCdHash != currentCdHash) {
+        storedTcc['accessibilityCdHash'] = currentCdHash;
+        changed = true;
+      }
+      if (screenGranted && prevScreenCdHash != currentCdHash) {
+        storedTcc['screenRecordingCdHash'] = currentCdHash;
+        changed = true;
+      }
+      if (changed) {
+        _writeMacTccGrantState(storedTcc);
+      }
+    }
+
+    final axStale =
+        !axTrusted &&
+        prevAxCdHash != null &&
+        prevAxCdHash.isNotEmpty &&
+        currentCdHash != null &&
+        currentCdHash.isNotEmpty &&
+        prevAxCdHash != currentCdHash;
+    final screenStale =
+        !screenGranted &&
+        prevScreenCdHash != null &&
+        prevScreenCdHash.isNotEmpty &&
+        currentCdHash != null &&
+        currentCdHash.isNotEmpty &&
+        prevScreenCdHash != currentCdHash;
 
     final checks = <ComputerUseCheckItem>[
       const ComputerUseCheckItem(
@@ -473,22 +530,34 @@ final class ComputerUseEngine {
         title: 'macOS Accessibility (AXAPI)',
         detail: axTrusted
             ? 'Granted in System Settings → Privacy & Security → Accessibility.'
-            : 'Required for reading UI hierarchies and sending clicks/keystrokes.',
+            : (axStale
+                  ? 'Outdated after app update: System Settings may still show Polyglot enabled for a previous build signature. Reset the stale entry and re-enable it.'
+                  : 'Required for reading UI hierarchies and sending clicks/keystrokes.'),
         status: axTrusted
             ? ComputerUseCheckStatus.granted
             : ComputerUseCheckStatus.needsAction,
-        actionLabel: axTrusted ? null : 'Open Accessibility Settings',
+        actionLabel: axTrusted
+            ? null
+            : (axStale ? 'Reset & Re-open' : 'Open Accessibility Settings'),
+        staleAfterSignatureChange: axStale,
+        adHocSignatureRisk: !axTrusted && adHocSigned,
       ),
       ComputerUseCheckItem(
         id: 'mac_screen',
         title: 'macOS Screen & System Audio Recording',
         detail: screenGranted
             ? 'Granted in System Settings → Privacy & Security → Screen Recording.'
-            : 'Required for visual screenshot fallback and window capture.',
+            : (screenStale
+                  ? 'Outdated after app update: System Settings may still show Polyglot enabled for a previous build signature. Reset the stale entry, re-enable it, and reopen Polyglot.'
+                  : 'Required for visual screenshot fallback and window capture.'),
         status: screenGranted
             ? ComputerUseCheckStatus.granted
             : ComputerUseCheckStatus.needsAction,
-        actionLabel: screenGranted ? null : 'Open Screen Recording',
+        actionLabel: screenGranted
+            ? null
+            : (screenStale ? 'Reset & Re-open' : 'Open Screen Recording'),
+        staleAfterSignatureChange: screenStale,
+        adHocSignatureRisk: !screenGranted && adHocSigned,
       ),
       ComputerUseCheckItem(
         id: 'mac_signing',
@@ -1580,11 +1649,103 @@ end run
     };
   }
 
+  /// Parses `codesign -dvv` output for ad-hoc status, binary `CDHash`, and
+  /// bundle `Identifier`.
+  static ({bool adHocSigned, String? cdHash, String? bundleIdentifier})
+  parseMacCodesignInfo(String rawOutput) {
+    final lower = rawOutput.toLowerCase();
+    final adHoc = lower.contains('signature=adhoc');
+    final cdHashMatch = RegExp(
+      r'^CDHash=([0-9a-fA-F]+)$',
+      multiLine: true,
+    ).firstMatch(rawOutput);
+    final idMatch = RegExp(
+      r'^Identifier=(.+)$',
+      multiLine: true,
+    ).firstMatch(rawOutput);
+    final id = idMatch?.group(1)?.trim();
+    return (
+      adHocSigned: adHoc,
+      cdHash: cdHashMatch?.group(1)?.trim().toLowerCase(),
+      bundleIdentifier: (id != null && id.contains('.')) ? id : null,
+    );
+  }
+
+  Map<String, String> _readMacTccGrantState() {
+    final path = _macTccStateFilePath;
+    if (path == null || path.isEmpty) return <String, String>{};
+    try {
+      final file = File(path);
+      if (!file.existsSync()) return <String, String>{};
+      final decoded = jsonDecode(file.readAsStringSync());
+      if (decoded is! Map<String, Object?>) return <String, String>{};
+      final out = <String, String>{};
+      for (final entry in decoded.entries) {
+        if (entry.value is String && (entry.value! as String).isNotEmpty) {
+          out[entry.key] = entry.value! as String;
+        }
+      }
+      return out;
+    } catch (_) {
+      return <String, String>{};
+    }
+  }
+
+  void _writeMacTccGrantState(Map<String, String> state) {
+    final path = _macTccStateFilePath;
+    if (path == null || path.isEmpty) return;
+    try {
+      final file = File(path);
+      if (!file.parent.existsSync()) {
+        file.parent.createSync(recursive: true);
+      }
+      file.writeAsStringSync(jsonEncode(state));
+    } catch (_) {}
+  }
+
+  /// Clears a stale macOS TCC grant for [checkId] (`mac_accessibility` or
+  /// `mac_screen`) via Apple's official `/usr/bin/tccutil reset` (no sudo
+  /// required for the app's own bundle ID), then immediately re-registers and
+  /// opens the matching macOS System Settings pane.
+  Future<bool> resetAndOpenMacOsPermission(String checkId) async {
+    if (_platform != 'macos') return false;
+    final service = switch (checkId) {
+      'mac_accessibility' => 'Accessibility',
+      'mac_screen' => 'ScreenCapture',
+      _ => null,
+    };
+    if (service == null) return openPermissionSettings(checkId);
+
+    final bundleId = _detectedMacBundleId ?? defaultMacBundleIdentifier;
+    try {
+      await _runner.run(
+        '/usr/bin/tccutil',
+        <String>['reset', service, bundleId],
+        timeout: const Duration(seconds: 5),
+      );
+    } catch (_) {
+      // Best-effort reset: still open System Settings even if tccutil fails.
+    }
+
+    final stored = _readMacTccGrantState();
+    final key = checkId == 'mac_accessibility'
+        ? 'accessibilityCdHash'
+        : 'screenRecordingCdHash';
+    if (stored.remove(key) != null) {
+      _writeMacTccGrantState(stored);
+    }
+
+    return openPermissionSettings(checkId);
+  }
+
   /// Opens the relevant OS permission settings pane (macOS System Settings
   /// deep-links or Windows Settings). On macOS, first invokes native TCC
   /// registration (`AXIsProcessTrustedWithOptions` / `CGRequestScreenCaptureAccess`)
   /// so `polyglot.app` is registered in the System Settings list.
   Future<bool> openPermissionSettings(String checkId) async {
+    if (Platform.environment.containsKey('FLUTTER_TEST')) {
+      return true;
+    }
     try {
       if (_platform == 'macos') {
         if (checkId == 'mac_reveal_app') {

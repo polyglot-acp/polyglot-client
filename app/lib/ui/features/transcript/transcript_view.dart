@@ -14,6 +14,8 @@ import '../../../agents/composer_attachment.dart';
 import '../../../infra/desktop_window.dart';
 import '../../../services/app_settings.dart';
 import '../../../services/command_registry.dart';
+import '../../../services/composer_history_service.dart';
+import '../../../services/shell_assistant_service.dart';
 import '../../../services/skills_registry.dart';
 import '../../../services/workspace_service.dart';
 import '../../../session/goal_format.dart';
@@ -32,6 +34,7 @@ import '../composer/composer_overlays.dart';
 import '../preview/image_lightbox_dialog.dart';
 import '../question/question_prompt_card.dart';
 import '../usage/usage_widgets.dart';
+import 'ansi_text.dart';
 import 'markdown_view.dart';
 import 'tool_call_row.dart';
 import 'transcript_search_bar.dart';
@@ -74,6 +77,8 @@ final class TranscriptView extends StatefulWidget {
     this.availableSessions = const <SessionReferenceOption>[],
     this.existingSessionIds,
     this.attachmentInbox,
+    this.shellAssistant,
+    this.inputHistory,
     this.onOpenSession,
   });
 
@@ -112,6 +117,8 @@ final class TranscriptView extends StatefulWidget {
   final List<SessionReferenceOption> availableSessions;
   final Set<String>? existingSessionIds;
   final ComposerAttachmentInbox? attachmentInbox;
+  final ShellAssistantService? shellAssistant;
+  final ComposerHistoryService? inputHistory;
   final ValueChanged<String>? onOpenSession;
 
   @override
@@ -978,6 +985,8 @@ final class _TranscriptViewState extends State<TranscriptView> {
                         availableSessions: widget.availableSessions,
                         existingSessionIds: widget.existingSessionIds,
                         attachmentInbox: _effectiveAttachmentInbox,
+                        shellAssistant: widget.shellAssistant,
+                        inputHistory: widget.inputHistory,
                         onRunShellCommand: (cmd, {required sharedWithAgent}) =>
                             unawaited(
                               widget.controller.runLocalShellCommand(
@@ -2523,7 +2532,7 @@ final class _LocalShellCardState extends State<_LocalShellCard> {
 
   Future<void> _copyOutput() async {
     final text = widget.entry.combinedOutput.isNotEmpty
-        ? widget.entry.combinedOutput
+        ? AnsiText.stripAllAnsi(widget.entry.combinedOutput)
         : widget.entry.command;
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
@@ -2687,7 +2696,7 @@ final class _LocalShellCardState extends State<_LocalShellCard> {
                       child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onTap: () => widget.onQuoteOutput!(
-                          '\$ ${e.command}\n$output',
+                          '\$ ${e.command}\n${AnsiText.stripAllAnsi(output)}',
                         ),
                         child: Padding(
                           padding: const EdgeInsets.all(4),
@@ -2763,12 +2772,10 @@ final class _LocalShellCardState extends State<_LocalShellCard> {
               child: SelectionArea(
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
-                  child: Text(
-                    output,
-                    style: PolyglotTypography.mono(
-                      colors.textSecondary,
-                      size: 11.5,
-                    ),
+                  child: AnsiText(
+                    data: output,
+                    fontSize: 11.5,
+                    selectable: false,
                   ),
                 ),
               ),

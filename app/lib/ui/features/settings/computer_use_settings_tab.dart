@@ -187,7 +187,24 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
       });
       return;
     }
+    if (item.staleAfterSignatureChange &&
+        (item.id == 'mac_accessibility' || item.id == 'mac_screen')) {
+      await _resetAndOpenMacPermission(item.id);
+      return;
+    }
     await widget.computerUseService.openPermissionSettings(item.id);
+  }
+
+  Future<void> _resetAndOpenMacPermission(String checkId) async {
+    await widget.computerUseService.resetAndOpenMacOsPermission(checkId);
+    if (!mounted) return;
+    final label = checkId == 'mac_screen' ? 'Screen Recording' : 'Accessibility';
+    setState(() {
+      _noticeTone = SettingsTone.accent;
+      _notice = checkId == 'mac_screen'
+          ? 'Cleared stale $label entry via tccutil and opened System Settings. Enable polyglot.app, then quit and reopen Polyglot.'
+          : 'Cleared stale $label entry via tccutil and opened System Settings. Enable polyglot.app, then click Re-check.';
+    });
   }
 
   Future<void> _addBlockedApp() async {
@@ -891,51 +908,81 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
                             c.status == ComputerUseCheckStatus.needsAction,
                       )) ...[
                     const SizedBox(height: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 11,
-                        vertical: 9,
-                      ),
-                      decoration: BoxDecoration(
-                        color: colors.bgCanvas,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: colors.borderSubtle.withValues(alpha: 0.7),
-                        ),
-                      ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          Icon(
-                            Icons.info_outline_rounded,
-                            size: 15,
-                            color: colors.accentPrimary,
+                    Builder(
+                      builder: (context) {
+                        final hasStale = report.checks.any(
+                          (c) => c.staleAfterSignatureChange,
+                        );
+                        final hasAdHocRisk = report.checks.any(
+                          (c) => c.adHocSignatureRisk,
+                        );
+                        final warnColor = context.isDark
+                            ? const Color(0xFFF59E0B)
+                            : const Color(0xFFD97706);
+                        final showMismatchHint = hasStale || hasAdHocRisk;
+                        return Container(
+                          key: const ValueKey<String>(
+                            'mac-tcc-permission-guidance-banner',
                           ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              'Not seeing polyglot.app in System Settings? Click "+" at the bottom of the Accessibility / Screen Recording list, select /Applications/polyglot.app (or drag it in from Finder), and toggle it on. Screen Recording takes effect after quitting and reopening Polyglot.',
-                              style: PolyglotTypography.uiLabel(
-                                colors.textSecondary,
-                                size: 11,
-                                weight: FontWeight.w400,
-                              ).copyWith(height: 1.35),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 11,
+                            vertical: 9,
+                          ),
+                          decoration: BoxDecoration(
+                            color: showMismatchHint
+                                ? warnColor.withValues(
+                                    alpha: context.isDark ? 0.10 : 0.08,
+                                  )
+                                : colors.bgCanvas,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: showMismatchHint
+                                  ? warnColor.withValues(alpha: 0.42)
+                                  : colors.borderSubtle.withValues(alpha: 0.7),
                             ),
                           ),
-                          const SizedBox(width: 10),
-                          SettingsButton(
-                            label: 'Reveal App',
-                            icon: Icons.folder_open_rounded,
-                            variant: SettingsButtonVariant.secondary,
-                            compact: true,
-                            onTap: () => unawaited(
-                              widget.computerUseService.openPermissionSettings(
-                                'mac_reveal_app',
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Icon(
+                                showMismatchHint
+                                    ? Icons.sync_problem_rounded
+                                    : Icons.info_outline_rounded,
+                                size: 15,
+                                color: showMismatchHint
+                                    ? warnColor
+                                    : colors.accentPrimary,
                               ),
-                            ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  hasStale
+                                      ? 'System Settings still shows polyglot.app switched ON? That toggle is bound to an older build signature after updating/reinstalling. Use "Reset & Re-open" above (or remove polyglot.app with "-" and re-add with "+") to bind the new build.'
+                                      : (hasAdHocRisk
+                                            ? 'Already toggled ON in macOS System Settings? Local ad-hoc builds get a new code signature after each reinstall, so an old ON toggle no longer matches. Click "Reset Stale" on the row above (or "-" then "+" in System Settings) to re-bind.'
+                                            : 'Not seeing polyglot.app in System Settings? Click "+" at the bottom of the Accessibility / Screen Recording list, select /Applications/polyglot.app (or drag it in from Finder), and toggle it on. Screen Recording takes effect after quitting and reopening Polyglot.'),
+                                  style: PolyglotTypography.uiLabel(
+                                    colors.textSecondary,
+                                    size: 11,
+                                    weight: FontWeight.w400,
+                                  ).copyWith(height: 1.35),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              SettingsButton(
+                                label: 'Reveal App',
+                                icon: Icons.folder_open_rounded,
+                                variant: SettingsButtonVariant.secondary,
+                                compact: true,
+                                onTap: () => unawaited(
+                                  widget.computerUseService
+                                      .openPermissionSettings('mac_reveal_app'),
+                                ),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
+                        );
+                      },
                     ),
                   ],
                   if (cu.lastDiscoveredWindows.isNotEmpty) ...[
@@ -1408,18 +1455,34 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
         null,
       ),
       'mac_accessibility' => (
-        'Accessibility permission',
+        item.staleAfterSignatureChange
+            ? 'Accessibility permission · Outdated after update'
+            : 'Accessibility permission',
         granted
             ? 'Granted — agents can read app buttons and send clicks or keystrokes.'
-            : 'Needed so agents can click buttons and type into macOS apps. Click Open Accessibility to register Polyglot, then enable polyglot.app (or click "+" to add it).',
-        granted ? null : 'Open Accessibility',
+            : (item.staleAfterSignatureChange
+                  ? 'System Settings may still show polyglot.app toggled ON for an older build signature. Click Reset & Re-open to clear the stale entry, then toggle Polyglot back on.'
+                  : 'Needed so agents can click buttons and type into macOS apps. Click Open Accessibility to register Polyglot, then enable polyglot.app (or click "+" to add it).'),
+        granted
+            ? null
+            : (item.staleAfterSignatureChange
+                  ? 'Reset & Re-open'
+                  : 'Open Accessibility'),
       ),
       'mac_screen' => (
-        'Screen Recording permission',
+        item.staleAfterSignatureChange
+            ? 'Screen Recording permission · Outdated after update'
+            : 'Screen Recording permission',
         granted
             ? 'Granted — agents can view screenshots of your open windows.'
-            : 'Needed so agents can see your screen and open windows. Click Open Screen Recording, enable polyglot.app (or click "+" to add it), then reopen Polyglot.',
-        granted ? null : 'Open Screen Recording',
+            : (item.staleAfterSignatureChange
+                  ? 'System Settings may still show polyglot.app toggled ON for an older build signature. Click Reset & Re-open to clear the stale entry, enable Polyglot, then reopen Polyglot.'
+                  : 'Needed so agents can see your screen and open windows. Click Open Screen Recording, enable polyglot.app (or click "+" to add it), then reopen Polyglot.'),
+        granted
+            ? null
+            : (item.staleAfterSignatureChange
+                  ? 'Reset & Re-open'
+                  : 'Open Screen Recording'),
       ),
       'mac_signing' => (
         'Keep permissions after updates (optional)',
@@ -1501,10 +1564,26 @@ final class _ComputerUseSettingsTabState extends State<ComputerUseSettingsTab> {
             ),
           ),
           if (actionLabel != null) ...[
-            const SizedBox(width: 10),
+            if (!item.staleAfterSignatureChange &&
+                item.adHocSignatureRisk &&
+                (item.id == 'mac_accessibility' || item.id == 'mac_screen')) ...[
+              const SizedBox(width: 8),
+              SettingsButton(
+                key: ValueKey<String>('reset-stale-${item.id}'),
+                label: 'Reset Stale',
+                icon: Icons.refresh_rounded,
+                variant: SettingsButtonVariant.secondary,
+                compact: true,
+                onTap: () => unawaited(_resetAndOpenMacPermission(item.id)),
+              ),
+            ],
+            const SizedBox(width: 8),
             SettingsButton(
+              key: ValueKey<String>('action-${item.id}'),
               label: actionLabel,
-              icon: Icons.arrow_forward_rounded,
+              icon: item.staleAfterSignatureChange
+                  ? Icons.refresh_rounded
+                  : Icons.arrow_forward_rounded,
               variant: item.status == ComputerUseCheckStatus.needsAction
                   ? SettingsButtonVariant.primary
                   : SettingsButtonVariant.secondary,

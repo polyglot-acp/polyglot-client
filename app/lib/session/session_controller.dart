@@ -20,6 +20,7 @@ import '../infra/polyglot_db.dart';
 import '../infra/polyglot_local_api_server.dart';
 import '../infra/polyglot_plan_mcp_server.dart';
 import '../infra/process_runner.dart';
+import '../services/shell_assistant_service.dart';
 import '../services/skills_registry.dart';
 import 'agent_state_event.dart';
 import 'session_reducer.dart';
@@ -75,6 +76,7 @@ final class SessionController extends ChangeNotifier {
     this.shouldAttachLocalApiMcp,
     this.shouldPersistQueue,
     this.defaultSkillsRegistry,
+    this.shellAssistant,
     ProcessRunner? processRunner,
     AgentCapabilityProfile? cachedCapabilities,
     String? initialTitle,
@@ -121,6 +123,7 @@ final class SessionController extends ChangeNotifier {
     this.shouldAttachLocalApiMcp,
     this.shouldPersistQueue,
     this.defaultSkillsRegistry,
+    this.shellAssistant,
     ProcessRunner? processRunner,
     DateTime Function()? clock,
   }) : _preferredModelId = snapshot.currentModelId,
@@ -166,6 +169,7 @@ final class SessionController extends ChangeNotifier {
   final bool Function()? shouldAttachLocalApiMcp;
   final bool Function()? shouldPersistQueue;
   final SkillsRegistry? defaultSkillsRegistry;
+  final ShellAssistantService? shellAssistant;
   final AgentStateEventBus _eventBus;
   final AgentConnectionFactory _connectAgent;
   final ProcessRunner _processRunner;
@@ -1771,11 +1775,26 @@ final class SessionController extends ChangeNotifier {
       executable = Platform.environment['COMSPEC'] ?? 'cmd.exe';
       args = <String>['/c', command];
     } else {
-      final envShell = Platform.environment['SHELL']?.trim();
+      final envShell =
+          (DesktopShellEnvironment.loadedShellEnv?['SHELL'] ??
+                  Platform.environment['SHELL'])
+              ?.trim();
       executable = (envShell != null && envShell.isNotEmpty)
           ? envShell
           : '/bin/sh';
-      args = <String>['-c', command];
+      final isZsh = p.basename(executable).toLowerCase() == 'zsh';
+      var useRc = false;
+      if (isZsh && shellAssistant != null) {
+        await shellAssistant!.ensureReady().timeout(
+          const Duration(seconds: 4),
+          onTimeout: () {},
+        );
+        useRc = shellAssistant!.needsRcForCommand(command);
+      }
+      final effectiveCommand = useRc
+          ? ShellAssistantService.buildZshRcCommand(command)
+          : command;
+      args = <String>['-c', effectiveCommand];
     }
 
     const nonInteractiveEnv = <String, String>{
@@ -3322,6 +3341,7 @@ final class SessionManager extends ChangeNotifier {
     this.shouldAttachLocalApiMcp,
     this.shouldPersistQueue,
     this.defaultSkillsRegistry,
+    this.shellAssistant,
     AgentConnectionFactory? connectionFactory,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now,
@@ -3355,6 +3375,7 @@ final class SessionManager extends ChangeNotifier {
   final bool Function()? shouldAttachLocalApiMcp;
   final bool Function()? shouldPersistQueue;
   final SkillsRegistry? defaultSkillsRegistry;
+  final ShellAssistantService? shellAssistant;
   final AgentConnectionFactory _connectionFactory;
   final DateTime Function() _clock;
 
@@ -3424,6 +3445,7 @@ final class SessionManager extends ChangeNotifier {
         shouldAttachLocalApiMcp: shouldAttachLocalApiMcp,
         shouldPersistQueue: shouldPersistQueue,
         defaultSkillsRegistry: defaultSkillsRegistry,
+        shellAssistant: shellAssistant,
         processRunner: processRunner,
         clock: _clock,
       );
@@ -3477,6 +3499,7 @@ final class SessionManager extends ChangeNotifier {
       shouldAttachLocalApiMcp: shouldAttachLocalApiMcp,
       shouldPersistQueue: shouldPersistQueue,
       defaultSkillsRegistry: defaultSkillsRegistry,
+      shellAssistant: shellAssistant,
       processRunner: processRunner,
       clock: _clock,
     );

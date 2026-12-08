@@ -27,6 +27,8 @@ final class AgentRegistry extends ChangeNotifier {
     this.logBuffer,
     this._environment,
   }) {
+    _lastAgyApiSignature = _computeAgyApiSignature();
+    settingsService.addListener(_onSettingsChanged);
     _reloadFromStorage();
   }
 
@@ -35,6 +37,48 @@ final class AgentRegistry extends ChangeNotifier {
   final PolyglotDatabase? database;
   final LogBuffer? logBuffer;
   final Map<String, String>? _environment;
+  late String _lastAgyApiSignature;
+
+  String _computeAgyApiSignature() {
+    final s = settingsService.settings;
+    return '${s.agyUseCustomApi}|${s.agyApiKey}|${s.agyBaseUrl}';
+  }
+
+  AgentProfile _buildBuiltInAgyProfile() {
+    final s = settingsService.settings;
+    return AgentPresets.agy(
+      environment: _environment,
+      useCustomApi: s.agyUseCustomApi,
+      apiKey: s.agyApiKey,
+      baseUrl: s.agyBaseUrl,
+    );
+  }
+
+  void _onSettingsChanged() {
+    final nextSig = _computeAgyApiSignature();
+    if (nextSig == _lastAgyApiSignature) return;
+    _lastAgyApiSignature = nextSig;
+    final nextAdapter = AgentAdapterFactory.forProfile(
+      _buildBuiltInAgyProfile(),
+      environment: _environment,
+    );
+    final idx = _adapters.indexWhere((a) => a.id == 'agy');
+    if (idx >= 0) {
+      _adapters[idx] = nextAdapter;
+    } else {
+      _adapters.insert(0, nextAdapter);
+    }
+    _quotas.remove('agy');
+    _quotaErrors.remove('agy');
+    notifyListeners();
+    unawaited(detectAgent('agy', checkAuth: true));
+  }
+
+  @override
+  void dispose() {
+    settingsService.removeListener(_onSettingsChanged);
+    super.dispose();
+  }
 
   final List<AgentAdapter> _adapters = <AgentAdapter>[];
   final Map<String, AgentDetectionResult> _detections = {};
@@ -84,10 +128,15 @@ final class AgentRegistry extends ChangeNotifier {
 
   /// Best known subscription/account tier label for [agentId] (e.g.
   /// `"Google AI Ultra"` for Antigravity, `"ChatGPT Plus"` for Codex).
-  String? tierLabelFor(String agentId) =>
-      _capabilities[agentId]?.tierLabel ??
-      _quotas[agentId]?.tierLabel ??
-      _detections[agentId]?.tierLabel;
+  String? tierLabelFor(String agentId) {
+    final adapter = adapterById(agentId);
+    if (adapter is AntigravityAgentAdapter && adapter.isCustomApiMode) {
+      return adapter.customApiTierLabel;
+    }
+    return _capabilities[agentId]?.tierLabel ??
+        _quotas[agentId]?.tierLabel ??
+        _detections[agentId]?.tierLabel;
+  }
 
   /// Latest cached subscription quota snapshot for [agentId], if any.
   AgentQuotaSnapshot? quotaFor(String agentId) => _quotas[agentId];
@@ -197,7 +246,12 @@ final class AgentRegistry extends ChangeNotifier {
 
   void _reloadFromStorage() {
     _adapters.clear();
-    for (final builtIn in AgentPresets.defaults(environment: _environment)) {
+    final builtIns = <AgentProfile>[
+      _buildBuiltInAgyProfile(),
+      AgentPresets.codex(environment: _environment),
+      AgentPresets.grok(environment: _environment),
+    ];
+    for (final builtIn in builtIns) {
       _adapters.add(
         AgentAdapterFactory.forProfile(builtIn, environment: _environment),
       );
@@ -1017,6 +1071,7 @@ final class AgentRegistry extends ChangeNotifier {
   Future<AgentHandshakeResult> testHandshake(
     AgentProfile profile, {
     String? workingDirectory,
+    String? executableOverride,
   }) async {
     final adapter = AgentAdapterFactory.forProfile(
       profile,
@@ -1027,6 +1082,7 @@ final class AgentRegistry extends ChangeNotifier {
       conn = await adapter.connect(
         processRunner,
         workingDirectory: workingDirectory ?? Directory.current.path,
+        executableOverride: executableOverride,
         logBuffer: logBuffer,
       );
       final init = conn.initializeResult;

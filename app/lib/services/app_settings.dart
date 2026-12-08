@@ -621,6 +621,9 @@ final class AppSettings {
     this.proxyUrl = '',
     this.proxyApplyToBuiltInBrowser = true,
     this.builtInBrowserProxyBypassDomains = const [],
+    this.agyUseCustomApi = false,
+    this.agyApiKey = '',
+    this.agyBaseUrl = '',
     this.computerUseEnabled = false,
     this.computerUseTier = ComputerUseTier.standard,
     this.computerUseBackend = ComputerUseBackendId.auto,
@@ -935,6 +938,15 @@ final class AppSettings {
                 .where((s) => s.isNotEmpty)
                 .toList(growable: false)
           : const [],
+      agyUseCustomApi: json['agyUseCustomApi'] is bool
+          ? json['agyUseCustomApi']! as bool
+          : false,
+      agyApiKey: json['agyApiKey'] is String
+          ? (json['agyApiKey']! as String).trim()
+          : '',
+      agyBaseUrl: json['agyBaseUrl'] is String
+          ? (json['agyBaseUrl']! as String).trim()
+          : '',
       computerUseEnabled: json['computerUseEnabled'] is bool
           ? json['computerUseEnabled']! as bool
           : false,
@@ -1168,6 +1180,19 @@ final class AppSettings {
   /// Built-in Browser when [proxyEnabled] is `true`.
   final String proxyUrl;
 
+  /// Whether built-in Antigravity (`agy acp`) should authenticate via a custom
+  /// `GEMINI_API_KEY` (and optional `GOOGLE_GEMINI_BASE_URL`) inside an isolated
+  /// `--app-data-dir` instead of the user's Google Account OAuth session.
+  final bool agyUseCustomApi;
+
+  /// Custom `GEMINI_API_KEY` injected into `agy acp` when [agyUseCustomApi] is
+  /// `true`. Stored locally in `settings.json` and never printed to diagnostics.
+  final String agyApiKey;
+
+  /// Optional custom `GOOGLE_GEMINI_BASE_URL` for Gemini-compatible proxies or
+  /// gateways when [agyUseCustomApi] is `true`. Empty uses the official Gemini API.
+  final String agyBaseUrl;
+
   /// Whether [proxyUrl] applies to Polyglot's Built-in Browser. When `false`,
   /// the Built-in Browser explicitly runs direct (`--no-proxy-server`).
   final bool proxyApplyToBuiltInBrowser;
@@ -1337,6 +1362,9 @@ final class AppSettings {
     String? proxyUrl,
     bool? proxyApplyToBuiltInBrowser,
     List<String>? builtInBrowserProxyBypassDomains,
+    bool? agyUseCustomApi,
+    String? agyApiKey,
+    String? agyBaseUrl,
     bool? computerUseEnabled,
     ComputerUseTier? computerUseTier,
     ComputerUseBackendId? computerUseBackend,
@@ -1444,6 +1472,9 @@ final class AppSettings {
     builtInBrowserProxyBypassDomains:
         builtInBrowserProxyBypassDomains ??
         this.builtInBrowserProxyBypassDomains,
+    agyUseCustomApi: agyUseCustomApi ?? this.agyUseCustomApi,
+    agyApiKey: agyApiKey ?? this.agyApiKey,
+    agyBaseUrl: agyBaseUrl ?? this.agyBaseUrl,
     computerUseEnabled: computerUseEnabled ?? this.computerUseEnabled,
     computerUseTier: computerUseTier ?? this.computerUseTier,
     computerUseBackend: computerUseBackend ?? this.computerUseBackend,
@@ -1541,6 +1572,9 @@ final class AppSettings {
     'proxyUrl': proxyUrl,
     'proxyApplyToBuiltInBrowser': proxyApplyToBuiltInBrowser,
     'builtInBrowserProxyBypassDomains': builtInBrowserProxyBypassDomains,
+    'agyUseCustomApi': agyUseCustomApi,
+    'agyApiKey': agyApiKey,
+    'agyBaseUrl': agyBaseUrl,
     'computerUseEnabled': computerUseEnabled,
     'computerUseTier': computerUseTier.wireValue,
     'computerUseBackend': computerUseBackend.wireValue,
@@ -2070,6 +2104,18 @@ final class SettingsService extends ChangeNotifier {
   Future<void> setProjectFolders(List<ProjectFolder> folders) => update(
     (current) => current.copyWith(
       projectFolders: List<ProjectFolder>.unmodifiable(folders),
+    ),
+  );
+
+  Future<void> setAgyApiConfig({
+    required bool useCustomApi,
+    required String apiKey,
+    required String baseUrl,
+  }) => update(
+    (current) => current.copyWith(
+      agyUseCustomApi: useCustomApi,
+      agyApiKey: apiKey.trim(),
+      agyBaseUrl: baseUrl.trim(),
     ),
   );
 }

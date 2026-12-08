@@ -85,6 +85,10 @@ final class ComputerUseService extends ChangeNotifier
              platformOverride: isMacOverride == null
                  ? null
                  : (isMacOverride ? 'macos' : 'windows'),
+             macTccStateFilePath: p.join(
+               paths.computerUseDirPath,
+               'macos_tcc_grants.json',
+             ),
            ),
        _overlay =
            overlayBridge ?? const MethodChannelComputerUseOverlayBridge() {
@@ -382,6 +386,14 @@ final class ComputerUseService extends ChangeNotifier
   /// Opens OS-specific permission settings (macOS Privacy panes or Windows Settings).
   Future<bool> openPermissionSettings(String checkId) =>
       _engine.openPermissionSettings(checkId);
+
+  /// Resets a stale macOS TCC entry (after an ad-hoc rebuild/update) via
+  /// `tccutil reset`, re-registers the current bundle, and opens System Settings.
+  Future<bool> resetAndOpenMacOsPermission(String checkId) async {
+    final ok = await _engine.resetAndOpenMacOsPermission(checkId);
+    unawaited(refreshReadiness());
+    return ok;
+  }
 
   /// Generates the transparent Windows Tier-2 `uiAccess="true"` setup script on disk.
   Future<String> generateWindowsElevatedSetupScript() =>
