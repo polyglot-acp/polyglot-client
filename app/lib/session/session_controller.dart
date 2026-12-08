@@ -19,6 +19,7 @@ import '../infra/polyglot_cu_mcp_server.dart';
 import '../infra/polyglot_db.dart';
 import '../infra/polyglot_local_api_server.dart';
 import '../infra/polyglot_plan_mcp_server.dart';
+import '../infra/process_output_decoder.dart';
 import '../infra/process_runner.dart';
 import '../services/shell_assistant_service.dart';
 import '../services/skills_registry.dart';
@@ -1821,8 +1822,8 @@ final class SessionController extends ChangeNotifier {
       // (`python3`, `node`, `cat`, `read`) exit cleanly instead of hanging.
       unawaited(proc.stdin.close().catchError((_) {}));
 
-      final outBuf = StringBuffer();
-      final errBuf = StringBuffer();
+      final outDecoder = IncrementalProcessOutputDecoder();
+      final errDecoder = IncrementalProcessOutputDecoder();
       Timer? streamFlushTimer;
 
       void flushLiveOutput() {
@@ -1834,8 +1835,8 @@ final class SessionController extends ChangeNotifier {
             _state.entries.map(
               (e) => e is LocalShellEntry && e.id == entryId
                   ? e.copyWith(
-                      stdout: outBuf.toString(),
-                      stderr: errBuf.toString(),
+                      stdout: outDecoder.snapshot(),
+                      stderr: errDecoder.snapshot(),
                     )
                   : e,
             ),
@@ -1853,34 +1854,30 @@ final class SessionController extends ChangeNotifier {
 
       final outDone = Completer<void>();
       final errDone = Completer<void>();
-      final outSub = proc.stdout
-          .transform(const Utf8Decoder(allowMalformed: true))
-          .listen(
-            (chunk) {
-              outBuf.write(chunk);
-              scheduleLiveFlush();
-            },
-            onDone: () {
-              if (!outDone.isCompleted) outDone.complete();
-            },
-            onError: (_) {
-              if (!outDone.isCompleted) outDone.complete();
-            },
-          );
-      final errSub = proc.stderr
-          .transform(const Utf8Decoder(allowMalformed: true))
-          .listen(
-            (chunk) {
-              errBuf.write(chunk);
-              scheduleLiveFlush();
-            },
-            onDone: () {
-              if (!errDone.isCompleted) errDone.complete();
-            },
-            onError: (_) {
-              if (!errDone.isCompleted) errDone.complete();
-            },
-          );
+      final outSub = proc.stdout.listen(
+        (chunk) {
+          outDecoder.add(chunk);
+          scheduleLiveFlush();
+        },
+        onDone: () {
+          if (!outDone.isCompleted) outDone.complete();
+        },
+        onError: (_) {
+          if (!outDone.isCompleted) outDone.complete();
+        },
+      );
+      final errSub = proc.stderr.listen(
+        (chunk) {
+          errDecoder.add(chunk);
+          scheduleLiveFlush();
+        },
+        onDone: () {
+          if (!errDone.isCompleted) errDone.complete();
+        },
+        onError: (_) {
+          if (!errDone.isCompleted) errDone.complete();
+        },
+      );
 
       try {
         exitCode = await proc.exitCode.timeout(
@@ -1915,8 +1912,8 @@ final class SessionController extends ChangeNotifier {
         await errSub.cancel();
       }
 
-      out = outBuf.toString();
-      err = errBuf.toString();
+      out = outDecoder.finish();
+      err = errDecoder.finish();
       if (timedOut) {
         final note = '[Timed out after ${timeout.inSeconds}s]';
         err = err.trim().isEmpty ? note : '${err.trimRight()}\n$note';

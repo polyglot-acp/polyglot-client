@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'process_output_decoder.dart';
+
 /// Output captured from a short-lived command invocation.
 final class CommandOutput {
   const CommandOutput({
@@ -275,12 +277,8 @@ final class IoProcessRunner implements ProcessRunner {
     // `node`, `cat`) receive EOF right away instead of hanging until timeout.
     unawaited(process.stdin.close().catchError((_) {}));
 
-    final stdoutFuture = process.stdout
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .join();
-    final stderrFuture = process.stderr
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .join();
+    final stdoutFuture = decodeProcessOutputStream(process.stdout);
+    final stderrFuture = decodeProcessOutputStream(process.stderr);
 
     Future<int> exitFuture = process.exitCode;
     if (timeout != null) {
