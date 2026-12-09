@@ -483,5 +483,36 @@ void main() {
       expect(engine.tabs.length, 1);
       expect(engine.activeTabId, openerTabId);
     });
+
+    test('preserves active HTTP(S) tab URL when subframe emits about:blank or blob URLs', () async {
+      final tmp = await Directory.systemTemp.createTemp('polyglot_cef_subframe_');
+      addTearDown(() async {
+        if (await tmp.exists()) await tmp.delete(recursive: true);
+      });
+      final runtime = _FakeCefRuntimeAdapter();
+      final engine = CefBrowserEngine(
+        userDataDir: p.join(tmp.path, 'cef_profile'),
+        runtimeAdapter: runtime,
+        supportedOverride: true,
+      );
+      addTearDown(engine.dispose);
+
+      await engine.ensureRunning();
+      const targetUrl = 'https://rmqnext.console.aliyun.com/cn-shanghai/instances/rmq-cn-example0001/dashboard';
+      await engine.navigate(targetUrl);
+      final tab = runtime.createdTabs.first;
+      tab.callbacks.onTitleChanged?.call('ApsaraMQ for RocketMQ');
+      expect(engine.currentUrl, targetUrl);
+
+      // Simulate a lazy hover/analytics iframe emitting about:blank or about:srcdoc.
+      tab.callbacks.onLoadStart?.call('about:blank');
+      expect(engine.currentUrl, targetUrl);
+      tab.callbacks.onLoadEnd?.call('about:srcdoc');
+      expect(engine.currentUrl, targetUrl);
+      tab.callbacks.onUrlChanged?.call('about:blank');
+      expect(engine.currentUrl, targetUrl);
+      tab.callbacks.onUrlChanged?.call('javascript:void(0)');
+      expect(engine.currentUrl, targetUrl);
+    });
   });
 }

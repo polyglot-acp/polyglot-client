@@ -789,13 +789,25 @@ final class CefBrowserEngine extends ChangeNotifier {
     _safeNotify();
   }
 
+  static bool _shouldPreserveExistingHttpUrl(
+    String currentUrl,
+    String incomingUrl,
+  ) {
+    if (!_isHttpUrl(currentUrl)) return false;
+    final trimmed = incomingUrl.trim();
+    if (trimmed.isEmpty) return true;
+    // Never downgrade a live HTTP(S) tab to a blank/subframe/error URL such as
+    // `about:blank`, `about:srcdoc`, `javascript:`, `blob:`, or `chrome-error://`,
+    // which would hide the viewport and snap back to the Start Page.
+    return !_isHttpUrl(trimmed);
+  }
+
   void _onTabUrlChanged(String id, String url) {
     if (_disposed) return;
     final idx = _entries.indexWhere((e) => e.id == id);
     if (idx < 0) return;
     final entry = _entries[idx];
-    // Preserve attempted http(s) URL when CEF renders chrome-error://chromewebdata/.
-    if (_isErrorPageUrl(url) && _isHttpUrl(entry.info.url)) {
+    if (_shouldPreserveExistingHttpUrl(entry.info.url, url)) {
       return;
     }
     final prevHttp = _lastSeenHttpUrlByTab[id];
@@ -822,7 +834,7 @@ final class CefBrowserEngine extends ChangeNotifier {
     if (idx < 0) return;
     final entry = _entries[idx];
     final nextUrl =
-        (_isErrorPageUrl(url) && _isHttpUrl(entry.info.url)) || url.isEmpty
+        _shouldPreserveExistingHttpUrl(entry.info.url, url) || url.trim().isEmpty
         ? entry.info.url
         : url;
     entry.info = entry.info.copyWith(url: nextUrl, isLoading: true);
@@ -838,7 +850,7 @@ final class CefBrowserEngine extends ChangeNotifier {
     if (idx < 0) return;
     final entry = _entries[idx];
     final nextUrl =
-        (_isErrorPageUrl(url) && _isHttpUrl(entry.info.url)) || url.isEmpty
+        _shouldPreserveExistingHttpUrl(entry.info.url, url) || url.trim().isEmpty
         ? entry.info.url
         : url;
     entry.info = entry.info.copyWith(url: nextUrl, isLoading: false);
@@ -1034,9 +1046,6 @@ final class CefBrowserEngine extends ChangeNotifier {
 
   static bool _isHttpUrl(String url) =>
       url.startsWith('http://') || url.startsWith('https://');
-
-  static bool _isErrorPageUrl(String url) =>
-      url.startsWith('chrome-error://') || url.startsWith('edge-error://');
 
   static String _fallbackTitle(String url) {
     if (url.isEmpty || url == 'about:blank') return 'New Tab';
