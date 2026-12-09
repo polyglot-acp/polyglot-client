@@ -242,7 +242,7 @@ final class BuiltInBrowserService extends ChangeNotifier
     _cefEngine =
         cefEngine ??
         CefBrowserEngine(
-          userDataDir: paths.browserProfileDirPath,
+          userDataDir: paths.cefBrowserProfileDirPath,
           preferredPort: settingsService.settings.builtInBrowserCdpPort,
           cdpBridge: _cdpBridge,
           proxyConfigProvider: currentProxyConfig,
@@ -1003,12 +1003,18 @@ final class BuiltInBrowserService extends ChangeNotifier
       (_activeWindow != null && !_activeWindow!.isClosed);
 
   bool _hasPersistedBuiltInProfile() {
-    try {
-      final dir = Directory(paths.browserProfileDirPath);
-      return dir.existsSync() && dir.listSync().isNotEmpty;
-    } catch (_) {
-      return false;
+    for (final profilePath in <String>[
+      paths.cefBrowserProfileDirPath,
+      paths.browserProfileDirPath,
+    ]) {
+      try {
+        final dir = Directory(profilePath);
+        if (dir.existsSync() && dir.listSync().isNotEmpty) {
+          return true;
+        }
+      } catch (_) {}
     }
+    return false;
   }
 
   /// Syncs cookies from the Built-in Browser (active window/engine, or by

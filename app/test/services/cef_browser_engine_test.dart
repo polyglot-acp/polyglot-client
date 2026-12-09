@@ -80,9 +80,13 @@ final class _FakeCefTabHandle implements CefTabHandle {
 }
 
 final class _FakeCefRuntimeAdapter implements CefRuntimeAdapter {
-  _FakeCefRuntimeAdapter({this.throwMissingPlugin = false});
+  _FakeCefRuntimeAdapter({
+    this.throwMissingPlugin = false,
+    this.initError,
+  });
 
   final bool throwMissingPlugin;
+  final Object? initError;
   int initCalls = 0;
   int? lastPort;
   String? lastRootCachePath;
@@ -106,6 +110,9 @@ final class _FakeCefRuntimeAdapter implements CefRuntimeAdapter {
     initCalls += 1;
     if (throwMissingPlugin) {
       throw MissingPluginException('No implementation found for webview_cef');
+    }
+    if (initError != null) {
+      throw initError!;
     }
     lastRootCachePath = rootCachePath;
     lastPort = remoteDebuggingPort;
@@ -301,5 +308,121 @@ void main() {
         expect(browserService.dockedCdpPort, cefEngine.cdpPort);
       },
     );
+
+    test('AppPaths isolates CEF profile directory from Chrome browser_profile', () {
+      const paths = AppPaths(appDataDir: '/tmp/polyglot-data');
+      expect(paths.cefBrowserProfileDirPath, p.join('/tmp/polyglot-data', 'cef_profile'));
+      expect(
+        paths.cefBrowserProfileDirPath,
+        isNot(equals(paths.browserProfileDirPath)),
+      );
+    });
+
+    test(
+      'removes stale POSIX SingletonLock from a dead process and keeps primary profile',
+      () async {
+        final tmp = await Directory.systemTemp.createTemp('polyglot_cef_stale_');
+        addTearDown(() async {
+          if (await tmp.exists()) await tmp.delete(recursive: true);
+        });
+        final profileDir = p.join(tmp.path, 'cef_profile');
+        await Directory(profileDir).create(recursive: true);
+        await Link(p.join(profileDir, 'SingletonLock')).create('test-host.local-999999');
+        await Link(p.join(profileDir, 'SingletonCookie')).create('12345');
+
+        final runtime = _FakeCefRuntimeAdapter();
+        final engine = CefBrowserEngine(
+          userDataDir: profileDir,
+          runtimeAdapter: runtime,
+          supportedOverride: true,
+          localHostnameOverride: 'test-host.local',
+          processAliveChecker: (_) async => false,
+        );
+        addTearDown(engine.dispose);
+
+        final endpoint = await engine.ensureRunning();
+        expect(endpoint, isNotNull);
+        expect(engine.isUsingIsolatedProfile, isFalse);
+        expect(engine.activeProfileDir, profileDir);
+        expect(runtime.lastRootCachePath, profileDir);
+        expect(
+          FileSystemEntity.typeSync(
+            p.join(profileDir, 'SingletonLock'),
+            followLinks: false,
+          ),
+          FileSystemEntityType.notFound,
+        );
+        expect(
+          FileSystemEntity.typeSync(
+            p.join(profileDir, 'SingletonCookie'),
+            followLinks: false,
+          ),
+          FileSystemEntityType.notFound,
+        );
+      },
+      skip: Platform.isWindows,
+    );
+
+    test(
+      'falls back to an isolated per-PID profile when a live process holds SingletonLock',
+      () async {
+        final tmp = await Directory.systemTemp.createTemp('polyglot_cef_live_');
+        addTearDown(() async {
+          if (await tmp.exists()) await tmp.delete(recursive: true);
+        });
+        final profileDir = p.join(tmp.path, 'cef_profile');
+        await Directory(profileDir).create(recursive: true);
+        final lockPath = p.join(profileDir, 'SingletonLock');
+        await Link(lockPath).create('test-host.local-424242');
+
+        final runtime = _FakeCefRuntimeAdapter();
+        final engine = CefBrowserEngine(
+          userDataDir: profileDir,
+          runtimeAdapter: runtime,
+          supportedOverride: true,
+          localHostnameOverride: 'test-host.local',
+          processAliveChecker: (targetPid) async => targetPid == 424242,
+        );
+        addTearDown(engine.dispose);
+
+        final endpoint = await engine.ensureRunning();
+        expect(endpoint, isNotNull);
+        expect(engine.isUsingIsolatedProfile, isTrue);
+        expect(engine.activeProfileDir, p.join(tmp.path, 'cef_profile_pid_$pid'));
+        expect(runtime.lastRootCachePath, engine.activeProfileDir);
+        // Live sibling's SingletonLock must stay untouched.
+        expect(
+          FileSystemEntity.typeSync(lockPath, followLinks: false),
+          FileSystemEntityType.link,
+        );
+      },
+      skip: Platform.isWindows,
+    );
+
+    test('surfaces PlatformException from CefInitialize cleanly without creating tabs', () async {
+      final tmp = await Directory.systemTemp.createTemp('polyglot_cef_err_');
+      addTearDown(() async {
+        if (await tmp.exists()) await tmp.delete(recursive: true);
+      });
+      final runtime = _FakeCefRuntimeAdapter(
+        initError: PlatformException(
+          code: 'cef_error',
+          message: 'CefInitialize failed (profile directory may be locked)',
+        ),
+      );
+      final engine = CefBrowserEngine(
+        userDataDir: p.join(tmp.path, 'cef_profile'),
+        runtimeAdapter: runtime,
+        supportedOverride: true,
+      );
+      addTearDown(engine.dispose);
+
+      final endpoint = await engine.ensureRunning();
+      expect(endpoint, isNull);
+      expect(engine.isRunning, isFalse);
+      expect(engine.isUnavailable, isTrue);
+      expect(engine.lastError, contains('CefInitialize failed'));
+      expect(runtime.createdTabs, isEmpty);
+    });
   });
 }

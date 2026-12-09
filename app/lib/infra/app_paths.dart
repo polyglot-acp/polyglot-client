@@ -31,8 +31,14 @@ final class AppPaths {
   String get scratchWorkspaceDirPath => p.join(appDataDir, 'scratch_workspace');
 
   /// Persistent user data directory for Polyglot's built-in desktop browser
-  /// (`WebView2` on Windows / cookies & cache on macOS).
+  /// (`WebView2` on Windows / managed Chromium fallback).
   String get browserProfileDirPath => p.join(appDataDir, 'browser_profile');
+
+  /// Dedicated persistent root cache directory for Polyglot's embedded CEF 149
+  /// runtime (`root_cache_path`), kept separate from [browserProfileDirPath] to
+  /// prevent `SingletonLock` contention and cross-major-version Chromium
+  /// profile conflicts.
+  String get cefBrowserProfileDirPath => p.join(appDataDir, 'cef_profile');
 
   /// Dedicated persistent user-data folder when launching Edge/Chrome with
   /// remote debugging (`--user-data-dir`) for consented CDP auth attachment.

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 import 'package:webview_cef/webview_cef.dart';
 
 import 'cdp_browser_bridge.dart';
@@ -176,6 +177,8 @@ final class CefBrowserEngine extends ChangeNotifier {
     this.onPageFinished,
     CefRuntimeAdapter? runtimeAdapter,
     this.supportedOverride,
+    this.processAliveChecker,
+    this.localHostnameOverride,
   }) : _runtime = runtimeAdapter ?? const DefaultCefRuntimeAdapter();
 
   final String userDataDir;
@@ -186,6 +189,8 @@ final class CefBrowserEngine extends ChangeNotifier {
   final VoidCallback? onPageFinished;
   final CefRuntimeAdapter _runtime;
   final bool? supportedOverride;
+  final Future<bool> Function(int pid)? processAliveChecker;
+  final String? localHostnameOverride;
 
   final List<_CefTabEntry> _entries = <_CefTabEntry>[];
   final Map<String, String> _lastSeenHttpUrlByTab = <String, String>{};
@@ -195,6 +200,8 @@ final class CefBrowserEngine extends ChangeNotifier {
   bool _initialized = false;
   bool _unavailable = false;
   bool _disposed = false;
+  bool _usingIsolatedProfile = false;
+  String? _activeProfileDir;
   String? _endpointUrl;
   int? _cdpPort;
   String? _lastError;
@@ -205,6 +212,8 @@ final class CefBrowserEngine extends ChangeNotifier {
       supportedOverride ?? (Platform.isMacOS || Platform.isWindows);
   bool get isUnavailable => _unavailable;
   bool get isRunning => _initialized && !_unavailable && _endpointUrl != null;
+  bool get isUsingIsolatedProfile => _usingIsolatedProfile;
+  String get activeProfileDir => _activeProfileDir ?? userDataDir;
   String? get endpointUrl => _endpointUrl;
   int? get cdpPort => _cdpPort;
   String? get lastError => _lastError;
@@ -302,7 +311,7 @@ final class CefBrowserEngine extends ChangeNotifier {
   Future<String?> _startInternal({required Duration timeout}) async {
     _lastError = null;
     try {
-      await Directory(userDataDir).create(recursive: true);
+      final resolvedProfileDir = await _prepareProfileDir();
       final port = await _pickFreeLoopbackPort(preferredPort);
       if (port == null) {
         _lastError = 'Could not reserve a local CDP port for embedded CEF.';
@@ -317,7 +326,7 @@ final class CefBrowserEngine extends ChangeNotifier {
 
       await _runtime
           .initialize(
-            rootCachePath: userDataDir,
+            rootCachePath: resolvedProfileDir,
             remoteDebuggingPort: port,
             proxyServer: proxy.proxyServer,
             proxyBypassList: proxy.proxyBypassList,
@@ -791,6 +800,116 @@ final class CefBrowserEngine extends ChangeNotifier {
   void _safeNotify() {
     if (!_disposed) {
       notifyListeners();
+    }
+  }
+
+  /// Prepares the CEF `root_cache_path` directory before calling `CefInitialize`.
+  ///
+  /// - Removes stale `SingletonLock`/`SingletonSocket`/`SingletonCookie` entries
+  ///   left behind by a dead local process (e.g. after a hard kill or crash).
+  /// - If another live process currently holds the profile lock (for example,
+  ///   a second Polyglot instance running concurrently), leaves the existing
+  ///   process untouched and falls back to an isolated per-PID profile folder
+  ///   so CEF still boots cleanly without failing with exit code 21.
+  Future<String> _prepareProfileDir() async {
+    await Directory(userDataDir).create(recursive: true);
+    _usingIsolatedProfile = false;
+
+    if (Platform.isWindows) {
+      final lockFile = File(p.join(userDataDir, 'lockfile'));
+      if (lockFile.existsSync()) {
+        try {
+          final raf = lockFile.openSync(mode: FileMode.append);
+          raf.closeSync();
+        } on FileSystemException {
+          final fallback = await _createIsolatedProfileDir();
+          _activeProfileDir = fallback;
+          return fallback;
+        }
+      }
+      _activeProfileDir = userDataDir;
+      return userDataDir;
+    }
+
+    final lockPath = p.join(userDataDir, 'SingletonLock');
+    if (FileSystemEntity.typeSync(lockPath, followLinks: false) ==
+        FileSystemEntityType.link) {
+      try {
+        final target = Link(lockPath).targetSync();
+        final dash = target.lastIndexOf('-');
+        if (dash > 0 && dash < target.length - 1) {
+          final lockHost = target.substring(0, dash);
+          final lockPid = int.tryParse(target.substring(dash + 1));
+          final localHost = localHostnameOverride ?? Platform.localHostname;
+          if (lockPid != null && _hostMatchesLocal(lockHost, localHost)) {
+            if (lockPid != pid && await _isProcessAlive(lockPid)) {
+              final fallback = await _createIsolatedProfileDir();
+              _activeProfileDir = fallback;
+              return fallback;
+            }
+            _removeStaleSingletonEntries(userDataDir);
+          }
+        }
+      } catch (_) {}
+    }
+
+    _activeProfileDir = userDataDir;
+    return userDataDir;
+  }
+
+  Future<String> _createIsolatedProfileDir() async {
+    _usingIsolatedProfile = true;
+    final dirPath = p.join(
+      p.dirname(userDataDir),
+      '${p.basename(userDataDir)}_pid_$pid',
+    );
+    await Directory(dirPath).create(recursive: true);
+    return dirPath;
+  }
+
+  static void _removeStaleSingletonEntries(String dirPath) {
+    for (final name in const <String>[
+      'SingletonLock',
+      'SingletonSocket',
+      'SingletonCookie',
+    ]) {
+      final entryPath = p.join(dirPath, name);
+      final type = FileSystemEntity.typeSync(entryPath, followLinks: false);
+      if (type == FileSystemEntityType.notFound) continue;
+      try {
+        if (type == FileSystemEntityType.link) {
+          Link(entryPath).deleteSync();
+        } else if (type == FileSystemEntityType.file) {
+          File(entryPath).deleteSync();
+        }
+      } catch (_) {}
+    }
+  }
+
+  static bool _hostMatchesLocal(String lockHost, String localHost) {
+    String norm(String h) {
+      final lower = h.trim().toLowerCase();
+      return lower.endsWith('.local')
+          ? lower.substring(0, lower.length - '.local'.length)
+          : lower;
+    }
+
+    return norm(lockHost) == norm(localHost);
+  }
+
+  Future<bool> _isProcessAlive(int targetPid) async {
+    if (targetPid <= 0) return false;
+    final checker = processAliveChecker;
+    if (checker != null) {
+      return checker(targetPid);
+    }
+    try {
+      final res = await Process.run('kill', <String>['-0', '$targetPid']);
+      if (res.exitCode == 0) return true;
+      final stderrText = '${res.stderr}'.toLowerCase();
+      return stderrText.contains('operation not permitted');
+    } catch (_) {
+      return false;
     }
   }
 
