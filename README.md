@@ -3,7 +3,7 @@
 A native, cross-platform desktop client for **ACP (Agent Client Protocol)** coding agents. Built in Flutter with a pure-Dart ACP protocol layer, WAL-mode SQLite persistence, and a calm Aerospace Flight-Manual UI.
 
 > **Status:** `v1.0.0-rc.6` (**M4 Personal v1.0** release candidate — `M4-A` through `M4-K` plus Projects folders, Local Control REST+MCP API, and macOS polish complete).
-> See [docs/ROADMAP.md](docs/ROADMAP.md), [docs/plans/m4-roadmap-map.md](docs/plans/m4-roadmap-map.md), [docs/plans/m4-jk-hardening-and-followups.md](docs/plans/m4-jk-hardening-and-followups.md), and [CHANGELOG.md](CHANGELOG.md).
+> See [docs/ROADMAP.md](docs/ROADMAP.md), [docs/architecture.md](docs/architecture.md), and [CHANGELOG.md](CHANGELOG.md).
 
 ## Highlights (`v1.0.0-rc.6`)
 
@@ -27,9 +27,9 @@ A native, cross-platform desktop client for **ACP (Agent Client Protocol)** codi
 polyglot/
 ├── packages/acp/     # Pure-Dart ACP JSON-RPC 2.0 transport & protocol models
 ├── app/              # Flutter desktop app (Windows / macOS / Linux, package: polyglot)
-├── docs/             # Architecture, UI spec, roadmap, ADRs, and milestone plans
-├── pet_runtime/      # Minimal Godot 4 scaffold for M5 optional pet runtime
-└── plugins/          # Future M5 data-only plugin bundles
+├── docs/             # Architecture, UI spec, roadmap, and ADRs
+├── pet_runtime/      # Godot 4.7 transparent 3D desktop pet runtime (M5)
+└── scripts/          # Platform setup helper scripts
 ```
 
 ## Toolchain & Prerequisites

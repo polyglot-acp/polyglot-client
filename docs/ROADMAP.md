@@ -12,7 +12,7 @@ UI decisions live in [UI_SPEC.md](UI_SPEC.md). Detailed M4 breakdown lives in [p
 | Agents | Built-in presets: **Antigravity (`agy acp`)** and **Codex (`@agentclientprotocol/codex-acp`)**, plus **Custom ACP** for any other ACP CLI (e.g. Gemini CLI). |
 | File writes | Agents write with their own tools; Polyglot shows tool calls, diffs, and permission prompts. Polyglot does not advertise ACP `fs/*` or `terminal/*` client capabilities. |
 | CI / builds | GitHub Actions on Windows + macOS (`ci.yml` for PRs/pushes; `release.yml` produces Windows `.zip` and ad-hoc-signed macOS `.dmg` artifacts on `v*` tags). |
-| Tracking | This file (checkboxes) + milestone plans under `docs/plans/`. |
+| Tracking | This file (checkboxes) + architecture ADRs under `docs/adr/`. |
 | UI | Progressive exposure: Linear/Raycast first sight, Zed depth, playful fail-open garnish later. See [UI_SPEC.md](UI_SPEC.md). |
 | Architecture | Layered (see [architecture.md](architecture.md)); plain Flutter state; pure-Dart `packages/acp`; WAL SQLite (`polyglot.db`). |
 | Remote control | M1 spike completed (`agy acp` does not live-sync remote-control). M6: Polyglot-native remote PWA for all agents. |
