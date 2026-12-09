@@ -69,6 +69,10 @@ var _idle_anim: String = ""
 var _pending_loop_anim: String = ""
 var _ambient_timer: float = 18.0
 var _playing_ambient: bool = false
+var _state_switch_cooldown: float = 0.0
+var _deferred_agent_state: String = ""
+var _deferred_state_detail: String = ""
+var _deferred_state_timer: float = 0.0
 var _rng := RandomNumberGenerator.new()
 
 
@@ -620,6 +624,7 @@ func _on_state_menu_id(idx: int) -> void:
 func _on_hud_anchor_menu_id(idx: int) -> void:
 	if _status_hud != null and idx >= 0 and idx < PetStatusHud.VALID_ANCHORS.size():
 		_status_hud.apply_config_patch({"anchor": PetStatusHud.VALID_ANCHORS[idx]})
+		_sync_state_bubble_visibility()
 		_rebuild_menu_items()
 		_win_ctrl.notify_activity()
 
@@ -681,9 +686,45 @@ func _on_zone_reacted(_zone_id: String, _reaction_name: String, bubble_id: Strin
 		_bubbles.show_transient_bubble(bubble_id, duration_sec)
 
 
-func _on_agent_state(state_name: String, _detail: String) -> void:
+func _sync_state_bubble_visibility() -> void:
+	if _bubbles == null:
+		return
+	if _status_hud != null and _status_hud.replaces_state_bubbles():
+		_bubbles.set_state_bubble("")
+	else:
+		var st_cfg: Dictionary = _resolve_state_config(_agent_state)
+		_bubbles.set_state_bubble(String(st_cfg.get("bubble", "")))
+
+
+func _on_agent_state(state_name: String, detail: String) -> void:
 	var low := state_name.to_lower()
+	if low == "":
+		return
+	var urgent: bool = (
+		low == "needs_permission"
+		or low == "error"
+		or low == "done"
+		or detail == "manual_preview"
+		or detail == "keyboard_cycle"
+	)
+	# Coalesce rapid non-urgent state flickers (e.g. thinking <-> working <-> talking)
+	# so body animation and spring cloth/hair physics never jitter.
+	if not urgent and _state_switch_cooldown > 0.86 and low != _agent_state:
+		_deferred_agent_state = low
+		_deferred_state_detail = detail
+		_deferred_state_timer = 0.22
+		return
+	_deferred_agent_state = ""
+	_deferred_state_timer = 0.0
+	_apply_agent_state_now(low)
+
+
+func _apply_agent_state_now(low: String) -> void:
+	var prev_state := _agent_state
+	var from_resting: bool = (prev_state == "idle" or prev_state == "sleep" or prev_state == "")
+	var rapid_switch: bool = (_state_switch_cooldown > 0.0)
 	_agent_state = low
+	_state_switch_cooldown = 1.10
 	_playing_ambient = false
 	_pending_loop_anim = ""
 	_ambient_timer = _rng.randf_range(16.0, 26.0)
@@ -694,19 +735,36 @@ func _on_agent_state(state_name: String, _detail: String) -> void:
 	var loop_clip: String = String(st_cfg.get("loop", ""))
 	var bubble_id: String = String(st_cfg.get("bubble", ""))
 
-	# Sequence enter (once) -> loop (seamless loop) for natural daily body motion!
-	if enter_clip != "" and _pet != null and _pet.anim_player != null and _pet.anim_player.has_animation(enter_clip):
+	var cur_anim: String = ""
+	if _pet != null and _pet.anim_player != null:
+		cur_anim = String(_pet.anim_player.current_animation)
+
+	# Play enter->loop only when transitioning out of idle/sleep (where frame 0 of
+	# story_*_start naturally matches standing idle). Direct active->active switches
+	# cross-fade straight into the target loop so the character never snaps back to idle.
+	if (
+		from_resting
+		and not rapid_switch
+		and enter_clip != ""
+		and _pet != null
+		and _pet.anim_player != null
+		and _pet.anim_player.has_animation(enter_clip)
+	):
 		_pending_loop_anim = loop_clip if loop_clip != "" else _idle_anim
-		_play_animation(enter_clip, false, 0.22)
+		_play_animation(enter_clip, false, 0.24)
 	elif loop_clip != "" and _pet != null and _pet.anim_player != null and _pet.anim_player.has_animation(loop_clip):
-		_play_animation(loop_clip, true, 0.24)
-	elif _idle_anim != "":
-		_play_animation(_idle_anim, true, 0.24)
+		if cur_anim != loop_clip:
+			_play_animation(loop_clip, true, 0.34)
+	elif _idle_anim != "" and cur_anim != _idle_anim:
+		_play_animation(_idle_anim, true, 0.34)
 
 	_expr.set_agent_state(low, st_cfg)
 	_interact.set_agent_state(low, st_cfg)
 	if _bubbles != null:
-		_bubbles.set_state_bubble(bubble_id)
+		if _status_hud != null and _status_hud.replaces_state_bubbles():
+			_bubbles.set_state_bubble("")
+		else:
+			_bubbles.set_state_bubble(bubble_id)
 	if _pet != null and _pet.is_sample_fox and _pet.root is PetSampleFox:
 		(_pet.root as PetSampleFox).set_agent_state(low)
 	_rebuild_menu_items()
@@ -735,6 +793,7 @@ func _on_config_patch(patch: Dictionary) -> void:
 		_bubbles.set_enabled(bool(patch["bubbles"]))
 	if patch.has("status_hud") and _status_hud != null and patch["status_hud"] is Dictionary:
 		_status_hud.apply_config_patch(patch["status_hud"] as Dictionary)
+		_sync_state_bubble_visibility()
 	_rebuild_menu_items()
 
 
@@ -805,6 +864,16 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _process(delta: float) -> void:
 	_breeze_t += delta
+	if _state_switch_cooldown > 0.0:
+		_state_switch_cooldown = maxf(0.0, _state_switch_cooldown - delta)
+	if _deferred_state_timer > 0.0:
+		_deferred_state_timer -= delta
+		if _deferred_state_timer <= 0.0 and _deferred_agent_state != "":
+			var next_st := _deferred_agent_state
+			_deferred_agent_state = ""
+			_deferred_state_detail = ""
+			if next_st != _agent_state:
+				_apply_agent_state_now(next_st)
 	_update_camera_framing(false, delta)
 
 	var cur_anim_name := ""

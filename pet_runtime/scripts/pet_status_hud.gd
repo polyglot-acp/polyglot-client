@@ -44,6 +44,7 @@ var _hud_cfg: Dictionary = {
 	"bone": "Head",
 	"offset_px": [0.0, 0.0],
 	"hide_when_idle": true,
+	"replace_state_bubbles": false,
 	"max_width": 232.0,
 	"script": "",
 	"bg_texture": "",
@@ -164,6 +165,7 @@ func setup(
 		"bone": "Head",
 		"offset_px": [0.0, 0.0],
 		"hide_when_idle": true,
+		"replace_state_bubbles": false,
 		"max_width": 232.0,
 		"script": "",
 		"bg_texture": "",
@@ -190,6 +192,15 @@ func get_hud_config() -> Dictionary:
 
 func get_anchor() -> String:
 	return String(_hud_cfg.get("anchor", "head_left"))
+
+
+func replaces_state_bubbles() -> bool:
+	return (
+		bool(_hud_cfg.get("enabled", true))
+		and get_anchor() != "hidden"
+		and _custom_node != null
+		and bool(_hud_cfg.get("replace_state_bubbles", false))
+	)
 
 
 func apply_config_patch(patch: Dictionary) -> void:
@@ -231,7 +242,7 @@ func get_interactive_rects() -> Array:
 
 
 func _merge_hud_config(patch: Dictionary) -> void:
-	for k in ["enabled", "hide_when_idle"]:
+	for k in ["enabled", "hide_when_idle", "replace_state_bubbles"]:
 		if patch.has(k):
 			_hud_cfg[k] = bool(patch[k])
 	for k in ["anchor", "bone", "script", "bg_texture", "style"]:
