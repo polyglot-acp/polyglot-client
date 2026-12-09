@@ -64,12 +64,26 @@ jobs:
           restore-keys: |
             native-hooks-${{ runner.os }}-windows-
             native-hooks-${{ runner.os }}-
-      - name: Build Windows Release
+      - name: Get Flutter dependencies & resolve CEF cache path
+        id: cef-cache-win
         working-directory: app
         shell: pwsh
         run: |
           flutter pub get
-          flutter build windows --release
+          $cefDir = python -c "import json, os; data = json.load(open('.flutter-plugins-dependencies', encoding='utf-8')); print(next((os.path.normpath(os.path.join(p['path'], 'third', 'cef')) for p in data.get('plugins', {}).get('windows', []) if p.get('name') == 'webview_cef'), ''))"
+          "path=$cefDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Cache CEF 149 runtime (Windows)
+        if: steps.cef-cache-win.outputs.path != ''
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.cef-cache-win.outputs.path }}
+          key: cef-v1-${{ runner.os }}-windows-release-${{ hashFiles('app/pubspec.lock') }}
+          restore-keys: |
+            cef-v1-${{ runner.os }}-windows-release-
+      - name: Build Windows Release
+        working-directory: app
+        shell: pwsh
+        run: flutter build windows --release
       - name: Zip Windows Release & checksum
         shell: pwsh
         env:
@@ -109,14 +123,42 @@ jobs:
           path: |
             app/macos/Pods
             ~/Library/Caches/CocoaPods
-          key: pods-${{ runner.os }}-${{ hashFiles('app/macos/Podfile.lock', 'app/pubspec.lock') }}
+          key: pods-${{ runner.os }}-release-${{ hashFiles('app/macos/Podfile.lock', 'app/pubspec.lock') }}
           restore-keys: |
-            pods-${{ runner.os }}-
-      - name: Build macOS Release
+            pods-${{ runner.os }}-release-
+      - name: Get Flutter dependencies & resolve CEF cache path
+        id: cef-cache-mac
         working-directory: app
         shell: bash
         run: |
           flutter pub get
+          CEF_DIR="$(python3 -c '
+          import json, os
+          data = json.load(open(".flutter-plugins-dependencies", encoding="utf-8"))
+          for p in data.get("plugins", {}).get("macos", []):
+              if p.get("name") == "webview_cef":
+                  print(os.path.normpath(os.path.join(p["path"], "macos", "third", "cef")))
+                  break
+          ')"
+          echo "path=${CEF_DIR}" >> "$GITHUB_OUTPUT"
+      - name: Cache CEF 149 runtime & Release wrapper (macOS)
+        if: steps.cef-cache-mac.outputs.path != ''
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.cef-cache-mac.outputs.path }}
+          key: cef-v1-${{ runner.os }}-macos-release-${{ hashFiles('app/pubspec.lock') }}
+          restore-keys: |
+            cef-v1-${{ runner.os }}-macos-release-
+      - name: Build macOS Release
+        working-directory: app
+        shell: bash
+        env:
+          CEF_WRAPPER_BUILD_TYPE: Release
+        run: |
+          # Force Flutter to run `pod install` so webview_cef's prepare_command
+          # always verifies or builds the Release libcef_dll_wrapper even when
+          # app/macos/Pods is restored from cache while third/cef is cold.
+          rm -f macos/Pods/Manifest.lock
           flutter build macos --release
       - name: Ad-hoc sign & create DMG
         shell: bash
@@ -130,6 +172,15 @@ jobs:
             echo "No .app bundle found" >&2
             exit 1
           fi
+          CEF_FW="$APP_BUNDLE/Contents/Frameworks/Chromium Embedded Framework.framework"
+          if [ -d "$CEF_FW" ]; then
+            codesign --force --deep --sign - "$CEF_FW"
+          fi
+          for helper in "$APP_BUNDLE/Contents/Frameworks/"*"Helper"*.app; do
+            if [ -d "$helper" ]; then
+              codesign --force --deep --sign - "$helper"
+            fi
+          done
           codesign --force --deep --sign - "$APP_BUNDLE"
           cp -R "$APP_BUNDLE" dmg_stage/
           ln -s /Applications dmg_stage/Applications

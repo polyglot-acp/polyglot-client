@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import '../infra/app_paths.dart';
 import '../infra/cdp_browser_bridge.dart';
+import '../infra/cef_browser_engine.dart';
 import '../infra/chromium_profile_importer.dart';
 import '../infra/http_client_factory.dart';
 import '../infra/managed_cdp_browser.dart';
@@ -211,11 +212,22 @@ final class BuiltInBrowserService extends ChangeNotifier
     CdpBrowserBridge? cdpBridge,
     ProcessRunner? processRunner,
     ManagedCdpBrowserEngine? cdpEngine,
+    CefBrowserEngine? cefEngine,
     this.httpFetcher,
   }) : _backend = backend ?? const DesktopWebviewWindowBackend(),
        _importer = profileImporter ?? ChromiumProfileImporter(),
        _cdpBridge = cdpBridge ?? const CdpBrowserBridge(),
        _processRunner = processRunner ?? const IoProcessRunner() {
+    BrowserProxyConfig currentProxyConfig() {
+      final s = settingsService.settings;
+      return BrowserProxyConfig(
+        enabled: s.proxyEnabled,
+        proxyUrl: s.proxyUrl,
+        applyToBuiltInBrowser: s.proxyApplyToBuiltInBrowser,
+        bypassDomains: s.builtInBrowserProxyBypassDomains,
+      );
+    }
+
     _cdpEngine =
         cdpEngine ??
         ManagedCdpBrowserEngine(
@@ -223,22 +235,26 @@ final class BuiltInBrowserService extends ChangeNotifier
           preferredPort: settingsService.settings.builtInBrowserCdpPort,
           importer: _importer,
           cdpBridge: _cdpBridge,
-          proxyConfigProvider: () {
-            final s = settingsService.settings;
-            return BrowserProxyConfig(
-              enabled: s.proxyEnabled,
-              proxyUrl: s.proxyUrl,
-              applyToBuiltInBrowser: s.proxyApplyToBuiltInBrowser,
-              bypassDomains: s.builtInBrowserProxyBypassDomains,
-            );
-          },
+          proxyConfigProvider: currentProxyConfig,
           onLiveNavigation: (_) => revealDockedBrowser(),
           onPageFinished: () => scheduleAutoCookieSync(),
         );
-    _cdpEngine.addListener(_onCdpEngineChanged);
+    _cefEngine =
+        cefEngine ??
+        CefBrowserEngine(
+          userDataDir: paths.browserProfileDirPath,
+          preferredPort: settingsService.settings.builtInBrowserCdpPort,
+          cdpBridge: _cdpBridge,
+          proxyConfigProvider: currentProxyConfig,
+          onLiveNavigation: (_) => revealDockedBrowser(),
+          onPageFinished: () => scheduleAutoCookieSync(),
+        );
+    _cdpEngine.addListener(_onEngineChanged);
+    _cefEngine.addListener(_onEngineChanged);
   }
 
   late final ManagedCdpBrowserEngine _cdpEngine;
+  late final CefBrowserEngine _cefEngine;
   final SettingsService settingsService;
   final AppPaths paths;
   final BuiltInBrowserBackend _backend;
@@ -251,13 +267,28 @@ final class BuiltInBrowserService extends ChangeNotifier
   )?
   httpFetcher;
 
-  void _onCdpEngineChanged() {
+  void _onEngineChanged() {
     if (!_disposed) notifyListeners();
   }
 
-  /// Unified cross-platform multi-tab Chromium CDP browser engine powering the
-  /// docked side-panel viewport and third-party Browser Use MCP servers.
+  /// Headless Chrome / External CDP browser engine (used for External Chrome/Edge
+  /// CDP attach mode, Linux, and automatic fallback when embedded CEF is unavailable).
   ManagedCdpBrowserEngine get cdpEngine => _cdpEngine;
+
+  /// Native 120Hz GPU zero-copy embedded Chromium (CEF 149) engine for macOS & Windows.
+  CefBrowserEngine get cefEngine => _cefEngine;
+
+  /// Whether the embedded 120Hz CEF engine should be preferred for the docked
+  /// browser (disabled when External Chrome/Edge CDP attach mode is enabled).
+  bool get shouldPreferEmbeddedCef =>
+      !settingsService.settings.cdpAttachEnabled &&
+      _cefEngine.isSupported &&
+      !_cefEngine.isUnavailable &&
+      !_cdpEngine.isRunning;
+
+  /// Whether the active docked browser session is currently backed by CEF.
+  bool get isUsingEmbeddedCef =>
+      _cefEngine.isRunning && !settingsService.settings.cdpAttachEnabled;
 
   BuiltInBrowserWindowHandle? _activeWindow;
   DockedBrowserController? _dockedController;
@@ -284,24 +315,33 @@ final class BuiltInBrowserService extends ChangeNotifier
   bool _hydratedFromPersistedProfile = false;
   Future<bool>? _profileCookieHydrationFuture;
 
-  bool get isDockedAttached => _dockedController != null || _cdpEngine.isRunning;
+  bool get isDockedAttached =>
+      _dockedController != null || _cefEngine.isRunning || _cdpEngine.isRunning;
   bool get hasDockedHost => _onRequestDockedOpen != null;
   bool get isWindowOpen => _activeWindow != null && !_activeWindow!.isClosed;
   bool get isAnyBrowserOpen =>
-      isDockedAttached || _cdpEngine.isRunning || isWindowOpen;
+      isDockedAttached ||
+      _cefEngine.isRunning ||
+      _cdpEngine.isRunning ||
+      isWindowOpen;
   String? get activeUrl =>
       _dockedController?.currentUrl ??
+      (isUsingEmbeddedCef ? _cefEngine.currentUrl : null) ??
       _cdpEngine.currentUrl ??
       _activeWindow?.currentUrl ??
       _pendingDockedUrl;
   String? get activeTitle =>
       _dockedController?.currentTitle ??
+      (isUsingEmbeddedCef ? _cefEngine.currentTitle : null) ??
       _cdpEngine.currentTitle ??
       _activeWindow?.currentTitle;
   String? get pendingDockedUrl => _pendingDockedUrl;
   int? get dockedCdpPort =>
-      _dockedController?.cdpDebugPort ?? _cdpEngine.cdpPort;
-  List<BrowserTabInfo> get openTabs => _cdpEngine.tabs;
+      _dockedController?.cdpDebugPort ??
+      (isUsingEmbeddedCef ? _cefEngine.cdpPort : null) ??
+      _cdpEngine.cdpPort;
+  List<BrowserTabInfo> get openTabs =>
+      isUsingEmbeddedCef ? _cefEngine.tabs : _cdpEngine.tabs;
   bool get isWebviewAvailable => _isWebviewAvailable;
   bool get hasCheckedAvailability => _hasCheckedAvailability;
   bool get hasCheckedNpx => _hasCheckedNpx;
@@ -355,6 +395,14 @@ final class BuiltInBrowserService extends ChangeNotifier
       );
       if (probe.connected && probe.pages.isNotEmpty) {
         return endpoint;
+      }
+    }
+
+    if (!settings.cdpAttachEnabled &&
+        (_cefEngine.isRunning || shouldPreferEmbeddedCef)) {
+      final cefEndpoint = await _cefEngine.ensureRunning(timeout: timeout);
+      if (cefEndpoint != null) {
+        return cefEndpoint;
       }
     }
 
@@ -509,7 +557,9 @@ final class BuiltInBrowserService extends ChangeNotifier
     _disposed = true;
     _autoCookieSyncTimer?.cancel();
     _autoCookieSyncTimer = null;
-    _cdpEngine.removeListener(_onCdpEngineChanged);
+    _cdpEngine.removeListener(_onEngineChanged);
+    _cefEngine.removeListener(_onEngineChanged);
+    _cefEngine.dispose();
     _cdpEngine.dispose();
     super.dispose();
   }
@@ -637,6 +687,7 @@ final class BuiltInBrowserService extends ChangeNotifier
     if (!popOut &&
         (_dockedController != null ||
             _onRequestDockedOpen != null ||
+            _cefEngine.isRunning ||
             _cdpEngine.isRunning)) {
       _pendingDockedUrl = uri.toString();
       _onRequestDockedOpen?.call(uri.toString());
@@ -657,7 +708,23 @@ final class BuiltInBrowserService extends ChangeNotifier
         return true;
       }
 
-      // Drive the unified cross-platform ManagedCdpBrowserEngine directly.
+      // Prefer the embedded 120Hz CEF engine on macOS/Windows unless External
+      // Chrome/Edge CDP attach mode is active or CEF fell back.
+      if (!settingsService.settings.cdpAttachEnabled &&
+          (_cefEngine.isRunning || shouldPreferEmbeddedCef)) {
+        final cefEndpoint = await _cefEngine.ensureRunning();
+        if (cefEndpoint != null) {
+          final ok = await _cefEngine.navigate(uri.toString());
+          _pendingDockedUrl = null;
+          if (ok) {
+            scheduleAutoCookieSync();
+            notifyListeners();
+            return true;
+          }
+        }
+      }
+
+      // Drive the ManagedCdpBrowserEngine fallback / external CDP engine.
       final external = settingsService.settings.cdpAttachEnabled
           ? settingsService.settings.cdpEndpointUrl
           : null;
@@ -750,6 +817,11 @@ final class BuiltInBrowserService extends ChangeNotifier
         merged.addAll(await docked.getAllCookies());
       } catch (_) {}
     }
+    if (_cefEngine.isRunning) {
+      try {
+        merged.addAll(await _cefEngine.getAllCookies());
+      } catch (_) {}
+    }
     if (_cdpEngine.isRunning) {
       try {
         merged.addAll(await _cdpEngine.getAllCookies());
@@ -795,6 +867,11 @@ final class BuiltInBrowserService extends ChangeNotifier
     if (docked != null) {
       try {
         await docked.clearAllCookies();
+      } catch (_) {}
+    }
+    if (_cefEngine.isRunning) {
+      try {
+        await _cefEngine.clearAllCookies();
       } catch (_) {}
     }
     if (_cdpEngine.isRunning) {
@@ -921,6 +998,7 @@ final class BuiltInBrowserService extends ChangeNotifier
 
   bool _hasActiveBuiltInBrowserInstance() =>
       _dockedController != null ||
+      _cefEngine.isRunning ||
       _cdpEngine.isRunning ||
       (_activeWindow != null && !_activeWindow!.isClosed);
 
@@ -944,6 +1022,11 @@ final class BuiltInBrowserService extends ChangeNotifier
     if (docked != null) {
       try {
         merged.addAll(await docked.getAllCookies());
+      } catch (_) {}
+    }
+    if (_cefEngine.isRunning) {
+      try {
+        merged.addAll(await _cefEngine.getAllCookies());
       } catch (_) {}
     }
     if (_cdpEngine.isRunning) {
@@ -1319,6 +1402,9 @@ final class BuiltInBrowserService extends ChangeNotifier
     if (docked != null) {
       return docked.evaluateJavaScript(script);
     }
+    if (isUsingEmbeddedCef) {
+      return _cefEngine.evaluateJavaScript(script);
+    }
     if (_cdpEngine.isRunning) {
       return _cdpEngine.evaluateJavaScript(script);
     }
@@ -1360,8 +1446,9 @@ final class BuiltInBrowserService extends ChangeNotifier
     'activeUrl': activeUrl,
     'activeTitle': activeTitle,
     'dockedCdpPort': dockedCdpPort,
-    'tabCount': _cdpEngine.tabs.length,
-    'tabs': _cdpEngine.tabs.map((t) => t.toJson()).toList(growable: false),
+    'engineKind': isUsingEmbeddedCef ? 'cef' : 'cdp',
+    'tabCount': openTabs.length,
+    'tabs': openTabs.map((t) => t.toJson()).toList(growable: false),
     'browserMcpProvider': settingsService.settings.browserMcpProvider.wireValue,
     'authenticatedDomains': authenticatedDomains,
     'cdpAttachEnabled': settingsService.settings.cdpAttachEnabled,
@@ -1665,6 +1752,15 @@ final class BuiltInBrowserService extends ChangeNotifier
           default:
             await docked.reload();
         }
+      } else if (isUsingEmbeddedCef) {
+        switch (act) {
+          case 'back':
+            await _cefEngine.goBack();
+          case 'forward':
+            await _cefEngine.goForward();
+          default:
+            await _cefEngine.reload();
+        }
       } else if (_cdpEngine.isRunning) {
         switch (act) {
           case 'back':
@@ -1699,6 +1795,10 @@ final class BuiltInBrowserService extends ChangeNotifier
         bytes = await docked.takeScreenshot();
         shotUrl = docked.currentUrl;
         shotTitle = docked.currentTitle;
+      } else if (isUsingEmbeddedCef) {
+        bytes = await _cefEngine.takeScreenshot();
+        shotUrl = _cefEngine.currentUrl;
+        shotTitle = _cefEngine.currentTitle;
       } else if (_cdpEngine.isRunning) {
         bytes = await _cdpEngine.takeScreenshot();
         shotUrl = _cdpEngine.currentUrl;
@@ -1741,7 +1841,7 @@ final class BuiltInBrowserService extends ChangeNotifier
   }) async {
     final act = action.trim().toLowerCase();
     final docked = _dockedController;
-    if (docked != null && !_cdpEngine.isRunning) {
+    if (docked != null && !_cefEngine.isRunning && !_cdpEngine.isRunning) {
       // Single-tab fake controller fallback used in unit tests.
       final fakeTab = <String, Object?>{
         'id': 'docked-0',
@@ -1761,7 +1861,7 @@ final class BuiltInBrowserService extends ChangeNotifier
       };
     }
 
-    if (!_cdpEngine.isRunning) {
+    if (!_cefEngine.isRunning && !_cdpEngine.isRunning) {
       if (act == 'list') {
         return const <String, Object?>{
           'ok': true,
@@ -1770,19 +1870,105 @@ final class BuiltInBrowserService extends ChangeNotifier
           'activeTabId': null,
         };
       }
-      final external = settingsService.settings.cdpAttachEnabled
-          ? settingsService.settings.cdpEndpointUrl
-          : null;
-      final endpoint = await _cdpEngine.ensureRunning(
-        externalEndpointUrl: external,
-      );
+      final endpoint = await ensureDockedCdpReady();
       if (endpoint == null) {
         return <String, Object?>{
           'ok': false,
           'error':
               _cdpEngine.lastError ??
+              _cefEngine.lastError ??
               'Side-panel browser engine could not start.',
         };
+      }
+    }
+
+    if (isUsingEmbeddedCef) {
+      switch (act) {
+        case 'list':
+          return <String, Object?>{
+            'ok': true,
+            'action': 'list',
+            'activeTabId': _cefEngine.activeTabId,
+            'tabs': _cefEngine.tabs.map((t) => t.toJson()).toList(growable: false),
+          };
+        case 'new':
+          final targetUrl = (url != null && url.isNotEmpty) ? url : 'about:blank';
+          if (targetUrl != 'about:blank') {
+            final parsed = Uri.tryParse(targetUrl);
+            if (parsed == null ||
+                (parsed.scheme != 'http' && parsed.scheme != 'https')) {
+              return const <String, Object?>{
+                'ok': false,
+                'error': 'Only http and https URLs are supported.',
+              };
+            }
+            if (isDomainBlocked(parsed)) {
+              return <String, Object?>{
+                'ok': false,
+                'error': 'Blocked domain: ${parsed.host}',
+              };
+            }
+          }
+          final created = await _cefEngine.newTab(url: targetUrl);
+          if (targetUrl != 'about:blank') {
+            revealDockedBrowser();
+          }
+          return <String, Object?>{
+            'ok': created != null,
+            'action': 'new',
+            'activeTabId': _cefEngine.activeTabId,
+            if (created != null) 'tab': created.toJson(),
+            'tabs': _cefEngine.tabs.map((t) => t.toJson()).toList(growable: false),
+          };
+        case 'select':
+          String? resolvedId = tabId;
+          if ((resolvedId == null || resolvedId.isEmpty) && index != null) {
+            final list = _cefEngine.tabs;
+            if (index >= 0 && index < list.length) {
+              resolvedId = list[index].id;
+            }
+          }
+          if (resolvedId == null || resolvedId.isEmpty) {
+            return const <String, Object?>{
+              'ok': false,
+              'error': 'Provide tab_id or a valid 0-based index.',
+            };
+          }
+          final ok = await _cefEngine.selectTab(resolvedId);
+          return <String, Object?>{
+            'ok': ok,
+            'action': 'select',
+            'activeTabId': _cefEngine.activeTabId,
+            'tabs': _cefEngine.tabs.map((t) => t.toJson()).toList(growable: false),
+            if (!ok) 'error': 'Tab not found: $resolvedId',
+          };
+        case 'close':
+          String? resolvedId = tabId;
+          if ((resolvedId == null || resolvedId.isEmpty) && index != null) {
+            final list = _cefEngine.tabs;
+            if (index >= 0 && index < list.length) {
+              resolvedId = list[index].id;
+            }
+          }
+          resolvedId ??= _cefEngine.activeTabId;
+          if (resolvedId == null || resolvedId.isEmpty) {
+            return const <String, Object?>{
+              'ok': false,
+              'error': 'No tab to close.',
+            };
+          }
+          final ok = await _cefEngine.closeTab(resolvedId);
+          return <String, Object?>{
+            'ok': ok,
+            'action': 'close',
+            'activeTabId': _cefEngine.activeTabId,
+            'tabs': _cefEngine.tabs.map((t) => t.toJson()).toList(growable: false),
+          };
+        default:
+          return <String, Object?>{
+            'ok': false,
+            'error': 'Unsupported tab action: $action',
+          };
       }
     }
 

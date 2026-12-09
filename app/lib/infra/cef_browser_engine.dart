@@ -1,0 +1,831 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:webview_cef/webview_cef.dart';
+
+import 'cdp_browser_bridge.dart';
+import 'managed_cdp_browser.dart';
+
+/// Callbacks surfaced by a single [CefTabHandle].
+final class CefTabCallbacks {
+  const CefTabCallbacks({
+    this.onTitleChanged,
+    this.onUrlChanged,
+    this.onLoadStart,
+    this.onLoadEnd,
+    this.onPopupRequested,
+  });
+
+  final void Function(String title)? onTitleChanged;
+  final void Function(String url)? onUrlChanged;
+  final void Function(String url)? onLoadStart;
+  final void Function(String url)? onLoadEnd;
+  final void Function(String url)? onPopupRequested;
+}
+
+/// Abstract handle for a single embedded CEF browser tab (unit-testable).
+abstract interface class CefTabHandle {
+  ValueListenable<bool> get readyListenable;
+  Widget buildWidget();
+  void setCallbacks(CefTabCallbacks callbacks);
+  Future<void> initialize(String url);
+  Future<void> loadUrl(String url);
+  Future<void> goBack();
+  Future<void> goForward();
+  Future<void> reload();
+  Future<Object?> evaluateJavascript(String script);
+  Future<void> dispose();
+}
+
+/// Abstract CEF process runtime adapter so [CefBrowserEngine] can be unit
+/// tested cleanly without native desktop binaries.
+abstract interface class CefRuntimeAdapter {
+  Future<void> initialize({
+    String? userAgent,
+    String? rootCachePath,
+    int? remoteDebuggingPort,
+    String? proxyServer,
+    String? proxyBypassList,
+    bool noProxyServer = false,
+    bool allowRemoteOrigins = true,
+  });
+
+  CefTabHandle createTab();
+  Future<void> quit();
+}
+
+final class _DefaultCefTabHandle implements CefTabHandle {
+  _DefaultCefTabHandle(this._controller);
+
+  final WebViewController _controller;
+
+  @override
+  ValueListenable<bool> get readyListenable => _controller;
+
+  @override
+  Widget buildWidget() => ValueListenableBuilder<bool>(
+    valueListenable: _controller,
+    builder: (_, ready, _) =>
+        ready ? _controller.webviewWidget : _controller.loadingWidget,
+  );
+
+  @override
+  void setCallbacks(CefTabCallbacks callbacks) {
+    _controller.setWebviewListener(
+      WebviewEventsListener(
+        onTitleChanged: callbacks.onTitleChanged,
+        onUrlChanged: callbacks.onUrlChanged,
+        onLoadStart: (_, url) => callbacks.onLoadStart?.call(url),
+        onLoadEnd: (_, url) => callbacks.onLoadEnd?.call(url),
+        onPopupRequested: callbacks.onPopupRequested,
+      ),
+    );
+  }
+
+  @override
+  Future<void> initialize(String url) => _controller.initialize(url);
+
+  @override
+  Future<void> loadUrl(String url) => _controller.loadUrl(url);
+
+  @override
+  Future<void> goBack() => _controller.goBack();
+
+  @override
+  Future<void> goForward() => _controller.goForward();
+
+  @override
+  Future<void> reload() => _controller.reload();
+
+  @override
+  Future<Object?> evaluateJavascript(String script) =>
+      _controller.evaluateJavascript(script);
+
+  @override
+  Future<void> dispose() => _controller.dispose();
+}
+
+/// Production [CefRuntimeAdapter] backed by `eicc27/polyglot-webview-cef`
+/// (CEF 149 with IOSurface/D3D11 zero-copy GPU texture + native CDP).
+final class DefaultCefRuntimeAdapter implements CefRuntimeAdapter {
+  const DefaultCefRuntimeAdapter();
+
+  @override
+  Future<void> initialize({
+    String? userAgent,
+    String? rootCachePath,
+    int? remoteDebuggingPort,
+    String? proxyServer,
+    String? proxyBypassList,
+    bool noProxyServer = false,
+    bool allowRemoteOrigins = true,
+  }) => WebviewManager().initialize(
+    userAgent: userAgent,
+    rootCachePath: rootCachePath,
+    remoteDebuggingPort: remoteDebuggingPort,
+    proxyServer: proxyServer,
+    proxyBypassList: proxyBypassList,
+    noProxyServer: noProxyServer,
+    allowRemoteOrigins: allowRemoteOrigins,
+  );
+
+  @override
+  CefTabHandle createTab() => _DefaultCefTabHandle(
+    WebviewManager().createWebView(
+      loading: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+    ),
+  );
+
+  @override
+  Future<void> quit() => WebviewManager().quit();
+}
+
+final class _CefTabEntry {
+  _CefTabEntry({
+    required this.id,
+    required this.handle,
+    required this.info,
+  });
+
+  final String id;
+  final CefTabHandle handle;
+  BrowserTabInfo info;
+  final List<String> history = <String>[];
+  int historyIndex = -1;
+}
+
+/// Unified embedded Chromium (CEF 149) browser engine powering Polyglot's
+/// 120Hz GPU zero-copy side-panel browser on macOS & Windows while exposing a
+/// standard localhost CDP endpoint (`http://127.0.0.1:<port>`) for
+/// `@playwright/mcp`, `chrome-devtools-mcp`, and cookie sync.
+///
+/// Falls back cleanly to [ManagedCdpBrowserEngine] if native CEF is unavailable
+/// (e.g. Linux, unit tests without native MethodChannel, or external Chrome CDP
+/// attach mode).
+final class CefBrowserEngine extends ChangeNotifier {
+  CefBrowserEngine({
+    required this.userDataDir,
+    this.preferredPort = 9223,
+    this.cdpBridge = const CdpBrowserBridge(),
+    this.proxyConfigProvider,
+    this.onLiveNavigation,
+    this.onPageFinished,
+    CefRuntimeAdapter? runtimeAdapter,
+    this.supportedOverride,
+  }) : _runtime = runtimeAdapter ?? const DefaultCefRuntimeAdapter();
+
+  final String userDataDir;
+  final int preferredPort;
+  final CdpBrowserBridge cdpBridge;
+  final BrowserProxyConfig Function()? proxyConfigProvider;
+  final void Function(String url)? onLiveNavigation;
+  final VoidCallback? onPageFinished;
+  final CefRuntimeAdapter _runtime;
+  final bool? supportedOverride;
+
+  final List<_CefTabEntry> _entries = <_CefTabEntry>[];
+  final Map<String, String> _lastSeenHttpUrlByTab = <String, String>{};
+  String? _activeTabId;
+  int _nextTabSeq = 0;
+
+  bool _initialized = false;
+  bool _unavailable = false;
+  bool _disposed = false;
+  String? _endpointUrl;
+  int? _cdpPort;
+  String? _lastError;
+  double _loadProgress = 0;
+  Future<String?>? _startingFuture;
+
+  bool get isSupported =>
+      supportedOverride ?? (Platform.isMacOS || Platform.isWindows);
+  bool get isUnavailable => _unavailable;
+  bool get isRunning => _initialized && !_unavailable && _endpointUrl != null;
+  String? get endpointUrl => _endpointUrl;
+  int? get cdpPort => _cdpPort;
+  String? get lastError => _lastError;
+  double get loadProgress => _loadProgress;
+
+  List<BrowserTabInfo> get tabs =>
+      List<BrowserTabInfo>.unmodifiable(_entries.map((e) => e.info));
+
+  String? get activeTabId => _activeTabId;
+
+  _CefTabEntry? get _activeEntry {
+    final id = _activeTabId;
+    if (id != null) {
+      for (final e in _entries) {
+        if (e.id == id) return e;
+      }
+    }
+    return _entries.isNotEmpty ? _entries.first : null;
+  }
+
+  BrowserTabInfo? get activeTab => _activeEntry?.info;
+  String? get currentUrl => activeTab?.url;
+  String? get currentTitle => activeTab?.title;
+  bool get isLoading => activeTab?.isLoading ?? false;
+  bool get canGoBack {
+    final entry = _activeEntry;
+    return entry != null && entry.historyIndex > 0;
+  }
+
+  bool get canGoForward {
+    final entry = _activeEntry;
+    return entry != null &&
+        entry.historyIndex >= 0 &&
+        entry.historyIndex < entry.history.length - 1;
+  }
+
+  /// Resolves CEF proxy launch settings matching [ManagedCdpBrowserEngine]'s
+  /// proxy & bypass-allowlist semantics.
+  static ({String? proxyServer, String? proxyBypassList, bool noProxyServer})
+  resolveProxyParams(BrowserProxyConfig config) {
+    final rawUrl = config.proxyUrl.trim();
+    if (!config.enabled || rawUrl.isEmpty) {
+      return (proxyServer: null, proxyBypassList: null, noProxyServer: false);
+    }
+    if (!config.applyToBuiltInBrowser) {
+      return (proxyServer: null, proxyBypassList: null, noProxyServer: true);
+    }
+    final normalized = ManagedCdpBrowserEngine.normalizeChromiumProxyServer(
+      rawUrl,
+    );
+    final seen = <String>{};
+    final bypassEntries = <String>[];
+    for (final raw in <String>[
+      'localhost',
+      '127.0.0.1',
+      '[::1]',
+      ...config.bypassDomains,
+    ]) {
+      final entry = raw.trim();
+      if (entry.isEmpty || !seen.add(entry.toLowerCase())) continue;
+      bypassEntries.add(entry);
+    }
+    return (
+      proxyServer: normalized,
+      proxyBypassList: bypassEntries.join(';'),
+      noProxyServer: false,
+    );
+  }
+
+  /// Lazily initializes the embedded CEF 149 runtime with persistent profile
+  /// storage and a localhost CDP endpoint (`http://127.0.0.1:<port>`).
+  ///
+  /// Returns `null` if embedded CEF is unsupported or unavailable on this host
+  /// so callers can transparently fall back to [ManagedCdpBrowserEngine].
+  Future<String?> ensureRunning({
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    if (_disposed || !isSupported || _unavailable) return null;
+    if (isRunning) return _endpointUrl;
+
+    final inflight = _startingFuture;
+    if (inflight != null) return inflight;
+
+    final future = _startInternal(timeout: timeout);
+    _startingFuture = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_startingFuture, future)) {
+        _startingFuture = null;
+      }
+    }
+  }
+
+  Future<String?> _startInternal({required Duration timeout}) async {
+    _lastError = null;
+    try {
+      await Directory(userDataDir).create(recursive: true);
+      final port = await _pickFreeLoopbackPort(preferredPort);
+      if (port == null) {
+        _lastError = 'Could not reserve a local CDP port for embedded CEF.';
+        _unavailable = true;
+        _safeNotify();
+        return null;
+      }
+
+      final proxyConfig =
+          proxyConfigProvider?.call() ?? const BrowserProxyConfig();
+      final proxy = resolveProxyParams(proxyConfig);
+
+      await _runtime
+          .initialize(
+            rootCachePath: userDataDir,
+            remoteDebuggingPort: port,
+            proxyServer: proxy.proxyServer,
+            proxyBypassList: proxy.proxyBypassList,
+            noProxyServer: proxy.noProxyServer,
+            allowRemoteOrigins: true,
+          )
+          .timeout(timeout);
+
+      if (_disposed) return null;
+      _initialized = true;
+      _cdpPort = port;
+      _endpointUrl = 'http://127.0.0.1:$port';
+
+      // Ensure at least one CEF browser target exists so `/json/list` is
+      // immediately discoverable by `@playwright/mcp` / `chrome-devtools-mcp`.
+      if (_entries.isEmpty) {
+        await newTab(url: 'about:blank');
+      }
+      _safeNotify();
+      return _endpointUrl;
+    } on MissingPluginException catch (e) {
+      _unavailable = true;
+      _lastError = 'Embedded CEF plugin not registered: ${e.message}';
+      _safeNotify();
+      return null;
+    } catch (error) {
+      _unavailable = true;
+      _lastError = 'Embedded CEF failed to initialize: $error';
+      _safeNotify();
+      return null;
+    }
+  }
+
+  /// Creates a new embedded CEF tab, activates it, and returns its metadata.
+  Future<BrowserTabInfo?> newTab({String url = 'about:blank'}) async {
+    if (!isRunning) {
+      final started = await ensureRunning();
+      if (started == null) return null;
+    }
+    if (_disposed) return null;
+
+    final id = 'cef-tab-${++_nextTabSeq}';
+    final handle = _runtime.createTab();
+    final entry = _CefTabEntry(
+      id: id,
+      handle: handle,
+      info: BrowserTabInfo(
+        id: id,
+        title: _fallbackTitle(url),
+        url: url,
+        isActive: true,
+        isLoading: _isHttpUrl(url),
+      ),
+    );
+    if (_isHttpUrl(url)) {
+      entry.history.add(url);
+      entry.historyIndex = 0;
+      _lastSeenHttpUrlByTab[id] = url;
+    }
+
+    handle.setCallbacks(
+      CefTabCallbacks(
+        onTitleChanged: (title) => _onTabTitleChanged(id, title),
+        onUrlChanged: (nextUrl) => _onTabUrlChanged(id, nextUrl),
+        onLoadStart: (startUrl) => _onTabLoadStart(id, startUrl),
+        onLoadEnd: (endUrl) => _onTabLoadEnd(id, endUrl),
+        onPopupRequested: (popupUrl) {
+          if (_disposed || popupUrl.trim().isEmpty) return;
+          unawaited(newTab(url: popupUrl.trim()));
+        },
+      ),
+    );
+
+    _entries.add(entry);
+    _activeTabId = id;
+    _markActiveFlags();
+    _safeNotify();
+
+    try {
+      await handle.initialize(url);
+    } catch (error) {
+      _lastError = 'Could not create CEF tab: $error';
+      _entries.removeWhere((e) => e.id == id);
+      _lastSeenHttpUrlByTab.remove(id);
+      if (_activeTabId == id) {
+        _activeTabId = _entries.isNotEmpty ? _entries.last.id : null;
+        _markActiveFlags();
+      }
+      _safeNotify();
+      return null;
+    }
+
+    if (_isHttpUrl(url)) {
+      onLiveNavigation?.call(url);
+    }
+    _safeNotify();
+    return entry.info;
+  }
+
+  /// Selects an existing CEF tab by [tabId].
+  Future<bool> selectTab(String tabId) async {
+    if (!_entries.any((e) => e.id == tabId)) return false;
+    _activeTabId = tabId;
+    _markActiveFlags();
+    _safeNotify();
+    return true;
+  }
+
+  /// Closes [tabId] and disposes its CEF controller & GPU texture.
+  Future<bool> closeTab(String tabId) async {
+    final idx = _entries.indexWhere((e) => e.id == tabId);
+    if (idx < 0) return false;
+    final removed = _entries.removeAt(idx);
+    _lastSeenHttpUrlByTab.remove(tabId);
+    if (_activeTabId == tabId) {
+      if (_entries.isNotEmpty) {
+        final nextIdx = idx < _entries.length ? idx : _entries.length - 1;
+        _activeTabId = _entries[nextIdx].id;
+      } else {
+        _activeTabId = null;
+      }
+      _markActiveFlags();
+    }
+    _safeNotify();
+    try {
+      await removed.handle.dispose();
+    } catch (_) {}
+    return true;
+  }
+
+  /// Navigates the active tab (creating one if needed) to [url].
+  Future<bool> navigate(String url) async {
+    if (!isRunning) {
+      final started = await ensureRunning();
+      if (started == null) return false;
+    }
+    if (_entries.isEmpty) {
+      final created = await newTab(url: url);
+      return created != null;
+    }
+    final entry = _activeEntry;
+    if (entry == null) return false;
+
+    _recordHistory(entry, url);
+    entry.info = entry.info.copyWith(
+      url: url,
+      title: _fallbackTitle(url),
+      isLoading: _isHttpUrl(url),
+    );
+    _loadProgress = _isHttpUrl(url) ? 0.2 : 0;
+    if (_isHttpUrl(url)) {
+      _lastSeenHttpUrlByTab[entry.id] = url;
+    }
+    _safeNotify();
+
+    try {
+      await entry.handle.loadUrl(url);
+      if (_isHttpUrl(url)) {
+        onLiveNavigation?.call(url);
+      }
+      return true;
+    } catch (error) {
+      entry.info = entry.info.copyWith(isLoading: false);
+      _loadProgress = 0;
+      _lastError = 'Could not navigate CEF tab: $error';
+      _safeNotify();
+      return false;
+    }
+  }
+
+  Future<void> goBack() async {
+    final entry = _activeEntry;
+    if (entry == null) return;
+    if (entry.historyIndex > 0) {
+      entry.historyIndex -= 1;
+    }
+    try {
+      await entry.handle.goBack();
+    } catch (_) {}
+    _safeNotify();
+  }
+
+  Future<void> goForward() async {
+    final entry = _activeEntry;
+    if (entry == null) return;
+    if (entry.historyIndex >= 0 &&
+        entry.historyIndex < entry.history.length - 1) {
+      entry.historyIndex += 1;
+    }
+    try {
+      await entry.handle.goForward();
+    } catch (_) {}
+    _safeNotify();
+  }
+
+  Future<void> reload() async {
+    final entry = _activeEntry;
+    if (entry == null) return;
+    entry.info = entry.info.copyWith(isLoading: true);
+    _loadProgress = 0.25;
+    _safeNotify();
+    try {
+      await entry.handle.reload();
+    } catch (_) {}
+  }
+
+  Future<void> stopLoading() async {
+    final entry = _activeEntry;
+    if (entry == null) return;
+    try {
+      await entry.handle.evaluateJavascript('window.stop()');
+    } catch (_) {}
+    entry.info = entry.info.copyWith(isLoading: false);
+    _loadProgress = 0;
+    _safeNotify();
+  }
+
+  Future<Object?> evaluateJavaScript(String script) async {
+    final entry = _activeEntry;
+    if (entry == null) return null;
+    try {
+      return await entry.handle.evaluateJavascript(script);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Captures a PNG screenshot of the active tab over CEF's localhost CDP port.
+  Future<Uint8List?> takeScreenshot() async {
+    final ep = _endpointUrl;
+    if (ep == null) return null;
+    try {
+      final probe = await cdpBridge.probe(
+        ep,
+        timeout: const Duration(seconds: 2),
+      );
+      if (!probe.connected || probe.pages.isEmpty) return null;
+      final activeUrl = currentUrl;
+      CdpPageTarget target = probe.pages.first;
+      if (activeUrl != null && activeUrl.isNotEmpty) {
+        for (final p in probe.pages) {
+          if (p.url == activeUrl) {
+            target = p;
+            break;
+          }
+        }
+      }
+      final wsUrl = target.webSocketDebuggerUrl;
+      if (wsUrl == null || wsUrl.isEmpty) return null;
+      final ws = await WebSocket.connect(
+        wsUrl,
+      ).timeout(const Duration(seconds: 3));
+      try {
+        final completer = Completer<Uint8List?>();
+        ws.listen(
+          (dynamic raw) {
+            if (raw is! String || completer.isCompleted) return;
+            try {
+              final decoded = jsonDecode(raw);
+              if (decoded is Map<String, Object?> && decoded['id'] == 1) {
+                final res = decoded['result'];
+                final data = res is Map<String, Object?>
+                    ? res['data'] as String?
+                    : null;
+                completer.complete(
+                  data != null && data.isNotEmpty ? base64Decode(data) : null,
+                );
+              }
+            } catch (_) {}
+          },
+          onDone: () {
+            if (!completer.isCompleted) completer.complete(null);
+          },
+          onError: (_) {
+            if (!completer.isCompleted) completer.complete(null);
+          },
+        );
+        ws.add(
+          jsonEncode(const <String, Object?>{
+            'id': 1,
+            'method': 'Page.captureScreenshot',
+            'params': <String, Object?>{'format': 'png'},
+          }),
+        );
+        return await completer.future.timeout(
+          const Duration(seconds: 4),
+          onTimeout: () => null,
+        );
+      } finally {
+        await ws.close();
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Fetches live cookies across all tabs from CEF's localhost CDP endpoint.
+  Future<List<BrowserSessionCookie>> getAllCookies() async {
+    final ep = _endpointUrl;
+    if (ep == null) return const [];
+    final raw = await cdpBridge.fetchCookies(ep);
+    return raw
+        .map(
+          (c) => BrowserSessionCookie(
+            name: c.name,
+            value: c.value,
+            domain: c.domain,
+            path: c.path,
+            expires: c.expires,
+            secure: c.secure,
+            httpOnly: c.httpOnly,
+            source: 'docked_browser',
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  /// Clears all cookies from CEF's persistent profile via CDP.
+  Future<void> clearAllCookies() async {
+    final ep = _endpointUrl;
+    if (ep == null) return;
+    try {
+      final probe = await cdpBridge.probe(
+        ep,
+        timeout: const Duration(seconds: 2),
+      );
+      final wsUrl = probe.webSocketDebuggerUrl;
+      if (!probe.connected || wsUrl == null || wsUrl.isEmpty) return;
+      final ws = await WebSocket.connect(
+        wsUrl,
+      ).timeout(const Duration(seconds: 3));
+      try {
+        ws.add(
+          jsonEncode(const <String, Object?>{
+            'id': 1,
+            'method': 'Storage.clearCookies',
+            'params': <String, Object?>{},
+          }),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+      } finally {
+        await ws.close();
+      }
+    } catch (_) {}
+  }
+
+  /// Returns the live Flutter `Texture` widget for [tabId], or `null` if unknown.
+  Widget? buildTabViewport(String tabId) {
+    for (final e in _entries) {
+      if (e.id == tabId) {
+        return e.handle.buildWidget();
+      }
+    }
+    return null;
+  }
+
+  void _onTabTitleChanged(String id, String title) {
+    if (_disposed) return;
+    final idx = _entries.indexWhere((e) => e.id == id);
+    if (idx < 0) return;
+    final clean = title.trim();
+    if (clean.isEmpty) return;
+    _entries[idx].info = _entries[idx].info.copyWith(title: clean);
+    _safeNotify();
+  }
+
+  void _onTabUrlChanged(String id, String url) {
+    if (_disposed) return;
+    final idx = _entries.indexWhere((e) => e.id == id);
+    if (idx < 0) return;
+    final entry = _entries[idx];
+    // Preserve attempted http(s) URL when CEF renders chrome-error://chromewebdata/.
+    if (_isErrorPageUrl(url) && _isHttpUrl(entry.info.url)) {
+      return;
+    }
+    final prevHttp = _lastSeenHttpUrlByTab[id];
+    final navigatedToNewHttp = _isHttpUrl(url) && prevHttp != url;
+    if (_isHttpUrl(url)) {
+      _lastSeenHttpUrlByTab[id] = url;
+      _recordHistory(entry, url);
+    }
+    entry.info = entry.info.copyWith(
+      url: url,
+      title: entry.info.title.isEmpty || entry.info.title == 'New Tab'
+          ? _fallbackTitle(url)
+          : entry.info.title,
+    );
+    if (navigatedToNewHttp) {
+      onLiveNavigation?.call(url);
+    }
+    _safeNotify();
+  }
+
+  void _onTabLoadStart(String id, String url) {
+    if (_disposed) return;
+    final idx = _entries.indexWhere((e) => e.id == id);
+    if (idx < 0) return;
+    final entry = _entries[idx];
+    final nextUrl =
+        (_isErrorPageUrl(url) && _isHttpUrl(entry.info.url)) || url.isEmpty
+        ? entry.info.url
+        : url;
+    entry.info = entry.info.copyWith(url: nextUrl, isLoading: true);
+    if (id == _activeTabId) {
+      _loadProgress = 0.3;
+    }
+    _safeNotify();
+  }
+
+  void _onTabLoadEnd(String id, String url) {
+    if (_disposed) return;
+    final idx = _entries.indexWhere((e) => e.id == id);
+    if (idx < 0) return;
+    final entry = _entries[idx];
+    final nextUrl =
+        (_isErrorPageUrl(url) && _isHttpUrl(entry.info.url)) || url.isEmpty
+        ? entry.info.url
+        : url;
+    entry.info = entry.info.copyWith(url: nextUrl, isLoading: false);
+    if (id == _activeTabId) {
+      _loadProgress = 1.0;
+    }
+    if (_isHttpUrl(nextUrl)) {
+      _lastSeenHttpUrlByTab[id] = nextUrl;
+      onPageFinished?.call();
+    }
+    _safeNotify();
+  }
+
+  void _recordHistory(_CefTabEntry entry, String url) {
+    if (!_isHttpUrl(url)) return;
+    if (entry.historyIndex >= 0 &&
+        entry.historyIndex < entry.history.length &&
+        entry.history[entry.historyIndex] == url) {
+      return;
+    }
+    if (entry.historyIndex >= 0 &&
+        entry.historyIndex < entry.history.length - 1) {
+      entry.history.removeRange(entry.historyIndex + 1, entry.history.length);
+    }
+    entry.history.add(url);
+    entry.historyIndex = entry.history.length - 1;
+  }
+
+  void _markActiveFlags() {
+    for (final e in _entries) {
+      final active = e.id == _activeTabId;
+      if (e.info.isActive != active) {
+        e.info = e.info.copyWith(isActive: active);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    final toDispose = List<_CefTabEntry>.from(_entries);
+    _entries.clear();
+    _lastSeenHttpUrlByTab.clear();
+    _activeTabId = null;
+    for (final entry in toDispose) {
+      unawaited(entry.handle.dispose());
+    }
+    if (_initialized) {
+      _initialized = false;
+      unawaited(_runtime.quit());
+    }
+    super.dispose();
+  }
+
+  void _safeNotify() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  static Future<int?> _pickFreeLoopbackPort(int preferred) async {
+    if (preferred >= 1024 && preferred <= 65535) {
+      try {
+        final s = await ServerSocket.bind(
+          InternetAddress.loopbackIPv4,
+          preferred,
+        );
+        final port = s.port;
+        await s.close();
+        return port;
+      } catch (_) {}
+    }
+    try {
+      final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final port = s.port;
+      await s.close();
+      return port;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static bool _isHttpUrl(String url) =>
+      url.startsWith('http://') || url.startsWith('https://');
+
+  static bool _isErrorPageUrl(String url) =>
+      url.startsWith('chrome-error://') || url.startsWith('edge-error://');
+
+  static String _fallbackTitle(String url) {
+    if (url.isEmpty || url == 'about:blank') return 'New Tab';
+    final uri = Uri.tryParse(url);
+    if (uri != null && uri.host.isNotEmpty) return uri.host;
+    return url;
+  }
+}

@@ -1,0 +1,305 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:polyglot/infra/app_paths.dart';
+import 'package:polyglot/infra/cef_browser_engine.dart';
+import 'package:polyglot/infra/json_store.dart';
+import 'package:polyglot/infra/managed_cdp_browser.dart';
+import 'package:polyglot/l10n/l10n.dart';
+import 'package:polyglot/services/app_settings.dart';
+import 'package:polyglot/services/built_in_browser_service.dart';
+import 'package:polyglot/ui/design/polyglot_theme.dart';
+import 'package:polyglot/ui/features/browser/docked_browser_tab.dart';
+
+final class _FakeCefTabHandle implements CefTabHandle {
+  _FakeCefTabHandle(this.tag);
+
+  final String tag;
+  final ValueNotifier<bool> _ready = ValueNotifier<bool>(false);
+  CefTabCallbacks callbacks = const CefTabCallbacks();
+  final List<String> loadedUrls = <String>[];
+  int goBackCalls = 0;
+  int goForwardCalls = 0;
+  int reloadCalls = 0;
+  bool disposed = false;
+
+  @override
+  ValueListenable<bool> get readyListenable => _ready;
+
+  @override
+  Widget buildWidget() => ColoredBox(
+    key: ValueKey<String>('fake-cef-texture:$tag'),
+    color: Colors.black,
+    child: Center(child: Text('CEF:$tag')),
+  );
+
+  @override
+  void setCallbacks(CefTabCallbacks cb) {
+    callbacks = cb;
+  }
+
+  @override
+  Future<void> initialize(String url) async {
+    loadedUrls.add(url);
+    _ready.value = true;
+    callbacks.onUrlChanged?.call(url);
+    if (url.startsWith('http')) {
+      callbacks.onLoadEnd?.call(url);
+    }
+  }
+
+  @override
+  Future<void> loadUrl(String url) async {
+    loadedUrls.add(url);
+    callbacks.onLoadStart?.call(url);
+    callbacks.onUrlChanged?.call(url);
+    callbacks.onLoadEnd?.call(url);
+  }
+
+  @override
+  Future<void> goBack() async => goBackCalls += 1;
+
+  @override
+  Future<void> goForward() async => goForwardCalls += 1;
+
+  @override
+  Future<void> reload() async => reloadCalls += 1;
+
+  @override
+  Future<Object?> evaluateJavascript(String script) async => 'eval:$tag:$script';
+
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+    _ready.dispose();
+  }
+}
+
+final class _FakeCefRuntimeAdapter implements CefRuntimeAdapter {
+  _FakeCefRuntimeAdapter({this.throwMissingPlugin = false});
+
+  final bool throwMissingPlugin;
+  int initCalls = 0;
+  int? lastPort;
+  String? lastRootCachePath;
+  String? lastProxyServer;
+  String? lastProxyBypassList;
+  bool lastNoProxyServer = false;
+  bool lastAllowRemoteOrigins = false;
+  bool quitCalled = false;
+  final List<_FakeCefTabHandle> createdTabs = <_FakeCefTabHandle>[];
+
+  @override
+  Future<void> initialize({
+    String? userAgent,
+    String? rootCachePath,
+    int? remoteDebuggingPort,
+    String? proxyServer,
+    String? proxyBypassList,
+    bool noProxyServer = false,
+    bool allowRemoteOrigins = true,
+  }) async {
+    initCalls += 1;
+    if (throwMissingPlugin) {
+      throw MissingPluginException('No implementation found for webview_cef');
+    }
+    lastRootCachePath = rootCachePath;
+    lastPort = remoteDebuggingPort;
+    lastProxyServer = proxyServer;
+    lastProxyBypassList = proxyBypassList;
+    lastNoProxyServer = noProxyServer;
+    lastAllowRemoteOrigins = allowRemoteOrigins;
+  }
+
+  @override
+  CefTabHandle createTab() {
+    final handle = _FakeCefTabHandle('t${createdTabs.length + 1}');
+    createdTabs.add(handle);
+    return handle;
+  }
+
+  @override
+  Future<void> quit() async {
+    quitCalled = true;
+  }
+}
+
+void main() {
+  group('CefBrowserEngine (embedded 120Hz Chromium + CDP)', () {
+    test(
+      'initializes CEF with CDP port, persistent cache, normalized proxy & bypass list, manages tabs, popups, and error-page URL preservation',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('pg_cef_engine_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+
+        final runtime = _FakeCefRuntimeAdapter();
+        final liveNavUrls = <String>[];
+        var pageFinishedCount = 0;
+
+        final engine = CefBrowserEngine(
+          userDataDir: p.join(tmp.path, 'browser_profile'),
+          preferredPort: 9444,
+          runtimeAdapter: runtime,
+          supportedOverride: true,
+          proxyConfigProvider: () => const BrowserProxyConfig(
+            enabled: true,
+            proxyUrl: 'socks5h://127.0.0.1:1080',
+            applyToBuiltInBrowser: true,
+            bypassDomains: <String>['*.internal.example', 'localhost'],
+          ),
+          onLiveNavigation: liveNavUrls.add,
+          onPageFinished: () => pageFinishedCount += 1,
+        );
+        addTearDown(engine.dispose);
+
+        final endpoint = await engine.ensureRunning();
+        expect(endpoint, isNotNull);
+        expect(engine.isRunning, isTrue);
+        expect(runtime.initCalls, 1);
+        expect(runtime.lastPort, engine.cdpPort);
+        expect(runtime.lastRootCachePath, p.join(tmp.path, 'browser_profile'));
+        expect(runtime.lastProxyServer, 'socks5://127.0.0.1:1080');
+        expect(
+          runtime.lastProxyBypassList,
+          'localhost;127.0.0.1;[::1];*.internal.example',
+        );
+        expect(runtime.lastNoProxyServer, isFalse);
+        expect(runtime.lastAllowRemoteOrigins, isTrue);
+        // Initial about:blank target exists so /json/list is immediately discoverable.
+        expect(engine.tabs, hasLength(1));
+        expect(engine.currentUrl, 'about:blank');
+
+        // Navigate tab 1 -> records history, emits live navigation & pageFinished.
+        expect(await engine.navigate('https://github.com/eicc27/polyglot-client'), isTrue);
+        expect(engine.currentUrl, 'https://github.com/eicc27/polyglot-client');
+        expect(liveNavUrls, contains('https://github.com/eicc27/polyglot-client'));
+        expect(pageFinishedCount, greaterThanOrEqualTo(1));
+
+        // Navigate second URL -> canGoBack becomes true.
+        expect(await engine.navigate('https://linear.app/polyglot'), isTrue);
+        expect(engine.canGoBack, isTrue);
+        await engine.goBack();
+        expect(runtime.createdTabs.first.goBackCalls, 1);
+        expect(engine.canGoForward, isTrue);
+
+        // Simulate Chrome rendering chrome-error://chromewebdata/ on failed nav:
+        // engine must preserve the attempted http(s) URL.
+        runtime.createdTabs.first.callbacks.onUrlChanged?.call(
+          'chrome-error://chromewebdata/',
+        );
+        expect(engine.currentUrl, 'https://linear.app/polyglot');
+
+        // Simulate target="_blank" popup request -> spawns a new CEF tab automatically!
+        runtime.createdTabs.first.callbacks.onPopupRequested?.call(
+          'https://docs.flutter.dev/',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(engine.tabs, hasLength(2));
+        expect(engine.currentUrl, 'https://docs.flutter.dev/');
+        expect(runtime.createdTabs, hasLength(2));
+
+        // Switch tabs & close popup tab cleanly.
+        final firstTabId = engine.tabs.first.id;
+        final popupTabId = engine.tabs.last.id;
+        expect(await engine.selectTab(firstTabId), isTrue);
+        expect(engine.activeTabId, firstTabId);
+        expect(await engine.closeTab(popupTabId), isTrue);
+        expect(engine.tabs, hasLength(1));
+        expect(runtime.createdTabs.last.disposed, isTrue);
+      },
+    );
+
+    test(
+      'marks CEF unavailable on MissingPluginException so BuiltInBrowserService falls back cleanly',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('pg_cef_fallback_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+
+        final runtime = _FakeCefRuntimeAdapter(throwMissingPlugin: true);
+        final engine = CefBrowserEngine(
+          userDataDir: p.join(tmp.path, 'browser_profile'),
+          runtimeAdapter: runtime,
+          supportedOverride: true,
+        );
+        addTearDown(engine.dispose);
+
+        expect(await engine.ensureRunning(), isNull);
+        expect(engine.isRunning, isFalse);
+        expect(engine.isUnavailable, isTrue);
+        expect(engine.lastError, contains('webview_cef'));
+        // Subsequent calls short-circuit without retrying native init.
+        expect(await engine.ensureRunning(), isNull);
+        expect(runtime.initCalls, 1);
+      },
+    );
+
+    testWidgets(
+      'DockedBrowserTab renders live CEF Texture viewport when embedded CEF is active',
+      (tester) async {
+        final tmp = Directory.systemTemp.createTempSync('pg_cef_widget_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        final runtime = _FakeCefRuntimeAdapter();
+        final cefEngine = CefBrowserEngine(
+          userDataDir: p.join(tmp.path, 'browser_profile'),
+          runtimeAdapter: runtime,
+          supportedOverride: true,
+        );
+        final browserService = BuiltInBrowserService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmp.path),
+          cefEngine: cefEngine,
+        );
+        addTearDown(() {
+          browserService.dispose();
+          settingsService.dispose();
+        });
+
+        await tester.runAsync(() async {
+          await cefEngine.ensureRunning();
+          await cefEngine.navigate('https://github.com/eicc27/polyglot-client');
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: buildPolyglotTheme(brightness: Brightness.dark, accentId: 'blue'),
+            home: Scaffold(
+              body: SizedBox(
+                width: 640,
+                height: 480,
+                child: DockedBrowserTab(
+                  browserService: browserService,
+                  settingsService: settingsService,
+                  isVisible: true,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('fake-cef-texture:t1')),
+          findsOneWidget,
+        );
+        expect(browserService.isUsingEmbeddedCef, isTrue);
+        expect(browserService.dockedCdpPort, cefEngine.cdpPort);
+      },
+    );
+  });
+}

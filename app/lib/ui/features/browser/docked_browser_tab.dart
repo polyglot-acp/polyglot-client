@@ -6,6 +6,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../infra/cef_browser_engine.dart';
 import '../../../infra/managed_cdp_browser.dart';
 import '../../../infra/platform_browser.dart';
 import '../../../l10n/l10n.dart';
@@ -70,12 +71,39 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
   late Listenable _mergedListenable;
 
   ManagedCdpBrowserEngine get _engine => widget.browserService.cdpEngine;
+  CefBrowserEngine get _cefEngine => widget.browserService.cefEngine;
+
+  bool get _usingCef =>
+      !widget.settingsService.settings.cdpAttachEnabled &&
+      (_cefEngine.isRunning ||
+          (!_engine.isRunning &&
+              _cefEngine.isSupported &&
+              !_cefEngine.isUnavailable));
+
+  String? get _activeUrl => _usingCef ? _cefEngine.currentUrl : _engine.currentUrl;
+  BrowserTabInfo? get _activeTab =>
+      _usingCef ? _cefEngine.activeTab : _engine.activeTab;
+  List<BrowserTabInfo> get _engineTabs =>
+      _usingCef ? _cefEngine.tabs : _engine.tabs;
+  bool get _engineIsRunning =>
+      _usingCef ? _cefEngine.isRunning : _engine.isRunning;
+  bool get _engineCanGoBack =>
+      _usingCef ? _cefEngine.canGoBack : _engine.canGoBack;
+  bool get _engineCanGoForward =>
+      _usingCef ? _cefEngine.canGoForward : _engine.canGoForward;
+  bool get _engineIsLoading =>
+      _usingCef ? _cefEngine.isLoading : _engine.isLoading;
+  double get _engineLoadProgress =>
+      _usingCef ? _cefEngine.loadProgress : _engine.loadProgress;
+  String? get _engineLastError =>
+      _usingCef ? _cefEngine.lastError : _engine.lastError;
 
   void _rebuildMergedListenable() {
     _mergedListenable = Listenable.merge([
       widget.browserService,
       widget.settingsService,
       _engine,
+      _cefEngine,
     ]);
   }
 
@@ -95,6 +123,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
     _rebuildMergedListenable();
     _urlFocusNode.addListener(_onUrlFocusChanged);
     _engine.addListener(_onEngineChanged);
+    _cefEngine.addListener(_onEngineChanged);
     _engine.setViewportVisible(widget.isVisible);
 
     final pending = widget.browserService.consumePendingDockedUrl();
@@ -119,7 +148,9 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
     }
     if (oldWidget.browserService != widget.browserService) {
       oldWidget.browserService.cdpEngine.removeListener(_onEngineChanged);
+      oldWidget.browserService.cefEngine.removeListener(_onEngineChanged);
       _engine.addListener(_onEngineChanged);
+      _cefEngine.addListener(_onEngineChanged);
       _engine.setViewportVisible(widget.isVisible);
       _syncUrlFieldFromEngine();
     }
@@ -129,6 +160,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
   void dispose() {
     _engine.setViewportVisible(false);
     _engine.removeListener(_onEngineChanged);
+    _cefEngine.removeListener(_onEngineChanged);
     _urlFocusNode.removeListener(_onUrlFocusChanged);
     _urlFocusNode.dispose();
     _urlController.dispose();
@@ -142,7 +174,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
   }
 
   void _syncUrlFieldFromEngine() {
-    final url = _engine.currentUrl;
+    final url = _activeUrl;
     final display = _isHttpUrl(url) ? url! : '';
     if (!_urlFocusNode.hasFocus && _lastSyncedUrl != display) {
       _lastSyncedUrl = display;
@@ -181,6 +213,8 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
   }
 
   Future<bool> _ensureEngineStarted() async {
+    final settings = widget.settingsService.settings;
+    if (!settings.cdpAttachEnabled && _cefEngine.isRunning) return true;
     if (_engine.isRunning) return true;
     final dpr = MediaQuery.maybeDevicePixelRatioOf(context);
     if (dpr != null && dpr >= 1.0) {
@@ -195,7 +229,14 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
     }
     if (mounted) setState(() => _startingEngine = true);
     try {
-      final settings = widget.settingsService.settings;
+      if (!settings.cdpAttachEnabled &&
+          _cefEngine.isSupported &&
+          !_cefEngine.isUnavailable) {
+        final cefEndpoint = await _cefEngine.ensureRunning();
+        if (cefEndpoint != null) {
+          return true;
+        }
+      }
       final external = settings.cdpAttachEnabled
           ? settings.cdpEndpointUrl
           : null;
@@ -227,13 +268,21 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
     }
     final ready = await _ensureEngineStarted();
     if (!ready) return;
-    await _engine.navigate(normalized);
+    if (_usingCef) {
+      await _cefEngine.navigate(normalized);
+    } else {
+      await _engine.navigate(normalized);
+    }
   }
 
   Future<void> _openNewTab({String url = 'about:blank'}) async {
     final ready = await _ensureEngineStarted();
     if (!ready) return;
-    await _engine.newTab(url: url);
+    if (_usingCef) {
+      await _cefEngine.newTab(url: url);
+    } else {
+      await _engine.newTab(url: url);
+    }
     if (url == 'about:blank' && mounted) {
       _urlController.clear();
       _lastSyncedUrl = '';
@@ -242,21 +291,29 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
   }
 
   Future<void> _closeTab(BrowserTabInfo tab) async {
-    if (!_engine.isRunning) return;
-    if (_engine.tabs.length <= 1) {
+    if (!_engineIsRunning) return;
+    if (_engineTabs.length <= 1) {
       // Closing the last tab returns cleanly to a fresh New Tab start page.
-      await _engine.navigate('about:blank');
+      if (_usingCef) {
+        await _cefEngine.navigate('about:blank');
+      } else {
+        await _engine.navigate('about:blank');
+      }
       if (mounted) {
         _urlController.clear();
         _lastSyncedUrl = '';
       }
       return;
     }
-    await _engine.closeTab(tab.id);
+    if (_usingCef) {
+      await _cefEngine.closeTab(tab.id);
+    } else {
+      await _engine.closeTab(tab.id);
+    }
   }
 
   Future<void> _popOutCurrentPage() async {
-    final current = _engine.currentUrl;
+    final current = _activeUrl;
     final target = _isHttpUrl(current) ? current! : 'https://github.com';
     await widget.browserService.openUrl(
       target,
@@ -267,7 +324,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
 
   List<Map<String, Object?>> _autocompleteEntries() {
     final query = _urlController.text.trim();
-    final active = _engine.currentUrl ?? '';
+    final active = _activeUrl ?? '';
     return widget.browserService.searchImportedEntries(
       query == active ? '' : query,
       limit: 6,
@@ -284,13 +341,14 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
       builder: (context, _) {
         final settings = widget.settingsService.settings;
         final domains = widget.browserService.authenticatedDomains;
-        final activeTab = _engine.activeTab;
+        final activeTab = _activeTab;
         final currentUrl = activeTab?.url;
         final hasLivePage = _isViewportUrl(currentUrl);
         final hasHttpUrl = _isHttpUrl(currentUrl);
-        final isLoading = _startingEngine || _engine.isLoading;
-        final tabs = _engine.tabs.isNotEmpty
-            ? _engine.tabs
+        final isLoading = _startingEngine || _engineIsLoading;
+        final liveTabs = _engineTabs;
+        final tabs = liveTabs.isNotEmpty
+            ? liveTabs
             : <BrowserTabInfo>[
                 BrowserTabInfo(
                   id: 'placeholder-new-tab',
@@ -321,8 +379,10 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
                     tooltip: l10n.browserTabBackTooltip,
                     size: 14,
                     padding: const EdgeInsets.all(5),
-                    onPressed: _engine.canGoBack
-                        ? () => unawaited(_engine.goBack())
+                    onPressed: _engineCanGoBack
+                        ? () => unawaited(
+                            _usingCef ? _cefEngine.goBack() : _engine.goBack(),
+                          )
                         : null,
                   ),
                   PolyglotIconButton(
@@ -330,8 +390,12 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
                     tooltip: l10n.browserTabForwardTooltip,
                     size: 14,
                     padding: const EdgeInsets.all(5),
-                    onPressed: _engine.canGoForward
-                        ? () => unawaited(_engine.goForward())
+                    onPressed: _engineCanGoForward
+                        ? () => unawaited(
+                            _usingCef
+                                ? _cefEngine.goForward()
+                                : _engine.goForward(),
+                          )
                         : null,
                   ),
                   PolyglotIconButton(
@@ -343,11 +407,15 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
                         : l10n.browserTabReloadTooltip,
                     size: 14,
                     padding: const EdgeInsets.all(5),
-                    onPressed: _engine.isRunning && hasLivePage
+                    onPressed: _engineIsRunning && hasLivePage
                         ? () => unawaited(
                             isLoading
-                                ? _engine.stopLoading()
-                                : _engine.reload(),
+                                ? (_usingCef
+                                      ? _cefEngine.stopLoading()
+                                      : _engine.stopLoading())
+                                : (_usingCef
+                                      ? _cefEngine.reload()
+                                      : _engine.reload()),
                           )
                         : null,
                   ),
@@ -469,9 +537,9 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
             ),
 
             // Slim loading progress hairline
-            if (isLoading && _engine.loadProgress < 1.0)
+            if (isLoading && _engineLoadProgress < 1.0)
               LinearProgressIndicator(
-                value: _startingEngine ? null : _engine.loadProgress,
+                value: _startingEngine ? null : _engineLoadProgress,
                 minHeight: 2,
                 backgroundColor: colors.borderSubtle.withValues(alpha: 0.25),
                 valueColor: AlwaysStoppedAnimation<Color>(colors.accentPrimary),
@@ -503,10 +571,12 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
                     children: [
                       if (!settings.builtInBrowserEnabled)
                         _buildDisabledState(colors, l10n)
-                      else if (_engine.lastError != null && !_engine.isRunning)
-                        _buildEngineErrorState(colors, l10n, _engine.lastError!)
+                      else if (_engineLastError != null && !_engineIsRunning)
+                        _buildEngineErrorState(colors, l10n, _engineLastError!)
                       else if (!hasLivePage && !_startingEngine)
                         _buildStartPage(colors, l10n)
+                      else if (_usingCef)
+                        _buildCefViewportStack(colors, l10n, liveTabs)
                       else
                         _LiveCdpViewport(
                           engine: _engine,
@@ -599,10 +669,14 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
                   tab: tab,
                   canClose:
                       !isPlaceholder &&
-                      (_engine.tabs.length > 1 || _isHttpUrl(tab.url)),
+                      (_engineTabs.length > 1 || _isHttpUrl(tab.url)),
                   onSelect: () {
                     if (!isPlaceholder) {
-                      unawaited(_engine.selectTab(tab.id));
+                      unawaited(
+                        _usingCef
+                            ? _cefEngine.selectTab(tab.id)
+                            : _engine.selectTab(tab.id),
+                      );
                     }
                   },
                   onClose: () => unawaited(_closeTab(tab)),
@@ -621,6 +695,45 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
               onPressed: () => unawaited(_openNewTab()),
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCefViewportStack(
+    PolyglotColors colors,
+    AppLocalizations l10n,
+    List<BrowserTabInfo> liveTabs,
+  ) {
+    if (liveTabs.isEmpty) {
+      return ColoredBox(
+        color: colors.bgCanvas,
+        child: Center(
+          child: SizedBox(
+            width: 20,
+            height: 20,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: colors.accentPrimary,
+            ),
+          ),
+        ),
+      );
+    }
+    var activeIdx = liveTabs.indexWhere((t) => t.id == _cefEngine.activeTabId);
+    if (activeIdx < 0) activeIdx = 0;
+    return ColoredBox(
+      color: colors.bgCanvas,
+      child: IndexedStack(
+        index: activeIdx,
+        children: [
+          for (final t in liveTabs)
+            KeyedSubtree(
+              key: ValueKey<String>('cef-viewport:${t.id}'),
+              child:
+                  _cefEngine.buildTabViewport(t.id) ??
+                  const SizedBox.shrink(),
+            ),
         ],
       ),
     );

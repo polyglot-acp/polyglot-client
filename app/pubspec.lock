@@ -721,6 +721,15 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.1.2"
+  webview_cef:
+    dependency: "direct main"
+    description:
+      path: "."
+      ref: "v0.6.2-polyglot.1"
+      resolved-ref: "2a65d48733ab47a76f5899baf366f16a04c78bbc"
+      url: "https://github.com/eicc27/polyglot-webview-cef.git"
+    source: git
+    version: "0.6.2"
   window_manager:
     dependency: "direct main"
     description:
