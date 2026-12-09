@@ -24,8 +24,8 @@ var outline_enabled: bool = true
 var outline_scale: float = 0.72
 var stylize_materials: bool = true
 
-# Window & framing
-var window_size: Vector2i = Vector2i(420, 520)
+# Window & framing (generous transparent safe margin around character so wide motions never clip)
+var window_size: Vector2i = Vector2i(560, 580)
 var frameless: bool = true
 var always_on_top: bool = true
 var click_through_empty: bool = true

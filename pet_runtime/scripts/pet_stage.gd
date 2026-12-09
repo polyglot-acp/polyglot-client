@@ -44,9 +44,18 @@ var _state_submenu: PopupMenu
 var _daily_emote_ids: Array[String] = []
 
 var _cam_dist: float = 2.6
+var _cam_target_x: float = 0.0
 var _cam_target_y: float = 0.78
 var _cam_yaw: float = 0.0
 var _zoom_mul: float = 1.0
+# Deadzoned dynamic anti-clip framing (fast expand on wide motions, lazy hold + return)
+var _dyn_pan_x: float = 0.0
+var _dyn_pan_y: float = 0.0
+var _dyn_dist_mul: float = 1.0
+var _dyn_hold_timer: float = 0.0
+var _dyn_bounds_tick: int = 0
+var _cached_live_bounds: AABB = AABB()
+var _has_cached_live_bounds: bool = false
 var _breeze_t: float = 0.0
 var _drag_vel_world: Vector3 = Vector3.ZERO
 var _agent_state: String = "idle"
@@ -163,7 +172,13 @@ func _load_configured_pet() -> void:
 	_bubbles.setup(_camera, _pet.root, _pet.skeleton, _pet.bounds, _pet.pack_dir, _pet.manifest)
 
 	_idle_anim = _pick_default_idle(_pet.anim_names, _pet.manifest)
-	_update_camera_framing(true)
+	_dyn_pan_x = 0.0
+	_dyn_pan_y = 0.0
+	_dyn_dist_mul = 1.0
+	_dyn_hold_timer = 0.0
+	_dyn_bounds_tick = 0
+	_has_cached_live_bounds = false
+	_update_camera_framing(true, 0.016)
 
 	if _cfg.initial_anim != "" and _pet.anim_player != null and _pet.anim_player.has_animation(_cfg.initial_anim):
 		_play_animation(_cfg.initial_anim, true)
@@ -287,34 +302,144 @@ func _on_animation_finished(_anim_name: StringName) -> void:
 			_play_animation(_idle_anim, true, 0.30)
 
 
-func _update_camera_framing(snap: bool = false) -> void:
+func _compute_live_framing_bounds() -> AABB:
+	var skel: Skeleton3D = _pet.skeleton
+	if skel == null or skel.get_bone_count() == 0:
+		return _pet.bounds
+	var sk_xf: Transform3D = skel.global_transform
+	var n_bones: int = skel.get_bone_count()
+	var p0: Vector3 = sk_xf * skel.get_bone_global_pose(0).origin
+	var min_x: float = p0.x
+	var max_x: float = p0.x
+	var min_y: float = p0.y
+	var max_y: float = p0.y
+	for bi in range(1, n_bones):
+		var wp: Vector3 = sk_xf * skel.get_bone_global_pose(bi).origin
+		if wp.x < min_x: min_x = wp.x
+		elif wp.x > max_x: max_x = wp.x
+		if wp.y < min_y: min_y = wp.y
+		elif wp.y > max_y: max_y = wp.y
+	# Clearances for cloak hems, tassels, hair tips, ear tips, and boots beyond terminal joints
+	const PAD_X: float = 0.15
+	const PAD_Y_TOP: float = 0.16
+	const PAD_Y_BOT: float = 0.08
+	return AABB(
+		Vector3(min_x - PAD_X, min_y - PAD_Y_BOT, 0.0),
+		Vector3((max_x - min_x) + PAD_X * 2.0, (max_y - min_y) + PAD_Y_TOP + PAD_Y_BOT, 0.1)
+	)
+
+
+func _update_camera_framing(snap: bool = false, delta: float = 0.016) -> void:
 	if _pet == null or _camera == null:
 		return
+	var dt: float = clampf(delta, 0.001, 0.05)
 	var h: float = maxf(_pet.bounds.size.y, 0.6)
 	var min_y: float = _pet.bounds.position.y
 	var fov_rad: float = deg_to_rad(_cfg.fov_deg)
-	var tan_half: float = tan(fov_rad * 0.5)
+	var tan_half: float = maxf(tan(fov_rad * 0.5), 0.1)
 
-	var tgt_y: float
-	var dist: float
+	# Keep character visual screen height identical to 420x520 while 560x580 provides
+	# generous transparent safe margins around sweeping cloak/braids/arms/bubbles.
+	var base_y: float
+	var base_dist: float
 	if _cfg.upper_body_mode:
-		tgt_y = min_y + h * 0.78
-		dist = (h * 0.30) / maxf(tan_half, 0.1)
+		base_y = min_y + h * 0.78
+		base_dist = (h * 0.335) / tan_half
 	else:
-		tgt_y = min_y + h * 0.51
-		dist = (h * 0.56) / maxf(tan_half, 0.1)
-	dist *= _zoom_mul
+		base_y = min_y + h * 0.51
+		base_dist = (h * 0.625) / tan_half
+	base_dist *= _zoom_mul
+
+	# Deadzoned dynamic anti-clip framing in Full-Body mode:
+	# - Zero camera drift while live bounds remain inside the 86% inner safe zone (steady idle!)
+	# - Smoothly pans toward asymmetric swings (e.g. waves, tail sway, cloth grab)
+	# - Gently pulls back (up to 1.38x) only when symmetric wide motions exceed safe bounds
+	# - Asymmetric damping: fast expand to prevent clipping, 0.40s hold + slow ease back
+	var want_pan_x: float = 0.0
+	var want_pan_y: float = 0.0
+	var want_mul: float = 1.0
+	if not snap and not _cfg.upper_body_mode and _pet.skeleton != null:
+		var vp_sz: Vector2 = get_window().get_visible_rect().size
+		var aspect: float = (vp_sz.x / maxf(vp_sz.y, 1.0)) if vp_sz.y > 1.0 else (float(_cfg.window_size.x) / float(maxi(_cfg.window_size.y, 1)))
+		var vis_half_y: float = base_dist * tan_half
+		var vis_half_x: float = vis_half_y * aspect
+		var safe_x: float = vis_half_x * 0.86
+		var safe_y: float = vis_half_y * 0.86
+
+		var is_idle_now: bool = (_win_ctrl != null and _win_ctrl.is_idle_throttled())
+		_dyn_bounds_tick += 1
+		if not _has_cached_live_bounds or not is_idle_now or (_dyn_bounds_tick % 3 == 0):
+			_cached_live_bounds = _compute_live_framing_bounds()
+			_has_cached_live_bounds = true
+		var live: AABB = _cached_live_bounds
+		var live_min_x: float = live.position.x
+		var live_max_x: float = live.position.x + live.size.x
+		var live_min_y: float = live.position.y
+		var live_max_y: float = live.position.y + live.size.y
+
+		var over_r: float = maxf(0.0, live_max_x - safe_x)
+		var over_l: float = maxf(0.0, -safe_x - live_min_x)
+		want_pan_x = clampf((over_r - over_l) * 0.85, -vis_half_x * 0.30, vis_half_x * 0.30)
+
+		var over_t: float = maxf(0.0, live_max_y - (base_y + safe_y))
+		var over_b: float = maxf(0.0, (base_y - safe_y) - live_min_y)
+		want_pan_y = clampf((over_t - over_b) * 0.85, -vis_half_y * 0.22, vis_half_y * 0.28)
+
+		var rem_half_x: float = maxf(absf(live_max_x - want_pan_x), absf(live_min_x - want_pan_x))
+		var rem_half_y: float = maxf(absf(live_max_y - (base_y + want_pan_y)), absf(live_min_y - (base_y + want_pan_y)))
+		var need_mul: float = maxf(1.0, maxf(rem_half_x / maxf(safe_x, 0.1), rem_half_y / maxf(safe_y, 0.1)))
+		want_mul = clampf(need_mul, 1.0, 1.38)
 
 	if snap:
+		_dyn_pan_x = 0.0
+		_dyn_pan_y = 0.0
+		_dyn_dist_mul = 1.0
+		_dyn_hold_timer = 0.0
+	else:
+		var expanding: bool = (
+			want_mul > _dyn_dist_mul + 0.004
+			or absf(want_pan_x) > absf(_dyn_pan_x) + 0.004
+			or absf(want_pan_y) > absf(_dyn_pan_y) + 0.004
+			or (want_pan_x * _dyn_pan_x < 0.0 and absf(want_pan_x) > 0.004)
+			or (want_pan_y * _dyn_pan_y < 0.0 and absf(want_pan_y) > 0.004)
+		)
+		if expanding:
+			_dyn_hold_timer = 0.40
+			var k_exp: float = 1.0 - exp(-8.5 * dt)
+			_dyn_pan_x = lerpf(_dyn_pan_x, want_pan_x, k_exp)
+			_dyn_pan_y = lerpf(_dyn_pan_y, want_pan_y, k_exp)
+			_dyn_dist_mul = lerpf(_dyn_dist_mul, want_mul, k_exp)
+		else:
+			if _dyn_hold_timer > 0.0:
+				_dyn_hold_timer = maxf(0.0, _dyn_hold_timer - dt)
+			else:
+				var k_ret: float = 1.0 - exp(-2.2 * dt)
+				_dyn_pan_x = lerpf(_dyn_pan_x, want_pan_x, k_ret)
+				_dyn_pan_y = lerpf(_dyn_pan_y, want_pan_y, k_ret)
+				_dyn_dist_mul = lerpf(_dyn_dist_mul, want_mul, k_ret)
+
+	var tgt_x: float = _dyn_pan_x
+	var tgt_y: float = base_y + _dyn_pan_y
+	var dist: float = base_dist * _dyn_dist_mul
+
+	if snap:
+		_cam_target_x = tgt_x
 		_cam_target_y = tgt_y
 		_cam_dist = dist
 	else:
-		_cam_target_y = lerpf(_cam_target_y, tgt_y, 0.18)
-		_cam_dist = lerpf(_cam_dist, dist, 0.18)
+		var k_cam: float = 1.0 - exp(-10.0 * dt)
+		_cam_target_x = lerpf(_cam_target_x, tgt_x, k_cam)
+		_cam_target_y = lerpf(_cam_target_y, tgt_y, k_cam)
+		_cam_dist = lerpf(_cam_dist, dist, k_cam)
 
-	var cam_pos := Vector3(sin(_cam_yaw) * _cam_dist, _cam_target_y + 0.04, cos(_cam_yaw) * _cam_dist)
+	var cam_target := Vector3(_cam_target_x, _cam_target_y, 0.0)
+	var cam_pos := Vector3(
+		_cam_target_x + sin(_cam_yaw) * _cam_dist,
+		_cam_target_y + 0.04,
+		cos(_cam_yaw) * _cam_dist
+	)
 	_camera.global_position = cam_pos
-	_camera.look_at(Vector3(0.0, _cam_target_y, 0.0), Vector3.UP)
+	_camera.look_at(cam_target, Vector3.UP)
 
 
 func _build_context_menu() -> void:
@@ -598,7 +723,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_R:
 				_zoom_mul = 1.0
 				_cam_yaw = 0.0
+				_dyn_pan_x = 0.0
+				_dyn_pan_y = 0.0
+				_dyn_dist_mul = 1.0
+				_dyn_hold_timer = 0.0
 				_win_ctrl.apply_window_settings()
+				_update_camera_framing(true, 0.016)
 				return
 			KEY_1:
 				_apply_runtime_preset(PetConfig.Preset.ECO); _rebuild_menu_items(); return
@@ -616,7 +746,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _process(delta: float) -> void:
 	_breeze_t += delta
-	_update_camera_framing(false)
+	_update_camera_framing(false, delta)
 
 	var cur_anim_name := ""
 	var cur_anim_pos := 0.0

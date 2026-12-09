@@ -96,11 +96,11 @@ func apply_window_settings() -> void:
 		)
 		DisplayServer.window_set_size(phys_size)
 		var usable: Rect2i = DisplayServer.screen_get_usable_rect(screen_idx)
-		var margin_x: int = int(round(20.0 * _dpi_scale))
-		var margin_y: int = int(round(10.0 * _dpi_scale))
+		var margin_x: int = int(round(4.0 * _dpi_scale))
+		var margin_y: int = 0
 		var pos := Vector2i(
-			usable.position.x + usable.size.x - phys_size.x - margin_x,
-			usable.position.y + usable.size.y - phys_size.y - margin_y
+			maxi(usable.position.x, usable.position.x + usable.size.x - phys_size.x - margin_x),
+			maxi(usable.position.y, usable.position.y + usable.size.y - phys_size.y - margin_y)
 		)
 		DisplayServer.window_set_position(pos)
 		_prev_win_pos = pos

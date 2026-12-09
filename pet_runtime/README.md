@@ -55,7 +55,7 @@ godot --path pet_runtime -- \
 - `--pet-anims <a.glb,b.glb>` — Optional comma-separated extra animation GLBs to merge.
 - `--pet-anim <name>` — Initial animation clip name.
 - `--pet-preset <eco|balanced|high>` — Host performance preset (default: `balanced`).
-- `--pet-size <WxH>` — Window dimensions (default: `420x520`).
+- `--pet-size <WxH>` — Window dimensions (default: `560x580`).
 - `--pet-fps <N>` / `--pet-idle-fps <N>` — Active and idle FPS caps.
 - `--pet-max-tex <N>` — Max texture dimension cap on load (`0` = original).
 - `--pet-max-passes <N>` — Max extra `next_pass` material layers.
