@@ -82,6 +82,13 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
   static bool _isHttpUrl(String? url) =>
       url != null && (url.startsWith('http://') || url.startsWith('https://'));
 
+  static bool _isErrorPageUrl(String? url) =>
+      url != null &&
+      (url.startsWith('chrome-error://') || url.startsWith('edge-error://'));
+
+  static bool _isViewportUrl(String? url) =>
+      _isHttpUrl(url) || _isErrorPageUrl(url);
+
   @override
   void initState() {
     super.initState();
@@ -279,7 +286,8 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
         final domains = widget.browserService.authenticatedDomains;
         final activeTab = _engine.activeTab;
         final currentUrl = activeTab?.url;
-        final hasLivePage = _isHttpUrl(currentUrl);
+        final hasLivePage = _isViewportUrl(currentUrl);
+        final hasHttpUrl = _isHttpUrl(currentUrl);
         final isLoading = _startingEngine || _engine.isLoading;
         final tabs = _engine.tabs.isNotEmpty
             ? _engine.tabs
@@ -447,7 +455,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
                     padding: const EdgeInsets.all(5),
                     onPressed: () => unawaited(_popOutCurrentPage()),
                   ),
-                  if (hasLivePage)
+                  if (hasHttpUrl)
                     PolyglotIconButton(
                       icon: Icons.open_in_new_rounded,
                       tooltip: l10n.browserTabOpenSystemTooltip,

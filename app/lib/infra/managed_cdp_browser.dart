@@ -341,6 +341,7 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
   final List<BrowserTabInfo> _tabs = <BrowserTabInfo>[];
   String? _activeTabId;
   final Map<String, String> _lastSeenHttpUrlByTab = <String, String>{};
+  final Set<String> _reclaimedIgnoredTargetIds = <String>{};
   bool _canGoBack = false;
   bool _canGoForward = false;
   double _loadProgress = 0;
@@ -675,6 +676,29 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
   @visibleForTesting
   Future<String?> reclaimProfileInstanceForTesting() =>
       _reclaimOrReuseExistingProfileInstance();
+
+  /// Connects directly to a mock loopback CDP endpoint in managed mode
+  /// (`_attachedExternal == false`) so unit tests can verify managed-headless
+  /// focus/screencast recovery without launching a real Chromium process.
+  @visibleForTesting
+  Future<String?> attachManagedEndpointForTesting(String endpointUrl) async {
+    if (_disposed) return null;
+    final probe = await cdpBridge.probe(
+      endpointUrl,
+      timeout: const Duration(seconds: 3),
+    );
+    if (!probe.connected || probe.webSocketDebuggerUrl == null) {
+      return null;
+    }
+    final uri = CdpBrowserBridge.parseLoopbackEndpoint(endpointUrl);
+    _attachedExternal = false;
+    _endpointUrl = endpointUrl;
+    _cdpPort = uri?.port;
+    _browserVersion = probe.browserVersion;
+    await _connectBrowserSocket(probe);
+    _safeNotify();
+    return _endpointUrl;
+  }
 
   Future<String?> _reclaimOrReuseExistingProfileInstance() async {
     final hasSingletonLock =
@@ -1060,31 +1084,40 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     final targetId = (rawInfo['targetId'] as String?) ?? '';
     if (targetId.isEmpty) return;
     final url = (rawInfo['url'] as String?) ?? '';
-    if (_isIgnoredUrl(url)) return;
-    final rawTitle = (rawInfo['title'] as String?) ?? '';
-    final title = rawTitle.isEmpty ? _fallbackTitle(url) : rawTitle;
-
+    if (_isIgnoredUrl(url)) {
+      _handleIgnoredPageTarget(targetId, url: url);
+      return;
+    }
     final existingIdx = _tabs.indexWhere((t) => t.id == targetId);
+    final effectiveUrl =
+        (_isErrorPageUrl(url) &&
+            existingIdx >= 0 &&
+            _isHttpUrl(_tabs[existingIdx].url))
+        ? _tabs[existingIdx].url
+        : url;
+    final rawTitle = (rawInfo['title'] as String?) ?? '';
+    final title = rawTitle.isEmpty ? _fallbackTitle(effectiveUrl) : rawTitle;
+
     if (existingIdx >= 0) {
       _tabs[existingIdx] = _tabs[existingIdx].copyWith(
         title: title,
-        url: url,
+        url: effectiveUrl,
       );
     } else {
       _tabs.add(
         BrowserTabInfo(
           id: targetId,
           title: title,
-          url: url,
+          url: effectiveUrl,
           isActive: false,
         ),
       );
     }
 
     final wasHttp = _lastSeenHttpUrlByTab[targetId];
-    final navigatedToLiveHttp = _isHttpUrl(url) && wasHttp != url;
-    if (_isHttpUrl(url)) {
-      _lastSeenHttpUrlByTab[targetId] = url;
+    final navigatedToLiveHttp = _isHttpUrl(effectiveUrl) && wasHttp != effectiveUrl;
+    if (_isHttpUrl(effectiveUrl)) {
+      _lastSeenHttpUrlByTab[targetId] = effectiveUrl;
     }
 
     // Automatically switch to a newly opened tab (e.g., agent `new_page` or
@@ -1102,14 +1135,79 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     }
 
     if (navigatedToLiveHttp) {
-      onLiveNavigation?.call(url);
+      onLiveNavigation?.call(effectiveUrl);
       onPageFinished?.call();
     }
 
     _safeNotify();
   }
 
+  void _handleIgnoredPageTarget(String targetId, {required String url}) {
+    // If the target briefly entered `_tabs` while its initial URL was empty
+    // before navigating to an internal `chrome://` / `edge://` page, evict it
+    // cleanly so it never lingers as a phantom tab.
+    if (_tabs.any((t) => t.id == targetId)) {
+      _handleTargetDestroyed(targetId);
+    }
+
+    // In managed headless mode (`!_attachedExternal`), Chrome/extensions can
+    // auto-open internal pages such as `chrome://settings/help` in the
+    // foreground. Because we hide ignored URLs from `_tabs`, leaving that
+    // target active pushes `_activeTabId` into `visibilityState: hidden`,
+    // which halts `Page.screencastFrame` delivery and freezes the viewport.
+    if (_attachedExternal || _disposed) return;
+    if (_activeTabId == null || _activeTabId == targetId) return;
+    if (!_reclaimedIgnoredTargetIds.add(targetId)) return;
+
+    unawaited(
+      _reclaimForegroundAfterIgnoredTarget(
+        ignoredTargetId: targetId,
+        ignoredUrl: url,
+      ),
+    );
+  }
+
+  Future<void> _reclaimForegroundAfterIgnoredTarget({
+    required String ignoredTargetId,
+    required String ignoredUrl,
+  }) async {
+    if (_disposed || _attachedExternal) return;
+
+    // Close stray browser-internal pages (`chrome://`, `edge://`,
+    // `chrome-untrusted://`) in our managed headless window when at least one
+    // real tab exists, while leaving `devtools://` and `chrome-extension://`
+    // targets untouched.
+    if (_isManagedAutoCloseInternalUrl(ignoredUrl) && _tabs.isNotEmpty) {
+      try {
+        await _sendBrowserRpc('Target.closeTarget', <String, Object?>{
+          'targetId': ignoredTargetId,
+        });
+      } catch (_) {}
+    }
+
+    final activeId = _activeTabId;
+    if (_disposed || _attachedExternal || activeId == null) return;
+
+    try {
+      await _sendBrowserRpc('Target.activateTarget', <String, Object?>{
+        'targetId': activeId,
+      });
+    } catch (_) {}
+
+    if (_disposed || _activeTabId != activeId) return;
+    if (_pageWs != null && _attachedPageTabId == activeId) {
+      if (_viewportVisible) {
+        await _startScreencastInternal();
+      } else {
+        try {
+          await _sendPageRpc('Page.bringToFront', const <String, Object?>{});
+        } catch (_) {}
+      }
+    }
+  }
+
   void _handleTargetDestroyed(String targetId) {
+    _reclaimedIgnoredTargetIds.remove(targetId);
     final idx = _tabs.indexWhere((t) => t.id == targetId);
     if (idx < 0) return;
     _tabs.removeAt(idx);
@@ -1192,7 +1290,7 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
         'targetId': tabId,
       });
     } catch (_) {}
-    await _attachToPageTab(tabId);
+    await _attachToPageTab(tabId, forceRefreshScreencast: true);
     _safeNotify();
     return true;
   }
@@ -1211,10 +1309,20 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     }
   }
 
-  Future<void> _attachToPageTab(String tabId) async {
+  Future<void> _attachToPageTab(
+    String tabId, {
+    bool forceRefreshScreencast = false,
+  }) async {
     if (_disposed || _endpointUrl == null) return;
+    if (!_attachedExternal) {
+      try {
+        await _sendBrowserRpc('Target.activateTarget', <String, Object?>{
+          'targetId': tabId,
+        });
+      } catch (_) {}
+    }
     if (_attachedPageTabId == tabId && _pageWs != null) {
-      if (_viewportVisible && !_screencastRunning) {
+      if (_viewportVisible && (!_screencastRunning || forceRefreshScreencast)) {
         unawaited(_startScreencastInternal());
       }
       return;
@@ -1436,7 +1544,11 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     if (id == null) return;
     final idx = _tabs.indexWhere((t) => t.id == id);
     if (idx < 0) return;
-    final nextUrl = url ?? _tabs[idx].url;
+    final sanitizedUrl =
+        (url != null && _isErrorPageUrl(url) && _isHttpUrl(_tabs[idx].url))
+        ? null
+        : url;
+    final nextUrl = sanitizedUrl ?? _tabs[idx].url;
     final nextTitle =
         title ??
         (_tabs[idx].title.isEmpty ? _fallbackTitle(nextUrl) : _tabs[idx].title);
@@ -1536,6 +1648,11 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     if (_pageWs == null || _disposed) return;
     _settleFrameTimer?.cancel();
     try {
+      if (!_attachedExternal) {
+        try {
+          await _sendPageRpc('Page.bringToFront', const <String, Object?>{});
+        } catch (_) {}
+      }
       if (_screencastRunning) {
         try {
           await _sendPageRpc('Page.stopScreencast', const <String, Object?>{});
@@ -1689,6 +1806,9 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     _updateActiveTabFields(url: url);
     _updateActiveTabLoading(true, progress: 0.15);
     try {
+      if (!_attachedExternal) {
+        _sendPageFireAndForget('Page.bringToFront', const <String, Object?>{});
+      }
       await _sendPageRpc('Page.navigate', <String, Object?>{'url': url});
       return true;
     } catch (_) {
@@ -1744,6 +1864,9 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
   Future<void> reload() async {
     if (_pageWs == null) return;
     try {
+      if (!_attachedExternal) {
+        _sendPageFireAndForget('Page.bringToFront', const <String, Object?>{});
+      }
       await _sendPageRpc('Page.reload', const <String, Object?>{});
     } catch (_) {}
   }
@@ -2003,6 +2126,7 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
       _tabs.clear();
       _activeTabId = null;
       _lastSeenHttpUrlByTab.clear();
+      _reclaimedIgnoredTargetIds.clear();
       _canGoBack = false;
       _canGoForward = false;
       if (!_disposed) {
@@ -2084,11 +2208,19 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
   static bool _isHttpUrl(String url) =>
       url.startsWith('http://') || url.startsWith('https://');
 
+  static bool _isErrorPageUrl(String url) =>
+      url.startsWith('chrome-error://') || url.startsWith('edge-error://');
+
   static bool _isIgnoredUrl(String url) =>
       url.startsWith('devtools://') ||
       url.startsWith('chrome-extension://') ||
       url.startsWith('edge://') ||
       url.startsWith('chrome://') ||
+      url.startsWith('chrome-untrusted://');
+
+  static bool _isManagedAutoCloseInternalUrl(String url) =>
+      url.startsWith('chrome://') ||
+      url.startsWith('edge://') ||
       url.startsWith('chrome-untrusted://');
 
   static String _fallbackTitle(String url) {

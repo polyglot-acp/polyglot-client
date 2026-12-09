@@ -354,7 +354,7 @@ final class _WebChipInlineCardSlotState extends State<WebChipInlineCardSlot>
     final animatedCard = ClipRect(
       child: SizeTransition(
         sizeFactor: _sizeAnimation,
-        alignment: Alignment.topCenter,
+        alignment: Alignment.topLeft,
         child: FadeTransition(opacity: _fadeAnimation, child: card),
       ),
     );
@@ -457,7 +457,7 @@ Future<void> showWebChipInteractivePopover(
     transitionDuration: PolyglotMotion.fast(context),
     pageBuilder: (dialogCtx, _, _) {
       final media = MediaQuery.sizeOf(dialogCtx);
-      const cardWidth = 428.0;
+      final cardWidth = (media.width - 32).clamp(260.0, 428.0);
       const estimatedHeight = 276.0;
 
       double left = (media.width - cardWidth) / 2;
@@ -564,6 +564,7 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
   WebChipLiveInfo? _info;
   bool _loading = true;
   String? _copiedActionId;
+  String? _lastCookieSignature;
 
   @override
   void initState() {
@@ -581,14 +582,25 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
   void _onBrowserChanged() {
     if (!mounted || _loading) return;
     final uri = Uri.tryParse(widget.url);
-    if (uri != null &&
-        (_info?.requiresSignIn == true || _info?.authenticated == false) &&
-        widget.browserService.hasSessionForUri(uri)) {
+    if (uri == null) return;
+    final currentCookies = widget.browserService.cookieHeaderForUri(uri);
+    final hasCookies = currentCookies != null && currentCookies.isNotEmpty;
+    if (!hasCookies) return;
+    final cookiesChanged = currentCookies != _lastCookieSignature;
+    final needsAuthOrRecovery =
+        _info?.requiresSignIn == true ||
+        _info?.authenticated == false ||
+        _info?.error != null;
+    if (needsAuthOrRecovery && cookiesChanged) {
       unawaited(_load(forceRefresh: true));
     }
   }
 
   Future<void> _load({required bool forceRefresh}) async {
+    final uri = Uri.tryParse(widget.url);
+    if (uri != null) {
+      _lastCookieSignature = widget.browserService.cookieHeaderForUri(uri);
+    }
     final cached = forceRefresh ? null : widget.liveService.cachedFor(widget.url);
     if (cached != null) {
       setState(() {
@@ -603,6 +615,9 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
       forceRefresh: forceRefresh,
     );
     if (!mounted) return;
+    if (uri != null) {
+      _lastCookieSignature = widget.browserService.cookieHeaderForUri(uri);
+    }
     setState(() {
       _info = resolved;
       _loading = false;
@@ -863,13 +878,17 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      hasSession
-                          ? l10n.webChipFetchingWithBrowser
-                          : l10n.webChipFetchingPreview,
-                      style: PolyglotTypography.uiLabel(
-                        theme.bodyMuted,
-                        size: 11.5,
+                    Expanded(
+                      child: Text(
+                        hasSession
+                            ? l10n.webChipFetchingWithBrowser
+                            : l10n.webChipFetchingPreview,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: PolyglotTypography.uiLabel(
+                          theme.bodyMuted,
+                          size: 11.5,
+                        ),
                       ),
                     ),
                   ],
@@ -1035,12 +1054,15 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
         ),
         ),
         Divider(height: 1, thickness: 1, color: theme.divider),
-        // Calm single-row site-contextual hot-path bar
+        // Responsive wrapping site-contextual hot-path bar (never clips on narrow panes)
         if (!theme.hideOpenButton || siteActions.isNotEmpty)
           Container(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
             color: theme.footerBg,
-            child: Row(
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 if (!theme.hideOpenButton)
                   _ActionChip(
@@ -1057,50 +1079,23 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                     theme: theme,
                     onTap: () => _openTargetUrl(widget.url),
                   ),
-                if (siteActions.isNotEmpty) ...[
-                  if (!theme.hideOpenButton)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 7),
-                      child: Container(
-                        width: 1,
-                        height: 14,
-                        color: theme.divider,
-                      ),
-                    ),
-                  Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          for (var i = 0; i < siteActions.length; i++) ...[
-                            if (i > 0) const SizedBox(width: 6),
-                            Builder(
-                              builder: (_) {
-                                final action = siteActions[i];
-                                final isCopied = _copiedActionId == action.id;
-                                return _ActionChip(
-                                  label: isCopied
-                                      ? l10n.commonCopied
-                                      : action.label,
-                                  tooltip: action.tooltip,
-                                  icon: isCopied
-                                      ? PolyglotIcons.check
-                                      : _iconForAction(action.icon),
-                                  theme: theme,
-                                  action: action,
-                                  accentTint: isCopied
-                                      ? theme.statusOkFg
-                                      : null,
-                                  onTap: () => _runQuickAction(action),
-                                );
-                              },
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
+                for (final action in siteActions)
+                  Builder(
+                    builder: (_) {
+                      final isCopied = _copiedActionId == action.id;
+                      return _ActionChip(
+                        label: isCopied ? l10n.commonCopied : action.label,
+                        tooltip: action.tooltip,
+                        icon: isCopied
+                            ? PolyglotIcons.check
+                            : _iconForAction(action.icon),
+                        theme: theme,
+                        action: action,
+                        accentTint: isCopied ? theme.statusOkFg : null,
+                        onTap: () => _runQuickAction(action),
+                      );
+                    },
                   ),
-                ],
               ],
             ),
           ),

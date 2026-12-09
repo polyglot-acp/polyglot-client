@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/infra/app_paths.dart';
+import 'package:polyglot/infra/cdp_browser_bridge.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/built_in_browser_service.dart';
@@ -1236,6 +1237,173 @@ match:
           const ColorFilter.mode(Color(0xFFFF6A00), BlendMode.srcIn),
         );
         expect(svgs[1].colorFilter, isNull);
+      },
+    );
+
+    testWidgets(
+      'WebChipInteractiveCard wraps footer actions without clipping on narrow widths and refreshes when domain cookies update',
+      (tester) async {
+        final tmpDir = Directory.systemTemp.createTempSync('polyglot_card_wrap_');
+        addTearDown(() {
+          if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+        });
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmpDir.path, 'settings.json')),
+        );
+        await settingsService.setWebChipLiveFetchEnabled(true);
+
+        var fetchCount = 0;
+        final browserService = BuiltInBrowserService(
+          settingsService: settingsService,
+          paths: AppPaths(appDataDir: tmpDir.path),
+          httpFetcher: (uri, headers) async {
+            fetchCount += 1;
+            final cookie = headers['Cookie'] ?? '';
+            if (!cookie.contains('login_session=valid')) {
+              return BrowserFetchResult(
+                requestedUri: uri,
+                finalUri: uri,
+                statusCode: 0,
+                body: '',
+                usedAuthCookies: cookie.isNotEmpty,
+                authSourceLabel: cookie.isNotEmpty ? 'Built-in Browser' : null,
+                error: 'Could not reach host',
+              );
+            }
+            return BrowserFetchResult(
+              requestedUri: uri,
+              finalUri: uri,
+              statusCode: 200,
+              body: '<title>RocketMQ Dashboard</title>',
+              usedAuthCookies: true,
+              authSourceLabel: 'Built-in Browser',
+            );
+          },
+        );
+        // Seed an anonymous tracking cookie before login.
+        browserService.mergeCookies(const [
+          BrowserSessionCookie(
+            name: 'cna',
+            value: 'anon',
+            domain: '.aliyun.com',
+            source: 'docked_browser',
+          ),
+        ]);
+
+        final liveService = WebChipLiveService(
+          browserService: browserService,
+          settingsService: settingsService,
+        );
+        final registry = WebChipPresetRegistry();
+        addTearDown(() {
+          registry.dispose();
+          liveService.dispose();
+          browserService.dispose();
+          settingsService.dispose();
+        });
+
+        final plugin = WebChipYamlParser.parse('''
+id: aliyun-wrap-test
+name: ApsaraMQ for RocketMQ 5.0
+enabled: true
+match:
+  domains: [ons.console.aliyun.com]
+card:
+  openButtonLabel: Open RocketMQ
+replaceBuiltInButtons: true
+buttons:
+  - id: b1
+    label: Dashboard
+    icon: checks
+    action: openUrl
+    url: "{origin}/dashboard"
+  - id: b2
+    label: Topics
+    icon: pipelines
+    action: openUrl
+    url: "{origin}/topics"
+  - id: b3
+    label: Groups
+    icon: branch
+    action: openUrl
+    url: "{origin}/groups"
+  - id: b4
+    label: Triage Lag / DLQ
+    icon: sparkle
+    action: askAgent
+    prompt: "Triage {url}"
+''');
+        registry.syncYamlPlugins(<WebChipYamlPlugin>[plugin]);
+        WebChipSiteThemeRegistry.shared.syncYamlPlugins(<WebChipYamlPlugin>[plugin]);
+        syncYamlPluginsToActionsRegistry(
+          WebChipSiteActionsRegistry.shared,
+          <WebChipYamlPlugin>[plugin],
+        );
+
+        const url = 'https://ons.console.aliyun.com/cn-shanghai/instances/rmq-1';
+        await tester.pumpWidget(
+          WebChipRegistryScope(
+            registry: registry,
+            child: MaterialApp(
+              theme: buildPolyglotTheme(brightness: Brightness.light, accentId: 'blue'),
+              home: Scaffold(
+                body: SizedBox(
+                  width: 300,
+                  child: WebChipInteractiveCard(
+                    url: url,
+                    descriptor: registry.resolve(Uri.parse(url)),
+                    liveService: liveService,
+                    browserService: browserService,
+                    settingsService: settingsService,
+                    onInsertIntoComposer: (_) {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Offline error must never display a contradictory authenticated state,
+        //    and all 5 buttons must wrap inside the 300px card with zero clipping.
+        expect(find.text('Offline'), findsOneWidget);
+        expect(find.text('Signed in'), findsNothing);
+        expect(fetchCount, 1);
+
+        final cardRect = tester.getRect(
+          find.byKey(const ValueKey<String>('web-chip-interactive-card')),
+        );
+        final openRect = tester.getRect(find.text('Open RocketMQ'));
+        final lastBtnRect = tester.getRect(find.text('Triage Lag / DLQ'));
+        expect(lastBtnRect.right, lessThanOrEqualTo(cardRect.right));
+        expect(lastBtnRect.top, greaterThan(openRect.top));
+
+        // 2. Unchanged cookies do NOT trigger redundant retries.
+        browserService.mergeCookies(const [
+          BrowserSessionCookie(
+            name: 'cna',
+            value: 'anon',
+            domain: '.aliyun.com',
+            source: 'docked_browser',
+          ),
+        ]);
+        await tester.pumpAndSettle();
+        expect(fetchCount, 1);
+
+        // 3. Real login cookie arriving on parent domain triggers auto-refresh
+        //    and promotes the card to Signed in.
+        browserService.mergeCookies(const [
+          BrowserSessionCookie(
+            name: 'login_session',
+            value: 'valid',
+            domain: '.aliyun.com',
+            source: 'docked_browser',
+          ),
+        ]);
+        await tester.pumpAndSettle();
+        expect(fetchCount, 2);
+        expect(find.text('Signed in'), findsOneWidget);
+        expect(find.text('RocketMQ Dashboard'), findsOneWidget);
       },
     );
   });

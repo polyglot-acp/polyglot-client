@@ -1181,7 +1181,7 @@ final class AuthenticatedWebPageEnricher extends WebChipLiveEnricherPlugin {
         subtitle: 'Could not reach page',
         statusLabel: 'Offline',
         statusTone: WebChipLiveTone.neutral,
-        authenticated: fetched.usedAuthCookies,
+        authenticated: false,
         authSourceLabel: fetched.authSourceLabel,
         fetchedAt: now,
         providerId: id,

@@ -1665,5 +1665,488 @@ void main() {
         );
       },
     );
+
+    test(
+      'ManagedCdpBrowserEngine reclaims foreground focus & refreshes screencast when Chrome spawns ignored chrome:// or extension pages in managed mode',
+      () async {
+        final prevOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        final cdpServer = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        final tmp = Directory.systemTemp.createTempSync('pg_cdp_focus_');
+        addTearDown(() async {
+          HttpOverrides.global = prevOverrides;
+          await cdpServer.close(force: true);
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+
+        final pages = <Map<String, Object?>>[
+          {
+            'id': 'tab-1',
+            'type': 'page',
+            'title': 'Portal · Workspace',
+            'url': 'https://portal.internal.example/',
+            'webSocketDebuggerUrl':
+                'ws://127.0.0.1:${cdpServer.port}/devtools/page/tab-1',
+          },
+        ];
+        WebSocket? browserSocket;
+        final activatedTargets = <String>[];
+        final closedTargets = <String>[];
+        var bringToFrontCount = 0;
+        var startScreencastCount = 0;
+        var nextSessionId = 100;
+
+        cdpServer.listen((HttpRequest req) async {
+          if (req.uri.path == '/json/version') {
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(
+              jsonEncode({
+                'Browser': 'Chrome/158.0.0.0',
+                'webSocketDebuggerUrl':
+                    'ws://127.0.0.1:${cdpServer.port}/devtools/browser/main',
+              }),
+            );
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/json/list') {
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(jsonEncode(pages));
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/devtools/browser/main' &&
+              WebSocketTransformer.isUpgradeRequest(req)) {
+            final ws = await WebSocketTransformer.upgrade(req);
+            browserSocket = ws;
+            ws.listen((dynamic raw) {
+              final msg = jsonDecode(raw as String) as Map<String, Object?>;
+              final method = msg['method']! as String;
+              final params =
+                  (msg['params'] as Map<String, Object?>?) ??
+                  const <String, Object?>{};
+              if (method == 'Target.activateTarget') {
+                final id = params['targetId'] as String?;
+                if (id != null) activatedTargets.add(id);
+              } else if (method == 'Target.closeTarget') {
+                final id = params['targetId'] as String?;
+                if (id != null) closedTargets.add(id);
+              }
+              ws.add(
+                jsonEncode({'id': msg['id'], 'result': const <String, Object?>{}}),
+              );
+            });
+            return;
+          }
+          if (req.uri.path.startsWith('/devtools/page/') &&
+              WebSocketTransformer.isUpgradeRequest(req)) {
+            final ws = await WebSocketTransformer.upgrade(req);
+            ws.listen((dynamic raw) {
+              final msg = jsonDecode(raw as String) as Map<String, Object?>;
+              final method = msg['method']! as String;
+              if (method == 'Page.bringToFront') {
+                bringToFrontCount += 1;
+              } else if (method == 'Page.startScreencast') {
+                startScreencastCount += 1;
+              }
+              ws.add(
+                jsonEncode({'id': msg['id'], 'result': const <String, Object?>{}}),
+              );
+              if (method == 'Page.startScreencast') {
+                ws.add(
+                  jsonEncode({
+                    'method': 'Page.screencastFrame',
+                    'params': {
+                      'data': base64Encode(const <int>[0xFF, 0xD8, 0xFF, 0xD9]),
+                      'sessionId': ++nextSessionId,
+                      'metadata': {'deviceWidth': 960, 'deviceHeight': 720},
+                    },
+                  }),
+                );
+              }
+            });
+            return;
+          }
+          req.response.statusCode = 404;
+          await req.response.close();
+        });
+
+        final engine = ManagedCdpBrowserEngine(
+          userDataDir: p.join(tmp.path, 'profile'),
+        );
+        addTearDown(() async => engine.dispose());
+
+        engine.setViewportVisible(true);
+        final endpoint = await engine.attachManagedEndpointForTesting(
+          'http://127.0.0.1:${cdpServer.port}',
+        );
+        expect(endpoint, 'http://127.0.0.1:${cdpServer.port}');
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+
+        expect(activatedTargets, contains('tab-1'));
+        expect(bringToFrontCount, greaterThanOrEqualTo(1));
+        expect(startScreencastCount, 1);
+        final initialRevision = engine.frameNotifier.value!.revision;
+
+        // 1. Chrome auto-spawns `chrome://settings/help` in the foreground,
+        //    followed by a title update (`Target.targetInfoChanged`).
+        browserSocket!.add(
+          jsonEncode({
+            'method': 'Target.targetCreated',
+            'params': {
+              'targetInfo': {
+                'targetId': 'chrome-help-1',
+                'type': 'page',
+                'title': '',
+                'url': 'chrome://settings/help',
+              },
+            },
+          }),
+        );
+        browserSocket!.add(
+          jsonEncode({
+            'method': 'Target.targetInfoChanged',
+            'params': {
+              'targetInfo': {
+                'targetId': 'chrome-help-1',
+                'type': 'page',
+                'title': '设置 - 关于 Chrome',
+                'url': 'chrome://settings/help',
+              },
+            },
+          }),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+
+        expect(engine.tabs.map((t) => t.id), ['tab-1']);
+        expect(engine.activeTabId, 'tab-1');
+        expect(closedTargets, ['chrome-help-1']);
+        expect(startScreencastCount, 2);
+        expect(engine.frameNotifier.value!.revision, greaterThan(initialRevision));
+
+        // 2. An extension page opens: keep the extension target alive (do NOT
+        //    close it), but still restore foreground focus & screencast to tab-1.
+        final beforeExtStarts = startScreencastCount;
+        final beforeExtActivations = activatedTargets.length;
+        browserSocket!.add(
+          jsonEncode({
+            'method': 'Target.targetCreated',
+            'params': {
+              'targetInfo': {
+                'targetId': 'ext-page-1',
+                'type': 'page',
+                'title': 'CloudShell',
+                'url': 'chrome-extension://lgicgnlhilgggcolhnocfhlikbgclbdg/popup.html',
+              },
+            },
+          }),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+
+        expect(closedTargets, ['chrome-help-1']);
+        expect(activatedTargets.length, greaterThan(beforeExtActivations));
+        expect(activatedTargets.last, 'tab-1');
+        expect(startScreencastCount, greaterThan(beforeExtStarts));
+
+        // 3. A newly spawned target briefly has an empty URL before navigating
+        //    to `chrome://settings/help`: evict phantom tab & restore tab-1.
+        browserSocket!.add(
+          jsonEncode({
+            'method': 'Target.targetCreated',
+            'params': {
+              'targetInfo': {
+                'targetId': 'chrome-help-2',
+                'type': 'page',
+                'title': '',
+                'url': '',
+              },
+            },
+          }),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+        browserSocket!.add(
+          jsonEncode({
+            'method': 'Target.targetInfoChanged',
+            'params': {
+              'targetInfo': {
+                'targetId': 'chrome-help-2',
+                'type': 'page',
+                'title': 'About Chrome',
+                'url': 'chrome://settings/help',
+              },
+            },
+          }),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+
+        expect(engine.tabs.map((t) => t.id), ['tab-1']);
+        expect(engine.activeTabId, 'tab-1');
+        expect(closedTargets, contains('chrome-help-2'));
+
+        // 4. Re-selecting the already-active tab refreshes screencast cleanly.
+        final beforeReselect = startScreencastCount;
+        expect(await engine.selectTab('tab-1'), isTrue);
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        expect(startScreencastCount, greaterThan(beforeReselect));
+      },
+    );
+
+    test(
+      'ManagedCdpBrowserEngine does not close or steal focus from chrome:// tabs in external CDP attach mode',
+      () async {
+        final prevOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        final cdpServer = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        final tmp = Directory.systemTemp.createTempSync('pg_cdp_ext_focus_');
+        addTearDown(() async {
+          HttpOverrides.global = prevOverrides;
+          await cdpServer.close(force: true);
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+
+        final pages = <Map<String, Object?>>[
+          {
+            'id': 'tab-1',
+            'type': 'page',
+            'title': 'GitHub',
+            'url': 'https://github.com/eicc27/polyglot-client',
+            'webSocketDebuggerUrl':
+                'ws://127.0.0.1:${cdpServer.port}/devtools/page/tab-1',
+          },
+        ];
+        WebSocket? browserSocket;
+        final browserMethods = <String>[];
+        final pageMethods = <String>[];
+
+        cdpServer.listen((HttpRequest req) async {
+          if (req.uri.path == '/json/version') {
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(
+              jsonEncode({
+                'Browser': 'Chrome/158.0.0.0',
+                'webSocketDebuggerUrl':
+                    'ws://127.0.0.1:${cdpServer.port}/devtools/browser/main',
+              }),
+            );
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/json/list') {
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(jsonEncode(pages));
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/devtools/browser/main' &&
+              WebSocketTransformer.isUpgradeRequest(req)) {
+            final ws = await WebSocketTransformer.upgrade(req);
+            browserSocket = ws;
+            ws.listen((dynamic raw) {
+              final msg = jsonDecode(raw as String) as Map<String, Object?>;
+              browserMethods.add(msg['method']! as String);
+              ws.add(
+                jsonEncode({'id': msg['id'], 'result': const <String, Object?>{}}),
+              );
+            });
+            return;
+          }
+          if (req.uri.path.startsWith('/devtools/page/') &&
+              WebSocketTransformer.isUpgradeRequest(req)) {
+            final ws = await WebSocketTransformer.upgrade(req);
+            ws.listen((dynamic raw) {
+              final msg = jsonDecode(raw as String) as Map<String, Object?>;
+              pageMethods.add(msg['method']! as String);
+              ws.add(
+                jsonEncode({'id': msg['id'], 'result': const <String, Object?>{}}),
+              );
+            });
+            return;
+          }
+          req.response.statusCode = 404;
+          await req.response.close();
+        });
+
+        final engine = ManagedCdpBrowserEngine(
+          userDataDir: p.join(tmp.path, 'profile'),
+        );
+        addTearDown(() async => engine.dispose());
+
+        engine.setViewportVisible(true);
+        await engine.ensureRunning(
+          externalEndpointUrl: 'http://127.0.0.1:${cdpServer.port}',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+
+        browserSocket!.add(
+          jsonEncode({
+            'method': 'Target.targetCreated',
+            'params': {
+              'targetInfo': {
+                'targetId': 'user-chrome-settings',
+                'type': 'page',
+                'title': 'Settings',
+                'url': 'chrome://settings/help',
+              },
+            },
+          }),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+
+        expect(browserMethods, isNot(contains('Target.closeTarget')));
+        expect(browserMethods, isNot(contains('Target.activateTarget')));
+        expect(pageMethods, isNot(contains('Page.bringToFront')));
+      },
+    );
+
+    test(
+      'ManagedCdpBrowserEngine preserves attempted http(s) URL when Chrome renders chrome-error://chromewebdata/',
+      () async {
+        final prevOverrides = HttpOverrides.current;
+        HttpOverrides.global = null;
+        final cdpServer = await HttpServer.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        final tmp = Directory.systemTemp.createTempSync('pg_cdp_errpage_');
+        addTearDown(() async {
+          HttpOverrides.global = prevOverrides;
+          await cdpServer.close(force: true);
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+
+        const attemptedUrl =
+            'https://rmqnext.console.aliyun.com/cn-shanghai/instances/rmq-test/dashboard';
+        final pages = <Map<String, Object?>>[
+          {
+            'id': 'tab-1',
+            'type': 'page',
+            'title': 'rmqnext.console.aliyun.com',
+            'url': attemptedUrl,
+            'webSocketDebuggerUrl':
+                'ws://127.0.0.1:${cdpServer.port}/devtools/page/tab-1',
+          },
+        ];
+        WebSocket? browserSocket;
+        WebSocket? pageSocket;
+
+        cdpServer.listen((HttpRequest req) async {
+          if (req.uri.path == '/json/version') {
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(
+              jsonEncode({
+                'Browser': 'Chrome/158.0.0.0',
+                'webSocketDebuggerUrl':
+                    'ws://127.0.0.1:${cdpServer.port}/devtools/browser/main',
+              }),
+            );
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/json/list') {
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(jsonEncode(pages));
+            await req.response.close();
+            return;
+          }
+          if (req.uri.path == '/devtools/browser/main' &&
+              WebSocketTransformer.isUpgradeRequest(req)) {
+            final ws = await WebSocketTransformer.upgrade(req);
+            browserSocket = ws;
+            ws.listen((dynamic raw) {
+              final msg = jsonDecode(raw as String) as Map<String, Object?>;
+              ws.add(
+                jsonEncode({'id': msg['id'], 'result': const <String, Object?>{}}),
+              );
+            });
+            return;
+          }
+          if (req.uri.path.startsWith('/devtools/page/') &&
+              WebSocketTransformer.isUpgradeRequest(req)) {
+            final ws = await WebSocketTransformer.upgrade(req);
+            pageSocket = ws;
+            ws.listen((dynamic raw) {
+              final msg = jsonDecode(raw as String) as Map<String, Object?>;
+              final method = msg['method']! as String;
+              final params =
+                  (msg['params'] as Map<String, Object?>?) ??
+                  const <String, Object?>{};
+              if (method == 'Runtime.evaluate') {
+                final expr = params['expression'] as String?;
+                final val = expr == 'location.href'
+                    ? 'chrome-error://chromewebdata/'
+                    : 'rmqnext.console.aliyun.com';
+                ws.add(
+                  jsonEncode({
+                    'id': msg['id'],
+                    'result': {
+                      'result': {'type': 'string', 'value': val},
+                    },
+                  }),
+                );
+                return;
+              }
+              ws.add(
+                jsonEncode({'id': msg['id'], 'result': const <String, Object?>{}}),
+              );
+            });
+            return;
+          }
+          req.response.statusCode = 404;
+          await req.response.close();
+        });
+
+        final engine = ManagedCdpBrowserEngine(
+          userDataDir: p.join(tmp.path, 'profile'),
+        );
+        addTearDown(() async => engine.dispose());
+
+        engine.setViewportVisible(true);
+        await engine.attachManagedEndpointForTesting(
+          'http://127.0.0.1:${cdpServer.port}',
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+
+        // 1. Simulate Chrome finishing an unreachable navigation with
+        //    location.href == chrome-error://chromewebdata/
+        pageSocket!.add(
+          jsonEncode({
+            'method': 'Page.frameNavigated',
+            'params': {
+              'frame': {'url': 'chrome-error://chromewebdata/'},
+            },
+          }),
+        );
+        pageSocket!.add(
+          jsonEncode({
+            'method': 'Page.frameStoppedLoading',
+            'params': {'frameId': 'main'},
+          }),
+        );
+        // 2. Also simulate Target.targetInfoChanged reporting chrome-error://
+        browserSocket!.add(
+          jsonEncode({
+            'method': 'Target.targetInfoChanged',
+            'params': {
+              'targetInfo': {
+                'targetId': 'tab-1',
+                'type': 'page',
+                'title': 'rmqnext.console.aliyun.com',
+                'url': 'chrome-error://chromewebdata/',
+              },
+            },
+          }),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+
+        expect(engine.currentUrl, attemptedUrl);
+        expect(engine.activeTab?.title, 'rmqnext.console.aliyun.com');
+      },
+    );
   });
 }
