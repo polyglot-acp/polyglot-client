@@ -16,12 +16,16 @@ import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/browser/docked_browser_tab.dart';
 
 final class _FakeCefTabHandle implements CefTabHandle {
-  _FakeCefTabHandle(this.tag);
+  _FakeCefTabHandle(this.tag, {this.nativeBrowserId, bool initiallyReady = false})
+    : _ready = ValueNotifier<bool>(initiallyReady);
 
   final String tag;
-  final ValueNotifier<bool> _ready = ValueNotifier<bool>(false);
+  @override
+  final int? nativeBrowserId;
+  final ValueNotifier<bool> _ready;
   CefTabCallbacks callbacks = const CefTabCallbacks();
   final List<String> loadedUrls = <String>[];
+  int initializeCalls = 0;
   int goBackCalls = 0;
   int goForwardCalls = 0;
   int reloadCalls = 0;
@@ -44,6 +48,7 @@ final class _FakeCefTabHandle implements CefTabHandle {
 
   @override
   Future<void> initialize(String url) async {
+    initializeCalls += 1;
     loadedUrls.add(url);
     _ready.value = true;
     callbacks.onUrlChanged?.call(url);
@@ -96,6 +101,17 @@ final class _FakeCefRuntimeAdapter implements CefRuntimeAdapter {
   bool lastAllowRemoteOrigins = false;
   bool quitCalled = false;
   final List<_FakeCefTabHandle> createdTabs = <_FakeCefTabHandle>[];
+  void Function(CefTabHandle tab, String initialUrl)? onPopupTabCreated;
+  void Function(int nativeBrowserId)? onBrowserClosed;
+
+  @override
+  void setPopupLifecycleHandlers({
+    void Function(CefTabHandle tab, String initialUrl)? onPopupTabCreated,
+    void Function(int nativeBrowserId)? onBrowserClosed,
+  }) {
+    this.onPopupTabCreated = onPopupTabCreated;
+    this.onBrowserClosed = onBrowserClosed;
+  }
 
   @override
   Future<void> initialize({
@@ -423,6 +439,49 @@ void main() {
       expect(engine.isUnavailable, isTrue);
       expect(engine.lastError, contains('CefInitialize failed'));
       expect(runtime.createdTabs, isEmpty);
+    });
+
+    test('attaches live native OSR popup tabs without re-initializing and removes tab on window.close', () async {
+      final tmp = await Directory.systemTemp.createTemp('polyglot_cef_popup_');
+      addTearDown(() async {
+        if (await tmp.exists()) await tmp.delete(recursive: true);
+      });
+      final runtime = _FakeCefRuntimeAdapter();
+      final engine = CefBrowserEngine(
+        userDataDir: p.join(tmp.path, 'cef_profile'),
+        runtimeAdapter: runtime,
+        supportedOverride: true,
+      );
+      addTearDown(engine.dispose);
+
+      await engine.ensureRunning();
+      expect(engine.tabs.length, 1);
+      final openerTabId = engine.activeTabId;
+
+      // Simulate CEF OnBeforePopup -> OnAfterCreated handing over a live popup
+      // (e.g. portal calling `o = window.open("https://sso.internal.example/"); o.location = ssoUrl;`).
+      final popupHandle = _FakeCefTabHandle(
+        'popup-99',
+        nativeBrowserId: 99,
+        initiallyReady: true,
+      );
+      runtime.onPopupTabCreated?.call(popupHandle, 'https://sso.internal.example/');
+
+      expect(engine.tabs.length, 2);
+      expect(popupHandle.initializeCalls, 0);
+      expect(engine.activeTabId, isNot(equals(openerTabId)));
+      expect(engine.currentUrl, 'https://sso.internal.example/');
+
+      // Simulate `o.location = "/sso/login?..."` -> Aliyun Console.
+      popupHandle.callbacks.onUrlChanged?.call('https://homenew.console.aliyun.com/');
+      popupHandle.callbacks.onTitleChanged?.call('阿里云控制台');
+      expect(engine.currentUrl, 'https://homenew.console.aliyun.com/');
+      expect(engine.currentTitle, '阿里云控制台');
+
+      // Simulate popup calling `window.close()` -> CEF OnBeforeClose.
+      runtime.onBrowserClosed?.call(99);
+      expect(engine.tabs.length, 1);
+      expect(engine.activeTabId, openerTabId);
     });
   });
 }

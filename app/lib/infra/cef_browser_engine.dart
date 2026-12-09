@@ -30,6 +30,7 @@ final class CefTabCallbacks {
 
 /// Abstract handle for a single embedded CEF browser tab (unit-testable).
 abstract interface class CefTabHandle {
+  int? get nativeBrowserId;
   ValueListenable<bool> get readyListenable;
   Widget buildWidget();
   void setCallbacks(CefTabCallbacks callbacks);
@@ -55,6 +56,11 @@ abstract interface class CefRuntimeAdapter {
     bool allowRemoteOrigins = true,
   });
 
+  void setPopupLifecycleHandlers({
+    void Function(CefTabHandle tab, String initialUrl)? onPopupTabCreated,
+    void Function(int nativeBrowserId)? onBrowserClosed,
+  });
+
   CefTabHandle createTab();
   Future<void> quit();
 }
@@ -63,6 +69,9 @@ final class _DefaultCefTabHandle implements CefTabHandle {
   _DefaultCefTabHandle(this._controller);
 
   final WebViewController _controller;
+
+  @override
+  int? get nativeBrowserId => _controller.browserId;
 
   @override
   ValueListenable<bool> get readyListenable => _controller;
@@ -133,6 +142,18 @@ final class DefaultCefRuntimeAdapter implements CefRuntimeAdapter {
     noProxyServer: noProxyServer,
     allowRemoteOrigins: allowRemoteOrigins,
   );
+
+  @override
+  void setPopupLifecycleHandlers({
+    void Function(CefTabHandle tab, String initialUrl)? onPopupTabCreated,
+    void Function(int nativeBrowserId)? onBrowserClosed,
+  }) {
+    WebviewManager().onPopupBrowserCreated = onPopupTabCreated == null
+        ? null
+        : (controller, url) =>
+              onPopupTabCreated(_DefaultCefTabHandle(controller), url);
+    WebviewManager().onBrowserClosed = onBrowserClosed;
+  }
 
   @override
   CefTabHandle createTab() => _DefaultCefTabHandle(
@@ -324,6 +345,11 @@ final class CefBrowserEngine extends ChangeNotifier {
           proxyConfigProvider?.call() ?? const BrowserProxyConfig();
       final proxy = resolveProxyParams(proxyConfig);
 
+      _runtime.setPopupLifecycleHandlers(
+        onPopupTabCreated: _attachPopupTab,
+        onBrowserClosed: _onNativeBrowserClosed,
+      );
+
       await _runtime
           .initialize(
             rootCachePath: resolvedProfileDir,
@@ -424,6 +450,76 @@ final class CefBrowserEngine extends ChangeNotifier {
     }
     _safeNotify();
     return entry.info;
+  }
+
+  /// Attaches a live OSR popup browser created natively by CEF (`window.open`
+  /// or `target="_blank"`) as a real tab, preserving its `WindowProxy`,
+  /// synchronous `popup.location` redirects, SAML POST payloads, and
+  /// `window.opener` relationship.
+  void _attachPopupTab(CefTabHandle handle, String initialUrl) {
+    if (_disposed) {
+      unawaited(handle.dispose());
+      return;
+    }
+    final url = initialUrl.trim().isEmpty ? 'about:blank' : initialUrl.trim();
+    final id = 'cef-tab-${++_nextTabSeq}';
+    final entry = _CefTabEntry(
+      id: id,
+      handle: handle,
+      info: BrowserTabInfo(
+        id: id,
+        title: _fallbackTitle(url),
+        url: url,
+        isActive: true,
+        isLoading: _isHttpUrl(url),
+      ),
+    );
+    if (_isHttpUrl(url)) {
+      entry.history.add(url);
+      entry.historyIndex = 0;
+      _lastSeenHttpUrlByTab[id] = url;
+    }
+
+    handle.setCallbacks(
+      CefTabCallbacks(
+        onTitleChanged: (title) => _onTabTitleChanged(id, title),
+        onUrlChanged: (nextUrl) => _onTabUrlChanged(id, nextUrl),
+        onLoadStart: (startUrl) => _onTabLoadStart(id, startUrl),
+        onLoadEnd: (endUrl) => _onTabLoadEnd(id, endUrl),
+        onPopupRequested: (popupUrl) {
+          if (_disposed || popupUrl.trim().isEmpty) return;
+          unawaited(newTab(url: popupUrl.trim()));
+        },
+      ),
+    );
+
+    _entries.add(entry);
+    _activeTabId = id;
+    _markActiveFlags();
+    if (_isHttpUrl(url)) {
+      onLiveNavigation?.call(url);
+    }
+    _safeNotify();
+  }
+
+  void _onNativeBrowserClosed(int nativeBrowserId) {
+    if (_disposed) return;
+    final idx = _entries.indexWhere(
+      (e) => e.handle.nativeBrowserId == nativeBrowserId,
+    );
+    if (idx < 0) return;
+    final removed = _entries.removeAt(idx);
+    _lastSeenHttpUrlByTab.remove(removed.id);
+    if (_activeTabId == removed.id) {
+      if (_entries.isNotEmpty) {
+        final nextIdx = idx < _entries.length ? idx : _entries.length - 1;
+        _activeTabId = _entries[nextIdx].id;
+      } else {
+        _activeTabId = null;
+      }
+      _markActiveFlags();
+    }
+    _safeNotify();
   }
 
   /// Selects an existing CEF tab by [tabId].
@@ -783,6 +879,7 @@ final class CefBrowserEngine extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _runtime.setPopupLifecycleHandlers();
     final toDispose = List<_CefTabEntry>.from(_entries);
     _entries.clear();
     _lastSeenHttpUrlByTab.clear();
