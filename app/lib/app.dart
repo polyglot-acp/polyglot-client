@@ -23,6 +23,7 @@ import 'services/command_registry.dart';
 import 'services/composer_history_service.dart';
 import 'services/computer_use_service.dart';
 import 'services/local_api_service.dart';
+import 'services/pet_runtime_service.dart';
 import 'services/shell_assistant_service.dart';
 import 'services/skills_registry.dart';
 import 'services/web_chip_actions.dart';
@@ -73,6 +74,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late final PolyglotComputerUseMcpServer _computerUseMcpServer;
   late final PolyglotLocalApiService _localApiService;
   late final PolyglotLocalApiServer _localApiServer;
+  late final PetRuntimeService _petRuntimeService;
   late final SessionManager _sessionManager;
   late final CommandRegistry _commandRegistry;
   late final SkillsRegistry _skillsRegistry;
@@ -257,6 +259,17 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       defaultSkillsRegistry: _skillsRegistry,
       shellAssistant: _shellAssistantService,
     );
+    _petRuntimeService = PetRuntimeService(
+      settingsService: _settingsService,
+      eventBus: _eventBus,
+      getSessionManager: () => _sessionManager,
+      getThemeMode: () =>
+          _themePreference == ThemePreference.light ? 'light' : 'dark',
+    );
+    _petRuntimeService.attachStreams();
+    if (attachRollingLogs && _settingsService.settings.petEnabled) {
+      unawaited(_petRuntimeService.start());
+    }
     if (attachRollingLogs && _settingsService.settings.localApiEnabled) {
       unawaited(_localApiServer.ensureStarted());
     }
@@ -338,6 +351,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
         );
       }
     });
+    _petRuntimeService.pushCurrentStatus(force: true);
   }
 
   @override
@@ -347,6 +361,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _webChipYamlPluginManager.dispose();
     _settingsService.removeListener(_syncProxyEnvironment);
     _webChipRegistry.dispose();
+    _petRuntimeService.dispose();
     unawaited(_sessionManager.closeAll());
     _sessionManager.dispose();
     unawaited(_planMcpServer.close());
@@ -427,6 +442,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
           webChipLiveService: _webChipLiveService,
           webChipYamlPluginManager: _webChipYamlPluginManager,
           computerUseService: _computerUseService,
+          petRuntimeService: _petRuntimeService,
         ),
       ),
     );

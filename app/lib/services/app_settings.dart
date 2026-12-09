@@ -627,6 +627,13 @@ final class AppSettings {
     this.agyUseCustomApi = false,
     this.agyApiKey = '',
     this.agyBaseUrl = '',
+    this.petEnabled = false,
+    this.petGodotPath = '',
+    this.petRuntimePath = '',
+    this.petPackPath = '',
+    this.petPreset = 'balanced',
+    this.petHudAnchor = '',
+    this.petHudScriptPath = '',
     this.computerUseEnabled = false,
     this.computerUseTier = ComputerUseTier.standard,
     this.computerUseBackend = ComputerUseBackendId.auto,
@@ -972,6 +979,28 @@ final class AppSettings {
       agyBaseUrl: json['agyBaseUrl'] is String
           ? (json['agyBaseUrl']! as String).trim()
           : '',
+      petEnabled: json['petEnabled'] is bool
+          ? json['petEnabled']! as bool
+          : false,
+      petGodotPath: json['petGodotPath'] is String
+          ? (json['petGodotPath']! as String).trim()
+          : '',
+      petRuntimePath: json['petRuntimePath'] is String
+          ? (json['petRuntimePath']! as String).trim()
+          : '',
+      petPackPath: json['petPackPath'] is String
+          ? (json['petPackPath']! as String).trim()
+          : '',
+      petPreset: json['petPreset'] is String &&
+              (json['petPreset']! as String).trim().isNotEmpty
+          ? (json['petPreset']! as String).trim().toLowerCase()
+          : 'balanced',
+      petHudAnchor: json['petHudAnchor'] is String
+          ? (json['petHudAnchor']! as String).trim().toLowerCase()
+          : '',
+      petHudScriptPath: json['petHudScriptPath'] is String
+          ? (json['petHudScriptPath']! as String).trim()
+          : '',
       computerUseEnabled: json['computerUseEnabled'] is bool
           ? json['computerUseEnabled']! as bool
           : false,
@@ -1243,6 +1272,29 @@ final class AppSettings {
   /// gateways when [agyUseCustomApi] is `true`. Empty uses the official Gemini API.
   final String agyBaseUrl;
 
+  /// Whether the optional Godot 3D desktop pet runtime (M5) should auto-launch.
+  final bool petEnabled;
+
+  /// Optional explicit path to the Godot 4.7+ executable (empty = auto-detect).
+  final String petGodotPath;
+
+  /// Optional explicit path to the `pet_runtime/` project folder (empty = auto-detect).
+  final String petRuntimePath;
+
+  /// Optional path to a `.pet.zip` bundle or unpacked pet pack directory.
+  final String petPackPath;
+
+  /// Godot pet performance preset (`eco`, `balanced`, `high`).
+  final String petPreset;
+
+  /// Optional Status HUD anchor override (`head_left`, `head_right`, `shoulder_left`,
+  /// `bottom_center`, `hidden`, or empty to inherit `pet.json`).
+  final String petHudAnchor;
+
+  /// Optional custom `.gd` Status HUD plugin script path (empty = inherit `pet.json`
+  /// or built-in fallback HUD).
+  final String petHudScriptPath;
+
   /// Whether [proxyUrl] applies to Polyglot's Built-in Browser. When `false`,
   /// the Built-in Browser explicitly runs direct (`--no-proxy-server`).
   final bool proxyApplyToBuiltInBrowser;
@@ -1421,6 +1473,13 @@ final class AppSettings {
     bool? agyUseCustomApi,
     String? agyApiKey,
     String? agyBaseUrl,
+    bool? petEnabled,
+    String? petGodotPath,
+    String? petRuntimePath,
+    String? petPackPath,
+    String? petPreset,
+    String? petHudAnchor,
+    String? petHudScriptPath,
     bool? computerUseEnabled,
     ComputerUseTier? computerUseTier,
     ComputerUseBackendId? computerUseBackend,
@@ -1541,6 +1600,13 @@ final class AppSettings {
     agyUseCustomApi: agyUseCustomApi ?? this.agyUseCustomApi,
     agyApiKey: agyApiKey ?? this.agyApiKey,
     agyBaseUrl: agyBaseUrl ?? this.agyBaseUrl,
+    petEnabled: petEnabled ?? this.petEnabled,
+    petGodotPath: petGodotPath ?? this.petGodotPath,
+    petRuntimePath: petRuntimePath ?? this.petRuntimePath,
+    petPackPath: petPackPath ?? this.petPackPath,
+    petPreset: petPreset ?? this.petPreset,
+    petHudAnchor: petHudAnchor ?? this.petHudAnchor,
+    petHudScriptPath: petHudScriptPath ?? this.petHudScriptPath,
     computerUseEnabled: computerUseEnabled ?? this.computerUseEnabled,
     computerUseTier: computerUseTier ?? this.computerUseTier,
     computerUseBackend: computerUseBackend ?? this.computerUseBackend,
@@ -1647,6 +1713,13 @@ final class AppSettings {
     'agyUseCustomApi': agyUseCustomApi,
     'agyApiKey': agyApiKey,
     'agyBaseUrl': agyBaseUrl,
+    'petEnabled': petEnabled,
+    'petGodotPath': petGodotPath,
+    'petRuntimePath': petRuntimePath,
+    'petPackPath': petPackPath,
+    'petPreset': petPreset,
+    'petHudAnchor': petHudAnchor,
+    'petHudScriptPath': petHudScriptPath,
     'computerUseEnabled': computerUseEnabled,
     'computerUseTier': computerUseTier.wireValue,
     'computerUseBackend': computerUseBackend.wireValue,
@@ -2242,6 +2315,29 @@ final class SettingsService extends ChangeNotifier {
       agyUseCustomApi: useCustomApi,
       agyApiKey: apiKey.trim(),
       agyBaseUrl: baseUrl.trim(),
+    ),
+  );
+
+  Future<void> setPetEnabled(bool enabled) =>
+      update((current) => current.copyWith(petEnabled: enabled));
+
+  Future<void> setPetConfig({
+    bool? enabled,
+    String? godotPath,
+    String? runtimePath,
+    String? packPath,
+    String? preset,
+    String? hudAnchor,
+    String? hudScriptPath,
+  }) => update(
+    (current) => current.copyWith(
+      petEnabled: enabled,
+      petGodotPath: godotPath?.trim(),
+      petRuntimePath: runtimePath?.trim(),
+      petPackPath: packPath?.trim(),
+      petPreset: preset?.trim().toLowerCase(),
+      petHudAnchor: hudAnchor?.trim().toLowerCase(),
+      petHudScriptPath: hudScriptPath?.trim(),
     ),
   );
 }

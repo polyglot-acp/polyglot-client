@@ -1,12 +1,19 @@
 extends Node
 
-## Optional localhost NDJSON listener for Polyglot AgentStateEvent & runtime config updates.
-## Wire format matches app/lib/session/agent_state_event.dart:
+## Bidirectional localhost NDJSON listener for Polyglot AgentStateEvent,
+## multi-session Status HUD payloads, runtime config patches, and outbound
+## user actions (e.g. clicking the pet/HUD to open Quick-Prompt or main window).
+##
+## Inbound wire messages (Flutter -> Godot):
 ##   {"sessionId":"...","agentId":"...","state":"idle|thinking|talking|working|needs_permission|done|error",...}
-## Also accepts host runtime config patches:
-##   {"type":"config","preset":"eco|balanced|high","physics":"off|lite|full","interaction":"off|look|full"}
+##   {"type":"status_hud","state":"...","primary":{...},"sessions":[...],"activeCount":2,"theme":"dark|light"}
+##   {"type":"config","preset":"eco|balanced|high","physics":"off|lite|full","interaction":"off|look|full","status_hud":{...}}
+##
+## Outbound wire messages (Godot -> Flutter):
+##   {"type":"action","action":"open_chat|open_main|...","payload":{...},"windowRect":[x,y,w,h]}
 
 signal agent_state_received(state_name: String, detail: String)
+signal status_hud_received(payload: Dictionary)
 signal config_patch_received(patch: Dictionary)
 
 var _server: TCPServer
@@ -26,7 +33,22 @@ func start_listening(port: int) -> bool:
 		_server = null
 		return false
 	_port = port
+	print("[PolyglotPet] IPC listening on 127.0.0.1:%d" % port)
 	return true
+
+
+func send_event(payload: Dictionary) -> void:
+	if _clients.is_empty():
+		return
+	var line: String = JSON.stringify(payload) + "\n"
+	var bytes: PackedByteArray = line.to_utf8_buffer()
+	var i: int = _clients.size() - 1
+	while i >= 0:
+		var peer: StreamPeerTCP = _clients[i]
+		peer.poll()
+		if peer.get_status() == StreamPeerTCP.STATUS_CONNECTED:
+			peer.put_data(bytes)
+		i -= 1
 
 
 func stop_listening() -> void:
@@ -78,7 +100,10 @@ func _dispatch_line(line: String) -> void:
 	if not (parsed is Dictionary):
 		return
 	var d: Dictionary = parsed
-	if String(d.get("type", "")) == "config":
+	var msg_type: String = String(d.get("type", ""))
+	if msg_type == "config":
 		config_patch_received.emit(d)
+	elif msg_type == "status_hud":
+		status_hud_received.emit(d)
 	elif d.has("state"):
 		agent_state_received.emit(String(d["state"]), String(d.get("detail", "")))

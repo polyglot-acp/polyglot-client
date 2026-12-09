@@ -43,6 +43,11 @@ var initial_anim: String = ""
 # Optional localhost agent-state event IPC (UDP/TCP NDJSON port; 0 = disabled)
 var ipc_port: int = 0
 
+# Pluggable Status HUD defaults (overrideable via pet.json["status_hud"], CLI, or IPC config patch)
+var hud_enabled: bool = true
+var hud_anchor: String = "" # "" -> inherit pet.json or default "head_left"
+var hud_script: String = "" # "" -> inherit pet.json or built-in fallback HUD
+
 # Debug / verification mode (disables frameless passthrough when capturing offscreen)
 var capture_mode: bool = false
 
@@ -153,6 +158,12 @@ static func from_cmdline():
 			i += 2; continue
 		elif a == "--pet-ipc-port" and next_val != "":
 			cfg.ipc_port = clampi(int(next_val), 0, 65535); i += 2; continue
+		elif a == "--pet-hud-anchor" and next_val != "":
+			cfg.hud_anchor = next_val.strip_edges().to_lower(); i += 2; continue
+		elif a == "--pet-hud-script" and next_val != "":
+			cfg.hud_script = next_val.strip_edges(); i += 2; continue
+		elif a == "--pet-hud-off":
+			cfg.hud_enabled = false
 		elif a == "--pet-upper-body":
 			cfg.upper_body_mode = true
 		elif a == "--pet-windowed":

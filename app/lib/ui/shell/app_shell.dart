@@ -29,6 +29,7 @@ import '../../services/built_in_browser_service.dart';
 import '../../services/command_registry.dart';
 import '../../services/composer_history_service.dart';
 import '../../services/computer_use_service.dart';
+import '../../services/pet_runtime_service.dart';
 import '../../services/shell_assistant_service.dart';
 import '../../services/skills_registry.dart';
 import '../../services/web_chip_live_service.dart';
@@ -81,6 +82,7 @@ final class AppShell extends StatefulWidget {
     this.webChipLiveService,
     this.webChipYamlPluginManager,
     this.computerUseService,
+    this.petRuntimeService,
     this.autoDetectOnInit = true,
     this.globalHotkeyBackend,
   });
@@ -98,6 +100,7 @@ final class AppShell extends StatefulWidget {
   final WebChipLiveService? webChipLiveService;
   final WebChipYamlPluginManager? webChipYamlPluginManager;
   final ComputerUseService? computerUseService;
+  final PetRuntimeService? petRuntimeService;
   final bool autoDetectOnInit;
   final GlobalHotkeyBackend? globalHotkeyBackend;
 
@@ -155,6 +158,7 @@ final class _AppShellState extends State<AppShell> {
   String _floatingQuickPromptAgentId = 'antigravity';
   SessionController? _floatingQuickPromptTrackedSession;
   Timer? _floatingQuickPromptSyncTimer;
+  StreamSubscription<PetActionEvent>? _petActionSub;
   late final WindowDropBridge _dropBridge;
   late final QuickPromptHotkeyController _quickPromptHotkey;
   String? _registeredCommandsLocaleCode;
@@ -335,6 +339,17 @@ final class _AppShellState extends State<AppShell> {
     widget.workspaceService.addListener(_onSkillsTriggerChanged);
     widget.settingsService.addListener(_onSettingsChanged);
     widget.browserService?.registerDockedHost(_handleDockedBrowserRequest);
+    _petActionSub = widget.petRuntimeService?.actions.listen(_handlePetAction);
+  }
+
+  void _handlePetAction(PetActionEvent event) {
+    if (!mounted) return;
+    switch (event.action) {
+      case 'open_chat':
+        unawaited(_openQuickPromptForSession(event.sessionId));
+      case 'open_main':
+        _handleFloatingQuickPromptExpand(event.sessionId);
+    }
   }
 
   void _handleDockedBrowserRequest(String? url) {
@@ -537,6 +552,8 @@ final class _AppShellState extends State<AppShell> {
     widget.workspaceService.removeListener(_onSkillsTriggerChanged);
     widget.settingsService.removeListener(_onSettingsChanged);
     widget.browserService?.registerDockedHost(null);
+    unawaited(_petActionSub?.cancel());
+    _petActionSub = null;
     _floatingQuickPromptSyncTimer?.cancel();
     _detachFloatingQuickPromptSession();
     _quickPromptProcessHost.dispose();
@@ -781,6 +798,14 @@ final class _AppShellState extends State<AppShell> {
         searchAliases: 'quick prompt floating window mini spotlight',
         execute: _toggleQuickPromptMode,
       ),
+      if (widget.petRuntimeService != null)
+        AppCommand(
+          id: 'pet.toggle',
+          title: 'Toggle 3D Desktop Pet',
+          category: l10n.cmdCatApp,
+          searchAliases: 'pet desktop godot luruka fox toggle',
+          execute: () => unawaited(widget.petRuntimeService!.toggle()),
+        ),
       AppCommand(
         id: 'app.settings',
         title: l10n.cmdOpenSettings,
@@ -1112,6 +1137,39 @@ final class _AppShellState extends State<AppShell> {
       _detachFloatingQuickPromptSession();
       // Graceful fallback to single-engine Quick-Prompt mode if the floating
       // process/panel failed to launch on this host.
+      _enterFallbackQuickPromptMode();
+    }
+  }
+
+  Future<void> _openQuickPromptForSession(String? sessionId) async {
+    if (!mounted) return;
+    final targetId = (sessionId != null && sessionId.isNotEmpty)
+        ? sessionId
+        : (widget.sessionManager.activeSessionId ??
+              widget.sessionManager.sessions.firstOrNull?.state.id);
+    if (!_hasDedicatedFloatingQuickPrompt) {
+      _quickPromptInitialSessionId = targetId;
+      _enterFallbackQuickPromptMode();
+      return;
+    }
+    _floatingQuickPromptTargetSessionId = targetId;
+    _floatingQuickPromptAgentId = widget.settingsService.settings.defaultAgentId;
+    _attachFloatingQuickPromptSession(_findSessionById(targetId));
+    final payload = _buildFloatingQuickPromptState();
+    _floatingQuickPromptVisible = true;
+    final shown = _usesChildProcessQuickPrompt
+        ? await _quickPromptProcessHost.show(
+            state: payload,
+            height: payload.preferredHeight,
+          )
+        : await _quickPromptHostBridge.show(
+            state: payload,
+            height: payload.preferredHeight,
+          );
+    if (!shown && mounted) {
+      _floatingQuickPromptVisible = false;
+      _detachFloatingQuickPromptSession();
+      _quickPromptInitialSessionId = targetId;
       _enterFallbackQuickPromptMode();
     }
   }

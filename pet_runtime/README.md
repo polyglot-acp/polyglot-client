@@ -63,7 +63,35 @@ godot --path pet_runtime -- \
 - `--pet-interaction <off|look|full>` — Cursor look-at & touch interaction mode.
 - `--pet-upper-body` — Start in close-up portrait framing.
 - `--pet-windowed` — Run in a standard decorated window instead of borderless overlay.
-- `--pet-ipc-port <port>` — Listen on `127.0.0.1:<port>` for NDJSON `AgentStateEvent` & config messages.
+- `--pet-ipc-port <port>` — Listen on `127.0.0.1:<port>` for bidirectional NDJSON `AgentStateEvent`, `status_hud`, config patches, and outbound `action` events.
+- `--pet-hud-anchor <head_left|head_right|shoulder_left|bottom_center|hidden>` — Override the pluggable Status HUD anchor slot at launch.
+- `--pet-hud-script <path.gd>` — Load a custom local GDScript Status HUD plugin (overrides `pet.json["status_hud"]["script"]` and the built-in fallback HUD).
+- `--pet-hud-off` — Disable the Status HUD layer.
+
+## Pluggable Status HUD & Custom `.gd` Plugin API
+
+Any `.pet.zip` pack (via `pet.json["status_hud"]`) or local user override (`--pet-hud-script` or IPC `{"type":"config","status_hud":{...}}`) can customize anchor placement or supply a full custom GDScript HUD (`extends Node` or `Control`):
+
+```gdscript
+extends Control
+signal action_requested(action: String, payload: Dictionary)
+
+func setup(ctx: Dictionary) -> void:
+    # ctx: {camera, skeleton, bounds, pack_dir, manifest, window, hud_config}
+    pass
+
+func on_status_update(payload: Dictionary) -> void:
+    # payload: {type:"status_hud", state, primary:{sessionId,title,agentId,state,summary,needsApproval,workspacePath}, sessions:[...], activeCount, theme}
+    pass
+
+func on_config_changed(hud_cfg: Dictionary) -> void:
+    pass
+
+func get_interactive_rects() -> Array:
+    return [get_global_rect()] if visible else []
+```
+
+If a custom script is missing or fails to compile, `PetStatusHud` logs a warning and fails open cleanly to the built-in HUD.
 
 ## Controls
 - **Hover quickly over cloth/tail/hair:** brush & swish physics

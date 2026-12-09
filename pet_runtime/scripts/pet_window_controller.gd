@@ -32,6 +32,7 @@ var _menu_open: bool = false
 var _passthrough_active: bool = false
 var _hover_grace_sec: float = 0.0
 var _last_cursor_screen: Vector2i = Vector2i.ZERO
+var _extra_hit_rect_provider: Callable = Callable()
 
 
 func setup(cfg: PetConfig, window: Window, camera: Camera3D) -> void:
@@ -46,6 +47,22 @@ func setup(cfg: PetConfig, window: Window, camera: Camera3D) -> void:
 func set_target(model_root: Node3D, skel: Skeleton3D) -> void:
 	_target_root = model_root
 	_target_skel = skel
+
+
+func set_extra_hit_rect_provider(provider: Callable) -> void:
+	_extra_hit_rect_provider = provider
+
+
+func get_logical_window_rect() -> Array:
+	var pos: Vector2i = DisplayServer.window_get_position()
+	var sz: Vector2i = DisplayServer.window_get_size()
+	var inv: float = (1.0 / maxf(_dpi_scale, 1.0)) if OS.get_name() == "macOS" else 1.0
+	return [
+		int(round(float(pos.x) * inv)),
+		int(round(float(pos.y) * inv)),
+		int(round(float(sz.x) * inv)),
+		int(round(float(sz.y) * inv)),
+	]
 
 
 func set_menu_open(open: bool) -> void:
@@ -257,6 +274,12 @@ func _is_cursor_over_character(local_px: Vector2, win_sz: Vector2i) -> bool:
 		local_px.x * (vp_sz.x / float(maxi(win_sz.x, 1))),
 		local_px.y * (vp_sz.y / float(maxi(win_sz.y, 1)))
 	)
+	if _extra_hit_rect_provider.is_valid():
+		var rects_v: Variant = _extra_hit_rect_provider.call()
+		if rects_v is Array:
+			for r_v in (rects_v as Array):
+				if r_v is Rect2 and (r_v as Rect2).has_point(vp_px):
+					return true
 	var ray_o: Vector3 = _camera.project_ray_origin(vp_px)
 	var ray_d: Vector3 = _camera.project_ray_normal(vp_px)
 

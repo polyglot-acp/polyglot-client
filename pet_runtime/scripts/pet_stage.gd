@@ -6,6 +6,7 @@ const PetWindowController = preload("res://scripts/pet_window_controller.gd")
 const PetInteractionController = preload("res://scripts/pet_interaction.gd")
 const PetExpressionDriver = preload("res://scripts/pet_expression_driver.gd")
 const PetBubbleOverlay = preload("res://scripts/pet_bubble_overlay.gd")
+const PetStatusHud = preload("res://scripts/pet_status_hud.gd")
 const PetIpcBridge = preload("res://scripts/pet_ipc_bridge.gd")
 const PetSampleFox = preload("res://scripts/pet_sample_fox.gd")
 
@@ -29,6 +30,7 @@ var _win_ctrl: PetWindowController
 var _interact: PetInteractionController
 var _expr: PetExpressionDriver
 var _bubbles: PetBubbleOverlay
+var _status_hud: PetStatusHud
 var _ipc: PetIpcBridge
 
 var _camera: Camera3D
@@ -41,7 +43,9 @@ var _context_menu: PopupMenu
 var _daily_submenu: PopupMenu
 var _anim_submenu: PopupMenu
 var _state_submenu: PopupMenu
+var _hud_anchor_submenu: PopupMenu
 var _daily_emote_ids: Array[String] = []
+var _last_hud_session_id: String = ""
 
 var _cam_dist: float = 2.6
 var _cam_target_x: float = 0.0
@@ -133,10 +137,16 @@ func _setup_subsystems() -> void:
 	_bubbles.name = "PetBubbleOverlay"
 	add_child(_bubbles)
 
+	_status_hud = PetStatusHud.new()
+	_status_hud.name = "PetStatusHud"
+	add_child(_status_hud)
+	_status_hud.action_requested.connect(_on_hud_action_requested)
+
 	_win_ctrl = PetWindowController.new()
 	_win_ctrl.name = "PetWindowController"
 	add_child(_win_ctrl)
 	_win_ctrl.setup(_cfg, get_window(), _camera)
+	_win_ctrl.set_extra_hit_rect_provider(_status_hud.get_interactive_rects)
 	_win_ctrl.drag_velocity_changed.connect(_on_drag_velocity_changed)
 	_win_ctrl.idle_state_changed.connect(_on_idle_state_changed)
 
@@ -151,6 +161,7 @@ func _setup_subsystems() -> void:
 	_ipc.name = "PetIpcBridge"
 	add_child(_ipc)
 	_ipc.agent_state_received.connect(_on_agent_state)
+	_ipc.status_hud_received.connect(_on_status_hud_payload)
 	_ipc.config_patch_received.connect(_on_config_patch)
 	if _cfg.ipc_port > 0:
 		_ipc.start_listening(_cfg.ipc_port)
@@ -170,6 +181,7 @@ func _load_configured_pet() -> void:
 	_expr.setup(_pet.root, _pet.face_materials, _pet.skeleton, _pet.expressions_path, _pet.pack_dir)
 	_interact.setup(_cfg, _camera, _pet, _expr)
 	_bubbles.setup(_camera, _pet.root, _pet.skeleton, _pet.bounds, _pet.pack_dir, _pet.manifest)
+	_status_hud.setup(_cfg, get_window(), _camera, _pet.skeleton, _pet.bounds, _pet.pack_dir, _pet.manifest)
 
 	_idle_anim = _pick_default_idle(_pet.anim_names, _pet.manifest)
 	_dyn_pan_x = 0.0
@@ -464,6 +476,11 @@ func _build_context_menu() -> void:
 	_state_submenu.id_pressed.connect(_on_state_menu_id)
 	_context_menu.add_child(_state_submenu)
 
+	_hud_anchor_submenu = PopupMenu.new()
+	_hud_anchor_submenu.name = "HudAnchorSubmenu"
+	_hud_anchor_submenu.id_pressed.connect(_on_hud_anchor_menu_id)
+	_context_menu.add_child(_hud_anchor_submenu)
+
 	_rebuild_menu_items()
 
 
@@ -532,6 +549,14 @@ func _rebuild_menu_items() -> void:
 	_context_menu.set_item_checked(_context_menu.get_item_index(32), _cfg.physics_level != PetConfig.PhysicsLevel.OFF)
 	_context_menu.add_check_item("Status Emoji Bubbles", 33)
 	_context_menu.set_item_checked(_context_menu.get_item_index(33), _bubbles != null and _bubbles.is_enabled())
+	_hud_anchor_submenu.clear()
+	var cur_anchor: String = _status_hud.get_anchor() if _status_hud != null else "head_left"
+	for ai in range(PetStatusHud.VALID_ANCHORS.size()):
+		var aname: String = PetStatusHud.VALID_ANCHORS[ai]
+		_hud_anchor_submenu.add_radio_check_item(aname, ai)
+		_hud_anchor_submenu.set_item_checked(ai, cur_anchor == aname)
+	_context_menu.add_submenu_node_item("Status HUD Anchor: %s" % cur_anchor, _hud_anchor_submenu)
+	_context_menu.add_item("Open Current Chat", 34)
 	_context_menu.add_separator()
 	_context_menu.add_item("Reset Position & Zoom  [R]", 40)
 	_context_menu.add_item("Quit Pet Runtime  [Esc]", 99)
@@ -558,6 +583,8 @@ func _on_menu_id(id: int) -> void:
 		33:
 			if _bubbles != null:
 				_bubbles.set_enabled(not _bubbles.is_enabled())
+		34:
+			_on_hud_action_requested("open_chat", {"sessionId": _last_hud_session_id})
 		40:
 			_zoom_mul = 1.0
 			_cam_yaw = 0.0
@@ -588,6 +615,36 @@ func _on_anim_menu_id(idx: int) -> void:
 func _on_state_menu_id(idx: int) -> void:
 	if idx >= 0 and idx < AGENT_STATES.size():
 		_on_agent_state(AGENT_STATES[idx], "manual_preview")
+
+
+func _on_hud_anchor_menu_id(idx: int) -> void:
+	if _status_hud != null and idx >= 0 and idx < PetStatusHud.VALID_ANCHORS.size():
+		_status_hud.apply_config_patch({"anchor": PetStatusHud.VALID_ANCHORS[idx]})
+		_rebuild_menu_items()
+		_win_ctrl.notify_activity()
+
+
+func _on_hud_action_requested(action: String, payload: Dictionary) -> void:
+	_win_ctrl.notify_activity()
+	if _ipc != null:
+		_ipc.send_event({
+			"type": "action",
+			"action": action,
+			"payload": payload,
+			"windowRect": _win_ctrl.get_logical_window_rect(),
+		})
+
+
+func _on_status_hud_payload(payload: Dictionary) -> void:
+	var primary_v: Variant = payload.get("primary", null)
+	if primary_v is Dictionary:
+		_last_hud_session_id = String((primary_v as Dictionary).get("sessionId", ""))
+	if _status_hud != null:
+		_status_hud.apply_status_update(payload)
+	var next_state: String = String(payload.get("state", "")).to_lower()
+	if next_state != "" and next_state != _agent_state:
+		var detail: String = String((primary_v as Dictionary).get("summary", "")) if primary_v is Dictionary else ""
+		_on_agent_state(next_state, detail)
 
 
 func _apply_runtime_preset(p: int) -> void:
@@ -676,6 +733,8 @@ func _on_config_patch(patch: Dictionary) -> void:
 		_cfg.upper_body_mode = bool(patch["upper_body"])
 	if patch.has("bubbles") and _bubbles != null:
 		_bubbles.set_enabled(bool(patch["bubbles"]))
+	if patch.has("status_hud") and _status_hud != null and patch["status_hud"] is Dictionary:
+		_status_hud.apply_config_patch(patch["status_hud"] as Dictionary)
 	_rebuild_menu_items()
 
 
