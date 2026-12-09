@@ -292,6 +292,8 @@ final class PolyglotMarkdownView extends StatelessWidget {
       blocksRenderDirectly: true,
       codeBuilder: (ctx, name, code, closed) =>
           _buildCodeBlock(name, code, closed: closed, segmentIsStreaming: false),
+      inlineCodeBuilder: (ctx, code, textStyle, codeStyle) =>
+          _buildInlineCodeSpan(ctx, code, textStyle, codeStyle),
       inlineLinkBuilder: (details) =>
           _buildInteractiveLinkSpan(context, colors, details),
       imageBuilder: (ctx, imageUrl, width, height) => _buildInlineImage(
@@ -368,6 +370,8 @@ final class PolyglotMarkdownView extends StatelessWidget {
         closed: closed,
         segmentIsStreaming: segmentIsStreaming,
       ),
+      inlineCodeBuilder: (ctx, code, textStyle, codeStyle) =>
+          _buildInlineCodeSpan(ctx, code, textStyle, codeStyle),
       inlineLinkBuilder: (details) =>
           _buildInteractiveLinkSpan(context, colors, details),
       imageBuilder: (ctx, imageUrl, width, height) => _buildInlineImage(
@@ -378,6 +382,58 @@ final class PolyglotMarkdownView extends StatelessWidget {
         height: height,
       ),
     );
+  }
+
+  static final RegExp _inlineCodePlaceholderRe = RegExp(r'[\s{}<>*]');
+
+  /// Renders inline code spans cleanly, promoting standalone `http(s)://...`
+  /// URLs that match an active Web Chip preset or YAML plugin (e.g. when an
+  /// agent wraps a console URL in backticks) into interactive Web Chips while
+  /// keeping code snippets, localhost examples, and template URLs as code.
+  InlineSpan _buildInlineCodeSpan(
+    BuildContext context,
+    String code,
+    TextStyle textStyle,
+    InlineCodeStyle codeStyle,
+  ) {
+    final trimmed = code.trim();
+    final lower = trimmed.toLowerCase();
+    if ((lower.startsWith('http://') || lower.startsWith('https://')) &&
+        !_inlineCodePlaceholderRe.hasMatch(trimmed)) {
+      final uri = Uri.tryParse(trimmed);
+      final host = (uri?.host ?? '').replaceFirst(_wwwPrefixRe, '');
+      if (uri != null && host.isNotEmpty) {
+        final registry = WebChipRegistryScope.of(context);
+        final descriptor = registry.resolve(uri);
+        if (descriptor != null) {
+          final slotKey = 'code:$trimmed:${code.hashCode}';
+          return TextSpan(
+            children: [
+              WidgetSpan(
+                alignment: PlaceholderAlignment.middle,
+                child: _WebUrlChip(
+                  url: trimmed,
+                  slotKey: slotKey,
+                  label: descriptor.label,
+                  descriptor: descriptor,
+                  iconPreference: registry.iconPreference,
+                  onTap: () => _handleLinkTap(trimmed, trimmed),
+                ),
+              ),
+              WidgetSpan(
+                child: WebChipInlineCardSlot(
+                  url: trimmed,
+                  slotKey: slotKey,
+                  descriptor: descriptor,
+                  iconPreference: registry.iconPreference,
+                ),
+              ),
+            ],
+          );
+        }
+      }
+    }
+    return CodeTextSpan(text: code, codeStyle: codeStyle, style: textStyle);
   }
 
   InlineSpan _buildInteractiveLinkSpan(

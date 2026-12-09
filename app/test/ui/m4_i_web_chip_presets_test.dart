@@ -1,12 +1,14 @@
 import 'dart:io';
 
 import 'package:acp/acp.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/services/app_settings.dart';
+import 'package:polyglot/services/web_chip_yaml_plugin.dart';
 import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/design/web_chip_brand_icons.dart';
@@ -537,6 +539,67 @@ void main() {
         expect(find.text('Figma Design'), findsOneWidget);
         expect(find.byType(SvgPicture), findsNWidgets(2));
         expect(WebChipBrandIcons.ids.length, greaterThanOrEqualTo(25));
+      },
+    );
+
+    testWidgets(
+      'PolyglotMarkdownView promotes backtick-wrapped matched URLs to Web Chips while keeping normal/template/unmatched inline code',
+      (tester) async {
+        final plugin = WebChipYamlParser.parse('''
+id: aliyun-rocketmq-next
+name: Alibaba Cloud RocketMQ 5.0 (rmqnext)
+suite: aliyun
+enabled: true
+priority: 96
+extends: none
+match:
+  domains:
+    - rmqnext.console.aliyun.com
+chip:
+  siteName: ApsaraMQ for RocketMQ 5.0
+  badge: RocketMQ
+  labelTemplate: "{seg3} · {seg1}"
+''');
+        final registry = WebChipPresetRegistry()
+          ..syncYamlPlugins(<WebChipYamlPlugin>[plugin]);
+
+        const sampleMarkdown = '''
+- **Instance dashboard**: `https://rmqnext.console.aliyun.com/cn-shanghai/instances/rmq-cn-example0001/dashboard`
+- **Instance overview**: `https://rmqnext.console.aliyun.com/cn-shanghai/instances/rmq-cn-example0001`
+- **PR**: `https://github.com/eicc27/polyglot-client/pull/38`
+- **Code**: `git status`, `https://github.com/{org}/{repo}`, `http://127.0.0.1:8080/api`
+''';
+
+        for (final streaming in const <bool>[false, true]) {
+          await tester.pumpWidget(
+            _wrap(
+              PolyglotMarkdownView(
+                data: sampleMarkdown,
+                isStreaming: streaming,
+              ),
+              registry: registry,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(
+            find.text('rmq-cn-example0001 · cn-shanghai'),
+            findsNWidgets(2),
+          );
+          expect(find.text('RocketMQ'), findsNWidgets(2));
+          expect(find.text('eicc27/polyglot-client#38'), findsOneWidget);
+          expect(find.text('PR'), findsOneWidget);
+
+          // Non-URL code, template URLs, and unmatched localhost URLs stay
+          // inline code text inside RenderParagraph (not promoted to Web Chips).
+          final allText = tester.allRenderObjects
+              .whereType<RenderParagraph>()
+              .map((rp) => rp.text.toPlainText())
+              .join('\n');
+          expect(allText, contains('git status'));
+          expect(allText, contains('https://github.com/{org}/{repo}'));
+          expect(allText, contains('http://127.0.0.1:8080/api'));
+        }
       },
     );
 
