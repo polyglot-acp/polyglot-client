@@ -262,7 +262,7 @@ static func _load_gltf_file(path: String) -> Node3D:
 	if scene is Node3D:
 		return scene as Node3D
 	if scene != null:
-		scene.queue_free()
+		scene.free()
 	return null
 
 
@@ -283,7 +283,7 @@ static func _merge_extra_animations(target_ap: AnimationPlayer, glb_path: String
 			for aname in lib.get_animation_list():
 				if not dst_lib.has_animation(aname):
 					dst_lib.add_animation(aname, lib.get_animation(aname).duplicate(true))
-	extra_root.queue_free()
+	extra_root.free()
 
 
 static func _load_physics_dict(physics_path: String, key: String) -> Dictionary:
@@ -419,7 +419,7 @@ func _enhance_mesh(mi: MeshInstance3D, cfg: PetConfig, out_pet: LoadedPet, tex_c
 				stm.albedo_texture = _cap_texture(stm.albedo_texture, cfg.max_texture_size, tex_cache)
 				stm.normal_texture = _cap_texture(stm.normal_texture, cfg.max_texture_size, tex_cache)
 				_cap_next_pass_chain(stm, cfg.max_extra_material_passes)
-				mi.set_surface_override_material(si, stm)
+				_assign_surface_material(mi, si, stm)
 			continue
 
 		if not (orig_mat is StandardMaterial3D):
@@ -498,7 +498,19 @@ func _enhance_mesh(mi: MeshInstance3D, cfg: PetConfig, out_pet: LoadedPet, tex_c
 			tail_pass.next_pass = om
 			out_pet.outline_materials.append(om)
 
-		mi.set_surface_override_material(si, sm)
+		_assign_surface_material(mi, si, sm)
+
+
+static func _assign_surface_material(mi: MeshInstance3D, surface_idx: int, mat: Material) -> void:
+	# Replace the mesh's own surface material directly and clear any override so
+	# original StandardMaterial3D + un-capped full-resolution Texture2D resources
+	# drop to refcount 0 and are freed immediately (preventing double residency in Eco).
+	mi.set_surface_override_material(surface_idx, null)
+	if mi.mesh != null:
+		mi.mesh.surface_set_material(surface_idx, mat)
+		if mi.mesh.surface_get_material(surface_idx) == mat:
+			return
+	mi.set_surface_override_material(surface_idx, mat)
 
 
 static func _cap_next_pass_chain(mat: Material, max_extra: int) -> void:

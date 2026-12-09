@@ -129,6 +129,7 @@ func _setup_subsystems() -> void:
 	add_child(_win_ctrl)
 	_win_ctrl.setup(_cfg, get_window(), _camera)
 	_win_ctrl.drag_velocity_changed.connect(_on_drag_velocity_changed)
+	_win_ctrl.idle_state_changed.connect(_on_idle_state_changed)
 
 	_interact = PetInteractionController.new()
 	_interact.name = "PetInteractionController"
@@ -468,13 +469,21 @@ func _apply_runtime_preset(p: int) -> void:
 	_cfg.apply_preset(p)
 	_key_light.shadow_enabled = _cfg.shadows_enabled
 	_env.glow_enabled = _cfg.glow_enabled
+	_win_ctrl.notify_activity()
 	_win_ctrl.apply_performance_settings()
+	_sync_physics_settings()
+
+
+func _on_idle_state_changed(_is_idle: bool) -> void:
 	_sync_physics_settings()
 
 
 func _sync_physics_settings() -> void:
 	if _pet != null and _pet.physics_sim != null:
-		_pet.physics_sim.quality_level = _cfg.physics_level
+		var eff_level: int = _cfg.physics_level
+		if eff_level == PetConfig.PhysicsLevel.FULL and _win_ctrl != null and _win_ctrl.is_idle_throttled():
+			eff_level = PetConfig.PhysicsLevel.LITE
+		_pet.physics_sim.quality_level = eff_level
 		_pet.physics_sim.simulation_enabled = (_cfg.physics_level != PetConfig.PhysicsLevel.OFF)
 
 

@@ -11,6 +11,7 @@ const PetConfig = preload("res://scripts/pet_config.gd")
 ## - Adaptive idle FPS throttling & minimized sleep
 
 signal activity_detected
+signal idle_state_changed(is_idle: bool)
 signal drag_velocity_changed(vel_world: Vector3)
 
 var _cfg: PetConfig
@@ -55,6 +56,10 @@ func set_menu_open(open: bool) -> void:
 
 func get_dpi_scale() -> float:
 	return _dpi_scale
+
+
+func is_idle_throttled() -> bool:
+	return _is_idle_throttled
 
 
 func apply_window_settings() -> void:
@@ -103,7 +108,10 @@ func apply_window_settings() -> void:
 		_prev_win_pos = DisplayServer.window_get_position()
 
 	Engine.max_fps = _cfg.active_fps
+	var was_idle: bool = _is_idle_throttled
 	_is_idle_throttled = false
+	if was_idle:
+		idle_state_changed.emit(false)
 	_set_passthrough(false)
 
 
@@ -132,6 +140,7 @@ func notify_activity() -> void:
 		_is_idle_throttled = false
 		if _cfg != null:
 			Engine.max_fps = _cfg.active_fps
+		idle_state_changed.emit(false)
 	activity_detected.emit()
 
 
@@ -172,6 +181,9 @@ func _process(delta: float) -> void:
 	# 1. Minimized sleep -> ~0% CPU & GPU
 	var mode: int = DisplayServer.window_get_mode()
 	if mode == DisplayServer.WINDOW_MODE_MINIMIZED:
+		if not _is_idle_throttled:
+			_is_idle_throttled = true
+			idle_state_changed.emit(true)
 		if Engine.max_fps != 4:
 			Engine.max_fps = 4
 		return
@@ -218,6 +230,7 @@ func _process(delta: float) -> void:
 		if not _is_idle_throttled and idle_sec >= _cfg.idle_after_sec:
 			_is_idle_throttled = true
 			Engine.max_fps = _cfg.idle_fps
+			idle_state_changed.emit(true)
 		elif not _is_idle_throttled and Engine.max_fps != _cfg.active_fps:
 			Engine.max_fps = _cfg.active_fps
 
