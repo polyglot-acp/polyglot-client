@@ -8,7 +8,7 @@ Major release candidate introducing the **120Hz zero-copy embedded CEF 149 brows
 
 ### Added
 - **120Hz Zero-Copy Embedded CEF 149 Browser Engine (`#43`, `#45`, `#46`, `#47`, `#55`):**
-  - Integrated `webview_cef` (`eicc27/polyglot-webview-cef` @ `v0.6.2-polyglot.8`) with `CefBrowserEngine` and native loopback CDP support for smooth, zero-copy embedded side-panel browsing alongside external CDP attach.
+  - Integrated `webview_cef` (`eicc27/polyglot-webview-cef` @ `v0.6.2-polyglot.9`) with `CefBrowserEngine` and native loopback CDP support for smooth, zero-copy embedded side-panel browsing alongside external CDP attach.
   - Migrated macOS `webview_cef` integration to **Swift Package Manager** and removed CocoaPods (`#55`).
   - Added isolated CEF profiles, `SingletonLock` contention recovery, `CefInitialize` error guards (`#45`), normalized wheel/trackpad scrolling + live OSR popup tabs for SSO flows (`#46`), and subframe `about:blank` filtering (`#47`).
 - **M5 Transparent 3D Godot Desktop Pet Runtime & Companion Upgrades (`#34`, `#41`, `#42`, `#44`, `#48`, `#49`, `#50`, `#51`, `#52`, `#53`, `#54`, `#56`):**
