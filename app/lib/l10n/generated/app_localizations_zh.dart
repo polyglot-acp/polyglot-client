@@ -3853,4 +3853,89 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get petNoticeSwitchedLive => '已实时热切换角色，无需重启。';
+
+  @override
+  String transcriptFromSessionBadge(String title) {
+    return '来自会话：$title';
+  }
+
+  @override
+  String transcriptFromSessionTooltip(int depth) {
+    return '跳转到来源会话 · 深度 $depth';
+  }
+
+  @override
+  String get transcriptFromSessionDeletedTooltip => '来源会话已删除';
+
+  @override
+  String get settingsCrossSessionHeading => '跨会话协作';
+
+  @override
+  String get settingsCrossSessionEnableTitle => '允许智能体向其他会话发送指令';
+
+  @override
+  String get settingsCrossSessionEnableSubtitle =>
+      '通过本地控制 API 启用 polyglot_send_to_session，并强制执行循环与递归深度保护。';
+
+  @override
+  String get settingsCrossSessionPolicyTitle => '审批策略';
+
+  @override
+  String get settingsCrossSessionPolicySubtitle => '控制智能体触发其他会话回合前是否需要你的确认。';
+
+  @override
+  String get settingsCrossSessionPolicyAlwaysAsk => '始终询问';
+
+  @override
+  String get settingsCrossSessionPolicySameProject => '同项目自动';
+
+  @override
+  String get settingsCrossSessionPolicyAllowAll => '全部允许';
+
+  @override
+  String get settingsCrossSessionMaxDepthTitle => '最大委托深度';
+
+  @override
+  String get settingsCrossSessionMaxDepthSubtitle =>
+      '限制链式跨会话转发层数（如 A → B → C），防止无限循环消耗令牌。';
+
+  @override
+  String get crossSessionApprovalBadge => '跨会话转发';
+
+  @override
+  String crossSessionApprovalTitle(String target) {
+    return '向「$target」发送提示';
+  }
+
+  @override
+  String crossSessionApprovalCreateTitle(String target) {
+    return '在「$target」中新建并启动会话';
+  }
+
+  @override
+  String crossSessionApprovalFrom(String caller) {
+    return '来源：$caller';
+  }
+
+  @override
+  String crossSessionApprovalDepth(int depth, int max) {
+    return '深度 $depth/$max';
+  }
+
+  @override
+  String get crossSessionApprovalAllowOnce => '允许一次';
+
+  @override
+  String get crossSessionApprovalAllowProject => '同项目自动允许';
+
+  @override
+  String get crossSessionApprovalAllowAll => '始终允许';
+
+  @override
+  String get crossSessionApprovalDeny => '拒绝';
+
+  @override
+  String crossSessionApprovalMorePending(int count) {
+    return '+$count 项待审批';
+  }
 }

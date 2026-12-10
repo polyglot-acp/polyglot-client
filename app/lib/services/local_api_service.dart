@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 
 import '../agents/agent_profile.dart';
 import '../agents/agent_registry.dart';
@@ -10,6 +13,58 @@ import '../session/transcript_models.dart';
 import 'app_settings.dart';
 import 'workspace_service.dart';
 
+/// User decision for a pending cross-session prompt dispatch request.
+enum CrossSessionApprovalDecision {
+  allowOnce,
+  allowSameProject,
+  allowAll,
+  deny,
+}
+
+/// Interactive approval request surfaced in the Polyglot UI whenever an agent
+/// (or local REST caller) attempts `polyglot_send_to_session` under a policy
+/// requiring confirmation (M4.5 Phase 3).
+@immutable
+final class PendingCrossSessionDispatch {
+  const PendingCrossSessionDispatch({
+    required this.id,
+    required this.targetSessionTitle,
+    required this.prompt,
+    required this.delegationChain,
+    required this.delegationDepth,
+    required this.maxDelegationDepth,
+    required this.isSameProject,
+    required this.willCreateSession,
+    required this.createdAt,
+    this.callerSessionId,
+    this.callerSessionTitle,
+    this.targetSessionId,
+    this.targetWorkspacePath,
+    this.targetProjectName,
+  });
+
+  final String id;
+  final String? callerSessionId;
+  final String? callerSessionTitle;
+  final String? targetSessionId;
+  final String targetSessionTitle;
+  final String? targetWorkspacePath;
+  final String? targetProjectName;
+  final String prompt;
+  final List<String> delegationChain;
+  final int delegationDepth;
+  final int maxDelegationDepth;
+  final bool isSameProject;
+  final bool willCreateSession;
+  final DateTime createdAt;
+}
+
+/// Optional programmatic approval hook (primarily used in tests).
+typedef CrossSessionApprovalHandler =
+    Future<CrossSessionApprovalDecision> Function(
+      PendingCrossSessionDispatch request,
+    );
+
 /// Bridges [PolyglotLocalApiServer] REST & MCP calls onto Polyglot's live
 /// [WorkspaceService], [SessionManager], [AgentRegistry], and [SettingsService].
 final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
@@ -18,6 +73,9 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     required this.settingsService,
     required this.agentRegistry,
     required this.getSessionManager,
+    this.approvalHandler,
+    this.onApprovalRequested,
+    this.approvalTimeout = const Duration(minutes: 5),
     String? appVersionOverride,
   }) : _appVersion = appVersionOverride ?? DiagnosticsBundleBuilder.appVersion;
 
@@ -25,7 +83,52 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
   final SettingsService settingsService;
   final AgentRegistry agentRegistry;
   final SessionManager Function() getSessionManager;
+  final CrossSessionApprovalHandler? approvalHandler;
+  final ValueChanged<PendingCrossSessionDispatch>? onApprovalRequested;
+  final Duration approvalTimeout;
   final String _appVersion;
+
+  final ValueNotifier<List<PendingCrossSessionDispatch>> _pendingDispatches =
+      ValueNotifier<List<PendingCrossSessionDispatch>>(
+        const <PendingCrossSessionDispatch>[],
+      );
+  final Map<String, Completer<CrossSessionApprovalDecision>>
+      _dispatchCompleters =
+          <String, Completer<CrossSessionApprovalDecision>>{};
+  int _dispatchCounter = 0;
+
+  /// Live list of cross-session dispatch requests awaiting user approval.
+  ValueListenable<List<PendingCrossSessionDispatch>> get pendingDispatches =>
+      _pendingDispatches;
+
+  /// Resolves a pending cross-session approval request by [dispatchId].
+  void resolveDispatch(
+    String dispatchId,
+    CrossSessionApprovalDecision decision,
+  ) {
+    final completer = _dispatchCompleters.remove(dispatchId);
+    _pendingDispatches.value = List<PendingCrossSessionDispatch>.unmodifiable(
+      _pendingDispatches.value.where((d) => d.id != dispatchId),
+    );
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(decision);
+    }
+  }
+
+  /// Denies all pending cross-session approvals and releases listeners.
+  void dispose() {
+    final pending = Map<String, Completer<CrossSessionApprovalDecision>>.of(
+      _dispatchCompleters,
+    );
+    _dispatchCompleters.clear();
+    for (final completer in pending.values) {
+      if (!completer.isCompleted) {
+        completer.complete(CrossSessionApprovalDecision.deny);
+      }
+    }
+    _pendingDispatches.value = const <PendingCrossSessionDispatch>[];
+    _pendingDispatches.dispose();
+  }
 
   @override
   String get appVersion => _appVersion;
@@ -666,6 +769,507 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     });
   }
 
+  @override
+  Future<LocalApiResponse> sendToSession({
+    String? sessionId,
+    String? projectId,
+    String? workspacePath,
+    String? agentId,
+    String? title,
+    required String prompt,
+    String? callerSessionId,
+    bool waitForTurn = false,
+    int? timeoutSec,
+    bool queueIfBusy = true,
+    bool select = false,
+  }) async {
+    final settings = settingsService.settings;
+    if (!settings.crossSessionSendEnabled) {
+      return LocalApiResponse(
+        statusCode: HttpStatus.forbidden,
+        body: const <String, Object?>{
+          'ok': false,
+          'code': 'disabled',
+          'error':
+              'Cross-session prompt dispatch is disabled in Settings → Workspace.',
+        },
+      );
+    }
+
+    final trimmedPrompt = prompt.trim();
+    if (trimmedPrompt.isEmpty) {
+      return LocalApiResponse.error(
+        HttpStatus.badRequest,
+        'Prompt cannot be empty.',
+      );
+    }
+
+    final effectiveCallerId =
+        (callerSessionId != null && callerSessionId.trim().isNotEmpty)
+        ? callerSessionId.trim()
+        : null;
+    final callerController = effectiveCallerId != null
+        ? _sessions.sessionById(effectiveCallerId)
+        : null;
+
+    final trimmedTargetId =
+        (sessionId != null && sessionId.trim().isNotEmpty)
+        ? sessionId.trim()
+        : null;
+    final willCreateSession = trimmedTargetId == null;
+
+    SessionController? existingTarget;
+    String plannedTargetWorkspace = '';
+    String plannedTargetTitle = '';
+    AgentProfile? plannedAgentProfile;
+
+    if (!willCreateSession) {
+      existingTarget = _sessions.sessionById(trimmedTargetId);
+      if (existingTarget == null) {
+        return LocalApiResponse.error(
+          HttpStatus.notFound,
+          'Session not found: $trimmedTargetId',
+        );
+      }
+      if (effectiveCallerId != null && effectiveCallerId == trimmedTargetId) {
+        return LocalApiResponse(
+          statusCode: HttpStatus.badRequest,
+          body: const <String, Object?>{
+            'ok': false,
+            'code': 'self_dispatch',
+            'error': 'Cannot send a cross-session message to the same session.',
+          },
+        );
+      }
+      plannedTargetWorkspace = existingTarget.state.workspacePath;
+      plannedTargetTitle = existingTarget.state.displayTitle;
+    } else {
+      if (workspacePath != null && workspacePath.trim().isNotEmpty) {
+        final normalized = WorkspaceService.normalizePath(workspacePath);
+        if (!await workspaceService.exists(normalized)) {
+          return LocalApiResponse.error(
+            HttpStatus.notFound,
+            'Workspace folder does not exist: $normalized',
+          );
+        }
+        plannedTargetWorkspace = normalized;
+      } else if (projectId != null && projectId.trim().isNotEmpty) {
+        final project = workspaceService.findProjectById(projectId.trim());
+        if (project == null) {
+          return LocalApiResponse.error(
+            HttpStatus.notFound,
+            'Project not found: $projectId',
+          );
+        }
+        plannedTargetWorkspace = project.rootPath;
+      }
+      plannedAgentProfile = _resolveAgentProfile(agentId);
+      if (plannedAgentProfile == null) {
+        return LocalApiResponse.error(
+          HttpStatus.badRequest,
+          'Unknown agentId: $agentId',
+        );
+      }
+      plannedTargetTitle = (title != null && title.trim().isNotEmpty)
+          ? title.trim()
+          : (plannedTargetWorkspace.isNotEmpty
+                ? workspaceService
+                          .resolveProjectForWorkspace(plannedTargetWorkspace)
+                          ?.displayName ??
+                      'New session'
+                : 'New session');
+    }
+
+    // 1. Cycle detection & recursion depth guardrail (always enforced).
+    final callerChain =
+        callerController?.activeDelegationChain ?? const <String>[];
+    final nextChain = List<String>.unmodifiable(<String>[
+      ...callerChain,
+      ?effectiveCallerId,
+    ]);
+    final nextDepth = nextChain.isNotEmpty ? nextChain.length : 1;
+    final maxDepth = settings.crossSessionMaxDepth;
+
+    if (trimmedTargetId != null && nextChain.contains(trimmedTargetId)) {
+      final cyclePath = <String>[...nextChain, trimmedTargetId];
+      return LocalApiResponse(
+        statusCode: HttpStatus.conflict,
+        body: <String, Object?>{
+          'ok': false,
+          'code': 'cycle_detected',
+          'delegationChain': cyclePath,
+          'error':
+              'Cross-session cycle detected (${cyclePath.join(' -> ')}). Dispatch blocked to prevent runaway loops.',
+        },
+      );
+    }
+
+    if (nextDepth > maxDepth) {
+      return LocalApiResponse(
+        statusCode: HttpStatus.conflict,
+        body: <String, Object?>{
+          'ok': false,
+          'code': 'max_depth_exceeded',
+          'delegationDepth': nextDepth,
+          'maxDelegationDepth': maxDepth,
+          'delegationChain': nextChain,
+          'error':
+              'Maximum cross-session delegation depth ($maxDepth) exceeded (depth $nextDepth).',
+        },
+      );
+    }
+
+    // 2. Check busy state before requesting approval if queueIfBusy is false.
+    if (existingTarget != null &&
+        existingTarget.state.isBusy &&
+        !queueIfBusy) {
+      return LocalApiResponse(
+        statusCode: HttpStatus.conflict,
+        body: const <String, Object?>{
+          'ok': false,
+          'code': 'target_busy',
+          'error':
+              'Target session is currently busy (pass queueIfBusy=true to enqueue).',
+        },
+      );
+    }
+
+    // 3. Evaluate explicit user approval policy.
+    final callerProject =
+        (callerController != null && callerController.state.hasWorkspace)
+        ? workspaceService.resolveProjectForWorkspace(
+            callerController.state.workspacePath,
+          )
+        : null;
+    final targetProject = plannedTargetWorkspace.isNotEmpty
+        ? workspaceService.resolveProjectForWorkspace(plannedTargetWorkspace)
+        : null;
+    final isSameProject =
+        effectiveCallerId != null &&
+        callerProject != null &&
+        targetProject != null &&
+        callerProject.id == targetProject.id;
+
+    final policy = settings.crossSessionSendPolicy;
+    final autoAllowed =
+        policy == CrossSessionSendPolicy.allowAll ||
+        (policy == CrossSessionSendPolicy.sameProjectAuto && isSameProject);
+
+    if (!autoAllowed) {
+      final request = PendingCrossSessionDispatch(
+        id: 'dispatch-${DateTime.now().microsecondsSinceEpoch}-${++_dispatchCounter}',
+        callerSessionId: effectiveCallerId,
+        callerSessionTitle: callerController?.state.displayTitle,
+        targetSessionId: trimmedTargetId,
+        targetSessionTitle: plannedTargetTitle,
+        targetWorkspacePath: plannedTargetWorkspace.isNotEmpty
+            ? plannedTargetWorkspace
+            : null,
+        targetProjectName: targetProject?.displayName,
+        prompt: trimmedPrompt,
+        delegationChain: nextChain,
+        delegationDepth: nextDepth,
+        maxDelegationDepth: maxDepth,
+        isSameProject: isSameProject,
+        willCreateSession: willCreateSession,
+        createdAt: DateTime.now(),
+      );
+
+      final decision = await _requestCrossSessionApproval(request);
+      if (decision == null) {
+        return LocalApiResponse(
+          statusCode: HttpStatus.forbidden,
+          body: const <String, Object?>{
+            'ok': false,
+            'code': 'approval_required',
+            'error':
+                'Cross-session dispatch requires user approval, but no approval UI is active.',
+          },
+        );
+      }
+      switch (decision) {
+        case CrossSessionApprovalDecision.deny:
+          return LocalApiResponse(
+            statusCode: HttpStatus.forbidden,
+            body: const <String, Object?>{
+              'ok': false,
+              'denied': true,
+              'code': 'denied',
+              'error': 'Cross-session dispatch was denied by the user.',
+            },
+          );
+        case CrossSessionApprovalDecision.allowSameProject:
+          await settingsService.setCrossSessionSendPolicy(
+            CrossSessionSendPolicy.sameProjectAuto,
+          );
+        case CrossSessionApprovalDecision.allowAll:
+          await settingsService.setCrossSessionSendPolicy(
+            CrossSessionSendPolicy.allowAll,
+          );
+        case CrossSessionApprovalDecision.allowOnce:
+          break;
+      }
+    }
+
+    // 4. Resolve or create the target session (only after approval passes).
+    late final SessionController targetController;
+    if (willCreateSession) {
+      final profile = plannedAgentProfile!;
+      if (plannedTargetWorkspace.isNotEmpty) {
+        try {
+          await workspaceService.addProjectFolder(
+            plannedTargetWorkspace,
+            selectActive: select,
+          );
+        } on WorkspaceFolderException catch (err) {
+          return LocalApiResponse.error(err.statusCode, err.message);
+        }
+      }
+      targetController = _sessions.createSession(
+        profile: profile,
+        workspacePath: plannedTargetWorkspace,
+        executableOverride: settings.executableOverrideFor(profile.id),
+        preferredModelId: settings.preferredModelForAgent(profile.id),
+        preferredThoughtLevel: settings.preferredThoughtLevelForAgent(
+          profile.id,
+        ),
+        preferredModeId: settings.preferredModeForAgent(profile.id),
+        initialTitle: (title != null && title.trim().isNotEmpty)
+            ? title.trim()
+            : null,
+        parentSessionId: effectiveCallerId,
+        select: select,
+      );
+    } else {
+      final refreshedTarget = _sessions.sessionById(trimmedTargetId);
+      if (refreshedTarget == null) {
+        return LocalApiResponse.error(
+          HttpStatus.notFound,
+          'Target session was closed before dispatch: $trimmedTargetId',
+        );
+      }
+      targetController = refreshedTarget;
+      if (select) {
+        _sessions.selectSession(targetController.state.id);
+      }
+    }
+
+    final sourceTitle =
+        callerController?.state.displayTitle ??
+        (effectiveCallerId ?? 'Local API');
+    targetController.ensureEntriesLoaded();
+    final entriesBefore = targetController.state.entries.length;
+    final clampedTimeoutSec = (timeoutSec ?? 120).clamp(5, 600);
+
+    // 5. Dispatch or enqueue with full provenance & delegation chain.
+    if (targetController.state.isBusy) {
+      if (!queueIfBusy) {
+        return LocalApiResponse(
+          statusCode: HttpStatus.conflict,
+          body: const <String, Object?>{
+            'ok': false,
+            'code': 'target_busy',
+            'error': 'Target session became busy before dispatch.',
+          },
+        );
+      }
+      final queuedItem = targetController.enqueuePrompt(
+        trimmedPrompt,
+        sourceSessionId: effectiveCallerId,
+        sourceSessionTitle: sourceTitle,
+        delegationChain: nextChain,
+      );
+      if (queuedItem == null) {
+        return LocalApiResponse.error(
+          HttpStatus.internalServerError,
+          'Failed to enqueue prompt in target session.',
+        );
+      }
+      if (!waitForTurn) {
+        return LocalApiResponse(
+          statusCode: HttpStatus.accepted,
+          body: <String, Object?>{
+            'ok': true,
+            'dispatched': true,
+            'queued': true,
+            'queuedItemId': queuedItem.id,
+            'completed': false,
+            'timedOut': false,
+            'createdSession': willCreateSession,
+            'delegationDepth': nextDepth,
+            'delegationChain': nextChain,
+            'session': _serializeSession(
+              targetController,
+              activeSessionId: _sessions.activeSessionId,
+            ),
+          },
+        );
+      }
+
+      final settled = await _waitForQueuedItemCompletion(
+        targetController,
+        queuedItem.id,
+        timeout: Duration(seconds: clampedTimeoutSec),
+      );
+      return LocalApiResponse.ok(
+        _buildDispatchResultPayload(
+          targetController,
+          queued: true,
+          completed: settled,
+          timedOut: !settled,
+          createdSession: willCreateSession,
+          delegationDepth: nextDepth,
+          delegationChain: nextChain,
+          entriesBefore: entriesBefore,
+        ),
+      );
+    }
+
+    final turnFuture = targetController.sendPrompt(
+      trimmedPrompt,
+      sourceSessionId: effectiveCallerId,
+      sourceSessionTitle: sourceTitle,
+      delegationChain: nextChain,
+    );
+
+    if (!waitForTurn) {
+      unawaited(turnFuture);
+      await Future<void>.delayed(Duration.zero);
+      return LocalApiResponse(
+        statusCode: HttpStatus.accepted,
+        body: <String, Object?>{
+          'ok': true,
+          'dispatched': true,
+          'queued': false,
+          'completed': false,
+          'timedOut': false,
+          'createdSession': willCreateSession,
+          'delegationDepth': nextDepth,
+          'delegationChain': nextChain,
+          'session': _serializeSession(
+            targetController,
+            activeSessionId: _sessions.activeSessionId,
+          ),
+        },
+      );
+    }
+
+    var timedOut = false;
+    try {
+      await turnFuture.timeout(Duration(seconds: clampedTimeoutSec));
+    } on TimeoutException {
+      timedOut = true;
+    }
+
+    return LocalApiResponse.ok(
+      _buildDispatchResultPayload(
+        targetController,
+        queued: false,
+        completed: !timedOut,
+        timedOut: timedOut,
+        createdSession: willCreateSession,
+        delegationDepth: nextDepth,
+        delegationChain: nextChain,
+        entriesBefore: entriesBefore,
+      ),
+    );
+  }
+
+  Future<CrossSessionApprovalDecision?> _requestCrossSessionApproval(
+    PendingCrossSessionDispatch request,
+  ) async {
+    if (approvalHandler != null) {
+      return approvalHandler!(request);
+    }
+    // ignore: invalid_use_of_protected_member
+    if (!_pendingDispatches.hasListeners) {
+      return null;
+    }
+    final completer = Completer<CrossSessionApprovalDecision>();
+    _dispatchCompleters[request.id] = completer;
+    _pendingDispatches.value = List<PendingCrossSessionDispatch>.unmodifiable(
+      <PendingCrossSessionDispatch>[..._pendingDispatches.value, request],
+    );
+    onApprovalRequested?.call(request);
+    try {
+      return await completer.future.timeout(approvalTimeout);
+    } on TimeoutException {
+      resolveDispatch(request.id, CrossSessionApprovalDecision.deny);
+      return CrossSessionApprovalDecision.deny;
+    }
+  }
+
+  Future<bool> _waitForQueuedItemCompletion(
+    SessionController controller,
+    String queuedItemId, {
+    required Duration timeout,
+  }) async {
+    final completer = Completer<bool>();
+    void check() {
+      if (completer.isCompleted) return;
+      final stillQueued = controller.state.queuedPrompts.any(
+        (q) => q.id == queuedItemId,
+      );
+      if (!stillQueued && !controller.state.isBusy) {
+        completer.complete(true);
+      }
+    }
+
+    controller.addListener(check);
+    check();
+    try {
+      return await completer.future.timeout(timeout);
+    } on TimeoutException {
+      return false;
+    } finally {
+      controller.removeListener(check);
+    }
+  }
+
+  Map<String, Object?> _buildDispatchResultPayload(
+    SessionController targetController, {
+    required bool queued,
+    required bool completed,
+    required bool timedOut,
+    required bool createdSession,
+    required int delegationDepth,
+    required List<String> delegationChain,
+    required int entriesBefore,
+  }) {
+    final st = targetController.state;
+    String? assistantReply;
+    var replyTruncated = false;
+    if (completed) {
+      for (var i = st.entries.length - 1; i >= entriesBefore; i--) {
+        final entry = st.entries[i];
+        if (entry is AssistantMessageEntry && entry.text.trim().isNotEmpty) {
+          final (text, truncated) = _truncate(entry.text.trim(), 8000);
+          assistantReply = text;
+          replyTruncated = truncated;
+          break;
+        }
+      }
+    }
+    return <String, Object?>{
+      'ok': true,
+      'dispatched': true,
+      'queued': queued,
+      'completed': completed,
+      'timedOut': timedOut,
+      'createdSession': createdSession,
+      'delegationDepth': delegationDepth,
+      'delegationChain': delegationChain,
+      'session': _serializeSession(
+        targetController,
+        activeSessionId: _sessions.activeSessionId,
+      ),
+      'assistantReply': ?assistantReply,
+      if (replyTruncated) 'assistantReplyTruncated': true,
+      if (completed && st.error != null) 'sessionError': st.error!.message,
+      'diffCount': st.allDiffs.length,
+    };
+  }
+
   static (String, bool) _truncate(String text, int maxChars) {
     if (text.length <= maxChars) return (text, false);
     return ('${text.substring(0, maxChars)}\n…[truncated]', true);
@@ -697,6 +1301,12 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
                 .map((a) => a.toJson())
                 .toList(growable: false),
           if (entry.isSteered) 'isSteered': true,
+          if (entry.sourceSessionId != null)
+            'sourceSessionId': entry.sourceSessionId,
+          if (entry.sourceSessionTitle != null)
+            'sourceSessionTitle': entry.sourceSessionTitle,
+          if (entry.delegationDepth != null)
+            'delegationDepth': entry.delegationDepth,
         };
       case AssistantMessageEntry():
         final (text, truncated) = _truncate(entry.text, maxChars);

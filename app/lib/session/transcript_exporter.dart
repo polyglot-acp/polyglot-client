@@ -112,6 +112,8 @@ abstract final class TranscriptExporter {
               ? (goalTask.isNotEmpty ? goalTask : '/goal')
               : prompt.text;
           final badges = <String>[
+            if (prompt.isCrossSessionDispatched)
+              'From session: ${prompt.sourceSessionTitle ?? prompt.sourceSessionId}',
             if (goalTask != null) 'Goal',
             if (prompt.invokedSkillLabel != null &&
                 prompt.invokedSkillLabel!.isNotEmpty)

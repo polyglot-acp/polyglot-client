@@ -4017,4 +4017,92 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get petNoticeSwitchedLive =>
       'Switched companion live without restart.';
+
+  @override
+  String transcriptFromSessionBadge(String title) {
+    return 'From session: $title';
+  }
+
+  @override
+  String transcriptFromSessionTooltip(int depth) {
+    return 'Jump to originating session · Depth $depth';
+  }
+
+  @override
+  String get transcriptFromSessionDeletedTooltip =>
+      'Originating session was deleted';
+
+  @override
+  String get settingsCrossSessionHeading => 'CROSS-SESSION ORCHESTRATION';
+
+  @override
+  String get settingsCrossSessionEnableTitle =>
+      'Allow agents to message sibling sessions';
+
+  @override
+  String get settingsCrossSessionEnableSubtitle =>
+      'Enables polyglot_send_to_session over the local control API with cycle and recursion depth guards.';
+
+  @override
+  String get settingsCrossSessionPolicyTitle => 'Approval policy';
+
+  @override
+  String get settingsCrossSessionPolicySubtitle =>
+      'Controls whether Polyglot asks before an agent triggers a turn in another session.';
+
+  @override
+  String get settingsCrossSessionPolicyAlwaysAsk => 'Always ask';
+
+  @override
+  String get settingsCrossSessionPolicySameProject => 'Same project';
+
+  @override
+  String get settingsCrossSessionPolicyAllowAll => 'Allow all';
+
+  @override
+  String get settingsCrossSessionMaxDepthTitle => 'Max delegation depth';
+
+  @override
+  String get settingsCrossSessionMaxDepthSubtitle =>
+      'Caps chained cross-session hops (e.g. A → B → C) to prevent runaway loops.';
+
+  @override
+  String get crossSessionApprovalBadge => 'DISPATCH';
+
+  @override
+  String crossSessionApprovalTitle(String target) {
+    return 'Send prompt to $target';
+  }
+
+  @override
+  String crossSessionApprovalCreateTitle(String target) {
+    return 'Create & start session in $target';
+  }
+
+  @override
+  String crossSessionApprovalFrom(String caller) {
+    return 'From: $caller';
+  }
+
+  @override
+  String crossSessionApprovalDepth(int depth, int max) {
+    return 'Depth $depth/$max';
+  }
+
+  @override
+  String get crossSessionApprovalAllowOnce => 'Allow once';
+
+  @override
+  String get crossSessionApprovalAllowProject => 'Allow in project';
+
+  @override
+  String get crossSessionApprovalAllowAll => 'Always allow';
+
+  @override
+  String get crossSessionApprovalDeny => 'Deny';
+
+  @override
+  String crossSessionApprovalMorePending(int count) {
+    return '+$count more';
+  }
 }

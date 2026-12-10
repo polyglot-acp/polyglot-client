@@ -1352,6 +1352,8 @@ final class _SettingsDialogState extends State<SettingsDialog> {
         const SizedBox(height: 22),
         _buildPromptQueueSection(colors, settings),
         const SizedBox(height: 22),
+        _buildCrossSessionSection(colors, settings),
+        const SizedBox(height: 22),
         Text(
           l10n.settingsExecutableOverridesHeading,
           style: PolyglotTypography.uiLabel(
@@ -1478,6 +1480,165 @@ final class _SettingsDialogState extends State<SettingsDialog> {
               ),
             ],
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCrossSessionSection(
+    PolyglotColors colors,
+    AppSettings settings,
+  ) {
+    final l10n = context.l10n;
+    final enabled = settings.crossSessionSendEnabled;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: colors.bgElevated,
+        borderRadius: BorderRadius.circular(11),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            l10n.settingsCrossSessionHeading,
+            style: PolyglotTypography.uiLabel(
+              colors.textMuted,
+              size: 10.5,
+              weight: FontWeight.w600,
+            ).copyWith(letterSpacing: 0.7),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      l10n.settingsCrossSessionEnableTitle,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 12.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      l10n.settingsCrossSessionEnableSubtitle,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 11.5,
+                        weight: FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Switch.adaptive(
+                value: enabled,
+                activeTrackColor: colors.accentPrimary,
+                onChanged: (next) => unawaited(
+                  widget.settingsService.setCrossSessionSendEnabled(next),
+                ),
+              ),
+            ],
+          ),
+          if (enabled) ...[
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        l10n.settingsCrossSessionPolicyTitle,
+                        style: PolyglotTypography.uiLabel(
+                          colors.textPrimary,
+                          size: 12.5,
+                          weight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        l10n.settingsCrossSessionPolicySubtitle,
+                        style: PolyglotTypography.uiLabel(
+                          colors.textMuted,
+                          size: 11.5,
+                          weight: FontWeight.w400,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                SettingsSegmentedControl<CrossSessionSendPolicy>(
+                  value: settings.crossSessionSendPolicy,
+                  items: [
+                    (
+                      CrossSessionSendPolicy.alwaysAsk,
+                      l10n.settingsCrossSessionPolicyAlwaysAsk,
+                    ),
+                    (
+                      CrossSessionSendPolicy.sameProjectAuto,
+                      l10n.settingsCrossSessionPolicySameProject,
+                    ),
+                    (
+                      CrossSessionSendPolicy.allowAll,
+                      l10n.settingsCrossSessionPolicyAllowAll,
+                    ),
+                  ],
+                  onChanged: (next) => unawaited(
+                    widget.settingsService.setCrossSessionSendPolicy(next),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        l10n.settingsCrossSessionMaxDepthTitle,
+                        style: PolyglotTypography.uiLabel(
+                          colors.textPrimary,
+                          size: 12.5,
+                          weight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        l10n.settingsCrossSessionMaxDepthSubtitle,
+                        style: PolyglotTypography.uiLabel(
+                          colors.textMuted,
+                          size: 11.5,
+                          weight: FontWeight.w400,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                SettingsSegmentedControl<int>(
+                  value: settings.crossSessionMaxDepth,
+                  items: const [
+                    (1, '1'),
+                    (2, '2'),
+                    (3, '3'),
+                    (5, '5'),
+                  ],
+                  onChanged: (next) => unawaited(
+                    widget.settingsService.setCrossSessionMaxDepth(next),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );

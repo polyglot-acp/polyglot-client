@@ -160,7 +160,8 @@ final class PromptAttachmentSummary {
   };
 }
 
-/// Prompt submitted by the user.
+/// Prompt submitted by the user (or dispatched from a sibling session via
+/// `polyglot_send_to_session` in M4.5 Phase 3).
 final class UserPromptEntry extends TranscriptEntry {
   const UserPromptEntry({
     required super.id,
@@ -170,6 +171,9 @@ final class UserPromptEntry extends TranscriptEntry {
     this.invokedSkillLabel,
     this.compatNotice,
     this.isSteered = false,
+    this.sourceSessionId,
+    this.sourceSessionTitle,
+    this.delegationDepth,
   });
 
   final String text;
@@ -179,6 +183,20 @@ final class UserPromptEntry extends TranscriptEntry {
 
   /// True when dispatched mid-turn via Instant Send / native steer.
   final bool isSteered;
+
+  /// Originating sibling session ID when dispatched via `polyglot_send_to_session`.
+  final String? sourceSessionId;
+
+  /// Display title of the originating sibling session (or `'External API'`).
+  final String? sourceSessionTitle;
+
+  /// 1-based delegation hop count for cross-session dispatches.
+  final int? delegationDepth;
+
+  /// Whether this turn was dispatched from another session or local control API.
+  bool get isCrossSessionDispatched =>
+      (sourceSessionId != null && sourceSessionId!.isNotEmpty) ||
+      (sourceSessionTitle != null && sourceSessionTitle!.isNotEmpty);
 }
 
 /// Inline local shell command executed directly from the composer via `!cmd`
@@ -746,6 +764,9 @@ final class QueuedPromptItem {
     required this.createdAt,
     this.attachments = const [],
     this.workflowModeName,
+    this.sourceSessionId,
+    this.sourceSessionTitle,
+    this.delegationChain = const [],
   });
 
   factory QueuedPromptItem.fromJson(Map<String, Object?> json) {
@@ -760,6 +781,16 @@ final class QueuedPromptItem {
         : const <ComposerAttachment>[];
     final createdMs = json['createdAtMs'];
     final wf = (json['workflowModeName'] as String?)?.trim();
+    final srcId = (json['sourceSessionId'] as String?)?.trim();
+    final srcTitle = (json['sourceSessionTitle'] as String?)?.trim();
+    final rawChain = json['delegationChain'];
+    final chain = rawChain is List<Object?>
+        ? rawChain
+              .whereType<String>()
+              .map((s) => s.trim())
+              .where((s) => s.isNotEmpty)
+              .toList(growable: false)
+        : const <String>[];
     return QueuedPromptItem(
       id: (json['id'] as String?) ?? 'q-${DateTime.now().microsecondsSinceEpoch}',
       text: (json['text'] as String?) ?? '',
@@ -768,6 +799,10 @@ final class QueuedPromptItem {
           : DateTime.now(),
       attachments: List<ComposerAttachment>.unmodifiable(attachments),
       workflowModeName: wf != null && wf.isNotEmpty ? wf : null,
+      sourceSessionId: srcId != null && srcId.isNotEmpty ? srcId : null,
+      sourceSessionTitle:
+          srcTitle != null && srcTitle.isNotEmpty ? srcTitle : null,
+      delegationChain: List<String>.unmodifiable(chain),
     );
   }
 
@@ -778,6 +813,13 @@ final class QueuedPromptItem {
   /// Optional composer workflow mode pill name (e.g. `goal`, `plan`, `browser`).
   final String? workflowModeName;
   final DateTime createdAt;
+  final String? sourceSessionId;
+  final String? sourceSessionTitle;
+  final List<String> delegationChain;
+
+  bool get isCrossSessionDispatched =>
+      (sourceSessionId != null && sourceSessionId!.isNotEmpty) ||
+      (sourceSessionTitle != null && sourceSessionTitle!.isNotEmpty);
 
   /// Full prompt string dispatched to `SessionController.sendPrompt`.
   String get effectiveWireText {
@@ -797,6 +839,9 @@ final class QueuedPromptItem {
     List<ComposerAttachment>? attachments,
     String? workflowModeName,
     bool clearWorkflowMode = false,
+    String? sourceSessionId,
+    String? sourceSessionTitle,
+    List<String>? delegationChain,
   }) => QueuedPromptItem(
     id: id,
     text: text ?? this.text,
@@ -805,6 +850,9 @@ final class QueuedPromptItem {
     workflowModeName: clearWorkflowMode
         ? null
         : (workflowModeName ?? this.workflowModeName),
+    sourceSessionId: sourceSessionId ?? this.sourceSessionId,
+    sourceSessionTitle: sourceSessionTitle ?? this.sourceSessionTitle,
+    delegationChain: delegationChain ?? this.delegationChain,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -812,6 +860,9 @@ final class QueuedPromptItem {
     'text': text,
     'attachments': attachments.map((a) => a.toJson()).toList(growable: false),
     'workflowModeName': ?workflowModeName,
+    'sourceSessionId': ?sourceSessionId,
+    'sourceSessionTitle': ?sourceSessionTitle,
+    if (delegationChain.isNotEmpty) 'delegationChain': delegationChain,
     'createdAtMs': createdAt.millisecondsSinceEpoch,
   };
 }

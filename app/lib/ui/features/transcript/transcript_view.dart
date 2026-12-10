@@ -2010,6 +2010,72 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
     );
   }
 
+  Widget _buildFromSessionBadge(
+    BuildContext context,
+    PolyglotColors colors,
+    AppLocalizations l10n,
+  ) {
+    final sourceId = widget.entry.sourceSessionId;
+    final hasSourceId = sourceId != null && sourceId.isNotEmpty;
+    final isDeleted =
+        hasSourceId &&
+        widget.existingSessionIds != null &&
+        !widget.existingSessionIds!.contains(sourceId);
+    final canOpen = hasSourceId && !isDeleted && widget.onOpenSession != null;
+    final labelTitle =
+        widget.entry.sourceSessionTitle ?? sourceId ?? 'Local API';
+    final depth = widget.entry.delegationDepth ?? 1;
+    final tooltip = isDeleted
+        ? l10n.transcriptFromSessionDeletedTooltip
+        : l10n.transcriptFromSessionTooltip(depth);
+    final fg = isDeleted ? colors.textMuted : colors.accentSecondary;
+
+    final badge = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 2),
+      decoration: BoxDecoration(
+        color: isDeleted
+            ? colors.bgSubtle
+            : colors.accentSecondary.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(5),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.subdirectory_arrow_right_rounded,
+            size: 11,
+            color: fg,
+          ),
+          const SizedBox(width: 3.5),
+          Flexible(
+            child: Text(
+              l10n.transcriptFromSessionBadge(labelTitle),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.uiLabel(
+                fg,
+                size: 10.5,
+                weight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (!canOpen) {
+      return Tooltip(message: tooltip, child: badge);
+    }
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: () => widget.onOpenSession!(sourceId),
+        borderRadius: BorderRadius.circular(5),
+        child: badge,
+      ),
+    );
+  }
+
   Widget _buildAttachmentChip(
     BuildContext context,
     PolyglotColors colors,
@@ -2318,6 +2384,8 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                                     ],
                                   ),
                                 ),
+                                if (entry.isCrossSessionDispatched)
+                                  _buildFromSessionBadge(context, colors, l10n),
                                 if (entry.isSteered)
                                   Container(
                                     padding: const EdgeInsets.symmetric(

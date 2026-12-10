@@ -380,6 +380,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     unawaited(_browserMcpServer.close());
     unawaited(_computerUseMcpServer.close());
     unawaited(_localApiServer.close());
+    _localApiService.dispose();
     unawaited(_browserService.closeWindow());
     _webChipLiveService.dispose();
     _browserService.dispose();
@@ -455,6 +456,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
           webChipYamlPluginManager: _webChipYamlPluginManager,
           computerUseService: _computerUseService,
           petRuntimeService: _petRuntimeService,
+          localApiService: _localApiService,
         ),
       ),
     );

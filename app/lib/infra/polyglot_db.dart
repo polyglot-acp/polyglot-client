@@ -1353,6 +1353,9 @@ ON CONFLICT(agent_id) DO UPDATE SET
           :final invokedSkillLabel,
           :final compatNotice,
           :final isSteered,
+          :final sourceSessionId,
+          :final sourceSessionTitle,
+          :final delegationDepth,
         ) =>
           _SerializedEntry(
             kind: 'user',
@@ -1365,6 +1368,9 @@ ON CONFLICT(agent_id) DO UPDATE SET
               'invokedSkillLabel': ?invokedSkillLabel,
               'compatNotice': ?compatNotice,
               if (isSteered) 'isSteered': true,
+              'sourceSessionId': ?sourceSessionId,
+              'sourceSessionTitle': ?sourceSessionTitle,
+              'delegationDepth': ?delegationDepth,
             },
           ),
         ThoughtEntry(
@@ -1515,6 +1521,11 @@ ON CONFLICT(agent_id) DO UPDATE SET
         invokedSkillLabel: payload['invokedSkillLabel'] as String?,
         compatNotice: payload['compatNotice'] as String?,
         isSteered: payload['isSteered'] == true,
+        sourceSessionId: payload['sourceSessionId'] as String?,
+        sourceSessionTitle: payload['sourceSessionTitle'] as String?,
+        delegationDepth: payload['delegationDepth'] is num
+            ? (payload['delegationDepth']! as num).toInt()
+            : null,
       ),
       'thought' => ThoughtEntry(
         id: id,

@@ -170,6 +170,30 @@ enum BrowserMcpProvider {
   };
 }
 
+/// Approval policy governing agent-driven cross-session prompt dispatch
+/// (`polyglot_send_to_session` / `POST /v1/sessions/{id}/messages`, M4.5 Phase 3).
+enum CrossSessionSendPolicy {
+  /// Always prompt the user before dispatching a turn to another session.
+  alwaysAsk('always_ask'),
+
+  /// Auto-allow dispatches between sessions belonging to the same logical
+  /// Project; prompt for cross-project or external REST dispatches.
+  sameProjectAuto('same_project_auto'),
+
+  /// Auto-allow all cross-session dispatches (cycle and recursion depth limits
+  /// remain strictly enforced).
+  allowAll('allow_all');
+
+  const CrossSessionSendPolicy(this.wireValue);
+  final String wireValue;
+
+  static CrossSessionSendPolicy fromWire(String? value) => switch (value) {
+    'same_project_auto' => CrossSessionSendPolicy.sameProjectAuto,
+    'allow_all' => CrossSessionSendPolicy.allowAll,
+    _ => CrossSessionSendPolicy.alwaysAsk,
+  };
+}
+
 /// Execution privilege tier for Cross-Platform Computer Use (M4-K).
 enum ComputerUseTier {
   /// Standard user-space UIA/AX + capture + input (instant, zero UAC on Windows).
@@ -567,6 +591,9 @@ final class AppSettings {
     this.recentWorkspaces = const [],
     this.projectFolders = const [],
     this.localApiEnabled = true,
+    this.crossSessionSendEnabled = true,
+    this.crossSessionSendPolicy = CrossSessionSendPolicy.alwaysAsk,
+    this.crossSessionMaxDepth = defaultCrossSessionMaxDepth,
     this.hasCompletedFirstRun = false,
     this.preferredModelId,
     this.preferredThoughtLevel,
@@ -709,6 +736,9 @@ final class AppSettings {
       }
     }
     final rawLocalApiEnabled = json['localApiEnabled'];
+    final rawCrossSessionSendEnabled = json['crossSessionSendEnabled'];
+    final rawCrossSessionSendPolicy = json['crossSessionSendPolicy'];
+    final rawCrossSessionMaxDepth = json['crossSessionMaxDepth'];
 
     final defaultWs = json['defaultWorkspace'];
     final accent = json['accentColorId'];
@@ -788,6 +818,15 @@ final class AppSettings {
       recentWorkspaces: List<String>.unmodifiable(recents),
       projectFolders: List<ProjectFolder>.unmodifiable(parsedProjects),
       localApiEnabled: rawLocalApiEnabled is bool ? rawLocalApiEnabled : true,
+      crossSessionSendEnabled: rawCrossSessionSendEnabled is bool
+          ? rawCrossSessionSendEnabled
+          : true,
+      crossSessionSendPolicy: CrossSessionSendPolicy.fromWire(
+        rawCrossSessionSendPolicy is String ? rawCrossSessionSendPolicy : null,
+      ),
+      crossSessionMaxDepth: rawCrossSessionMaxDepth is num
+          ? rawCrossSessionMaxDepth.toInt().clamp(1, maxCrossSessionMaxDepth)
+          : defaultCrossSessionMaxDepth,
       hasCompletedFirstRun: firstRun is bool ? firstRun : false,
       preferredModelId: prefModel is String && prefModel.trim().isNotEmpty
           ? prefModel.trim()
@@ -1121,6 +1160,21 @@ final class AppSettings {
   /// Whether Polyglot's loopback Local Control API (`127.0.0.1` REST + MCP)
   /// is enabled.
   final bool localApiEnabled;
+
+  /// Default maximum recursion depth for cross-session agent delegation (`A -> B -> C`).
+  static const int defaultCrossSessionMaxDepth = 2;
+
+  /// Upper bound on configurable cross-session delegation depth.
+  static const int maxCrossSessionMaxDepth = 5;
+
+  /// Master opt-in toggle for `polyglot_send_to_session` / `POST /v1/sessions/{id}/messages`.
+  final bool crossSessionSendEnabled;
+
+  /// Approval policy controlling whether cross-session dispatches prompt the user.
+  final CrossSessionSendPolicy crossSessionSendPolicy;
+
+  /// Maximum delegation depth allowed for chained cross-session dispatches (`1..5`).
+  final int crossSessionMaxDepth;
 
   /// Whether the first-run Agents card has been dismissed/completed.
   final bool hasCompletedFirstRun;
@@ -1488,6 +1542,9 @@ final class AppSettings {
     List<String>? recentWorkspaces,
     List<ProjectFolder>? projectFolders,
     bool? localApiEnabled,
+    bool? crossSessionSendEnabled,
+    CrossSessionSendPolicy? crossSessionSendPolicy,
+    int? crossSessionMaxDepth,
     bool? hasCompletedFirstRun,
     String? preferredModelId,
     bool clearPreferredModelId = false,
@@ -1595,6 +1652,15 @@ final class AppSettings {
     recentWorkspaces: recentWorkspaces ?? this.recentWorkspaces,
     projectFolders: projectFolders ?? this.projectFolders,
     localApiEnabled: localApiEnabled ?? this.localApiEnabled,
+    crossSessionSendEnabled:
+        crossSessionSendEnabled ?? this.crossSessionSendEnabled,
+    crossSessionSendPolicy:
+        crossSessionSendPolicy ?? this.crossSessionSendPolicy,
+    crossSessionMaxDepth:
+        (crossSessionMaxDepth ?? this.crossSessionMaxDepth).clamp(
+          1,
+          maxCrossSessionMaxDepth,
+        ),
     hasCompletedFirstRun: hasCompletedFirstRun ?? this.hasCompletedFirstRun,
     preferredModelId: clearPreferredModelId
         ? null
@@ -1746,6 +1812,9 @@ final class AppSettings {
         .map((folder) => folder.toJson())
         .toList(growable: false),
     'localApiEnabled': localApiEnabled,
+    'crossSessionSendEnabled': crossSessionSendEnabled,
+    'crossSessionSendPolicy': crossSessionSendPolicy.wireValue,
+    'crossSessionMaxDepth': crossSessionMaxDepth,
     'hasCompletedFirstRun': hasCompletedFirstRun,
     'preferredModelId': ?preferredModelId,
     'preferredThoughtLevel': ?preferredThoughtLevel,
@@ -2409,6 +2478,18 @@ final class SettingsService extends ChangeNotifier {
 
   Future<void> setLocalApiEnabled(bool enabled) =>
       update((current) => current.copyWith(localApiEnabled: enabled));
+
+  Future<void> setCrossSessionSendEnabled(bool enabled) =>
+      update((current) => current.copyWith(crossSessionSendEnabled: enabled));
+
+  Future<void> setCrossSessionSendPolicy(CrossSessionSendPolicy policy) =>
+      update((current) => current.copyWith(crossSessionSendPolicy: policy));
+
+  Future<void> setCrossSessionMaxDepth(int depth) => update(
+    (current) => current.copyWith(
+      crossSessionMaxDepth: depth.clamp(1, AppSettings.maxCrossSessionMaxDepth),
+    ),
+  );
 
   Future<void> setProjectFolders(List<ProjectFolder> folders) => update(
     (current) => current.copyWith(

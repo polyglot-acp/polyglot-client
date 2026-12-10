@@ -29,6 +29,7 @@ import '../../services/built_in_browser_service.dart';
 import '../../services/command_registry.dart';
 import '../../services/composer_history_service.dart';
 import '../../services/computer_use_service.dart';
+import '../../services/local_api_service.dart';
 import '../../services/pet_runtime_service.dart';
 import '../../services/shell_assistant_service.dart';
 import '../../services/skills_registry.dart';
@@ -42,6 +43,7 @@ import '../../session/transcript_models.dart';
 import '../design/glow_layer.dart';
 import '../design/polyglot_theme.dart';
 import '../design/shortcut_key_bridge.dart';
+import '../features/approval/cross_session_approval_bar.dart';
 import '../features/composer/composer_overlays.dart';
 import '../features/composer/markdown_text_controller.dart';
 import '../features/empty/empty_state_view.dart';
@@ -83,6 +85,7 @@ final class AppShell extends StatefulWidget {
     this.webChipYamlPluginManager,
     this.computerUseService,
     this.petRuntimeService,
+    this.localApiService,
     this.autoDetectOnInit = true,
     this.globalHotkeyBackend,
   });
@@ -101,6 +104,7 @@ final class AppShell extends StatefulWidget {
   final WebChipYamlPluginManager? webChipYamlPluginManager;
   final ComputerUseService? computerUseService;
   final PetRuntimeService? petRuntimeService;
+  final PolyglotLocalApiService? localApiService;
   final bool autoDetectOnInit;
   final GlobalHotkeyBackend? globalHotkeyBackend;
 
@@ -163,6 +167,26 @@ final class _AppShellState extends State<AppShell> {
   late final WindowDropBridge _dropBridge;
   late final QuickPromptHotkeyController _quickPromptHotkey;
   String? _registeredCommandsLocaleCode;
+  int _lastNotifiedCrossSessionDispatchCount = 0;
+
+  void _onPendingCrossSessionDispatchesChanged() {
+    final dispatches =
+        widget.localApiService?.pendingDispatches.value ?? const [];
+    final count = dispatches.length;
+    if (count > _lastNotifiedCrossSessionDispatchCount && !_isWindowFocused) {
+      final latest = dispatches.last;
+      final l10n = mounted ? context.l10n : resolvePolyglotL10n(null);
+      unawaited(
+        DesktopNotifier.notify(
+          title: l10n.approvalNotificationTitle,
+          body: latest.willCreateSession
+              ? l10n.crossSessionApprovalCreateTitle(latest.targetSessionTitle)
+              : l10n.crossSessionApprovalTitle(latest.targetSessionTitle),
+        ),
+      );
+    }
+    _lastNotifiedCrossSessionDispatchCount = count;
+  }
 
   FocusNode _focusNodeForSession(String sessionId) =>
       _sessionComposerFocusNodes.putIfAbsent(
@@ -289,6 +313,9 @@ final class _AppShellState extends State<AppShell> {
     );
 
     _dropBridge = WindowDropBridge();
+    widget.localApiService?.pendingDispatches.addListener(
+      _onPendingCrossSessionDispatchesChanged,
+    );
     _floatingQuickPromptAgentId = s.defaultAgentId;
     _quickPromptHostBridge = QuickPromptHostBridge(
       onSubmit: (req) => unawaited(_handleFloatingQuickPromptSubmit(req)),
@@ -627,6 +654,9 @@ final class _AppShellState extends State<AppShell> {
       }
     }
     widget.sessionManager.removeListener(_onSessionManagerChanged);
+    widget.localApiService?.pendingDispatches.removeListener(
+      _onPendingCrossSessionDispatchesChanged,
+    );
     _composerAttachmentInbox.dispose();
     widget.workspaceService.removeListener(_onSkillsTriggerChanged);
     widget.settingsService.removeListener(_onSettingsChanged);
@@ -2981,6 +3011,38 @@ final class _AppShellState extends State<AppShell> {
                         );
                       },
                     ),
+                    if (widget.localApiService != null)
+                      ValueListenableBuilder<List<PendingCrossSessionDispatch>>(
+                        valueListenable:
+                            widget.localApiService!.pendingDispatches,
+                        builder: (context, dispatches, _) {
+                          if (dispatches.isEmpty) {
+                            return const SizedBox.shrink();
+                          }
+                          final current = dispatches.first;
+                          return Positioned(
+                            left: 24,
+                            right: 24,
+                            bottom: 20,
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 680),
+                                child: CrossSessionApprovalBar(
+                                  request: current,
+                                  additionalPendingCount:
+                                      dispatches.length - 1,
+                                  onJumpToSession: (id) {
+                                    widget.sessionManager.selectSession(id);
+                                  },
+                                  onDecide: (decision) => widget
+                                      .localApiService!
+                                      .resolveDispatch(current.id, decision),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
                     CommandPaletteOverlay(
                       isOpen: _paletteOpen,
                       registry: widget.commandRegistry,

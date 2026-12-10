@@ -125,6 +125,20 @@ abstract interface class PolyglotLocalApiDelegate {
     bool includeContent = false,
     int? maxCharsPerDiff,
   });
+
+  Future<LocalApiResponse> sendToSession({
+    String? sessionId,
+    String? projectId,
+    String? workspacePath,
+    String? agentId,
+    String? title,
+    required String prompt,
+    String? callerSessionId,
+    bool waitForTurn = false,
+    int? timeoutSec,
+    bool queueIfBusy = true,
+    bool select = false,
+  });
 }
 
 /// Unified local loopback control server (`127.0.0.1:0`) exposing:
@@ -181,6 +195,28 @@ final class PolyglotLocalApiServer {
       'url': 'http://127.0.0.1:${server.port}/mcp',
       'headers': <Map<String, Object?>>[
         <String, Object?>{'name': 'Authorization', 'value': 'Bearer $token'},
+      ],
+    };
+  }
+
+  /// Session-scoped ACP `mcpServers` entry embedding [sessionId] in the MCP
+  /// endpoint path so cross-session orchestration (`polyglot_send_to_session`)
+  /// receives a server-verified caller session ID for cycle/depth checks and
+  /// `From session` UI provenance.
+  Map<String, Object?>? mcpServerConfigForSession(String sessionId) {
+    final server = _server;
+    final token = _authToken;
+    if (server == null || token == null || _closed) return null;
+    final trimmed = sessionId.trim();
+    if (trimmed.isEmpty) return mcpServerConfig();
+    final encodedId = Uri.encodeComponent(trimmed);
+    return <String, Object?>{
+      'type': 'http',
+      'name': mcpServerName,
+      'url': 'http://127.0.0.1:${server.port}/mcp/$encodedId',
+      'headers': <Map<String, Object?>>[
+        <String, Object?>{'name': 'Authorization', 'value': 'Bearer $token'},
+        <String, Object?>{'name': 'X-Polyglot-Session-Id', 'value': trimmed},
       ],
     };
   }
@@ -301,7 +337,18 @@ final class PolyglotLocalApiServer {
 
       final segments = request.uri.pathSegments;
       if (segments.isNotEmpty && segments.first == 'mcp') {
-        await _handleMcpRequest(request);
+        final rawPathSessionId = segments.length >= 2
+            ? Uri.decodeComponent(segments[1]).trim()
+            : null;
+        final headerSessionId =
+            request.headers.value('x-polyglot-session-id')?.trim();
+        final callerSessionId =
+            (rawPathSessionId != null && rawPathSessionId.isNotEmpty)
+            ? rawPathSessionId
+            : (headerSessionId != null && headerSessionId.isNotEmpty
+                  ? headerSessionId
+                  : null);
+        await _handleMcpRequest(request, callerSessionId: callerSessionId);
         return;
       }
 
@@ -795,6 +842,61 @@ final class PolyglotLocalApiServer {
           );
           return;
         }
+        if (sub == 'messages') {
+          if (method != 'POST') {
+            await _writeJson(
+              request.response,
+              <String, Object?>{'ok': false, 'error': 'Method not allowed'},
+              statusCode: HttpStatus.methodNotAllowed,
+            );
+            return;
+          }
+          final body = await _readOptionalJsonBody(request);
+          if (body == null) {
+            await _writeJson(
+              request.response,
+              <String, Object?>{'ok': false, 'error': 'Expected JSON object body'},
+              statusCode: HttpStatus.badRequest,
+            );
+            return;
+          }
+          final prompt = body['prompt'] ?? body['message'] ?? body['text'];
+          if (prompt is! String || prompt.trim().isEmpty) {
+            await _writeJson(
+              request.response,
+              <String, Object?>{
+                'ok': false,
+                'error': 'Missing required non-empty string field "prompt".',
+              },
+              statusCode: HttpStatus.badRequest,
+            );
+            return;
+          }
+          final rawFrom =
+              body['fromSessionId'] ??
+              body['callerSessionId'] ??
+              request.headers.value('x-polyglot-session-id');
+          final rawTimeout = body['timeoutSec'];
+          final resp = await delegate.sendToSession(
+            sessionId: sessionId,
+            prompt: prompt,
+            callerSessionId: rawFrom is String && rawFrom.trim().isNotEmpty
+                ? rawFrom.trim()
+                : null,
+            waitForTurn: body['waitForTurn'] == true,
+            timeoutSec: rawTimeout is num ? rawTimeout.toInt() : null,
+            queueIfBusy: body['queueIfBusy'] is bool
+                ? body['queueIfBusy']! as bool
+                : true,
+            select: body['select'] == true,
+          );
+          await _writeJson(
+            request.response,
+            resp.body,
+            statusCode: resp.statusCode,
+          );
+          return;
+        }
       }
     }
 
@@ -808,7 +910,10 @@ final class PolyglotLocalApiServer {
     );
   }
 
-  Future<void> _handleMcpRequest(HttpRequest request) async {
+  Future<void> _handleMcpRequest(
+    HttpRequest request, {
+    String? callerSessionId,
+  }) async {
     if (request.method == 'DELETE') {
       request.response.statusCode = HttpStatus.noContent;
       await request.response.close();
@@ -858,6 +963,7 @@ final class PolyglotLocalApiServer {
       id: id,
       method: method,
       params: params,
+      callerSessionId: callerSessionId,
     );
     await _writeJson(request.response, response);
   }
@@ -866,6 +972,7 @@ final class PolyglotLocalApiServer {
     required Object id,
     required String? method,
     required Map<String, Object?> params,
+    String? callerSessionId,
   }) async {
     switch (method) {
       case 'initialize':
@@ -907,7 +1014,12 @@ final class PolyglotLocalApiServer {
         final args = rawArgs is Map<Object?, Object?>
             ? rawArgs.cast<String, Object?>()
             : const <String, Object?>{};
-        return _handleMcpToolCall(id: id, toolName: toolName, args: args);
+        return _handleMcpToolCall(
+          id: id,
+          toolName: toolName,
+          args: args,
+          callerSessionId: callerSessionId,
+        );
 
       default:
         return <String, Object?>{
@@ -925,6 +1037,7 @@ final class PolyglotLocalApiServer {
     required Object id,
     required String? toolName,
     required Map<String, Object?> args,
+    String? callerSessionId,
   }) async {
     late final LocalApiResponse resp;
     switch (toolName) {
@@ -1121,6 +1234,46 @@ final class PolyglotLocalApiServer {
             sessionId: sessionId,
             includeContent: args['includeContent'] == true,
             maxCharsPerDiff: rawMaxChars is num ? rawMaxChars.toInt() : null,
+          );
+        }
+      case 'polyglot_send_to_session':
+        final prompt = args['prompt'] ?? args['message'] ?? args['text'];
+        if (prompt is! String || prompt.trim().isEmpty) {
+          resp = LocalApiResponse.error(
+            HttpStatus.badRequest,
+            'Missing required non-empty string argument "prompt".',
+          );
+        } else {
+          final rawSessionId = args['sessionId'] ?? args['id'];
+          final rawWs = args['workspacePath'] ?? args['folderPath'];
+          final rawTimeout = args['timeoutSec'];
+          // Prefer server-verified MCP session ID; only fall back to explicit
+          // argument when invoked via the unscoped /mcp endpoint.
+          final effectiveCaller = callerSessionId ??
+              (args['fromSessionId'] is String &&
+                      (args['fromSessionId']! as String).trim().isNotEmpty
+                  ? (args['fromSessionId']! as String).trim()
+                  : null);
+          resp = await delegate.sendToSession(
+            sessionId: rawSessionId is String && rawSessionId.trim().isNotEmpty
+                ? rawSessionId.trim()
+                : null,
+            projectId: args['projectId'] is String
+                ? args['projectId']! as String
+                : null,
+            workspacePath: rawWs is String ? rawWs : null,
+            agentId: args['agentId'] is String
+                ? args['agentId']! as String
+                : null,
+            title: args['title'] is String ? args['title']! as String : null,
+            prompt: prompt,
+            callerSessionId: effectiveCaller,
+            waitForTurn: args['waitForTurn'] == true,
+            timeoutSec: rawTimeout is num ? rawTimeout.toInt() : null,
+            queueIfBusy: args['queueIfBusy'] is bool
+                ? args['queueIfBusy']! as bool
+                : true,
+            select: args['select'] == true,
           );
         }
       default:
@@ -1579,6 +1732,72 @@ final class PolyglotLocalApiServer {
                 'type': 'integer',
                 'description':
                     'Character cap per oldText/newText field when includeContent is true (default 6000, max 24000).',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'polyglot_send_to_session',
+          'description':
+              'Send a prompt to another Polyglot session (or create a new sibling session in a target project/workspace and dispatch to it). Governed by user approval policy, cycle detection, and recursion depth limits.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': false,
+            'destructiveHint': false,
+            'idempotentHint': false,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'required': <String>['prompt'],
+            'properties': <String, Object?>{
+              'sessionId': <String, Object?>{
+                'type': 'string',
+                'description':
+                    'Existing target Polyglot session ID. Omit to create a new sibling session using projectId or workspacePath.',
+              },
+              'projectId': <String, Object?>{
+                'type': 'string',
+                'description':
+                    'Target project ID when creating a new sibling session (ignored if sessionId is supplied).',
+              },
+              'workspacePath': <String, Object?>{
+                'type': 'string',
+                'description':
+                    'Target concrete workspace/worktree directory when creating a new sibling session.',
+              },
+              'agentId': <String, Object?>{
+                'type': 'string',
+                'description':
+                    'Optional ACP agent profile id for a newly created sibling session.',
+              },
+              'title': <String, Object?>{
+                'type': 'string',
+                'description':
+                    'Optional title for a newly created sibling session.',
+              },
+              'prompt': <String, Object?>{
+                'type': 'string',
+                'description': 'Prompt text to dispatch to the target session.',
+              },
+              'waitForTurn': <String, Object?>{
+                'type': 'boolean',
+                'description':
+                    'When true, await the target turn completion (up to timeoutSec) and return the bounded assistant reply (default false).',
+              },
+              'timeoutSec': <String, Object?>{
+                'type': 'integer',
+                'description':
+                    'Maximum seconds to wait when waitForTurn is true (default 120, range 5..600).',
+              },
+              'queueIfBusy': <String, Object?>{
+                'type': 'boolean',
+                'description':
+                    'When true (default), enqueue the prompt if the target session is currently busy instead of returning 409.',
+              },
+              'select': <String, Object?>{
+                'type': 'boolean',
+                'description':
+                    'When true, switch Polyglot\'s active UI view to the target session (default false).',
               },
             },
           },

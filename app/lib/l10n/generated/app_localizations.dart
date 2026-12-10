@@ -6877,6 +6877,144 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Switched companion live without restart.'**
   String get petNoticeSwitchedLive;
+
+  /// No description provided for @transcriptFromSessionBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'From session: {title}'**
+  String transcriptFromSessionBadge(String title);
+
+  /// No description provided for @transcriptFromSessionTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Jump to originating session · Depth {depth}'**
+  String transcriptFromSessionTooltip(int depth);
+
+  /// No description provided for @transcriptFromSessionDeletedTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Originating session was deleted'**
+  String get transcriptFromSessionDeletedTooltip;
+
+  /// No description provided for @settingsCrossSessionHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'CROSS-SESSION ORCHESTRATION'**
+  String get settingsCrossSessionHeading;
+
+  /// No description provided for @settingsCrossSessionEnableTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow agents to message sibling sessions'**
+  String get settingsCrossSessionEnableTitle;
+
+  /// No description provided for @settingsCrossSessionEnableSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Enables polyglot_send_to_session over the local control API with cycle and recursion depth guards.'**
+  String get settingsCrossSessionEnableSubtitle;
+
+  /// No description provided for @settingsCrossSessionPolicyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Approval policy'**
+  String get settingsCrossSessionPolicyTitle;
+
+  /// No description provided for @settingsCrossSessionPolicySubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Controls whether Polyglot asks before an agent triggers a turn in another session.'**
+  String get settingsCrossSessionPolicySubtitle;
+
+  /// No description provided for @settingsCrossSessionPolicyAlwaysAsk.
+  ///
+  /// In en, this message translates to:
+  /// **'Always ask'**
+  String get settingsCrossSessionPolicyAlwaysAsk;
+
+  /// No description provided for @settingsCrossSessionPolicySameProject.
+  ///
+  /// In en, this message translates to:
+  /// **'Same project'**
+  String get settingsCrossSessionPolicySameProject;
+
+  /// No description provided for @settingsCrossSessionPolicyAllowAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow all'**
+  String get settingsCrossSessionPolicyAllowAll;
+
+  /// No description provided for @settingsCrossSessionMaxDepthTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Max delegation depth'**
+  String get settingsCrossSessionMaxDepthTitle;
+
+  /// No description provided for @settingsCrossSessionMaxDepthSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Caps chained cross-session hops (e.g. A → B → C) to prevent runaway loops.'**
+  String get settingsCrossSessionMaxDepthSubtitle;
+
+  /// No description provided for @crossSessionApprovalBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'DISPATCH'**
+  String get crossSessionApprovalBadge;
+
+  /// No description provided for @crossSessionApprovalTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Send prompt to {target}'**
+  String crossSessionApprovalTitle(String target);
+
+  /// No description provided for @crossSessionApprovalCreateTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Create & start session in {target}'**
+  String crossSessionApprovalCreateTitle(String target);
+
+  /// No description provided for @crossSessionApprovalFrom.
+  ///
+  /// In en, this message translates to:
+  /// **'From: {caller}'**
+  String crossSessionApprovalFrom(String caller);
+
+  /// No description provided for @crossSessionApprovalDepth.
+  ///
+  /// In en, this message translates to:
+  /// **'Depth {depth}/{max}'**
+  String crossSessionApprovalDepth(int depth, int max);
+
+  /// No description provided for @crossSessionApprovalAllowOnce.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow once'**
+  String get crossSessionApprovalAllowOnce;
+
+  /// No description provided for @crossSessionApprovalAllowProject.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow in project'**
+  String get crossSessionApprovalAllowProject;
+
+  /// No description provided for @crossSessionApprovalAllowAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Always allow'**
+  String get crossSessionApprovalAllowAll;
+
+  /// No description provided for @crossSessionApprovalDeny.
+  ///
+  /// In en, this message translates to:
+  /// **'Deny'**
+  String get crossSessionApprovalDeny;
+
+  /// No description provided for @crossSessionApprovalMorePending.
+  ///
+  /// In en, this message translates to:
+  /// **'+{count} more'**
+  String crossSessionApprovalMorePending(int count);
 }
 
 class _AppLocalizationsDelegate

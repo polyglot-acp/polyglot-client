@@ -79,6 +79,9 @@ abstract final class SessionReducer {
     String? compatNotice,
     GoalSnapshot? activeGoal,
     bool isSteered = false,
+    String? sourceSessionId,
+    String? sourceSessionTitle,
+    int? delegationDepth,
   }) {
     final finalized = _finalizeStreamingTail(state.entries, now);
     final updated = List<TranscriptEntry>.unmodifiable([
@@ -91,6 +94,9 @@ abstract final class SessionReducer {
         invokedSkillLabel: invokedSkillLabel,
         compatNotice: compatNotice,
         isSteered: isSteered,
+        sourceSessionId: sourceSessionId,
+        sourceSessionTitle: sourceSessionTitle,
+        delegationDepth: delegationDepth,
       ),
     ]);
     return SessionReduceResult(

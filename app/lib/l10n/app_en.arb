@@ -2520,5 +2520,80 @@
   "petBtnTestChime": "Test Chime",
   "petBadgePackAudio": "PACK AUDIO",
   "petBadgeSoftChime": "SOFT CHIME",
-  "petNoticeSwitchedLive": "Switched companion live without restart."
+  "petNoticeSwitchedLive": "Switched companion live without restart.",
+  "transcriptFromSessionBadge": "From session: {title}",
+  "@transcriptFromSessionBadge": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "transcriptFromSessionTooltip": "Jump to originating session · Depth {depth}",
+  "@transcriptFromSessionTooltip": {
+    "placeholders": {
+      "depth": {
+        "type": "int"
+      }
+    }
+  },
+  "transcriptFromSessionDeletedTooltip": "Originating session was deleted",
+  "settingsCrossSessionHeading": "CROSS-SESSION ORCHESTRATION",
+  "settingsCrossSessionEnableTitle": "Allow agents to message sibling sessions",
+  "settingsCrossSessionEnableSubtitle": "Enables polyglot_send_to_session over the local control API with cycle and recursion depth guards.",
+  "settingsCrossSessionPolicyTitle": "Approval policy",
+  "settingsCrossSessionPolicySubtitle": "Controls whether Polyglot asks before an agent triggers a turn in another session.",
+  "settingsCrossSessionPolicyAlwaysAsk": "Always ask",
+  "settingsCrossSessionPolicySameProject": "Same project",
+  "settingsCrossSessionPolicyAllowAll": "Allow all",
+  "settingsCrossSessionMaxDepthTitle": "Max delegation depth",
+  "settingsCrossSessionMaxDepthSubtitle": "Caps chained cross-session hops (e.g. A → B → C) to prevent runaway loops.",
+  "crossSessionApprovalBadge": "DISPATCH",
+  "crossSessionApprovalTitle": "Send prompt to {target}",
+  "@crossSessionApprovalTitle": {
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "crossSessionApprovalCreateTitle": "Create & start session in {target}",
+  "@crossSessionApprovalCreateTitle": {
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "crossSessionApprovalFrom": "From: {caller}",
+  "@crossSessionApprovalFrom": {
+    "placeholders": {
+      "caller": {
+        "type": "String"
+      }
+    }
+  },
+  "crossSessionApprovalDepth": "Depth {depth}/{max}",
+  "@crossSessionApprovalDepth": {
+    "placeholders": {
+      "depth": {
+        "type": "int"
+      },
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "crossSessionApprovalAllowOnce": "Allow once",
+  "crossSessionApprovalAllowProject": "Allow in project",
+  "crossSessionApprovalAllowAll": "Always allow",
+  "crossSessionApprovalDeny": "Deny",
+  "crossSessionApprovalMorePending": "+{count} more",
+  "@crossSessionApprovalMorePending": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  }
 }

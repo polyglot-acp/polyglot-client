@@ -184,6 +184,7 @@ final class SessionController extends ChangeNotifier {
   Completer<PermissionOutcome>? _permissionCompleter;
   Completer<ElicitationResponse>? _elicitationCompleter;
   Completer<void>? _activeTurnSettled;
+  List<String> _activeDelegationChain = const <String>[];
   int _entryCounter = 0;
   int _queueCounter = 0;
   int _turnGeneration = 0;
@@ -240,6 +241,14 @@ final class SessionController extends ChangeNotifier {
 
   /// Underlying live connection, if established.
   AgentConnection? get connection => _connection;
+
+  /// Active cross-session delegation chain for the currently executing turn
+  /// (empty for direct human-authored turns).
+  List<String> get activeDelegationChain => _activeDelegationChain;
+
+  /// Future that completes when the currently in-flight prompt turn settles,
+  /// or `null` when idle.
+  Future<void>? get activeTurnSettled => _activeTurnSettled?.future;
 
   /// Whether the active connected provider advertises native mid-turn steering
   /// without needing cancel-and-send.
@@ -817,7 +826,7 @@ final class SessionController extends ChangeNotifier {
         (shouldAttachLocalApiMcp?.call() ?? true)) {
       try {
         await appApiMcp.ensureStarted();
-        final cfg = appApiMcp.mcpServerConfig();
+        final cfg = appApiMcp.mcpServerConfigForSession(_state.id);
         if (cfg != null) sessionMcpServers.add(cfg);
       } catch (error) {
         debugPrint('PolyglotLocalApiServer MCP setup skipped: $error');
@@ -1259,6 +1268,9 @@ final class SessionController extends ChangeNotifier {
     String? systemPrefix,
     SkillsRegistry? skillsRegistry,
     bool isSteered = false,
+    String? sourceSessionId,
+    String? sourceSessionTitle,
+    List<String> delegationChain = const [],
   }) async {
     final effectiveSkills = skillsRegistry ?? defaultSkillsRegistry;
     final trimmed = text.trim();
@@ -1432,6 +1444,25 @@ final class SessionController extends ChangeNotifier {
     final myGeneration = ++_turnGeneration;
     _activeTurnStartedAt = turnStartedAt;
     _promptRpcInFlight = true;
+    final normalizedDelegationChain = List<String>.unmodifiable(
+      delegationChain.map((s) => s.trim()).where((s) => s.isNotEmpty),
+    );
+    _activeDelegationChain = normalizedDelegationChain;
+    final trimmedSourceId = sourceSessionId?.trim();
+    final effectiveSourceId =
+        (trimmedSourceId != null && trimmedSourceId.isNotEmpty)
+        ? trimmedSourceId
+        : null;
+    final trimmedSourceTitle = sourceSessionTitle?.trim();
+    final effectiveSourceTitle =
+        (trimmedSourceTitle != null && trimmedSourceTitle.isNotEmpty)
+        ? trimmedSourceTitle
+        : null;
+    final effectiveDelegationDepth = normalizedDelegationChain.isNotEmpty
+        ? normalizedDelegationChain.length
+        : (effectiveSourceId != null || effectiveSourceTitle != null
+              ? 1
+              : null);
     final turnCompleter = Completer<void>();
     _activeTurnSettled = turnCompleter;
     var cleanEndTurn = false;
@@ -1446,6 +1477,9 @@ final class SessionController extends ChangeNotifier {
         compatNotice: compatNotice,
         activeGoal: optimisticGoal,
         isSteered: isSteered,
+        sourceSessionId: effectiveSourceId,
+        sourceSessionTitle: effectiveSourceTitle,
+        delegationDepth: effectiveDelegationDepth,
       ),
     );
     _persistNow();
@@ -1471,6 +1505,23 @@ final class SessionController extends ChangeNotifier {
     }
 
     final promptBody = StringBuffer();
+    if (effectiveSourceId != null || effectiveSourceTitle != null) {
+      final attrParts = <String>[
+        if (effectiveSourceId != null)
+          'from_session_id="${effectiveSourceId.replaceAll('"', "'")}"',
+        if (effectiveSourceTitle != null)
+          'from_session_title="${effectiveSourceTitle.replaceAll('"', "'")}"',
+        if (effectiveDelegationDepth != null)
+          'depth="$effectiveDelegationDepth"',
+      ].join(' ');
+      promptBody.writeln(
+        '<polyglot_cross_session_message $attrParts>\n'
+        'This message was dispatched from another Polyglot session. '
+        'You can inspect the originating session with `polyglot_read_session` if needed.\n'
+        '</polyglot_cross_session_message>',
+      );
+      promptBody.writeln();
+    }
     if (effectiveSystemPrefix != null &&
         effectiveSystemPrefix.trim().isNotEmpty) {
       promptBody.writeln(effectiveSystemPrefix.trim());
@@ -1559,6 +1610,7 @@ final class SessionController extends ChangeNotifier {
       if (myGeneration == _turnGeneration) {
         _promptRpcInFlight = false;
         _activeTurnStartedAt = null;
+        _activeDelegationChain = const <String>[];
       }
       if (identical(_activeTurnSettled, turnCompleter)) {
         _completeActiveTurnSettled();
@@ -1587,6 +1639,9 @@ final class SessionController extends ChangeNotifier {
     List<ComposerAttachment> attachments = const [],
     String? workflowModeName,
     SkillsRegistry? skillsRegistry,
+    String? sourceSessionId,
+    String? sourceSessionTitle,
+    List<String> delegationChain = const [],
   }) {
     if (_disposed) return null;
     final trimmed = text.trim();
@@ -1600,6 +1655,15 @@ final class SessionController extends ChangeNotifier {
           ? workflowModeName!.trim()
           : null,
       createdAt: _clock(),
+      sourceSessionId: sourceSessionId?.trim().isNotEmpty == true
+          ? sourceSessionId!.trim()
+          : null,
+      sourceSessionTitle: sourceSessionTitle?.trim().isNotEmpty == true
+          ? sourceSessionTitle!.trim()
+          : null,
+      delegationChain: List<String>.unmodifiable(
+        delegationChain.map((s) => s.trim()).where((s) => s.isNotEmpty),
+      ),
     );
     _updateState(
       SessionReducer.enqueuePrompt(_state, item),
@@ -2127,6 +2191,9 @@ final class SessionController extends ChangeNotifier {
       next.effectiveWireText,
       attachments: next.attachments,
       skillsRegistry: skillsRegistry ?? defaultSkillsRegistry,
+      sourceSessionId: next.sourceSessionId,
+      sourceSessionTitle: next.sourceSessionTitle,
+      delegationChain: next.delegationChain,
     );
   }
 
