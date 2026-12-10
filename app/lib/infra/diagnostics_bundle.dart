@@ -82,7 +82,7 @@ abstract final class DiagnosticsRedactor {
 /// environment, registered ACP agents, capabilities, storage/log files, active
 /// session summary, and recent sanitized stderr/ACP logs.
 abstract final class DiagnosticsBundleBuilder {
-  static const String appVersion = '1.0.0-rc.6+6';
+  static const String appVersion = '1.0.0-rc.7+7';
 
   static String build({
     required LogBuffer logBuffer,

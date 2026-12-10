@@ -2,6 +2,38 @@
 
 All notable changes to Polyglot are documented in this file.
 
+## [1.0.0-rc.7] — 2026-12-10
+
+Major release candidate introducing the **120Hz zero-copy embedded CEF 149 browser engine**, the **M5 transparent 3D Godot Desktop Pet runtime & unified companion ecosystem**, **hot-swappable YAML Web Chip plugins & suites**, **M4.5 worktrees & cross-session references**, **per-agent preference persistence**, and **complete Simplified Chinese (`zh-Hans`) & English (`en`) localization** (`#23`–`#56`).
+
+### Added
+- **120Hz Zero-Copy Embedded CEF 149 Browser Engine (`#43`, `#45`, `#46`, `#47`, `#55`):**
+  - Integrated `webview_cef` (`eicc27/polyglot-webview-cef` @ `v0.6.2-polyglot.8`) with `CefBrowserEngine` and native loopback CDP support for smooth, zero-copy embedded side-panel browsing alongside external CDP attach.
+  - Migrated macOS `webview_cef` integration to **Swift Package Manager** and removed CocoaPods (`#55`).
+  - Added isolated CEF profiles, `SingletonLock` contention recovery, `CefInitialize` error guards (`#45`), normalized wheel/trackpad scrolling + live OSR popup tabs for SSO flows (`#46`), and subframe `about:blank` filtering (`#47`).
+- **M5 Transparent 3D Godot Desktop Pet Runtime & Companion Upgrades (`#34`, `#41`, `#42`, `#44`, `#48`, `#49`, `#50`, `#51`, `#52`, `#53`, `#54`, `#56`):**
+  - Added the standalone transparent 3D Godot 4.7 desktop pet runtime (`pet_runtime/`), Flutter–Godot bidirectional NDJSON IPC bridge (`PetRuntimeService`), multi-session `PetStateAggregator`, and pluggable custom `.gd` Status HUD API (`#34`, `#44`, `#48`).
+  - Added **Settings → Desktop Pet** (`desktop_pet_settings_tab.dart`) with 0–200% continuous scale slider + custom `%` input, spatial Quick-Prompt anchoring, drag-and-drop file forwarding, auto-sleep, and live hot-swap (`#50`, `#54`).
+  - Added prop/companion controller & dissolve/sparkle/spirit-glass shaders, audio controller, VRM support, inline approval actions, task-weight/wake transitions, steady camera with deadzoned anti-clip framing, idle Lite physics downshift, macOS accessory GDExtension (hiding Godot Dock icon), and host-disconnect auto-exit (`#41`, `#42`, `#49`, `#51`, `#52`, `#53`, `#56`).
+- **Hot-Swappable YAML Web Chip Plugins, Suites & Custom SVG Icons (`#32`, `#33`, `#35`, `#39`):**
+  - Added live-reloading YAML style & action Web Chip plugins (`WebChipYamlPluginManager`), **Settings → Web Chips** editor/starter presets, batch **Import Suite** folder management with `O(1)` host indexing & SPA console query/hash tokens (`#32`, `#33`), custom SVG icons (`iconSvg` / `iconFile` / `preserveIconColors`, `#35`), and inline-code URL promotion to Web Chips (`#39`).
+- **M4.5 Projects, Worktrees, Cross-Session References & Turn Quoting (`#25`, `#26`):**
+  - Decoupled logical `ProjectRecord` entries from Git worktrees (`GitWorktreeInspector`, `ProjectFolderDialog`, `ProjectWorktreesDialog`, event-driven `<gitCommonDir>/worktrees` watcher).
+  - Added `@`-session referencing, read-only cross-session `polyglot_app` MCP/REST APIs (`polyglot_read_session`, `polyglot_search_sessions`, `polyglot_read_session_diffs`), and inline **Quote & Comment** turn/code-block quoting.
+- **Interactive Shell Polish, Custom Antigravity API, Schedule Tool Card & One-Click Toolchain Setup (`#27`, `#28`, `#31`):**
+  - Added zsh plugin syntax highlighting, Tab completion & history navigation, ANSI shell output cards, `AntigravityConfigDialog` (custom Gemini API key + base URL), and macOS stale TCC permission reset guidance (`#27`).
+  - Added dedicated Schedule tool call UI (`TIMER` / `CRON` / `WAKEUP PROMPT` cards) and one-click **Ask Agent** toolchain setup shortcuts in Browser and Computer Use settings (`#31`).
+- **Complete `en` / `zh-Hans` Localization (`#37`):**
+  - Expanded `app_en.arb` and `app_zh.arb` from 219 to 1,051+ keys with 100% key/placeholder parity across all Settings tabs, dialogs, Docked Browser, Sidebar/Projects, Composer/Prompt Queue, Schedule Tool Call UI, Transcript, and Interactive Web Chip cards, backed by `i18n_completeness_test.dart`.
+
+### Fixed
+- **Per-Agent Preference Persistence & Live Draft Sync (`#36`):** Persisted default model, thinking level, and approval mode per agent with smart cross-agent/cross-model clamping (`xhigh` → `high`), SQLite `bypass_permissions` persistence, live `AppShell` draft synchronization, and Settings → Agents **Default Approval & Thinking** controls.
+- **Windows Browser Typing, DPI & Shell Encoding (`#23`, `#24`, `#28`, `#29`, `#30`, `#40`):** Fixed Windows docked browser `TextInput` `viewId` attachment and PNG screencast stalls (`#30`), Windows Chromium lockfile/orphan reclamation (`#24`), Per-Monitor V2 DPI awareness & JPEG downscaling for Computer Use (`#29`), UTF-8 vs Windows OEM code-page detection (`#28`), hidden-tab focus reclaim, error-page URL preservation, wrapped card actions, and auth refresh (`#40`).
+- **Quick-Prompt & Pet Stability (`#52`, `#56`):** Fixed macOS multi-monitor Quick-Prompt anchoring, `.app` discovery & Retina HUD scaling (`#52`), disabled accidental pet Esc quit, added live turn state indicators in Quick-Prompt, and hardened Esc dismiss (`#56`).
+- **Repository Cleanup (`#38`):** Removed unused `extensions/polyglot-browser-bridge/`, completed planning docs, stale placeholders, and legacy `scripts/smoke_acp.dart`.
+
+---
+
 ## [1.0.0-rc.6] — 2026-12-07
 
 Persistent sidebar **Projects** folders, unified loopback **Local Control API** (HTTP+JSON REST + built-in `polyglot_app` MCP), and macOS Computer Use polish following `v1.0.0-rc.5`.
