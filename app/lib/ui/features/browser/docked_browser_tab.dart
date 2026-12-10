@@ -145,6 +145,12 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
     }
     if (oldWidget.isVisible != widget.isVisible) {
       _engine.setViewportVisible(widget.isVisible);
+      if (!widget.isVisible) {
+        if (_urlFocusNode.hasFocus) {
+          _urlFocusNode.unfocus();
+        }
+        unawaited(_cefEngine.blurAllTabs());
+      }
     }
     if (oldWidget.browserService != widget.browserService) {
       oldWidget.browserService.cdpEngine.removeListener(_onEngineChanged);
@@ -159,6 +165,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
   @override
   void dispose() {
     _engine.setViewportVisible(false);
+    unawaited(_cefEngine.blurAllTabs());
     _engine.removeListener(_onEngineChanged);
     _cefEngine.removeListener(_onEngineChanged);
     _urlFocusNode.removeListener(_onUrlFocusChanged);
@@ -185,6 +192,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
   void _onUrlFocusChanged() {
     if (!mounted) return;
     if (_urlFocusNode.hasFocus) {
+      unawaited(_cefEngine.blurAllTabs());
       _urlController.selection = TextSelection(
         baseOffset: 0,
         extentOffset: _urlController.text.length,
@@ -727,12 +735,16 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
       child: IndexedStack(
         index: activeIdx,
         children: [
-          for (final t in liveTabs)
-            KeyedSubtree(
-              key: ValueKey<String>('cef-viewport:${t.id}'),
-              child:
-                  _cefEngine.buildTabViewport(t.id) ??
-                  const SizedBox.shrink(),
+          for (var i = 0; i < liveTabs.length; i++)
+            ExcludeFocus(
+              key: ValueKey<String>('cef-viewport-focus:${liveTabs[i].id}'),
+              excluding: !widget.isVisible || i != activeIdx,
+              child: KeyedSubtree(
+                key: ValueKey<String>('cef-viewport:${liveTabs[i].id}'),
+                child:
+                    _cefEngine.buildTabViewport(liveTabs[i].id) ??
+                    const SizedBox.shrink(),
+              ),
             ),
         ],
       ),
@@ -1827,6 +1839,7 @@ final class _LiveCdpViewportState extends State<_LiveCdpViewport>
 
         return Focus(
           focusNode: _focusNode,
+          skipTraversal: true,
           onKeyEvent: _handleKeyEvent,
           child: image == null
               ? ColoredBox(

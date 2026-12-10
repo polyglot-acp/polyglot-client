@@ -29,6 +29,7 @@ final class _FakeCefTabHandle implements CefTabHandle {
   int goBackCalls = 0;
   int goForwardCalls = 0;
   int reloadCalls = 0;
+  final List<bool> focusCalls = <bool>[];
   bool disposed = false;
 
   @override
@@ -73,6 +74,9 @@ final class _FakeCefTabHandle implements CefTabHandle {
 
   @override
   Future<void> reload() async => reloadCalls += 1;
+
+  @override
+  Future<void> setClientFocus(bool focused) async => focusCalls.add(focused);
 
   @override
   Future<Object?> evaluateJavascript(String script) async => 'eval:$tag:$script';
@@ -514,5 +518,109 @@ void main() {
       tab.callbacks.onUrlChanged?.call('javascript:void(0)');
       expect(engine.currentUrl, targetUrl);
     });
+
+    testWidgets(
+      'excludes focus on inactive/hidden CEF tabs and blurs native CEF on tab switch or panel hide',
+      (tester) async {
+        final tmp = Directory.systemTemp.createTempSync('polyglot_cef_focus_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final settings = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        final runtime = _FakeCefRuntimeAdapter();
+        final cef = CefBrowserEngine(
+          userDataDir: p.join(tmp.path, 'cef_profile'),
+          runtimeAdapter: runtime,
+          supportedOverride: true,
+        );
+        final browserService = BuiltInBrowserService(
+          settingsService: settings,
+          paths: AppPaths(appDataDir: tmp.path),
+          cefEngine: cef,
+        );
+        addTearDown(() {
+          browserService.dispose();
+          settings.dispose();
+        });
+
+        late final _FakeCefTabHandle tab1;
+        late final String tab1Id;
+        late final _FakeCefTabHandle tab2;
+        late final String tab2Id;
+        await tester.runAsync(() async {
+          await cef.ensureRunning();
+          await cef.navigate('https://example.com');
+          tab1 = runtime.createdTabs.first;
+          tab1Id = cef.activeTabId!;
+
+          await cef.newTab(url: 'https://github.com');
+          tab2 = runtime.createdTabs[1];
+          tab2Id = cef.activeTabId!;
+        });
+
+        Widget buildTree({required bool visible}) => MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: buildPolyglotTheme(
+            brightness: Brightness.dark,
+            accentId: 'supernova',
+          ),
+          home: Scaffold(
+            body: SizedBox(
+              width: 640,
+              height: 480,
+              child: DockedBrowserTab(
+                browserService: browserService,
+                settingsService: settings,
+                isVisible: visible,
+              ),
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(buildTree(visible: true));
+        await tester.pumpAndSettle();
+
+        // Active tab2 is focusable on click; inactive tab1 is excluded from focus.
+        final tab1Exclude = tester.widget<ExcludeFocus>(
+          find.byKey(
+            ValueKey<String>('cef-viewport-focus:$tab1Id'),
+            skipOffstage: false,
+          ),
+        );
+        final tab2Exclude = tester.widget<ExcludeFocus>(
+          find.byKey(
+            ValueKey<String>('cef-viewport-focus:$tab2Id'),
+            skipOffstage: false,
+          ),
+        );
+        expect(tab1Exclude.excluding, isTrue);
+        expect(tab2Exclude.excluding, isFalse);
+
+        // Switching back to tab1 blurs tab2 natively.
+        tab2.focusCalls.clear();
+        await tester.runAsync(() => cef.selectTab(tab1Id));
+        await tester.pumpAndSettle();
+        expect(tab2.focusCalls, contains(false));
+
+        // Hiding the docked browser panel excludes focus on all tabs and blurs CEF.
+        tab1.focusCalls.clear();
+        tab2.focusCalls.clear();
+        await tester.pumpWidget(buildTree(visible: false));
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<ExcludeFocus>(
+                find.byKey(ValueKey<String>('cef-viewport-focus:$tab1Id')),
+              )
+              .excluding,
+          isTrue,
+        );
+        expect(tab1.focusCalls, contains(false));
+        expect(tab2.focusCalls, contains(false));
+      },
+    );
   });
 }

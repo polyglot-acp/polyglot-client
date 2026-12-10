@@ -39,6 +39,7 @@ abstract interface class CefTabHandle {
   Future<void> goBack();
   Future<void> goForward();
   Future<void> reload();
+  Future<void> setClientFocus(bool focused);
   Future<Object?> evaluateJavascript(String script);
   Future<void> dispose();
 }
@@ -110,6 +111,12 @@ final class _DefaultCefTabHandle implements CefTabHandle {
 
   @override
   Future<void> reload() => _controller.reload();
+
+  @override
+  Future<void> setClientFocus(bool focused) async {
+    if (!_controller.value) return;
+    await _controller.setClientFocus(focused);
+  }
 
   @override
   Future<Object?> evaluateJavascript(String script) =>
@@ -426,6 +433,7 @@ final class CefBrowserEngine extends ChangeNotifier {
       ),
     );
 
+    unawaited(blurAllTabs());
     _entries.add(entry);
     _activeTabId = id;
     _markActiveFlags();
@@ -493,6 +501,7 @@ final class CefBrowserEngine extends ChangeNotifier {
       ),
     );
 
+    unawaited(blurAllTabs());
     _entries.add(entry);
     _activeTabId = id;
     _markActiveFlags();
@@ -522,11 +531,31 @@ final class CefBrowserEngine extends ChangeNotifier {
     _safeNotify();
   }
 
+  /// Releases native CEF keyboard/IME focus on every open tab so keystrokes
+  /// typed into Flutter inputs (composer, URL bar, dialogs) can never leak
+  /// into an embedded browser page.
+  Future<void> blurAllTabs({String? exceptTabId}) async {
+    if (_disposed) return;
+    for (final entry in List<_CefTabEntry>.of(_entries)) {
+      if (exceptTabId != null && entry.id == exceptTabId) continue;
+      if (!entry.handle.readyListenable.value) continue;
+      try {
+        await entry.handle.setClientFocus(false);
+      } catch (_) {
+        // Ignore if native browser is already closing.
+      }
+    }
+  }
+
   /// Selects an existing CEF tab by [tabId].
   Future<bool> selectTab(String tabId) async {
     if (!_entries.any((e) => e.id == tabId)) return false;
+    final previousId = _activeTabId;
     _activeTabId = tabId;
     _markActiveFlags();
+    if (previousId != null && previousId != tabId) {
+      unawaited(blurAllTabs(exceptTabId: tabId));
+    }
     _safeNotify();
     return true;
   }
