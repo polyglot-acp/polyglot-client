@@ -596,8 +596,13 @@ func configure_from_physics_dict(skel: Skeleton3D, phys_entry: Dictionary) -> Di
 
 		if grp_id == GRP_SKIRT:
 			steady_drag = 0.24
-			lim_deg = clampf(maxf(lim_deg, 68.0), 55.0, 80.0)
-			lim_root_ratio = maxf(lim_root_ratio, 0.72)
+			if n_segs <= 1:
+				use_ang_lim = true
+				lim_deg = clampf(minf(lim_deg, 42.0), 28.0, 42.0)
+				lim_root_ratio = clampf(lim_root_ratio, 0.45, 0.65)
+			else:
+				lim_deg = clampf(maxf(lim_deg, 68.0), 55.0, 80.0)
+				lim_root_ratio = maxf(lim_root_ratio, 0.72)
 			max_dist_v = maxf(max_dist_v, 0.44)
 		elif grp_id == GRP_HAIR:
 			use_ang_lim = true
@@ -721,7 +726,7 @@ func configure_from_physics_dict(skel: Skeleton3D, phys_entry: Dictionary) -> Di
 		ch.wind_scale = ch.wind * (0.60 if grp_id == GRP_RIBBON else (0.52 if grp_id == GRP_TASSEL else 0.34))
 		ch.steady_drag = steady_drag
 		ch.use_backstop = bool(ch_d.get("use_backstop", false)) and (grp_id == GRP_SKIRT or grp_id == GRP_RIBBON)
-		ch.backstop_margin = float(ch_d.get("backstop_margin", 0.002)) if grp_id == GRP_RIBBON else maxf(float(ch_d.get("backstop_margin", 0.014)), 0.014)
+		ch.backstop_margin = float(ch_d.get("backstop_margin", 0.002)) if grp_id == GRP_RIBBON else clampf(float(ch_d.get("backstop_margin", 0.004)), 0.002, 0.008)
 		ch.use_max_distance = bool(ch_d.get("use_max_distance", false))
 		ch.max_distance = max_dist_v
 		ch.max_distance_sq = max_dist_v * max_dist_v
@@ -928,14 +933,19 @@ func _build_skirt_lateral_links(skel: Skeleton3D) -> void:
 		var n_ring: int = ring.size()
 		for i in range(n_ring):
 			var next_i: int = (i + 1) % n_ring
-			# Skip wide open side slits (>85 deg angular gap) so front/back tabards don't form chords slicing through the thighs
-			var ang_gap: float = absf(wrapf(ring[next_i].x - ring[i].x, -PI, PI))
-			if ang_gap > 1.4835: # ~85 deg
-				continue
 			var c_a: int = int(ring[i].y)
 			var c_b: int = int(ring[next_i].y)
 			var ch_a: ClothChain = _chains[c_a]
 			var ch_b: ClothChain = _chains[c_b]
+			# Preserve open side slits between front/back tabards, while allowing front-panel
+			# left<->right and back-panel left<->right pairs on the same Z hemisphere to couple smoothly.
+			var dz_a: float = ch_a.rest_positions[0].z - center.z
+			var dz_b: float = ch_b.rest_positions[0].z - center.z
+			var same_front_or_back: bool = (dz_a * dz_b > 0.0) and absf(dz_a) > 0.02 and absf(dz_b) > 0.02
+			var max_gap: float = 1.85 if same_front_or_back else 1.40 # ~106 deg same panel vs ~80 deg across side slit
+			var ang_gap: float = absf(wrapf(ring[next_i].x - ring[i].x, -PI, PI))
+			if ang_gap > max_gap:
+				continue
 			var rps_a: Array[Vector3] = ch_a.rest_positions
 			var rps_b: Array[Vector3] = ch_b.rest_positions
 			var leg_list: Array[int] = []
@@ -2129,7 +2139,10 @@ func _apply_chain_to_skeleton(ch: ClothChain, skel: Skeleton3D) -> void:
 				var solved_dir: Vector3 = (pts[k + 1] - pts[k]).normalized()
 				if cur_dir.length_squared() > 1e-6 and solved_dir.length_squared() > 1e-6:
 					accum_rot = (Quaternion(cur_dir, solved_dir) * accum_rot).normalized()
-			new_basis = Basis(accum_rot) * anim_poses[k].basis
+			var base_b: Basis = anim_poses[k].basis
+			if absf(base_b.determinant()) < 1e-6:
+				base_b = skel.get_bone_global_rest(b_idx).basis
+			new_basis = Basis(accum_rot) * base_b
 		skel.set_bone_global_pose(b_idx, Transform3D(new_basis.orthonormalized(), pts[k]))
 
 

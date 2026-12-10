@@ -144,6 +144,12 @@ func load_pet(cfg: PetConfig) -> LoadedPet:
 		if FileAccess.file_exists(anim_path):
 			_merge_extra_animations(res.anim_player, anim_path)
 
+	# 4b. Sanitize degenerate bone scale/rotation keys and inject rest-pose fallback tracks
+	#     for bones animated by any clip in the library so transitions smoothly blend
+	#     corrective/adjust/secondary bones back to rest instead of leaving stale poses stuck.
+	if res.skeleton != null and res.anim_player != null:
+		_normalize_skeleton_animations(res.skeleton, res.anim_player)
+
 	# Auto-discover stem if physics_key omitted
 	if resolved_physics_key == "":
 		resolved_physics_key = resolved_model.get_file().get_basename()
@@ -325,6 +331,132 @@ static func _merge_extra_animations(target_ap: AnimationPlayer, glb_path: String
 				if not dst_lib.has_animation(aname):
 					dst_lib.add_animation(aname, lib.get_animation(aname).duplicate(true))
 	extra_root.free()
+
+
+static func _normalize_skeleton_animations(skel: Skeleton3D, ap: AnimationPlayer) -> void:
+	var all_anims: Array[Animation] = []
+	for lib_name in ap.get_animation_library_list():
+		var lib: AnimationLibrary = ap.get_animation_library(lib_name)
+		if lib == null:
+			continue
+		for aname in lib.get_animation_list():
+			var anim: Animation = lib.get_animation(aname)
+			if anim != null:
+				all_anims.append(anim)
+	if all_anims.is_empty():
+		return
+
+	var ap_root: Node = ap.get_node_or_null(ap.root_node)
+	var skel_path_str: String = String(ap_root.get_path_to(skel)) if ap_root != null else ""
+	var motion_scale: float = maxf(skel.motion_scale, 1e-5)
+	var touched: Dictionary = {} # "bone_idx|type" -> { "path": NodePath, "type": int, "bone_idx": int }
+
+	# Pass 1: sanitize degenerate zero-scale / invalid-quaternion keys & collect union of animated bone tracks.
+	for anim in all_anims:
+		var tc: int = anim.get_track_count()
+		for ti in range(tc):
+			var tt: int = anim.track_get_type(ti)
+			if tt != Animation.TYPE_POSITION_3D and tt != Animation.TYPE_ROTATION_3D and tt != Animation.TYPE_SCALE_3D:
+				continue
+			var tp: NodePath = anim.track_get_path(ti)
+			if tp.get_subname_count() != 1:
+				continue
+			if ap_root != null:
+				var target_node: Node = ap_root.get_node_or_null(NodePath(tp.get_concatenated_names()))
+				if target_node != null and target_node != skel:
+					continue
+			var bname: String = String(tp.get_subname(0))
+			var bi: int = skel.find_bone(bname)
+			if bi < 0:
+				continue
+
+			var rest_xf: Transform3D = skel.get_bone_rest(bi)
+			if tt == Animation.TYPE_SCALE_3D:
+				var rest_sc: Vector3 = rest_xf.basis.get_scale()
+				if absf(rest_sc.x) < 0.01 or absf(rest_sc.y) < 0.01 or absf(rest_sc.z) < 0.01:
+					rest_sc = Vector3.ONE
+				var kc: int = anim.track_get_key_count(ti)
+				for ki in range(kc):
+					var kv: Variant = anim.track_get_key_value(ti, ki)
+					if kv is Vector3:
+						var sc: Vector3 = kv as Vector3
+						if absf(sc.x) < 0.01 or absf(sc.y) < 0.01 or absf(sc.z) < 0.01:
+							anim.track_set_key_value(ti, ki, rest_sc)
+			elif tt == Animation.TYPE_ROTATION_3D:
+				var rest_q: Quaternion = rest_xf.basis.get_rotation_quaternion().normalized()
+				var kc_r: int = anim.track_get_key_count(ti)
+				for ki in range(kc_r):
+					var qv: Variant = anim.track_get_key_value(ti, ki)
+					if qv is Quaternion:
+						var q: Quaternion = qv as Quaternion
+						var l2: float = q.length_squared()
+						if l2 < 0.25:
+							anim.track_set_key_value(ti, ki, rest_q)
+						elif absf(l2 - 1.0) > 1e-3:
+							anim.track_set_key_value(ti, ki, q.normalized())
+
+			var key: String = "%d|%d" % [bi, tt]
+			if not touched.has(key):
+				var canon_path: NodePath = NodePath("%s:%s" % [skel_path_str, bname]) if skel_path_str != "" else tp
+				touched[key] = {
+					"path": canon_path,
+					"type": tt,
+					"bone_idx": bi,
+				}
+
+	if all_anims.size() < 2 or touched.is_empty():
+		return
+
+	# Precompute rest pose values once per touched track
+	var touched_entries: Array[Dictionary] = []
+	for key in touched.keys():
+		var ent: Dictionary = touched[key] as Dictionary
+		var bi: int = int(ent["bone_idx"])
+		var tt: int = int(ent["type"])
+		var rest_xf: Transform3D = skel.get_bone_rest(bi)
+		var val: Variant
+		if tt == Animation.TYPE_POSITION_3D:
+			val = rest_xf.origin / motion_scale
+		elif tt == Animation.TYPE_ROTATION_3D:
+			val = rest_xf.basis.get_rotation_quaternion().normalized()
+		else:
+			var sc_r: Vector3 = rest_xf.basis.get_scale()
+			val = Vector3.ONE if (absf(sc_r.x) < 0.01 or absf(sc_r.y) < 0.01 or absf(sc_r.z) < 0.01) else sc_r
+		touched_entries.append({
+			"key": String(key),
+			"path": ent["path"],
+			"type": tt,
+			"val": val,
+		})
+
+	# Pass 2: inject 1-key rest tracks for any bone track omitted by a clip so AnimationPlayer
+	# smoothly cross-fades every bone back to rest on clip changes without snapping or leaking.
+	for anim in all_anims:
+		var present: Dictionary = {}
+		var tc: int = anim.get_track_count()
+		for ti in range(tc):
+			var tt: int = anim.track_get_type(ti)
+			if tt != Animation.TYPE_POSITION_3D and tt != Animation.TYPE_ROTATION_3D and tt != Animation.TYPE_SCALE_3D:
+				continue
+			var tp: NodePath = anim.track_get_path(ti)
+			if tp.get_subname_count() != 1:
+				continue
+			var bi_p: int = skel.find_bone(String(tp.get_subname(0)))
+			if bi_p >= 0:
+				present["%d|%d" % [bi_p, tt]] = true
+		for te in touched_entries:
+			if present.has(String(te["key"])):
+				continue
+			var tt: int = int(te["type"])
+			var new_ti: int = anim.add_track(tt)
+			anim.track_set_path(new_ti, te["path"] as NodePath)
+			anim.track_set_interpolation_type(new_ti, Animation.INTERPOLATION_LINEAR)
+			if tt == Animation.TYPE_POSITION_3D:
+				anim.position_track_insert_key(new_ti, 0.0, te["val"] as Vector3)
+			elif tt == Animation.TYPE_ROTATION_3D:
+				anim.rotation_track_insert_key(new_ti, 0.0, te["val"] as Quaternion)
+			else:
+				anim.scale_track_insert_key(new_ti, 0.0, te["val"] as Vector3)
 
 
 static func _load_physics_dict(physics_path: String, key: String) -> Dictionary:
