@@ -30,6 +30,7 @@ class LoadedPet extends RefCounted:
 	var pack_dir: String = ""
 	var expressions_path: String = ""
 	var is_sample_fox: bool = false
+	var is_vrm: bool = false
 	var display_name: String = "Sample Fox"
 	var bounds: AABB = AABB(Vector3(-0.35, 0.0, -0.35), Vector3(0.7, 1.0, 0.7))
 	var anim_names: PackedStringArray = PackedStringArray()
@@ -62,47 +63,60 @@ func load_pet(cfg: PetConfig) -> LoadedPet:
 	for ea in cfg.extra_anim_paths:
 		extra_anims.append(ea)
 
-	# 1. Resolve optional --pet-pack (.zip / .pet.zip or unpacked folder)
+	# 1. Resolve optional --pet-pack (.zip / .pet.zip, unpacked folder, or standalone .glb/.gltf/.vrm)
 	if cfg.pack_path != "":
-		var pack_dir: String = _resolve_pack_dir(cfg.pack_path)
-		if pack_dir != "":
-			res.pack_dir = pack_dir
-			var man_path: String = pack_dir.path_join("pet.json")
-			if FileAccess.file_exists(man_path):
-				var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(man_path))
-				if parsed is Dictionary:
-					res.manifest = parsed
-					res.display_name = String(res.manifest.get("name", pack_dir.get_file()))
-					var m_rel: String = String(res.manifest.get("model", "")).replace("\\", "/")
-					if m_rel != "" and resolved_model == "":
-						resolved_model = pack_dir.path_join(m_rel).simplify_path()
-					var p_rel: String = String(res.manifest.get("physics", "")).replace("\\", "/")
-					if p_rel != "" and resolved_physics == "":
-						resolved_physics = pack_dir.path_join(p_rel).simplify_path()
-					var pk_str: String = String(res.manifest.get("physics_key", ""))
-					if pk_str != "" and resolved_physics_key == "":
-						resolved_physics_key = pk_str
-					var e_rel: String = String(res.manifest.get("expressions", "")).replace("\\", "/")
-					if e_rel != "":
-						res.expressions_path = pack_dir.path_join(e_rel).simplify_path()
-					var a_list: Variant = res.manifest.get("extra_animations", [])
-					if a_list is Array:
-						for a_rel in (a_list as Array):
-							extra_anims.append(pack_dir.path_join(String(a_rel).replace("\\", "/")).simplify_path())
+		var norm_pack: String = cfg.pack_path.replace("\\", "/")
+		var low_pack: String = norm_pack.to_lower()
+		if FileAccess.file_exists(norm_pack) and (low_pack.ends_with(".glb") or low_pack.ends_with(".gltf") or low_pack.ends_with(".vrm")):
 			if resolved_model == "":
-				for cand in ["model.glb", "pet.glb", "character.glb"]:
-					if FileAccess.file_exists(pack_dir.path_join(cand)):
-						resolved_model = pack_dir.path_join(cand)
-						break
-			if resolved_physics == "" and FileAccess.file_exists(pack_dir.path_join("physics.json")):
-				resolved_physics = pack_dir.path_join("physics.json")
-			if res.expressions_path == "" and FileAccess.file_exists(pack_dir.path_join("expressions.json")):
-				res.expressions_path = pack_dir.path_join("expressions.json")
+				resolved_model = norm_pack
+			res.pack_dir = norm_pack.get_base_dir()
+			res.is_vrm = low_pack.ends_with(".vrm")
+		else:
+			var pack_dir: String = _resolve_pack_dir(cfg.pack_path)
+			if pack_dir != "":
+				res.pack_dir = pack_dir
+				var man_path: String = pack_dir.path_join("pet.json")
+				if FileAccess.file_exists(man_path):
+					var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(man_path))
+					if parsed is Dictionary:
+						res.manifest = parsed
+						res.display_name = String(res.manifest.get("name", pack_dir.get_file()))
+						var m_rel: String = String(res.manifest.get("model", "")).replace("\\", "/")
+						if m_rel != "" and resolved_model == "":
+							resolved_model = pack_dir.path_join(m_rel).simplify_path()
+						var p_rel: String = String(res.manifest.get("physics", "")).replace("\\", "/")
+						if p_rel != "" and resolved_physics == "":
+							resolved_physics = pack_dir.path_join(p_rel).simplify_path()
+						var pk_str: String = String(res.manifest.get("physics_key", ""))
+						if pk_str != "" and resolved_physics_key == "":
+							resolved_physics_key = pk_str
+						var e_rel: String = String(res.manifest.get("expressions", "")).replace("\\", "/")
+						if e_rel != "":
+							res.expressions_path = pack_dir.path_join(e_rel).simplify_path()
+						var a_list: Variant = res.manifest.get("extra_animations", [])
+						if a_list is Array:
+							for a_rel in (a_list as Array):
+								extra_anims.append(pack_dir.path_join(String(a_rel).replace("\\", "/")).simplify_path())
+				if resolved_model == "":
+					for cand in ["model.glb", "pet.glb", "character.glb", "model.vrm", "character.vrm"]:
+						if FileAccess.file_exists(pack_dir.path_join(cand)):
+							resolved_model = pack_dir.path_join(cand)
+							break
+				if resolved_physics == "" and FileAccess.file_exists(pack_dir.path_join("physics.json")):
+					resolved_physics = pack_dir.path_join("physics.json")
+				if res.expressions_path == "" and FileAccess.file_exists(pack_dir.path_join("expressions.json")):
+					res.expressions_path = pack_dir.path_join("expressions.json")
 
-	# 2. Load external glTF/GLB model if supplied; otherwise instantiate built-in Sample Fox
+	# 2. Load external glTF/GLB/VRM model if supplied; otherwise instantiate built-in Sample Fox
 	if resolved_model != "" and FileAccess.file_exists(resolved_model):
+		if resolved_model.to_lower().ends_with(".vrm"):
+			res.is_vrm = true
 		var gltf_node: Node3D = _load_gltf_file(resolved_model)
 		if gltf_node != null:
+			# VRM 0.x models face -Z in glTF coordinates; rotate +180 deg around Y so they face the camera.
+			if res.is_vrm and _is_vrm_0x_file(resolved_model):
+				gltf_node.rotation.y += PI
 			res.root = gltf_node
 			if res.display_name == "Sample Fox":
 				res.display_name = resolved_model.get_file().get_basename()
@@ -249,6 +263,33 @@ static func _clear_dir_recursive(dir_path: String) -> void:
 				da.remove(nm)
 		nm = da.get_next()
 	da.list_dir_end()
+
+
+static func _is_vrm_0x_file(path: String) -> bool:
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null or f.get_length() < 28:
+		return false
+	var magic: int = f.get_32()
+	if magic != 0x46546C67: # "glTF"
+		f.close()
+		return false
+	f.get_32() # version
+	f.get_32() # total length
+	var chunk_len: int = f.get_32()
+	var chunk_type: int = f.get_32()
+	if chunk_type != 0x4E4F534A or chunk_len <= 0 or chunk_len > 16 * 1024 * 1024: # "JSON"
+		f.close()
+		return false
+	var json_str: String = f.get_buffer(chunk_len).get_string_from_utf8()
+	f.close()
+	var parsed: Variant = JSON.parse_string(json_str)
+	if not (parsed is Dictionary):
+		return false
+	var ext_v: Variant = (parsed as Dictionary).get("extensions", null)
+	if ext_v is Dictionary:
+		var ext: Dictionary = ext_v as Dictionary
+		return ext.has("VRM") and not ext.has("VRMC_vrm")
+	return false
 
 
 static func _load_gltf_file(path: String) -> Node3D:

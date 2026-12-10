@@ -26,6 +26,7 @@ var stylize_materials: bool = true
 
 # Window & framing (generous transparent safe margin around character so wide motions never clip)
 var window_size: Vector2i = Vector2i(560, 580)
+var scale_factor: float = 1.0
 var has_initial_pos: bool = false
 var initial_pos: Vector2i = Vector2i.ZERO
 var frameless: bool = true
@@ -33,6 +34,11 @@ var always_on_top: bool = true
 var click_through_empty: bool = true
 var upper_body_mode: bool = false
 var fov_deg: float = 30.0
+
+# Optional opt-in notification audio / pack voice clips (strictly off by default)
+var audio_enabled: bool = false
+var audio_volume: float = 0.6
+var audio_mute_when_focused: bool = true
 
 # External pet loading (strictly runtime arguments; never bundled in public repo)
 var model_path: String = ""
@@ -91,7 +97,9 @@ func apply_preset(p: int) -> void:
 			msaa_3d = Viewport.MSAA_4X
 			render_scale = 1.25
 			shadows_enabled = true
-			glow_enabled = true
+			# Keep post-process glow disabled on transparent desktop windows: bloom writes
+			# HDR RGB into A=0 background pixels, creating additive halos on D3D12/Metal.
+			glow_enabled = false
 			physics_level = PhysicsLevel.FULL
 			max_texture_size = 0 # original
 			max_extra_material_passes = 16
@@ -139,6 +147,10 @@ static func from_cmdline():
 			if parts.size() == 2:
 				cfg.window_size = Vector2i(clampi(int(parts[0]), 220, 1920), clampi(int(parts[1]), 260, 1920))
 			i += 2; continue
+		elif a == "--pet-scale" and next_val != "":
+			if next_val.is_valid_float():
+				cfg.scale_factor = clampf(float(next_val), 0.70, 1.40)
+			i += 2; continue
 		elif a == "--pet-pos" and next_val != "":
 			var coords := next_val.split(",")
 			if coords.size() == 2:
@@ -178,6 +190,16 @@ static func from_cmdline():
 			cfg.hud_script = next_val.strip_edges(); i += 2; continue
 		elif a == "--pet-hud-off":
 			cfg.hud_enabled = false
+		elif a == "--pet-no-topmost":
+			cfg.always_on_top = false
+		elif a == "--pet-audio":
+			cfg.audio_enabled = true
+		elif a == "--pet-audio-volume" and next_val != "":
+			if next_val.is_valid_float():
+				cfg.audio_volume = clampf(float(next_val), 0.0, 1.0)
+			i += 2; continue
+		elif a == "--pet-audio-when-focused":
+			cfg.audio_mute_when_focused = false
 		elif a == "--pet-upper-body":
 			cfg.upper_body_mode = true
 		elif a == "--pet-windowed":

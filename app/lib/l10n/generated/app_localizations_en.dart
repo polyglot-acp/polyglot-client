@@ -3951,4 +3951,70 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get petNoticeLaunchFailed => 'Could not launch desktop pet.';
+
+  @override
+  String get permissionAllowOnce => 'Allow';
+
+  @override
+  String get permissionAllowAlways => 'Always Allow';
+
+  @override
+  String get permissionDeny => 'Deny';
+
+  @override
+  String get petDropzoneHint =>
+      'Drop a .pet.zip, .vrm, .glb, or pack folder anywhere on this window to switch live';
+
+  @override
+  String get petLabelRecentPacks => 'Installed & recent packs';
+
+  @override
+  String get petLabelEmotePreview => 'Preview emotes live';
+
+  @override
+  String get petLabelScale => 'Companion size';
+
+  @override
+  String get petAlwaysOnTopTitle => 'Always on top';
+
+  @override
+  String get petAlwaysOnTopSubtitle =>
+      'Keep the floating companion above other desktop windows';
+
+  @override
+  String get petCardAudioTitle => 'Audio & Notification Chimes';
+
+  @override
+  String get petCardAudioDesc =>
+      'Optional sound cues for permission prompts, long task completions, and wake-ups. Off by default.';
+
+  @override
+  String get petAudioEnableTitle => 'Enable audio cues';
+
+  @override
+  String get petAudioEnableSubtitle =>
+      'Uses pack-bundled voice/SFX clips when available, or a soft built-in chime';
+
+  @override
+  String get petAudioMuteFocusedTitle => 'Quiet while Polyglot is focused';
+
+  @override
+  String get petAudioMuteFocusedSubtitle =>
+      'Only chime when you are working in another app';
+
+  @override
+  String get petLabelAudioVolume => 'Volume';
+
+  @override
+  String get petBtnTestChime => 'Test Chime';
+
+  @override
+  String get petBadgePackAudio => 'PACK AUDIO';
+
+  @override
+  String get petBadgeSoftChime => 'SOFT CHIME';
+
+  @override
+  String get petNoticeSwitchedLive =>
+      'Switched companion live without restart.';
 }

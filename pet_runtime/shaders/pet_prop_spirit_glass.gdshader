@@ -57,6 +57,6 @@ void fragment() {
 	alpha = clamp(alpha + sharp_edge * 0.28 + dissolve_glow * 0.35, 0.0, 0.94);
 	alpha *= dissolve_mask * smoothstep(0.0, 0.18, appear_alpha);
 
-	ALBEDO = col;
+	ALBEDO = clamp(col, vec3(0.0), vec3(1.0));
 	ALPHA = alpha;
 }

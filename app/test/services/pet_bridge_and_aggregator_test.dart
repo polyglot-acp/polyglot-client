@@ -239,6 +239,88 @@ void main() {
       expect(pDisabled.isSleeping, isFalse);
       expect(pDisabled.nextExpiry, isNull);
     });
+
+    test('tracks runningCount, lastTaskDurationSec, mainWindowFocused, and permission preview on wire JSON', () {
+      final agg = PetStateAggregator();
+      final t0 = DateTime.utc(2026, 12, 10, 9, 0, 0);
+
+      final s1Working = PetSessionInput(
+        sessionId: 's-1',
+        title: 'Build',
+        agentId: 'codex',
+        state: AgentActivityState.working,
+        updatedAt: t0,
+        summary: 'Compiling',
+      );
+      final s2Thinking = PetSessionInput(
+        sessionId: 's-2',
+        title: 'Review',
+        agentId: 'antigravity',
+        state: AgentActivityState.thinking,
+        updatedAt: t0.add(const Duration(seconds: 2)),
+        summary: 'Analyzing',
+      );
+
+      final parallel = agg.compute(
+        sessions: [s1Working, s2Thinking],
+        focusedSessionId: 's-1',
+        now: t0.add(const Duration(seconds: 5)),
+        mainWindowFocused: false,
+      );
+      expect(parallel.runningCount, 2);
+      expect(parallel.mainWindowFocused, isFalse);
+      expect(parallel.toWireJson()['runningCount'], 2);
+      expect(parallel.toWireJson()['mainWindowFocused'], isFalse);
+
+      // s-1 finishes after 65 seconds -> done payload carries lastTaskDurationSec == 65
+      final s1Done = PetSessionInput(
+        sessionId: 's-1',
+        title: 'Build',
+        agentId: 'codex',
+        state: AgentActivityState.done,
+        updatedAt: t0.add(const Duration(seconds: 65)),
+        summary: 'Build succeeded',
+      );
+      final donePayload = agg.compute(
+        sessions: [s1Done],
+        focusedSessionId: 's-1',
+        now: t0.add(const Duration(seconds: 66)),
+        mainWindowFocused: true,
+      );
+      expect(donePayload.state, AgentActivityState.done);
+      expect(donePayload.lastTaskDurationSec, 65);
+      expect(donePayload.runningCount, 0);
+      expect(donePayload.toWireJson()['lastTaskDurationSec'], 65);
+
+      // Permission preview serializes cleanly into primary.permission
+      final sPerm = PetSessionInput(
+        sessionId: 's-3',
+        title: 'Deploy',
+        agentId: 'codex',
+        state: AgentActivityState.needsPermission,
+        updatedAt: t0.add(const Duration(seconds: 70)),
+        summary: 'Approve shell',
+        needsApproval: true,
+        permission: const PetPermissionPreview(
+          title: 'Run shell command',
+          commandPreview: 'git status',
+          allowOptionId: 'allow_1',
+          allowLabel: 'Allow once',
+          rejectOptionId: 'reject_1',
+          rejectLabel: 'Deny',
+        ),
+      );
+      final permPayload = agg.compute(
+        sessions: [sPerm],
+        focusedSessionId: 's-3',
+        now: t0.add(const Duration(seconds: 71)),
+      );
+      final permWire =
+          (permPayload.toWireJson()['primary']! as Map)['permission']! as Map;
+      expect(permWire['title'], 'Run shell command');
+      expect(permWire['allowOptionId'], 'allow_1');
+      expect(permWire['rejectOptionId'], 'reject_1');
+    });
   });
 
   group('PetRuntimeService — bidirectional NDJSON IPC & AppSettings', () {
@@ -297,15 +379,31 @@ void main() {
         ),
       );
 
-      // Send live HUD anchor & custom script config patches
+      // Send live HUD anchor, custom script, hot-swap, scale, audio & emote patches
       expect(service.setHudAnchor('head_right', offsetPx: const [12, -8]), isTrue);
       expect(service.setHudScript('hud/custom_comic_hud.gd'), isTrue);
+      expect(service.setScale(1.15), isTrue);
+      expect(service.setAlwaysOnTop(false), isTrue);
+      expect(service.setAudioConfig(enabled: true, volume: 0.75, testChime: true), isTrue);
+      expect(service.previewEmote('Wave01'), isTrue);
+      expect(service.hotSwapPack('/tmp/companion.vrm'), isTrue);
 
-      // Send an outbound action from mock Godot -> Flutter
+      // Send meta & outbound actions from mock Godot -> Flutter
       final actionFuture = service.actions.first.timeout(
         const Duration(seconds: 3),
       );
       mockGodotSock.write(
+        '${jsonEncode({
+          'type': 'meta',
+          'displayName': 'Sample Companion',
+          'packPath': '/tmp/companion.vrm',
+          'isSampleFox': false,
+          'isVrm': true,
+          'hasAudio': true,
+          'emotes': [
+            {'id': 'Wave01', 'label': 'Wave Hello'},
+          ],
+        })}\n'
         '${jsonEncode({
           'type': 'action',
           'action': 'open_chat',
@@ -319,13 +417,20 @@ void main() {
       expect(action.action, 'open_chat');
       expect(action.sessionId, 'sess-7');
       expect(action.windowRect, [948, 402, 560, 580]);
+      expect(service.runtimeMeta?.displayName, 'Sample Companion');
+      expect(service.runtimeMeta?.isVrm, isTrue);
+      expect(service.runtimeMeta?.hasAudio, isTrue);
+      expect(service.runtimeMeta?.emotes.single.id, 'Wave01');
 
-      // Send window_moved and drop_files actions from mock Godot
+      // Send window_moved, drop_files, and permission_decision actions from mock Godot
       final movedFuture = service.actions
           .firstWhere((e) => e.action == 'window_moved')
           .timeout(const Duration(seconds: 3));
       final dropFuture = service.actions
           .firstWhere((e) => e.action == 'drop_files')
+          .timeout(const Duration(seconds: 3));
+      final permFuture = service.actions
+          .firstWhere((e) => e.action == 'permission_decision')
           .timeout(const Duration(seconds: 3));
       mockGodotSock.write(
         '${jsonEncode({
@@ -342,15 +447,28 @@ void main() {
             'paths': ['/tmp/spec.md', '/tmp/diagram.png'],
           },
           'windowRect': [120, 340, 560, 580],
+        })}\n'
+        '${jsonEncode({
+          'type': 'action',
+          'action': 'permission_decision',
+          'payload': {
+            'sessionId': 'sess-7',
+            'optionId': 'opt_allow',
+            'decision': 'allow',
+          },
         })}\n',
       );
       await mockGodotSock.flush();
 
       final moved = await movedFuture;
       final drop = await dropFuture;
+      final permAct = await permFuture;
       expect(moved.windowRect, [120, 340, 560, 580]);
       expect(drop.sessionId, 'sess-7');
       expect(drop.droppedPaths, ['/tmp/spec.md', '/tmp/diagram.png']);
+      expect(permAct.sessionId, 'sess-7');
+      expect(permAct.permissionOptionId, 'opt_allow');
+      expect(permAct.permissionDecision, 'allow');
 
       // Wait briefly for async settings persistence & server socket drain
       await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -374,13 +492,18 @@ void main() {
       final configMsgs = receivedByMockGodot
           .where((m) => m['type'] == 'config')
           .toList();
-      expect(configMsgs.length, 3);
+      expect(configMsgs.length, 8);
       expect((configMsgs[0]['status_hud'] as Map)['anchor'], 'head_right');
       expect(
         (configMsgs[1]['status_hud'] as Map)['script'],
         'hud/custom_comic_hud.gd',
       );
-      expect(configMsgs[2]['reset_position'], isTrue);
+      expect(configMsgs[2]['scale'], 1.15);
+      expect(configMsgs[3]['always_on_top'], isFalse);
+      expect((configMsgs[4]['audio'] as Map)['enabled'], isTrue);
+      expect(configMsgs[5]['preview_emote'], 'Wave01');
+      expect(configMsgs[6]['pack'], '/tmp/companion.vrm');
+      expect(configMsgs[7]['reset_position'], isTrue);
     });
 
     test('discoverGodotExecutable finds Windows WinGet packages and prefers GUI binary over console', () {
@@ -432,7 +555,13 @@ void main() {
         sleepMinutes: 15,
         windowX: 1180,
         windowY: 520,
+        scale: 1.15,
+        alwaysOnTop: false,
+        audioEnabled: true,
+        audioVolume: 0.75,
+        audioMuteWhenFocused: false,
       );
+      await s1.recordRecentPetPack('/Users/dev/sample-pets/companion.pet.zip');
 
       final s2 = SettingsService(store: JsonStore(filePath: path));
       await s2.load();
@@ -452,18 +581,41 @@ void main() {
       expect(s2.settings.petSleepMinutes, 15);
       expect(s2.settings.petWindowX, 1180);
       expect(s2.settings.petWindowY, 520);
+      expect(s2.settings.petScale, 1.15);
+      expect(s2.settings.petAlwaysOnTop, isFalse);
+      expect(s2.settings.petAudioEnabled, isTrue);
+      expect(s2.settings.petAudioVolume, 0.75);
+      expect(s2.settings.petAudioMuteWhenFocused, isFalse);
+      expect(s2.settings.petRecentPacks, [
+        '/Users/dev/sample-pets/companion.pet.zip',
+      ]);
+
+      await s2.removeRecentPetPack('/Users/dev/sample-pets/companion.pet.zip');
+      expect(s2.settings.petRecentPacks, isEmpty);
 
       await s2.clearPetWindowPosition();
       expect(s2.settings.petWindowX, isNull);
       expect(s2.settings.petWindowY, isNull);
     });
 
-    test('QuickPromptIpcServer relays spatial anchorRect and initialPaths on show', () async {
-      final server = QuickPromptIpcServer();
+    test('QuickPromptIpcServer relays spatial anchorRect, initialPaths, pendingPermission, and respondPermission', () async {
+      final decisionCompleter = Completer<QuickPromptPermissionDecision>();
+      final server = QuickPromptIpcServer(
+        onRespondPermission: (d) {
+          if (!decisionCompleter.isCompleted) decisionCompleter.complete(d);
+        },
+      );
       addTearDown(server.close);
       final port = await server.start();
 
-      final showCompleter = Completer<({List<int>? anchorRect, List<String>? initialPaths})>();
+      final showCompleter =
+          Completer<
+            ({
+              List<int>? anchorRect,
+              List<String>? initialPaths,
+              QuickPromptPermissionDto? perm,
+            })
+          >();
       final client = QuickPromptIpcClient(
         port: port,
         token: server.authToken,
@@ -478,6 +630,7 @@ void main() {
             showCompleter.complete((
               anchorRect: anchorRect,
               initialPaths: initialPaths,
+              perm: state.pendingPermission,
             ));
           }
         },
@@ -488,7 +641,18 @@ void main() {
       expect(await server.waitUntilReady(), isTrue);
 
       final sent = server.sendShow(
-        state: const QuickPromptStatePayload(),
+        state: const QuickPromptStatePayload(
+          hasPendingPermission: true,
+          pendingPermission: QuickPromptPermissionDto(
+            sessionId: 'sess-9',
+            toolTitle: 'Run build command',
+            commandPreview: 'flutter test',
+            allowOptionId: 'allow_once',
+            allowLabel: 'Allow',
+            rejectOptionId: 'reject_once',
+            rejectLabel: 'Deny',
+          ),
+        ),
         anchorRect: const [1300, 420, 560, 580],
         initialPaths: const ['/tmp/report.pdf', '/tmp/chart.png'],
       );
@@ -499,6 +663,22 @@ void main() {
       );
       expect(received.anchorRect, [1300, 420, 560, 580]);
       expect(received.initialPaths, ['/tmp/report.pdf', '/tmp/chart.png']);
+      expect(received.perm?.sessionId, 'sess-9');
+      expect(received.perm?.commandPreview, 'flutter test');
+
+      client.sendRespondPermission(
+        const QuickPromptPermissionDecision(
+          sessionId: 'sess-9',
+          decision: 'allow',
+          optionId: 'allow_once',
+        ),
+      );
+      final decision = await decisionCompleter.future.timeout(
+        const Duration(seconds: 3),
+      );
+      expect(decision.sessionId, 'sess-9');
+      expect(decision.decision, 'allow');
+      expect(decision.optionId, 'allow_once');
     });
   });
 }

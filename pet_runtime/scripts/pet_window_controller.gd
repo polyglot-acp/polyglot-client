@@ -114,11 +114,8 @@ func apply_window_settings(reset_to_default: bool = false) -> void:
 	DisplayServer.window_set_mouse_passthrough(PackedVector2Array())
 
 	if not _cfg.capture_mode:
-		# Render at native HiDPI physical pixel size (e.g. 630x780 on 150% 4K instead of blurry 420x520!)
-		var phys_size := Vector2i(
-			int(round(float(_cfg.window_size.x) * _dpi_scale)),
-			int(round(float(_cfg.window_size.y) * _dpi_scale))
-		)
+		# Render at native HiDPI physical pixel size scaled cleanly by user scale_factor
+		var phys_size: Vector2i = _compute_physical_size()
 		DisplayServer.window_set_size(phys_size)
 		var pos: Vector2i
 		if not reset_to_default and _cfg.has_initial_pos:
@@ -147,6 +144,36 @@ func apply_window_settings(reset_to_default: bool = false) -> void:
 	if was_idle:
 		idle_state_changed.emit(false)
 	_set_passthrough(false)
+
+
+func _compute_physical_size() -> Vector2i:
+	var scale_mul: float = clampf(_cfg.scale_factor, 0.70, 1.40) if _cfg != null else 1.0
+	var base_sz: Vector2i = _cfg.window_size if _cfg != null else Vector2i(560, 580)
+	return Vector2i(
+		int(round(float(base_sz.x) * scale_mul * _dpi_scale)),
+		int(round(float(base_sz.y) * scale_mul * _dpi_scale))
+	)
+
+
+func apply_scale_and_topmost() -> void:
+	if _window == null or _cfg == null:
+		return
+	_window.always_on_top = _cfg.always_on_top
+	if _cfg.capture_mode:
+		return
+	var cur_pos: Vector2i = DisplayServer.window_get_position()
+	var cur_sz: Vector2i = DisplayServer.window_get_size()
+	var next_sz: Vector2i = _compute_physical_size()
+	if next_sz != cur_sz:
+		# Keep the character's feet (bottom-center) anchored cleanly while resizing
+		var anchor_x: int = cur_pos.x + cur_sz.x / 2
+		var anchor_bottom: int = cur_pos.y + cur_sz.y
+		var desired := Vector2i(anchor_x - next_sz.x / 2, anchor_bottom - next_sz.y)
+		var screen_idx: int = DisplayServer.window_get_current_screen()
+		var clamped: Vector2i = _clamp_position_to_screens(desired, next_sz, screen_idx)
+		DisplayServer.window_set_size(next_sz)
+		DisplayServer.window_set_position(clamped)
+		_prev_win_pos = clamped
 
 
 func _clamp_position_to_screens(desired: Vector2i, phys_size: Vector2i, fallback_screen: int) -> Vector2i:

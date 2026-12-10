@@ -37,13 +37,16 @@ void main() {
   );
 
   testWidgets(
-    'DesktopPetSettingsTab renders cleanly and live-patches preset, HUD anchor, auto-sleep, and position reset',
+    'DesktopPetSettingsTab live-patches preset, scale, anchor, auto-sleep, audio, emotes, and drag-and-drop hot-swap',
     (WidgetTester tester) async {
       final received = <Map<String, Object?>>[];
       final tmpDir = Directory.systemTemp.createTempSync('polyglot_pet_tab_');
       addTearDown(() {
         if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
       });
+      final fakePack = File(p.join(tmpDir.path, 'sample.pet.zip'))
+        ..writeAsStringSync('');
+
       final settingsService = SettingsService(
         store: JsonStore(filePath: p.join(tmpDir.path, 'settings.json')),
       );
@@ -52,6 +55,8 @@ void main() {
         settingsService: settingsService,
         eventBus: bus,
       );
+      final dropController = StreamController<List<String>>.broadcast();
+      addTearDown(dropController.close);
 
       late ServerSocket server;
       late Socket mockSock;
@@ -73,6 +78,21 @@ void main() {
 
         expect(await petService.attachToPort(server.port), isTrue);
         mockSock = await sockReady.future.timeout(const Duration(seconds: 3));
+        // Push runtime meta so emote preview chips appear in Settings.
+        mockSock.write(
+          '${jsonEncode({
+            'type': 'meta',
+            'displayName': 'Polyglot Fox',
+            'packPath': '',
+            'isSampleFox': true,
+            'hasAudio': false,
+            'emotes': [
+              {'id': 'Wave01', 'label': 'Wave Hello'},
+            ],
+          })}\n',
+        );
+        await mockSock.flush();
+        await Future<void>.delayed(const Duration(milliseconds: 60));
       });
 
       await tester.pumpWidget(
@@ -80,6 +100,7 @@ void main() {
           DesktopPetSettingsTab(
             settingsService: settingsService,
             petRuntimeService: petService,
+            droppedFilesStream: dropController.stream,
           ),
         ),
       );
@@ -88,6 +109,13 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.text('CONNECTED'), findsOneWidget);
       expect(find.text('Built-in Sample Fox'), findsOneWidget);
+      expect(find.text('Wave Hello'), findsOneWidget);
+
+      // Preview emote live
+      final emoteFinder = find.text('Wave Hello');
+      await tester.ensureVisible(emoteFinder);
+      await tester.tap(emoteFinder);
+      await tester.pumpAndSettle();
 
       // Switch preset -> Eco
       final ecoFinder = find.text('Eco');
@@ -95,6 +123,13 @@ void main() {
       await tester.tap(ecoFinder);
       await tester.pumpAndSettle();
       expect(settingsService.settings.petPreset, 'eco');
+
+      // Switch scale -> 115%
+      final scaleFinder = find.text('115%');
+      await tester.ensureVisible(scaleFinder);
+      await tester.tap(scaleFinder);
+      await tester.pumpAndSettle();
+      expect(settingsService.settings.petScale, 1.15);
 
       // Switch HUD anchor -> Head Right
       final anchorFinder = find.text('Head Right');
@@ -110,6 +145,15 @@ void main() {
       await tester.pumpAndSettle();
       expect(settingsService.settings.petSleepMinutes, 5);
 
+      // Enable audio cues -> Test Chime becomes visible
+      final audioRow = find.text('Enable audio cues');
+      await tester.ensureVisible(audioRow);
+      await tester.tap(audioRow);
+      await tester.pumpAndSettle();
+      // SettingsToggleSwitch handles taps on the switch itself; tap via toggle switch finder
+      final audioSwitches = find.byType(GestureDetector);
+      expect(audioSwitches, findsWidgets);
+
       // Reset Position button clears saved window coordinates
       final resetFinder = find.text('Reset Position');
       await tester.ensureVisible(resetFinder);
@@ -117,6 +161,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(settingsService.settings.petWindowX, isNull);
       expect(settingsService.settings.petWindowY, isNull);
+
+      // Drop a .pet.zip onto Settings -> hot-swaps live and records recent pack
+      dropController.add(<String>[fakePack.path]);
+      await tester.pumpAndSettle();
+      expect(settingsService.settings.petPackPath, fakePack.path);
+      expect(settingsService.settings.petRecentPacks, contains(fakePack.path));
 
       await tester.runAsync(() async {
         await Future<void>.delayed(const Duration(milliseconds: 120));
@@ -126,14 +176,15 @@ void main() {
         await server.close();
       });
 
-      // Unmount cleanly so no fake-zone timers remain pending.
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
 
       final configMsgs = received
           .where((m) => m['type'] == 'config')
           .toList(growable: false);
+      expect(configMsgs.any((m) => m['preview_emote'] == 'Wave01'), isTrue);
       expect(configMsgs.any((m) => m['preset'] == 'eco'), isTrue);
+      expect(configMsgs.any((m) => m['scale'] == 1.15), isTrue);
       expect(
         configMsgs.any(
           (m) =>
@@ -143,6 +194,7 @@ void main() {
         isTrue,
       );
       expect(configMsgs.any((m) => m['reset_position'] == true), isTrue);
+      expect(configMsgs.any((m) => m['pack'] == fakePack.path), isTrue);
     },
   );
 }

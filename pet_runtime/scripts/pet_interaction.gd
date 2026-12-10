@@ -18,6 +18,7 @@ const PetSampleFox = preload("res://scripts/pet_sample_fox.gd")
 signal zone_reacted(zone_id: String, reaction_name: String, bubble_id: String, duration_sec: float)
 signal drag_window_requested
 signal drag_window_ended
+signal open_chat_requested
 
 
 class LookAtModifier extends SkeletonModifier3D:
@@ -264,6 +265,11 @@ func handle_input(event: InputEvent) -> bool:
 
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			if mb.pressed:
+				if mb.double_click and not mb.alt_pressed and not mb.shift_pressed:
+					_left_down = false
+					_active_mode = ""
+					open_chat_requested.emit()
+					return true
 				_left_down = true
 				_press_pos_vp = mb.position
 				_press_time_msec = Time.get_ticks_msec()

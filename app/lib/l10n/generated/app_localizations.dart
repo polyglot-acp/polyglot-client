@@ -6757,6 +6757,126 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Could not launch desktop pet.'**
   String get petNoticeLaunchFailed;
+
+  /// No description provided for @permissionAllowOnce.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow'**
+  String get permissionAllowOnce;
+
+  /// No description provided for @permissionAllowAlways.
+  ///
+  /// In en, this message translates to:
+  /// **'Always Allow'**
+  String get permissionAllowAlways;
+
+  /// No description provided for @permissionDeny.
+  ///
+  /// In en, this message translates to:
+  /// **'Deny'**
+  String get permissionDeny;
+
+  /// No description provided for @petDropzoneHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Drop a .pet.zip, .vrm, .glb, or pack folder anywhere on this window to switch live'**
+  String get petDropzoneHint;
+
+  /// No description provided for @petLabelRecentPacks.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed & recent packs'**
+  String get petLabelRecentPacks;
+
+  /// No description provided for @petLabelEmotePreview.
+  ///
+  /// In en, this message translates to:
+  /// **'Preview emotes live'**
+  String get petLabelEmotePreview;
+
+  /// No description provided for @petLabelScale.
+  ///
+  /// In en, this message translates to:
+  /// **'Companion size'**
+  String get petLabelScale;
+
+  /// No description provided for @petAlwaysOnTopTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Always on top'**
+  String get petAlwaysOnTopTitle;
+
+  /// No description provided for @petAlwaysOnTopSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep the floating companion above other desktop windows'**
+  String get petAlwaysOnTopSubtitle;
+
+  /// No description provided for @petCardAudioTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Audio & Notification Chimes'**
+  String get petCardAudioTitle;
+
+  /// No description provided for @petCardAudioDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional sound cues for permission prompts, long task completions, and wake-ups. Off by default.'**
+  String get petCardAudioDesc;
+
+  /// No description provided for @petAudioEnableTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable audio cues'**
+  String get petAudioEnableTitle;
+
+  /// No description provided for @petAudioEnableSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Uses pack-bundled voice/SFX clips when available, or a soft built-in chime'**
+  String get petAudioEnableSubtitle;
+
+  /// No description provided for @petAudioMuteFocusedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Quiet while Polyglot is focused'**
+  String get petAudioMuteFocusedTitle;
+
+  /// No description provided for @petAudioMuteFocusedSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Only chime when you are working in another app'**
+  String get petAudioMuteFocusedSubtitle;
+
+  /// No description provided for @petLabelAudioVolume.
+  ///
+  /// In en, this message translates to:
+  /// **'Volume'**
+  String get petLabelAudioVolume;
+
+  /// No description provided for @petBtnTestChime.
+  ///
+  /// In en, this message translates to:
+  /// **'Test Chime'**
+  String get petBtnTestChime;
+
+  /// No description provided for @petBadgePackAudio.
+  ///
+  /// In en, this message translates to:
+  /// **'PACK AUDIO'**
+  String get petBadgePackAudio;
+
+  /// No description provided for @petBadgeSoftChime.
+  ///
+  /// In en, this message translates to:
+  /// **'SOFT CHIME'**
+  String get petBadgeSoftChime;
+
+  /// No description provided for @petNoticeSwitchedLive.
+  ///
+  /// In en, this message translates to:
+  /// **'Switched companion live without restart.'**
+  String get petNoticeSwitchedLive;
 }
 
 class _AppLocalizationsDelegate

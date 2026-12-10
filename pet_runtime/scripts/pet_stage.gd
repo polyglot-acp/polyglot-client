@@ -8,6 +8,7 @@ const PetExpressionDriver = preload("res://scripts/pet_expression_driver.gd")
 const PetBubbleOverlay = preload("res://scripts/pet_bubble_overlay.gd")
 const PetStatusHud = preload("res://scripts/pet_status_hud.gd")
 const PetPropController = preload("res://scripts/pet_prop_controller.gd")
+const PetAudioController = preload("res://scripts/pet_audio_controller.gd")
 const PetIpcBridge = preload("res://scripts/pet_ipc_bridge.gd")
 const PetSampleFox = preload("res://scripts/pet_sample_fox.gd")
 
@@ -33,6 +34,7 @@ var _expr: PetExpressionDriver
 var _bubbles: PetBubbleOverlay
 var _status_hud: PetStatusHud
 var _prop_ctrl: PetPropController
+var _audio: PetAudioController
 var _ipc: PetIpcBridge
 
 var _camera: Camera3D
@@ -48,6 +50,10 @@ var _state_submenu: PopupMenu
 var _hud_anchor_submenu: PopupMenu
 var _daily_emote_entries: Array[Dictionary] = []
 var _last_hud_session_id: String = ""
+var _last_status_payload: Dictionary = {}
+var _last_running_count: int = 0
+var _last_task_duration_sec: int = -1
+var _hotswap_tween: Tween = null
 
 var _cam_dist: float = 2.6
 var _cam_target_x: float = 0.0
@@ -113,6 +119,11 @@ func _build_stage() -> void:
 	_key_light.light_energy = 1.0
 	_key_light.rotation_degrees = Vector3(-26.0, 22.0, 0.0)
 	_key_light.shadow_enabled = _cfg.shadows_enabled
+	_key_light.shadow_bias = 0.025
+	_key_light.shadow_normal_bias = 1.6
+	_key_light.shadow_blur = 2.2
+	_key_light.shadow_opacity = 0.45
+	_key_light.directional_shadow_max_distance = 6.0
 	add_child(_key_light)
 
 	_rim_light = DirectionalLight3D.new()
@@ -152,6 +163,10 @@ func _setup_subsystems() -> void:
 	_prop_ctrl.name = "PetPropController"
 	add_child(_prop_ctrl)
 
+	_audio = PetAudioController.new()
+	_audio.name = "PetAudioController"
+	add_child(_audio)
+
 	_win_ctrl = PetWindowController.new()
 	_win_ctrl.name = "PetWindowController"
 	add_child(_win_ctrl)
@@ -169,6 +184,7 @@ func _setup_subsystems() -> void:
 	_interact.drag_window_requested.connect(_win_ctrl.begin_drag)
 	_interact.drag_window_ended.connect(_win_ctrl.end_drag)
 	_interact.zone_reacted.connect(_on_zone_reacted)
+	_interact.open_chat_requested.connect(_on_body_open_chat)
 
 	_ipc = PetIpcBridge.new()
 	_ipc.name = "PetIpcBridge"
@@ -176,6 +192,7 @@ func _setup_subsystems() -> void:
 	_ipc.agent_state_received.connect(_on_agent_state)
 	_ipc.status_hud_received.connect(_on_status_hud_payload)
 	_ipc.config_patch_received.connect(_on_config_patch)
+	_ipc.client_connected.connect(_emit_meta)
 	if _cfg.host_ipc_port > 0:
 		_ipc.connect_to_host(_cfg.host_ipc_port)
 	elif _cfg.ipc_port > 0:
@@ -199,6 +216,8 @@ func _load_configured_pet() -> void:
 	_status_hud.setup(_cfg, get_window(), _camera, _pet.skeleton, _pet.bounds, _pet.pack_dir, _pet.manifest)
 	if _prop_ctrl != null:
 		_prop_ctrl.setup(_pet.root, _pet.skeleton, _pet.pack_dir, _pet.manifest)
+	if _audio != null:
+		_audio.setup(_cfg, _pet.pack_dir, _pet.manifest)
 
 	_idle_anim = _pick_default_idle(_pet.anim_names, _pet.manifest)
 	_update_camera_framing(true, 0.016)
@@ -208,6 +227,9 @@ func _load_configured_pet() -> void:
 		_expr.set_follow_clip_face(true)
 	else:
 		_on_agent_state("idle", "startup")
+
+	_rebuild_menu_items()
+	_emit_meta()
 
 	print("[PolyglotPet] Loaded '%s' | preset=%s | anims=%d | shapes=%d | presets=%d | physics=%s" % [
 		_pet.display_name, _cfg.preset_name(), _pet.anim_names.size(),
@@ -615,6 +637,30 @@ func _on_hud_action_requested(action: String, payload: Dictionary) -> void:
 		})
 
 
+func _on_body_open_chat() -> void:
+	_on_hud_action_requested("open_chat", {"sessionId": _last_hud_session_id})
+
+
+func _emit_meta() -> void:
+	if _ipc == null or _pet == null:
+		return
+	var emotes_arr: Array[Dictionary] = []
+	for ed in _daily_emote_entries:
+		var eid: String = String(ed.get("id", ed.get("enter", "")))
+		var lbl: String = String(ed.get("label", eid))
+		if eid != "":
+			emotes_arr.append({"id": eid, "label": lbl})
+	_ipc.send_event({
+		"type": "meta",
+		"displayName": _pet.display_name,
+		"packPath": _cfg.pack_path if _cfg != null else "",
+		"isSampleFox": _pet.is_sample_fox,
+		"isVrm": _pet.is_vrm,
+		"hasAudio": _audio.has_pack_audio() if _audio != null else false,
+		"emotes": emotes_arr,
+	})
+
+
 func _on_window_moved(_logical_rect: Array) -> void:
 	_on_hud_action_requested("window_moved", {})
 
@@ -632,6 +678,12 @@ func _on_files_dropped(files: PackedStringArray) -> void:
 	_win_ctrl.notify_activity()
 	if _agent_state == "sleep":
 		_on_agent_state("idle", "files_dropped")
+	if _expr != null:
+		_expr.trigger_reaction("happy", 1.2)
+	if _audio != null:
+		_audio.play_event("drop_files")
+	if _status_hud != null:
+		_status_hud.notify_drop_received(paths.size())
 	if _bubbles != null and (_status_hud == null or not _status_hud.replaces_state_bubbles()):
 		_bubbles.show_transient_bubble("notice", 1.8)
 	var payload: Dictionary = {"paths": paths}
@@ -641,13 +693,28 @@ func _on_files_dropped(files: PackedStringArray) -> void:
 
 
 func _on_status_hud_payload(payload: Dictionary) -> void:
+	_last_status_payload = payload.duplicate(true)
+	var prev_running_cnt: int = _last_running_count
+	_last_running_count = int(payload.get("runningCount", 0))
+	if payload.has("lastTaskDurationSec") and payload["lastTaskDurationSec"] != null:
+		_last_task_duration_sec = int(payload["lastTaskDurationSec"])
+	else:
+		_last_task_duration_sec = -1
+	if _audio != null and payload.has("mainWindowFocused"):
+		_audio.host_window_focused = bool(payload["mainWindowFocused"])
+
 	var primary_v: Variant = payload.get("primary", null)
 	if primary_v is Dictionary:
 		_last_hud_session_id = String((primary_v as Dictionary).get("sessionId", ""))
 	if _status_hud != null:
 		_status_hud.apply_status_update(payload)
 	var next_state: String = String(payload.get("state", "")).to_lower()
-	if next_state != "" and next_state != _agent_state:
+	var parallel_crossed: bool = (
+		next_state == "working"
+		and next_state == _agent_state
+		and ((prev_running_cnt < 2 and _last_running_count >= 2) or (prev_running_cnt >= 2 and _last_running_count < 2))
+	)
+	if next_state != "" and (next_state != _agent_state or parallel_crossed):
 		if _preset_emote_active:
 			# Update tracked status for HUD & post-emote resume WITHOUT stomping the active preset's face/anim!
 			_agent_state = next_state
@@ -729,7 +796,42 @@ func _on_agent_state(state_name: String, detail: String) -> void:
 	_apply_agent_state_now(low)
 
 
-func _pick_state_variant(low: String, base_cfg: Dictionary) -> Dictionary:
+static func _variant_matches_when(when_v: Variant, ctx: Dictionary) -> bool:
+	if not (when_v is Dictionary):
+		return true
+	var w: Dictionary = when_v as Dictionary
+	if w.has("from"):
+		var prev_s: String = String(ctx.get("prev_state", "")).to_lower()
+		var from_v: Variant = w["from"]
+		if from_v is String:
+			if prev_s != String(from_v).to_lower():
+				return false
+		elif from_v is Array:
+			var ok: bool = false
+			for item in (from_v as Array):
+				if prev_s == String(item).to_lower():
+					ok = true
+					break
+			if not ok:
+				return false
+	var dur: int = int(ctx.get("duration_sec", -1))
+	if w.has("min_duration_sec"):
+		if dur < 0 or dur < int(w["min_duration_sec"]):
+			return false
+	if w.has("max_duration_sec"):
+		if dur < 0 or dur > int(w["max_duration_sec"]):
+			return false
+	var run_cnt: int = int(ctx.get("running_count", 0))
+	if w.has("min_running"):
+		if run_cnt < int(w["min_running"]):
+			return false
+	if w.has("max_running"):
+		if run_cnt > int(w["max_running"]):
+			return false
+	return true
+
+
+func _pick_state_variant(low: String, base_cfg: Dictionary, ctx: Dictionary = {}) -> Dictionary:
 	var var_v: Variant = base_cfg.get("variants", null)
 	if not (var_v is Array):
 		return base_cfg
@@ -737,17 +839,33 @@ func _pick_state_variant(low: String, base_cfg: Dictionary) -> Dictionary:
 	if arr.is_empty():
 		return base_cfg
 	var last_i: int = int(_last_state_variant_idx.get(low, -1))
-	var total_w: float = 0.0
-	var candidates: Array[int] = []
+
+	# Prefer matching contextual `when` variants over unconditional fallback variants.
+	var matched_cond: Array[int] = []
+	var fallback_uncond: Array[int] = []
 	for i in range(arr.size()):
 		if not (arr[i] is Dictionary):
 			continue
-		if arr.size() > 1 and i == last_i:
+		var vd: Dictionary = arr[i] as Dictionary
+		if vd.has("when"):
+			if _variant_matches_when(vd["when"], ctx):
+				matched_cond.append(i)
+		else:
+			fallback_uncond.append(i)
+
+	var pool: Array[int] = matched_cond if not matched_cond.is_empty() else fallback_uncond
+	if pool.is_empty():
+		return base_cfg
+
+	var total_w: float = 0.0
+	var candidates: Array[int] = []
+	for i in pool:
+		if pool.size() > 1 and i == last_i:
 			continue
 		candidates.append(i)
 		total_w += maxf(float((arr[i] as Dictionary).get("weight", 1.0)), 0.01)
 	if candidates.is_empty():
-		candidates.append(0)
+		candidates.append(pool[0])
 		total_w = 1.0
 	var pick_i: int = candidates[0]
 	var r: float = _rng.randf() * total_w
@@ -762,13 +880,31 @@ func _pick_state_variant(low: String, base_cfg: Dictionary) -> Dictionary:
 	merged.erase("variants")
 	var chosen: Dictionary = arr[pick_i] as Dictionary
 	for k in chosen.keys():
-		if String(k) != "weight":
+		var ks: String = String(k)
+		if ks != "weight" and ks != "when":
 			merged[k] = chosen[k]
 	return merged
 
 
+func _resolve_wake_intro_clip() -> String:
+	if _pet == null or _pet.anim_player == null:
+		return ""
+	var wt_v: Variant = _pet.manifest.get("wake_transitions", null)
+	if wt_v is Dictionary:
+		var from_sleep: Variant = (wt_v as Dictionary).get("from_sleep", null)
+		var clip_name: String = ""
+		if from_sleep is String:
+			clip_name = String(from_sleep)
+		elif from_sleep is Dictionary:
+			clip_name = String((from_sleep as Dictionary).get("intro", (from_sleep as Dictionary).get("clip", "")))
+		if clip_name != "" and _pet.anim_player.has_animation(clip_name):
+			return clip_name
+	return ""
+
+
 func _apply_agent_state_now(low: String, force_restart: bool = false) -> void:
 	var prev_state := _agent_state
+	var waking_from_sleep: bool = (prev_state == "sleep" and low != "sleep")
 	var from_resting: bool = (prev_state == "idle" or prev_state == "sleep" or prev_state == "")
 	var rapid_switch: bool = (_state_switch_cooldown > 0.0) and not force_restart
 	_agent_state = low
@@ -783,11 +919,29 @@ func _apply_agent_state_now(low: String, force_restart: bool = false) -> void:
 	_ambient_timer = _rng.randf_range(16.0, 26.0)
 	_win_ctrl.notify_activity()
 
-	var st_cfg: Dictionary = _pick_state_variant(low, _resolve_state_config(low))
+	var variant_ctx: Dictionary = {
+		"prev_state": prev_state,
+		"running_count": _last_running_count,
+		"duration_sec": _last_task_duration_sec,
+	}
+	var st_cfg: Dictionary = _pick_state_variant(low, _resolve_state_config(low), variant_ctx)
 	var intro_clip: String = String(st_cfg.get("intro", ""))
+	if waking_from_sleep and intro_clip == "":
+		intro_clip = _resolve_wake_intro_clip()
 	var enter_clip: String = String(st_cfg.get("enter", ""))
 	var loop_clip: String = String(st_cfg.get("loop", ""))
 	var bubble_id: String = String(st_cfg.get("bubble", ""))
+
+	# Trigger opt-in audio cues only on meaningful inflection points (strictly guarded by cooldown + focus)
+	if _audio != null:
+		if low == "needs_permission":
+			_audio.play_event("needs_permission")
+		elif low == "done":
+			_audio.play_event("done_long" if _last_task_duration_sec >= 20 else "done")
+		elif low == "error":
+			_audio.play_event("error")
+		elif waking_from_sleep:
+			_audio.play_event("wake")
 
 	# Optional multi-gesture conversational loop cycle (smoothly alternates gestures in long states)
 	var cyc_v: Variant = st_cfg.get("loop_cycle", [])
@@ -870,9 +1024,63 @@ func _on_config_patch(patch: Dictionary) -> void:
 	if patch.has("status_hud") and _status_hud != null and patch["status_hud"] is Dictionary:
 		_status_hud.apply_config_patch(patch["status_hud"] as Dictionary)
 		_sync_state_bubble_visibility()
+	if patch.has("scale") and _win_ctrl != null:
+		_cfg.scale_factor = clampf(float(patch["scale"]), 0.70, 1.40)
+		_win_ctrl.apply_scale_and_topmost()
+	if patch.has("always_on_top") and _win_ctrl != null:
+		_cfg.always_on_top = bool(patch["always_on_top"])
+		_win_ctrl.apply_scale_and_topmost()
+	if patch.has("audio") and _audio != null and patch["audio"] is Dictionary:
+		_audio.apply_config_patch(patch["audio"] as Dictionary)
+	if patch.has("preview_emote"):
+		_preview_emote_by_id(String(patch["preview_emote"]).strip_edges())
+	if patch.has("pack"):
+		_hot_swap_pack(String(patch["pack"]).strip_edges())
 	if bool(patch.get("reset_position", false)) and _win_ctrl != null:
 		_win_ctrl.reset_position_to_default()
 	_rebuild_menu_items()
+
+
+func _preview_emote_by_id(target: String) -> void:
+	if target == "":
+		return
+	var low: String = target.to_lower()
+	for ed in _daily_emote_entries:
+		var eid: String = String(ed.get("id", ed.get("enter", ""))).to_lower()
+		var lbl: String = String(ed.get("label", "")).to_lower()
+		if eid == low or lbl == low:
+			_play_daily_emote_entry(ed)
+			return
+	if _pet != null and _pet.anim_player != null and _pet.anim_player.has_animation(target):
+		_play_daily_emote_entry({"id": target, "label": target})
+
+
+func _hot_swap_pack(next_pack_path: String) -> void:
+	if _cfg == null:
+		return
+	if _cfg.pack_path == next_pack_path and _cfg.model_path == "":
+		return
+	_cfg.pack_path = next_pack_path
+	_cfg.model_path = ""
+	_cfg.initial_anim = ""
+	if _hotswap_tween != null and _hotswap_tween.is_valid():
+		_hotswap_tween.kill()
+	if _cfg.capture_mode:
+		_finish_hot_swap_load()
+		return
+	_hotswap_tween = create_tween()
+	_hotswap_tween.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	_hotswap_tween.tween_property(_pet_anchor, "scale", Vector3(0.86, 0.86, 0.86), 0.10)
+	_hotswap_tween.tween_callback(_finish_hot_swap_load)
+	_hotswap_tween.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_hotswap_tween.tween_property(_pet_anchor, "scale", Vector3.ONE, 0.20)
+
+
+func _finish_hot_swap_load() -> void:
+	_last_state_variant_idx.clear()
+	_load_configured_pet()
+	if not _last_status_payload.is_empty():
+		_on_status_hud_payload(_last_status_payload)
 
 
 func _unhandled_input(event: InputEvent) -> void:

@@ -3793,4 +3793,64 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get petNoticeLaunchFailed => '无法启动桌面宠物。';
+
+  @override
+  String get permissionAllowOnce => '允许';
+
+  @override
+  String get permissionAllowAlways => '始终允许';
+
+  @override
+  String get permissionDeny => '拒绝';
+
+  @override
+  String get petDropzoneHint => '可将 .pet.zip、.vrm、.glb 或资源包文件夹直接拖入窗口实时切换';
+
+  @override
+  String get petLabelRecentPacks => '已保存与最近使用的资源包';
+
+  @override
+  String get petLabelEmotePreview => '实时预览表情动作';
+
+  @override
+  String get petLabelScale => '伴侣显示尺寸';
+
+  @override
+  String get petAlwaysOnTopTitle => '窗口置顶';
+
+  @override
+  String get petAlwaysOnTopSubtitle => '让桌面伴侣始终悬浮在其它应用窗口之上';
+
+  @override
+  String get petCardAudioTitle => '提示音与角色语音';
+
+  @override
+  String get petCardAudioDesc => '在需要权限审批、长任务完成或唤醒时播放轻柔提示音，默认关闭。';
+
+  @override
+  String get petAudioEnableTitle => '启用提示音';
+
+  @override
+  String get petAudioEnableSubtitle => '优先播放资源包内置语音/音效，未配置时使用轻柔内置铃声';
+
+  @override
+  String get petAudioMuteFocusedTitle => 'Polyglot 处于前台时静音';
+
+  @override
+  String get petAudioMuteFocusedSubtitle => '仅在你在其它应用中工作时发出提示音';
+
+  @override
+  String get petLabelAudioVolume => '音量';
+
+  @override
+  String get petBtnTestChime => '试听提示音';
+
+  @override
+  String get petBadgePackAudio => '资源包音效';
+
+  @override
+  String get petBadgeSoftChime => '内置轻铃';
+
+  @override
+  String get petNoticeSwitchedLive => '已实时热切换角色，无需重启。';
 }

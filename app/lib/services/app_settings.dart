@@ -637,6 +637,12 @@ final class AppSettings {
     this.petSleepMinutes = defaultPetSleepMinutes,
     this.petWindowX,
     this.petWindowY,
+    this.petScale = 1.0,
+    this.petAlwaysOnTop = true,
+    this.petAudioEnabled = false,
+    this.petAudioVolume = 0.6,
+    this.petAudioMuteWhenFocused = true,
+    this.petRecentPacks = const <String>[],
     this.computerUseEnabled = false,
     this.computerUseTier = ComputerUseTier.standard,
     this.computerUseBackend = ComputerUseBackendId.auto,
@@ -1014,6 +1020,29 @@ final class AppSettings {
       petWindowY: json['petWindowY'] is num
           ? (json['petWindowY']! as num).round()
           : null,
+      petScale: json['petScale'] is num
+          ? (json['petScale']! as num).toDouble().clamp(0.70, 1.40)
+          : 1.0,
+      petAlwaysOnTop: json['petAlwaysOnTop'] is bool
+          ? json['petAlwaysOnTop']! as bool
+          : true,
+      petAudioEnabled: json['petAudioEnabled'] is bool
+          ? json['petAudioEnabled']! as bool
+          : false,
+      petAudioVolume: json['petAudioVolume'] is num
+          ? (json['petAudioVolume']! as num).toDouble().clamp(0.0, 1.0)
+          : 0.6,
+      petAudioMuteWhenFocused: json['petAudioMuteWhenFocused'] is bool
+          ? json['petAudioMuteWhenFocused']! as bool
+          : true,
+      petRecentPacks: json['petRecentPacks'] is List<Object?>
+          ? (json['petRecentPacks']! as List<Object?>)
+                .whereType<String>()
+                .map((s) => s.trim())
+                .where((s) => s.isNotEmpty)
+                .take(8)
+                .toList(growable: false)
+          : const <String>[],
       computerUseEnabled: json['computerUseEnabled'] is bool
           ? json['computerUseEnabled']! as bool
           : false,
@@ -1318,6 +1347,24 @@ final class AppSettings {
   /// Persisted logical/physical desktop Y coordinate for the floating pet window.
   final int? petWindowY;
 
+  /// Relative scale multiplier (`0.70` – `1.40`) for the floating pet window.
+  final double petScale;
+
+  /// Whether the floating desktop pet stays above normal application windows.
+  final bool petAlwaysOnTop;
+
+  /// Whether opt-in pet notification chimes / pack audio clips are enabled.
+  final bool petAudioEnabled;
+
+  /// Normalized audio volume (`0.0` – `1.0`) when [petAudioEnabled] is true.
+  final double petAudioVolume;
+
+  /// Suppresses pet notification chimes while the main Polyglot window is focused.
+  final bool petAudioMuteWhenFocused;
+
+  /// Recently selected `.pet.zip` / folder / `.glb` / `.vrm` paths for quick switching.
+  final List<String> petRecentPacks;
+
   /// Whether [proxyUrl] applies to Polyglot's Built-in Browser. When `false`,
   /// the Built-in Browser explicitly runs direct (`--no-proxy-server`).
   final bool proxyApplyToBuiltInBrowser;
@@ -1507,6 +1554,12 @@ final class AppSettings {
     int? petWindowX,
     int? petWindowY,
     bool clearPetWindowPosition = false,
+    double? petScale,
+    bool? petAlwaysOnTop,
+    bool? petAudioEnabled,
+    double? petAudioVolume,
+    bool? petAudioMuteWhenFocused,
+    List<String>? petRecentPacks,
     bool? computerUseEnabled,
     ComputerUseTier? computerUseTier,
     ComputerUseBackendId? computerUseBackend,
@@ -1637,6 +1690,13 @@ final class AppSettings {
     petSleepMinutes: (petSleepMinutes ?? this.petSleepMinutes).clamp(0, 120),
     petWindowX: clearPetWindowPosition ? null : (petWindowX ?? this.petWindowX),
     petWindowY: clearPetWindowPosition ? null : (petWindowY ?? this.petWindowY),
+    petScale: (petScale ?? this.petScale).clamp(0.70, 1.40),
+    petAlwaysOnTop: petAlwaysOnTop ?? this.petAlwaysOnTop,
+    petAudioEnabled: petAudioEnabled ?? this.petAudioEnabled,
+    petAudioVolume: (petAudioVolume ?? this.petAudioVolume).clamp(0.0, 1.0),
+    petAudioMuteWhenFocused:
+        petAudioMuteWhenFocused ?? this.petAudioMuteWhenFocused,
+    petRecentPacks: petRecentPacks ?? this.petRecentPacks,
     computerUseEnabled: computerUseEnabled ?? this.computerUseEnabled,
     computerUseTier: computerUseTier ?? this.computerUseTier,
     computerUseBackend: computerUseBackend ?? this.computerUseBackend,
@@ -1753,6 +1813,12 @@ final class AppSettings {
     'petSleepMinutes': petSleepMinutes,
     'petWindowX': ?petWindowX,
     'petWindowY': ?petWindowY,
+    'petScale': petScale,
+    'petAlwaysOnTop': petAlwaysOnTop,
+    'petAudioEnabled': petAudioEnabled,
+    'petAudioVolume': petAudioVolume,
+    'petAudioMuteWhenFocused': petAudioMuteWhenFocused,
+    'petRecentPacks': petRecentPacks,
     'computerUseEnabled': computerUseEnabled,
     'computerUseTier': computerUseTier.wireValue,
     'computerUseBackend': computerUseBackend.wireValue,
@@ -2366,6 +2432,12 @@ final class SettingsService extends ChangeNotifier {
     int? windowX,
     int? windowY,
     bool clearWindowPosition = false,
+    double? scale,
+    bool? alwaysOnTop,
+    bool? audioEnabled,
+    double? audioVolume,
+    bool? audioMuteWhenFocused,
+    List<String>? recentPacks,
   }) => update(
     (current) => current.copyWith(
       petEnabled: enabled,
@@ -2379,8 +2451,32 @@ final class SettingsService extends ChangeNotifier {
       petWindowX: windowX,
       petWindowY: windowY,
       clearPetWindowPosition: clearWindowPosition,
+      petScale: scale?.clamp(0.70, 1.40),
+      petAlwaysOnTop: alwaysOnTop,
+      petAudioEnabled: audioEnabled,
+      petAudioVolume: audioVolume?.clamp(0.0, 1.0),
+      petAudioMuteWhenFocused: audioMuteWhenFocused,
+      petRecentPacks: recentPacks,
     ),
   );
+
+  Future<void> recordRecentPetPack(String packPath) => update((current) {
+    final clean = packPath.trim();
+    if (clean.isEmpty) return current;
+    final next = <String>[
+      clean,
+      ...current.petRecentPacks.where((e) => e.trim() != clean),
+    ].take(8).toList(growable: false);
+    return current.copyWith(petRecentPacks: next);
+  });
+
+  Future<void> removeRecentPetPack(String packPath) => update((current) {
+    final clean = packPath.trim();
+    final next = current.petRecentPacks
+        .where((e) => e.trim() != clean)
+        .toList(growable: false);
+    return current.copyWith(petRecentPacks: next);
+  });
 
   Future<void> setPetWindowPosition(int x, int y) => update(
     (current) => current.copyWith(petWindowX: x, petWindowY: y),

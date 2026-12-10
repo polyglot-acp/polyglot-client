@@ -15,6 +15,7 @@ extends Node
 signal agent_state_received(state_name: String, detail: String)
 signal status_hud_received(payload: Dictionary)
 signal config_patch_received(patch: Dictionary)
+signal client_connected
 
 var _server: TCPServer
 var _clients: Array[StreamPeerTCP] = []
@@ -92,6 +93,7 @@ func _process(_delta: float) -> void:
 				_clients.append(peer)
 				_buffers.append("")
 				_nodelay_applied.append(true)
+				client_connected.emit()
 
 	var i: int = _clients.size() - 1
 	while i >= 0:
@@ -107,6 +109,7 @@ func _process(_delta: float) -> void:
 		if st == StreamPeerTCP.STATUS_CONNECTED and not _nodelay_applied[i]:
 			peer.set_no_delay(true)
 			_nodelay_applied[i] = true
+			client_connected.emit()
 		if st == StreamPeerTCP.STATUS_CONNECTED:
 			var avail: int = peer.get_available_bytes()
 			if avail > 0:

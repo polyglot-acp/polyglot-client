@@ -3,6 +3,73 @@ import 'package:flutter/foundation.dart';
 import '../session/agent_state_event.dart';
 import '../session/transcript_models.dart';
 
+/// Lightweight approval preview attached to a session awaiting permission so
+/// both the built-in HUD and custom pack HUD plugins can optionally render
+/// one-click Approve / Deny controls without knowing ACP internals.
+@immutable
+final class PetPermissionPreview {
+  const PetPermissionPreview({
+    required this.title,
+    this.commandPreview,
+    this.allowOptionId,
+    this.allowLabel,
+    this.allowAlwaysOptionId,
+    this.allowAlwaysLabel,
+    this.rejectOptionId,
+    this.rejectLabel,
+  });
+
+  final String title;
+  final String? commandPreview;
+  final String? allowOptionId;
+  final String? allowLabel;
+  final String? allowAlwaysOptionId;
+  final String? allowAlwaysLabel;
+  final String? rejectOptionId;
+  final String? rejectLabel;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'title': title,
+    if (commandPreview != null && commandPreview!.isNotEmpty)
+      'commandPreview': commandPreview,
+    if (allowOptionId != null && allowOptionId!.isNotEmpty)
+      'allowOptionId': allowOptionId,
+    if (allowLabel != null && allowLabel!.isNotEmpty) 'allowLabel': allowLabel,
+    if (allowAlwaysOptionId != null && allowAlwaysOptionId!.isNotEmpty)
+      'allowAlwaysOptionId': allowAlwaysOptionId,
+    if (allowAlwaysLabel != null && allowAlwaysLabel!.isNotEmpty)
+      'allowAlwaysLabel': allowAlwaysLabel,
+    if (rejectOptionId != null && rejectOptionId!.isNotEmpty)
+      'rejectOptionId': rejectOptionId,
+    if (rejectLabel != null && rejectLabel!.isNotEmpty)
+      'rejectLabel': rejectLabel,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is PetPermissionPreview &&
+      other.title == title &&
+      other.commandPreview == commandPreview &&
+      other.allowOptionId == allowOptionId &&
+      other.allowLabel == allowLabel &&
+      other.allowAlwaysOptionId == allowAlwaysOptionId &&
+      other.allowAlwaysLabel == allowAlwaysLabel &&
+      other.rejectOptionId == rejectOptionId &&
+      other.rejectLabel == rejectLabel;
+
+  @override
+  int get hashCode => Object.hash(
+    title,
+    commandPreview,
+    allowOptionId,
+    allowLabel,
+    allowAlwaysOptionId,
+    allowAlwaysLabel,
+    rejectOptionId,
+    rejectLabel,
+  );
+}
+
 /// Per-session input snapshot fed into [PetStateAggregator].
 @immutable
 final class PetSessionInput {
@@ -15,6 +82,7 @@ final class PetSessionInput {
     this.summary = '',
     this.needsApproval = false,
     this.workspacePath = '',
+    this.permission,
   });
 
   final String sessionId;
@@ -25,6 +93,7 @@ final class PetSessionInput {
   final String summary;
   final bool needsApproval;
   final String workspacePath;
+  final PetPermissionPreview? permission;
 }
 
 /// Wire-ready compact summary of a single session exposed to Godot and custom
@@ -39,6 +108,7 @@ final class PetSessionStatusSummary {
     required this.summary,
     this.needsApproval = false,
     this.workspacePath = '',
+    this.permission,
   });
 
   final String sessionId;
@@ -48,6 +118,7 @@ final class PetSessionStatusSummary {
   final String summary;
   final bool needsApproval;
   final String workspacePath;
+  final PetPermissionPreview? permission;
 
   Map<String, Object?> toJson() => <String, Object?>{
     'sessionId': sessionId,
@@ -57,6 +128,7 @@ final class PetSessionStatusSummary {
     'summary': summary,
     'needsApproval': needsApproval,
     'workspacePath': workspacePath,
+    if (permission != null) 'permission': permission!.toJson(),
   };
 
   @override
@@ -68,7 +140,8 @@ final class PetSessionStatusSummary {
       other.state == state &&
       other.summary == summary &&
       other.needsApproval == needsApproval &&
-      other.workspacePath == workspacePath;
+      other.workspacePath == workspacePath &&
+      other.permission == permission;
 
   @override
   int get hashCode => Object.hash(
@@ -79,6 +152,7 @@ final class PetSessionStatusSummary {
     summary,
     needsApproval,
     workspacePath,
+    permission,
   );
 }
 
@@ -91,6 +165,9 @@ final class PetStatusPayload {
     required this.primary,
     required this.sessions,
     required this.activeCount,
+    this.runningCount = 0,
+    this.lastTaskDurationSec,
+    this.mainWindowFocused = false,
     this.isSleeping = false,
     this.theme = 'dark',
     this.nextExpiry,
@@ -100,6 +177,18 @@ final class PetStatusPayload {
   final PetSessionStatusSummary? primary;
   final List<PetSessionStatusSummary> sessions;
   final int activeCount;
+
+  /// Count of actively running sessions (`thinking` / `working` / `talking`)
+  /// so packs can trigger parallel-crunch stances via `when.min_running`.
+  final int runningCount;
+
+  /// Elapsed duration in seconds of the most recently completed task when
+  /// celebrating `done` (used for effort-scaled celebrations via `when`).
+  final int? lastTaskDurationSec;
+
+  /// Whether the main Polyglot window is currently focused (used to keep
+  /// opt-in notification audio quiet while the user is already looking at the app).
+  final bool mainWindowFocused;
 
   /// True when all sessions have been idle for at least the configured
   /// auto-sleep timeout so Godot transitions gently into its resting `sleep`
@@ -123,6 +212,9 @@ final class PetStatusPayload {
     'primary': primary?.toJson(),
     'sessions': sessions.map((s) => s.toJson()).toList(growable: false),
     'activeCount': activeCount,
+    'runningCount': runningCount,
+    if (lastTaskDurationSec != null) 'lastTaskDurationSec': lastTaskDurationSec,
+    'mainWindowFocused': mainWindowFocused,
     'theme': theme,
   };
 
@@ -133,6 +225,9 @@ final class PetStatusPayload {
       other.isSleeping == isSleeping &&
       other.primary == primary &&
       other.activeCount == activeCount &&
+      other.runningCount == runningCount &&
+      other.lastTaskDurationSec == lastTaskDurationSec &&
+      other.mainWindowFocused == mainWindowFocused &&
       other.theme == theme &&
       listEquals(other.sessions, sessions);
 
@@ -142,6 +237,9 @@ final class PetStatusPayload {
     isSleeping,
     primary,
     activeCount,
+    runningCount,
+    lastTaskDurationSec,
+    mainWindowFocused,
     theme,
     Object.hashAll(sessions),
   );
@@ -171,12 +269,16 @@ final class PetStateAggregator {
   AgentActivityState _lastPrimaryState = AgentActivityState.idle;
   DateTime? _lastTransitionAt;
   DateTime? _idleSince;
+  final Map<String, DateTime> _busyStartedAtBySession = <String, DateTime>{};
+  final Map<String, int> _completedDurationBySession = <String, int>{};
 
   void reset() {
     _lastPrimarySessionId = null;
     _lastPrimaryState = AgentActivityState.idle;
     _lastTransitionAt = null;
     _idleSince = null;
+    _busyStartedAtBySession.clear();
+    _completedDurationBySession.clear();
   }
 
   /// Marks fresh user or companion interaction (e.g. clicking/dragging the pet,
@@ -282,11 +384,30 @@ final class PetStateAggregator {
     required DateTime now,
     String theme = 'dark',
     Duration sleepAfter = Duration.zero,
+    bool mainWindowFocused = false,
   }) {
     DateTime? earliestDoneExpiry;
     final ranked = <({PetSessionInput input, int rank})>[];
+    var runningCount = 0;
 
     for (final s in sessions) {
+      if (_isRunningTier(s.state)) {
+        runningCount++;
+        _busyStartedAtBySession.putIfAbsent(s.sessionId, () => s.updatedAt);
+        _completedDurationBySession.remove(s.sessionId);
+      } else if (s.state == AgentActivityState.done) {
+        final started = _busyStartedAtBySession.remove(s.sessionId);
+        if (started != null) {
+          final elapsed = s.updatedAt.difference(started).inSeconds;
+          _completedDurationBySession[s.sessionId] = elapsed < 0
+              ? 0
+              : (elapsed > 86400 ? 86400 : elapsed);
+        }
+      } else if (s.state == AgentActivityState.idle ||
+          s.state == AgentActivityState.error) {
+        _busyStartedAtBySession.remove(s.sessionId);
+      }
+
       var isDoneFresh = false;
       if (s.state == AgentActivityState.done) {
         final expiry = s.updatedAt.add(doneHoldDuration);
@@ -323,6 +444,8 @@ final class PetStateAggregator {
             primary: null,
             sessions: const <PetSessionStatusSummary>[],
             activeCount: 0,
+            runningCount: 0,
+            mainWindowFocused: mainWindowFocused,
             theme: theme,
           );
         }
@@ -332,6 +455,8 @@ final class PetStateAggregator {
           primary: null,
           sessions: const <PetSessionStatusSummary>[],
           activeCount: 0,
+          runningCount: 0,
+          mainWindowFocused: mainWindowFocused,
           theme: theme,
           nextExpiry: sleepAt,
         );
@@ -342,6 +467,8 @@ final class PetStateAggregator {
         primary: null,
         sessions: const <PetSessionStatusSummary>[],
         activeCount: 0,
+        runningCount: 0,
+        mainWindowFocused: mainWindowFocused,
         theme: theme,
       );
     }
@@ -391,6 +518,7 @@ final class PetStateAggregator {
             winner.needsApproval ||
             winner.state == AgentActivityState.needsPermission,
         workspacePath: winner.workspacePath,
+        permission: winner.permission,
       ),
     ];
 
@@ -409,15 +537,23 @@ final class PetStateAggregator {
               item.needsApproval ||
               item.state == AgentActivityState.needsPermission,
           workspacePath: item.workspacePath,
+          permission: item.permission,
         ),
       );
     }
+
+    final doneDur = winner.state == AgentActivityState.done
+        ? _completedDurationBySession[winner.sessionId]
+        : null;
 
     return PetStatusPayload(
       state: winner.state,
       primary: summaries.first,
       sessions: List<PetSessionStatusSummary>.unmodifiable(summaries),
       activeCount: ranked.length,
+      runningCount: runningCount,
+      lastTaskDurationSec: doneDur,
+      mainWindowFocused: mainWindowFocused,
       theme: theme,
       nextExpiry: earliestDoneExpiry,
     );

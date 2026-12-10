@@ -66,6 +66,7 @@ final class SettingsDialog extends StatefulWidget {
     this.browserService,
     this.computerUseService,
     this.petRuntimeService,
+    this.droppedFilesStream,
     this.webChipYamlPluginManager,
     this.quickPromptHealth = QuickPromptHotkeyHealth.disabled,
     this.onOpenQuickPrompt,
@@ -84,6 +85,7 @@ final class SettingsDialog extends StatefulWidget {
   final BuiltInBrowserService? browserService;
   final ComputerUseService? computerUseService;
   final PetRuntimeService? petRuntimeService;
+  final Stream<List<String>>? droppedFilesStream;
   final WebChipYamlPluginManager? webChipYamlPluginManager;
   final QuickPromptHotkeyHealth quickPromptHealth;
   final VoidCallback? onOpenQuickPrompt;
@@ -103,6 +105,7 @@ final class SettingsDialog extends StatefulWidget {
     BuiltInBrowserService? browserService,
     ComputerUseService? computerUseService,
     PetRuntimeService? petRuntimeService,
+    Stream<List<String>>? droppedFilesStream,
     WebChipYamlPluginManager? webChipYamlPluginManager,
     QuickPromptHotkeyHealth quickPromptHealth =
         QuickPromptHotkeyHealth.disabled,
@@ -129,6 +132,7 @@ final class SettingsDialog extends StatefulWidget {
         browserService: browserService,
         computerUseService: computerUseService,
         petRuntimeService: petRuntimeService,
+        droppedFilesStream: droppedFilesStream,
         webChipYamlPluginManager: webChipYamlPluginManager,
         quickPromptHealth: quickPromptHealth,
         onOpenQuickPrompt: onOpenQuickPrompt,
@@ -707,6 +711,8 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                         settingsService: widget.settingsService,
                                         petRuntimeService:
                                             widget.petRuntimeService!,
+                                        droppedFilesStream:
+                                            widget.droppedFilesStream,
                                       )
                                     : const SizedBox.shrink(),
                               SettingsTab.usage => _buildUsageTab(colors),

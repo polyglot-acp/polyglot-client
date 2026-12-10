@@ -150,6 +150,93 @@ final class QuickPromptSubmitRequest {
   };
 }
 
+/// Snapshot of an active `session/request_permission` prompt rendered inline
+/// inside the floating Quick-Prompt window so users can Approve / Always Allow
+/// / Deny in one click without switching away from their current app.
+@immutable
+final class QuickPromptPermissionDto {
+  const QuickPromptPermissionDto({
+    required this.sessionId,
+    required this.toolTitle,
+    this.commandPreview,
+    this.allowOptionId,
+    this.allowLabel,
+    this.allowAlwaysOptionId,
+    this.allowAlwaysLabel,
+    this.rejectOptionId,
+    this.rejectLabel,
+  });
+
+  factory QuickPromptPermissionDto.fromJson(Map<Object?, Object?> json) =>
+      QuickPromptPermissionDto(
+        sessionId: (json['sessionId'] as String?)?.trim() ?? '',
+        toolTitle: (json['toolTitle'] as String?)?.trim() ?? '',
+        commandPreview: (json['commandPreview'] as String?)?.trim(),
+        allowOptionId: (json['allowOptionId'] as String?)?.trim(),
+        allowLabel: (json['allowLabel'] as String?)?.trim(),
+        allowAlwaysOptionId: (json['allowAlwaysOptionId'] as String?)?.trim(),
+        allowAlwaysLabel: (json['allowAlwaysLabel'] as String?)?.trim(),
+        rejectOptionId: (json['rejectOptionId'] as String?)?.trim(),
+        rejectLabel: (json['rejectLabel'] as String?)?.trim(),
+      );
+
+  final String sessionId;
+  final String toolTitle;
+  final String? commandPreview;
+  final String? allowOptionId;
+  final String? allowLabel;
+  final String? allowAlwaysOptionId;
+  final String? allowAlwaysLabel;
+  final String? rejectOptionId;
+  final String? rejectLabel;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'sessionId': sessionId,
+    'toolTitle': toolTitle,
+    if (commandPreview != null && commandPreview!.isNotEmpty)
+      'commandPreview': commandPreview,
+    if (allowOptionId != null && allowOptionId!.isNotEmpty)
+      'allowOptionId': allowOptionId,
+    if (allowLabel != null && allowLabel!.isNotEmpty) 'allowLabel': allowLabel,
+    if (allowAlwaysOptionId != null && allowAlwaysOptionId!.isNotEmpty)
+      'allowAlwaysOptionId': allowAlwaysOptionId,
+    if (allowAlwaysLabel != null && allowAlwaysLabel!.isNotEmpty)
+      'allowAlwaysLabel': allowAlwaysLabel,
+    if (rejectOptionId != null && rejectOptionId!.isNotEmpty)
+      'rejectOptionId': rejectOptionId,
+    if (rejectLabel != null && rejectLabel!.isNotEmpty)
+      'rejectLabel': rejectLabel,
+  };
+}
+
+/// One-click permission response sent from the floating Quick-Prompt back to
+/// the main Polyglot process.
+@immutable
+final class QuickPromptPermissionDecision {
+  const QuickPromptPermissionDecision({
+    required this.sessionId,
+    required this.decision,
+    this.optionId,
+  });
+
+  factory QuickPromptPermissionDecision.fromJson(Map<Object?, Object?> json) =>
+      QuickPromptPermissionDecision(
+        sessionId: (json['sessionId'] as String?)?.trim() ?? '',
+        decision: (json['decision'] as String?)?.trim().toLowerCase() ?? 'reject',
+        optionId: (json['optionId'] as String?)?.trim(),
+      );
+
+  final String sessionId;
+  final String decision;
+  final String? optionId;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'sessionId': sessionId,
+    'decision': decision,
+    if (optionId != null && optionId!.isNotEmpty) 'optionId': optionId,
+  };
+}
+
 /// Complete immutable snapshot pushed from the main Polyglot isolate to the
 /// lightweight floating Quick-Prompt window isolate.
 @immutable
@@ -173,6 +260,7 @@ final class QuickPromptStatePayload {
     this.isBusy = false,
     this.hasPendingPermission = false,
     this.hasPendingQuestion = false,
+    this.pendingPermission,
     this.errorMessage,
   });
 
@@ -214,6 +302,11 @@ final class QuickPromptStatePayload {
       isBusy: json['isBusy'] == true,
       hasPendingPermission: json['hasPendingPermission'] == true,
       hasPendingQuestion: json['hasPendingQuestion'] == true,
+      pendingPermission: json['pendingPermission'] is Map<Object?, Object?>
+          ? QuickPromptPermissionDto.fromJson(
+              json['pendingPermission']! as Map<Object?, Object?>,
+            )
+          : null,
       errorMessage: json['errorMessage'] as String?,
     );
   }
@@ -244,6 +337,7 @@ final class QuickPromptStatePayload {
   final bool isBusy;
   final bool hasPendingPermission;
   final bool hasPendingQuestion;
+  final QuickPromptPermissionDto? pendingPermission;
   final String? errorMessage;
 
   bool get hasResponsePane =>
@@ -280,6 +374,8 @@ final class QuickPromptStatePayload {
     'isBusy': isBusy,
     'hasPendingPermission': hasPendingPermission,
     'hasPendingQuestion': hasPendingQuestion,
+    if (pendingPermission != null)
+      'pendingPermission': pendingPermission!.toJson(),
     'errorMessage': errorMessage,
   };
 
@@ -295,6 +391,7 @@ final class QuickPromptHostBridge {
     this.onDismissed,
     this.onSelectTarget,
     this.onSelectAgent,
+    this.onRespondPermission,
     MethodChannel? channel,
   }) : _channel = channel ?? const MethodChannel('polyglot/quick_prompt_host') {
     _channel.setMethodCallHandler(_handleIncoming);
@@ -306,6 +403,8 @@ final class QuickPromptHostBridge {
   final VoidCallback? onDismissed;
   final void Function(String? sessionId)? onSelectTarget;
   final void Function(String agentId)? onSelectAgent;
+  final void Function(QuickPromptPermissionDecision decision)?
+  onRespondPermission;
 
   Future<Object?> _handleIncoming(MethodCall call) async {
     switch (call.method) {
@@ -338,6 +437,14 @@ final class QuickPromptHostBridge {
           final agentId = args['agentId'] as String?;
           if (agentId != null && agentId.isNotEmpty) {
             onSelectAgent?.call(agentId);
+          }
+        }
+      case 'onRespondPermission':
+        final args = call.arguments;
+        if (args is Map<Object?, Object?>) {
+          final decision = QuickPromptPermissionDecision.fromJson(args);
+          if (decision.sessionId.isNotEmpty) {
+            onRespondPermission?.call(decision);
           }
         }
     }
@@ -540,6 +647,12 @@ final class QuickPromptPanelBridge {
       await _channel.invokeMethod<void>('selectAgent', <String, Object?>{
         'agentId': agentId,
       });
+    } catch (_) {}
+  }
+
+  Future<void> respondPermission(QuickPromptPermissionDecision decision) async {
+    try {
+      await _channel.invokeMethod<void>('respondPermission', decision.toJson());
     } catch (_) {}
   }
 

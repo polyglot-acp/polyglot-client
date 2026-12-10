@@ -66,6 +66,73 @@ final class PetActionEvent {
     }
     return List<String>.unmodifiable(out);
   }
+
+  String? get permissionOptionId {
+    final raw = payload['optionId'];
+    if (raw is String && raw.trim().isNotEmpty) return raw.trim();
+    return null;
+  }
+
+  String? get permissionDecision {
+    final raw = payload['decision'];
+    if (raw is String && raw.trim().isNotEmpty) return raw.trim().toLowerCase();
+    return null;
+  }
+}
+
+/// Emote descriptor advertised by the running pet pack over `{"type":"meta"}`.
+@immutable
+final class PetEmoteInfo {
+  const PetEmoteInfo({required this.id, required this.label});
+
+  factory PetEmoteInfo.fromJson(Map<Object?, Object?> json) => PetEmoteInfo(
+    id: (json['id'] as String?)?.trim() ?? '',
+    label: (json['label'] as String?)?.trim() ?? '',
+  );
+
+  final String id;
+  final String label;
+}
+
+/// Runtime capability metadata pushed by Godot on connect and after pack hot-swap.
+@immutable
+final class PetRuntimeMeta {
+  const PetRuntimeMeta({
+    required this.displayName,
+    this.packPath = '',
+    this.isSampleFox = false,
+    this.isVrm = false,
+    this.hasAudio = false,
+    this.emotes = const <PetEmoteInfo>[],
+  });
+
+  factory PetRuntimeMeta.fromJson(Map<String, Object?> json) {
+    final rawEmotes = json['emotes'];
+    final emotes = <PetEmoteInfo>[];
+    if (rawEmotes is List) {
+      for (final item in rawEmotes) {
+        if (item is Map) {
+          final info = PetEmoteInfo.fromJson(item);
+          if (info.id.isNotEmpty) emotes.add(info);
+        }
+      }
+    }
+    return PetRuntimeMeta(
+      displayName: (json['displayName'] as String?)?.trim() ?? 'Desktop Pet',
+      packPath: (json['packPath'] as String?)?.trim() ?? '',
+      isSampleFox: json['isSampleFox'] == true,
+      isVrm: json['isVrm'] == true,
+      hasAudio: json['hasAudio'] == true,
+      emotes: List<PetEmoteInfo>.unmodifiable(emotes),
+    );
+  }
+
+  final String displayName;
+  final String packPath;
+  final bool isSampleFox;
+  final bool isVrm;
+  final bool hasAudio;
+  final List<PetEmoteInfo> emotes;
 }
 
 /// Manages the optional Godot 3D pet child process and bidirectional localhost
@@ -104,8 +171,10 @@ final class PetRuntimeService extends ChangeNotifier {
   int? _ipcPort;
   bool _starting = false;
   bool _disposed = false;
+  bool _mainWindowFocused = true;
   String? _lastError;
   PetStatusPayload? _lastSentPayload;
+  PetRuntimeMeta? _runtimeMeta;
   final Map<String, AgentStateEvent> _latestEventBySession =
       <String, AgentStateEvent>{};
 
@@ -116,6 +185,13 @@ final class PetRuntimeService extends ChangeNotifier {
   int? get ipcPort => _ipcPort;
   String? get lastError => _lastError;
   PetStatusPayload? get latestPayload => _lastSentPayload;
+  PetRuntimeMeta? get runtimeMeta => _runtimeMeta;
+
+  void setMainWindowFocused(bool focused) {
+    if (_mainWindowFocused == focused) return;
+    _mainWindowFocused = focused;
+    pushCurrentStatus();
+  }
 
   String? get resolvedGodotPath =>
       discoverGodotExecutable(settingsService.settings.petGodotPath);
@@ -399,6 +475,15 @@ final class PetRuntimeService extends ChangeNotifier {
           '--pet-pos',
           '${settings.petWindowX},${settings.petWindowY}',
         ],
+        if ((settings.petScale - 1.0).abs() > 0.005) ...[
+          '--pet-scale',
+          settings.petScale.toStringAsFixed(2),
+        ],
+        if (!settings.petAlwaysOnTop) '--pet-no-topmost',
+        if (settings.petAudioEnabled) '--pet-audio',
+        '--pet-audio-volume',
+        settings.petAudioVolume.toStringAsFixed(2),
+        if (!settings.petAudioMuteWhenFocused) '--pet-audio-when-focused',
       ];
 
       final proc = await Process.start(godotExe, args);
@@ -521,6 +606,7 @@ final class PetRuntimeService extends ChangeNotifier {
     }
     _ipcPort = null;
     _lastSentPayload = null;
+    _runtimeMeta = null;
     if (!_disposed) {
       notifyListeners();
     }
@@ -575,6 +661,40 @@ final class PetRuntimeService extends ChangeNotifier {
     });
   }
 
+  /// Hot-swaps the active `.pet.zip` / folder / `.glb` / `.vrm` pack in-place
+  /// without restarting the Godot process.
+  bool hotSwapPack(String packPath) =>
+      sendConfigPatch(<String, Object?>{'pack': packPath.trim()});
+
+  /// Live-updates the floating companion scale factor (`0.70` – `1.40`).
+  bool setScale(double scale) =>
+      sendConfigPatch(<String, Object?>{'scale': scale.clamp(0.70, 1.40)});
+
+  /// Live-toggles whether the pet window floats always on top.
+  bool setAlwaysOnTop(bool alwaysOnTop) =>
+      sendConfigPatch(<String, Object?>{'always_on_top': alwaysOnTop});
+
+  /// Live-updates opt-in audio / chime settings or plays a preview chime.
+  bool setAudioConfig({
+    bool? enabled,
+    double? volume,
+    bool? muteWhenFocused,
+    bool testChime = false,
+  }) {
+    final audioPatch = <String, Object?>{};
+    if (enabled != null) audioPatch['enabled'] = enabled;
+    if (volume != null) audioPatch['volume'] = volume.clamp(0.0, 1.0);
+    if (muteWhenFocused != null) {
+      audioPatch['mute_when_focused'] = muteWhenFocused;
+    }
+    if (testChime) audioPatch['test_chime'] = true;
+    return sendConfigPatch(<String, Object?>{'audio': audioPatch});
+  }
+
+  /// Previews one of the active pack's advertised emotes on the live pet.
+  bool previewEmote(String emoteId) =>
+      sendConfigPatch(<String, Object?>{'preview_emote': emoteId.trim()});
+
   /// Recomputes multi-session status and pushes `{"type":"status_hud",...}` if
   /// changed (or if [force] is `true`).
   void pushCurrentStatus({bool force = false, DateTime? now}) {
@@ -593,6 +713,7 @@ final class PetRuntimeService extends ChangeNotifier {
       sleepAfter: sleepMinutes > 0
           ? Duration(minutes: sleepMinutes)
           : Duration.zero,
+      mainWindowFocused: _mainWindowFocused,
     );
 
     _doneExpiryTimer?.cancel();
@@ -623,6 +744,24 @@ final class PetRuntimeService extends ChangeNotifier {
         final state = _resolveControllerState(snap, busEvt);
         final updatedAt = busEvt?.timestamp ?? snap.updatedAt ?? now;
         final rawTitle = (snap.title ?? '').trim();
+        PetPermissionPreview? permPreview;
+        final pendingPerm = snap.pendingPermission;
+        if (pendingPerm != null) {
+          final req = pendingPerm.request;
+          final allow = req.primaryAllowOption;
+          final allowAlways = req.primaryAllowAlwaysOption;
+          final reject = req.primaryRejectOption;
+          permPreview = PetPermissionPreview(
+            title: (req.title ?? req.toolName ?? 'Permission required').trim(),
+            commandPreview: req.commandPreview,
+            allowOptionId: allow?.optionId,
+            allowLabel: allow?.name,
+            allowAlwaysOptionId: allowAlways?.optionId,
+            allowAlwaysLabel: allowAlways?.name,
+            rejectOptionId: reject?.optionId,
+            rejectLabel: reject?.name,
+          );
+        }
         out.add(
           PetSessionInput(
             sessionId: snap.id,
@@ -638,6 +777,7 @@ final class PetRuntimeService extends ChangeNotifier {
             needsApproval:
                 snap.pendingPermission != null || snap.pendingQuestion != null,
             workspacePath: snap.workspacePath,
+            permission: permPreview,
           ),
         );
       }
@@ -698,6 +838,13 @@ final class PetRuntimeService extends ChangeNotifier {
       final decoded = jsonDecode(trimmed);
       if (decoded is! Map) return;
       final map = decoded.map((k, v) => MapEntry(k.toString(), v));
+      if (map['type'] == 'meta') {
+        _runtimeMeta = PetRuntimeMeta.fromJson(map);
+        if (!_disposed) {
+          notifyListeners();
+        }
+        return;
+      }
       if (map['type'] == 'action') {
         final evt = PetActionEvent.fromJson(map);
         if (evt.action.isNotEmpty) {

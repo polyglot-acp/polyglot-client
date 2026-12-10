@@ -65,8 +65,14 @@ var _dot_rect: ColorRect
 var _title_lbl: Label
 var _count_lbl: Label
 var _summary_lbl: Label
+var _perm_row: HBoxContainer
+var _allow_btn: Button
+var _deny_btn: Button
 var _extra_box: VBoxContainer
 var _hovering: bool = false
+var _perm_sid: String = ""
+var _perm_allow_id: String = ""
+var _perm_reject_id: String = ""
 
 
 func _ready() -> void:
@@ -135,6 +141,53 @@ func _build_builtin_hud() -> void:
 	_summary_lbl.add_theme_font_size_override("font_size", 12)
 	_summary_lbl.add_theme_color_override("font_color", Color(0.95, 0.94, 0.97, 0.95))
 	_vbox.add_child(_summary_lbl)
+
+	_perm_row = HBoxContainer.new()
+	_perm_row.visible = false
+	_perm_row.add_theme_constant_override("separation", 6)
+	_vbox.add_child(_perm_row)
+
+	_allow_btn = Button.new()
+	_allow_btn.text = "Approve"
+	_allow_btn.focus_mode = Control.FOCUS_NONE
+	_allow_btn.add_theme_font_size_override("font_size", 11)
+	_allow_btn.add_theme_color_override("font_color", Color(0.98, 0.99, 1.0, 1.0))
+	var allow_sb := StyleBoxFlat.new()
+	allow_sb.bg_color = Color(0.08, 0.65, 0.45, 0.95)
+	allow_sb.set_corner_radius_all(6)
+	allow_sb.content_margin_left = 9
+	allow_sb.content_margin_right = 9
+	allow_sb.content_margin_top = 3
+	allow_sb.content_margin_bottom = 3
+	_allow_btn.add_theme_stylebox_override("normal", allow_sb)
+	var allow_hov := allow_sb.duplicate() as StyleBoxFlat
+	allow_hov.bg_color = Color(0.11, 0.74, 0.52, 1.0)
+	_allow_btn.add_theme_stylebox_override("hover", allow_hov)
+	_allow_btn.add_theme_stylebox_override("pressed", allow_sb)
+	_allow_btn.pressed.connect(_on_builtin_perm_decision.bind("allow"))
+	_perm_row.add_child(_allow_btn)
+
+	_deny_btn = Button.new()
+	_deny_btn.text = "Deny"
+	_deny_btn.focus_mode = Control.FOCUS_NONE
+	_deny_btn.add_theme_font_size_override("font_size", 11)
+	_deny_btn.add_theme_color_override("font_color", Color(1.0, 0.68, 0.72, 1.0))
+	var deny_sb := StyleBoxFlat.new()
+	deny_sb.bg_color = Color(0.85, 0.22, 0.32, 0.22)
+	deny_sb.border_color = Color(0.92, 0.30, 0.40, 0.55)
+	deny_sb.set_border_width_all(1)
+	deny_sb.set_corner_radius_all(6)
+	deny_sb.content_margin_left = 9
+	deny_sb.content_margin_right = 9
+	deny_sb.content_margin_top = 3
+	deny_sb.content_margin_bottom = 3
+	_deny_btn.add_theme_stylebox_override("normal", deny_sb)
+	var deny_hov := deny_sb.duplicate() as StyleBoxFlat
+	deny_hov.bg_color = Color(0.88, 0.24, 0.34, 0.36)
+	_deny_btn.add_theme_stylebox_override("hover", deny_hov)
+	_deny_btn.add_theme_stylebox_override("pressed", deny_sb)
+	_deny_btn.pressed.connect(_on_builtin_perm_decision.bind("reject"))
+	_perm_row.add_child(_deny_btn)
 
 	_extra_box = VBoxContainer.new()
 	_extra_box.visible = false
@@ -223,6 +276,11 @@ func apply_status_update(payload: Dictionary) -> void:
 		_custom_node.call("on_status_update", _last_payload.duplicate(true))
 		return
 	_refresh_builtin_view()
+
+
+func notify_drop_received(file_count: int) -> void:
+	if _custom_node != null and _custom_node.has_method("on_drop_received"):
+		_custom_node.call("on_drop_received", file_count)
 
 
 func get_interactive_rects() -> Array:
@@ -422,6 +480,24 @@ func _refresh_builtin_view() -> void:
 	else:
 		_panel_style.border_color = Color(0.85, 0.72, 0.44, 0.48)
 
+	# Optional one-click hover approval buttons when primary session awaits permission
+	_perm_sid = String(primary.get("sessionId", ""))
+	_perm_allow_id = ""
+	_perm_reject_id = ""
+	var perm_v: Variant = primary.get("permission", null)
+	if state_str == "needs_permission" and perm_v is Dictionary:
+		var pd: Dictionary = perm_v as Dictionary
+		_perm_allow_id = String(pd.get("allowOptionId", ""))
+		_perm_reject_id = String(pd.get("rejectOptionId", ""))
+		var allow_lbl: String = String(pd.get("allowLabel", "")).strip_edges()
+		var reject_lbl: String = String(pd.get("rejectLabel", "")).strip_edges()
+		_allow_btn.text = allow_lbl if allow_lbl != "" else "Approve"
+		_deny_btn.text = reject_lbl if reject_lbl != "" else "Deny"
+		_allow_btn.visible = _perm_allow_id != ""
+		_deny_btn.visible = true
+	var has_perm_actions: bool = (state_str == "needs_permission" and perm_v is Dictionary and _perm_sid != "")
+	_perm_row.visible = _hovering and has_perm_actions
+
 	# Rebuild hover extra sessions rows
 	for ch in _extra_box.get_children():
 		ch.queue_free()
@@ -462,8 +538,29 @@ func _refresh_builtin_view() -> void:
 
 func _on_panel_hover_changed(inside: bool) -> void:
 	_hovering = inside
+	if _perm_row != null:
+		var state_str: String = String(_last_payload.get("state", "")).to_lower()
+		var primary_v: Variant = _last_payload.get("primary", null)
+		var has_perm: bool = (
+			state_str == "needs_permission"
+			and primary_v is Dictionary
+			and (primary_v as Dictionary).get("permission", null) is Dictionary
+			and _perm_sid != ""
+		)
+		_perm_row.visible = _hovering and has_perm
 	if _extra_box != null:
 		_extra_box.visible = _hovering and _extra_box.get_child_count() > 0
+
+
+func _on_builtin_perm_decision(decision: String) -> void:
+	if _perm_sid == "":
+		return
+	var opt_id: String = _perm_allow_id if decision == "allow" else _perm_reject_id
+	action_requested.emit("permission_decision", {
+		"sessionId": _perm_sid,
+		"optionId": opt_id,
+		"decision": decision,
+	})
 
 
 func _on_panel_gui_input(event: InputEvent) -> void:

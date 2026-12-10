@@ -417,6 +417,9 @@ final class QuickPromptHostController {
     case "selectAgent":
       mainChannel?.invokeMethod("onSelectAgent", arguments: call.arguments)
       result(nil)
+    case "respondPermission":
+      mainChannel?.invokeMethod("onRespondPermission", arguments: call.arguments)
+      result(nil)
     default:
       result(FlutterMethodNotImplemented)
     }

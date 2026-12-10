@@ -62,6 +62,7 @@ final class QuickPromptIpcServer {
     this.onDismissed,
     this.onSelectTarget,
     this.onSelectAgent,
+    this.onRespondPermission,
     this.onClientDisconnected,
   }) : authToken = _generateAuthToken();
 
@@ -71,6 +72,8 @@ final class QuickPromptIpcServer {
   final VoidCallback? onDismissed;
   final void Function(String? sessionId)? onSelectTarget;
   final void Function(String agentId)? onSelectAgent;
+  final void Function(QuickPromptPermissionDecision decision)?
+  onRespondPermission;
   final VoidCallback? onClientDisconnected;
 
   ServerSocket? _server;
@@ -187,6 +190,14 @@ final class QuickPromptIpcServer {
         final agentId = message['agentId'] as String?;
         if (agentId != null && agentId.isNotEmpty) {
           onSelectAgent?.call(agentId);
+        }
+      case 'respondPermission':
+        final payload = message['payload'];
+        if (payload is Map<Object?, Object?>) {
+          final decision = QuickPromptPermissionDecision.fromJson(payload);
+          if (decision.sessionId.isNotEmpty) {
+            onRespondPermission?.call(decision);
+          }
         }
     }
   }
@@ -423,6 +434,10 @@ final class QuickPromptIpcClient {
   void sendSelectAgent(String agentId) =>
       _send(<String, Object?>{'type': 'selectAgent', 'agentId': agentId});
 
+  void sendRespondPermission(QuickPromptPermissionDecision decision) => _send(
+    <String, Object?>{'type': 'respondPermission', 'payload': decision.toJson()},
+  );
+
   Future<void> dispose() async {
     _closed = true;
     await _sub?.cancel();
@@ -443,6 +458,7 @@ final class QuickPromptProcessHost {
     this.onDismissed,
     this.onSelectTarget,
     this.onSelectAgent,
+    this.onRespondPermission,
     this.executablePath,
   });
 
@@ -452,6 +468,8 @@ final class QuickPromptProcessHost {
   final VoidCallback? onDismissed;
   final void Function(String? sessionId)? onSelectTarget;
   final void Function(String agentId)? onSelectAgent;
+  final void Function(QuickPromptPermissionDecision decision)?
+  onRespondPermission;
   final String? executablePath;
 
   QuickPromptIpcServer? _server;
@@ -498,6 +516,7 @@ final class QuickPromptProcessHost {
           onDismissed: onDismissed,
           onSelectTarget: onSelectTarget,
           onSelectAgent: onSelectAgent,
+          onRespondPermission: onRespondPermission,
           onClientDisconnected: () {
             onDismissed?.call();
           },

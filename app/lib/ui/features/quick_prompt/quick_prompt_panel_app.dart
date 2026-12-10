@@ -234,6 +234,16 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
     }
   }
 
+  Future<void> _sendRespondPermission(
+    QuickPromptPermissionDecision decision,
+  ) async {
+    if (_isChildIpcMode) {
+      _ipcClient?.sendRespondPermission(decision);
+    } else {
+      await _inProcessBridge?.respondPermission(decision);
+    }
+  }
+
   void _onInputChanged() {
     if (mounted) setState(() {});
   }
@@ -817,7 +827,13 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (_state.hasPendingPermission || _state.hasPendingQuestion) ...[
+          if (_state.hasPendingPermission && _state.pendingPermission != null) ...[
+            _FloatingPermissionCard(
+              permission: _state.pendingPermission!,
+              onDecision: (decision) => unawaited(_sendRespondPermission(decision)),
+              onOpenMain: () => _sendExpandToMain(_state.targetSessionId),
+            ),
+          ] else if (_state.hasPendingPermission || _state.hasPendingQuestion) ...[
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               margin: const EdgeInsets.only(bottom: 10),
@@ -901,6 +917,183 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
               ],
             ),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+final class _FloatingPermissionCard extends StatelessWidget {
+  const _FloatingPermissionCard({
+    required this.permission,
+    required this.onDecision,
+    required this.onOpenMain,
+  });
+
+  final QuickPromptPermissionDto permission;
+  final ValueChanged<QuickPromptPermissionDecision> onDecision;
+  final VoidCallback onOpenMain;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final l10n = context.l10n;
+    final title = permission.toolTitle.isNotEmpty
+        ? permission.toolTitle
+        : l10n.quickPromptApprovalNotice;
+    final cmd = permission.commandPreview?.trim() ?? '';
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      margin: const EdgeInsets.only(bottom: 10),
+      decoration: BoxDecoration(
+        color: colors.bgAccentSubtle,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: colors.accentPrimary.withValues(alpha: 0.42)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(PolyglotIcons.shield, size: 15, color: colors.accentPrimary),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    colors.textPrimary,
+                    size: 12.5,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (cmd.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              decoration: BoxDecoration(
+                color: colors.bgCanvas.withValues(alpha: 0.85),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: colors.borderSubtle.withValues(alpha: 0.65),
+                ),
+              ),
+              child: Text(
+                cmd,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.mono(colors.textSecondary, size: 11),
+              ),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              if (permission.allowOptionId != null &&
+                  permission.allowOptionId!.isNotEmpty)
+                PolyglotChip(
+                  backgroundColor: colors.accentPrimary,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  onTap: () => onDecision(
+                    QuickPromptPermissionDecision(
+                      sessionId: permission.sessionId,
+                      decision: 'allow',
+                      optionId: permission.allowOptionId,
+                    ),
+                  ),
+                  child: Text(
+                    (permission.allowLabel != null &&
+                            permission.allowLabel!.isNotEmpty)
+                        ? permission.allowLabel!
+                        : l10n.permissionAllowOnce,
+                    style: PolyglotTypography.uiLabel(
+                      colors.accentOnPrimary,
+                      size: 11.5,
+                      weight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              if (permission.allowAlwaysOptionId != null &&
+                  permission.allowAlwaysOptionId!.isNotEmpty)
+                PolyglotChip(
+                  backgroundColor: colors.bgElevated,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  onTap: () => onDecision(
+                    QuickPromptPermissionDecision(
+                      sessionId: permission.sessionId,
+                      decision: 'allow_always',
+                      optionId: permission.allowAlwaysOptionId,
+                    ),
+                  ),
+                  child: Text(
+                    (permission.allowAlwaysLabel != null &&
+                            permission.allowAlwaysLabel!.isNotEmpty)
+                        ? permission.allowAlwaysLabel!
+                        : l10n.permissionAllowAlways,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textPrimary,
+                      size: 11.5,
+                      weight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              PolyglotChip(
+                backgroundColor: colors.statusDanger.withValues(alpha: 0.14),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                onTap: () => onDecision(
+                  QuickPromptPermissionDecision(
+                    sessionId: permission.sessionId,
+                    decision: 'reject',
+                    optionId: permission.rejectOptionId,
+                  ),
+                ),
+                child: Text(
+                  (permission.rejectLabel != null &&
+                          permission.rejectLabel!.isNotEmpty)
+                      ? permission.rejectLabel!
+                      : l10n.permissionDeny,
+                  style: PolyglotTypography.uiLabel(
+                    colors.statusDanger,
+                    size: 11.5,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              PolyglotChip(
+                backgroundColor: colors.bgSubtle,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 9,
+                  vertical: 5,
+                ),
+                onTap: onOpenMain,
+                child: Text(
+                  l10n.quickPromptExpandMain,
+                  style: PolyglotTypography.uiLabel(
+                    colors.textSecondary,
+                    size: 11.5,
+                    weight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );

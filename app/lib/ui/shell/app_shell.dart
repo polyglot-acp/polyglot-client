@@ -296,6 +296,7 @@ final class _AppShellState extends State<AppShell> {
       onDismissed: _handleFloatingQuickPromptDismissed,
       onSelectTarget: _handleFloatingQuickPromptSelectTarget,
       onSelectAgent: _handleFloatingQuickPromptSelectAgent,
+      onRespondPermission: _handleQuickPromptPermissionDecision,
     );
     _quickPromptProcessHost = QuickPromptProcessHost(
       getMainWindowHandle: _quickPromptHostBridge.getMainWindowHandle,
@@ -304,6 +305,7 @@ final class _AppShellState extends State<AppShell> {
       onDismissed: _handleFloatingQuickPromptDismissed,
       onSelectTarget: _handleFloatingQuickPromptSelectTarget,
       onSelectAgent: _handleFloatingQuickPromptSelectAgent,
+      onRespondPermission: _handleQuickPromptPermissionDecision,
     );
     _quickPromptHotkey = QuickPromptHotkeyController(
       onTriggered: _toggleQuickPromptMode,
@@ -364,8 +366,66 @@ final class _AppShellState extends State<AppShell> {
             ),
           );
         }
+      case 'permission_decision':
+        final sid = event.sessionId;
+        if (sid != null && sid.isNotEmpty) {
+          _resolveSessionPermissionDecision(
+            sessionId: sid,
+            decision: event.permissionDecision ?? 'reject',
+            optionId: event.permissionOptionId,
+          );
+        }
       case 'open_main':
         _handleFloatingQuickPromptExpand(event.sessionId);
+    }
+  }
+
+  void _handleQuickPromptPermissionDecision(
+    QuickPromptPermissionDecision decision,
+  ) {
+    if (!mounted) return;
+    _resolveSessionPermissionDecision(
+      sessionId: decision.sessionId,
+      decision: decision.decision,
+      optionId: decision.optionId,
+    );
+    if (_floatingQuickPromptVisible) {
+      _pushFloatingQuickPromptStateNow();
+    }
+  }
+
+  void _resolveSessionPermissionDecision({
+    required String sessionId,
+    required String decision,
+    String? optionId,
+  }) {
+    final session = _findSessionById(sessionId);
+    final pending = session?.state.pendingPermission;
+    if (session == null || pending == null) return;
+    if (optionId != null && optionId.isNotEmpty) {
+      session.respondToPermission(PermissionSelected(optionId));
+      return;
+    }
+    switch (decision) {
+      case 'allow':
+        final opt = pending.request.primaryAllowOption;
+        if (opt != null) {
+          session.respondToPermission(PermissionSelected(opt.optionId));
+        }
+      case 'allow_always':
+        final opt =
+            pending.request.primaryAllowAlwaysOption ??
+            pending.request.primaryAllowOption;
+        if (opt != null) {
+          session.respondToPermission(PermissionSelected(opt.optionId));
+        }
+      default:
+        final rej = pending.request.primaryRejectOption;
+        if (rej != null) {
+          session.respondToPermission(PermissionSelected(rej.optionId));
+        } else {
+          session.respondToPermission(const PermissionCancelled());
+        }
     }
   }
 
@@ -546,12 +606,14 @@ final class _AppShellState extends State<AppShell> {
       } else {
         _isWindowFocused = true;
       }
+      widget.petRuntimeService?.setMainWindowFocused(true);
     } else if (event is WindowBlurredEvent) {
       if (_isWindowFocused && mounted) {
         setState(() => _isWindowFocused = false);
       } else {
         _isWindowFocused = false;
       }
+      widget.petRuntimeService?.setMainWindowFocused(false);
     }
   }
 
@@ -1066,6 +1128,26 @@ final class _AppShellState extends State<AppShell> {
             : 'en',
     };
 
+    QuickPromptPermissionDto? pendingPermissionDto;
+    final pendingPerm = state?.pendingPermission;
+    if (target != null && pendingPerm != null) {
+      final req = pendingPerm.request;
+      final allow = req.primaryAllowOption;
+      final allowAlways = req.primaryAllowAlwaysOption;
+      final reject = req.primaryRejectOption;
+      pendingPermissionDto = QuickPromptPermissionDto(
+        sessionId: target.state.id,
+        toolTitle: (req.title ?? req.toolName ?? '').trim(),
+        commandPreview: req.commandPreview,
+        allowOptionId: allow?.optionId,
+        allowLabel: allow?.name,
+        allowAlwaysOptionId: allowAlways?.optionId,
+        allowAlwaysLabel: allowAlways?.name,
+        rejectOptionId: reject?.optionId,
+        rejectLabel: reject?.name,
+      );
+    }
+
     return QuickPromptStatePayload(
       isDark: brightness == Brightness.dark,
       accentId: settings.accentColorId,
@@ -1091,8 +1173,9 @@ final class _AppShellState extends State<AppShell> {
           .toList(growable: false),
       latestAssistantMarkdown: latestMarkdown,
       isBusy: state?.isBusy ?? false,
-      hasPendingPermission: state?.pendingPermission != null,
+      hasPendingPermission: pendingPerm != null,
       hasPendingQuestion: state?.pendingQuestion != null,
+      pendingPermission: pendingPermissionDto,
       errorMessage: state?.error?.message,
     );
   }
@@ -2272,6 +2355,7 @@ final class _AppShellState extends State<AppShell> {
         browserService: widget.browserService,
         computerUseService: widget.computerUseService,
         petRuntimeService: widget.petRuntimeService,
+        droppedFilesStream: _dropBridge.droppedPaths,
         webChipYamlPluginManager: widget.webChipYamlPluginManager,
         quickPromptHealth: _quickPromptHealth,
         onOpenQuickPrompt: _toggleQuickPromptMode,

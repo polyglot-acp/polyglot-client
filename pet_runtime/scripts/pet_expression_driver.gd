@@ -150,27 +150,27 @@ func setup(model_root: Node3D, face_mats: Array[ShaderMaterial], skel: Skeleton3
 			else:
 				_blink_l_keys.append(k)
 				_blink_r_keys.append(k)
-		if ((k.contains("eye") or k.contains("eyelash")) and (k.contains("smile") or k.contains("happy") or k.contains("joy") or k.contains("laugh") or k.contains("wink"))) or k == "joy" or k == "fun":
+		if ((k.contains("eye") or k.contains("eyelash")) and (k.contains("smile") or k.contains("happy") or k.contains("joy") or k.contains("laugh") or k.contains("wink"))) or k == "joy" or k == "fun" or k == "happy" or k == "relaxed":
 			_happy_eye_keys.append(k)
-		if (k.contains("eye") or k.contains("eyelash")) and (k.contains("_up") or k.contains("wide") or k.contains("surprise")):
+		if ((k.contains("eye") or k.contains("eyelash")) and (k.contains("_up") or k.contains("wide") or k.contains("surprise"))) or k == "surprised":
 			_wide_eye_keys.append(k)
 		if (k.contains("eye") or k.contains("eyelash")) and (k.contains("squint") or k.contains("down")):
 			_squint_eye_keys.append(k)
-		if (k.contains("mouth") and (k.contains("smile") or k.contains("happy") or k.contains("grin"))) or k == "smile":
+		if (k.contains("mouth") and (k.contains("smile") or k.contains("happy") or k.contains("grin"))) or k == "smile" or k == "happy":
 			_smile_mouth_keys.append(k)
 		if k == "mouth_a" or k == "aa" or k == "a" or (k.contains("mouth") and k.contains("open")):
 			_open_a_keys.append(k)
-		if k == "mouth_o" or k == "oh" or k == "o" or k.contains("surprise") or k.contains("amaze"):
+		if k == "mouth_o" or k == "oh" or k == "ou" or k == "o" or k.contains("surprise") or k.contains("amaze"):
 			_open_o_keys.append(k)
 		if k == "mouth_i" or k == "ih" or k == "ee":
 			_open_i_keys.append(k)
-		if k == "mouth_sad" or k.contains("frown") or k.contains("pout") or k == "mouth_anger":
+		if k == "mouth_sad" or k == "sad" or k == "sorrow" or k.contains("frown") or k.contains("pout") or k == "mouth_anger":
 			_sad_mouth_keys.append(k)
-		if k.contains("brow") and (k.contains("happy") or k.contains("up") or k.contains("fun")):
+		if (k.contains("brow") and (k.contains("happy") or k.contains("up") or k.contains("fun"))) or k == "fun":
 			_happy_brow_keys.append(k)
-		if k.contains("brow") and (k.contains("sad") or k.contains("shy") or k.contains("worry") or k.contains("sorrow")):
+		if (k.contains("brow") and (k.contains("sad") or k.contains("shy") or k.contains("worry") or k.contains("sorrow"))) or k == "sorrow" or k == "sad":
 			_sad_brow_keys.append(k)
-		if k.contains("brow") and (k.contains("anger") or k.contains("angry") or k.contains("frown")):
+		if (k.contains("brow") and (k.contains("anger") or k.contains("angry") or k.contains("frown"))) or k == "angry":
 			_anger_brow_keys.append(k)
 
 	if _blink_l_keys.is_empty() and _blink_r_keys.is_empty():

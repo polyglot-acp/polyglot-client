@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
@@ -13,23 +14,80 @@ import '../../design/polyglot_theme.dart';
 import 'settings_primitives.dart';
 
 /// Settings tab for Polyglot's Godot 4.7+ 3D Desktop Pet companion (`M5`):
-/// live runtime control, `.pet.zip` / `.glb` pack selection, performance
-/// preset, Status HUD anchor, auto-sleep rhythm, saved window position reset,
-/// and optional runtime path overrides.
+/// live runtime control, drag-and-drop `.pet.zip` / `.glb` / `.vrm` pack
+/// switcher with recent pack cards, live emote preview, scale & always-on-top,
+/// Status HUD anchor, auto-sleep rhythm, opt-in notification audio, and
+/// collapsible runtime path overrides.
 final class DesktopPetSettingsTab extends StatefulWidget {
   const DesktopPetSettingsTab({
     super.key,
     required this.settingsService,
     required this.petRuntimeService,
+    this.droppedFilesStream,
   });
 
   final SettingsService settingsService;
   final PetRuntimeService petRuntimeService;
 
+  /// Optional OS drag-and-drop stream forwarded from [AppShell] so users can
+  /// drop `.pet.zip` / `.glb` / `.vrm` / pack folders to switch live.
+  final Stream<List<String>>? droppedFilesStream;
+
   static String godotInstallCommand({bool? isMacOS}) =>
       (isMacOS ?? Platform.isMacOS)
       ? 'brew install --cask godot'
       : 'winget install --id GodotEngine.GodotEngine -e --accept-source-agreements --accept-package-agreements';
+
+  /// Returns `true` when [rawPath] is a supported pet pack bundle, model file,
+  /// or unpacked directory containing `pet.json` / model files.
+  static bool isSupportedPetPackPath(String rawPath) {
+    final clean = rawPath.trim();
+    if (clean.isEmpty) return false;
+    final low = clean.toLowerCase();
+    if (low.endsWith('.pet.zip') ||
+        low.endsWith('.zip') ||
+        low.endsWith('.glb') ||
+        low.endsWith('.gltf') ||
+        low.endsWith('.vrm')) {
+      return File(clean).existsSync();
+    }
+    final dir = Directory(clean);
+    if (!dir.existsSync()) return false;
+    return File(p.join(clean, 'pet.json')).existsSync() ||
+        File(p.join(clean, 'model.glb')).existsSync() ||
+        File(p.join(clean, 'character.glb')).existsSync() ||
+        File(p.join(clean, 'model.vrm')).existsSync();
+  }
+
+  /// Friendly display label for a pack path (reading `pet.json["name"]` for
+  /// unpacked folders without blocking on zip extraction).
+  static String describePackName(String rawPath) {
+    final clean = rawPath.trim();
+    if (clean.isEmpty) return '';
+    final manifestFile = File(p.join(clean, 'pet.json'));
+    if (manifestFile.existsSync()) {
+      try {
+        final decoded = jsonDecode(manifestFile.readAsStringSync());
+        if (decoded is Map) {
+          final name = (decoded['name'] as String?)?.trim() ?? '';
+          if (name.isNotEmpty) return name;
+        }
+      } catch (_) {}
+    }
+    var base = p.basename(clean);
+    if (base.toLowerCase().endsWith('.pet.zip')) {
+      base = base.substring(0, base.length - '.pet.zip'.length);
+    }
+    return base;
+  }
+
+  static String describePackFormat(String rawPath) {
+    final low = rawPath.trim().toLowerCase();
+    if (low.endsWith('.vrm')) return 'VRM';
+    if (low.endsWith('.glb') || low.endsWith('.gltf')) return 'GLB';
+    if (low.endsWith('.zip')) return 'ZIP';
+    return 'PACK';
+  }
 
   @override
   State<DesktopPetSettingsTab> createState() => _DesktopPetSettingsTabState();
@@ -43,6 +101,7 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
   late final FocusNode _runtimeFocusNode;
   late final FocusNode _hudScriptFocusNode;
   late Listenable _mergedListenable;
+  StreamSubscription<List<String>>? _dropSub;
 
   bool _advancedExpanded = false;
   String? _notice;
@@ -62,8 +121,7 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
       widget.settingsService,
       widget.petRuntimeService,
     ]);
-    // Auto-expand runtime paths when Godot or pet_runtime/ is not auto-detected
-    // so users immediately see how to install or point to it.
+    _dropSub = widget.droppedFilesStream?.listen(_handleDroppedPaths);
     _advancedExpanded =
         widget.petRuntimeService.resolvedGodotPath == null ||
         widget.petRuntimeService.resolvedRuntimeDir == null;
@@ -79,10 +137,15 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
         widget.petRuntimeService,
       ]);
     }
+    if (oldWidget.droppedFilesStream != widget.droppedFilesStream) {
+      unawaited(_dropSub?.cancel());
+      _dropSub = widget.droppedFilesStream?.listen(_handleDroppedPaths);
+    }
   }
 
   @override
   void dispose() {
+    unawaited(_dropSub?.cancel());
     _godotFocusNode
       ..removeListener(_onGodotFocusChanged)
       ..dispose();
@@ -96,6 +159,16 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
     _runtimePathController.dispose();
     _hudScriptController.dispose();
     super.dispose();
+  }
+
+  void _handleDroppedPaths(List<String> paths) {
+    if (!mounted || paths.isEmpty) return;
+    for (final candidate in paths) {
+      if (DesktopPetSettingsTab.isSupportedPetPackPath(candidate)) {
+        unawaited(_applyPackPath(candidate));
+        return;
+      }
+    }
   }
 
   void _onGodotFocusChanged() {
@@ -208,13 +281,22 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
   Future<void> _applyPackPath(String path) async {
     final clean = path.trim();
     await widget.settingsService.setPetConfig(packPath: clean);
-    if (widget.petRuntimeService.isRunning) {
+    if (clean.isNotEmpty) {
+      await widget.settingsService.recordRecentPetPack(clean);
+    }
+    var hotSwapped = false;
+    if (widget.petRuntimeService.isConnected) {
+      hotSwapped = widget.petRuntimeService.hotSwapPack(clean);
+    } else if (widget.petRuntimeService.isRunning) {
       await widget.petRuntimeService.restart();
     }
     if (!mounted) return;
+    final l10n = context.l10n;
     setState(() {
       _noticeTone = SettingsTone.success;
-      _notice = context.l10n.petNoticePackUpdated;
+      _notice = hotSwapped
+          ? l10n.petNoticeSwitchedLive
+          : l10n.petNoticePackUpdated;
     });
   }
 
@@ -227,13 +309,29 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
     }
   }
 
+  Future<void> _setScale(double scale) async {
+    await widget.settingsService.setPetConfig(scale: scale);
+    if (widget.petRuntimeService.isConnected) {
+      widget.petRuntimeService.setScale(scale);
+    }
+  }
+
+  Future<void> _setAlwaysOnTop(bool alwaysOnTop) async {
+    await widget.settingsService.setPetConfig(alwaysOnTop: alwaysOnTop);
+    if (widget.petRuntimeService.isConnected) {
+      widget.petRuntimeService.setAlwaysOnTop(alwaysOnTop);
+    }
+  }
+
   Future<void> _setHudAnchor(String anchor) async {
     await widget.settingsService.setPetConfig(hudAnchor: anchor);
     if (widget.petRuntimeService.isConnected) {
       if (anchor.isNotEmpty) {
         widget.petRuntimeService.setHudAnchor(anchor);
       } else {
-        await widget.petRuntimeService.restart();
+        widget.petRuntimeService.hotSwapPack(
+          widget.settingsService.settings.petPackPath,
+        );
       }
     }
   }
@@ -241,6 +339,27 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
   Future<void> _setSleepMinutes(int minutes) async {
     await widget.settingsService.setPetConfig(sleepMinutes: minutes);
     widget.petRuntimeService.pushCurrentStatus();
+  }
+
+  Future<void> _setAudioEnabled(bool enabled) async {
+    await widget.settingsService.setPetConfig(audioEnabled: enabled);
+    if (widget.petRuntimeService.isConnected) {
+      widget.petRuntimeService.setAudioConfig(enabled: enabled);
+    }
+  }
+
+  Future<void> _setAudioMuteFocused(bool mute) async {
+    await widget.settingsService.setPetConfig(audioMuteWhenFocused: mute);
+    if (widget.petRuntimeService.isConnected) {
+      widget.petRuntimeService.setAudioConfig(muteWhenFocused: mute);
+    }
+  }
+
+  Future<void> _setAudioVolume(double volume) async {
+    await widget.settingsService.setPetConfig(audioVolume: volume);
+    if (widget.petRuntimeService.isConnected) {
+      widget.petRuntimeService.setAudioConfig(volume: volume);
+    }
   }
 
   Future<void> _saveGodotPath(String raw) async {
@@ -320,6 +439,34 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
     }
   }
 
+  static double _nearestScalePreset(double value) {
+    const presets = <double>[0.8, 1.0, 1.15, 1.3];
+    var best = presets[1];
+    var bestDiff = (value - best).abs();
+    for (final cand in presets) {
+      final d = (value - cand).abs();
+      if (d < bestDiff) {
+        best = cand;
+        bestDiff = d;
+      }
+    }
+    return best;
+  }
+
+  static double _nearestVolumePreset(double value) {
+    const presets = <double>[0.3, 0.6, 0.9];
+    var best = presets[1];
+    var bestDiff = (value - best).abs();
+    for (final cand in presets) {
+      final d = (value - cand).abs();
+      if (d < bestDiff) {
+        best = cand;
+        bestDiff = d;
+      }
+    }
+    return best;
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
@@ -330,6 +477,7 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
       builder: (context, _) {
         final settings = widget.settingsService.settings;
         final pet = widget.petRuntimeService;
+        final meta = pet.runtimeMeta;
         _syncControllers(settings);
 
         final resolvedGodot = pet.resolvedGodotPath;
@@ -346,10 +494,21 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
         final packPath = settings.petPackPath.trim();
         final packTitle = packPath.isEmpty
             ? l10n.petPackBuiltInName
-            : p.basename(packPath);
+            : (meta != null &&
+                      meta.packPath == packPath &&
+                      meta.displayName.isNotEmpty
+                  ? meta.displayName
+                  : DesktopPetSettingsTab.describePackName(packPath));
         final packSubtitle = packPath.isEmpty
             ? l10n.petPackBuiltInSub
             : packPath;
+
+        final libraryPacks = <String>[
+          if (packPath.isNotEmpty) packPath,
+          for (final recent in settings.petRecentPacks)
+            if (recent.trim().isNotEmpty && recent.trim() != packPath)
+              recent.trim(),
+        ];
 
         final sleepPreset = const [0, 5, 10, 15].contains(settings.petSleepMinutes)
             ? settings.petSleepMinutes
@@ -365,6 +524,7 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
         ];
 
         final activeError = pet.lastError;
+        final emotes = meta?.emotes ?? const <PetEmoteInfo>[];
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -472,7 +632,7 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
             ),
             const SizedBox(height: 14),
 
-            // 2. Character Pack
+            // 2. Character Pack Library, Drag-and-Drop & Emote Preview
             SettingsSectionCard(
               title: l10n.petCardPackTitle,
               description: l10n.petCardPackDesc,
@@ -534,6 +694,15 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
                             ],
                           ),
                         ),
+                        if (packPath.isNotEmpty) ...[
+                          const SizedBox(width: 8),
+                          SettingsStatusBadge(
+                            label: DesktopPetSettingsTab.describePackFormat(
+                              packPath,
+                            ),
+                            tone: SettingsTone.accent,
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -563,12 +732,90 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
                         ),
                     ],
                   ),
+                  if (libraryPacks.isNotEmpty) ...[
+                    const SettingsCardDivider(),
+                    Text(
+                      l10n.petLabelRecentPacks,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textSecondary,
+                        size: 11.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        SettingsFilterChip(
+                          label: l10n.petPackBuiltInName,
+                          selected: packPath.isEmpty,
+                          leading: Icon(
+                            Icons.pets_rounded,
+                            size: 12,
+                            color: packPath.isEmpty
+                                ? colors.accentPrimary
+                                : colors.textMuted,
+                          ),
+                          onTap: () => unawaited(_applyPackPath('')),
+                        ),
+                        for (final item in libraryPacks)
+                          SettingsFilterChip(
+                            label: DesktopPetSettingsTab.describePackName(item),
+                            tooltip: item,
+                            selected: packPath == item,
+                            onTap: () => unawaited(_applyPackPath(item)),
+                            onRemove: packPath == item
+                                ? null
+                                : () => unawaited(
+                                    widget.settingsService.removeRecentPetPack(
+                                      item,
+                                    ),
+                                  ),
+                          ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Text(
+                    l10n.petDropzoneHint,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textMuted,
+                      size: 11,
+                      weight: FontWeight.w400,
+                    ),
+                  ),
+                  if (pet.isConnected && emotes.isNotEmpty) ...[
+                    const SettingsCardDivider(),
+                    Text(
+                      l10n.petLabelEmotePreview,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textSecondary,
+                        size: 11.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final emote in emotes.take(18))
+                          SettingsFilterChip(
+                            label: emote.label.isNotEmpty
+                                ? emote.label
+                                : emote.id,
+                            onTap: () => pet.previewEmote(emote.id),
+                          ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),
             const SizedBox(height: 14),
 
-            // 3. Display & Rhythm
+            // 3. Display, Size & Rhythm
             SettingsSectionCard(
               title: l10n.petCardBehaviorTitle,
               description: l10n.petCardBehaviorDesc,
@@ -601,6 +848,38 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
                         onChanged: (v) => unawaited(_setPreset(v)),
                       ),
                     ],
+                  ),
+                  const SettingsCardDivider(),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          l10n.petLabelScale,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textPrimary,
+                            size: 12.5,
+                            weight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      SettingsSegmentedControl<double>(
+                        value: _nearestScalePreset(settings.petScale),
+                        items: const [
+                          (0.8, '80%'),
+                          (1.0, '100%'),
+                          (1.15, '115%'),
+                          (1.3, '130%'),
+                        ],
+                        onChanged: (v) => unawaited(_setScale(v)),
+                      ),
+                    ],
+                  ),
+                  const SettingsCardDivider(),
+                  SettingsToggleRow(
+                    title: l10n.petAlwaysOnTopTitle,
+                    subtitle: l10n.petAlwaysOnTopSubtitle,
+                    value: settings.petAlwaysOnTop,
+                    onChanged: (v) => unawaited(_setAlwaysOnTop(v)),
                   ),
                   const SettingsCardDivider(),
                   Text(
@@ -654,7 +933,78 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
             ),
             const SizedBox(height: 14),
 
-            // 4. Advanced Runtime Paths & Overrides (collapsible)
+            // 4. Optional Audio & Notification Chimes (Off by Default)
+            SettingsSectionCard(
+              title: l10n.petCardAudioTitle,
+              description: l10n.petCardAudioDesc,
+              trailing: pet.isConnected
+                  ? SettingsStatusBadge(
+                      label: (meta?.hasAudio == true)
+                          ? l10n.petBadgePackAudio
+                          : l10n.petBadgeSoftChime,
+                      tone: (meta?.hasAudio == true)
+                          ? SettingsTone.accent
+                          : SettingsTone.neutral,
+                    )
+                  : null,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SettingsToggleRow(
+                    title: l10n.petAudioEnableTitle,
+                    subtitle: l10n.petAudioEnableSubtitle,
+                    value: settings.petAudioEnabled,
+                    onChanged: (v) => unawaited(_setAudioEnabled(v)),
+                  ),
+                  if (settings.petAudioEnabled) ...[
+                    const SettingsCardDivider(),
+                    SettingsToggleRow(
+                      title: l10n.petAudioMuteFocusedTitle,
+                      subtitle: l10n.petAudioMuteFocusedSubtitle,
+                      value: settings.petAudioMuteWhenFocused,
+                      onChanged: (v) => unawaited(_setAudioMuteFocused(v)),
+                    ),
+                    const SettingsCardDivider(),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            l10n.petLabelAudioVolume,
+                            style: PolyglotTypography.uiLabel(
+                              colors.textPrimary,
+                              size: 12.5,
+                              weight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                        SettingsSegmentedControl<double>(
+                          value: _nearestVolumePreset(settings.petAudioVolume),
+                          items: const [
+                            (0.3, '30%'),
+                            (0.6, '60%'),
+                            (0.9, '90%'),
+                          ],
+                          onChanged: (v) => unawaited(_setAudioVolume(v)),
+                        ),
+                        if (pet.isConnected) ...[
+                          const SizedBox(width: 8),
+                          SettingsButton(
+                            label: l10n.petBtnTestChime,
+                            icon: Icons.volume_up_outlined,
+                            variant: SettingsButtonVariant.quiet,
+                            compact: true,
+                            onTap: () => pet.setAudioConfig(testChime: true),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+
+            // 5. Advanced Runtime Paths & Overrides (collapsible)
             SettingsSectionCard(
               title: l10n.petCardAdvancedTitle,
               description: l10n.petCardAdvancedDesc,

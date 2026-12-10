@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode cull_front, unshaded;
+render_mode cull_front, unshaded, shadows_disabled;
 
 // Resolution-aware, albedo-pigment-tinted inverted-hull anime outline.
 // Tinting from the surface albedo keeps pale hair/skin crisp & hand-drawn instead of muddy black.

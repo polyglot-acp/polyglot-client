@@ -1,9 +1,9 @@
 shader_type spatial;
-render_mode unshaded, blend_mix, depth_draw_never, cull_disabled, fog_disabled;
+render_mode unshaded, depth_draw_opaque, cull_disabled, fog_disabled, shadows_disabled;
 
 // Character-agnostic billboard sparkle particle shader for prop materialize/dissolve VFX.
-// Uses premultiplied-alpha-safe blend_mix with strict alpha floor discard so transparent
-// desktop windows (D3D12 DirectComposition & macOS Metal CAMetalLayer) never show halos.
+// Uses MSAA-smoothed alpha scissor in the opaque pass so Godot Forward Mobile writes
+// matched RGB + Alpha (zero RGB bleed into A=0 pixels on D3D12/Metal transparent windows).
 
 uniform sampler2D sprite_tex : source_color, hint_default_white, filter_linear_mipmap;
 uniform vec3 sprite_color : source_color = vec3(1.0, 0.70, 0.24);
@@ -54,6 +54,7 @@ void fragment() {
 	vec3 deep_gold = vec3(1.0, 0.54, 0.12);
 	vec3 col = mix(deep_gold, sprite_color, smoothstep(0.0, 0.55, halo));
 	col = mix(col, vec3(1.0, 0.96, 0.80), clamp(core * 0.90 + star * 0.45, 0.0, 1.0));
-	ALBEDO = col * min(hdr_intensity, 2.2);
-	ALPHA = clamp(mask, 0.08, 1.0);
+	ALBEDO = clamp(col * min(hdr_intensity, 1.15), vec3(0.0), vec3(1.0));
+	ALPHA = clamp(mask, 0.0, 1.0);
+	ALPHA_SCISSOR_THRESHOLD = 0.28;
 }

@@ -128,17 +128,21 @@ void light() {
 	float atten = ATTENUATION;
 
 	if (is_eye) {
+		// Keep anime irises luminous even if hair bangs cast directional shadows on High preset.
+		float eye_att = mix(0.88, 1.0, atten);
 		vec3 col = ALBEDO * (0.94 + 0.06 * max(ndl, 0.0)) * exposure_gain;
-		DIFFUSE_LIGHT += col * LIGHT_COLOR * atten;
+		DIFFUSE_LIGHT += col * LIGHT_COLOR * eye_att;
 	} else if (is_face) {
 		float wrap_ndl = ndl * 0.45 + 0.55;
-		float band = smoothstep(0.34, 0.56, wrap_ndl * atten);
+		float face_att = mix(0.76, 1.0, atten);
+		float band = smoothstep(0.34, 0.56, wrap_ndl * face_att);
 		vec3 lit_col = mix(ALBEDO * shadow_tint, ALBEDO, band);
 		DIFFUSE_LIGHT += lit_col * LIGHT_COLOR * exposure_gain;
 	} else if (is_hair) {
 		// Soft wrapped silk hair diffuse (warm multi-scatter, never hard metallic/plastic cel step!)
 		float wrap_h = clamp((ndl + 0.44) / 1.44, 0.0, 1.0);
-		float band_h = smoothstep(0.14, 0.84, wrap_h * atten);
+		float hair_att = mix(0.62, 1.0, atten);
+		float band_h = smoothstep(0.14, 0.84, wrap_h * hair_att);
 		vec3 hair_sh = mix(ALBEDO * mix(shadow_tint, vec3(0.84, 0.72, 0.79), 0.55), ALBEDO, band_h);
 		DIFFUSE_LIGHT += hair_sh * LIGHT_COLOR * exposure_gain;
 
@@ -176,8 +180,10 @@ void light() {
 			DIFFUSE_LIGHT += (r_col * spec_r * 0.42 + trt_col * spec_trt * 0.34) * LIGHT_COLOR * s_gain;
 		}
 	} else {
-		float band = smoothstep(shadow_threshold - shadow_softness, shadow_threshold + shadow_softness, ndl * atten);
-		float td = (ndl * atten - shadow_threshold) / max(shadow_softness * 1.4, 0.06);
+		float body_att = mix(0.45, 1.0, atten);
+		float lit_term = ndl * body_att;
+		float band = smoothstep(shadow_threshold - shadow_softness, shadow_threshold + shadow_softness, lit_term);
+		float td = (lit_term - shadow_threshold) / max(shadow_softness * 1.4, 0.06);
 		float term_glow = exp(-(td * td));
 		vec3 lit_col = mix(ALBEDO * shadow_tint, ALBEDO, band);
 		lit_col *= mix(vec3(1.0), sss_border_tint, term_glow * 0.35);
