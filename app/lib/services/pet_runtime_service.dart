@@ -212,8 +212,9 @@ final class PetRuntimeService extends ChangeNotifier {
     @visibleForTesting String? pathEnvOverride,
   ]) {
     final trimmed = configuredPath.trim();
-    if (trimmed.isNotEmpty && File(trimmed).existsSync()) {
-      return trimmed;
+    final configuredResolved = _resolveConfiguredGodotPath(trimmed);
+    if (configuredResolved != null) {
+      return configuredResolved;
     }
 
     final isWin = isWindowsOverride ?? Platform.isWindows;
@@ -297,6 +298,34 @@ final class PetRuntimeService extends ChangeNotifier {
       for (final name in exeNames) {
         final full = p.join(dir.trim(), name);
         if (File(full).existsSync()) return full;
+      }
+    }
+    return null;
+  }
+
+  static String? _resolveConfiguredGodotPath(String trimmed) {
+    if (trimmed.isEmpty) return null;
+    if (File(trimmed).existsSync()) return trimmed;
+    // On macOS, NSOpenPanel returns `.app` bundle directories (e.g.
+    // `/Applications/Godot.app`); resolve the Mach-O binary inside Contents/MacOS.
+    if (Directory(trimmed).existsSync()) {
+      final macOsDir = Directory(p.join(trimmed, 'Contents', 'MacOS'));
+      if (macOsDir.existsSync()) {
+        final primary = File(p.join(macOsDir.path, 'Godot'));
+        if (primary.existsSync()) return primary.path;
+        try {
+          final files = macOsDir
+              .listSync(followLinks: false)
+              .whereType<File>()
+              .toList();
+          files.sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
+          for (final f in files) {
+            if (p.basename(f.path).toLowerCase().contains('godot')) {
+              return f.path;
+            }
+          }
+          if (files.isNotEmpty) return files.first.path;
+        } catch (_) {}
       }
     }
     return null;
