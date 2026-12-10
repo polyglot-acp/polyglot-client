@@ -67,12 +67,18 @@ var _count_lbl: Label
 var _summary_lbl: Label
 var _perm_row: HBoxContainer
 var _allow_btn: Button
+var _allow_sb: StyleBoxFlat
+var _allow_hov_sb: StyleBoxFlat
 var _deny_btn: Button
+var _deny_sb: StyleBoxFlat
+var _deny_hov_sb: StyleBoxFlat
 var _extra_box: VBoxContainer
 var _hovering: bool = false
 var _perm_sid: String = ""
 var _perm_allow_id: String = ""
 var _perm_reject_id: String = ""
+var _ui_scale: float = 1.0
+var _applied_dpi_key: int = -1
 
 
 func _ready() -> void:
@@ -152,18 +158,18 @@ func _build_builtin_hud() -> void:
 	_allow_btn.focus_mode = Control.FOCUS_NONE
 	_allow_btn.add_theme_font_size_override("font_size", 11)
 	_allow_btn.add_theme_color_override("font_color", Color(0.98, 0.99, 1.0, 1.0))
-	var allow_sb := StyleBoxFlat.new()
-	allow_sb.bg_color = Color(0.08, 0.65, 0.45, 0.95)
-	allow_sb.set_corner_radius_all(6)
-	allow_sb.content_margin_left = 9
-	allow_sb.content_margin_right = 9
-	allow_sb.content_margin_top = 3
-	allow_sb.content_margin_bottom = 3
-	_allow_btn.add_theme_stylebox_override("normal", allow_sb)
-	var allow_hov := allow_sb.duplicate() as StyleBoxFlat
-	allow_hov.bg_color = Color(0.11, 0.74, 0.52, 1.0)
-	_allow_btn.add_theme_stylebox_override("hover", allow_hov)
-	_allow_btn.add_theme_stylebox_override("pressed", allow_sb)
+	_allow_sb = StyleBoxFlat.new()
+	_allow_sb.bg_color = Color(0.08, 0.65, 0.45, 0.95)
+	_allow_sb.set_corner_radius_all(6)
+	_allow_sb.content_margin_left = 9
+	_allow_sb.content_margin_right = 9
+	_allow_sb.content_margin_top = 3
+	_allow_sb.content_margin_bottom = 3
+	_allow_btn.add_theme_stylebox_override("normal", _allow_sb)
+	_allow_hov_sb = _allow_sb.duplicate() as StyleBoxFlat
+	_allow_hov_sb.bg_color = Color(0.11, 0.74, 0.52, 1.0)
+	_allow_btn.add_theme_stylebox_override("hover", _allow_hov_sb)
+	_allow_btn.add_theme_stylebox_override("pressed", _allow_sb)
 	_allow_btn.pressed.connect(_on_builtin_perm_decision.bind("allow"))
 	_perm_row.add_child(_allow_btn)
 
@@ -172,20 +178,20 @@ func _build_builtin_hud() -> void:
 	_deny_btn.focus_mode = Control.FOCUS_NONE
 	_deny_btn.add_theme_font_size_override("font_size", 11)
 	_deny_btn.add_theme_color_override("font_color", Color(1.0, 0.68, 0.72, 1.0))
-	var deny_sb := StyleBoxFlat.new()
-	deny_sb.bg_color = Color(0.85, 0.22, 0.32, 0.22)
-	deny_sb.border_color = Color(0.92, 0.30, 0.40, 0.55)
-	deny_sb.set_border_width_all(1)
-	deny_sb.set_corner_radius_all(6)
-	deny_sb.content_margin_left = 9
-	deny_sb.content_margin_right = 9
-	deny_sb.content_margin_top = 3
-	deny_sb.content_margin_bottom = 3
-	_deny_btn.add_theme_stylebox_override("normal", deny_sb)
-	var deny_hov := deny_sb.duplicate() as StyleBoxFlat
-	deny_hov.bg_color = Color(0.88, 0.24, 0.34, 0.36)
-	_deny_btn.add_theme_stylebox_override("hover", deny_hov)
-	_deny_btn.add_theme_stylebox_override("pressed", deny_sb)
+	_deny_sb = StyleBoxFlat.new()
+	_deny_sb.bg_color = Color(0.85, 0.22, 0.32, 0.22)
+	_deny_sb.border_color = Color(0.92, 0.30, 0.40, 0.55)
+	_deny_sb.set_border_width_all(1)
+	_deny_sb.set_corner_radius_all(6)
+	_deny_sb.content_margin_left = 9
+	_deny_sb.content_margin_right = 9
+	_deny_sb.content_margin_top = 3
+	_deny_sb.content_margin_bottom = 3
+	_deny_btn.add_theme_stylebox_override("normal", _deny_sb)
+	_deny_hov_sb = _deny_sb.duplicate() as StyleBoxFlat
+	_deny_hov_sb.bg_color = Color(0.88, 0.24, 0.34, 0.36)
+	_deny_btn.add_theme_stylebox_override("hover", _deny_hov_sb)
+	_deny_btn.add_theme_stylebox_override("pressed", _deny_sb)
 	_deny_btn.pressed.connect(_on_builtin_perm_decision.bind("reject"))
 	_perm_row.add_child(_deny_btn)
 
@@ -498,6 +504,8 @@ func _refresh_builtin_view() -> void:
 	var has_perm_actions: bool = (state_str == "needs_permission" and perm_v is Dictionary and _perm_sid != "")
 	_perm_row.visible = _hovering and has_perm_actions
 
+	_sync_builtin_dpi_scale()
+
 	# Rebuild hover extra sessions rows
 	for ch in _extra_box.get_children():
 		ch.queue_free()
@@ -517,7 +525,7 @@ func _refresh_builtin_view() -> void:
 			btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 			btn.text = "• %s — %s" % [String(item.get("title", "Session")), String(item.get("summary", item.get("state", "")))]
 			btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-			btn.add_theme_font_size_override("font_size", 11)
+			btn.add_theme_font_size_override("font_size", int(round(11.0 * _ui_scale)))
 			btn.add_theme_color_override(
 				"font_color",
 				Color(0.24, 0.20, 0.28, 0.92) if is_light else Color(0.86, 0.88, 0.94, 0.92)
@@ -529,8 +537,8 @@ func _refresh_builtin_view() -> void:
 				break
 	_extra_box.visible = _hovering and extra_added > 0
 
-	var max_w: float = float(_hud_cfg.get("max_width", 232.0))
-	_panel.custom_minimum_size = Vector2(minf(max_w, 196.0), 0.0)
+	var max_w: float = float(_hud_cfg.get("max_width", 232.0)) * _ui_scale
+	_panel.custom_minimum_size = Vector2(minf(max_w, 196.0 * _ui_scale), 0.0)
 	_panel.size = Vector2(max_w, 0.0)
 	_panel.visible = true
 	_reposition_builtin_panel()
@@ -594,20 +602,76 @@ func _process(_delta: float) -> void:
 		_reposition_builtin_panel()
 
 
+func _sync_builtin_dpi_scale() -> void:
+	if _window == null or _panel == null:
+		return
+	var vp_sz: Vector2 = _window.get_visible_rect().size
+	if vp_sz.y <= 1.0:
+		return
+	_ui_scale = clampf(vp_sz.y / 580.0, 0.85, 2.80)
+	var key: int = int(round(_ui_scale * 100.0))
+	if key == _applied_dpi_key:
+		return
+	_applied_dpi_key = key
+
+	var s: float = _ui_scale
+	var border_px: int = maxi(1, int(round(1.0 * s)))
+	var rad_px: int = int(round(12.0 * s))
+	_panel_style.set_border_width_all(border_px)
+	_panel_style.set_corner_radius_all(rad_px)
+	_panel_style.content_margin_left = roundf(10.0 * s)
+	_panel_style.content_margin_right = roundf(10.0 * s)
+	_panel_style.content_margin_top = roundf(7.0 * s)
+	_panel_style.content_margin_bottom = roundf(7.0 * s)
+
+	_vbox.add_theme_constant_override("separation", int(round(3.0 * s)))
+	_primary_row.add_theme_constant_override("separation", int(round(6.0 * s)))
+	_perm_row.add_theme_constant_override("separation", int(round(6.0 * s)))
+	_extra_box.add_theme_constant_override("separation", int(round(2.0 * s)))
+
+	var dot_sz: float = roundf(7.0 * s)
+	_dot_rect.custom_minimum_size = Vector2(dot_sz, dot_sz)
+	var fs_sm: int = int(round(11.0 * s))
+	var fs_md: int = int(round(12.0 * s))
+	_title_lbl.add_theme_font_size_override("font_size", fs_sm)
+	_count_lbl.add_theme_font_size_override("font_size", fs_sm)
+	_summary_lbl.add_theme_font_size_override("font_size", fs_md)
+	_allow_btn.add_theme_font_size_override("font_size", fs_sm)
+	_deny_btn.add_theme_font_size_override("font_size", fs_sm)
+
+	var btn_rad: int = int(round(6.0 * s))
+	for sb in [_allow_sb, _allow_hov_sb, _deny_sb, _deny_hov_sb]:
+		if sb != null:
+			sb.set_corner_radius_all(btn_rad)
+			sb.content_margin_left = roundf(9.0 * s)
+			sb.content_margin_right = roundf(9.0 * s)
+			sb.content_margin_top = roundf(3.0 * s)
+			sb.content_margin_bottom = roundf(3.0 * s)
+	for sb in [_deny_sb, _deny_hov_sb]:
+		if sb != null:
+			sb.set_border_width_all(border_px)
+
+	for ch in _extra_box.get_children():
+		if ch is Button:
+			(ch as Button).add_theme_font_size_override("font_size", fs_sm)
+
+
 func _reposition_builtin_panel() -> void:
 	if _panel == null or _window == null:
 		return
 	var vp_sz: Vector2 = _window.get_visible_rect().size
 	if vp_sz.x <= 1.0 or vp_sz.y <= 1.0:
 		return
+	_sync_builtin_dpi_scale()
+	var s: float = _ui_scale
 	var p_sz: Vector2 = _panel.get_combined_minimum_size()
-	var max_w: float = float(_hud_cfg.get("max_width", 232.0))
-	var box_w: float = minf(maxf(p_sz.x, 168.0), max_w)
-	var box_h: float = maxf(p_sz.y, 44.0)
+	var max_w: float = float(_hud_cfg.get("max_width", 232.0)) * s
+	var box_w: float = minf(maxf(p_sz.x, 168.0 * s), max_w)
+	var box_h: float = maxf(p_sz.y, 44.0 * s)
 	_panel.size = Vector2(box_w, box_h)
 
 	var off_arr: Array = _hud_cfg.get("offset_px", [0.0, 0.0]) as Array
-	var off := Vector2(float(off_arr[0]), float(off_arr[1])) if off_arr.size() >= 2 else Vector2.ZERO
+	var off := Vector2(float(off_arr[0]), float(off_arr[1])) * s if off_arr.size() >= 2 else Vector2.ZERO
 	var anchor: String = get_anchor()
 
 	var screen_pt := Vector2(vp_sz.x * 0.5, vp_sz.y * 0.25)
@@ -623,14 +687,15 @@ func _reposition_builtin_panel() -> void:
 	var pos: Vector2
 	match anchor:
 		"head_right":
-			pos = Vector2(screen_pt.x + 36.0, screen_pt.y - box_h - 14.0) + off
+			pos = Vector2(screen_pt.x + 36.0 * s, screen_pt.y - box_h - 14.0 * s) + off
 		"shoulder_left":
-			pos = Vector2(screen_pt.x - box_w - 42.0, screen_pt.y - box_h * 0.35) + off
+			pos = Vector2(screen_pt.x - box_w - 42.0 * s, screen_pt.y - box_h * 0.35) + off
 		"bottom_center":
-			pos = Vector2((vp_sz.x - box_w) * 0.5, vp_sz.y - box_h - 12.0) + off
+			pos = Vector2((vp_sz.x - box_w) * 0.5, vp_sz.y - box_h - 12.0 * s) + off
 		_: # head_left
-			pos = Vector2(screen_pt.x - box_w - 32.0, screen_pt.y - box_h - 12.0) + off
+			pos = Vector2(screen_pt.x - box_w - 32.0 * s, screen_pt.y - box_h - 12.0 * s) + off
 
-	pos.x = clampf(pos.x, 8.0, maxf(8.0, vp_sz.x - box_w - 8.0))
-	pos.y = clampf(pos.y, 8.0, maxf(8.0, vp_sz.y - box_h - 8.0))
+	var pad: float = 8.0 * s
+	pos.x = clampf(pos.x, pad, maxf(pad, vp_sz.x - box_w - pad))
+	pos.y = clampf(pos.y, pad, maxf(pad, vp_sz.y - box_h - pad))
 	_panel.position = pos

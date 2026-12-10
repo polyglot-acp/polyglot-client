@@ -169,22 +169,33 @@ final class QuickPromptHostController {
       let ay = rect[1]
       let aw = rect[2]
       let ah = rect[3]
-      let primaryMaxY = NSScreen.screens.first?.frame.maxY
+      // Godot DisplayServer on macOS normalizes virtual desktop origin (0, 0) to
+      // the top-left of the union bounding box of ALL screens, whereas AppKit
+      // places (0, 0) at the bottom-left of the primary screen (left/upper displays
+      // have negative minX or higher maxY). Re-anchor via the screen union box so
+      // both single-monitor and multi-monitor layouts map 1:1.
+      let screens = NSScreen.screens
+      let unionMinX = screens.map { $0.frame.minX }.min() ?? 0
+      let unionMaxY = screens.map { $0.frame.maxY }.max()
         ?? NSScreen.main?.frame.maxY
         ?? 1080
-      let appKitTopY = primaryMaxY - ay
-      let appKitCenter = NSPoint(x: ax + aw * 0.5, y: primaryMaxY - (ay + ah * 0.5))
+      let appKitX = unionMinX + ax
+      let appKitTopY = unionMaxY - ay
+      let appKitCenter = NSPoint(
+        x: appKitX + aw * 0.5,
+        y: unionMaxY - (ay + ah * 0.5)
+      )
       let targetScreen =
-        NSScreen.screens.first(where: { NSPointInRect(appKitCenter, $0.frame) })
+        screens.first(where: { NSPointInRect(appKitCenter, $0.frame) })
         ?? NSScreen.main
-        ?? NSScreen.screens.first
+        ?? screens.first
       if let screen = targetScreen {
         let work = screen.visibleFrame
         let anchorH = min(work.height, max(height, 470))
         let margin: CGFloat = 16
         let gap: CGFloat = 12
-        let leftCandidate = ax - gap - width
-        let rightCandidate = ax + aw + gap
+        let leftCandidate = appKitX - gap - width
+        let rightCandidate = appKitX + aw + gap
         let x: CGFloat
         if leftCandidate >= work.minX + margin {
           x = leftCandidate

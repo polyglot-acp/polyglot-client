@@ -537,6 +537,27 @@ void main() {
       expect(discovered, guiExe.path);
     });
 
+    test('discoverGodotExecutable resolves macOS .app bundle directory to Contents/MacOS/Godot', () {
+      final tmpDir = Directory.systemTemp.createTempSync('polyglot_macapp_');
+      addTearDown(() {
+        if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+      });
+      final appBundle = Directory(p.join(tmpDir.path, 'Godot.app'));
+      final macOsDir = Directory(p.join(appBundle.path, 'Contents', 'MacOS'))
+        ..createSync(recursive: true);
+      final bin = File(p.join(macOsDir.path, 'Godot'))..writeAsStringSync('');
+
+      final resolved = PetRuntimeService.discoverGodotExecutable(
+        appBundle.path,
+        '',
+        tmpDir.path,
+        false,
+        true,
+        '',
+      );
+      expect(resolved, bin.path);
+    });
+
     test('AppSettings persists and reloads all pet runtime configuration fields', () async {
       final tmpDir = Directory.systemTemp.createTempSync('polyglot_pet_cfg_');
       addTearDown(() {
