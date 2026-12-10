@@ -16,12 +16,18 @@ signal agent_state_received(state_name: String, detail: String)
 signal status_hud_received(payload: Dictionary)
 signal config_patch_received(patch: Dictionary)
 signal client_connected
+signal host_disconnected
+
+const HOST_CONNECT_TIMEOUT_SEC := 12.0
 
 var _server: TCPServer
 var _clients: Array[StreamPeerTCP] = []
 var _buffers: Array[String] = []
 var _nodelay_applied: Array[bool] = []
 var _port: int = 0
+var _host_mode: bool = false
+var _host_ever_connected: bool = false
+var _host_connect_elapsed: float = 0.0
 
 
 func start_listening(port: int) -> bool:
@@ -52,6 +58,9 @@ func connect_to_host(port: int) -> bool:
 	_buffers.append("")
 	_nodelay_applied.append(false)
 	_port = port
+	_host_mode = true
+	_host_ever_connected = false
+	_host_connect_elapsed = 0.0
 	print("[PolyglotPet] IPC connecting to host 127.0.0.1:%d" % port)
 	return true
 
@@ -80,9 +89,12 @@ func stop_listening() -> void:
 		_server.stop()
 		_server = null
 	_port = 0
+	_host_mode = false
+	_host_ever_connected = false
+	_host_connect_elapsed = 0.0
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	if _server == null and _clients.is_empty():
 		return
 	if _server != null:
@@ -95,6 +107,7 @@ func _process(_delta: float) -> void:
 				_nodelay_applied.append(true)
 				client_connected.emit()
 
+	var host_dropped: bool = false
 	var i: int = _clients.size() - 1
 	while i >= 0:
 		var peer: StreamPeerTCP = _clients[i]
@@ -104,11 +117,15 @@ func _process(_delta: float) -> void:
 			_clients.remove_at(i)
 			_buffers.remove_at(i)
 			_nodelay_applied.remove_at(i)
+			if _host_mode:
+				host_dropped = true
 			i -= 1
 			continue
 		if st == StreamPeerTCP.STATUS_CONNECTED and not _nodelay_applied[i]:
 			peer.set_no_delay(true)
 			_nodelay_applied[i] = true
+			if _host_mode:
+				_host_ever_connected = true
 			client_connected.emit()
 		if st == StreamPeerTCP.STATUS_CONNECTED:
 			var avail: int = peer.get_available_bytes()
@@ -120,6 +137,16 @@ func _process(_delta: float) -> void:
 				for li in range(lines.size() - 1):
 					_dispatch_line(lines[li].strip_edges())
 		i -= 1
+
+	if host_dropped:
+		_host_mode = false
+		host_disconnected.emit()
+		return
+	if _host_mode and not _host_ever_connected:
+		_host_connect_elapsed += delta
+		if _host_connect_elapsed >= HOST_CONNECT_TIMEOUT_SEC:
+			stop_listening()
+			host_disconnected.emit()
 
 
 func _dispatch_line(line: String) -> void:

@@ -193,10 +193,30 @@ func _setup_subsystems() -> void:
 	_ipc.status_hud_received.connect(_on_status_hud_payload)
 	_ipc.config_patch_received.connect(_on_config_patch)
 	_ipc.client_connected.connect(_emit_meta)
+	_ipc.host_disconnected.connect(_on_host_disconnected)
 	if _cfg.host_ipc_port > 0:
 		_ipc.connect_to_host(_cfg.host_ipc_port)
 	elif _cfg.ipc_port > 0:
 		_ipc.start_listening(_cfg.ipc_port)
+
+	_apply_macos_accessory_policy()
+
+
+func _on_host_disconnected() -> void:
+	print("[PolyglotPet] Host disconnected; exiting.")
+	get_tree().quit()
+
+
+func _apply_macos_accessory_policy() -> void:
+	if OS.get_name() != "macOS" or Engine.is_editor_hint():
+		return
+	var ext_path := "res://extensions/macos_accessory/pet_macos_accessory.gdextension"
+	if not ResourceLoader.exists(ext_path) and not FileAccess.file_exists(ext_path):
+		return
+	if not GDExtensionManager.is_extension_loaded(ext_path):
+		var err := GDExtensionManager.load_extension(ext_path)
+		if err != OK:
+			push_warning("[PolyglotPet] macOS accessory extension load status=%d" % err)
 
 
 func _load_configured_pet() -> void:

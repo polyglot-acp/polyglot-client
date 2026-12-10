@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/semantics.dart';
@@ -88,6 +89,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late ThemeData _lightTheme;
   late ThemeData _darkTheme;
   SemanticsHandle? _computerUseSemanticsHandle;
+  AppLifecycleListener? _appLifecycleListener;
   StreamSubscription<AgentStateEvent>? _cuEventBusSub;
 
   void _syncWebChipRegistry() {
@@ -270,6 +272,14 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     if (attachRollingLogs && _settingsService.settings.petEnabled) {
       unawaited(_petRuntimeService.start());
     }
+    if (attachRollingLogs) {
+      _appLifecycleListener = AppLifecycleListener(
+        onExitRequested: () async {
+          await _petRuntimeService.stop();
+          return ui.AppExitResponse.exit;
+        },
+      );
+    }
     if (attachRollingLogs && _settingsService.settings.localApiEnabled) {
       unawaited(_localApiServer.ensureStarted());
     }
@@ -361,6 +371,8 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _webChipYamlPluginManager.dispose();
     _settingsService.removeListener(_syncProxyEnvironment);
     _webChipRegistry.dispose();
+    _appLifecycleListener?.dispose();
+    _appLifecycleListener = null;
     _petRuntimeService.dispose();
     unawaited(_sessionManager.closeAll());
     _sessionManager.dispose();

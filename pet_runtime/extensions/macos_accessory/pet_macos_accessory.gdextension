@@ -1,0 +1,8 @@
+[configuration]
+entry_symbol = "pet_macos_accessory_init"
+compatibility_minimum = "4.1"
+reloadable = false
+
+[libraries]
+macos.debug = "res://extensions/macos_accessory/bin/libpet_macos_accessory.macos.universal.dylib"
+macos.release = "res://extensions/macos_accessory/bin/libpet_macos_accessory.macos.universal.dylib"
