@@ -149,7 +149,7 @@ static func from_cmdline():
 			i += 2; continue
 		elif a == "--pet-scale" and next_val != "":
 			if next_val.is_valid_float():
-				cfg.scale_factor = clampf(float(next_val), 0.70, 1.40)
+				cfg.scale_factor = clampf(float(next_val), 0.10, 5.00)
 			i += 2; continue
 		elif a == "--pet-pos" and next_val != "":
 			var coords := next_val.split(",")

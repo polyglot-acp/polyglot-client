@@ -1045,7 +1045,7 @@ func _on_config_patch(patch: Dictionary) -> void:
 		_status_hud.apply_config_patch(patch["status_hud"] as Dictionary)
 		_sync_state_bubble_visibility()
 	if patch.has("scale") and _win_ctrl != null:
-		_cfg.scale_factor = clampf(float(patch["scale"]), 0.70, 1.40)
+		_cfg.scale_factor = clampf(float(patch["scale"]), 0.10, 5.00)
 		_win_ctrl.apply_scale_and_topmost()
 	if patch.has("always_on_top") and _win_ctrl != null:
 		_cfg.always_on_top = bool(patch["always_on_top"])

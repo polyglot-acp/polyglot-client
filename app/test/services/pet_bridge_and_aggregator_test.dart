@@ -603,6 +603,11 @@ void main() {
       expect(s2.settings.petWindowX, 1180);
       expect(s2.settings.petWindowY, 520);
       expect(s2.settings.petScale, 1.15);
+      // Verify manual scale values > 200% (up to 500%) persist cleanly
+      await s2.setPetConfig(scale: 2.5);
+      final s3 = SettingsService(store: JsonStore(filePath: path));
+      await s3.load();
+      expect(s3.settings.petScale, 2.5);
       expect(s2.settings.petAlwaysOnTop, isFalse);
       expect(s2.settings.petAudioEnabled, isTrue);
       expect(s2.settings.petAudioVolume, 0.75);

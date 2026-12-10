@@ -1021,7 +1021,9 @@ final class AppSettings {
           ? (json['petWindowY']! as num).round()
           : null,
       petScale: json['petScale'] is num
-          ? (json['petScale']! as num).toDouble().clamp(0.70, 1.40)
+          ? (json['petScale']! as num)
+                .toDouble()
+                .clamp(minPetScale, maxPetScale)
           : 1.0,
       petAlwaysOnTop: json['petAlwaysOnTop'] is bool
           ? json['petAlwaysOnTop']! as bool
@@ -1347,7 +1349,16 @@ final class AppSettings {
   /// Persisted logical/physical desktop Y coordinate for the floating pet window.
   final int? petWindowY;
 
-  /// Relative scale multiplier (`0.70` – `1.40`) for the floating pet window.
+  /// Safe minimum scale multiplier (`10%`) preventing 0x0 GPU swapchains.
+  static const double minPetScale = 0.10;
+
+  /// Default UI slider maximum scale multiplier (`200%`); manual input may exceed this.
+  static const double sliderMaxPetScale = 2.00;
+
+  /// Hard upper scale multiplier (`500%`) keeping HiDPI window textures within GPU limits.
+  static const double maxPetScale = 5.00;
+
+  /// Relative scale multiplier (`0.10` – `5.00`) for the floating pet window.
   final double petScale;
 
   /// Whether the floating desktop pet stays above normal application windows.
@@ -1690,7 +1701,7 @@ final class AppSettings {
     petSleepMinutes: (petSleepMinutes ?? this.petSleepMinutes).clamp(0, 120),
     petWindowX: clearPetWindowPosition ? null : (petWindowX ?? this.petWindowX),
     petWindowY: clearPetWindowPosition ? null : (petWindowY ?? this.petWindowY),
-    petScale: (petScale ?? this.petScale).clamp(0.70, 1.40),
+    petScale: (petScale ?? this.petScale).clamp(minPetScale, maxPetScale),
     petAlwaysOnTop: petAlwaysOnTop ?? this.petAlwaysOnTop,
     petAudioEnabled: petAudioEnabled ?? this.petAudioEnabled,
     petAudioVolume: (petAudioVolume ?? this.petAudioVolume).clamp(0.0, 1.0),
@@ -2451,7 +2462,7 @@ final class SettingsService extends ChangeNotifier {
       petWindowX: windowX,
       petWindowY: windowY,
       clearPetWindowPosition: clearWindowPosition,
-      petScale: scale?.clamp(0.70, 1.40),
+      petScale: scale?.clamp(AppSettings.minPetScale, AppSettings.maxPetScale),
       petAlwaysOnTop: alwaysOnTop,
       petAudioEnabled: audioEnabled,
       petAudioVolume: audioVolume?.clamp(0.0, 1.0),

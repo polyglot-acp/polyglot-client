@@ -695,9 +695,10 @@ final class PetRuntimeService extends ChangeNotifier {
   bool hotSwapPack(String packPath) =>
       sendConfigPatch(<String, Object?>{'pack': packPath.trim()});
 
-  /// Live-updates the floating companion scale factor (`0.70` – `1.40`).
-  bool setScale(double scale) =>
-      sendConfigPatch(<String, Object?>{'scale': scale.clamp(0.70, 1.40)});
+  /// Live-updates the floating companion scale factor (`0.10` – `5.00`).
+  bool setScale(double scale) => sendConfigPatch(<String, Object?>{
+    'scale': scale.clamp(AppSettings.minPetScale, AppSettings.maxPetScale),
+  });
 
   /// Live-toggles whether the pet window floats always on top.
   bool setAlwaysOnTop(bool alwaysOnTop) =>

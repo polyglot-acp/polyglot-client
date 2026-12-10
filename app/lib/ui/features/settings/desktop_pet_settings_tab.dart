@@ -97,12 +97,15 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
   late final TextEditingController _godotPathController;
   late final TextEditingController _runtimePathController;
   late final TextEditingController _hudScriptController;
+  late final TextEditingController _scaleController;
   late final FocusNode _godotFocusNode;
   late final FocusNode _runtimeFocusNode;
   late final FocusNode _hudScriptFocusNode;
+  late final FocusNode _scaleFocusNode;
   late Listenable _mergedListenable;
   StreamSubscription<List<String>>? _dropSub;
 
+  double? _draggingScale;
   bool _advancedExpanded = false;
   String? _notice;
   SettingsTone _noticeTone = SettingsTone.accent;
@@ -114,9 +117,13 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
     _godotPathController = TextEditingController(text: s.petGodotPath);
     _runtimePathController = TextEditingController(text: s.petRuntimePath);
     _hudScriptController = TextEditingController(text: s.petHudScriptPath);
+    _scaleController = TextEditingController(
+      text: _formatScalePercent(s.petScale),
+    );
     _godotFocusNode = FocusNode()..addListener(_onGodotFocusChanged);
     _runtimeFocusNode = FocusNode()..addListener(_onRuntimeFocusChanged);
     _hudScriptFocusNode = FocusNode()..addListener(_onHudScriptFocusChanged);
+    _scaleFocusNode = FocusNode()..addListener(_onScaleFocusChanged);
     _mergedListenable = Listenable.merge([
       widget.settingsService,
       widget.petRuntimeService,
@@ -155,9 +162,13 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
     _hudScriptFocusNode
       ..removeListener(_onHudScriptFocusChanged)
       ..dispose();
+    _scaleFocusNode
+      ..removeListener(_onScaleFocusChanged)
+      ..dispose();
     _godotPathController.dispose();
     _runtimePathController.dispose();
     _hudScriptController.dispose();
+    _scaleController.dispose();
     super.dispose();
   }
 
@@ -186,6 +197,12 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
   void _onHudScriptFocusChanged() {
     if (!_hudScriptFocusNode.hasFocus) {
       unawaited(_saveHudScriptPath(_hudScriptController.text));
+    }
+  }
+
+  void _onScaleFocusChanged() {
+    if (!_scaleFocusNode.hasFocus) {
+      _commitScaleText(_scaleController.text);
     }
   }
 
@@ -310,10 +327,61 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
   }
 
   Future<void> _setScale(double scale) async {
-    await widget.settingsService.setPetConfig(scale: scale);
+    final clamped = scale.clamp(
+      AppSettings.minPetScale,
+      AppSettings.maxPetScale,
+    );
+    await widget.settingsService.setPetConfig(scale: clamped);
     if (widget.petRuntimeService.isConnected) {
-      widget.petRuntimeService.setScale(scale);
+      widget.petRuntimeService.setScale(clamped);
     }
+  }
+
+  void _commitScaleText(String raw) {
+    final cleaned = raw.trim().replaceAll('%', '').trim();
+    final parsedPct = double.tryParse(cleaned);
+    if (parsedPct == null || !parsedPct.isFinite) {
+      final cur = widget.settingsService.settings.petScale;
+      _scaleController.text = _formatScalePercent(cur);
+      return;
+    }
+    final clamped = (parsedPct / 100.0).clamp(
+      AppSettings.minPetScale,
+      AppSettings.maxPetScale,
+    );
+    final formatted = _formatScalePercent(clamped);
+    if (_scaleController.text != formatted) {
+      _scaleController.text = formatted;
+    }
+    if ((clamped - widget.settingsService.settings.petScale).abs() > 0.0005) {
+      unawaited(_setScale(clamped));
+    }
+  }
+
+  void _handleScaleSliderChanged(double rawPercent) {
+    final clamped = (rawPercent / 100.0).clamp(
+      AppSettings.minPetScale,
+      AppSettings.sliderMaxPetScale,
+    );
+    final roundedPct = (clamped * 100.0).round();
+    final snapped = roundedPct / 100.0;
+    final prevPct = ((_draggingScale ?? widget.settingsService.settings.petScale) * 100.0).round();
+    setState(() => _draggingScale = snapped);
+    _scaleController.text = '$roundedPct';
+    if (roundedPct != prevPct && widget.petRuntimeService.isConnected) {
+      widget.petRuntimeService.setScale(snapped);
+    }
+  }
+
+  void _handleScaleSliderChangeEnd(double rawPercent) {
+    final clamped = (rawPercent / 100.0).clamp(
+      AppSettings.minPetScale,
+      AppSettings.sliderMaxPetScale,
+    );
+    final snapped = (clamped * 100.0).round() / 100.0;
+    setState(() => _draggingScale = null);
+    _scaleController.text = _formatScalePercent(snapped);
+    unawaited(_setScale(snapped));
   }
 
   Future<void> _setAlwaysOnTop(bool alwaysOnTop) async {
@@ -437,21 +505,16 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
         _hudScriptController.text != settings.petHudScriptPath) {
       _hudScriptController.text = settings.petHudScriptPath;
     }
+    final expectedScaleText = _formatScalePercent(settings.petScale);
+    if (!_scaleFocusNode.hasFocus &&
+        _draggingScale == null &&
+        _scaleController.text != expectedScaleText) {
+      _scaleController.text = expectedScaleText;
+    }
   }
 
-  static double _nearestScalePreset(double value) {
-    const presets = <double>[0.8, 1.0, 1.15, 1.3];
-    var best = presets[1];
-    var bestDiff = (value - best).abs();
-    for (final cand in presets) {
-      final d = (value - cand).abs();
-      if (d < bestDiff) {
-        best = cand;
-        bestDiff = d;
-      }
-    }
-    return best;
-  }
+  static String _formatScalePercent(double value) =>
+      '${(value * 100.0).round()}';
 
   static double _nearestVolumePreset(double value) {
     const presets = <double>[0.3, 0.6, 0.9];
@@ -852,25 +915,108 @@ final class _DesktopPetSettingsTabState extends State<DesktopPetSettingsTab> {
                   const SettingsCardDivider(),
                   Row(
                     children: [
+                      Text(
+                        l10n.petLabelScale,
+                        style: PolyglotTypography.uiLabel(
+                          colors.textPrimary,
+                          size: 12.5,
+                          weight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(width: 14),
                       Expanded(
-                        child: Text(
-                          l10n.petLabelScale,
-                          style: PolyglotTypography.uiLabel(
-                            colors.textPrimary,
-                            size: 12.5,
-                            weight: FontWeight.w500,
+                        child: SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                            trackHeight: 3,
+                            activeTrackColor: colors.accentPrimary,
+                            inactiveTrackColor: colors.borderSubtle.withValues(
+                              alpha: 0.7,
+                            ),
+                            thumbColor: colors.accentPrimary,
+                            overlayColor: colors.accentPrimary.withValues(
+                              alpha: 0.14,
+                            ),
+                            thumbShape: const RoundSliderThumbShape(
+                              enabledThumbRadius: 6.5,
+                            ),
+                            overlayShape: const RoundSliderOverlayShape(
+                              overlayRadius: 13,
+                            ),
+                            showValueIndicator: ShowValueIndicator.never,
+                          ),
+                          child: Slider(
+                            key: const Key('petScaleSlider'),
+                            value: ((_draggingScale ?? settings.petScale) * 100.0)
+                                .clamp(0.0, 200.0),
+                            min: 0.0,
+                            max: 200.0,
+                            divisions: 200,
+                            onChanged: _handleScaleSliderChanged,
+                            onChangeEnd: _handleScaleSliderChangeEnd,
                           ),
                         ),
                       ),
-                      SettingsSegmentedControl<double>(
-                        value: _nearestScalePreset(settings.petScale),
-                        items: const [
-                          (0.8, '80%'),
-                          (1.0, '100%'),
-                          (1.15, '115%'),
-                          (1.3, '130%'),
-                        ],
-                        onChanged: (v) => unawaited(_setScale(v)),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 72,
+                        height: 28,
+                        child: TextField(
+                          key: const Key('petScalePercentInput'),
+                          controller: _scaleController,
+                          focusNode: _scaleFocusNode,
+                          keyboardType: TextInputType.number,
+                          textAlign: TextAlign.right,
+                          inputFormatters: <TextInputFormatter>[
+                            FilteringTextInputFormatter.digitsOnly,
+                            LengthLimitingTextInputFormatter(3),
+                          ],
+                          style: PolyglotTypography.uiLabel(
+                            colors.textPrimary,
+                            size: 12,
+                            weight: FontWeight.w500,
+                          ).copyWith(
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 6,
+                            ),
+                            suffixText: '%',
+                            suffixStyle: PolyglotTypography.uiLabel(
+                              colors.textMuted,
+                              size: 11.5,
+                              weight: FontWeight.w500,
+                            ),
+                            filled: true,
+                            fillColor: colors.bgSubtle,
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(7),
+                              borderSide: BorderSide(
+                                color: colors.borderSubtle.withValues(
+                                  alpha: 0.7,
+                                ),
+                              ),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(7),
+                              borderSide: BorderSide(
+                                color: colors.borderSubtle.withValues(
+                                  alpha: 0.7,
+                                ),
+                              ),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(7),
+                              borderSide: BorderSide(
+                                color: colors.accentPrimary,
+                                width: 1.2,
+                              ),
+                            ),
+                          ),
+                          onSubmitted: _commitScaleText,
+                        ),
                       ),
                     ],
                   ),

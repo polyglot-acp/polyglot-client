@@ -124,12 +124,24 @@ void main() {
       await tester.pumpAndSettle();
       expect(settingsService.settings.petPreset, 'eco');
 
-      // Switch scale -> 115%
-      final scaleFinder = find.text('115%');
-      await tester.ensureVisible(scaleFinder);
-      await tester.tap(scaleFinder);
+      // Adjust scale via slider (0-200%) and manual >200% custom input (250%)
+      final scaleSliderFinder = find.byKey(const Key('petScaleSlider'));
+      await tester.ensureVisible(scaleSliderFinder);
+      final slider = tester.widget<Slider>(scaleSliderFinder);
+      expect(slider.min, 0.0);
+      expect(slider.max, 200.0);
+      slider.onChanged?.call(150.0);
+      slider.onChangeEnd?.call(150.0);
       await tester.pumpAndSettle();
-      expect(settingsService.settings.petScale, 1.15);
+      expect(settingsService.settings.petScale, 1.5);
+
+      final scaleInputFinder = find.byKey(const Key('petScalePercentInput'));
+      await tester.ensureVisible(scaleInputFinder);
+      await tester.enterText(scaleInputFinder, '250');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(settingsService.settings.petScale, 2.5);
+      expect(tester.widget<Slider>(scaleSliderFinder).value, 200.0);
 
       // Switch HUD anchor -> Head Right
       final anchorFinder = find.text('Head Right');
@@ -184,7 +196,8 @@ void main() {
           .toList(growable: false);
       expect(configMsgs.any((m) => m['preview_emote'] == 'Wave01'), isTrue);
       expect(configMsgs.any((m) => m['preset'] == 'eco'), isTrue);
-      expect(configMsgs.any((m) => m['scale'] == 1.15), isTrue);
+      expect(configMsgs.any((m) => m['scale'] == 1.5), isTrue);
+      expect(configMsgs.any((m) => m['scale'] == 2.5), isTrue);
       expect(
         configMsgs.any(
           (m) =>

@@ -147,11 +147,11 @@ func apply_window_settings(reset_to_default: bool = false) -> void:
 
 
 func _compute_physical_size() -> Vector2i:
-	var scale_mul: float = clampf(_cfg.scale_factor, 0.70, 1.40) if _cfg != null else 1.0
+	var scale_mul: float = clampf(_cfg.scale_factor, 0.10, 5.00) if _cfg != null else 1.0
 	var base_sz: Vector2i = _cfg.window_size if _cfg != null else Vector2i(560, 580)
 	return Vector2i(
-		int(round(float(base_sz.x) * scale_mul * _dpi_scale)),
-		int(round(float(base_sz.y) * scale_mul * _dpi_scale))
+		clampi(int(round(float(base_sz.x) * scale_mul * _dpi_scale)), 64, 8192),
+		clampi(int(round(float(base_sz.y) * scale_mul * _dpi_scale)), 64, 8192)
 	)
 
 
