@@ -1427,8 +1427,7 @@ final class SessionController extends ChangeNotifier {
             _state.availableCommands,
           );
           if (nativeCmd != null &&
-              nativeCmd.startsWith(r'$') &&
-              !parsedSlash.command.startsWith(r'$')) {
+              nativeCmd.toLowerCase() != parsedSlash.command.toLowerCase()) {
             wireText = args.isEmpty ? '/$nativeCmd' : '/$nativeCmd $args';
           }
         }

@@ -4918,6 +4918,52 @@ abstract class AppLocalizations {
   /// **'FEDERATED DISCOVERY SOURCES'**
   String get skillsHubSourcesHeading;
 
+  /// No description provided for @skillsHubNativeSyncHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'NATIVE AUTO-DISCOVERY SYNC'**
+  String get skillsHubNativeSyncHeading;
+
+  /// No description provided for @skillsHubNativeSyncTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync Hub skills to native provider directories'**
+  String get skillsHubNativeSyncTitle;
+
+  /// No description provided for @skillsHubNativeSyncDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Projects ~/.polyglot/skills into ~/.agents/skills and installed provider folders via symlinks (or managed copies) so agents auto-discover Hub skills natively without overwriting existing skills.'**
+  String get skillsHubNativeSyncDesc;
+
+  /// No description provided for @skillsHubSyncNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync now'**
+  String get skillsHubSyncNow;
+
+  /// No description provided for @skillsHubNoticeSynced.
+  ///
+  /// In en, this message translates to:
+  /// **'Synced {syncedCount} projection(s) across {dirCount} native director(y/ies).'**
+  String skillsHubNoticeSynced(int syncedCount, int dirCount);
+
+  /// No description provided for @skillsHubNoticeSyncedWithSkips.
+  ///
+  /// In en, this message translates to:
+  /// **'Synced {syncedCount} projection(s) across {dirCount} native director(y/ies) ({skippedCount} existing kept untouched).'**
+  String skillsHubNoticeSyncedWithSkips(
+    int syncedCount,
+    int dirCount,
+    int skippedCount,
+  );
+
+  /// No description provided for @skillsHubNoticeSyncRemoved.
+  ///
+  /// In en, this message translates to:
+  /// **'Disabled native sync and cleaned up {removedCount} Polyglot-managed projection(s).'**
+  String skillsHubNoticeSyncRemoved(int removedCount);
+
   /// No description provided for @skillsHubFilterHint.
   ///
   /// In en, this message translates to:

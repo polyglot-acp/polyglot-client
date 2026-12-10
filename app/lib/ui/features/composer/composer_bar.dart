@@ -1044,6 +1044,7 @@ final class _ComposerBarState extends State<ComposerBar> {
             currentProviderName: widget.agentName,
             advertisedCommands: widget.availableCommands,
             availableProfiles: widget.agentRegistry?.profiles ?? const [],
+            hubSkills: widget.hubSkills,
           )
         : null;
 

@@ -8,6 +8,7 @@ import '../../../services/skills_registry.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
+import 'settings_primitives.dart';
 
 /// Calm tonal `Settings -> Skills` tab managing Polyglot's centralized
 /// cross-provider Skills Hub (`~/.polyglot/skills`, `<workspace>/.agents/skills`,
@@ -37,6 +38,7 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
   final TextEditingController _bodyCtrl = TextEditingController();
 
   bool _creating = false;
+  bool _syncingNative = false;
   bool _workspaceScoped = false;
   String? _statusMessage;
   late Listenable _mergedListenable;
@@ -81,13 +83,98 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
 
   Future<void> _toggleSource(SkillSource source, bool enabled) async {
     await widget.settingsService.setSkillSourceEnabled(source.id, enabled);
+    final disabled = widget.settingsService.settings.disabledSkillSources
+        .toSet();
+    if (widget.settingsService.settings.syncHubSkillsToProviders) {
+      await widget.skillsRegistry.syncHubSkillsToNativeDirs(
+        disabledSourceIds: disabled,
+        refreshAfter: false,
+      );
+    }
     unawaited(
       widget.skillsRegistry.refresh(
         workspacePath: widget.workingDirectory,
-        disabledSourceIds: widget.settingsService.settings.disabledSkillSources
-            .toSet(),
+        disabledSourceIds: disabled,
+        force: true,
       ),
     );
+  }
+
+  Future<void> _toggleNativeSync(bool enabled) async {
+    if (_syncingNative) return;
+    setState(() {
+      _syncingNative = true;
+      _statusMessage = null;
+    });
+    try {
+      await widget.settingsService.setSyncHubSkillsToProviders(enabled);
+      if (enabled) {
+        final report = await widget.skillsRegistry.syncHubSkillsToNativeDirs(
+          disabledSourceIds: widget
+              .settingsService
+              .settings
+              .disabledSkillSources
+              .toSet(),
+        );
+        if (!mounted) return;
+        final l10n = context.l10n;
+        setState(() {
+          _statusMessage = report.skippedExistingCount > 0
+              ? l10n.skillsHubNoticeSyncedWithSkips(
+                  report.syncedCount,
+                  report.targetRoots.length,
+                  report.skippedExistingCount,
+                )
+              : l10n.skillsHubNoticeSynced(
+                  report.syncedCount,
+                  report.targetRoots.length,
+                );
+        });
+      } else {
+        final removed = await widget.skillsRegistry
+            .removeNativeSyncProjections();
+        if (!mounted) return;
+        setState(() {
+          _statusMessage = context.l10n.skillsHubNoticeSyncRemoved(removed);
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _syncingNative = false);
+      }
+    }
+  }
+
+  Future<void> _syncNow() async {
+    if (_syncingNative) return;
+    setState(() {
+      _syncingNative = true;
+      _statusMessage = null;
+    });
+    try {
+      final report = await widget.skillsRegistry.syncHubSkillsToNativeDirs(
+        disabledSourceIds: widget.settingsService.settings.disabledSkillSources
+            .toSet(),
+      );
+      if (!mounted) return;
+      final l10n = context.l10n;
+      setState(() {
+        _statusMessage = report.skippedExistingCount > 0
+            ? l10n.skillsHubNoticeSyncedWithSkips(
+                report.syncedCount,
+                report.targetRoots.length,
+                report.skippedExistingCount,
+              )
+            : l10n.skillsHubNoticeSynced(
+                report.syncedCount,
+                report.targetRoots.length,
+              );
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _syncingNative = false);
+      }
+    }
   }
 
   Future<void> _createSkill() async {
@@ -98,6 +185,7 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
       return;
     }
     try {
+      final settings = widget.settingsService.settings;
       final created = await widget.skillsRegistry.createSkill(
         rawSlug: slug,
         description: _descCtrl.text.trim().isNotEmpty
@@ -108,6 +196,8 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
             : l10n.skillsHubDefaultInstructions,
         workspaceScoped: _workspaceScoped,
         workspacePath: widget.workingDirectory,
+        syncToNativeProviders: settings.syncHubSkillsToProviders,
+        disabledSourceIds: settings.disabledSkillSources.toSet(),
       );
       if (!mounted) return;
       _slugCtrl.clear();
@@ -127,7 +217,12 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
   }
 
   Future<void> _promoteSkill(PolyglotSkill skill) async {
-    await widget.skillsRegistry.promoteToHub(skill);
+    final settings = widget.settingsService.settings;
+    await widget.skillsRegistry.promoteToHub(
+      skill,
+      syncToNativeProviders: settings.syncHubSkillsToProviders,
+      disabledSourceIds: settings.disabledSkillSources.toSet(),
+    );
     if (!mounted) return;
     setState(() {
       _statusMessage = context.l10n.skillsHubNoticePromoted(skill.slug);
@@ -372,6 +467,87 @@ final class _SkillsHubTabState extends State<SkillsHubTab> {
                           ),
                         ),
                     ],
+                  ),
+                ],
+              ),
+            ),
+
+            // Opt-in Native Auto-Discovery Sync card
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+              decoration: BoxDecoration(
+                color: colors.bgSubtle,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          l10n.skillsHubNativeSyncHeading,
+                          style: PolyglotTypography.mono(
+                            colors.textMuted,
+                            size: 9.5,
+                            weight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      if (widget
+                          .settingsService
+                          .settings
+                          .syncHubSkillsToProviders) ...[
+                        PolyglotChip(
+                          onTap: _syncingNative
+                              ? null
+                              : () => unawaited(_syncNow()),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          borderRadius: 6,
+                          backgroundColor: colors.bgElevated,
+                          child: Text(
+                            l10n.skillsHubSyncNow,
+                            style: PolyglotTypography.uiLabel(
+                              colors.textSecondary,
+                              size: 10.5,
+                              weight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      SettingsToggleSwitch(
+                        value: widget
+                            .settingsService
+                            .settings
+                            .syncHubSkillsToProviders,
+                        onChanged: _syncingNative
+                            ? null
+                            : (next) => unawaited(_toggleNativeSync(next)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    l10n.skillsHubNativeSyncTitle,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textPrimary,
+                      size: 12,
+                      weight: FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    l10n.skillsHubNativeSyncDesc,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textMuted,
+                      size: 11,
+                      weight: FontWeight.w400,
+                    ),
                   ),
                 ],
               ),

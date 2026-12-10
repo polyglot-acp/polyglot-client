@@ -621,6 +621,7 @@ final class AppSettings {
     this.externalEditorCustomCommand,
     this.showImageThumbnails = true,
     this.disabledSkillSources = const [],
+    this.syncHubSkillsToProviders = false,
     this.localePreference = LocalePreference.system,
     this.customShortcuts = const {},
     this.quickPromptEnabled = true,
@@ -895,6 +896,9 @@ final class AppSettings {
                 .where((s) => s.isNotEmpty)
                 .toList(growable: false)
           : const [],
+      syncHubSkillsToProviders: json['syncHubSkillsToProviders'] is bool
+          ? json['syncHubSkillsToProviders']! as bool
+          : false,
       localePreference: LocalePreference.fromWire(
         rawLocale is String ? rawLocale : null,
       ),
@@ -1261,6 +1265,11 @@ final class AppSettings {
   /// `grok`, `claude`, `agents`) explicitly disabled in `Settings -> Skills`.
   final List<String> disabledSkillSources;
 
+  /// Opt-in Stage 1 auto-discovery projection: mirrors `~/.polyglot/skills`
+  /// via symlinks (or managed copies) into `~/.agents/skills` and installed
+  /// native provider skill directories without overwriting user skills.
+  final bool syncHubSkillsToProviders;
+
   /// Display language preference (`system`, `en`, `zh-Hans`).
   final LocalePreference localePreference;
 
@@ -1577,6 +1586,7 @@ final class AppSettings {
     bool clearExternalEditorCustomCommand = false,
     bool? showImageThumbnails,
     List<String>? disabledSkillSources,
+    bool? syncHubSkillsToProviders,
     LocalePreference? localePreference,
     Map<String, ShortcutDescriptor?>? customShortcuts,
     bool? quickPromptEnabled,
@@ -1708,6 +1718,8 @@ final class AppSettings {
         : (externalEditorCustomCommand ?? this.externalEditorCustomCommand),
     showImageThumbnails: showImageThumbnails ?? this.showImageThumbnails,
     disabledSkillSources: disabledSkillSources ?? this.disabledSkillSources,
+    syncHubSkillsToProviders:
+        syncHubSkillsToProviders ?? this.syncHubSkillsToProviders,
     localePreference: localePreference ?? this.localePreference,
     customShortcuts: customShortcuts ?? this.customShortcuts,
     quickPromptEnabled: quickPromptEnabled ?? this.quickPromptEnabled,
@@ -1845,6 +1857,7 @@ final class AppSettings {
     'externalEditorCustomCommand': ?externalEditorCustomCommand,
     'showImageThumbnails': showImageThumbnails,
     'disabledSkillSources': disabledSkillSources,
+    'syncHubSkillsToProviders': syncHubSkillsToProviders,
     'localePreference': localePreference.wireValue,
     'customShortcuts': <String, Object?>{
       for (final MapEntry(:key, :value) in customShortcuts.entries)
@@ -2152,6 +2165,12 @@ final class SettingsService extends ChangeNotifier {
       disabledSkillSources: List<String>.unmodifiable(next.toList()..sort()),
     );
   });
+
+  /// Toggles opt-in projection of `~/.polyglot/skills` into `~/.agents/skills`
+  /// and installed native provider skill directories.
+  Future<void> setSyncHubSkillsToProviders(bool enabled) => update(
+    (current) => current.copyWith(syncHubSkillsToProviders: enabled),
+  );
 
   /// Updates the display language preference (`system`, `en`, `zh-Hans`).
   Future<void> setLocalePreference(LocalePreference preference) =>

@@ -351,9 +351,11 @@ abstract final class SlashCommandCatalog {
           (cmd.meta?['path']?.toString().toLowerCase().endsWith('skill.md') ??
               false);
       final colonIdx = norm.lastIndexOf(':');
-      final shortNorm = colonIdx >= 0 ? norm.substring(colonIdx + 1) : norm;
+      final shortNorm = (colonIdx >= 0 && colonIdx + 1 < norm.length)
+          ? norm.substring(colonIdx + 1)
+          : norm;
       final matchingHubSkill =
-          hubBySlug[norm] ?? (hasSkillMeta && colonIdx >= 0 ? hubBySlug[shortNorm] : null);
+          hubBySlug[norm] ?? (colonIdx >= 0 ? hubBySlug[shortNorm] : null);
       final looksLikeSkill =
           !isBuiltinWorkflow &&
           (isCodexDollarSkill ||
@@ -362,29 +364,46 @@ abstract final class SlashCommandCatalog {
               (norm.contains('-') && norm.length > 10));
 
       if (looksLikeSkill) {
-        if (seenSkillSlugs.add(norm)) {
+        final effectiveDisplayName =
+            (colonIdx >= 0 &&
+                    colonIdx + 1 < displayName.length &&
+                    (hasSkillMeta || matchingHubSkill != null))
+                ? displayName.substring(displayName.lastIndexOf(':') + 1)
+                : displayName;
+        final dedupeKey = effectiveDisplayName.toLowerCase();
+        if (seenSkillSlugs.add(dedupeKey)) {
+          seenSkillSlugs.add(norm);
           if (matchingHubSkill != null) {
             seenSkillSlugs.add(matchingHubSkill.slug.toLowerCase());
           }
+          final showSourceNote =
+              matchingHubSkill != null &&
+              !matchingHubSkill.source.isNativeToProvider(providerKind);
           skillEntries.add(
             SlashCommandEntry(
-              name: displayName,
+              name: effectiveDisplayName,
               section: SlashCommandSection.skills,
               origin: SlashCommandOrigin.skillNative,
               description: cmd.description.isNotEmpty
                   ? cmd.description
                   : (matchingHubSkill?.description ?? 'Provider skill'),
               argHint: GoalPromptFormat.slashCommandHint(
-                displayName,
-                advertisedHint: cmd.inputHint,
+                effectiveDisplayName,
+                advertisedHint: cmd.inputHint ?? matchingHubSkill?.argumentHint,
               ),
-              badgeLabel: matchingHubSkill != null ? 'Hub · Native' : 'Skill',
+              badgeLabel: matchingHubSkill != null
+                  ? matchingHubSkill.source.badgeLabel
+                  : 'Skill',
               skill: matchingHubSkill,
               advertisedCommand: cmd,
               footerHint:
                   'Runs /$rawName natively on $providerName'
-                  '${matchingHubSkill != null ? ' (${matchingHubSkill.source.label})' : ''}.',
-              keywords: matchingHubSkill?.tags ?? const [],
+                  '${showSourceNote ? ' (${matchingHubSkill.source.label})' : ''}.',
+              keywords: [
+                if (matchingHubSkill != null) matchingHubSkill.source.label,
+                if (colonIdx >= 0) rawName,
+                ...?matchingHubSkill?.tags,
+              ],
             ),
           );
         }
@@ -461,22 +480,29 @@ abstract final class SlashCommandCatalog {
       return a.name.compareTo(b.name);
     });
 
-    // 3. Add cross-provider Skills Hub entries not already natively advertised
-    // or claimed by a built-in workflow (these run via Polyglot's Compat Layer).
+    // 3. Add Skills Hub entries not already natively advertised or claimed by
+    // a built-in workflow. Skills whose source/mirror already belongs to
+    // `providerKind` remain native (e.g. cold hero state before ACP
+    // `available_commands_update`); genuinely cross-provider skills run via
+    // Polyglot's Compat Layer.
     for (final skill in hubSkills) {
       final norm = skill.slug.toLowerCase();
       if (seenWorkflows.contains(norm) || !seenSkillSlugs.add(norm)) continue;
+      final nativeToProvider = skill.isNativeToProvider(providerKind);
       skillEntries.add(
         SlashCommandEntry(
           name: skill.slug,
           section: SlashCommandSection.skills,
-          origin: SlashCommandOrigin.skillCompat,
+          origin: nativeToProvider
+              ? SlashCommandOrigin.skillNative
+              : SlashCommandOrigin.skillCompat,
           description: skill.description,
-          argHint: '<task>',
-          badgeLabel: 'Hub · Compat',
+          argHint: skill.argumentHint ?? '<task>',
+          badgeLabel: skill.source.badgeLabel,
           skill: skill,
-          footerHint:
-              'Injects ${skill.source.label} skill via Polyglot Compat Layer for $providerName.',
+          footerHint: nativeToProvider
+              ? 'Runs /${skill.slug} natively on $providerName.'
+              : 'Runs ${skill.source.label} skill on $providerName (cross-provider).',
           keywords: [skill.source.label, ...skill.tags],
         ),
       );
@@ -580,6 +606,7 @@ abstract final class SlashCommandCatalog {
     required String currentProviderName,
     required List<AvailableCommand> advertisedCommands,
     required List<AgentProfile> availableProfiles,
+    List<PolyglotSkill> hubSkills = const [],
   }) {
     final trimmed = rawInput.trimLeft();
     if (!trimmed.startsWith('/')) return null;
@@ -587,13 +614,17 @@ abstract final class SlashCommandCatalog {
     if (match == null) return null;
     final cmd = match.group(1)!.toLowerCase();
 
-    // If natively advertised or universal, it IS supported.
-    if (advertisedCommands.any(
-      (c) => c.name.toLowerCase().replaceFirst(r'$', '') == cmd,
-    )) {
+    // If natively advertised (including Codex `$slug` or Grok `bundled:slug`),
+    // universal, or provided by a skill in Skills Hub, it IS supported.
+    if (SkillCompatibilityBridge.findNativeCommandName(
+          cmd,
+          advertisedCommands,
+        ) !=
+        null) {
       return null;
     }
     if (_universalCommands.any((c) => c.name == cmd)) return null;
+    if (hubSkills.any((s) => s.slug.toLowerCase() == cmd)) return null;
 
     if (providerKind != AgentProviderKind.antigravity &&
         _antigravityOnlyCommands.containsKey(cmd)) {

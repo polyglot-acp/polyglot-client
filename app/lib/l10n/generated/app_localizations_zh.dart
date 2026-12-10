@@ -2710,6 +2710,38 @@ class AppLocalizationsZh extends AppLocalizations {
   String get skillsHubSourcesHeading => '联合发现来源';
 
   @override
+  String get skillsHubNativeSyncHeading => '原生自动发现同步';
+
+  @override
+  String get skillsHubNativeSyncTitle => '将中心技能同步至原生提供商目录';
+
+  @override
+  String get skillsHubNativeSyncDesc =>
+      '通过符号链接（或受管副本）将 ~/.polyglot/skills 映射至 ~/.agents/skills 及已安装的提供商技能目录，使各 Agent 原生自动发现中心技能，且绝不覆盖已有技能。';
+
+  @override
+  String get skillsHubSyncNow => '立即同步';
+
+  @override
+  String skillsHubNoticeSynced(int syncedCount, int dirCount) {
+    return '已在 $dirCount 个原生目录中同步 $syncedCount 项技能映射。';
+  }
+
+  @override
+  String skillsHubNoticeSyncedWithSkips(
+    int syncedCount,
+    int dirCount,
+    int skippedCount,
+  ) {
+    return '已在 $dirCount 个原生目录中同步 $syncedCount 项技能映射（保留 $skippedCount 项已有原生技能未改动）。';
+  }
+
+  @override
+  String skillsHubNoticeSyncRemoved(int removedCount) {
+    return '已关闭原生同步并清理 $removedCount 项 Polyglot 受管映射。';
+  }
+
+  @override
   String get skillsHubFilterHint => '按名称、来源或描述筛选技能…';
 
   @override

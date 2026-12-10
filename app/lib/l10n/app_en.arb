@@ -1621,6 +1621,43 @@
   "skillsHubNewSkill": "New skill",
   "skillsHubDesc": "Skills from ~/.polyglot/skills, workspace .agents/skills, and enabled provider directories are unified in the slash picker and run cross-provider via Polyglot's 3-tier Compat Layer.",
   "skillsHubSourcesHeading": "FEDERATED DISCOVERY SOURCES",
+  "skillsHubNativeSyncHeading": "NATIVE AUTO-DISCOVERY SYNC",
+  "skillsHubNativeSyncTitle": "Sync Hub skills to native provider directories",
+  "skillsHubNativeSyncDesc": "Projects ~/.polyglot/skills into ~/.agents/skills and installed provider folders via symlinks (or managed copies) so agents auto-discover Hub skills natively without overwriting existing skills.",
+  "skillsHubSyncNow": "Sync now",
+  "skillsHubNoticeSynced": "Synced {syncedCount} projection(s) across {dirCount} native director(y/ies).",
+  "@skillsHubNoticeSynced": {
+    "placeholders": {
+      "syncedCount": {
+        "type": "int"
+      },
+      "dirCount": {
+        "type": "int"
+      }
+    }
+  },
+  "skillsHubNoticeSyncedWithSkips": "Synced {syncedCount} projection(s) across {dirCount} native director(y/ies) ({skippedCount} existing kept untouched).",
+  "@skillsHubNoticeSyncedWithSkips": {
+    "placeholders": {
+      "syncedCount": {
+        "type": "int"
+      },
+      "dirCount": {
+        "type": "int"
+      },
+      "skippedCount": {
+        "type": "int"
+      }
+    }
+  },
+  "skillsHubNoticeSyncRemoved": "Disabled native sync and cleaned up {removedCount} Polyglot-managed projection(s).",
+  "@skillsHubNoticeSyncRemoved": {
+    "placeholders": {
+      "removedCount": {
+        "type": "int"
+      }
+    }
+  },
   "skillsHubFilterHint": "Filter skills by name, source, or description…",
   "skillsHubClearFilterTooltip": "Clear filter",
   "skillsHubEmptyNone": "No skills discovered yet.",

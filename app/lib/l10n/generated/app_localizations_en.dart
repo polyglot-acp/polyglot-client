@@ -2834,6 +2834,39 @@ class AppLocalizationsEn extends AppLocalizations {
   String get skillsHubSourcesHeading => 'FEDERATED DISCOVERY SOURCES';
 
   @override
+  String get skillsHubNativeSyncHeading => 'NATIVE AUTO-DISCOVERY SYNC';
+
+  @override
+  String get skillsHubNativeSyncTitle =>
+      'Sync Hub skills to native provider directories';
+
+  @override
+  String get skillsHubNativeSyncDesc =>
+      'Projects ~/.polyglot/skills into ~/.agents/skills and installed provider folders via symlinks (or managed copies) so agents auto-discover Hub skills natively without overwriting existing skills.';
+
+  @override
+  String get skillsHubSyncNow => 'Sync now';
+
+  @override
+  String skillsHubNoticeSynced(int syncedCount, int dirCount) {
+    return 'Synced $syncedCount projection(s) across $dirCount native director(y/ies).';
+  }
+
+  @override
+  String skillsHubNoticeSyncedWithSkips(
+    int syncedCount,
+    int dirCount,
+    int skippedCount,
+  ) {
+    return 'Synced $syncedCount projection(s) across $dirCount native director(y/ies) ($skippedCount existing kept untouched).';
+  }
+
+  @override
+  String skillsHubNoticeSyncRemoved(int removedCount) {
+    return 'Disabled native sync and cleaned up $removedCount Polyglot-managed projection(s).';
+  }
+
+  @override
   String get skillsHubFilterHint =>
       'Filter skills by name, source, or description…';
 

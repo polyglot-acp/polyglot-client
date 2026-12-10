@@ -129,6 +129,7 @@ final class _AppShellState extends State<AppShell> {
   late final bool _ownsSkillsRegistry;
   String? _lastSkillsWorkspace;
   List<String> _lastDisabledSkillSources = const [];
+  bool _lastSyncHubSkillsToProviders = false;
 
   ListenerId? _windowListenerId;
   bool _isMaximized = false;
@@ -603,21 +604,36 @@ final class _AppShellState extends State<AppShell> {
 
   void _onSkillsTriggerChanged() {
     final ws = widget.workspaceService.activeWorkspacePath;
-    final disabled = widget.settingsService.settings.disabledSkillSources;
+    final settings = widget.settingsService.settings;
+    final disabled = settings.disabledSkillSources;
+    final syncNative = settings.syncHubSkillsToProviders;
     if (ws != _lastSkillsWorkspace ||
-        disabled.join(',') != _lastDisabledSkillSources.join(',')) {
+        disabled.join(',') != _lastDisabledSkillSources.join(',') ||
+        syncNative != _lastSyncHubSkillsToProviders) {
       unawaited(_refreshSkillsHub());
     }
   }
 
   Future<void> _refreshSkillsHub() async {
     final ws = widget.workspaceService.activeWorkspacePath;
-    final disabled = widget.settingsService.settings.disabledSkillSources;
+    final settings = widget.settingsService.settings;
+    final disabled = settings.disabledSkillSources;
+    final syncNative = settings.syncHubSkillsToProviders;
     _lastSkillsWorkspace = ws;
     _lastDisabledSkillSources = List<String>.of(disabled);
+    _lastSyncHubSkillsToProviders = syncNative;
+    if (syncNative) {
+      try {
+        await _skillsRegistry.syncHubSkillsToNativeDirs(
+          disabledSourceIds: disabled.toSet(),
+          refreshAfter: false,
+        );
+      } catch (_) {}
+    }
     await _skillsRegistry.refresh(
       workspacePath: ws,
       disabledSourceIds: disabled.toSet(),
+      force: syncNative,
     );
   }
 

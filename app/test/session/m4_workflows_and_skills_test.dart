@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_connection.dart';
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/infra/process_runner.dart';
+import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/skills_registry.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_controller.dart';
@@ -101,20 +102,105 @@ void main() {
       );
 
       // Skills deduplicate Codex's `$codex-native-skill` with Hub entry and
-      // surface Antigravity's skill as `Hub · Compat`.
+      // surface Antigravity's skill as cross-provider compat with origin badge.
       final skills = result.sections[2].entries;
       expect(skills.length, 2);
       final nativeSkill = skills.firstWhere(
         (s) => s.name == 'codex-native-skill',
       );
       expect(nativeSkill.origin, SlashCommandOrigin.skillNative);
-      expect(nativeSkill.badgeLabel, 'Hub · Native');
+      expect(nativeSkill.badgeLabel, 'Codex');
 
       final compatSkill = skills.firstWhere(
         (s) => s.name == 'dart-run-static-analysis',
       );
       expect(compatSkill.origin, SlashCommandOrigin.skillCompat);
-      expect(compatSkill.badgeLabel, 'Hub · Compat');
+      expect(compatSkill.badgeLabel, 'Antigravity');
+    });
+
+    test('matches Grok scoped bundled: commands natively and respects cold-hero provenance', () {
+      const grokSkill = PolyglotSkill(
+        slug: 'build-with-ai',
+        name: 'build-with-ai',
+        description: 'Default to SpaceXAI when building AI/LLM features',
+        source: SkillSource.grok,
+        directoryPath: '/home/.grok/bundled/skills/build-with-ai',
+        skillFilePath: '/home/.grok/bundled/skills/build-with-ai/SKILL.md',
+        body: 'Use Grok API.',
+        rawContent: 'Use Grok API.',
+      );
+      const claudeSkill = PolyglotSkill(
+        slug: 'grill-me',
+        name: 'grill-me',
+        description: 'Relentless design interview',
+        source: SkillSource.claude,
+        directoryPath: '/home/.claude/skills/grill-me',
+        skillFilePath: '/home/.claude/skills/grill-me/SKILL.md',
+        body: 'Ask hard questions about \$ARGUMENTS.',
+        rawContent: 'Ask hard questions about \$ARGUMENTS.',
+        argumentHint: '<topic>',
+      );
+
+      // 1. Live Grok session advertising `bundled:build-with-ai`.
+      const grokAdvertised = <AvailableCommand>[
+        AvailableCommand(
+          name: 'bundled:build-with-ai',
+          description: 'Default to SpaceXAI when building AI/LLM features',
+          meta: {'scope': 'bundled', 'path': '/home/.grok/bundled/skills/build-with-ai/SKILL.md'},
+        ),
+      ];
+      final liveCatalog = SlashCommandCatalog.build(
+        query: '',
+        providerKind: AgentProviderKind.grok,
+        providerName: 'Grok',
+        advertisedCommands: grokAdvertised,
+        hubSkills: const [grokSkill, claudeSkill],
+      );
+      final liveSkills = liveCatalog.sections
+          .firstWhere((s) => s.section == SlashCommandSection.skills)
+          .entries;
+      expect(liveSkills.length, 2);
+
+      final liveGrok = liveSkills.firstWhere((e) => e.name == 'build-with-ai');
+      expect(liveGrok.origin, SlashCommandOrigin.skillNative);
+      expect(liveGrok.badgeLabel, 'Grok');
+      expect(liveGrok.footerHint, contains('natively on Grok'));
+      expect(liveGrok.footerHint, isNot(contains('Compat Layer')));
+
+      // Tier 1 pass-through forwards `/bundled:build-with-ai` verbatim.
+      final nativePlan = SkillCompatibilityBridge.buildInvocation(
+        skill: grokSkill,
+        userArgs: 'add voice chat',
+        providerKind: AgentProviderKind.grok,
+        advertisedCommands: grokAdvertised,
+      );
+      expect(nativePlan.tier, SkillCompatTier.nativePassThrough);
+      expect(nativePlan.wirePrompt, '/bundled:build-with-ai add voice chat');
+      expect(nativePlan.displayPrompt, '/build-with-ai add voice chat');
+      expect(nativePlan.compatNotice, isNull);
+
+      // 2. Cold hero state (empty `advertisedCommands`): Grok's own skill is
+      // STILL labeled native, never `Injects Grok skill via Polyglot Compat Layer for Grok`.
+      final heroCatalog = SlashCommandCatalog.build(
+        query: '',
+        providerKind: AgentProviderKind.grok,
+        providerName: 'Grok',
+        advertisedCommands: const [],
+        hubSkills: const [grokSkill, claudeSkill],
+      );
+      final heroSkills = heroCatalog.sections
+          .firstWhere((s) => s.section == SlashCommandSection.skills)
+          .entries;
+      final heroGrok = heroSkills.firstWhere((e) => e.name == 'build-with-ai');
+      expect(heroGrok.origin, SlashCommandOrigin.skillNative);
+      expect(heroGrok.badgeLabel, 'Grok');
+      expect(heroGrok.footerHint, 'Runs /build-with-ai natively on Grok.');
+
+      final heroClaude = heroSkills.firstWhere((e) => e.name == 'grill-me');
+      expect(heroClaude.origin, SlashCommandOrigin.skillCompat);
+      expect(heroClaude.badgeLabel, 'Claude');
+      expect(heroClaude.argHint, '<topic>');
+      expect(heroClaude.footerHint, contains('cross-provider'));
     });
 
     test('ranks fuzzy subsequence queries accurately', () {
@@ -153,6 +239,38 @@ void main() {
         availableProfiles: profiles,
       );
       expect(goalNotice, isNull);
+
+      // `/grill-me` on Grok shows suggestion ONLY when no matching Hub skill exists.
+      final grillWithoutSkill = SlashCommandCatalog.detectUnsupportedCommand(
+        rawInput: '/grill-me auth architecture',
+        providerKind: AgentProviderKind.grok,
+        currentProviderName: 'Grok',
+        advertisedCommands: const [],
+        availableProfiles: profiles,
+      );
+      expect(grillWithoutSkill, isNotNull);
+      expect(grillWithoutSkill!.commandName, 'grill-me');
+
+      final grillWithHubSkill = SlashCommandCatalog.detectUnsupportedCommand(
+        rawInput: '/grill-me auth architecture',
+        providerKind: AgentProviderKind.grok,
+        currentProviderName: 'Grok',
+        advertisedCommands: const [],
+        availableProfiles: profiles,
+        hubSkills: const [
+          PolyglotSkill(
+            slug: 'grill-me',
+            name: 'grill-me',
+            description: 'Interactive interview skill',
+            source: SkillSource.claude,
+            directoryPath: '/home/.claude/skills/grill-me',
+            skillFilePath: '/home/.claude/skills/grill-me/SKILL.md',
+            body: 'Interview the user.',
+            rawContent: 'Interview the user.',
+          ),
+        ],
+      );
+      expect(grillWithHubSkill, isNull);
     });
   });
 
@@ -312,6 +430,155 @@ Run tests first.
       );
       expect(skills, isEmpty);
       expect(notifications, greaterThan(0));
+    });
+
+    test('Tier 3 substitutes \$ARGUMENTS and \${ARGUMENTS} safely and parses argument-hint', () {
+      final skillDir = Directory(
+        p.join(tempHome.path, '.claude', 'skills', 'pr-check'),
+      )..createSync(recursive: true);
+      final skillFile = File(p.join(skillDir.path, 'SKILL.md'))
+        ..writeAsStringSync('''
+---
+name: pr-check
+description: Inspect PR changes
+argument-hint: <pr-or-issue>
+---
+
+Inspect target: \$ARGUMENTS
+Double-check scope: \${ARGUMENTS}
+''');
+
+      final parsed = SkillsRegistry.parseSkillFile(
+        skillFile,
+        source: SkillSource.claude,
+      )!;
+      expect(parsed.argumentHint, '<pr-or-issue>');
+
+      // Includes literal `$1` in args to guard against regex backreference corruption.
+      final withArgs = SkillCompatibilityBridge.buildInvocation(
+        skill: parsed,
+        userArgs: r'PR #42 ($100 fix)',
+        providerKind: AgentProviderKind.grok,
+        advertisedCommands: const [],
+      );
+      expect(withArgs.tier, SkillCompatTier.embeddedCompat);
+      expect(withArgs.wirePrompt, contains(r'Inspect target: PR #42 ($100 fix)'));
+      expect(withArgs.wirePrompt, contains(r'Double-check scope: PR #42 ($100 fix)'));
+      expect(withArgs.wirePrompt, isNot(contains(r'$ARGUMENTS')));
+      expect(withArgs.wirePrompt, isNot(contains(r'${ARGUMENTS}')));
+      expect(
+        withArgs.wirePrompt,
+        contains('Execute the "pr-check" skill instructions above.'),
+      );
+
+      final withoutArgs = SkillCompatibilityBridge.buildInvocation(
+        skill: parsed,
+        userArgs: '',
+        providerKind: AgentProviderKind.grok,
+        advertisedCommands: const [],
+      );
+      expect(withoutArgs.wirePrompt, isNot(contains(r'$ARGUMENTS')));
+      expect(
+        withoutArgs.wirePrompt,
+        contains('Follow the "pr-check" skill instructions for the current workspace context.'),
+      );
+    });
+
+    test('opt-in native sync projects Hub skills safely, preserves user skills, and prunes stale mirrors', () async {
+      // Simulate installed Grok, Codex, and Antigravity home folders (leave Claude absent).
+      Directory(p.join(tempHome.path, '.grok')).createSync(recursive: true);
+      Directory(p.join(tempHome.path, '.codex')).createSync(recursive: true);
+      Directory(p.join(tempHome.path, '.gemini')).createSync(recursive: true);
+
+      // Seed a user-authored native Grok skill that must NEVER be overwritten.
+      final existingGrokDir = Directory(
+        p.join(tempHome.path, '.grok', 'skills', 'grill-me'),
+      )..createSync(recursive: true);
+      final existingGrokSkillMd = File(p.join(existingGrokDir.path, 'SKILL.md'))
+        ..writeAsStringSync('''
+---
+name: grill-me
+description: My custom Grok grill-me
+---
+User-owned Grok instructions.
+''');
+
+      // Seed two skills in `~/.polyglot/skills`.
+      final registry = SkillsRegistry(homeDirectoryOverride: tempHome.path);
+      addTearDown(registry.dispose);
+
+      await registry.createSkill(
+        rawSlug: 'grill-me',
+        description: 'Hub grill-me',
+        instructions: 'Hub grill-me instructions.',
+        alsoProjectToAgents: false,
+      );
+      await registry.createSkill(
+        rawSlug: 'hub-arch-review',
+        description: 'Shared architecture review',
+        instructions: 'Review module boundaries.',
+        alsoProjectToAgents: false,
+      );
+
+      final report = await registry.syncHubSkillsToNativeDirs();
+      // Targets: ~/.agents/skills, ~/.gemini/antigravity/skills, ~/.codex/skills, ~/.grok/skills
+      expect(report.targetRoots.length, 4);
+      expect(
+        Directory(p.join(tempHome.path, '.claude', 'skills')).existsSync(),
+        isFalse,
+      );
+      // 7 synced (2*4 - 1 skipped existing user skill in ~/.grok/skills/grill-me).
+      expect(report.syncedCount, 7);
+      expect(report.skippedExistingCount, 1);
+
+      // User-owned `~/.grok/skills/grill-me/SKILL.md` is untouched!
+      expect(
+        existingGrokSkillMd.readAsStringSync(),
+        contains('User-owned Grok instructions.'),
+      );
+
+      // Projected Hub skill is discovered across native providers (even via symlinks).
+      final syncedSkill = registry.bySlug('hub-arch-review')!;
+      expect(syncedSkill.alsoFoundIn, containsAll([
+        SkillSource.agentsShared,
+        SkillSource.antigravity,
+        SkillSource.codex,
+        SkillSource.grok,
+      ]));
+      expect(syncedSkill.isNativeToProvider(AgentProviderKind.grok), isTrue);
+      expect(syncedSkill.isNativeToProvider(AgentProviderKind.codex), isTrue);
+      expect(syncedSkill.isNativeToProvider(AgentProviderKind.antigravity), isTrue);
+
+      // Removing a Hub skill + re-syncing prunes stale managed projections only.
+      Directory(p.join(registry.canonicalHubDir, 'hub-arch-review'))
+          .deleteSync(recursive: true);
+      final pruneReport = await registry.syncHubSkillsToNativeDirs();
+      expect(pruneReport.removedStaleCount, 4);
+      expect(
+        FileSystemEntity.typeSync(
+          p.join(tempHome.path, '.grok', 'skills', 'hub-arch-review'),
+          followLinks: false,
+        ),
+        FileSystemEntityType.notFound,
+      );
+      expect(existingGrokSkillMd.existsSync(), isTrue);
+
+      // Disabling native sync cleans up all remaining managed projections
+      // while leaving `~/.polyglot/skills/grill-me` and user `~/.grok/skills/grill-me` intact.
+      final removed = await registry.removeNativeSyncProjections();
+      expect(removed, 3);
+      expect(
+        File(p.join(registry.canonicalHubDir, 'grill-me', 'SKILL.md')).existsSync(),
+        isTrue,
+      );
+      expect(existingGrokSkillMd.existsSync(), isTrue);
+
+      // AppSettings defaults opt-in to false and round-trips cleanly.
+      const defaultSettings = AppSettings();
+      expect(defaultSettings.syncHubSkillsToProviders, isFalse);
+      final enabled = defaultSettings.copyWith(syncHubSkillsToProviders: true);
+      final roundTripped = AppSettings.fromJson(enabled.toJson());
+      expect(roundTripped.syncHubSkillsToProviders, isTrue);
     });
   });
 
