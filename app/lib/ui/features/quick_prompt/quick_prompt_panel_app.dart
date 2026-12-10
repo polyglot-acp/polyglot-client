@@ -72,9 +72,20 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
   final List<ComposerAttachment> _attachments = <ComposerAttachment>[];
   int _attCounter = 0;
   bool _hasSubmittedSinceShown = false;
+  bool _lastReportedHasDraft = false;
   double _lastReportedHeight = QuickPromptStatePayload.compactHeight;
 
   bool get _isChildIpcMode => _ipcClient != null;
+  bool get _hasUnsentDraft =>
+      _inputController.text.trim().isNotEmpty || _attachments.isNotEmpty;
+
+  void _syncDraftStateToHost({bool force = false}) {
+    if (!_isChildIpcMode) return;
+    final hasDraft = _hasUnsentDraft;
+    if (!force && hasDraft == _lastReportedHasDraft) return;
+    _lastReportedHasDraft = hasDraft;
+    _ipcClient?.sendDraftState(hasDraft: hasDraft);
+  }
 
   @override
   void initState() {
@@ -93,7 +104,10 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
     if (port != null && token != null && token.isNotEmpty) {
       _windowBridge = QuickPromptPanelWindowBridge(
         onDroppedFiles: (paths) => unawaited(_attachLocalPaths(paths)),
-        onHiddenByUser: () => _ipcClient?.sendDismissed(),
+        onHiddenByUser: () {
+          _lastReportedHasDraft = _hasUnsentDraft;
+          _ipcClient?.sendDismissed(hasDraft: _lastReportedHasDraft);
+        },
       );
       _ipcClient = QuickPromptIpcClient(
         port: port,
@@ -123,6 +137,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
         },
         onHide: () {
           unawaited(_windowBridge?.hide());
+          _syncDraftStateToHost(force: true);
         },
         onState: _handleRemoteState,
         onShutdown: _exitChildProcess,
@@ -198,7 +213,8 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
   void _sendDismiss() {
     if (_isChildIpcMode) {
       unawaited(_windowBridge?.hide());
-      _ipcClient?.sendDismissed();
+      _lastReportedHasDraft = _hasUnsentDraft;
+      _ipcClient?.sendDismissed(hasDraft: _lastReportedHasDraft);
     } else {
       unawaited(_inProcessBridge?.dismiss());
     }
@@ -248,6 +264,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
   }
 
   void _onInputChanged() {
+    _syncDraftStateToHost();
     if (mounted) setState(() {});
   }
 
@@ -313,6 +330,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
         if (!dup) _attachments.add(att);
       }
     });
+    _syncDraftStateToHost();
     _syncPreferredWindowHeight(_state);
   }
 
@@ -326,6 +344,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
     );
     if (!mounted || added.isEmpty) return;
     setState(() => _attachments.addAll(added));
+    _syncDraftStateToHost();
     _syncPreferredWindowHeight(_state);
   }
 
@@ -354,6 +373,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
       _attachments.clear();
       _hasSubmittedSinceShown = true;
     });
+    _syncDraftStateToHost();
     _syncPreferredWindowHeight(_state);
 
     await _sendSubmit(
@@ -543,6 +563,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
                             setState(
                               () => _attachments.removeWhere((a) => a.id == id),
                             );
+                            _syncDraftStateToHost();
                             _syncPreferredWindowHeight(_state);
                           },
                         ),
@@ -568,6 +589,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
                                   (a) => a.id == id,
                                 ),
                               );
+                              _syncDraftStateToHost();
                               _syncPreferredWindowHeight(_state);
                             },
                           ),

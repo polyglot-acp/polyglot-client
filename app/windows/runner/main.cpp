@@ -41,29 +41,15 @@ HWND ParseParentHwnd(const std::vector<std::string>& args) {
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
-  // Start CEF sub-processes (GPU, renderer, utility) before any Flutter/window
-  // setup. MUST be the first statement in wWinMain.
-  int cef_exit_code = initCEFProcesses(instance);
-  if (cef_exit_code >= 0) {
-    return cef_exit_code;
-  }
-
-  // Attach to console when present (e.g., 'flutter run') or create a
-  // new console when running with a debugger.
-  if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
-    CreateAndAttachConsole();
-  }
-
-  // Initialize COM, so that it is available for use in the library and/or
-  // plugins.
-  ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
 
   // Isolated child-process mode for the dedicated frameless floating
   // Quick-Prompt window (strictly one FlutterDesktopEngine per OS process).
+  // Handled BEFORE initCEFProcesses() so `--quick-prompt-panel` never triggers
+  // delay-loading of webview_cef_plugin.dll / libcef.dll (~260 MB).
   if (HasFlag(command_line_arguments, "--quick-prompt-panel")) {
+    ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     HWND parent_hwnd = ParseParentHwnd(command_line_arguments);
     QuickPromptWindow quick_prompt(parent_hwnd,
                                    std::move(command_line_arguments));
@@ -82,6 +68,23 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::CoUninitialize();
     return EXIT_SUCCESS;
   }
+
+  // Start CEF sub-processes (GPU, renderer, utility) before any Flutter/window
+  // setup.
+  int cef_exit_code = initCEFProcesses(instance);
+  if (cef_exit_code >= 0) {
+    return cef_exit_code;
+  }
+
+  // Attach to console when present (e.g., 'flutter run') or create a
+  // new console when running with a debugger.
+  if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
+    CreateAndAttachConsole();
+  }
+
+  // Initialize COM, so that it is available for use in the library and/or
+  // plugins.
+  ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));

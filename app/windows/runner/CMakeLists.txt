@@ -37,5 +37,13 @@ target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
+# Delay-load webview_cef_plugin.dll so isolated lightweight child modes
+# (notably `--quick-prompt-panel`) never map libcef.dll (~260 MB) or its
+# dependent Chromium runtime DLLs into memory.
+if(MSVC)
+  target_link_libraries(${BINARY_NAME} PRIVATE "delayimp.lib")
+  target_link_options(${BINARY_NAME} PRIVATE "/DELAYLOAD:webview_cef_plugin.dll")
+endif()
+
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)

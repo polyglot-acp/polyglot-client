@@ -60,6 +60,7 @@ final class QuickPromptIpcServer {
     this.onSubmit,
     this.onExpandToMain,
     this.onDismissed,
+    this.onDraftStateChanged,
     this.onSelectTarget,
     this.onSelectAgent,
     this.onRespondPermission,
@@ -70,6 +71,7 @@ final class QuickPromptIpcServer {
   final void Function(QuickPromptSubmitRequest request)? onSubmit;
   final void Function(String? sessionId)? onExpandToMain;
   final VoidCallback? onDismissed;
+  final void Function(bool hasDraft)? onDraftStateChanged;
   final void Function(String? sessionId)? onSelectTarget;
   final void Function(String agentId)? onSelectAgent;
   final void Function(QuickPromptPermissionDecision decision)?
@@ -182,7 +184,14 @@ final class QuickPromptIpcServer {
         final raw = message['sessionId'] as String?;
         onExpandToMain?.call((raw != null && raw.isNotEmpty) ? raw : null);
       case 'dismissed':
+        if (message['hasDraft'] is bool) {
+          onDraftStateChanged?.call(message['hasDraft']! as bool);
+        }
         onDismissed?.call();
+      case 'draftState':
+        if (message['hasDraft'] is bool) {
+          onDraftStateChanged?.call(message['hasDraft']! as bool);
+        }
       case 'selectTarget':
         final raw = message['sessionId'] as String?;
         onSelectTarget?.call((raw != null && raw.isNotEmpty) ? raw : null);
@@ -426,7 +435,11 @@ final class QuickPromptIpcClient {
   void sendExpandToMain(String? sessionId) =>
       _send(<String, Object?>{'type': 'expandToMain', 'sessionId': sessionId});
 
-  void sendDismissed() => _send(const <String, Object?>{'type': 'dismissed'});
+  void sendDismissed({bool? hasDraft}) =>
+      _send(<String, Object?>{'type': 'dismissed', 'hasDraft': ?hasDraft});
+
+  void sendDraftState({required bool hasDraft}) =>
+      _send(<String, Object?>{'type': 'draftState', 'hasDraft': hasDraft});
 
   void sendSelectTarget(String? sessionId) =>
       _send(<String, Object?>{'type': 'selectTarget', 'sessionId': sessionId});
@@ -450,6 +463,11 @@ final class QuickPromptIpcClient {
 /// Manages a lazily spawned isolated child `polyglot.exe --quick-prompt-panel`
 /// process on Windows so the main process never initializes a second
 /// `FlutterDesktopEngine` / Impeller OpenGL ES context.
+///
+/// To keep background memory near zero when Quick-Prompt is not in active use,
+/// the child process is gracefully reaped after [idleReapTimeout] hidden
+/// (default 5 minutes), unless the user has an unsent draft or attachment in
+/// the composer.
 final class QuickPromptProcessHost {
   QuickPromptProcessHost({
     this.getMainWindowHandle,
@@ -460,7 +478,14 @@ final class QuickPromptProcessHost {
     this.onSelectAgent,
     this.onRespondPermission,
     this.executablePath,
+    this.idleReapTimeout = defaultIdleReapTimeout,
+    @visibleForTesting this.isSupportedOverride,
+    @visibleForTesting this.processStarter,
+    @visibleForTesting
+    this.shutdownGraceTimeout = const Duration(milliseconds: 500),
   });
+
+  static const Duration defaultIdleReapTimeout = Duration(minutes: 5);
 
   final Future<int?> Function()? getMainWindowHandle;
   final void Function(QuickPromptSubmitRequest request)? onSubmit;
@@ -471,16 +496,36 @@ final class QuickPromptProcessHost {
   final void Function(QuickPromptPermissionDecision decision)?
   onRespondPermission;
   final String? executablePath;
+  final Duration idleReapTimeout;
+  final Duration shutdownGraceTimeout;
+  @visibleForTesting
+  final bool? isSupportedOverride;
+  @visibleForTesting
+  final Future<Process> Function(
+    String executable,
+    List<String> arguments,
+    String workingDirectory,
+  )?
+  processStarter;
 
   QuickPromptIpcServer? _server;
   Process? _child;
   Future<bool>? _spawningFuture;
+  Timer? _idleReapTimer;
+  bool _visible = false;
+  bool _childHasUnsentDraft = false;
   bool _disposed = false;
 
   bool get isSupported =>
-      !kIsWeb &&
-      Platform.isWindows &&
-      !Platform.environment.containsKey('FLUTTER_TEST');
+      isSupportedOverride ??
+      (!kIsWeb &&
+          Platform.isWindows &&
+          !Platform.environment.containsKey('FLUTTER_TEST'));
+
+  bool get hasRunningChild => _child != null;
+  bool get isVisible => _visible;
+  bool get childHasUnsentDraft => _childHasUnsentDraft;
+  bool get hasPendingIdleReap => _idleReapTimer?.isActive ?? false;
 
   Future<bool> _ensureChildReady() async {
     if (_disposed || !isSupported) return false;
@@ -504,7 +549,8 @@ final class QuickPromptProcessHost {
   Future<bool> _spawnAndConnect() async {
     try {
       final exe = executablePath ?? Platform.resolvedExecutable;
-      if (exe.isEmpty || !File(exe).existsSync()) {
+      if (exe.isEmpty ||
+          (processStarter == null && !File(exe).existsSync())) {
         return false;
       }
 
@@ -513,13 +559,12 @@ final class QuickPromptProcessHost {
         server = QuickPromptIpcServer(
           onSubmit: onSubmit,
           onExpandToMain: onExpandToMain,
-          onDismissed: onDismissed,
+          onDismissed: _handleChildDismissed,
+          onDraftStateChanged: _handleChildDraftStateChanged,
           onSelectTarget: onSelectTarget,
           onSelectAgent: onSelectAgent,
           onRespondPermission: onRespondPermission,
-          onClientDisconnected: () {
-            onDismissed?.call();
-          },
+          onClientDisconnected: _handleClientDisconnected,
         );
         await server.start();
         _server = server;
@@ -536,11 +581,10 @@ final class QuickPromptProcessHost {
         if (mainHwnd != null && mainHwnd != 0) '--qp-parent-hwnd=$mainHwnd',
       ];
 
-      final child = await Process.start(
-        exe,
-        args,
-        workingDirectory: p.dirname(exe),
-      );
+      final workingDir = p.dirname(exe);
+      final child = processStarter != null
+          ? await processStarter!(exe, args, workingDir)
+          : await Process.start(exe, args, workingDirectory: workingDir);
       _child = child;
       // Drain child pipes so stdout/stderr buffers never stall the child.
       unawaited(child.stdout.drain<void>().catchError((_) {}));
@@ -549,6 +593,8 @@ final class QuickPromptProcessHost {
         child.exitCode.then((_) {
           if (identical(_child, child)) {
             _child = null;
+            _childHasUnsentDraft = false;
+            _cancelIdleReap();
           }
         }),
       );
@@ -567,6 +613,82 @@ final class QuickPromptProcessHost {
     }
   }
 
+  void _handleChildDismissed() {
+    _visible = false;
+    _scheduleIdleReapIfEligible();
+    onDismissed?.call();
+  }
+
+  void _handleChildDraftStateChanged(bool hasDraft) {
+    _childHasUnsentDraft = hasDraft;
+    if (!_visible) {
+      if (hasDraft) {
+        _cancelIdleReap();
+      } else {
+        _scheduleIdleReapIfEligible();
+      }
+    }
+  }
+
+  void _handleClientDisconnected() {
+    final wasVisible = _visible;
+    _visible = false;
+    _childHasUnsentDraft = false;
+    _cancelIdleReap();
+    if (wasVisible) {
+      onDismissed?.call();
+    }
+  }
+
+  void _cancelIdleReap() {
+    _idleReapTimer?.cancel();
+    _idleReapTimer = null;
+  }
+
+  void _scheduleIdleReapIfEligible() {
+    _cancelIdleReap();
+    if (_disposed ||
+        _visible ||
+        _childHasUnsentDraft ||
+        _child == null ||
+        idleReapTimeout <= Duration.zero) {
+      return;
+    }
+    _idleReapTimer = Timer(idleReapTimeout, _reapIdleChild);
+  }
+
+  void _reapIdleChild() {
+    _idleReapTimer = null;
+    if (_disposed || _visible || _childHasUnsentDraft || _child == null) {
+      return;
+    }
+    final child = _child;
+    _child = null;
+    final server = _server;
+    _server = null;
+    _childHasUnsentDraft = false;
+
+    if (server != null) {
+      unawaited(server.close());
+    }
+    if (child != null) {
+      var exited = false;
+      final forceKillTimer = Timer(shutdownGraceTimeout, () {
+        if (!exited) {
+          try {
+            child.kill();
+          } catch (_) {}
+        }
+      });
+      unawaited(
+        child.exitCode.then((_) {
+          exited = true;
+          forceKillTimer.cancel();
+        }),
+      );
+    }
+  }
+
   Future<bool> show({
     required QuickPromptStatePayload state,
     double width = QuickPromptStatePayload.defaultWidth,
@@ -574,9 +696,19 @@ final class QuickPromptProcessHost {
     List<int>? anchorRect,
     List<String>? initialPaths,
   }) async {
+    _cancelIdleReap();
+    _visible = true;
+    if (initialPaths != null && initialPaths.isNotEmpty) {
+      _childHasUnsentDraft = true;
+    }
     final ready = await _ensureChildReady();
-    if (!ready || _disposed) return false;
-    return _server?.sendShow(
+    if (!ready || _disposed) {
+      _visible = false;
+      _scheduleIdleReapIfEligible();
+      return false;
+    }
+    final sent =
+        _server?.sendShow(
           state: state,
           width: width,
           height: height ?? state.preferredHeight,
@@ -584,10 +716,17 @@ final class QuickPromptProcessHost {
           initialPaths: initialPaths,
         ) ??
         false;
+    if (!sent) {
+      _visible = false;
+      _scheduleIdleReapIfEligible();
+    }
+    return sent;
   }
 
   Future<void> hide() async {
+    _visible = false;
     _server?.sendHide();
+    _scheduleIdleReapIfEligible();
   }
 
   Future<void> pushState(QuickPromptStatePayload state) async {
@@ -599,6 +738,9 @@ final class QuickPromptProcessHost {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _visible = false;
+    _childHasUnsentDraft = false;
+    _cancelIdleReap();
     final server = _server;
     _server = null;
     if (server != null) {

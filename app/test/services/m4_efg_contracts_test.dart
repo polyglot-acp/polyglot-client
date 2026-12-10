@@ -636,5 +636,133 @@ void main() {
         expect(disconnectedCount, greaterThanOrEqualTo(0));
       },
     );
+
+    test(
+      'QuickPromptProcessHost idle-reaps hidden child without draft, protects unsent drafts, and respawns on next show',
+      () async {
+        final clients = <QuickPromptIpcClient>[];
+        final fakeProcs = <_FakeQuickPromptChildProcess>[];
+        var shutdownCount = 0;
+        var dismissedCount = 0;
+
+        final host = QuickPromptProcessHost(
+          executablePath: '/fake/polyglot.exe',
+          idleReapTimeout: const Duration(milliseconds: 140),
+          shutdownGraceTimeout: const Duration(milliseconds: 150),
+          isSupportedOverride: true,
+          onDismissed: () => dismissedCount++,
+          processStarter: (exe, args, cwd) async {
+            final parsed = QuickPromptChildArgs.parse(args)!;
+            final proc = _FakeQuickPromptChildProcess();
+            fakeProcs.add(proc);
+            late final QuickPromptIpcClient client;
+            client = QuickPromptIpcClient(
+              port: parsed.port,
+              token: parsed.token,
+              onShutdown: () {
+                shutdownCount++;
+                unawaited(client.dispose());
+                proc.completeExit(0);
+              },
+            );
+            clients.add(client);
+            unawaited(client.connect());
+            return proc;
+          },
+        );
+        addTearDown(() async {
+          host.dispose();
+          for (final c in clients) {
+            await c.dispose();
+          }
+        });
+
+        // 1. Show spawns child #1; dismissing with an unsent draft prevents idle reap.
+        expect(
+          await host.show(state: const QuickPromptStatePayload()),
+          isTrue,
+        );
+        expect(fakeProcs.length, 1);
+        expect(host.hasRunningChild, isTrue);
+
+        clients.last.sendDismissed(hasDraft: true);
+        await Future<void>.delayed(const Duration(milliseconds: 240));
+        expect(dismissedCount, 1);
+        expect(host.childHasUnsentDraft, isTrue);
+        expect(host.hasPendingIdleReap, isFalse);
+        expect(host.hasRunningChild, isTrue);
+        expect(shutdownCount, 0);
+
+        // 2. Re-showing reuses warm child #1 without respawning.
+        expect(
+          await host.show(state: const QuickPromptStatePayload()),
+          isTrue,
+        );
+        expect(fakeProcs.length, 1);
+
+        // 3. Clearing draft and hiding schedules idle reap; cancelling by re-showing keeps child #1 warm.
+        clients.last.sendDraftState(hasDraft: false);
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+        await host.hide();
+        expect(host.hasPendingIdleReap, isTrue);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(
+          await host.show(state: const QuickPromptStatePayload()),
+          isTrue,
+        );
+        expect(host.hasPendingIdleReap, isFalse);
+        await Future<void>.delayed(const Duration(milliseconds: 160));
+        expect(host.hasRunningChild, isTrue);
+        expect(fakeProcs.length, 1);
+
+        // 4. Dismissing with empty draft reaps child #1 gracefully after idle timeout without extra onDismissed.
+        clients.last.sendDismissed(hasDraft: false);
+        await Future<void>.delayed(const Duration(milliseconds: 260));
+        expect(dismissedCount, 2);
+        expect(shutdownCount, 1);
+        expect(host.hasRunningChild, isFalse);
+
+        // 5. Next show() transparently cold-spawns child #2.
+        expect(
+          await host.show(state: const QuickPromptStatePayload()),
+          isTrue,
+        );
+        expect(fakeProcs.length, 2);
+        expect(host.hasRunningChild, isTrue);
+      },
+    );
   });
+}
+
+final class _FakeQuickPromptChildProcess implements Process {
+  final Completer<int> _exitCompleter = Completer<int>();
+  bool killed = false;
+
+  void completeExit(int code) {
+    if (!_exitCompleter.isCompleted) {
+      _exitCompleter.complete(code);
+    }
+  }
+
+  @override
+  Future<int> get exitCode => _exitCompleter.future;
+
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
+    killed = true;
+    completeExit(-1);
+    return true;
+  }
+
+  @override
+  int get pid => 424242;
+
+  @override
+  Stream<List<int>> get stderr => const Stream<List<int>>.empty();
+
+  @override
+  IOSink get stdin => throw UnimplementedError();
+
+  @override
+  Stream<List<int>> get stdout => const Stream<List<int>>.empty();
 }
