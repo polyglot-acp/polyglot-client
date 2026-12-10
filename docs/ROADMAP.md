@@ -110,15 +110,15 @@ UI decisions live in [UI_SPEC.md](UI_SPEC.md). Detailed M4 breakdown lives in [p
 - [ ] Plugin manager UI (enable/disable, settings)
 - [ ] Later: scripted/sandboxed plugins
 
-## M6: Remote (v1.x)
-Polyglot-native remote control for **all** agents (can be scheduled before M5 if needed).
-- [ ] Small phone-friendly web companion (PWA) served by Polyglot, reachable only over a private network (e.g. Tailscale) with a pairing code
-- [ ] Mirror sessions, stream transcripts, answer approval prompts, send prompts
-- [ ] Push/OS notifications for approvals and finished turns
-- [ ] Built on the session layer + command registry (no UI coupling)
+## M6: Remote & Self-Hosted Server (v1.x — see [ADR 0005](adr/0005-polyglot-server-and-rust-acpd.md) & [plans/polyglot-server-and-acpd-plan.md](plans/polyglot-server-and-acpd-plan.md))
+Split across two dedicated repositories (`eicc27/polyglot-server` in Go + `eicc27/polyglot-acpd` in Rust & static specs) with one ACP Source of Truth:
+- [ ] **M6.1 (C2C — Client ↔ Server ↔ Client):** `polyglot-server` (Go) outbound-WSS Hub & Relay + `hub-protocol-v1` static spec so Polyglot desktop clients talk to each other across devices (mirror sessions, stream deltas, arbitrate approvals, send prompts, cross-device `send_to_session`)
+- [ ] **M6.2 (C2S — Client ↔ Server):** `polyglot-acpd` (Rust) static ACP specs/presets + headless WS/UDS daemon plugged into `polyglot-server` for 24/7 self-hosted server sessions & offline sync
+- [ ] **M6.3 (Embedded Web Client):** Phone-friendly Web/PWA companion embedded directly inside `polyglot-server` (`//go:embed`) over `hub-protocol-v1`
+- [ ] **M6.4 (Phone App & Rust FFI Unification):** Native Flutter mobile app (iOS/Android) with Push notifications (approvals & finished turns) + zero-IPC-hop Desktop FFI migration onto `polyglot-acpd`
 
 ## Out of scope
-Hosting models, being a full code editor, mobile/web builds, cloud sync, public store distribution.
+Hosting models, being a full code editor, multi-tenant public cloud SaaS, public app-store distribution.
 
 ## Risks
 | Risk | Mitigation |
