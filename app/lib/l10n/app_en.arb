@@ -2430,5 +2430,75 @@
   "transcriptErrAgentExited": "Agent exited unexpectedly",
   "transcriptErrConnection": "Agent connection error",
   "transcriptErrSignIn": "Sign in…",
-  "transcriptErrOpenLog": "Open Log"
+  "transcriptErrOpenLog": "Open Log",
+  "settingsTabDesktopPet": "Desktop Pet",
+  "settingsSubtitleDesktopPet": "3D companion runtime, custom .pet.zip packs, Status HUD anchor, and auto-sleep",
+  "petCardRuntimeTitle": "Companion Runtime",
+  "petCardRuntimeDesc": "Launch the transparent Godot 4.7+ desktop companion that reacts live to your agents and opens Quick-Prompt right beside it.",
+  "petStatusConnected": "CONNECTED",
+  "petStatusStarting": "STARTING…",
+  "petStatusRunning": "RUNNING",
+  "petStatusOff": "OFF",
+  "petToggleEnableTitle": "Enable Desktop Pet",
+  "petToggleEnableSubtitle": "Auto-launch the companion when Polyglot starts and stream live agent states over local IPC",
+  "petBtnLaunch": "Launch Pet",
+  "petBtnStop": "Stop",
+  "petBtnRestart": "Restart",
+  "petBtnResetPosition": "Reset Position",
+  "petCardPackTitle": "Character Pack",
+  "petCardPackDesc": "Choose a .pet.zip bundle, unpacked pack folder, or standalone .glb / .vrm model. Leave blank to use the built-in Sample Fox.",
+  "petPackBuiltInName": "Built-in Sample Fox",
+  "petPackBuiltInSub": "Zero-dependency procedural 3D starter companion",
+  "petBtnChoosePack": "Choose Pack…",
+  "petBtnChooseFolder": "Choose Folder…",
+  "petBtnUseBuiltIn": "Use Built-in Fox",
+  "petCardBehaviorTitle": "Display & Rhythm",
+  "petCardBehaviorDesc": "Tune performance, Status HUD placement, and idle rest timing. Changes apply live to a running pet.",
+  "petLabelPreset": "Performance preset",
+  "petPresetEco": "Eco",
+  "petPresetBalanced": "Balanced",
+  "petPresetHigh": "High",
+  "petLabelHudAnchor": "Status HUD anchor",
+  "petAnchorAuto": "Auto (Pack)",
+  "petAnchorHeadLeft": "Head Left",
+  "petAnchorHeadRight": "Head Right",
+  "petAnchorShoulderLeft": "Shoulder",
+  "petAnchorBottomCenter": "Bottom",
+  "petAnchorHidden": "Hidden",
+  "petLabelAutoSleep": "Auto-sleep when all sessions are idle",
+  "petSleepOff": "Off",
+  "petSleepMinutes": "{minutes} min",
+  "@petSleepMinutes": {
+    "placeholders": {
+      "minutes": {
+        "type": "int"
+      }
+    }
+  },
+  "petTipSpatialWorkflow": "Tip: Drag the pet anywhere (position is remembered), click the Status HUD to open Quick-Prompt right beside it, or drop files onto the pet to attach them directly.",
+  "petCardAdvancedTitle": "Runtime Paths & Overrides",
+  "petCardAdvancedDesc": "Auto-discovered by default (including WinGet, Scoop, Homebrew, and /Applications). Override only if needed.",
+  "petLabelGodotPath": "Godot 4.7+ executable",
+  "petHintGodotAuto": "Auto-detect Godot executable",
+  "petLabelRuntimePath": "pet_runtime/ project directory",
+  "petHintRuntimeAuto": "Auto-detect pet_runtime/ directory",
+  "petLabelHudScriptPath": "Custom Status HUD script (.gd)",
+  "petHintHudScriptAuto": "Inherit from pack pet.json or built-in HUD",
+  "petBadgeDetected": "DETECTED",
+  "petBadgeMissing": "MISSING",
+  "petGodotMissingBanner": "Godot 4.7+ was not found automatically. Install Godot or pick its binary below.",
+  "petBtnCopyInstallCmd": "Copy Install Command",
+  "petBtnBrowse": "Browse…",
+  "petNoticeCopiedCmd": "Copied install command: {cmd}",
+  "@petNoticeCopiedCmd": {
+    "placeholders": {
+      "cmd": {
+        "type": "String"
+      }
+    }
+  },
+  "petNoticePackUpdated": "Character pack updated.",
+  "petNoticePositionReset": "Window position reset to default corner.",
+  "petNoticeRestarted": "Desktop pet restarted.",
+  "petNoticeLaunchFailed": "Could not launch desktop pet."
 }

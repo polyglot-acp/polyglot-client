@@ -159,6 +159,9 @@ func _setup_subsystems() -> void:
 	_win_ctrl.set_extra_hit_rect_provider(_status_hud.get_interactive_rects)
 	_win_ctrl.drag_velocity_changed.connect(_on_drag_velocity_changed)
 	_win_ctrl.idle_state_changed.connect(_on_idle_state_changed)
+	_win_ctrl.window_moved.connect(_on_window_moved)
+	if not get_window().files_dropped.is_connected(_on_files_dropped):
+		get_window().files_dropped.connect(_on_files_dropped)
 
 	_interact = PetInteractionController.new()
 	_interact.name = "PetInteractionController"
@@ -173,7 +176,9 @@ func _setup_subsystems() -> void:
 	_ipc.agent_state_received.connect(_on_agent_state)
 	_ipc.status_hud_received.connect(_on_status_hud_payload)
 	_ipc.config_patch_received.connect(_on_config_patch)
-	if _cfg.ipc_port > 0:
+	if _cfg.host_ipc_port > 0:
+		_ipc.connect_to_host(_cfg.host_ipc_port)
+	elif _cfg.ipc_port > 0:
 		_ipc.start_listening(_cfg.ipc_port)
 
 
@@ -610,6 +615,31 @@ func _on_hud_action_requested(action: String, payload: Dictionary) -> void:
 		})
 
 
+func _on_window_moved(_logical_rect: Array) -> void:
+	_on_hud_action_requested("window_moved", {})
+
+
+func _on_files_dropped(files: PackedStringArray) -> void:
+	if files.is_empty():
+		return
+	var paths: Array[String] = []
+	for raw_path in files:
+		var clean: String = String(raw_path).strip_edges()
+		if clean != "":
+			paths.append(clean)
+	if paths.is_empty():
+		return
+	_win_ctrl.notify_activity()
+	if _agent_state == "sleep":
+		_on_agent_state("idle", "files_dropped")
+	if _bubbles != null and (_status_hud == null or not _status_hud.replaces_state_bubbles()):
+		_bubbles.show_transient_bubble("notice", 1.8)
+	var payload: Dictionary = {"paths": paths}
+	if _last_hud_session_id != "":
+		payload["sessionId"] = _last_hud_session_id
+	_on_hud_action_requested("drop_files", payload)
+
+
 func _on_status_hud_payload(payload: Dictionary) -> void:
 	var primary_v: Variant = payload.get("primary", null)
 	if primary_v is Dictionary:
@@ -659,6 +689,9 @@ func _on_drag_velocity_changed(vel_world: Vector3) -> void:
 
 func _on_zone_reacted(_zone_id: String, _reaction_name: String, bubble_id: String, duration_sec: float) -> void:
 	_win_ctrl.notify_activity()
+	if _agent_state == "sleep":
+		_on_agent_state("idle", "user_wake")
+		_on_hud_action_requested("wake", {})
 	if _bubbles != null and bubble_id != "":
 		_bubbles.show_transient_bubble(bubble_id, duration_sec)
 
@@ -837,6 +870,8 @@ func _on_config_patch(patch: Dictionary) -> void:
 	if patch.has("status_hud") and _status_hud != null and patch["status_hud"] is Dictionary:
 		_status_hud.apply_config_patch(patch["status_hud"] as Dictionary)
 		_sync_state_bubble_visibility()
+	if bool(patch.get("reset_position", false)) and _win_ctrl != null:
+		_win_ctrl.reset_position_to_default()
 	_rebuild_menu_items()
 
 
@@ -885,7 +920,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_R:
 				_zoom_mul = 1.0
 				_cam_yaw = 0.0
-				_win_ctrl.apply_window_settings()
+				_win_ctrl.reset_position_to_default()
 				_update_camera_framing(true, 0.016)
 				return
 			KEY_1:

@@ -13,6 +13,7 @@ const PetConfig = preload("res://scripts/pet_config.gd")
 signal activity_detected
 signal idle_state_changed(is_idle: bool)
 signal drag_velocity_changed(vel_world: Vector3)
+signal window_moved(logical_rect: Array)
 
 var _cfg: PetConfig
 var _window: Window
@@ -23,6 +24,7 @@ var _target_skel: Skeleton3D
 var _dpi_scale: float = 1.0
 var _dragging: bool = false
 var _drag_offset: Vector2i = Vector2i.ZERO
+var _drag_start_pos: Vector2i = Vector2i.ZERO
 var _prev_win_pos: Vector2i = Vector2i.ZERO
 var _smooth_drag_vel: Vector3 = Vector3.ZERO
 
@@ -79,7 +81,13 @@ func is_idle_throttled() -> bool:
 	return _is_idle_throttled
 
 
-func apply_window_settings() -> void:
+func reset_position_to_default() -> void:
+	if _cfg != null:
+		_cfg.has_initial_pos = false
+	apply_window_settings(true)
+
+
+func apply_window_settings(reset_to_default: bool = false) -> void:
 	if _window == null or _cfg == null:
 		return
 	var screen_idx: int = DisplayServer.window_get_current_screen()
@@ -112,13 +120,22 @@ func apply_window_settings() -> void:
 			int(round(float(_cfg.window_size.y) * _dpi_scale))
 		)
 		DisplayServer.window_set_size(phys_size)
-		var usable: Rect2i = DisplayServer.screen_get_usable_rect(screen_idx)
-		var margin_x: int = int(round(4.0 * _dpi_scale))
-		var margin_y: int = 0
-		var pos := Vector2i(
-			maxi(usable.position.x, usable.position.x + usable.size.x - phys_size.x - margin_x),
-			maxi(usable.position.y, usable.position.y + usable.size.y - phys_size.y - margin_y)
-		)
+		var pos: Vector2i
+		if not reset_to_default and _cfg.has_initial_pos:
+			var pos_scale: float = _dpi_scale if OS.get_name() == "macOS" else 1.0
+			var desired := Vector2i(
+				int(round(float(_cfg.initial_pos.x) * pos_scale)),
+				int(round(float(_cfg.initial_pos.y) * pos_scale))
+			)
+			pos = _clamp_position_to_screens(desired, phys_size, screen_idx)
+		else:
+			var usable: Rect2i = DisplayServer.screen_get_usable_rect(screen_idx)
+			var margin_x: int = int(round(4.0 * _dpi_scale))
+			var margin_y: int = 0
+			pos = Vector2i(
+				maxi(usable.position.x, usable.position.x + usable.size.x - phys_size.x - margin_x),
+				maxi(usable.position.y, usable.position.y + usable.size.y - phys_size.y - margin_y)
+			)
 		DisplayServer.window_set_position(pos)
 		_prev_win_pos = pos
 	else:
@@ -130,6 +147,32 @@ func apply_window_settings() -> void:
 	if was_idle:
 		idle_state_changed.emit(false)
 	_set_passthrough(false)
+
+
+func _clamp_position_to_screens(desired: Vector2i, phys_size: Vector2i, fallback_screen: int) -> Vector2i:
+	var screen_count: int = maxi(DisplayServer.get_screen_count(), 1)
+	var center := Vector2(desired) + Vector2(phys_size) * 0.5
+	var best_usable: Rect2i = DisplayServer.screen_get_usable_rect(clampi(fallback_screen, 0, screen_count - 1))
+	var best_dist2: float = INF
+	for si in range(screen_count):
+		var u: Rect2i = DisplayServer.screen_get_usable_rect(si)
+		if u.size.x <= 0 or u.size.y <= 0:
+			continue
+		if u.has_point(Vector2i(int(round(center.x)), int(round(center.y)))):
+			best_usable = u
+			break
+		var cx := clampf(center.x, float(u.position.x), float(u.position.x + u.size.x))
+		var cy := clampf(center.y, float(u.position.y), float(u.position.y + u.size.y))
+		var d2: float = center.distance_squared_to(Vector2(cx, cy))
+		if d2 < best_dist2:
+			best_dist2 = d2
+			best_usable = u
+	var max_x: int = maxi(best_usable.position.x, best_usable.position.x + best_usable.size.x - phys_size.x)
+	var max_y: int = maxi(best_usable.position.y, best_usable.position.y + best_usable.size.y - phys_size.y)
+	return Vector2i(
+		clampi(desired.x, best_usable.position.x, max_x),
+		clampi(desired.y, best_usable.position.y, max_y)
+	)
 
 
 func apply_performance_settings() -> void:
@@ -168,6 +211,7 @@ func begin_drag() -> void:
 	var mouse_scr: Vector2i = DisplayServer.mouse_get_position()
 	var win_pos: Vector2i = DisplayServer.window_get_position()
 	_drag_offset = mouse_scr - win_pos
+	_drag_start_pos = win_pos
 	_prev_win_pos = win_pos
 	_set_passthrough(false)
 	notify_activity()
@@ -178,6 +222,13 @@ func end_drag() -> void:
 		return
 	_dragging = false
 	_hover_grace_sec = 0.25
+	var end_pos: Vector2i = DisplayServer.window_get_position()
+	if (end_pos - _drag_start_pos).length_squared() >= 4:
+		if _cfg != null:
+			var rect := get_logical_window_rect()
+			_cfg.has_initial_pos = true
+			_cfg.initial_pos = Vector2i(int(rect[0]), int(rect[1]))
+		window_moved.emit(get_logical_window_rect())
 
 
 func is_dragging() -> bool:

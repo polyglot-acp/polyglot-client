@@ -634,6 +634,9 @@ final class AppSettings {
     this.petPreset = 'balanced',
     this.petHudAnchor = '',
     this.petHudScriptPath = '',
+    this.petSleepMinutes = defaultPetSleepMinutes,
+    this.petWindowX,
+    this.petWindowY,
     this.computerUseEnabled = false,
     this.computerUseTier = ComputerUseTier.standard,
     this.computerUseBackend = ComputerUseBackendId.auto,
@@ -653,6 +656,7 @@ final class AppSettings {
   static const String defaultAccentColorId = 'supernova';
   static const String defaultFileIconThemeId = 'catppuccin';
   static const String defaultAgentIdFallback = 'agy';
+  static const int defaultPetSleepMinutes = 10;
   static const double defaultSidebarWidth = 236;
   static const double defaultContextPanelWidth = 420;
   static const String defaultCdpEndpointUrl = 'http://127.0.0.1:9222';
@@ -1001,6 +1005,15 @@ final class AppSettings {
       petHudScriptPath: json['petHudScriptPath'] is String
           ? (json['petHudScriptPath']! as String).trim()
           : '',
+      petSleepMinutes: json['petSleepMinutes'] is num
+          ? (json['petSleepMinutes']! as num).round().clamp(0, 120)
+          : defaultPetSleepMinutes,
+      petWindowX: json['petWindowX'] is num
+          ? (json['petWindowX']! as num).round()
+          : null,
+      petWindowY: json['petWindowY'] is num
+          ? (json['petWindowY']! as num).round()
+          : null,
       computerUseEnabled: json['computerUseEnabled'] is bool
           ? json['computerUseEnabled']! as bool
           : false,
@@ -1295,6 +1308,16 @@ final class AppSettings {
   /// or built-in fallback HUD).
   final String petHudScriptPath;
 
+  /// Minutes of all-sessions-idle before the desktop pet gently dozes into
+  /// `sleep` (`0` disables auto-sleep).
+  final int petSleepMinutes;
+
+  /// Persisted logical/physical desktop X coordinate for the floating pet window.
+  final int? petWindowX;
+
+  /// Persisted logical/physical desktop Y coordinate for the floating pet window.
+  final int? petWindowY;
+
   /// Whether [proxyUrl] applies to Polyglot's Built-in Browser. When `false`,
   /// the Built-in Browser explicitly runs direct (`--no-proxy-server`).
   final bool proxyApplyToBuiltInBrowser;
@@ -1480,6 +1503,10 @@ final class AppSettings {
     String? petPreset,
     String? petHudAnchor,
     String? petHudScriptPath,
+    int? petSleepMinutes,
+    int? petWindowX,
+    int? petWindowY,
+    bool clearPetWindowPosition = false,
     bool? computerUseEnabled,
     ComputerUseTier? computerUseTier,
     ComputerUseBackendId? computerUseBackend,
@@ -1607,6 +1634,9 @@ final class AppSettings {
     petPreset: petPreset ?? this.petPreset,
     petHudAnchor: petHudAnchor ?? this.petHudAnchor,
     petHudScriptPath: petHudScriptPath ?? this.petHudScriptPath,
+    petSleepMinutes: (petSleepMinutes ?? this.petSleepMinutes).clamp(0, 120),
+    petWindowX: clearPetWindowPosition ? null : (petWindowX ?? this.petWindowX),
+    petWindowY: clearPetWindowPosition ? null : (petWindowY ?? this.petWindowY),
     computerUseEnabled: computerUseEnabled ?? this.computerUseEnabled,
     computerUseTier: computerUseTier ?? this.computerUseTier,
     computerUseBackend: computerUseBackend ?? this.computerUseBackend,
@@ -1720,6 +1750,9 @@ final class AppSettings {
     'petPreset': petPreset,
     'petHudAnchor': petHudAnchor,
     'petHudScriptPath': petHudScriptPath,
+    'petSleepMinutes': petSleepMinutes,
+    'petWindowX': ?petWindowX,
+    'petWindowY': ?petWindowY,
     'computerUseEnabled': computerUseEnabled,
     'computerUseTier': computerUseTier.wireValue,
     'computerUseBackend': computerUseBackend.wireValue,
@@ -2329,6 +2362,10 @@ final class SettingsService extends ChangeNotifier {
     String? preset,
     String? hudAnchor,
     String? hudScriptPath,
+    int? sleepMinutes,
+    int? windowX,
+    int? windowY,
+    bool clearWindowPosition = false,
   }) => update(
     (current) => current.copyWith(
       petEnabled: enabled,
@@ -2338,6 +2375,18 @@ final class SettingsService extends ChangeNotifier {
       petPreset: preset?.trim().toLowerCase(),
       petHudAnchor: hudAnchor?.trim().toLowerCase(),
       petHudScriptPath: hudScriptPath?.trim(),
+      petSleepMinutes: sleepMinutes?.clamp(0, 120),
+      petWindowX: windowX,
+      petWindowY: windowY,
+      clearPetWindowPosition: clearWindowPosition,
     ),
+  );
+
+  Future<void> setPetWindowPosition(int x, int y) => update(
+    (current) => current.copyWith(petWindowX: x, petWindowY: y),
+  );
+
+  Future<void> clearPetWindowPosition() => update(
+    (current) => current.copyWith(clearPetWindowPosition: true),
   );
 }

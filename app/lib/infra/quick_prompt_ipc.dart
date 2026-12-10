@@ -218,11 +218,17 @@ final class QuickPromptIpcServer {
     required QuickPromptStatePayload state,
     double width = QuickPromptStatePayload.defaultWidth,
     double? height,
+    List<int>? anchorRect,
+    List<String>? initialPaths,
   }) => _send(<String, Object?>{
     'type': 'show',
     'width': width,
     'height': height ?? state.preferredHeight,
     'state': state.toJson(),
+    if (anchorRect != null && anchorRect.length >= 4)
+      'anchorRect': anchorRect.take(4).toList(growable: false),
+    if (initialPaths != null && initialPaths.isNotEmpty)
+      'initialPaths': initialPaths,
   });
 
   bool sendHide() => _send(const <String, Object?>{'type': 'hide'});
@@ -283,6 +289,8 @@ final class QuickPromptIpcClient {
     required double width,
     required double height,
     required QuickPromptStatePayload state,
+    List<int>? anchorRect,
+    List<String>? initialPaths,
   })?
   onShow;
   final VoidCallback? onHide;
@@ -343,7 +351,35 @@ final class QuickPromptIpcClient {
           final h = (decoded['height'] is num)
               ? (decoded['height']! as num).toDouble()
               : state.preferredHeight;
-          onShow?.call(width: w, height: h, state: state);
+          List<int>? anchorRect;
+          final rawAnchor = decoded['anchorRect'];
+          if (rawAnchor is List && rawAnchor.length >= 4) {
+            final parsed = rawAnchor
+                .take(4)
+                .map((v) => v is num ? v.round() : null);
+            if (parsed.every((v) => v != null)) {
+              anchorRect = parsed.cast<int>().toList(growable: false);
+            }
+          }
+          List<String>? initialPaths;
+          final rawPaths = decoded['initialPaths'];
+          if (rawPaths is List) {
+            final cleaned = rawPaths
+                .whereType<String>()
+                .map((s) => s.trim())
+                .where((s) => s.isNotEmpty)
+                .toList(growable: false);
+            if (cleaned.isNotEmpty) {
+              initialPaths = cleaned;
+            }
+          }
+          onShow?.call(
+            width: w,
+            height: h,
+            state: state,
+            anchorRect: anchorRect,
+            initialPaths: initialPaths,
+          );
         }
       case 'hide':
         onHide?.call();
@@ -516,6 +552,8 @@ final class QuickPromptProcessHost {
     required QuickPromptStatePayload state,
     double width = QuickPromptStatePayload.defaultWidth,
     double? height,
+    List<int>? anchorRect,
+    List<String>? initialPaths,
   }) async {
     final ready = await _ensureChildReady();
     if (!ready || _disposed) return false;
@@ -523,6 +561,8 @@ final class QuickPromptProcessHost {
           state: state,
           width: width,
           height: height ?? state.preferredHeight,
+          anchorRect: anchorRect,
+          initialPaths: initialPaths,
         ) ??
         false;
   }

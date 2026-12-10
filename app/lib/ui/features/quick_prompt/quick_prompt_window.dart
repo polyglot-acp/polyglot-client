@@ -67,6 +67,7 @@ final class QuickPromptWindow extends StatefulWidget {
     required this.onDismiss,
     this.initialTargetSessionId,
     this.initialWindowHeight = compactHeight,
+    this.initialAttachmentPaths = const <String>[],
     this.droppedFilesStream,
     this.onPreferredHeightChanged,
   });
@@ -96,6 +97,9 @@ final class QuickPromptWindow extends StatefulWidget {
 
   /// Initial height already applied to the host window before mounting.
   final double initialWindowHeight;
+
+  /// Optional prefilled local file/folder paths (e.g. dropped onto the desktop pet).
+  final List<String> initialAttachmentPaths;
 
   /// Optional stream of local paths dropped onto the floating window.
   final Stream<List<String>>? droppedFilesStream;
@@ -148,6 +152,9 @@ final class _QuickPromptWindowState extends State<QuickPromptWindow> {
       if (!mounted || paths.isEmpty) return;
       unawaited(_attachLocalPaths(paths));
     });
+    if (widget.initialAttachmentPaths.isNotEmpty) {
+      unawaited(_attachLocalPaths(widget.initialAttachmentPaths));
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _inputFocusNode.requestFocus();
     });

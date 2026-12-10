@@ -3768,4 +3768,187 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get transcriptErrOpenLog => 'Open Log';
+
+  @override
+  String get settingsTabDesktopPet => 'Desktop Pet';
+
+  @override
+  String get settingsSubtitleDesktopPet =>
+      '3D companion runtime, custom .pet.zip packs, Status HUD anchor, and auto-sleep';
+
+  @override
+  String get petCardRuntimeTitle => 'Companion Runtime';
+
+  @override
+  String get petCardRuntimeDesc =>
+      'Launch the transparent Godot 4.7+ desktop companion that reacts live to your agents and opens Quick-Prompt right beside it.';
+
+  @override
+  String get petStatusConnected => 'CONNECTED';
+
+  @override
+  String get petStatusStarting => 'STARTING…';
+
+  @override
+  String get petStatusRunning => 'RUNNING';
+
+  @override
+  String get petStatusOff => 'OFF';
+
+  @override
+  String get petToggleEnableTitle => 'Enable Desktop Pet';
+
+  @override
+  String get petToggleEnableSubtitle =>
+      'Auto-launch the companion when Polyglot starts and stream live agent states over local IPC';
+
+  @override
+  String get petBtnLaunch => 'Launch Pet';
+
+  @override
+  String get petBtnStop => 'Stop';
+
+  @override
+  String get petBtnRestart => 'Restart';
+
+  @override
+  String get petBtnResetPosition => 'Reset Position';
+
+  @override
+  String get petCardPackTitle => 'Character Pack';
+
+  @override
+  String get petCardPackDesc =>
+      'Choose a .pet.zip bundle, unpacked pack folder, or standalone .glb / .vrm model. Leave blank to use the built-in Sample Fox.';
+
+  @override
+  String get petPackBuiltInName => 'Built-in Sample Fox';
+
+  @override
+  String get petPackBuiltInSub =>
+      'Zero-dependency procedural 3D starter companion';
+
+  @override
+  String get petBtnChoosePack => 'Choose Pack…';
+
+  @override
+  String get petBtnChooseFolder => 'Choose Folder…';
+
+  @override
+  String get petBtnUseBuiltIn => 'Use Built-in Fox';
+
+  @override
+  String get petCardBehaviorTitle => 'Display & Rhythm';
+
+  @override
+  String get petCardBehaviorDesc =>
+      'Tune performance, Status HUD placement, and idle rest timing. Changes apply live to a running pet.';
+
+  @override
+  String get petLabelPreset => 'Performance preset';
+
+  @override
+  String get petPresetEco => 'Eco';
+
+  @override
+  String get petPresetBalanced => 'Balanced';
+
+  @override
+  String get petPresetHigh => 'High';
+
+  @override
+  String get petLabelHudAnchor => 'Status HUD anchor';
+
+  @override
+  String get petAnchorAuto => 'Auto (Pack)';
+
+  @override
+  String get petAnchorHeadLeft => 'Head Left';
+
+  @override
+  String get petAnchorHeadRight => 'Head Right';
+
+  @override
+  String get petAnchorShoulderLeft => 'Shoulder';
+
+  @override
+  String get petAnchorBottomCenter => 'Bottom';
+
+  @override
+  String get petAnchorHidden => 'Hidden';
+
+  @override
+  String get petLabelAutoSleep => 'Auto-sleep when all sessions are idle';
+
+  @override
+  String get petSleepOff => 'Off';
+
+  @override
+  String petSleepMinutes(int minutes) {
+    return '$minutes min';
+  }
+
+  @override
+  String get petTipSpatialWorkflow =>
+      'Tip: Drag the pet anywhere (position is remembered), click the Status HUD to open Quick-Prompt right beside it, or drop files onto the pet to attach them directly.';
+
+  @override
+  String get petCardAdvancedTitle => 'Runtime Paths & Overrides';
+
+  @override
+  String get petCardAdvancedDesc =>
+      'Auto-discovered by default (including WinGet, Scoop, Homebrew, and /Applications). Override only if needed.';
+
+  @override
+  String get petLabelGodotPath => 'Godot 4.7+ executable';
+
+  @override
+  String get petHintGodotAuto => 'Auto-detect Godot executable';
+
+  @override
+  String get petLabelRuntimePath => 'pet_runtime/ project directory';
+
+  @override
+  String get petHintRuntimeAuto => 'Auto-detect pet_runtime/ directory';
+
+  @override
+  String get petLabelHudScriptPath => 'Custom Status HUD script (.gd)';
+
+  @override
+  String get petHintHudScriptAuto =>
+      'Inherit from pack pet.json or built-in HUD';
+
+  @override
+  String get petBadgeDetected => 'DETECTED';
+
+  @override
+  String get petBadgeMissing => 'MISSING';
+
+  @override
+  String get petGodotMissingBanner =>
+      'Godot 4.7+ was not found automatically. Install Godot or pick its binary below.';
+
+  @override
+  String get petBtnCopyInstallCmd => 'Copy Install Command';
+
+  @override
+  String get petBtnBrowse => 'Browse…';
+
+  @override
+  String petNoticeCopiedCmd(String cmd) {
+    return 'Copied install command: $cmd';
+  }
+
+  @override
+  String get petNoticePackUpdated => 'Character pack updated.';
+
+  @override
+  String get petNoticePositionReset =>
+      'Window position reset to default corner.';
+
+  @override
+  String get petNoticeRestarted => 'Desktop pet restarted.';
+
+  @override
+  String get petNoticeLaunchFailed => 'Could not launch desktop pet.';
 }

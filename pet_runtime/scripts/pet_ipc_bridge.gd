@@ -19,6 +19,7 @@ signal config_patch_received(patch: Dictionary)
 var _server: TCPServer
 var _clients: Array[StreamPeerTCP] = []
 var _buffers: Array[String] = []
+var _nodelay_applied: Array[bool] = []
 var _port: int = 0
 
 
@@ -34,6 +35,23 @@ func start_listening(port: int) -> bool:
 		return false
 	_port = port
 	print("[PolyglotPet] IPC listening on 127.0.0.1:%d" % port)
+	return true
+
+
+func connect_to_host(port: int) -> bool:
+	stop_listening()
+	if port <= 0:
+		return false
+	var peer := StreamPeerTCP.new()
+	var err: int = peer.connect_to_host("127.0.0.1", port)
+	if err != OK:
+		push_warning("[PetIpcBridge] Failed to connect to host 127.0.0.1:%d (err=%d)" % [port, err])
+		return false
+	_clients.append(peer)
+	_buffers.append("")
+	_nodelay_applied.append(false)
+	_port = port
+	print("[PolyglotPet] IPC connecting to host 127.0.0.1:%d" % port)
 	return true
 
 
@@ -56,6 +74,7 @@ func stop_listening() -> void:
 		c.disconnect_from_host()
 	_clients.clear()
 	_buffers.clear()
+	_nodelay_applied.clear()
 	if _server != null:
 		_server.stop()
 		_server = null
@@ -63,14 +82,16 @@ func stop_listening() -> void:
 
 
 func _process(_delta: float) -> void:
-	if _server == null:
+	if _server == null and _clients.is_empty():
 		return
-	while _server.is_connection_available():
-		var peer: StreamPeerTCP = _server.take_connection()
-		if peer != null:
-			peer.set_no_delay(true)
-			_clients.append(peer)
-			_buffers.append("")
+	if _server != null:
+		while _server.is_connection_available():
+			var peer: StreamPeerTCP = _server.take_connection()
+			if peer != null:
+				peer.set_no_delay(true)
+				_clients.append(peer)
+				_buffers.append("")
+				_nodelay_applied.append(true)
 
 	var i: int = _clients.size() - 1
 	while i >= 0:
@@ -80,16 +101,21 @@ func _process(_delta: float) -> void:
 		if st == StreamPeerTCP.STATUS_NONE or st == StreamPeerTCP.STATUS_ERROR:
 			_clients.remove_at(i)
 			_buffers.remove_at(i)
+			_nodelay_applied.remove_at(i)
 			i -= 1
 			continue
-		var avail: int = peer.get_available_bytes()
-		if avail > 0:
-			var chunk: String = peer.get_utf8_string(avail)
-			_buffers[i] += chunk
-			var lines: PackedStringArray = _buffers[i].split("\n")
-			_buffers[i] = lines[lines.size() - 1]
-			for li in range(lines.size() - 1):
-				_dispatch_line(lines[li].strip_edges())
+		if st == StreamPeerTCP.STATUS_CONNECTED and not _nodelay_applied[i]:
+			peer.set_no_delay(true)
+			_nodelay_applied[i] = true
+		if st == StreamPeerTCP.STATUS_CONNECTED:
+			var avail: int = peer.get_available_bytes()
+			if avail > 0:
+				var chunk: String = peer.get_utf8_string(avail)
+				_buffers[i] += chunk
+				var lines: PackedStringArray = _buffers[i].split("\n")
+				_buffers[i] = lines[lines.size() - 1]
+				for li in range(lines.size() - 1):
+					_dispatch_line(lines[li].strip_edges())
 		i -= 1
 
 

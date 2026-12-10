@@ -6421,6 +6421,342 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Open Log'**
   String get transcriptErrOpenLog;
+
+  /// No description provided for @settingsTabDesktopPet.
+  ///
+  /// In en, this message translates to:
+  /// **'Desktop Pet'**
+  String get settingsTabDesktopPet;
+
+  /// No description provided for @settingsSubtitleDesktopPet.
+  ///
+  /// In en, this message translates to:
+  /// **'3D companion runtime, custom .pet.zip packs, Status HUD anchor, and auto-sleep'**
+  String get settingsSubtitleDesktopPet;
+
+  /// No description provided for @petCardRuntimeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Companion Runtime'**
+  String get petCardRuntimeTitle;
+
+  /// No description provided for @petCardRuntimeDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Launch the transparent Godot 4.7+ desktop companion that reacts live to your agents and opens Quick-Prompt right beside it.'**
+  String get petCardRuntimeDesc;
+
+  /// No description provided for @petStatusConnected.
+  ///
+  /// In en, this message translates to:
+  /// **'CONNECTED'**
+  String get petStatusConnected;
+
+  /// No description provided for @petStatusStarting.
+  ///
+  /// In en, this message translates to:
+  /// **'STARTING…'**
+  String get petStatusStarting;
+
+  /// No description provided for @petStatusRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'RUNNING'**
+  String get petStatusRunning;
+
+  /// No description provided for @petStatusOff.
+  ///
+  /// In en, this message translates to:
+  /// **'OFF'**
+  String get petStatusOff;
+
+  /// No description provided for @petToggleEnableTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable Desktop Pet'**
+  String get petToggleEnableTitle;
+
+  /// No description provided for @petToggleEnableSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-launch the companion when Polyglot starts and stream live agent states over local IPC'**
+  String get petToggleEnableSubtitle;
+
+  /// No description provided for @petBtnLaunch.
+  ///
+  /// In en, this message translates to:
+  /// **'Launch Pet'**
+  String get petBtnLaunch;
+
+  /// No description provided for @petBtnStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop'**
+  String get petBtnStop;
+
+  /// No description provided for @petBtnRestart.
+  ///
+  /// In en, this message translates to:
+  /// **'Restart'**
+  String get petBtnRestart;
+
+  /// No description provided for @petBtnResetPosition.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset Position'**
+  String get petBtnResetPosition;
+
+  /// No description provided for @petCardPackTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Character Pack'**
+  String get petCardPackTitle;
+
+  /// No description provided for @petCardPackDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a .pet.zip bundle, unpacked pack folder, or standalone .glb / .vrm model. Leave blank to use the built-in Sample Fox.'**
+  String get petCardPackDesc;
+
+  /// No description provided for @petPackBuiltInName.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in Sample Fox'**
+  String get petPackBuiltInName;
+
+  /// No description provided for @petPackBuiltInSub.
+  ///
+  /// In en, this message translates to:
+  /// **'Zero-dependency procedural 3D starter companion'**
+  String get petPackBuiltInSub;
+
+  /// No description provided for @petBtnChoosePack.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose Pack…'**
+  String get petBtnChoosePack;
+
+  /// No description provided for @petBtnChooseFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose Folder…'**
+  String get petBtnChooseFolder;
+
+  /// No description provided for @petBtnUseBuiltIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Use Built-in Fox'**
+  String get petBtnUseBuiltIn;
+
+  /// No description provided for @petCardBehaviorTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Display & Rhythm'**
+  String get petCardBehaviorTitle;
+
+  /// No description provided for @petCardBehaviorDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Tune performance, Status HUD placement, and idle rest timing. Changes apply live to a running pet.'**
+  String get petCardBehaviorDesc;
+
+  /// No description provided for @petLabelPreset.
+  ///
+  /// In en, this message translates to:
+  /// **'Performance preset'**
+  String get petLabelPreset;
+
+  /// No description provided for @petPresetEco.
+  ///
+  /// In en, this message translates to:
+  /// **'Eco'**
+  String get petPresetEco;
+
+  /// No description provided for @petPresetBalanced.
+  ///
+  /// In en, this message translates to:
+  /// **'Balanced'**
+  String get petPresetBalanced;
+
+  /// No description provided for @petPresetHigh.
+  ///
+  /// In en, this message translates to:
+  /// **'High'**
+  String get petPresetHigh;
+
+  /// No description provided for @petLabelHudAnchor.
+  ///
+  /// In en, this message translates to:
+  /// **'Status HUD anchor'**
+  String get petLabelHudAnchor;
+
+  /// No description provided for @petAnchorAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto (Pack)'**
+  String get petAnchorAuto;
+
+  /// No description provided for @petAnchorHeadLeft.
+  ///
+  /// In en, this message translates to:
+  /// **'Head Left'**
+  String get petAnchorHeadLeft;
+
+  /// No description provided for @petAnchorHeadRight.
+  ///
+  /// In en, this message translates to:
+  /// **'Head Right'**
+  String get petAnchorHeadRight;
+
+  /// No description provided for @petAnchorShoulderLeft.
+  ///
+  /// In en, this message translates to:
+  /// **'Shoulder'**
+  String get petAnchorShoulderLeft;
+
+  /// No description provided for @petAnchorBottomCenter.
+  ///
+  /// In en, this message translates to:
+  /// **'Bottom'**
+  String get petAnchorBottomCenter;
+
+  /// No description provided for @petAnchorHidden.
+  ///
+  /// In en, this message translates to:
+  /// **'Hidden'**
+  String get petAnchorHidden;
+
+  /// No description provided for @petLabelAutoSleep.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-sleep when all sessions are idle'**
+  String get petLabelAutoSleep;
+
+  /// No description provided for @petSleepOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off'**
+  String get petSleepOff;
+
+  /// No description provided for @petSleepMinutes.
+  ///
+  /// In en, this message translates to:
+  /// **'{minutes} min'**
+  String petSleepMinutes(int minutes);
+
+  /// No description provided for @petTipSpatialWorkflow.
+  ///
+  /// In en, this message translates to:
+  /// **'Tip: Drag the pet anywhere (position is remembered), click the Status HUD to open Quick-Prompt right beside it, or drop files onto the pet to attach them directly.'**
+  String get petTipSpatialWorkflow;
+
+  /// No description provided for @petCardAdvancedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Runtime Paths & Overrides'**
+  String get petCardAdvancedTitle;
+
+  /// No description provided for @petCardAdvancedDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-discovered by default (including WinGet, Scoop, Homebrew, and /Applications). Override only if needed.'**
+  String get petCardAdvancedDesc;
+
+  /// No description provided for @petLabelGodotPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Godot 4.7+ executable'**
+  String get petLabelGodotPath;
+
+  /// No description provided for @petHintGodotAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-detect Godot executable'**
+  String get petHintGodotAuto;
+
+  /// No description provided for @petLabelRuntimePath.
+  ///
+  /// In en, this message translates to:
+  /// **'pet_runtime/ project directory'**
+  String get petLabelRuntimePath;
+
+  /// No description provided for @petHintRuntimeAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-detect pet_runtime/ directory'**
+  String get petHintRuntimeAuto;
+
+  /// No description provided for @petLabelHudScriptPath.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom Status HUD script (.gd)'**
+  String get petLabelHudScriptPath;
+
+  /// No description provided for @petHintHudScriptAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Inherit from pack pet.json or built-in HUD'**
+  String get petHintHudScriptAuto;
+
+  /// No description provided for @petBadgeDetected.
+  ///
+  /// In en, this message translates to:
+  /// **'DETECTED'**
+  String get petBadgeDetected;
+
+  /// No description provided for @petBadgeMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'MISSING'**
+  String get petBadgeMissing;
+
+  /// No description provided for @petGodotMissingBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'Godot 4.7+ was not found automatically. Install Godot or pick its binary below.'**
+  String get petGodotMissingBanner;
+
+  /// No description provided for @petBtnCopyInstallCmd.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Install Command'**
+  String get petBtnCopyInstallCmd;
+
+  /// No description provided for @petBtnBrowse.
+  ///
+  /// In en, this message translates to:
+  /// **'Browse…'**
+  String get petBtnBrowse;
+
+  /// No description provided for @petNoticeCopiedCmd.
+  ///
+  /// In en, this message translates to:
+  /// **'Copied install command: {cmd}'**
+  String petNoticeCopiedCmd(String cmd);
+
+  /// No description provided for @petNoticePackUpdated.
+  ///
+  /// In en, this message translates to:
+  /// **'Character pack updated.'**
+  String get petNoticePackUpdated;
+
+  /// No description provided for @petNoticePositionReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Window position reset to default corner.'**
+  String get petNoticePositionReset;
+
+  /// No description provided for @petNoticeRestarted.
+  ///
+  /// In en, this message translates to:
+  /// **'Desktop pet restarted.'**
+  String get petNoticeRestarted;
+
+  /// No description provided for @petNoticeLaunchFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not launch desktop pet.'**
+  String get petNoticeLaunchFailed;
 }
 
 class _AppLocalizationsDelegate

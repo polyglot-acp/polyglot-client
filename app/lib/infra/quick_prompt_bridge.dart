@@ -382,12 +382,18 @@ final class QuickPromptHostBridge {
     required QuickPromptStatePayload state,
     double width = QuickPromptStatePayload.defaultWidth,
     double? height,
+    List<int>? anchorRect,
+    List<String>? initialPaths,
   }) async {
     try {
       return (await _channel.invokeMethod<bool>('show', <String, Object?>{
             'width': width,
             'height': height ?? state.preferredHeight,
             'stateJson': state.encode(),
+            if (anchorRect != null && anchorRect.length >= 4)
+              'anchorRect': anchorRect.take(4).toList(growable: false),
+            if (initialPaths != null && initialPaths.isNotEmpty)
+              'initialPaths': initialPaths,
           })) ??
           false;
     } catch (_) {
@@ -582,11 +588,14 @@ final class QuickPromptPanelWindowBridge {
   Future<void> show({
     double width = QuickPromptStatePayload.defaultWidth,
     required double height,
+    List<int>? anchorRect,
   }) async {
     try {
       await _channel.invokeMethod<void>('show', <String, Object?>{
         'width': width,
         'height': height,
+        if (anchorRect != null && anchorRect.length >= 4)
+          'anchorRect': anchorRect.take(4).toList(growable: false),
       });
     } catch (_) {}
   }

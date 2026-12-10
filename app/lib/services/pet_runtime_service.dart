@@ -52,6 +52,20 @@ final class PetActionEvent {
     if (raw is String && raw.trim().isNotEmpty) return raw.trim();
     return null;
   }
+
+  /// Local filesystem paths dropped onto the pet window (`action == 'drop_files'`).
+  List<String> get droppedPaths {
+    final raw = payload['paths'];
+    if (raw is! List) return const <String>[];
+    final out = <String>[];
+    for (final item in raw) {
+      if (item is String) {
+        final clean = item.trim();
+        if (clean.isNotEmpty) out.add(clean);
+      }
+    }
+    return List<String>.unmodifiable(out);
+  }
 }
 
 /// Manages the optional Godot 3D pet child process and bidirectional localhost
@@ -79,6 +93,7 @@ final class PetRuntimeService extends ChangeNotifier {
       StreamController<PetActionEvent>.broadcast();
 
   Process? _process;
+  ServerSocket? _hostServer;
   Socket? _socket;
   StreamSubscription<String>? _socketSub;
   StreamSubscription<String>? _stdoutSub;
@@ -102,62 +117,200 @@ final class PetRuntimeService extends ChangeNotifier {
   String? get lastError => _lastError;
   PetStatusPayload? get latestPayload => _lastSentPayload;
 
-  /// Auto-discovers the local Godot 4.7+ executable.
-  static String? discoverGodotExecutable([String configuredPath = '']) {
+  String? get resolvedGodotPath =>
+      discoverGodotExecutable(settingsService.settings.petGodotPath);
+
+  String? get resolvedRuntimeDir =>
+      discoverPetRuntimeDir(settingsService.settings.petRuntimePath);
+
+  /// Auto-discovers the local Godot 4.7+ executable across standard install
+  /// locations including Windows WinGet packages (preferring the silent GUI
+  /// binary over `_console.exe`), Scoop, Program Files, macOS `/Applications`,
+  /// Homebrew, and `PATH`.
+  static String? discoverGodotExecutable([
+    String configuredPath = '',
+    @visibleForTesting String? localAppDataOverride,
+    @visibleForTesting String? userHomeOverride,
+    @visibleForTesting bool? isWindowsOverride,
+    @visibleForTesting bool? isMacOSOverride,
+    @visibleForTesting String? pathEnvOverride,
+  ]) {
     final trimmed = configuredPath.trim();
     if (trimmed.isNotEmpty && File(trimmed).existsSync()) {
       return trimmed;
     }
-    final candidates = <String>[
-      if (Platform.isMacOS) ...[
+
+    final isWin = isWindowsOverride ?? Platform.isWindows;
+    final isMac = isMacOSOverride ?? (!isWin && Platform.isMacOS);
+    final home =
+        userHomeOverride ??
+        Platform.environment['HOME'] ??
+        Platform.environment['USERPROFILE'] ??
+        '';
+    final localAppData =
+        localAppDataOverride ?? Platform.environment['LOCALAPPDATA'] ?? '';
+
+    if (isWin) {
+      // 1. WinGet Packages (%LOCALAPPDATA%\Microsoft\WinGet\Packages\GodotEngine*)
+      if (localAppData.isNotEmpty) {
+        final wingetPackages = Directory(
+          p.join(localAppData, 'Microsoft', 'WinGet', 'Packages'),
+        );
+        final foundWinGet = _scanWindowsGodotDirs(
+          wingetPackages,
+          prefixFilter: 'godotengine',
+        );
+        if (foundWinGet != null) return foundWinGet;
+
+        final wingetLinks = Directory(
+          p.join(localAppData, 'Microsoft', 'WinGet', 'Links'),
+        );
+        final foundLink = _pickBestWindowsGodotExe(wingetLinks);
+        if (foundLink != null) return foundLink;
+      }
+
+      // 2. Scoop shims / apps
+      if (home.isNotEmpty) {
+        for (final scoopCand in <String>[
+          p.join(home, 'scoop', 'apps', 'godot', 'current'),
+          p.join(home, 'scoop', 'shims'),
+        ]) {
+          final found = _pickBestWindowsGodotExe(Directory(scoopCand));
+          if (found != null) return found;
+        }
+      }
+
+      // 3. Program Files installs
+      for (final pfDir in const <String>[
+        r'C:\Program Files\Godot',
+        r'C:\Program Files (x86)\Godot',
+      ]) {
+        final found = _pickBestWindowsGodotExe(Directory(pfDir));
+        if (found != null) return found;
+      }
+    } else if (isMac) {
+      final macCandidates = <String>[
         '/Applications/Godot.app/Contents/MacOS/Godot',
-        '${Platform.environment['HOME'] ?? ''}/Applications/Godot.app/Contents/MacOS/Godot',
+        if (home.isNotEmpty)
+          p.join(home, 'Applications', 'Godot.app', 'Contents', 'MacOS', 'Godot'),
+        '/Applications/Godot_mono.app/Contents/MacOS/Godot',
         '/opt/homebrew/bin/godot',
         '/usr/local/bin/godot',
-      ] else if (Platform.isWindows) ...[
-        r'C:\Program Files\Godot\Godot.exe',
-        r'C:\Program Files\Godot\Godot_v4.7.2-stable_win64.exe',
-      ] else ...[
+      ];
+      for (final c in macCandidates) {
+        if (c.isNotEmpty && File(c).existsSync()) return c;
+      }
+    } else {
+      final linuxCandidates = <String>[
         '/usr/bin/godot',
         '/usr/local/bin/godot',
-      ],
-    ];
-    for (final c in candidates) {
-      if (c.isNotEmpty && File(c).existsSync()) {
-        return c;
+        if (home.isNotEmpty) p.join(home, '.local', 'bin', 'godot'),
+      ];
+      for (final c in linuxCandidates) {
+        if (c.isNotEmpty && File(c).existsSync()) return c;
       }
     }
-    final pathEnv = Platform.environment['PATH'] ?? '';
-    final sep = Platform.isWindows ? ';' : ':';
-    final exeNames = Platform.isWindows
+
+    final pathEnv = pathEnvOverride ?? (Platform.environment['PATH'] ?? '');
+    final sep = isWin ? ';' : ':';
+    final exeNames = isWin
         ? const ['godot.exe', 'godot4.exe']
         : const ['godot', 'godot4'];
     for (final dir in pathEnv.split(sep)) {
       if (dir.trim().isEmpty) continue;
       for (final name in exeNames) {
-        final full = p.join(dir, name);
+        final full = p.join(dir.trim(), name);
         if (File(full).existsSync()) return full;
       }
     }
     return null;
   }
 
-  /// Auto-discovers the `pet_runtime/` Godot project directory.
+  static String? _scanWindowsGodotDirs(
+    Directory parent, {
+    String? prefixFilter,
+  }) {
+    if (!parent.existsSync()) return null;
+    try {
+      final dirs = parent.listSync(followLinks: false).whereType<Directory>();
+      final matches = <File>[];
+      for (final d in dirs) {
+        final base = p.basename(d.path).toLowerCase();
+        if (prefixFilter != null && !base.startsWith(prefixFilter)) continue;
+        matches.addAll(_listWindowsGodotExes(d));
+      }
+      return _selectPreferredWindowsGodotExe(matches);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String? _pickBestWindowsGodotExe(Directory dir) {
+    if (!dir.existsSync()) return null;
+    return _selectPreferredWindowsGodotExe(_listWindowsGodotExes(dir));
+  }
+
+  static List<File> _listWindowsGodotExes(Directory dir) {
+    final out = <File>[];
+    try {
+      for (final entity in dir.listSync(followLinks: false)) {
+        if (entity is! File) continue;
+        final name = p.basename(entity.path).toLowerCase();
+        if (name.startsWith('godot') && name.endsWith('.exe')) {
+          out.add(entity);
+        }
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  /// Prefers silent Win32 GUI binaries (`Godot_v4.x_win64.exe`, `godot.exe`)
+  /// over `_console.exe` so launching the pet never flashes a console window,
+  /// breaking ties by descending versioned filename.
+  static String? _selectPreferredWindowsGodotExe(List<File> files) {
+    if (files.isEmpty) return null;
+    files.sort((a, b) {
+      final na = p.basename(a.path).toLowerCase();
+      final nb = p.basename(b.path).toLowerCase();
+      final aConsole = na.contains('console');
+      final bConsole = nb.contains('console');
+      if (aConsole != bConsole) return aConsole ? 1 : -1;
+      return nb.compareTo(na);
+    });
+    return files.first.path;
+  }
+
+  /// Auto-discovers the `pet_runtime/` Godot project directory across repo
+  /// checkouts, `flutter run` build folders, and packaged app bundles.
   static String? discoverPetRuntimeDir([String configuredPath = '']) {
     final trimmed = configuredPath.trim();
     if (trimmed.isNotEmpty &&
         File(p.join(trimmed, 'project.godot')).existsSync()) {
       return trimmed;
     }
-    final roots = <String>[
+    final checked = <String>{};
+    final seeds = <String>[
       Directory.current.path,
-      p.dirname(Directory.current.path),
       p.dirname(Platform.resolvedExecutable),
     ];
-    for (final root in roots) {
-      final cand = p.normalize(p.join(root, 'pet_runtime'));
-      if (File(p.join(cand, 'project.godot')).existsSync()) {
-        return cand;
+    for (final seed in seeds) {
+      var dir = p.normalize(seed);
+      for (var depth = 0; depth < 8; depth++) {
+        final candidates = <String>[
+          p.join(dir, 'pet_runtime'),
+          p.join(dir, 'data', 'pet_runtime'),
+          p.join(dir, 'Resources', 'pet_runtime'),
+        ];
+        for (final cand in candidates) {
+          final norm = p.normalize(cand);
+          if (!checked.add(norm)) continue;
+          if (File(p.join(norm, 'project.godot')).existsSync()) {
+            return norm;
+          }
+        }
+        final parent = p.dirname(dir);
+        if (parent == dir) break;
+        dir = parent;
       }
     }
     return null;
@@ -198,14 +351,35 @@ final class PetRuntimeService extends ChangeNotifier {
         return false;
       }
 
-      final port = await _reserveFreeLoopbackPort();
+      final hostServer = await ServerSocket.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      _hostServer = hostServer;
+      final port = hostServer.port;
       _ipcPort = port;
+
+      final connectedCompleter = Completer<Socket?>();
+      hostServer.listen(
+        (incoming) {
+          if (!connectedCompleter.isCompleted) {
+            connectedCompleter.complete(incoming);
+          } else {
+            incoming.destroy();
+          }
+        },
+        onError: (_) {
+          if (!connectedCompleter.isCompleted) {
+            connectedCompleter.complete(null);
+          }
+        },
+      );
 
       final args = <String>[
         '--path',
         runtimeDir,
         '--',
-        '--pet-ipc-port',
+        '--pet-host-port',
         '$port',
         '--pet-preset',
         settings.petPreset.isNotEmpty ? settings.petPreset : 'balanced',
@@ -221,29 +395,26 @@ final class PetRuntimeService extends ChangeNotifier {
           '--pet-hud-script',
           settings.petHudScriptPath.trim(),
         ],
+        if (settings.petWindowX != null && settings.petWindowY != null) ...[
+          '--pet-pos',
+          '${settings.petWindowX},${settings.petWindowY}',
+        ],
       ];
 
       final proc = await Process.start(godotExe, args);
       _process = proc;
 
-      final readyCompleter = Completer<bool>();
+      // Drain stdout/stderr so pipes never block on console-subsystem binaries.
       _stdoutSub = proc.stdout
           .transform(utf8.decoder)
           .transform(const LineSplitter())
-          .listen((line) {
-            if (!readyCompleter.isCompleted &&
-                (line.contains('IPC listening on 127.0.0.1:') ||
-                    line.contains('[PolyglotPet] Loaded'))) {
-              readyCompleter.complete(true);
-            }
-          });
-      // Drain stderr so the child never blocks on pipe buffers.
+          .listen((_) {});
       unawaited(proc.stderr.drain<void>().catchError((_) {}));
 
       unawaited(
         proc.exitCode.then((_) {
-          if (!readyCompleter.isCompleted) {
-            readyCompleter.complete(false);
+          if (!connectedCompleter.isCompleted) {
+            connectedCompleter.complete(null);
           }
           if (identical(_process, proc)) {
             _process = null;
@@ -253,21 +424,19 @@ final class PetRuntimeService extends ChangeNotifier {
         }),
       );
 
-      final ready = await readyCompleter.future.timeout(
-        const Duration(seconds: 12),
-        onTimeout: () => false,
+      final incomingSocket = await connectedCompleter.future.timeout(
+        const Duration(seconds: 15),
+        onTimeout: () => null,
       );
-      if (!ready || _disposed || _process == null) {
-        _lastError = 'Timed out waiting for Godot pet IPC to start.';
+      await _closeHostServer();
+
+      if (incomingSocket == null || _disposed || _process == null) {
+        _lastError = 'Timed out waiting for Godot pet runtime to connect.';
         await stop();
         return false;
       }
 
-      final connected = await attachToPort(port);
-      if (!connected) {
-        await stop();
-        return false;
-      }
+      _bindConnectedSocket(incomingSocket, port);
       return true;
     } catch (error) {
       _lastError = 'Failed to launch pet runtime: $error';
@@ -293,22 +462,7 @@ final class PetRuntimeService extends ChangeNotifier {
         port,
         timeout: const Duration(seconds: 3),
       );
-      sock.setOption(SocketOption.tcpNoDelay, true);
-      _socket = sock;
-      _ipcPort = port;
-      _lastError = null;
-      _lastSentPayload = null;
-      _socketSub = utf8.decoder
-          .bind(sock)
-          .transform(const LineSplitter())
-          .listen(
-            _handleInboundLine,
-            onError: (_) => _disconnectSocket(),
-            onDone: _disconnectSocket,
-            cancelOnError: true,
-          );
-      pushCurrentStatus(force: true);
-      notifyListeners();
+      _bindConnectedSocket(sock, port);
       return true;
     } catch (error) {
       _lastError = 'Failed to connect pet IPC on 127.0.0.1:$port ($error)';
@@ -317,10 +471,41 @@ final class PetRuntimeService extends ChangeNotifier {
     }
   }
 
+  void _bindConnectedSocket(Socket sock, int port) {
+    sock.setOption(SocketOption.tcpNoDelay, true);
+    _socket = sock;
+    _ipcPort = port;
+    _lastError = null;
+    _lastSentPayload = null;
+    _aggregator.markActivity(DateTime.now());
+    _socketSub = utf8.decoder
+        .bind(sock)
+        .transform(const LineSplitter())
+        .listen(
+          _handleInboundLine,
+          onError: (_) => _disconnectSocket(),
+          onDone: _disconnectSocket,
+          cancelOnError: true,
+        );
+    pushCurrentStatus(force: true);
+    notifyListeners();
+  }
+
+  Future<void> _closeHostServer() async {
+    final server = _hostServer;
+    _hostServer = null;
+    if (server != null) {
+      try {
+        await server.close();
+      } catch (_) {}
+    }
+  }
+
   /// Stops the managed Godot process and closes the IPC connection cleanly.
   Future<void> stop() async {
     _doneExpiryTimer?.cancel();
     _doneExpiryTimer = null;
+    await _closeHostServer();
     _disconnectSocket();
     final sub = _stdoutSub;
     _stdoutSub = null;
@@ -341,12 +526,26 @@ final class PetRuntimeService extends ChangeNotifier {
     }
   }
 
+  Future<bool> restart() async {
+    await stop();
+    return start();
+  }
+
   Future<bool> toggle() async {
     if (isRunning) {
       await stop();
       return false;
     }
     return start();
+  }
+
+  /// Clears saved desktop coordinates and asks the live pet (if connected)
+  /// to snap back to its default bottom-right anchor.
+  Future<void> resetWindowPosition() async {
+    await settingsService.clearPetWindowPosition();
+    if (isConnected) {
+      sendConfigPatch(const <String, Object?>{'reset_position': true});
+    }
   }
 
   /// Sends a runtime configuration patch to Godot (`preset`, `physics`,
@@ -385,11 +584,15 @@ final class PetRuntimeService extends ChangeNotifier {
     final mgr = getSessionManager?.call();
     final theme = getThemeMode?.call() ?? 'dark';
 
+    final sleepMinutes = settingsService.settings.petSleepMinutes;
     final payload = _aggregator.compute(
       sessions: inputs,
       focusedSessionId: mgr?.activeSessionId,
       now: currentNow,
       theme: theme,
+      sleepAfter: sleepMinutes > 0
+          ? Duration(minutes: sleepMinutes)
+          : Duration.zero,
     );
 
     _doneExpiryTimer?.cancel();
@@ -497,12 +700,36 @@ final class PetRuntimeService extends ChangeNotifier {
       final map = decoded.map((k, v) => MapEntry(k.toString(), v));
       if (map['type'] == 'action') {
         final evt = PetActionEvent.fromJson(map);
-        if (evt.action.isNotEmpty && !_actionController.isClosed) {
-          _actionController.add(evt);
+        if (evt.action.isNotEmpty) {
+          _handleBuiltInActionEffects(evt);
+          if (!_actionController.isClosed) {
+            _actionController.add(evt);
+          }
         }
       }
     } catch (_) {
       // Ignore malformed lines on local IPC fail-open.
+    }
+  }
+
+  void _handleBuiltInActionEffects(PetActionEvent evt) {
+    if (evt.action == 'window_moved' &&
+        evt.windowRect != null &&
+        evt.windowRect!.length >= 2) {
+      final x = evt.windowRect![0];
+      final y = evt.windowRect![1];
+      final cur = settingsService.settings;
+      if (cur.petWindowX != x || cur.petWindowY != y) {
+        unawaited(settingsService.setPetWindowPosition(x, y));
+      }
+    }
+    if (evt.action == 'wake' ||
+        evt.action == 'open_chat' ||
+        evt.action == 'open_main' ||
+        evt.action == 'drop_files' ||
+        evt.action == 'window_moved') {
+      _aggregator.markActivity(DateTime.now());
+      pushCurrentStatus();
     }
   }
 
@@ -531,13 +758,6 @@ final class PetRuntimeService extends ChangeNotifier {
         sock.destroy();
       } catch (_) {}
     }
-  }
-
-  static Future<int> _reserveFreeLoopbackPort() async {
-    final probe = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-    final port = probe.port;
-    await probe.close();
-    return port;
   }
 
   @override

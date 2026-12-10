@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/infra/json_store.dart';
+import 'package:polyglot/infra/quick_prompt_bridge.dart';
+import 'package:polyglot/infra/quick_prompt_ipc.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/pet_runtime_service.dart';
 import 'package:polyglot/services/pet_state_aggregator.dart';
@@ -172,6 +174,71 @@ void main() {
       expect(urgent.primary?.sessionId, 's-3');
       expect(urgent.state, AgentActivityState.needsPermission);
     });
+
+    test('transitions idle -> sleep via single one-shot nextExpiry and wakes on activity', () {
+      final agg = PetStateAggregator();
+      final t0 = DateTime.utc(2026, 12, 10, 8, 0, 0);
+      const sleepAfter = Duration(minutes: 10);
+
+      // 1. All idle at t0 -> stays idle, schedules exact single one-shot expiry at t0 + 10m
+      final p0 = agg.compute(
+        sessions: const [],
+        focusedSessionId: null,
+        now: t0,
+        sleepAfter: sleepAfter,
+      );
+      expect(p0.state, AgentActivityState.idle);
+      expect(p0.isSleeping, isFalse);
+      expect(p0.wireState, 'idle');
+      expect(p0.nextExpiry, t0.add(sleepAfter));
+
+      // 2. 9m59s later -> still awake with same expiry
+      final pBefore = agg.compute(
+        sessions: const [],
+        focusedSessionId: null,
+        now: t0.add(const Duration(minutes: 9, seconds: 59)),
+        sleepAfter: sleepAfter,
+      );
+      expect(pBefore.isSleeping, isFalse);
+      expect(pBefore.wireState, 'idle');
+      expect(pBefore.nextExpiry, t0.add(sleepAfter));
+
+      // 3. At t0 + 10m -> enters sleep cleanly with null nextExpiry (zero polling!)
+      final pSleep = agg.compute(
+        sessions: const [],
+        focusedSessionId: null,
+        now: t0.add(sleepAfter),
+        sleepAfter: sleepAfter,
+      );
+      expect(pSleep.state, AgentActivityState.idle);
+      expect(pSleep.isSleeping, isTrue);
+      expect(pSleep.wireState, 'sleep');
+      expect(pSleep.toWireJson()['state'], 'sleep');
+      expect(pSleep.nextExpiry, isNull);
+
+      // 4. User wakes pet -> immediately awake, countdown restarts from wake time
+      final tWake = t0.add(const Duration(minutes: 12));
+      agg.markActivity(tWake);
+      final pAwake = agg.compute(
+        sessions: const [],
+        focusedSessionId: null,
+        now: tWake,
+        sleepAfter: sleepAfter,
+      );
+      expect(pAwake.isSleeping, isFalse);
+      expect(pAwake.wireState, 'idle');
+      expect(pAwake.nextExpiry, tWake.add(sleepAfter));
+
+      // 5. Auto-sleep disabled (Duration.zero) -> never sleeps, no timer
+      final pDisabled = agg.compute(
+        sessions: const [],
+        focusedSessionId: null,
+        now: tWake.add(const Duration(hours: 2)),
+        sleepAfter: Duration.zero,
+      );
+      expect(pDisabled.isSleeping, isFalse);
+      expect(pDisabled.nextExpiry, isNull);
+    });
   });
 
   group('PetRuntimeService — bidirectional NDJSON IPC & AppSettings', () {
@@ -232,7 +299,7 @@ void main() {
 
       // Send live HUD anchor & custom script config patches
       expect(service.setHudAnchor('head_right', offsetPx: const [12, -8]), isTrue);
-      expect(service.setHudScript('hud/luruka_comic_hud.gd'), isTrue);
+      expect(service.setHudScript('hud/custom_comic_hud.gd'), isTrue);
 
       // Send an outbound action from mock Godot -> Flutter
       final actionFuture = service.actions.first.timeout(
@@ -253,7 +320,47 @@ void main() {
       expect(action.sessionId, 'sess-7');
       expect(action.windowRect, [948, 402, 560, 580]);
 
-      // Wait briefly for server socket reader to drain queued lines
+      // Send window_moved and drop_files actions from mock Godot
+      final movedFuture = service.actions
+          .firstWhere((e) => e.action == 'window_moved')
+          .timeout(const Duration(seconds: 3));
+      final dropFuture = service.actions
+          .firstWhere((e) => e.action == 'drop_files')
+          .timeout(const Duration(seconds: 3));
+      mockGodotSock.write(
+        '${jsonEncode({
+          'type': 'action',
+          'action': 'window_moved',
+          'payload': <String, Object?>{},
+          'windowRect': [120, 340, 560, 580],
+        })}\n'
+        '${jsonEncode({
+          'type': 'action',
+          'action': 'drop_files',
+          'payload': {
+            'sessionId': 'sess-7',
+            'paths': ['/tmp/spec.md', '/tmp/diagram.png'],
+          },
+          'windowRect': [120, 340, 560, 580],
+        })}\n',
+      );
+      await mockGodotSock.flush();
+
+      final moved = await movedFuture;
+      final drop = await dropFuture;
+      expect(moved.windowRect, [120, 340, 560, 580]);
+      expect(drop.sessionId, 'sess-7');
+      expect(drop.droppedPaths, ['/tmp/spec.md', '/tmp/diagram.png']);
+
+      // Wait briefly for async settings persistence & server socket drain
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(settingsService.settings.petWindowX, 120);
+      expect(settingsService.settings.petWindowY, 340);
+
+      // Resetting position clears AppSettings and emits reset_position patch
+      await service.resetWindowPosition();
+      expect(settingsService.settings.petWindowX, isNull);
+      expect(settingsService.settings.petWindowY, isNull);
       await Future<void>.delayed(const Duration(milliseconds: 80));
 
       final statusMsgs = receivedByMockGodot
@@ -267,12 +374,44 @@ void main() {
       final configMsgs = receivedByMockGodot
           .where((m) => m['type'] == 'config')
           .toList();
-      expect(configMsgs.length, 2);
+      expect(configMsgs.length, 3);
       expect((configMsgs[0]['status_hud'] as Map)['anchor'], 'head_right');
       expect(
         (configMsgs[1]['status_hud'] as Map)['script'],
-        'hud/luruka_comic_hud.gd',
+        'hud/custom_comic_hud.gd',
       );
+      expect(configMsgs[2]['reset_position'], isTrue);
+    });
+
+    test('discoverGodotExecutable finds Windows WinGet packages and prefers GUI binary over console', () {
+      final tmpDir = Directory.systemTemp.createTempSync('polyglot_winget_');
+      addTearDown(() {
+        if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+      });
+      final pkgDir = Directory(
+        p.join(
+          tmpDir.path,
+          'Microsoft',
+          'WinGet',
+          'Packages',
+          'GodotEngine.GodotEngine_Microsoft.Winget.Source_8wekyb3d8bbwe',
+        ),
+      )..createSync(recursive: true);
+      final guiExe = File(p.join(pkgDir.path, 'Godot_v4.7.2-stable_win64.exe'))
+        ..writeAsStringSync('');
+      File(
+        p.join(pkgDir.path, 'Godot_v4.7.2-stable_win64_console.exe'),
+      ).writeAsStringSync('');
+
+      final discovered = PetRuntimeService.discoverGodotExecutable(
+        '',
+        tmpDir.path,
+        tmpDir.path,
+        true,
+        false,
+        '',
+      );
+      expect(discovered, guiExe.path);
     });
 
     test('AppSettings persists and reloads all pet runtime configuration fields', () async {
@@ -286,10 +425,13 @@ void main() {
         enabled: true,
         godotPath: '/Applications/Godot.app/Contents/MacOS/Godot',
         runtimePath: '/Users/dev/polyglot/pet_runtime',
-        packPath: '/Users/dev/polyglot-pet-luruka/luruka.pet.zip',
+        packPath: '/Users/dev/sample-pets/companion.pet.zip',
         preset: 'eco',
         hudAnchor: 'head_left',
         hudScriptPath: 'hud/custom_hud.gd',
+        sleepMinutes: 15,
+        windowX: 1180,
+        windowY: 520,
       );
 
       final s2 = SettingsService(store: JsonStore(filePath: path));
@@ -302,11 +444,61 @@ void main() {
       expect(s2.settings.petRuntimePath, '/Users/dev/polyglot/pet_runtime');
       expect(
         s2.settings.petPackPath,
-        '/Users/dev/polyglot-pet-luruka/luruka.pet.zip',
+        '/Users/dev/sample-pets/companion.pet.zip',
       );
       expect(s2.settings.petPreset, 'eco');
       expect(s2.settings.petHudAnchor, 'head_left');
       expect(s2.settings.petHudScriptPath, 'hud/custom_hud.gd');
+      expect(s2.settings.petSleepMinutes, 15);
+      expect(s2.settings.petWindowX, 1180);
+      expect(s2.settings.petWindowY, 520);
+
+      await s2.clearPetWindowPosition();
+      expect(s2.settings.petWindowX, isNull);
+      expect(s2.settings.petWindowY, isNull);
+    });
+
+    test('QuickPromptIpcServer relays spatial anchorRect and initialPaths on show', () async {
+      final server = QuickPromptIpcServer();
+      addTearDown(server.close);
+      final port = await server.start();
+
+      final showCompleter = Completer<({List<int>? anchorRect, List<String>? initialPaths})>();
+      final client = QuickPromptIpcClient(
+        port: port,
+        token: server.authToken,
+        onShow: ({
+          required width,
+          required height,
+          required state,
+          anchorRect,
+          initialPaths,
+        }) {
+          if (!showCompleter.isCompleted) {
+            showCompleter.complete((
+              anchorRect: anchorRect,
+              initialPaths: initialPaths,
+            ));
+          }
+        },
+      );
+      addTearDown(client.dispose);
+
+      expect(await client.connect(), isTrue);
+      expect(await server.waitUntilReady(), isTrue);
+
+      final sent = server.sendShow(
+        state: const QuickPromptStatePayload(),
+        anchorRect: const [1300, 420, 560, 580],
+        initialPaths: const ['/tmp/report.pdf', '/tmp/chart.png'],
+      );
+      expect(sent, isTrue);
+
+      final received = await showCompleter.future.timeout(
+        const Duration(seconds: 3),
+      );
+      expect(received.anchorRect, [1300, 420, 560, 580]);
+      expect(received.initialPaths, ['/tmp/report.pdf', '/tmp/chart.png']);
     });
   });
 }

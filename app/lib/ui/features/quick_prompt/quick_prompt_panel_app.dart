@@ -96,12 +96,27 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
       _ipcClient = QuickPromptIpcClient(
         port: port,
         token: token,
-        onShow: ({required width, required height, required state}) {
+        onShow: ({
+          required width,
+          required height,
+          required state,
+          anchorRect,
+          initialPaths,
+        }) {
           if (!mounted) return;
           _hasSubmittedSinceShown = false;
           _lastReportedHeight = height;
           setState(() => _state = state);
-          unawaited(_windowBridge?.show(width: width, height: height));
+          unawaited(
+            _windowBridge?.show(
+              width: width,
+              height: height,
+              anchorRect: anchorRect,
+            ),
+          );
+          if (initialPaths != null && initialPaths.isNotEmpty) {
+            unawaited(_attachLocalPaths(initialPaths));
+          }
           _handleShown();
         },
         onHide: () {

@@ -148,6 +148,7 @@ final class _AppShellState extends State<AppShell> {
   int _transcriptSearchEpoch = 0;
   bool _quickPromptMode = false;
   String? _quickPromptInitialSessionId;
+  List<String> _quickPromptInitialAttachments = const <String>[];
   double _quickPromptInitialHeight = QuickPromptWindow.compactHeight;
   QuickPromptWindowSnapshot? _quickPromptWindowSnapshot;
   late final QuickPromptHostBridge _quickPromptHostBridge;
@@ -346,7 +347,23 @@ final class _AppShellState extends State<AppShell> {
     if (!mounted) return;
     switch (event.action) {
       case 'open_chat':
-        unawaited(_openQuickPromptForSession(event.sessionId));
+        unawaited(
+          _openQuickPromptForSession(
+            event.sessionId,
+            anchorRect: event.windowRect,
+          ),
+        );
+      case 'drop_files':
+        final paths = event.droppedPaths;
+        if (paths.isNotEmpty) {
+          unawaited(
+            _openQuickPromptForSession(
+              event.sessionId,
+              anchorRect: event.windowRect,
+              initialAttachmentPaths: paths,
+            ),
+          );
+        }
       case 'open_main':
         _handleFloatingQuickPromptExpand(event.sessionId);
     }
@@ -798,14 +815,23 @@ final class _AppShellState extends State<AppShell> {
         searchAliases: 'quick prompt floating window mini spotlight',
         execute: _toggleQuickPromptMode,
       ),
-      if (widget.petRuntimeService != null)
+      if (widget.petRuntimeService != null) ...[
         AppCommand(
           id: 'pet.toggle',
           title: 'Toggle 3D Desktop Pet',
           category: l10n.cmdCatApp,
-          searchAliases: 'pet desktop godot luruka fox toggle',
+          searchAliases: 'pet desktop companion godot fox toggle',
           execute: () => unawaited(widget.petRuntimeService!.toggle()),
         ),
+        AppCommand(
+          id: 'pet.settings',
+          title: l10n.settingsTabDesktopPet,
+          category: l10n.cmdCatApp,
+          searchAliases: 'pet desktop companion settings pack hud sleep godot',
+          opensModal: true,
+          execute: () => _openSettings(initialTab: SettingsTab.desktopPet),
+        ),
+      ],
       AppCommand(
         id: 'app.settings',
         title: l10n.cmdOpenSettings,
@@ -1141,36 +1167,53 @@ final class _AppShellState extends State<AppShell> {
     }
   }
 
-  Future<void> _openQuickPromptForSession(String? sessionId) async {
+  Future<void> _openQuickPromptForSession(
+    String? sessionId, {
+    List<int>? anchorRect,
+    List<String>? initialAttachmentPaths,
+  }) async {
     if (!mounted) return;
     final targetId = (sessionId != null && sessionId.isNotEmpty)
         ? sessionId
         : (widget.sessionManager.activeSessionId ??
               widget.sessionManager.sessions.firstOrNull?.state.id);
+    final hasAttachments =
+        initialAttachmentPaths != null && initialAttachmentPaths.isNotEmpty;
     if (!_hasDedicatedFloatingQuickPrompt) {
-      _quickPromptInitialSessionId = targetId;
-      _enterFallbackQuickPromptMode();
+      _enterFallbackQuickPromptMode(
+        initialTargetOverride: targetId,
+        initialAttachmentPaths: initialAttachmentPaths,
+      );
       return;
     }
     _floatingQuickPromptTargetSessionId = targetId;
     _floatingQuickPromptAgentId = widget.settingsService.settings.defaultAgentId;
     _attachFloatingQuickPromptSession(_findSessionById(targetId));
     final payload = _buildFloatingQuickPromptState();
+    final desiredHeight = (!payload.hasResponsePane && hasAttachments)
+        ? QuickPromptStatePayload.compactWithAttachmentsHeight
+        : payload.preferredHeight;
     _floatingQuickPromptVisible = true;
     final shown = _usesChildProcessQuickPrompt
         ? await _quickPromptProcessHost.show(
             state: payload,
-            height: payload.preferredHeight,
+            height: desiredHeight,
+            anchorRect: anchorRect,
+            initialPaths: initialAttachmentPaths,
           )
         : await _quickPromptHostBridge.show(
             state: payload,
-            height: payload.preferredHeight,
+            height: desiredHeight,
+            anchorRect: anchorRect,
+            initialPaths: initialAttachmentPaths,
           );
     if (!shown && mounted) {
       _floatingQuickPromptVisible = false;
       _detachFloatingQuickPromptSession();
-      _quickPromptInitialSessionId = targetId;
-      _enterFallbackQuickPromptMode();
+      _enterFallbackQuickPromptMode(
+        initialTargetOverride: targetId,
+        initialAttachmentPaths: initialAttachmentPaths,
+      );
     }
   }
 
@@ -1262,19 +1305,29 @@ final class _AppShellState extends State<AppShell> {
     }
   }
 
-  void _enterFallbackQuickPromptMode() {
+  void _enterFallbackQuickPromptMode({
+    String? initialTargetOverride,
+    List<String>? initialAttachmentPaths,
+  }) {
     if (!mounted) return;
     final settings = widget.settingsService.settings;
     final initialTarget =
-        settings.quickPromptTargetMode == QuickPromptTargetMode.newGeneral
-        ? null
-        : (widget.sessionManager.activeSessionId ??
-              widget.sessionManager.sessions.firstOrNull?.state.id);
+        initialTargetOverride ??
+        (settings.quickPromptTargetMode == QuickPromptTargetMode.newGeneral
+            ? null
+            : (widget.sessionManager.activeSessionId ??
+                  widget.sessionManager.sessions.firstOrNull?.state.id));
     final initialSession = _findSessionById(initialTarget);
     initialSession?.ensureEntriesLoaded();
-    final initialHeight = QuickPromptWindow.preferredHeightFor(
+    final attachments = initialAttachmentPaths ?? const <String>[];
+    final baseHeight = QuickPromptWindow.preferredHeightFor(
       initialSession?.state,
     );
+    final initialHeight =
+        attachments.isNotEmpty &&
+            baseHeight < QuickPromptStatePayload.compactWithAttachmentsHeight
+        ? QuickPromptStatePayload.compactWithAttachmentsHeight
+        : baseHeight;
     final snapshot = widget.autoDetectOnInit
         ? DesktopWindow.captureQuickPromptSnapshot()
         : null;
@@ -1282,6 +1335,7 @@ final class _AppShellState extends State<AppShell> {
       _paletteOpen = false;
       _quickPromptWindowSnapshot = snapshot;
       _quickPromptInitialSessionId = initialTarget;
+      _quickPromptInitialAttachments = List<String>.unmodifiable(attachments);
       _quickPromptInitialHeight = initialHeight;
       _quickPromptMode = true;
     });
@@ -1320,6 +1374,7 @@ final class _AppShellState extends State<AppShell> {
     setState(() {
       _quickPromptMode = false;
       _quickPromptWindowSnapshot = null;
+      _quickPromptInitialAttachments = const <String>[];
     });
     if (widget.autoDetectOnInit) {
       DesktopWindow.exitQuickPromptMode(snapshot, expandToMain: expandToMain);
@@ -2216,6 +2271,7 @@ final class _AppShellState extends State<AppShell> {
         commandRegistry: widget.commandRegistry,
         browserService: widget.browserService,
         computerUseService: widget.computerUseService,
+        petRuntimeService: widget.petRuntimeService,
         webChipYamlPluginManager: widget.webChipYamlPluginManager,
         quickPromptHealth: _quickPromptHealth,
         onOpenQuickPrompt: _toggleQuickPromptMode,
@@ -2302,6 +2358,7 @@ final class _AppShellState extends State<AppShell> {
                   settingsService: widget.settingsService,
                   initialTargetSessionId: _quickPromptInitialSessionId,
                   initialWindowHeight: _quickPromptInitialHeight,
+                  initialAttachmentPaths: _quickPromptInitialAttachments,
                   droppedFilesStream: _dropBridge.droppedPaths,
                   onSubmitPrompt: _submitFromQuickPrompt,
                   onExpandToMain: (sessionId) => _exitQuickPromptMode(

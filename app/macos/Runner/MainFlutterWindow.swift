@@ -63,6 +63,8 @@ final class QuickPromptHostController {
   private var logicalWidth: CGFloat = 640
   private var logicalHeight: CGFloat = 168
   private var latestStateJson: String = ""
+  private var pendingAnchorRect: [CGFloat]?
+  private var pendingInitialPaths: [String] = []
 
   init(mainWindow: NSWindow, mainMessenger: FlutterBinaryMessenger) {
     self.mainWindow = mainWindow
@@ -162,6 +164,45 @@ final class QuickPromptHostController {
   }
 
   private func computeSpotlightFrame(width: CGFloat, height: CGFloat) -> NSRect {
+    if let rect = pendingAnchorRect, rect.count >= 4, rect[2] > 0, rect[3] > 0 {
+      let ax = rect[0]
+      let ay = rect[1]
+      let aw = rect[2]
+      let ah = rect[3]
+      let primaryMaxY = NSScreen.screens.first?.frame.maxY
+        ?? NSScreen.main?.frame.maxY
+        ?? 1080
+      let appKitTopY = primaryMaxY - ay
+      let appKitCenter = NSPoint(x: ax + aw * 0.5, y: primaryMaxY - (ay + ah * 0.5))
+      let targetScreen =
+        NSScreen.screens.first(where: { NSPointInRect(appKitCenter, $0.frame) })
+        ?? NSScreen.main
+        ?? NSScreen.screens.first
+      if let screen = targetScreen {
+        let work = screen.visibleFrame
+        let anchorH = min(work.height, max(height, 470))
+        let margin: CGFloat = 16
+        let gap: CGFloat = 12
+        let leftCandidate = ax - gap - width
+        let rightCandidate = ax + aw + gap
+        let x: CGFloat
+        if leftCandidate >= work.minX + margin {
+          x = leftCandidate
+        } else if rightCandidate + width <= work.maxX - margin {
+          x = rightCandidate
+        } else {
+          let maxX = max(work.minX, work.maxX - width - margin)
+          let clamped = max(work.minX + margin, min(maxX, leftCandidate))
+          x = clamped
+        }
+        let desiredTopY = appKitTopY - ah * 0.12
+        let minTopY = min(work.maxY - margin, work.minY + anchorH)
+        let topY = max(minTopY, min(work.maxY - margin, desiredTopY))
+        let y = max(work.minY, topY - height)
+        return NSRect(x: x, y: y, width: width, height: height)
+      }
+    }
+
     let mouse = NSEvent.mouseLocation
     let targetScreen =
       NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) })
@@ -197,6 +238,11 @@ final class QuickPromptHostController {
     isVisible = true
     if panelReady {
       panelChannel?.invokeMethod("onShown", arguments: nil)
+      if !pendingInitialPaths.isEmpty {
+        let paths = pendingInitialPaths
+        pendingInitialPaths = []
+        panelChannel?.invokeMethod("onDroppedFiles", arguments: paths)
+      }
     }
   }
 
@@ -255,6 +301,18 @@ final class QuickPromptHostController {
       let w = CGFloat((args["width"] as? NSNumber)?.doubleValue ?? 640)
       let h = CGFloat((args["height"] as? NSNumber)?.doubleValue ?? 168)
       let stateJson = args["stateJson"] as? String ?? ""
+      if let rawAnchor = args["anchorRect"] as? [NSNumber], rawAnchor.count >= 4 {
+        pendingAnchorRect = rawAnchor.prefix(4).map { CGFloat($0.doubleValue) }
+      } else {
+        pendingAnchorRect = nil
+      }
+      if let rawPaths = args["initialPaths"] as? [String] {
+        pendingInitialPaths = rawPaths
+          .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+          .filter { !$0.isEmpty }
+      } else {
+        pendingInitialPaths = []
+      }
       guard ensureCreated(width: w, height: h) else {
         result(false)
         return

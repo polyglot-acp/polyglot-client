@@ -73,6 +73,8 @@ class QuickPromptWindow {
   bool is_visible_ = false;
   int logical_width_ = 640;
   int logical_height_ = 168;
+  bool has_anchor_rect_ = false;
+  RECT anchor_rect_{};
 };
 
 #endif  // RUNNER_QUICK_PROMPT_WINDOW_H_

@@ -105,6 +105,33 @@ int ReadIntArg(const flutter::EncodableMap& args,
   return fallback;
 }
 
+bool ReadAnchorRectArg(const flutter::EncodableMap& args, RECT* out_rect) {
+  if (!out_rect) return false;
+  const auto it = args.find(flutter::EncodableValue("anchorRect"));
+  if (it == args.end()) return false;
+  const auto* list = std::get_if<flutter::EncodableList>(&it->second);
+  if (!list || list->size() < 4) return false;
+  int vals[4] = {0, 0, 0, 0};
+  for (size_t i = 0; i < 4; ++i) {
+    const auto& elem = (*list)[i];
+    if (const auto* d = std::get_if<double>(&elem)) {
+      vals[i] = static_cast<int>(std::lround(*d));
+    } else if (const auto* i32 = std::get_if<int32_t>(&elem)) {
+      vals[i] = *i32;
+    } else if (const auto* i64 = std::get_if<int64_t>(&elem)) {
+      vals[i] = static_cast<int>(*i64);
+    } else {
+      return false;
+    }
+  }
+  if (vals[2] <= 0 || vals[3] <= 0) return false;
+  out_rect->left = vals[0];
+  out_rect->top = vals[1];
+  out_rect->right = vals[0] + vals[2];
+  out_rect->bottom = vals[1] + vals[3];
+  return true;
+}
+
 }  // namespace
 
 QuickPromptWindow::QuickPromptWindow(
@@ -219,9 +246,14 @@ void QuickPromptWindow::ApplyDwmStyling() {
 void QuickPromptWindow::PositionOnCursorMonitor(int logical_width,
                                                 int logical_height) {
   if (!hwnd_) return;
-  POINT cursor{};
-  GetCursorPos(&cursor);
-  HMONITOR monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+  POINT ref_pt{};
+  if (has_anchor_rect_) {
+    ref_pt.x = (anchor_rect_.left + anchor_rect_.right) / 2;
+    ref_pt.y = (anchor_rect_.top + anchor_rect_.bottom) / 2;
+  } else {
+    GetCursorPos(&ref_pt);
+  }
+  HMONITOR monitor = MonitorFromPoint(ref_pt, MONITOR_DEFAULTTONEAREST);
   MONITORINFO mi{};
   mi.cbSize = sizeof(MONITORINFO);
   if (!GetMonitorInfoW(monitor, &mi)) {
@@ -239,14 +271,44 @@ void QuickPromptWindow::PositionOnCursorMonitor(int logical_width,
   const int anchor_h = std::min(
       work_h,
       std::max(phys_h, static_cast<int>(std::lround(470.0 * scale))));
-  const int x = mi.rcWork.left + std::max(0, (work_w - phys_w) / 2);
-  const int max_y_offset = std::max(0, work_h - phys_h);
-  const int desired_y_offset =
-      static_cast<int>(std::lround((work_h - anchor_h) * 0.34));
-  const int min_top_margin =
-      std::min(max_y_offset, static_cast<int>(std::lround(24.0 * scale)));
-  const int y =
-      mi.rcWork.top + std::clamp(desired_y_offset, min_top_margin, max_y_offset);
+
+  int x = 0;
+  int y = 0;
+  if (has_anchor_rect_) {
+    const int work_left = static_cast<int>(mi.rcWork.left);
+    const int work_top = static_cast<int>(mi.rcWork.top);
+    const int work_right = static_cast<int>(mi.rcWork.right);
+    const int work_bottom = static_cast<int>(mi.rcWork.bottom);
+    const int margin = static_cast<int>(std::lround(16.0 * scale));
+    const int gap = static_cast<int>(std::lround(12.0 * scale));
+    const int min_x = work_left + std::min(margin, std::max(0, work_w - phys_w));
+    const int max_x = std::max(min_x, work_right - phys_w - margin);
+    const int left_cand = static_cast<int>(anchor_rect_.left) - gap - phys_w;
+    const int right_cand = static_cast<int>(anchor_rect_.right) + gap;
+    if (left_cand >= min_x) {
+      x = left_cand;
+    } else if (right_cand + phys_w <= work_right - margin) {
+      x = right_cand;
+    } else {
+      x = std::clamp(left_cand, min_x, max_x);
+    }
+
+    const int min_y = work_top + std::min(margin, std::max(0, work_h - phys_h));
+    const int max_y = std::max(min_y, work_bottom - anchor_h - margin);
+    const int desired_y =
+        static_cast<int>(anchor_rect_.top) +
+        static_cast<int>(std::lround((anchor_rect_.bottom - anchor_rect_.top) * 0.14));
+    y = std::clamp(desired_y, min_y, max_y);
+  } else {
+    x = mi.rcWork.left + std::max(0, (work_w - phys_w) / 2);
+    const int max_y_offset = std::max(0, work_h - phys_h);
+    const int desired_y_offset =
+        static_cast<int>(std::lround((work_h - anchor_h) * 0.34));
+    const int min_top_margin =
+        std::min(max_y_offset, static_cast<int>(std::lround(24.0 * scale)));
+    y = mi.rcWork.top +
+        std::clamp(desired_y_offset, min_top_margin, max_y_offset);
+  }
 
   SetWindowPos(hwnd_, HWND_TOPMOST, x, y, phys_w, phys_h,
                SWP_NOACTIVATE | SWP_NOOWNERZORDER);
@@ -361,10 +423,16 @@ void QuickPromptWindow::HandleWindowMethodCall(
   if (method == "show") {
     int width = logical_width_;
     int height = logical_height_;
+    has_anchor_rect_ = false;
     if (const auto* args =
             std::get_if<flutter::EncodableMap>(call.arguments())) {
       width = ReadIntArg(*args, "width", logical_width_);
       height = ReadIntArg(*args, "height", logical_height_);
+      RECT parsed_anchor{};
+      if (ReadAnchorRectArg(*args, &parsed_anchor)) {
+        has_anchor_rect_ = true;
+        anchor_rect_ = parsed_anchor;
+      }
     }
     if (hwnd_) {
       PostMessageW(hwnd_, kMsgAsyncShow, static_cast<WPARAM>(width),

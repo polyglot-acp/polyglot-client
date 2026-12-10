@@ -560,7 +560,13 @@ void main() {
         final client = QuickPromptIpcClient(
           port: port,
           token: server.authToken,
-          onShow: ({required width, required height, required state}) {
+          onShow: ({
+            required width,
+            required height,
+            required state,
+            anchorRect,
+            initialPaths,
+          }) {
             if (!showCompleter.isCompleted) showCompleter.complete(state);
           },
           onState: (state) {

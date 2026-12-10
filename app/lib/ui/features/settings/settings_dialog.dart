@@ -13,6 +13,7 @@ import '../../../services/app_settings.dart';
 import '../../../services/built_in_browser_service.dart';
 import '../../../services/command_registry.dart';
 import '../../../services/computer_use_service.dart';
+import '../../../services/pet_runtime_service.dart';
 import '../../../services/skills_registry.dart';
 import '../../../services/web_chip_yaml_plugin.dart';
 import '../../../session/transcript_models.dart';
@@ -27,6 +28,7 @@ import 'antigravity_config_dialog.dart';
 import 'browser_settings_tab.dart';
 import 'computer_use_settings_tab.dart';
 import 'custom_agent_dialog.dart';
+import 'desktop_pet_settings_tab.dart';
 import 'network_settings_tab.dart';
 import 'settings_primitives.dart';
 import 'shortcuts_settings_tab.dart';
@@ -42,6 +44,7 @@ enum SettingsTab {
   webChips,
   browser,
   computerUse,
+  desktopPet,
   usage,
   workspace,
   network,
@@ -62,6 +65,7 @@ final class SettingsDialog extends StatefulWidget {
     this.commandRegistry,
     this.browserService,
     this.computerUseService,
+    this.petRuntimeService,
     this.webChipYamlPluginManager,
     this.quickPromptHealth = QuickPromptHotkeyHealth.disabled,
     this.onOpenQuickPrompt,
@@ -79,6 +83,7 @@ final class SettingsDialog extends StatefulWidget {
   final CommandRegistry? commandRegistry;
   final BuiltInBrowserService? browserService;
   final ComputerUseService? computerUseService;
+  final PetRuntimeService? petRuntimeService;
   final WebChipYamlPluginManager? webChipYamlPluginManager;
   final QuickPromptHotkeyHealth quickPromptHealth;
   final VoidCallback? onOpenQuickPrompt;
@@ -97,6 +102,7 @@ final class SettingsDialog extends StatefulWidget {
     CommandRegistry? commandRegistry,
     BuiltInBrowserService? browserService,
     ComputerUseService? computerUseService,
+    PetRuntimeService? petRuntimeService,
     WebChipYamlPluginManager? webChipYamlPluginManager,
     QuickPromptHotkeyHealth quickPromptHealth =
         QuickPromptHotkeyHealth.disabled,
@@ -122,6 +128,7 @@ final class SettingsDialog extends StatefulWidget {
         commandRegistry: commandRegistry,
         browserService: browserService,
         computerUseService: computerUseService,
+        petRuntimeService: petRuntimeService,
         webChipYamlPluginManager: webChipYamlPluginManager,
         quickPromptHealth: quickPromptHealth,
         onOpenQuickPrompt: onOpenQuickPrompt,
@@ -205,6 +212,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
         oldWidget.skillsRegistry != widget.skillsRegistry ||
         oldWidget.browserService != widget.browserService ||
         oldWidget.computerUseService != widget.computerUseService ||
+        oldWidget.petRuntimeService != widget.petRuntimeService ||
         oldWidget.webChipYamlPluginManager != widget.webChipYamlPluginManager) {
       _rebuildMergedListenable();
     }
@@ -218,6 +226,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
       ?widget.skillsRegistry,
       ?widget.browserService,
       ?widget.computerUseService,
+      ?widget.petRuntimeService,
       ?widget.webChipYamlPluginManager,
     ]);
   }
@@ -534,6 +543,17 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                           _activeTab = SettingsTab.computerUse,
                                     ),
                                   ),
+                                if (widget.petRuntimeService != null)
+                                  _NavRailItem(
+                                    icon: Icons.pets_rounded,
+                                    label: l10n.settingsTabDesktopPet,
+                                    selected:
+                                        _activeTab == SettingsTab.desktopPet,
+                                    onTap: () => setState(
+                                      () =>
+                                          _activeTab = SettingsTab.desktopPet,
+                                    ),
+                                  ),
                               ],
                             ),
                           ),
@@ -681,6 +701,14 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                             : null,
                                       )
                                     : const SizedBox.shrink(),
+                              SettingsTab.desktopPet =>
+                                widget.petRuntimeService != null
+                                    ? DesktopPetSettingsTab(
+                                        settingsService: widget.settingsService,
+                                        petRuntimeService:
+                                            widget.petRuntimeService!,
+                                      )
+                                    : const SizedBox.shrink(),
                               SettingsTab.usage => _buildUsageTab(colors),
                               SettingsTab.workspace => _buildWorkspaceTab(
                                 colors,
@@ -735,6 +763,10 @@ final class _SettingsDialogState extends State<SettingsDialog> {
         SettingsTab.computerUse => (
           l10n.settingsTabComputerUse,
           l10n.settingsSubtitleComputerUse,
+        ),
+        SettingsTab.desktopPet => (
+          l10n.settingsTabDesktopPet,
+          l10n.settingsSubtitleDesktopPet,
         ),
         SettingsTab.usage => (
           l10n.settingsTabUsage,

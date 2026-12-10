@@ -3614,4 +3614,183 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get transcriptErrOpenLog => '打开日志';
+
+  @override
+  String get settingsTabDesktopPet => '桌面宠物';
+
+  @override
+  String get settingsSubtitleDesktopPet =>
+      '3D 桌面伴侣运行时、自定义 .pet.zip 资源包、状态气泡定位与自动休眠';
+
+  @override
+  String get petCardRuntimeTitle => '伴侣运行时';
+
+  @override
+  String get petCardRuntimeDesc =>
+      '启动透明的 Godot 4.7+ 桌面伴侣，实时响应各 Agent 状态，并可在伴侣身旁呼出快捷提问浮窗。';
+
+  @override
+  String get petStatusConnected => '已连接';
+
+  @override
+  String get petStatusStarting => '启动中…';
+
+  @override
+  String get petStatusRunning => '运行中';
+
+  @override
+  String get petStatusOff => '已关闭';
+
+  @override
+  String get petToggleEnableTitle => '启用桌面宠物';
+
+  @override
+  String get petToggleEnableSubtitle =>
+      '随 Polyglot 自动启动桌面伴侣，并通过本地 IPC 实时同步 Agent 状态';
+
+  @override
+  String get petBtnLaunch => '启动宠物';
+
+  @override
+  String get petBtnStop => '停止';
+
+  @override
+  String get petBtnRestart => '重启';
+
+  @override
+  String get petBtnResetPosition => '重置位置';
+
+  @override
+  String get petCardPackTitle => '角色资源包';
+
+  @override
+  String get petCardPackDesc =>
+      '选择 .pet.zip 压缩包、已解压的资源包文件夹，或独立 .glb / .vrm 模型；留空则使用内置示例狐狸。';
+
+  @override
+  String get petPackBuiltInName => '内置示例狐狸';
+
+  @override
+  String get petPackBuiltInSub => '零外部依赖的内置 3D 伴侣模型';
+
+  @override
+  String get petBtnChoosePack => '选择资源包…';
+
+  @override
+  String get petBtnChooseFolder => '选择文件夹…';
+
+  @override
+  String get petBtnUseBuiltIn => '使用内置狐狸';
+
+  @override
+  String get petCardBehaviorTitle => '显示与节律';
+
+  @override
+  String get petCardBehaviorDesc => '调整渲染性能、状态气泡停靠位置与空闲休眠时间；对运行中的宠物即时生效。';
+
+  @override
+  String get petLabelPreset => '性能预设';
+
+  @override
+  String get petPresetEco => '节能';
+
+  @override
+  String get petPresetBalanced => '均衡';
+
+  @override
+  String get petPresetHigh => '高画质';
+
+  @override
+  String get petLabelHudAnchor => '状态气泡位置';
+
+  @override
+  String get petAnchorAuto => '自动（跟随资源包）';
+
+  @override
+  String get petAnchorHeadLeft => '头顶左侧';
+
+  @override
+  String get petAnchorHeadRight => '头顶右侧';
+
+  @override
+  String get petAnchorShoulderLeft => '左肩旁';
+
+  @override
+  String get petAnchorBottomCenter => '底部居中';
+
+  @override
+  String get petAnchorHidden => '隐藏';
+
+  @override
+  String get petLabelAutoSleep => '全部会话空闲后自动休眠';
+
+  @override
+  String get petSleepOff => '关闭';
+
+  @override
+  String petSleepMinutes(int minutes) {
+    return '$minutes 分钟';
+  }
+
+  @override
+  String get petTipSpatialWorkflow =>
+      '提示：可随意拖拽宠物（会自动记住桌面位置），点击状态气泡可在宠物身旁呼出快捷提问，直接拖入文件到宠物身上即可附加到对话。';
+
+  @override
+  String get petCardAdvancedTitle => '运行时路径与高级覆写';
+
+  @override
+  String get petCardAdvancedDesc =>
+      '默认自动探测（支持 WinGet、Scoop、Homebrew 与 /Applications），仅在需要自定义时填写。';
+
+  @override
+  String get petLabelGodotPath => 'Godot 4.7+ 可执行文件';
+
+  @override
+  String get petHintGodotAuto => '自动探测 Godot 可执行文件';
+
+  @override
+  String get petLabelRuntimePath => 'pet_runtime/ 项目目录';
+
+  @override
+  String get petHintRuntimeAuto => '自动探测 pet_runtime/ 目录';
+
+  @override
+  String get petLabelHudScriptPath => '自定义状态 HUD 脚本 (.gd)';
+
+  @override
+  String get petHintHudScriptAuto => '默认继承资源包 pet.json 或内置 HUD';
+
+  @override
+  String get petBadgeDetected => '已检测到';
+
+  @override
+  String get petBadgeMissing => '未检测到';
+
+  @override
+  String get petGodotMissingBanner =>
+      '未能自动找到 Godot 4.7+，请先安装 Godot 或在下方手动选择路径。';
+
+  @override
+  String get petBtnCopyInstallCmd => '复制安装命令';
+
+  @override
+  String get petBtnBrowse => '浏览…';
+
+  @override
+  String petNoticeCopiedCmd(String cmd) {
+    return '已复制安装命令：$cmd';
+  }
+
+  @override
+  String get petNoticePackUpdated => '角色资源包已更新。';
+
+  @override
+  String get petNoticePositionReset => '窗口位置已重置到默认角落。';
+
+  @override
+  String get petNoticeRestarted => '桌面宠物已重启。';
+
+  @override
+  String get petNoticeLaunchFailed => '无法启动桌面宠物。';
 }

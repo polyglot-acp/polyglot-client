@@ -26,6 +26,8 @@ var stylize_materials: bool = true
 
 # Window & framing (generous transparent safe margin around character so wide motions never clip)
 var window_size: Vector2i = Vector2i(560, 580)
+var has_initial_pos: bool = false
+var initial_pos: Vector2i = Vector2i.ZERO
 var frameless: bool = true
 var always_on_top: bool = true
 var click_through_empty: bool = true
@@ -40,8 +42,9 @@ var physics_key: String = ""
 var extra_anim_paths: PackedStringArray = PackedStringArray()
 var initial_anim: String = ""
 
-# Optional localhost agent-state event IPC (UDP/TCP NDJSON port; 0 = disabled)
+# Optional localhost agent-state event IPC (TCP NDJSON port; 0 = disabled)
 var ipc_port: int = 0
+var host_ipc_port: int = 0
 
 # Pluggable Status HUD defaults (overrideable via pet.json["status_hud"], CLI, or IPC config patch)
 var hud_enabled: bool = true
@@ -136,6 +139,15 @@ static func from_cmdline():
 			if parts.size() == 2:
 				cfg.window_size = Vector2i(clampi(int(parts[0]), 220, 1920), clampi(int(parts[1]), 260, 1920))
 			i += 2; continue
+		elif a == "--pet-pos" and next_val != "":
+			var coords := next_val.split(",")
+			if coords.size() == 2:
+				var sx := coords[0].strip_edges()
+				var sy := coords[1].strip_edges()
+				if sx.is_valid_int() and sy.is_valid_int():
+					cfg.has_initial_pos = true
+					cfg.initial_pos = Vector2i(int(sx), int(sy))
+			i += 2; continue
 		elif a == "--pet-fps" and next_val != "":
 			cfg.active_fps = clampi(int(next_val), 15, 240); i += 2; continue
 		elif a == "--pet-idle-fps" and next_val != "":
@@ -158,6 +170,8 @@ static func from_cmdline():
 			i += 2; continue
 		elif a == "--pet-ipc-port" and next_val != "":
 			cfg.ipc_port = clampi(int(next_val), 0, 65535); i += 2; continue
+		elif a == "--pet-host-port" and next_val != "":
+			cfg.host_ipc_port = clampi(int(next_val), 0, 65535); i += 2; continue
 		elif a == "--pet-hud-anchor" and next_val != "":
 			cfg.hud_anchor = next_val.strip_edges().to_lower(); i += 2; continue
 		elif a == "--pet-hud-script" and next_val != "":

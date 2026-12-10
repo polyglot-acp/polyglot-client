@@ -91,6 +91,7 @@ final class PetStatusPayload {
     required this.primary,
     required this.sessions,
     required this.activeCount,
+    this.isSleeping = false,
     this.theme = 'dark',
     this.nextExpiry,
   });
@@ -99,15 +100,26 @@ final class PetStatusPayload {
   final PetSessionStatusSummary? primary;
   final List<PetSessionStatusSummary> sessions;
   final int activeCount;
+
+  /// True when all sessions have been idle for at least the configured
+  /// auto-sleep timeout so Godot transitions gently into its resting `sleep`
+  /// pose while keeping [state] as [AgentActivityState.idle].
+  final bool isSleeping;
+
   final String theme;
 
-  /// Optional timestamp when a transient `done` hold expires so the caller can
-  /// schedule a single one-shot recompute without polling.
+  /// Optional timestamp when a transient `done` hold or auto-sleep idle window
+  /// expires so the caller can schedule a single one-shot recompute without
+  /// polling.
   final DateTime? nextExpiry;
+
+  /// Canonical state string sent over the Godot IPC wire (`sleep` when resting,
+  /// otherwise `state.wireName`).
+  String get wireState => isSleeping ? 'sleep' : state.wireName;
 
   Map<String, Object?> toWireJson() => <String, Object?>{
     'type': 'status_hud',
-    'state': state.wireName,
+    'state': wireState,
     'primary': primary?.toJson(),
     'sessions': sessions.map((s) => s.toJson()).toList(growable: false),
     'activeCount': activeCount,
@@ -118,6 +130,7 @@ final class PetStatusPayload {
   bool operator ==(Object other) =>
       other is PetStatusPayload &&
       other.state == state &&
+      other.isSleeping == isSleeping &&
       other.primary == primary &&
       other.activeCount == activeCount &&
       other.theme == theme &&
@@ -126,6 +139,7 @@ final class PetStatusPayload {
   @override
   int get hashCode => Object.hash(
     state,
+    isSleeping,
     primary,
     activeCount,
     theme,
@@ -156,11 +170,20 @@ final class PetStateAggregator {
   String? _lastPrimarySessionId;
   AgentActivityState _lastPrimaryState = AgentActivityState.idle;
   DateTime? _lastTransitionAt;
+  DateTime? _idleSince;
 
   void reset() {
     _lastPrimarySessionId = null;
     _lastPrimaryState = AgentActivityState.idle;
     _lastTransitionAt = null;
+    _idleSince = null;
+  }
+
+  /// Marks fresh user or companion interaction (e.g. clicking/dragging the pet,
+  /// dropping files, or connecting) so an idle/sleeping pet wakes cleanly and
+  /// restarts its auto-sleep countdown from [now].
+  void markActivity(DateTime now) {
+    _idleSince = now;
   }
 
   /// Extracts a concise single-line human summary from [snapshot] for HUD display.
@@ -248,11 +271,17 @@ final class PetStateAggregator {
       s == AgentActivityState.thinking;
 
   /// Aggregates [sessions] into a single [PetStatusPayload].
+  ///
+  /// When all sessions are idle and [sleepAfter] is positive, returns an
+  /// `idle` payload with [PetStatusPayload.nextExpiry] set to the exact
+  /// wake-to-sleep transition timestamp, then emits `isSleeping: true` once
+  /// [now] reaches that timestamp (strictly zero polling).
   PetStatusPayload compute({
     required List<PetSessionInput> sessions,
     required String? focusedSessionId,
     required DateTime now,
     String theme = 'dark',
+    Duration sleepAfter = Duration.zero,
   }) {
     DateTime? earliestDoneExpiry;
     final ranked = <({PetSessionInput input, int rank})>[];
@@ -283,6 +312,31 @@ final class PetStateAggregator {
       _lastPrimarySessionId = null;
       _lastPrimaryState = AgentActivityState.idle;
       _lastTransitionAt = now;
+      _idleSince ??= now;
+
+      if (sleepAfter > Duration.zero) {
+        final sleepAt = _idleSince!.add(sleepAfter);
+        if (!now.isBefore(sleepAt)) {
+          return PetStatusPayload(
+            state: AgentActivityState.idle,
+            isSleeping: true,
+            primary: null,
+            sessions: const <PetSessionStatusSummary>[],
+            activeCount: 0,
+            theme: theme,
+          );
+        }
+        return PetStatusPayload(
+          state: AgentActivityState.idle,
+          isSleeping: false,
+          primary: null,
+          sessions: const <PetSessionStatusSummary>[],
+          activeCount: 0,
+          theme: theme,
+          nextExpiry: sleepAt,
+        );
+      }
+
       return PetStatusPayload(
         state: AgentActivityState.idle,
         primary: null,
@@ -291,6 +345,8 @@ final class PetStateAggregator {
         theme: theme,
       );
     }
+
+    _idleSince = null;
 
     ranked.sort((a, b) {
       final rc = b.rank.compareTo(a.rank);
