@@ -1,2 +1,6 @@
 #include "../../Flutter/Flutter-Release.xcconfig"
 #include "Warnings.xcconfig"
+
+// Match single-arch CEF prepared by download_cef.sh on Apple Silicon hosts.
+// Override with WEBVIEW_CEF_MACOS_ARCH=universal and EXCLUDED_ARCHS="" for fat builds.
+EXCLUDED_ARCHS[sdk=macosx*] = x86_64

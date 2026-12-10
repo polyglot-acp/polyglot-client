@@ -72,16 +72,6 @@ jobs:
           restore-keys: |
             native-hooks-${{ runner.os }}-${{ matrix.target }}-
             native-hooks-${{ runner.os }}-
-      - name: Cache macOS CocoaPods
-        if: matrix.target == 'macos'
-        uses: actions/cache@v4
-        with:
-          path: |
-            app/macos/Pods
-            ~/Library/Caches/CocoaPods
-          key: pods-${{ runner.os }}-debug-${{ hashFiles('app/macos/Podfile.lock', 'app/pubspec.lock') }}
-          restore-keys: |
-            pods-${{ runner.os }}-debug-
       - run: flutter pub get
       - name: Resolve webview_cef cache path
         id: cef-cache
@@ -108,11 +98,4 @@ jobs:
             cef-v1-${{ runner.os }}-${{ matrix.target }}-debug-
       - run: flutter analyze
       - name: Build ${{ matrix.target }} Debug
-        run: |
-          if [ "${{ matrix.target }}" = "macos" ]; then
-            # Force Flutter to run `pod install` so webview_cef's prepare_command
-            # always verifies or populates macos/third/cef when Pods cache hits
-            # while the CEF cache is cold.
-            rm -f macos/Pods/Manifest.lock
-          fi
-          flutter build ${{ matrix.target }} --debug
+        run: flutter build ${{ matrix.target }} --debug
