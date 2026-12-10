@@ -14,6 +14,8 @@ signal activity_detected
 signal idle_state_changed(is_idle: bool)
 signal drag_velocity_changed(vel_world: Vector3)
 signal window_moved(logical_rect: Array)
+signal passthrough_changed(enabled: bool)
+signal window_style_applied
 
 var _cfg: PetConfig
 var _window: Window
@@ -81,6 +83,10 @@ func is_idle_throttled() -> bool:
 	return _is_idle_throttled
 
 
+func is_passthrough_active() -> bool:
+	return _passthrough_active
+
+
 func reset_position_to_default() -> void:
 	if _cfg != null:
 		_cfg.has_initial_pos = false
@@ -144,6 +150,7 @@ func apply_window_settings(reset_to_default: bool = false) -> void:
 	if was_idle:
 		idle_state_changed.emit(false)
 	_set_passthrough(false)
+	window_style_applied.emit()
 
 
 func _compute_physical_size() -> Vector2i:
@@ -174,6 +181,7 @@ func apply_scale_and_topmost() -> void:
 		DisplayServer.window_set_size(next_sz)
 		DisplayServer.window_set_position(clamped)
 		_prev_win_pos = clamped
+	window_style_applied.emit()
 
 
 func _clamp_position_to_screens(desired: Vector2i, phys_size: Vector2i, fallback_screen: int) -> Vector2i:
@@ -267,6 +275,7 @@ func _set_passthrough(enable: bool) -> void:
 		return
 	_passthrough_active = enable
 	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_MOUSE_PASSTHROUGH, enable)
+	passthrough_changed.emit(enable)
 
 
 func _process(delta: float) -> void:

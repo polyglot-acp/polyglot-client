@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import '../infra/windows_window_style.dart';
 import '../session/agent_state_event.dart';
 import '../session/session_controller.dart';
 import '../session/transcript_models.dart';
@@ -104,6 +105,9 @@ final class PetRuntimeMeta {
     this.isVrm = false,
     this.hasAudio = false,
     this.emotes = const <PetEmoteInfo>[],
+    this.windowHandle,
+    this.hideTaskbar = true,
+    this.mousePassthrough = false,
   });
 
   factory PetRuntimeMeta.fromJson(Map<String, Object?> json) {
@@ -117,6 +121,11 @@ final class PetRuntimeMeta {
         }
       }
     }
+    final rawHandle = json['windowHandle'] ?? json['window_handle'];
+    int? parsedHandle;
+    if (rawHandle is num && rawHandle.toInt() > 0) {
+      parsedHandle = rawHandle.toInt();
+    }
     return PetRuntimeMeta(
       displayName: (json['displayName'] as String?)?.trim() ?? 'Desktop Pet',
       packPath: (json['packPath'] as String?)?.trim() ?? '',
@@ -124,6 +133,9 @@ final class PetRuntimeMeta {
       isVrm: json['isVrm'] == true,
       hasAudio: json['hasAudio'] == true,
       emotes: List<PetEmoteInfo>.unmodifiable(emotes),
+      windowHandle: parsedHandle,
+      hideTaskbar: json['hideTaskbar'] != false,
+      mousePassthrough: json['mousePassthrough'] == true,
     );
   }
 
@@ -133,6 +145,17 @@ final class PetRuntimeMeta {
   final bool isVrm;
   final bool hasAudio;
   final List<PetEmoteInfo> emotes;
+
+  /// Native Win32 `HWND` reported by Godot on Windows for taskbar hiding and
+  /// OS-level mouse click-through management.
+  final int? windowHandle;
+
+  /// Whether the Windows pet window should be hidden from the taskbar and
+  /// `Alt+Tab` switcher (disabled when `--pet-show-dock` is passed).
+  final bool hideTaskbar;
+
+  /// Current click-through state reported by Godot's `PetWindowController`.
+  final bool mousePassthrough;
 }
 
 /// Manages the optional Godot 3D pet child process and bidirectional localhost
@@ -148,13 +171,26 @@ final class PetRuntimeService extends ChangeNotifier {
     this.getSessionManager,
     this.getThemeMode,
     PetStateAggregator? aggregator,
-  }) : _aggregator = aggregator ?? PetStateAggregator();
+    bool Function(int hwnd)? hideWindowsTaskbarIcon,
+    bool Function(int hwnd, {required bool enabled})?
+    setWindowsMousePassthrough,
+    @visibleForTesting bool? isWindowsOverride,
+  }) : _aggregator = aggregator ?? PetStateAggregator(),
+       _hideWindowsTaskbarIcon =
+           hideWindowsTaskbarIcon ?? WindowsWindowStyle.hideFromTaskbar,
+       _setWindowsMousePassthrough =
+           setWindowsMousePassthrough ?? WindowsWindowStyle.setMousePassthrough,
+       _isWindows = isWindowsOverride ?? Platform.isWindows;
 
   final SettingsService settingsService;
   final AgentStateEventBus eventBus;
   final SessionManager? Function()? getSessionManager;
   final String Function()? getThemeMode;
   final PetStateAggregator _aggregator;
+  final bool Function(int hwnd) _hideWindowsTaskbarIcon;
+  final bool Function(int hwnd, {required bool enabled})
+  _setWindowsMousePassthrough;
+  final bool _isWindows;
 
   final StreamController<PetActionEvent> _actionController =
       StreamController<PetActionEvent>.broadcast();
@@ -175,6 +211,7 @@ final class PetRuntimeService extends ChangeNotifier {
   String? _lastError;
   PetStatusPayload? _lastSentPayload;
   PetRuntimeMeta? _runtimeMeta;
+  int? _lastWindowHandle;
   final Map<String, AgentStateEvent> _latestEventBySession =
       <String, AgentStateEvent>{};
 
@@ -636,6 +673,7 @@ final class PetRuntimeService extends ChangeNotifier {
     _ipcPort = null;
     _lastSentPayload = null;
     _runtimeMeta = null;
+    _lastWindowHandle = null;
     if (!_disposed) {
       notifyListeners();
     }
@@ -869,10 +907,32 @@ final class PetRuntimeService extends ChangeNotifier {
       if (decoded is! Map) return;
       final map = decoded.map((k, v) => MapEntry(k.toString(), v));
       if (map['type'] == 'meta') {
-        _runtimeMeta = PetRuntimeMeta.fromJson(map);
+        final meta = PetRuntimeMeta.fromJson(map);
+        _runtimeMeta = meta;
+        _syncWindowsOverlay(
+          windowHandle: meta.windowHandle,
+          hideTaskbar: meta.hideTaskbar,
+          mousePassthrough: meta.mousePassthrough,
+        );
         if (!_disposed) {
           notifyListeners();
         }
+        return;
+      }
+      if (map['type'] == 'window_passthrough') {
+        final hwnd = _parsePositiveHandle(map) ?? _lastWindowHandle;
+        if (_isWindows && hwnd != null && hwnd > 0) {
+          _lastWindowHandle = hwnd;
+          _setWindowsMousePassthrough(hwnd, enabled: map['enabled'] == true);
+        }
+        return;
+      }
+      if (map['type'] == 'window_overlay') {
+        _syncWindowsOverlay(
+          windowHandle: _parsePositiveHandle(map) ?? _lastWindowHandle,
+          hideTaskbar: map['hideTaskbar'] != false,
+          mousePassthrough: map['mousePassthrough'] == true,
+        );
         return;
       }
       if (map['type'] == 'action') {
@@ -922,7 +982,27 @@ final class PetRuntimeService extends ChangeNotifier {
     }
   }
 
+  static int? _parsePositiveHandle(Map<String, Object?> map) {
+    final raw = map['windowHandle'] ?? map['window_handle'];
+    if (raw is num && raw.toInt() > 0) return raw.toInt();
+    return null;
+  }
+
+  void _syncWindowsOverlay({
+    required int? windowHandle,
+    required bool hideTaskbar,
+    required bool mousePassthrough,
+  }) {
+    if (!_isWindows || windowHandle == null || windowHandle <= 0) return;
+    _lastWindowHandle = windowHandle;
+    if (hideTaskbar) {
+      _hideWindowsTaskbarIcon(windowHandle);
+    }
+    _setWindowsMousePassthrough(windowHandle, enabled: mousePassthrough);
+  }
+
   void _disconnectSocket() {
+    _lastWindowHandle = null;
     final sub = _socketSub;
     _socketSub = null;
     if (sub != null) {

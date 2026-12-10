@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/quick_prompt_bridge.dart';
 import 'package:polyglot/infra/quick_prompt_ipc.dart';
+import 'package:polyglot/infra/windows_window_style.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/pet_runtime_service.dart';
 import 'package:polyglot/services/pet_state_aggregator.dart';
@@ -705,6 +706,210 @@ void main() {
       expect(decision.sessionId, 'sess-9');
       expect(decision.decision, 'allow');
       expect(decision.optionId, 'allow_once');
+    });
+  });
+
+  group('WindowsWindowStyle & PetRuntimeService — Windows overlay IPC', () {
+    test('computeToolWindowExStyle strips WS_EX_APPWINDOW, sets WS_EX_TOOLWINDOW, and preserves other flags', () {
+      // Exact GWL_EXSTYLE observed on Godot 4.7.2 D3D12 transparent topmost window:
+      // WS_EX_NOREDIRECTIONBITMAP | WS_EX_APPWINDOW | WS_EX_ACCEPTFILES | WS_EX_TOPMOST
+      const godotBaseline = 0x00240018;
+      final hidden = WindowsWindowStyle.computeToolWindowExStyle(godotBaseline);
+      expect(hidden & WindowsWindowStyle.wsExAppWindow, 0);
+      expect(
+        hidden & WindowsWindowStyle.wsExToolWindow,
+        WindowsWindowStyle.wsExToolWindow,
+      );
+      expect(
+        hidden & WindowsWindowStyle.wsExNoRedirectionBitmap,
+        WindowsWindowStyle.wsExNoRedirectionBitmap,
+      );
+      // Preserves WS_EX_TOPMOST (0x08) and WS_EX_ACCEPTFILES (0x10)
+      expect(hidden & 0x18, 0x18);
+      expect(hidden, 0x00200098);
+      // Idempotent on subsequent calls
+      expect(WindowsWindowStyle.computeToolWindowExStyle(hidden), hidden);
+    });
+
+    test('computeMousePassthroughExStyle sets WS_EX_LAYERED|WS_EX_TRANSPARENT on enable and preserves WS_EX_LAYERED on disable', () {
+      const toolWindowStyle = 0x00200098;
+      final passthroughOn = WindowsWindowStyle.computeMousePassthroughExStyle(
+        toolWindowStyle,
+        enabled: true,
+      );
+      expect(
+        passthroughOn & WindowsWindowStyle.wsExLayered,
+        WindowsWindowStyle.wsExLayered,
+      );
+      expect(
+        passthroughOn & WindowsWindowStyle.wsExTransparent,
+        WindowsWindowStyle.wsExTransparent,
+      );
+      expect(
+        passthroughOn & WindowsWindowStyle.wsExToolWindow,
+        WindowsWindowStyle.wsExToolWindow,
+      );
+      expect(passthroughOn, 0x002800B8);
+
+      final passthroughOff = WindowsWindowStyle.computeMousePassthroughExStyle(
+        passthroughOn,
+        enabled: false,
+      );
+      expect(passthroughOff & WindowsWindowStyle.wsExTransparent, 0);
+      // Keeps WS_EX_LAYERED intact so DWM never switches composition modes on hover
+      expect(
+        passthroughOff & WindowsWindowStyle.wsExLayered,
+        WindowsWindowStyle.wsExLayered,
+      );
+      expect(passthroughOff, 0x00280098);
+    });
+
+    test('applies taskbar hiding and dynamic click-through from Godot IPC on Windows', () async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+
+      final serverReady = Completer<Socket>();
+      server.listen((client) {
+        if (!serverReady.isCompleted) serverReady.complete(client);
+      });
+
+      final tmpDir = Directory.systemTemp.createTempSync('polyglot_win_pet_');
+      addTearDown(() {
+        if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+      });
+      final settingsService = SettingsService(
+        store: JsonStore(filePath: p.join(tmpDir.path, 'settings.json')),
+      );
+      final bus = AgentStateEventBus();
+      addTearDown(bus.dispose);
+
+      final hiddenHandles = <int>[];
+      final passthroughCalls = <({int hwnd, bool enabled})>[];
+      final service = PetRuntimeService(
+        settingsService: settingsService,
+        eventBus: bus,
+        isWindowsOverride: true,
+        hideWindowsTaskbarIcon: (hwnd) {
+          hiddenHandles.add(hwnd);
+          return true;
+        },
+        setWindowsMousePassthrough: (hwnd, {required bool enabled}) {
+          passthroughCalls.add((hwnd: hwnd, enabled: enabled));
+          return true;
+        },
+      );
+      addTearDown(service.dispose);
+
+      expect(await service.attachToPort(server.port), isTrue);
+      final mockGodotSock = await serverReady.future.timeout(
+        const Duration(seconds: 3),
+      );
+      addTearDown(mockGodotSock.destroy);
+
+      // 1. Initial meta reports HWND + taskbar hide + passthrough=true
+      mockGodotSock.write(
+        '${jsonEncode({
+          'type': 'meta',
+          'displayName': 'Windows Companion',
+          'windowHandle': 0x123456,
+          'hideTaskbar': true,
+          'mousePassthrough': true,
+        })}\n'
+        // 2. Cursor enters character -> disables click-through
+        '${jsonEncode({
+          'type': 'window_passthrough',
+          'windowHandle': 0x123456,
+          'enabled': false,
+        })}\n'
+        // 3. Cursor leaves character -> re-enables click-through (even omitting windowHandle uses cached handle)
+        '${jsonEncode({
+          'type': 'window_passthrough',
+          'enabled': true,
+        })}\n'
+        // 4. Window style re-sync after scale/reset with hideTaskbar=false (--pet-show-dock)
+        '${jsonEncode({
+          'type': 'window_overlay',
+          'windowHandle': 0x123456,
+          'hideTaskbar': false,
+          'mousePassthrough': false,
+        })}\n',
+      );
+      await mockGodotSock.flush();
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      expect(service.runtimeMeta?.windowHandle, 0x123456);
+      expect(service.runtimeMeta?.hideTaskbar, isTrue);
+      expect(service.runtimeMeta?.mousePassthrough, isTrue);
+      expect(hiddenHandles, [0x123456]);
+      expect(passthroughCalls, [
+        (hwnd: 0x123456, enabled: true),
+        (hwnd: 0x123456, enabled: false),
+        (hwnd: 0x123456, enabled: true),
+        (hwnd: 0x123456, enabled: false),
+      ]);
+    });
+
+    test('ignores Windows overlay IPC messages on non-Windows platforms', () async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+
+      final serverReady = Completer<Socket>();
+      server.listen((client) {
+        if (!serverReady.isCompleted) serverReady.complete(client);
+      });
+
+      final tmpDir = Directory.systemTemp.createTempSync('polyglot_mac_pet_');
+      addTearDown(() {
+        if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+      });
+      final settingsService = SettingsService(
+        store: JsonStore(filePath: p.join(tmpDir.path, 'settings.json')),
+      );
+      final bus = AgentStateEventBus();
+      addTearDown(bus.dispose);
+
+      var hideCount = 0;
+      var passthroughCount = 0;
+      final service = PetRuntimeService(
+        settingsService: settingsService,
+        eventBus: bus,
+        isWindowsOverride: false,
+        hideWindowsTaskbarIcon: (_) {
+          hideCount++;
+          return true;
+        },
+        setWindowsMousePassthrough: (_, {required bool enabled}) {
+          passthroughCount++;
+          return true;
+        },
+      );
+      addTearDown(service.dispose);
+
+      expect(await service.attachToPort(server.port), isTrue);
+      final mockGodotSock = await serverReady.future.timeout(
+        const Duration(seconds: 3),
+      );
+      addTearDown(mockGodotSock.destroy);
+
+      mockGodotSock.write(
+        '${jsonEncode({
+          'type': 'meta',
+          'displayName': 'macOS Companion',
+          'windowHandle': 0x999999,
+          'hideTaskbar': true,
+          'mousePassthrough': true,
+        })}\n'
+        '${jsonEncode({
+          'type': 'window_passthrough',
+          'windowHandle': 0x999999,
+          'enabled': false,
+        })}\n',
+      );
+      await mockGodotSock.flush();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+
+      expect(hideCount, 0);
+      expect(passthroughCount, 0);
     });
   });
 }

@@ -175,6 +175,8 @@ func _setup_subsystems() -> void:
 	_win_ctrl.drag_velocity_changed.connect(_on_drag_velocity_changed)
 	_win_ctrl.idle_state_changed.connect(_on_idle_state_changed)
 	_win_ctrl.window_moved.connect(_on_window_moved)
+	_win_ctrl.passthrough_changed.connect(_on_passthrough_changed)
+	_win_ctrl.window_style_applied.connect(_emit_window_overlay_state)
 	if not get_window().files_dropped.is_connected(_on_files_dropped):
 		get_window().files_dropped.connect(_on_files_dropped)
 
@@ -548,7 +550,7 @@ func _on_menu_id(id: int) -> void:
 			_apply_runtime_preset(PetConfig.Preset.HIGH)
 		30:
 			_cfg.always_on_top = not _cfg.always_on_top
-			get_window().always_on_top = _cfg.always_on_top
+			_win_ctrl.apply_scale_and_topmost()
 		31:
 			_cfg.interaction_level = PetConfig.InteractionLevel.LOOK_AT_ONLY if _cfg.interaction_level == PetConfig.InteractionLevel.FULL else PetConfig.InteractionLevel.FULL
 		32:
@@ -661,6 +663,55 @@ func _on_body_open_chat() -> void:
 	_on_hud_action_requested("open_chat", {"sessionId": _last_hud_session_id})
 
 
+func _has_cmdline_flag(flag: String) -> bool:
+	for a in OS.get_cmdline_user_args():
+		if a == flag:
+			return true
+	for a in OS.get_cmdline_args():
+		if a == flag:
+			return true
+	return false
+
+
+func _get_windows_native_hwnd() -> int:
+	if OS.get_name() != "Windows" or Engine.is_editor_hint():
+		return 0
+	if _cfg != null and (not _cfg.frameless or _cfg.capture_mode):
+		return 0
+	return int(DisplayServer.window_get_native_handle(DisplayServer.WINDOW_HANDLE))
+
+
+func _should_hide_windows_taskbar() -> bool:
+	return _get_windows_native_hwnd() > 0 and not _has_cmdline_flag("--pet-show-dock")
+
+
+func _on_passthrough_changed(enabled: bool) -> void:
+	if _ipc == null or OS.get_name() != "Windows":
+		return
+	var hwnd: int = _get_windows_native_hwnd()
+	if hwnd <= 0:
+		return
+	_ipc.send_event({
+		"type": "window_passthrough",
+		"windowHandle": hwnd,
+		"enabled": enabled,
+	})
+
+
+func _emit_window_overlay_state() -> void:
+	if _ipc == null or OS.get_name() != "Windows":
+		return
+	var hwnd: int = _get_windows_native_hwnd()
+	if hwnd <= 0:
+		return
+	_ipc.send_event({
+		"type": "window_overlay",
+		"windowHandle": hwnd,
+		"hideTaskbar": _should_hide_windows_taskbar(),
+		"mousePassthrough": _win_ctrl.is_passthrough_active() if _win_ctrl != null else false,
+	})
+
+
 func _emit_meta() -> void:
 	if _ipc == null or _pet == null:
 		return
@@ -670,7 +721,7 @@ func _emit_meta() -> void:
 		var lbl: String = String(ed.get("label", eid))
 		if eid != "":
 			emotes_arr.append({"id": eid, "label": lbl})
-	_ipc.send_event({
+	var payload: Dictionary = {
 		"type": "meta",
 		"displayName": _pet.display_name,
 		"packPath": _cfg.pack_path if _cfg != null else "",
@@ -678,7 +729,13 @@ func _emit_meta() -> void:
 		"isVrm": _pet.is_vrm,
 		"hasAudio": _audio.has_pack_audio() if _audio != null else false,
 		"emotes": emotes_arr,
-	})
+	}
+	var win_hwnd: int = _get_windows_native_hwnd()
+	if win_hwnd > 0:
+		payload["windowHandle"] = win_hwnd
+		payload["hideTaskbar"] = _should_hide_windows_taskbar()
+		payload["mousePassthrough"] = _win_ctrl.is_passthrough_active() if _win_ctrl != null else false
+	_ipc.send_event(payload)
 
 
 func _on_window_moved(_logical_rect: Array) -> void:
