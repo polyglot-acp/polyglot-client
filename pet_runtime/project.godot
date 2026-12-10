@@ -9,6 +9,10 @@ config/name="Polyglot Pet Runtime"
 config/description="Character-agnostic transparent 3D desktop pet runtime for Polyglot"
 run/main_scene="res://scenes/pet_stage.tscn"
 config/features=PackedStringArray("4.7", "Mobile")
+boot_splash/bg_color=Color(0, 0, 0, 0)
+boot_splash/show_image=false
+boot_splash/fullsize=false
+boot_splash/use_filter=false
 
 [display]
 
@@ -28,6 +32,7 @@ renderer/rendering_method="mobile"
 rendering_device/driver.windows="d3d12"
 rendering_device/driver.macos="metal"
 viewport/transparent_background=true
+environment/defaults/default_clear_color=Color(0, 0, 0, 0)
 anti_aliasing/quality/msaa_3d=2
 textures/default_filters/anisotropic_filtering_level=3
 lights_and_shadows/directional_shadow/size=1024

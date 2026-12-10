@@ -7,6 +7,7 @@ const PetInteractionController = preload("res://scripts/pet_interaction.gd")
 const PetExpressionDriver = preload("res://scripts/pet_expression_driver.gd")
 const PetBubbleOverlay = preload("res://scripts/pet_bubble_overlay.gd")
 const PetStatusHud = preload("res://scripts/pet_status_hud.gd")
+const PetPropController = preload("res://scripts/pet_prop_controller.gd")
 const PetIpcBridge = preload("res://scripts/pet_ipc_bridge.gd")
 const PetSampleFox = preload("res://scripts/pet_sample_fox.gd")
 
@@ -31,6 +32,7 @@ var _interact: PetInteractionController
 var _expr: PetExpressionDriver
 var _bubbles: PetBubbleOverlay
 var _status_hud: PetStatusHud
+var _prop_ctrl: PetPropController
 var _ipc: PetIpcBridge
 
 var _camera: Camera3D
@@ -44,7 +46,7 @@ var _daily_submenu: PopupMenu
 var _anim_submenu: PopupMenu
 var _state_submenu: PopupMenu
 var _hud_anchor_submenu: PopupMenu
-var _daily_emote_ids: Array[String] = []
+var _daily_emote_entries: Array[Dictionary] = []
 var _last_hud_session_id: String = ""
 
 var _cam_dist: float = 2.6
@@ -52,21 +54,21 @@ var _cam_target_x: float = 0.0
 var _cam_target_y: float = 0.78
 var _cam_yaw: float = 0.0
 var _zoom_mul: float = 1.0
-# Deadzoned dynamic anti-clip framing (fast expand on wide motions, lazy hold + return)
-var _dyn_pan_x: float = 0.0
-var _dyn_pan_y: float = 0.0
-var _dyn_dist_mul: float = 1.0
-var _dyn_hold_timer: float = 0.0
-var _dyn_bounds_tick: int = 0
-var _cached_live_bounds: AABB = AABB()
-var _has_cached_live_bounds: bool = false
 var _breeze_t: float = 0.0
 var _drag_vel_world: Vector3 = Vector3.ZERO
 var _agent_state: String = "idle"
 var _idle_anim: String = ""
 
-# Daily state animation sequencer (enter -> loop, plus gentle ambient idle variety)
+# Daily state & preset animation sequencer (intro -> enter -> loop -> exit, plus loop cycling & ambient idles)
 var _pending_loop_anim: String = ""
+var _pending_restore_state_face: bool = false
+var _anim_queue: Array[Dictionary] = []
+var _preset_emote_active: bool = false
+var _last_state_variant_idx: Dictionary = {}
+var _state_loop_cycle: Array[String] = []
+var _state_cycle_min: float = 4.0
+var _state_cycle_max: float = 6.0
+var _state_cycle_timer: float = 0.0
 var _ambient_timer: float = 18.0
 var _playing_ambient: bool = false
 var _state_switch_cooldown: float = 0.0
@@ -146,6 +148,10 @@ func _setup_subsystems() -> void:
 	add_child(_status_hud)
 	_status_hud.action_requested.connect(_on_hud_action_requested)
 
+	_prop_ctrl = PetPropController.new()
+	_prop_ctrl.name = "PetPropController"
+	add_child(_prop_ctrl)
+
 	_win_ctrl = PetWindowController.new()
 	_win_ctrl.name = "PetWindowController"
 	add_child(_win_ctrl)
@@ -186,14 +192,10 @@ func _load_configured_pet() -> void:
 	_interact.setup(_cfg, _camera, _pet, _expr)
 	_bubbles.setup(_camera, _pet.root, _pet.skeleton, _pet.bounds, _pet.pack_dir, _pet.manifest)
 	_status_hud.setup(_cfg, get_window(), _camera, _pet.skeleton, _pet.bounds, _pet.pack_dir, _pet.manifest)
+	if _prop_ctrl != null:
+		_prop_ctrl.setup(_pet.root, _pet.skeleton, _pet.pack_dir, _pet.manifest)
 
 	_idle_anim = _pick_default_idle(_pet.anim_names, _pet.manifest)
-	_dyn_pan_x = 0.0
-	_dyn_pan_y = 0.0
-	_dyn_dist_mul = 1.0
-	_dyn_hold_timer = 0.0
-	_dyn_bounds_tick = 0
-	_has_cached_live_bounds = false
 	_update_camera_framing(true, 0.016)
 
 	if _cfg.initial_anim != "" and _pet.anim_player != null and _pet.anim_player.has_animation(_cfg.initial_anim):
@@ -307,42 +309,32 @@ func _play_animation(anim_name: String, loop_mode: bool = true, blend_sec: float
 
 
 func _on_animation_finished(_anim_name: StringName) -> void:
+	if not _anim_queue.is_empty():
+		var step: Dictionary = _anim_queue.pop_front() as Dictionary
+		var nxt_clip: String = String(step.get("clip", ""))
+		var nxt_loop: bool = bool(step.get("loop", false))
+		var nxt_blend: float = float(step.get("blend", 0.18))
+		if nxt_clip != "" and _play_animation(nxt_clip, nxt_loop, nxt_blend):
+			if bool(step.get("restore_state_face", false)):
+				_expr.set_follow_clip_face(false)
+			return
+
 	if _pending_loop_anim != "":
 		var nxt := _pending_loop_anim
 		_pending_loop_anim = ""
-		_play_animation(nxt, true, 0.18)
+		var restore_f := _pending_restore_state_face
+		_pending_restore_state_face = false
+		_play_animation(nxt, true, 0.22)
+		if restore_f:
+			_expr.set_follow_clip_face(false)
+	elif _preset_emote_active:
+		_preset_emote_active = false
+		_apply_agent_state_now(_agent_state, true)
 	elif _playing_ambient:
 		_playing_ambient = false
 		_expr.set_follow_clip_face(false)
 		if _agent_state == "idle":
 			_play_animation(_idle_anim, true, 0.30)
-
-
-func _compute_live_framing_bounds() -> AABB:
-	var skel: Skeleton3D = _pet.skeleton
-	if skel == null or skel.get_bone_count() == 0:
-		return _pet.bounds
-	var sk_xf: Transform3D = skel.global_transform
-	var n_bones: int = skel.get_bone_count()
-	var p0: Vector3 = sk_xf * skel.get_bone_global_pose(0).origin
-	var min_x: float = p0.x
-	var max_x: float = p0.x
-	var min_y: float = p0.y
-	var max_y: float = p0.y
-	for bi in range(1, n_bones):
-		var wp: Vector3 = sk_xf * skel.get_bone_global_pose(bi).origin
-		if wp.x < min_x: min_x = wp.x
-		elif wp.x > max_x: max_x = wp.x
-		if wp.y < min_y: min_y = wp.y
-		elif wp.y > max_y: max_y = wp.y
-	# Clearances for cloak hems, tassels, hair tips, ear tips, and boots beyond terminal joints
-	const PAD_X: float = 0.15
-	const PAD_Y_TOP: float = 0.16
-	const PAD_Y_BOT: float = 0.08
-	return AABB(
-		Vector3(min_x - PAD_X, min_y - PAD_Y_BOT, 0.0),
-		Vector3((max_x - min_x) + PAD_X * 2.0, (max_y - min_y) + PAD_Y_TOP + PAD_Y_BOT, 0.1)
-	)
 
 
 func _update_camera_framing(snap: bool = false, delta: float = 0.016) -> void:
@@ -354,97 +346,25 @@ func _update_camera_framing(snap: bool = false, delta: float = 0.016) -> void:
 	var fov_rad: float = deg_to_rad(_cfg.fov_deg)
 	var tan_half: float = maxf(tan(fov_rad * 0.5), 0.1)
 
-	# Keep character visual screen height identical to 420x520 while 560x580 provides
-	# generous transparent safe margins around sweeping cloak/braids/arms/bubbles.
-	var base_y: float
-	var base_dist: float
+	# Rock-steady static camera framing with comfortable margins for gestures, weapons,
+	# and companion props — zero autonomous panning or swaying during animations.
+	var tgt_y: float
+	var dist: float
 	if _cfg.upper_body_mode:
-		base_y = min_y + h * 0.78
-		base_dist = (h * 0.335) / tan_half
+		tgt_y = min_y + h * 0.78
+		dist = (h * 0.34) / tan_half
 	else:
-		base_y = min_y + h * 0.51
-		base_dist = (h * 0.625) / tan_half
-	base_dist *= _zoom_mul
-
-	# Deadzoned dynamic anti-clip framing in Full-Body mode:
-	# - Zero camera drift while live bounds remain inside the 86% inner safe zone (steady idle!)
-	# - Smoothly pans toward asymmetric swings (e.g. waves, tail sway, cloth grab)
-	# - Gently pulls back (up to 1.38x) only when symmetric wide motions exceed safe bounds
-	# - Asymmetric damping: fast expand to prevent clipping, 0.40s hold + slow ease back
-	var want_pan_x: float = 0.0
-	var want_pan_y: float = 0.0
-	var want_mul: float = 1.0
-	if not snap and not _cfg.upper_body_mode and _pet.skeleton != null:
-		var vp_sz: Vector2 = get_window().get_visible_rect().size
-		var aspect: float = (vp_sz.x / maxf(vp_sz.y, 1.0)) if vp_sz.y > 1.0 else (float(_cfg.window_size.x) / float(maxi(_cfg.window_size.y, 1)))
-		var vis_half_y: float = base_dist * tan_half
-		var vis_half_x: float = vis_half_y * aspect
-		var safe_x: float = vis_half_x * 0.86
-		var safe_y: float = vis_half_y * 0.86
-
-		var is_idle_now: bool = (_win_ctrl != null and _win_ctrl.is_idle_throttled())
-		_dyn_bounds_tick += 1
-		if not _has_cached_live_bounds or not is_idle_now or (_dyn_bounds_tick % 3 == 0):
-			_cached_live_bounds = _compute_live_framing_bounds()
-			_has_cached_live_bounds = true
-		var live: AABB = _cached_live_bounds
-		var live_min_x: float = live.position.x
-		var live_max_x: float = live.position.x + live.size.x
-		var live_min_y: float = live.position.y
-		var live_max_y: float = live.position.y + live.size.y
-
-		var over_r: float = maxf(0.0, live_max_x - safe_x)
-		var over_l: float = maxf(0.0, -safe_x - live_min_x)
-		want_pan_x = clampf((over_r - over_l) * 0.85, -vis_half_x * 0.30, vis_half_x * 0.30)
-
-		var over_t: float = maxf(0.0, live_max_y - (base_y + safe_y))
-		var over_b: float = maxf(0.0, (base_y - safe_y) - live_min_y)
-		want_pan_y = clampf((over_t - over_b) * 0.85, -vis_half_y * 0.22, vis_half_y * 0.28)
-
-		var rem_half_x: float = maxf(absf(live_max_x - want_pan_x), absf(live_min_x - want_pan_x))
-		var rem_half_y: float = maxf(absf(live_max_y - (base_y + want_pan_y)), absf(live_min_y - (base_y + want_pan_y)))
-		var need_mul: float = maxf(1.0, maxf(rem_half_x / maxf(safe_x, 0.1), rem_half_y / maxf(safe_y, 0.1)))
-		want_mul = clampf(need_mul, 1.0, 1.38)
+		tgt_y = min_y + h * 0.50
+		dist = (h * 0.68) / tan_half
+	dist *= _zoom_mul
 
 	if snap:
-		_dyn_pan_x = 0.0
-		_dyn_pan_y = 0.0
-		_dyn_dist_mul = 1.0
-		_dyn_hold_timer = 0.0
-	else:
-		var expanding: bool = (
-			want_mul > _dyn_dist_mul + 0.004
-			or absf(want_pan_x) > absf(_dyn_pan_x) + 0.004
-			or absf(want_pan_y) > absf(_dyn_pan_y) + 0.004
-			or (want_pan_x * _dyn_pan_x < 0.0 and absf(want_pan_x) > 0.004)
-			or (want_pan_y * _dyn_pan_y < 0.0 and absf(want_pan_y) > 0.004)
-		)
-		if expanding:
-			_dyn_hold_timer = 0.40
-			var k_exp: float = 1.0 - exp(-8.5 * dt)
-			_dyn_pan_x = lerpf(_dyn_pan_x, want_pan_x, k_exp)
-			_dyn_pan_y = lerpf(_dyn_pan_y, want_pan_y, k_exp)
-			_dyn_dist_mul = lerpf(_dyn_dist_mul, want_mul, k_exp)
-		else:
-			if _dyn_hold_timer > 0.0:
-				_dyn_hold_timer = maxf(0.0, _dyn_hold_timer - dt)
-			else:
-				var k_ret: float = 1.0 - exp(-2.2 * dt)
-				_dyn_pan_x = lerpf(_dyn_pan_x, want_pan_x, k_ret)
-				_dyn_pan_y = lerpf(_dyn_pan_y, want_pan_y, k_ret)
-				_dyn_dist_mul = lerpf(_dyn_dist_mul, want_mul, k_ret)
-
-	var tgt_x: float = _dyn_pan_x
-	var tgt_y: float = base_y + _dyn_pan_y
-	var dist: float = base_dist * _dyn_dist_mul
-
-	if snap:
-		_cam_target_x = tgt_x
+		_cam_target_x = 0.0
 		_cam_target_y = tgt_y
 		_cam_dist = dist
 	else:
 		var k_cam: float = 1.0 - exp(-10.0 * dt)
-		_cam_target_x = lerpf(_cam_target_x, tgt_x, k_cam)
+		_cam_target_x = lerpf(_cam_target_x, 0.0, k_cam)
 		_cam_target_y = lerpf(_cam_target_y, tgt_y, k_cam)
 		_cam_dist = lerpf(_cam_dist, dist, k_cam)
 
@@ -504,30 +424,33 @@ func _rebuild_menu_items() -> void:
 	_context_menu.add_submenu_node_item("Agent State: %s  [Tab]" % _agent_state, _state_submenu)
 
 	# Curated non-combat Daily Emotes submenu
-	_daily_emote_ids.clear()
+	_daily_emote_entries.clear()
 	_daily_submenu.clear()
 	if _pet != null:
 		var man_emotes: Variant = _pet.manifest.get("daily_emotes", [])
 		if man_emotes is Array and not (man_emotes as Array).is_empty():
 			for item in (man_emotes as Array):
 				if item is Dictionary:
-					var eid := String((item as Dictionary).get("id", ""))
-					var lbl := String((item as Dictionary).get("label", eid))
-					if eid != "" and _pet.anim_player != null and _pet.anim_player.has_animation(eid):
-						var idx := _daily_emote_ids.size()
-						_daily_emote_ids.append(eid)
+					var ed: Dictionary = item as Dictionary
+					var eid := String(ed.get("id", ""))
+					var enter_c := String(ed.get("enter", ""))
+					var primary_c := eid if eid != "" else enter_c
+					var lbl := String(ed.get("label", primary_c))
+					if primary_c != "" and _pet.anim_player != null and _pet.anim_player.has_animation(primary_c):
+						var idx := _daily_emote_entries.size()
+						_daily_emote_entries.append(ed)
 						_daily_submenu.add_item(lbl, idx)
 		else:
 			for n in _pet.anim_names:
 				var low := n.to_lower()
 				if low.begins_with("story_") or low.contains("wave") or low.contains("laugh") or low.contains("love") or low.contains("praise") or low.contains("bow") or low.contains("idle"):
 					if not low.ends_with("_start") and not low.ends_with("_end"):
-						var idx := _daily_emote_ids.size()
-						_daily_emote_ids.append(n)
+						var idx := _daily_emote_entries.size()
+						_daily_emote_entries.append({"id": n, "label": n})
 						_daily_submenu.add_item(n, idx)
-						if _daily_emote_ids.size() >= 24:
+						if _daily_emote_entries.size() >= 24:
 							break
-	if not _daily_emote_ids.is_empty():
+	if not _daily_emote_entries.is_empty():
 		_context_menu.add_submenu_node_item("Daily Emotes", _daily_submenu)
 
 	if _pet != null and not _pet.anim_names.is_empty():
@@ -600,24 +523,71 @@ func _on_menu_id(id: int) -> void:
 
 
 func _on_daily_menu_id(idx: int) -> void:
-	if idx >= 0 and idx < _daily_emote_ids.size():
-		var clip := _daily_emote_ids[idx]
-		_pending_loop_anim = ""
-		_playing_ambient = false
-		_play_animation(clip, true, 0.22)
-		_expr.set_follow_clip_face(true)
+	if idx >= 0 and idx < _daily_emote_entries.size():
+		_play_daily_emote_entry(_daily_emote_entries[idx])
+
+
+func _play_daily_emote_entry(ed: Dictionary) -> void:
+	if _pet == null or _pet.anim_player == null:
+		return
+	var ap: AnimationPlayer = _pet.anim_player
+	_pending_loop_anim = ""
+	_pending_restore_state_face = false
+	_anim_queue.clear()
+	_playing_ambient = false
+	_preset_emote_active = true
+
+	# Isolate preset animation facial expression & head pose completely from current agent status!
+	var fallback_expr: String = String(ed.get("expression", ""))
+	var fallback_cheek: int = int(ed.get("cheek_overlay", -1))
+	_expr.set_follow_clip_face(true, fallback_expr, fallback_cheek)
+	_interact.set_agent_state("idle", {"head_tilt": 0.0, "look_weight": 0.65})
+
+	var enter_c: String = String(ed.get("enter", ""))
+	var loop_c: String = String(ed.get("loop", ed.get("id", "")))
+	var exit_c: String = String(ed.get("exit", ""))
+	var hold_loop: bool = bool(ed.get("hold_loop", false))
+	var cycles: int = clampi(int(ed.get("loop_cycles", 2)), 1, 6)
+
+	var steps: Array[Dictionary] = []
+	if enter_c != "" and ap.has_animation(enter_c):
+		steps.append({"clip": enter_c, "loop": false, "blend": 0.22})
+	if loop_c != "" and ap.has_animation(loop_c):
+		if hold_loop and exit_c == "":
+			steps.append({"clip": loop_c, "loop": true, "blend": 0.20})
+		elif enter_c != "" or exit_c != "":
+			for _ci in range(cycles):
+				steps.append({"clip": loop_c, "loop": false, "blend": 0.16})
+		else:
+			# Single complete one-shot clip (e.g. Personal1/2/3, Wave01, Praise01, Love01, story_stretch)
+			steps.append({"clip": loop_c, "loop": false, "blend": 0.22})
+	if exit_c != "" and ap.has_animation(exit_c):
+		steps.append({"clip": exit_c, "loop": false, "blend": 0.16})
+
+	if steps.is_empty():
+		_preset_emote_active = false
+		return
+
+	var first: Dictionary = steps.pop_front() as Dictionary
+	_anim_queue = steps
+	_play_animation(String(first["clip"]), bool(first["loop"]), float(first["blend"]))
 
 
 func _on_anim_menu_id(idx: int) -> void:
 	if _pet != null and idx >= 0 and idx < _pet.anim_names.size():
 		_pending_loop_anim = ""
+		_pending_restore_state_face = false
+		_anim_queue.clear()
 		_playing_ambient = false
-		_play_animation(_pet.anim_names[idx], true, 0.22)
+		_preset_emote_active = true
 		_expr.set_follow_clip_face(true)
+		_interact.set_agent_state("idle", {"head_tilt": 0.0, "look_weight": 0.65})
+		_play_animation(_pet.anim_names[idx], true, 0.22)
 
 
 func _on_state_menu_id(idx: int) -> void:
 	if idx >= 0 and idx < AGENT_STATES.size():
+		_preset_emote_active = false
 		_on_agent_state(AGENT_STATES[idx], "manual_preview")
 
 
@@ -648,8 +618,15 @@ func _on_status_hud_payload(payload: Dictionary) -> void:
 		_status_hud.apply_status_update(payload)
 	var next_state: String = String(payload.get("state", "")).to_lower()
 	if next_state != "" and next_state != _agent_state:
-		var detail: String = String((primary_v as Dictionary).get("summary", "")) if primary_v is Dictionary else ""
-		_on_agent_state(next_state, detail)
+		if _preset_emote_active:
+			# Update tracked status for HUD & post-emote resume WITHOUT stomping the active preset's face/anim!
+			_agent_state = next_state
+			var st_cfg: Dictionary = _resolve_state_config(next_state)
+			_expr.set_agent_state(next_state, st_cfg, true)
+			_rebuild_menu_items()
+		else:
+			var detail: String = String((primary_v as Dictionary).get("summary", "")) if primary_v is Dictionary else ""
+			_on_agent_state(next_state, detail)
 
 
 func _apply_runtime_preset(p: int) -> void:
@@ -719,47 +696,113 @@ func _on_agent_state(state_name: String, detail: String) -> void:
 	_apply_agent_state_now(low)
 
 
-func _apply_agent_state_now(low: String) -> void:
+func _pick_state_variant(low: String, base_cfg: Dictionary) -> Dictionary:
+	var var_v: Variant = base_cfg.get("variants", null)
+	if not (var_v is Array):
+		return base_cfg
+	var arr: Array = var_v as Array
+	if arr.is_empty():
+		return base_cfg
+	var last_i: int = int(_last_state_variant_idx.get(low, -1))
+	var total_w: float = 0.0
+	var candidates: Array[int] = []
+	for i in range(arr.size()):
+		if not (arr[i] is Dictionary):
+			continue
+		if arr.size() > 1 and i == last_i:
+			continue
+		candidates.append(i)
+		total_w += maxf(float((arr[i] as Dictionary).get("weight", 1.0)), 0.01)
+	if candidates.is_empty():
+		candidates.append(0)
+		total_w = 1.0
+	var pick_i: int = candidates[0]
+	var r: float = _rng.randf() * total_w
+	var acc: float = 0.0
+	for ci in candidates:
+		acc += maxf(float((arr[ci] as Dictionary).get("weight", 1.0)), 0.01)
+		if r <= acc:
+			pick_i = ci
+			break
+	_last_state_variant_idx[low] = pick_i
+	var merged: Dictionary = base_cfg.duplicate(true)
+	merged.erase("variants")
+	var chosen: Dictionary = arr[pick_i] as Dictionary
+	for k in chosen.keys():
+		if String(k) != "weight":
+			merged[k] = chosen[k]
+	return merged
+
+
+func _apply_agent_state_now(low: String, force_restart: bool = false) -> void:
 	var prev_state := _agent_state
 	var from_resting: bool = (prev_state == "idle" or prev_state == "sleep" or prev_state == "")
-	var rapid_switch: bool = (_state_switch_cooldown > 0.0)
+	var rapid_switch: bool = (_state_switch_cooldown > 0.0) and not force_restart
 	_agent_state = low
 	_state_switch_cooldown = 1.10
 	_playing_ambient = false
+	_preset_emote_active = false
 	_pending_loop_anim = ""
+	_pending_restore_state_face = false
+	_anim_queue.clear()
+	_state_loop_cycle.clear()
+	_state_cycle_timer = 0.0
 	_ambient_timer = _rng.randf_range(16.0, 26.0)
 	_win_ctrl.notify_activity()
 
-	var st_cfg: Dictionary = _resolve_state_config(low)
+	var st_cfg: Dictionary = _pick_state_variant(low, _resolve_state_config(low))
+	var intro_clip: String = String(st_cfg.get("intro", ""))
 	var enter_clip: String = String(st_cfg.get("enter", ""))
 	var loop_clip: String = String(st_cfg.get("loop", ""))
 	var bubble_id: String = String(st_cfg.get("bubble", ""))
+
+	# Optional multi-gesture conversational loop cycle (smoothly alternates gestures in long states)
+	var cyc_v: Variant = st_cfg.get("loop_cycle", [])
+	if cyc_v is Array and _pet != null and _pet.anim_player != null:
+		for c_item in (cyc_v as Array):
+			var cs: String = String(c_item)
+			if cs != "" and _pet.anim_player.has_animation(cs):
+				_state_loop_cycle.append(cs)
+	_state_cycle_min = maxf(float(st_cfg.get("loop_cycle_min", 3.8)), 1.5)
+	_state_cycle_max = maxf(float(st_cfg.get("loop_cycle_max", 5.6)), _state_cycle_min)
+	if _state_loop_cycle.size() > 1:
+		_state_cycle_timer = _rng.randf_range(_state_cycle_min, _state_cycle_max)
 
 	var cur_anim: String = ""
 	if _pet != null and _pet.anim_player != null:
 		cur_anim = String(_pet.anim_player.current_animation)
 
-	# Play enter->loop only when transitioning out of idle/sleep (where frame 0 of
-	# story_*_start naturally matches standing idle). Direct active->active switches
-	# cross-fade straight into the target loop so the character never snaps back to idle.
-	if (
-		from_resting
+	_expr.set_agent_state(low, st_cfg)
+	_interact.set_agent_state(low, st_cfg)
+
+	var has_ap: bool = (_pet != null and _pet.anim_player != null)
+	# Play smooth intro -> (optional enter) -> loop chain (e.g. greeting/wink -> clap/cheer/notice)
+	if not force_restart and intro_clip != "" and has_ap and _pet.anim_player.has_animation(intro_clip):
+		var target_loop: String = loop_clip if loop_clip != "" else _idle_anim
+		if enter_clip != "" and _pet.anim_player.has_animation(enter_clip):
+			_anim_queue.append({"clip": enter_clip, "loop": false, "blend": 0.28, "restore_state_face": true})
+			_anim_queue.append({"clip": target_loop, "loop": true, "blend": 0.22})
+		else:
+			_pending_loop_anim = target_loop
+			_pending_restore_state_face = true
+		_expr.set_follow_clip_face(true)
+		_play_animation(intro_clip, false, 0.28)
+	# Play enter->loop when transitioning out of resting or when explicitly requested for variant entry
+	elif (
+		(from_resting or force_restart or bool(st_cfg.get("always_enter", false)))
 		and not rapid_switch
 		and enter_clip != ""
-		and _pet != null
-		and _pet.anim_player != null
+		and has_ap
 		and _pet.anim_player.has_animation(enter_clip)
 	):
 		_pending_loop_anim = loop_clip if loop_clip != "" else _idle_anim
-		_play_animation(enter_clip, false, 0.24)
-	elif loop_clip != "" and _pet != null and _pet.anim_player != null and _pet.anim_player.has_animation(loop_clip):
-		if cur_anim != loop_clip:
-			_play_animation(loop_clip, true, 0.34)
-	elif _idle_anim != "" and cur_anim != _idle_anim:
-		_play_animation(_idle_anim, true, 0.34)
+		_play_animation(enter_clip, false, 0.28)
+	elif loop_clip != "" and has_ap and _pet.anim_player.has_animation(loop_clip):
+		if cur_anim != loop_clip or force_restart:
+			_play_animation(loop_clip, true, 0.36)
+	elif _idle_anim != "" and (cur_anim != _idle_anim or force_restart):
+		_play_animation(_idle_anim, true, 0.36)
 
-	_expr.set_agent_state(low, st_cfg)
-	_interact.set_agent_state(low, st_cfg)
 	if _bubbles != null:
 		if _status_hud != null and _status_hud.replaces_state_bubbles():
 			_bubbles.set_state_bubble("")
@@ -830,6 +873,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		var kc: int = (event as InputEventKey).keycode
 		match kc:
 			KEY_TAB:
+				_preset_emote_active = false
 				var cur_i: int = AGENT_STATES.find(_agent_state)
 				var nxt_i: int = (cur_i + 1) % AGENT_STATES.size()
 				_on_agent_state(AGENT_STATES[nxt_i], "keyboard_cycle")
@@ -841,10 +885,6 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_R:
 				_zoom_mul = 1.0
 				_cam_yaw = 0.0
-				_dyn_pan_x = 0.0
-				_dyn_pan_y = 0.0
-				_dyn_dist_mul = 1.0
-				_dyn_hold_timer = 0.0
 				_win_ctrl.apply_window_settings()
 				_update_camera_framing(true, 0.016)
 				return
@@ -883,17 +923,42 @@ func _process(delta: float) -> void:
 		if cur_anim_name != "":
 			cur_anim_pos = _pet.anim_player.current_animation_position
 	_expr.update(delta, cur_anim_name, cur_anim_pos)
+	if _prop_ctrl != null:
+		_prop_ctrl.notify_animation(cur_anim_name, cur_anim_pos)
 
-	# Gentle ambient daily idle motion (e.g. occasional stretch when resting in idle)
-	if not _cfg.capture_mode and _agent_state == "idle" and not _playing_ambient and _pet != null and _pet.anim_player != null:
+	# Smooth conversational / multi-gesture loop cycling for long-running states (e.g. talking)
+	if (
+		not _cfg.capture_mode
+		and not _preset_emote_active
+		and not _playing_ambient
+		and _anim_queue.is_empty()
+		and _pending_loop_anim == ""
+		and _state_loop_cycle.size() > 1
+		and _pet != null
+		and _pet.anim_player != null
+	):
+		_state_cycle_timer -= delta
+		if _state_cycle_timer <= 0.0:
+			_state_cycle_timer = _rng.randf_range(_state_cycle_min, _state_cycle_max)
+			var cands: Array[String] = []
+			for c_name in _state_loop_cycle:
+				if c_name != cur_anim_name:
+					cands.append(c_name)
+			if not cands.is_empty():
+				var nxt_c: String = cands[_rng.randi() % cands.size()]
+				_play_animation(nxt_c, true, 0.46)
+
+	# Gentle ambient daily idle motion (e.g. stretch, signature idles, and companion props)
+	if not _cfg.capture_mode and _agent_state == "idle" and not _playing_ambient and not _preset_emote_active and _pet != null and _pet.anim_player != null:
 		var amb_list: Variant = _pet.manifest.get("ambient_idles", [])
 		if amb_list is Array and not (amb_list as Array).is_empty():
 			_ambient_timer -= delta
 			if _ambient_timer <= 0.0:
-				_ambient_timer = _rng.randf_range(20.0, 34.0)
+				_ambient_timer = _rng.randf_range(18.0, 30.0)
 				var pick: String = String((amb_list as Array)[_rng.randi() % (amb_list as Array).size()])
 				if _pet.anim_player.has_animation(pick):
 					_playing_ambient = true
+					_interact.set_agent_state("idle", {"head_tilt": 0.0, "look_weight": 0.55})
 					_play_animation(pick, false, 0.30)
 					_expr.set_follow_clip_face(true)
 

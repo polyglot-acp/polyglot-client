@@ -49,6 +49,8 @@ var _state_weight: float = 1.0
 var _state_cheek_idx: int = -1
 var _state_talk_mouth: bool = false
 var _follow_clip_face: bool = false
+var _clip_fallback_preset: String = ""
+var _clip_fallback_cheek: int = -1
 
 # Transient interactive reaction override
 var _reaction_preset_id: String = ""
@@ -106,6 +108,8 @@ func setup(model_root: Node3D, face_mats: Array[ShaderMaterial], skel: Skeleton3
 	_state_cheek_idx = -1
 	_state_talk_mouth = false
 	_follow_clip_face = false
+	_clip_fallback_preset = ""
+	_clip_fallback_cheek = -1
 	_reaction_preset_id = ""
 	_reaction_cheek_idx = -1
 	_reaction_timer = 0.0
@@ -377,9 +381,12 @@ func _get_overlay_tex(idx: int) -> Texture2D:
 	return tex
 
 
-func set_agent_state(state_name: String, state_cfg: Dictionary = {}) -> void:
+func set_agent_state(state_name: String, state_cfg: Dictionary = {}, preserve_clip_face: bool = false) -> void:
 	_agent_state = state_name.to_lower()
-	_follow_clip_face = false
+	if not preserve_clip_face:
+		_follow_clip_face = false
+		_clip_fallback_preset = ""
+		_clip_fallback_cheek = -1
 	_state_preset_id = String(state_cfg.get("expression", "")).to_lower()
 	_state_weight = clampf(float(state_cfg.get("expression_weight", 1.0)), 0.0, 1.0)
 	_state_cheek_idx = int(state_cfg.get("cheek_overlay", -1))
@@ -397,8 +404,14 @@ func set_agent_state(state_name: String, state_cfg: Dictionary = {}) -> void:
 			_:                  _state_preset_id = "smile"; _state_weight = 0.45
 
 
-func set_follow_clip_face(enable: bool) -> void:
+func set_follow_clip_face(enable: bool, fallback_preset: String = "", fallback_cheek: int = -1) -> void:
 	_follow_clip_face = enable
+	if enable:
+		_clip_fallback_preset = fallback_preset.to_lower()
+		_clip_fallback_cheek = fallback_cheek
+	else:
+		_clip_fallback_preset = ""
+		_clip_fallback_cheek = -1
 
 
 func trigger_reaction(name: String, duration_sec: float = 1.8, cheek_idx: int = -1) -> void:
@@ -549,7 +562,14 @@ func update(delta: float, cur_anim: String = "", anim_pos: float = 0.0) -> void:
 	var base_recipe: Dictionary
 	if _follow_clip_face:
 		var clip_r := _sample_clip_face(cur_anim, anim_pos)
-		base_recipe = clip_r if not clip_r.is_empty() else _resolve_preset_recipe("smile", 0.45)
+		if not clip_r.is_empty():
+			base_recipe = clip_r
+		elif _clip_fallback_preset != "":
+			base_recipe = _resolve_preset_recipe(_clip_fallback_preset, 0.92)
+			if _clip_fallback_cheek >= 0:
+				base_recipe["cheek"] = _clip_fallback_cheek
+		else:
+			base_recipe = _resolve_preset_recipe("smile", 0.42)
 	else:
 		base_recipe = _resolve_preset_recipe(_state_preset_id, _state_weight)
 		if _state_cheek_idx >= 0:
