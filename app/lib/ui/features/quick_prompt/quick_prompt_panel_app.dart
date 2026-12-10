@@ -66,6 +66,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
   final ScrollController _responseScrollController = ScrollController();
   final GlobalKey _targetChipKey = GlobalKey();
   final GlobalKey _agentChipKey = GlobalKey();
+  final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
 
   late QuickPromptStatePayload _state;
   final List<ComposerAttachment> _attachments = <ComposerAttachment>[];
@@ -85,6 +86,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
     }
     _lastReportedHeight = _state.preferredHeight;
     _inputController.addListener(_onInputChanged);
+    HardwareKeyboard.instance.addHandler(_handlePanelGlobalKeyEvent);
 
     final port = widget.ipcPort;
     final token = widget.ipcToken;
@@ -163,6 +165,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handlePanelGlobalKeyEvent);
     if (_ownsInProcessBridge) {
       _inProcessBridge?.dispose();
     }
@@ -366,6 +369,24 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
     });
   }
 
+  bool _handlePanelGlobalKeyEvent(KeyEvent event) {
+    if (!mounted || event is! KeyDownEvent) return false;
+    if (event.logicalKey != LogicalKeyboardKey.escape) return false;
+    // CJK IME safety: never dismiss while composing Pinyin/Kanji.
+    final composing = _inputController.value.composing;
+    if (composing.isValid && !composing.isCollapsed) {
+      return false;
+    }
+    // If a dropdown menu route is open, let Esc close the menu first.
+    final nav = _navigatorKey.currentState;
+    if (nav != null && nav.canPop()) {
+      nav.pop();
+      return true;
+    }
+    _sendDismiss();
+    return true;
+  }
+
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
 
@@ -427,6 +448,7 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
         : const Locale('en');
 
     return MaterialApp(
+      navigatorKey: _navigatorKey,
       title: 'Polyglot Quick-Prompt',
       debugShowCheckedModeBanner: false,
       themeAnimationDuration: Duration.zero,
@@ -890,32 +912,153 @@ final class _QuickPromptPanelAppState extends State<QuickPromptPanelApp> {
               _state.errorMessage!,
               style: PolyglotTypography.body(colors.statusDanger, size: 12.5),
             ),
-          ] else if (markdown.isNotEmpty) ...[
-            PolyglotMarkdownView(
-              data: markdown,
-              isStreaming: _state.isBusy,
-            ),
-          ] else if (_state.isBusy) ...[
-            Row(
-              children: [
-                SizedBox(
-                  width: 13,
-                  height: 13,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 1.8,
-                    color: colors.accentPrimary,
-                  ),
+          ] else ...[
+            if (_state.isBusy) ...[
+              _LiveTurnStatusPanel(
+                liveState: _state.liveState,
+                liveStatus: _state.liveStatus,
+                steps: _state.liveSteps,
+                l10n: l10n,
+              ),
+              if (markdown.isNotEmpty) const SizedBox(height: 10),
+            ],
+            if (markdown.isNotEmpty)
+              PolyglotMarkdownView(
+                data: markdown,
+                isStreaming: _state.isBusy,
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+final class _LiveTurnStatusPanel extends StatelessWidget {
+  const _LiveTurnStatusPanel({
+    required this.liveState,
+    required this.liveStatus,
+    required this.steps,
+    required this.l10n,
+  });
+
+  final String? liveState;
+  final String? liveStatus;
+  final List<QuickPromptActivityStep> steps;
+  final AppLocalizations l10n;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final headerLabel = switch (liveState) {
+      'thinking' => l10n.quickPromptThinking,
+      _ => l10n.quickPromptWorking,
+    };
+    final summary = liveStatus?.trim() ?? '';
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: colors.bgElevated.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(
+          color: colors.borderSubtle.withValues(alpha: 0.75),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              SizedBox(
+                width: 13,
+                height: 13,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.8,
+                  color: colors.accentPrimary,
                 ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                headerLabel,
+                style: PolyglotTypography.uiLabel(
+                  colors.textPrimary,
+                  size: 12,
+                  weight: FontWeight.w600,
+                ),
+              ),
+              if (summary.isNotEmpty && steps.isEmpty) ...[
                 const SizedBox(width: 8),
-                Text(
-                  l10n.quickPromptWorking,
-                  style: PolyglotTypography.uiLabel(
-                    colors.textSecondary,
-                    size: 12,
+                Expanded(
+                  child: Text(
+                    summary,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.mono(
+                      colors.textSecondary,
+                      size: 11.5,
+                    ),
                   ),
                 ),
               ],
-            ),
+            ],
+          ),
+          if (steps.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            for (final step in steps)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: Center(
+                        child: step.isRunning
+                            ? SizedBox(
+                                width: 10,
+                                height: 10,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 1.5,
+                                  color: colors.accentPrimary,
+                                ),
+                              )
+                            : Icon(
+                                step.isFailed
+                                    ? Icons.error_outline_rounded
+                                    : Icons.check_circle_outline_rounded,
+                                size: 13,
+                                color: step.isFailed
+                                    ? colors.statusDanger
+                                    : colors.statusOk,
+                              ),
+                      ),
+                    ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        step.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: step.kind == 'tool'
+                            ? PolyglotTypography.mono(
+                                step.isRunning
+                                    ? colors.textPrimary
+                                    : colors.textSecondary,
+                                size: 11.5,
+                              )
+                            : PolyglotTypography.body(
+                                step.isRunning
+                                    ? colors.textPrimary
+                                    : colors.textSecondary,
+                                size: 12,
+                              ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
           ],
         ],
       ),

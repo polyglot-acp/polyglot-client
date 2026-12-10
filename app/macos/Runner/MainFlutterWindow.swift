@@ -4,8 +4,32 @@ import FlutterMacOS
 
 /// Borderless floating NSPanel that can accept keyboard focus for typing.
 private final class QuickPromptPanel: NSPanel {
+  var onEscapePressed: (() -> Void)?
+
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { false }
+
+  override func cancelOperation(_ sender: Any?) {
+    if let inputClient = firstResponder as? NSTextInputClient,
+       inputClient.hasMarkedText() {
+      return
+    }
+    onEscapePressed?()
+  }
+
+  override func keyDown(with event: NSEvent) {
+    if event.keyCode == 53,
+       event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+      if let inputClient = firstResponder as? NSTextInputClient,
+         inputClient.hasMarkedText() {
+        super.keyDown(with: event)
+        return
+      }
+      onEscapePressed?()
+      return
+    }
+    super.keyDown(with: event)
+  }
 }
 
 /// Transparent NSView container adding native Finder file drag-and-drop on top
@@ -65,6 +89,12 @@ final class QuickPromptHostController {
   private var latestStateJson: String = ""
   private var pendingAnchorRect: [CGFloat]?
   private var pendingInitialPaths: [String] = []
+  private var localEscapeMonitor: Any?
+  private var globalEscapeMonitor: Any?
+
+  deinit {
+    removeEscapeMonitors()
+  }
 
   init(mainWindow: NSWindow, mainMessenger: FlutterBinaryMessenger) {
     self.mainWindow = mainWindow
@@ -79,6 +109,7 @@ final class QuickPromptHostController {
   }
 
   func tearDown() {
+    removeEscapeMonitors()
     mainChannel?.setMethodCallHandler(nil)
     panelChannel?.setMethodCallHandler(nil)
     panel?.orderOut(nil)
@@ -128,6 +159,10 @@ final class QuickPromptHostController {
     floatingPanel.level = .floating
     floatingPanel.hidesOnDeactivate = false
     floatingPanel.isReleasedWhenClosed = false
+    floatingPanel.becomesKeyOnlyIfNeeded = false
+    floatingPanel.onEscapePressed = { [weak self] in
+      self?.hideNow()
+    }
     floatingPanel.collectionBehavior = [
       .canJoinAllSpaces,
       .fullScreenAuxiliary,
@@ -245,8 +280,13 @@ final class QuickPromptHostController {
     floatingPanel.setFrame(targetFrame, display: true)
     // Make the non-activating panel key without calling NSApp.activate so the
     // main Polyglot workbench window is never yanked over other apps/Spaces.
+    floatingPanel.orderFrontRegardless()
     floatingPanel.makeKeyAndOrderFront(nil)
+    if let vc = panelViewController {
+      floatingPanel.makeFirstResponder(vc.view)
+    }
     isVisible = true
+    installEscapeMonitors()
     if panelReady {
       panelChannel?.invokeMethod("onShown", arguments: nil)
       if !pendingInitialPaths.isEmpty {
@@ -258,12 +298,49 @@ final class QuickPromptHostController {
   }
 
   private func hideNow() {
+    removeEscapeMonitors()
     pendingShow = false
     let wasVisible = isVisible
     isVisible = false
     panel?.orderOut(nil)
     if wasVisible {
       mainChannel?.invokeMethod("onDismissed", arguments: nil)
+    }
+  }
+
+  private func installEscapeMonitors() {
+    removeEscapeMonitors()
+    localEscapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) {
+      [weak self] event in
+      guard let self = self, self.isVisible else { return event }
+      let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+      guard event.keyCode == 53, mods.isEmpty else { return event }
+      if let inputClient = self.panel?.firstResponder as? NSTextInputClient,
+         inputClient.hasMarkedText() {
+        return event
+      }
+      self.hideNow()
+      return nil
+    }
+    globalEscapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) {
+      [weak self] event in
+      let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+      guard event.keyCode == 53, mods.isEmpty else { return }
+      DispatchQueue.main.async {
+        guard let self = self, self.isVisible else { return }
+        self.hideNow()
+      }
+    }
+  }
+
+  private func removeEscapeMonitors() {
+    if let monitor = localEscapeMonitor {
+      NSEvent.removeMonitor(monitor)
+      localEscapeMonitor = nil
+    }
+    if let monitor = globalEscapeMonitor {
+      NSEvent.removeMonitor(monitor)
+      globalEscapeMonitor = nil
     }
   }
 

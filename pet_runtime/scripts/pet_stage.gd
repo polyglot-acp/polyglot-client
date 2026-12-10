@@ -1158,7 +1158,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_3:
 				_apply_runtime_preset(PetConfig.Preset.HIGH); _rebuild_menu_items(); return
 			KEY_ESCAPE:
-				get_tree().quit()
+				if _context_menu != null and _context_menu.visible:
+					_context_menu.hide()
 				return
 
 	if _interact != null and _interact.handle_input(event):

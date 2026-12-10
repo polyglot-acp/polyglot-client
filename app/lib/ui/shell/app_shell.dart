@@ -1103,16 +1103,7 @@ final class _AppShellState extends State<AppShell> {
     final settings = widget.settingsService.settings;
     final target = _findSessionById(_floatingQuickPromptTargetSessionId);
     final state = target?.state;
-    String? latestMarkdown;
-    if (state != null) {
-      for (var i = state.entries.length - 1; i >= 0; i--) {
-        final entry = state.entries[i];
-        if (entry is AssistantMessageEntry && entry.text.trim().isNotEmpty) {
-          latestMarkdown = entry.text;
-          break;
-        }
-      }
-    }
+    final turnView = state != null ? extractQuickPromptTurnView(state) : null;
 
     final brightness = mounted
         ? Theme.of(context).brightness
@@ -1171,8 +1162,11 @@ final class _AppShellState extends State<AppShell> {
       agents: widget.agentRegistry.adapters
           .map((a) => QuickPromptAgentItem(id: a.id, name: a.name))
           .toList(growable: false),
-      latestAssistantMarkdown: latestMarkdown,
+      latestAssistantMarkdown: turnView?.latestAssistantMarkdown,
       isBusy: state?.isBusy ?? false,
+      liveState: turnView?.liveState,
+      liveStatus: turnView?.liveStatus,
+      liveSteps: turnView?.liveSteps ?? const <QuickPromptActivityStep>[],
       hasPendingPermission: pendingPerm != null,
       hasPendingQuestion: state?.pendingQuestion != null,
       pendingPermission: pendingPermissionDto,
@@ -3334,4 +3328,141 @@ final class _PanelResizeHandleState extends State<_PanelResizeHandle> {
       ),
     );
   }
+}
+
+/// Extracted current-turn view for the floating Quick-Prompt window.
+@immutable
+final class QuickPromptTurnView {
+  const QuickPromptTurnView({
+    this.latestAssistantMarkdown,
+    this.liveState,
+    this.liveStatus,
+    this.liveSteps = const <QuickPromptActivityStep>[],
+  });
+
+  final String? latestAssistantMarkdown;
+  final String? liveState;
+  final String? liveStatus;
+  final List<QuickPromptActivityStep> liveSteps;
+}
+
+/// Derives Quick-Prompt's display snapshot from [state]:
+/// - While [state.isBusy], focuses strictly on the current turn (after the
+///   latest [UserPromptEntry]) so live thinking/tool progress and streaming
+///   output appear immediately rather than showing stale previous-turn text.
+/// - When idle, displays the latest assistant markdown response as before.
+QuickPromptTurnView extractQuickPromptTurnView(SessionSnapshot state) {
+  String cleanLine(String raw, {int maxChars = 110}) {
+    final lines = raw
+        .replaceAll('\r', '\n')
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList(growable: false);
+    if (lines.isEmpty) return '';
+    final picked = lines.last;
+    if (picked.length <= maxChars) return picked;
+    return '${picked.substring(0, maxChars - 1)}…';
+  }
+
+  final entries = state.entries;
+  var lastUserIdx = -1;
+  for (var i = entries.length - 1; i >= 0; i--) {
+    if (entries[i] is UserPromptEntry) {
+      lastUserIdx = i;
+      break;
+    }
+  }
+
+  String? currentTurnMarkdown;
+  final turnSteps = <QuickPromptActivityStep>[];
+  QuickPromptActivityStep? lastRunningTool;
+  QuickPromptActivityStep? lastRunningThought;
+
+  for (var i = lastUserIdx + 1; i < entries.length; i++) {
+    final entry = entries[i];
+    if (entry is AssistantMessageEntry && entry.text.trim().isNotEmpty) {
+      currentTurnMarkdown = entry.text;
+    } else if (entry is ToolCallEntry) {
+      final rawTitle = entry.title.trim().isNotEmpty
+          ? entry.title.trim()
+          : ((entry.commandPreview ?? '').trim().isNotEmpty
+                ? entry.commandPreview!.trim()
+                : (entry.kind ?? 'Tool'));
+      final title = cleanLine(rawTitle);
+      if (title.isEmpty) continue;
+      final status = switch (entry.status) {
+        ToolCallStatus.pending || ToolCallStatus.inProgress => 'running',
+        ToolCallStatus.failed => 'failed',
+        ToolCallStatus.completed => 'completed',
+      };
+      final step = QuickPromptActivityStep(
+        kind: 'tool',
+        title: title,
+        status: status,
+      );
+      turnSteps.add(step);
+      if (status == 'running') {
+        lastRunningTool = step;
+      }
+    } else if (entry is ThoughtEntry) {
+      final snippet = cleanLine(entry.text);
+      if (snippet.isNotEmpty) {
+        final status = entry.isCompleted ? 'completed' : 'running';
+        final step = QuickPromptActivityStep(
+          kind: 'thought',
+          title: snippet,
+          status: status,
+        );
+        turnSteps.add(step);
+        if (!entry.isCompleted) {
+          lastRunningThought = step;
+        }
+      }
+    }
+  }
+
+  if (state.isBusy) {
+    final clippedSteps = turnSteps.length > 6
+        ? turnSteps.sublist(turnSteps.length - 6)
+        : turnSteps;
+    String liveState;
+    String? liveStatus;
+    if (state.pendingPermission != null) {
+      liveState = 'needs_permission';
+      final req = state.pendingPermission!.request;
+      final t = (req.title ?? req.toolName ?? '').trim();
+      liveStatus = t.isNotEmpty ? cleanLine(t) : null;
+    } else if (lastRunningTool != null) {
+      liveState = 'working';
+      liveStatus = lastRunningTool.title;
+    } else if (currentTurnMarkdown != null) {
+      liveState = 'talking';
+      liveStatus = null;
+    } else if (lastRunningThought != null) {
+      liveState = 'thinking';
+      liveStatus = lastRunningThought.title;
+    } else {
+      liveState = 'working';
+      liveStatus = clippedSteps.isNotEmpty ? clippedSteps.last.title : null;
+    }
+    return QuickPromptTurnView(
+      latestAssistantMarkdown: currentTurnMarkdown,
+      liveState: liveState,
+      liveStatus: liveStatus,
+      liveSteps: List<QuickPromptActivityStep>.unmodifiable(clippedSteps),
+    );
+  }
+
+  var latestMarkdown = currentTurnMarkdown;
+  if (latestMarkdown == null) {
+    for (var i = entries.length - 1; i >= 0; i--) {
+      final entry = entries[i];
+      if (entry is AssistantMessageEntry && entry.text.trim().isNotEmpty) {
+        latestMarkdown = entry.text;
+        break;
+      }
+    }
+  }
+  return QuickPromptTurnView(latestAssistantMarkdown: latestMarkdown);
 }

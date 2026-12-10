@@ -237,6 +237,41 @@ final class QuickPromptPermissionDecision {
   };
 }
 
+/// Compact live activity row (thinking or tool call) from the currently
+/// running turn, displayed inside Quick-Prompt so users see real-time progress
+/// instead of only the previous turn's completed answer.
+@immutable
+final class QuickPromptActivityStep {
+  const QuickPromptActivityStep({
+    required this.kind,
+    required this.title,
+    this.status = 'running',
+  });
+
+  factory QuickPromptActivityStep.fromJson(Map<Object?, Object?> json) =>
+      QuickPromptActivityStep(
+        kind: (json['kind'] as String?)?.trim() ?? 'tool',
+        title: (json['title'] as String?)?.trim() ?? '',
+        status: (json['status'] as String?)?.trim() ?? 'running',
+      );
+
+  /// `'thought'` or `'tool'`.
+  final String kind;
+  final String title;
+
+  /// `'running'`, `'completed'`, or `'failed'`.
+  final String status;
+
+  bool get isRunning => status == 'running';
+  bool get isFailed => status == 'failed';
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'kind': kind,
+    'title': title,
+    'status': status,
+  };
+}
+
 /// Complete immutable snapshot pushed from the main Polyglot isolate to the
 /// lightweight floating Quick-Prompt window isolate.
 @immutable
@@ -258,6 +293,9 @@ final class QuickPromptStatePayload {
     this.agents = const <QuickPromptAgentItem>[],
     this.latestAssistantMarkdown,
     this.isBusy = false,
+    this.liveState,
+    this.liveStatus,
+    this.liveSteps = const <QuickPromptActivityStep>[],
     this.hasPendingPermission = false,
     this.hasPendingQuestion = false,
     this.pendingPermission,
@@ -283,6 +321,15 @@ final class QuickPromptStatePayload {
         }
       }
     }
+    final rawSteps = json['liveSteps'];
+    final liveSteps = <QuickPromptActivityStep>[];
+    if (rawSteps is List<Object?>) {
+      for (final item in rawSteps) {
+        if (item is Map<Object?, Object?>) {
+          liveSteps.add(QuickPromptActivityStep.fromJson(item));
+        }
+      }
+    }
     final rawTarget = json['targetSessionId'] as String?;
     return QuickPromptStatePayload(
       isDark: json['isDark'] is bool ? json['isDark']! as bool : true,
@@ -300,6 +347,9 @@ final class QuickPromptStatePayload {
       agents: List<QuickPromptAgentItem>.unmodifiable(agents),
       latestAssistantMarkdown: json['latestAssistantMarkdown'] as String?,
       isBusy: json['isBusy'] == true,
+      liveState: json['liveState'] as String?,
+      liveStatus: json['liveStatus'] as String?,
+      liveSteps: List<QuickPromptActivityStep>.unmodifiable(liveSteps),
       hasPendingPermission: json['hasPendingPermission'] == true,
       hasPendingQuestion: json['hasPendingQuestion'] == true,
       pendingPermission: json['pendingPermission'] is Map<Object?, Object?>
@@ -335,6 +385,9 @@ final class QuickPromptStatePayload {
   final List<QuickPromptAgentItem> agents;
   final String? latestAssistantMarkdown;
   final bool isBusy;
+  final String? liveState;
+  final String? liveStatus;
+  final List<QuickPromptActivityStep> liveSteps;
   final bool hasPendingPermission;
   final bool hasPendingQuestion;
   final QuickPromptPermissionDto? pendingPermission;
@@ -342,6 +395,8 @@ final class QuickPromptStatePayload {
 
   bool get hasResponsePane =>
       isBusy ||
+      liveSteps.isNotEmpty ||
+      (liveStatus != null && liveStatus!.trim().isNotEmpty) ||
       hasPendingPermission ||
       hasPendingQuestion ||
       (latestAssistantMarkdown != null &&
@@ -372,6 +427,10 @@ final class QuickPromptStatePayload {
     'agents': agents.map((a) => a.toJson()).toList(growable: false),
     'latestAssistantMarkdown': latestAssistantMarkdown,
     'isBusy': isBusy,
+    if (liveState != null && liveState!.isNotEmpty) 'liveState': liveState,
+    if (liveStatus != null && liveStatus!.isNotEmpty) 'liveStatus': liveStatus,
+    if (liveSteps.isNotEmpty)
+      'liveSteps': liveSteps.map((s) => s.toJson()).toList(growable: false),
     'hasPendingPermission': hasPendingPermission,
     'hasPendingQuestion': hasPendingQuestion,
     if (pendingPermission != null)
