@@ -86,6 +86,10 @@ final class AppPaths {
   }
 
   static String _resolveBaseDir(Map<String, String> env) {
+    final override = env['POLYGLOT_APP_DATA_DIR']?.trim();
+    if (override != null && override.isNotEmpty) {
+      return override;
+    }
     if (Platform.isWindows) {
       final appData = env['APPDATA'];
       if (appData != null && appData.isNotEmpty) {

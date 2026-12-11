@@ -594,6 +594,13 @@ final class AppSettings {
     this.crossSessionSendEnabled = true,
     this.crossSessionSendPolicy = CrossSessionSendPolicy.alwaysAsk,
     this.crossSessionMaxDepth = defaultCrossSessionMaxDepth,
+    this.hubRelayEnabled = false,
+    this.hubRelayUrl = '',
+    this.hubRelayToken = '',
+    this.hubRelayDeviceId = '',
+    this.hubRelayDeviceName = '',
+    this.hubRelayNodeId = '',
+    this.hubRelayShareLocalNode = true,
     this.hasCompletedFirstRun = false,
     this.preferredModelId,
     this.preferredThoughtLevel,
@@ -740,6 +747,13 @@ final class AppSettings {
     final rawCrossSessionSendEnabled = json['crossSessionSendEnabled'];
     final rawCrossSessionSendPolicy = json['crossSessionSendPolicy'];
     final rawCrossSessionMaxDepth = json['crossSessionMaxDepth'];
+    final rawHubRelayEnabled = json['hubRelayEnabled'];
+    final rawHubRelayUrl = json['hubRelayUrl'];
+    final rawHubRelayToken = json['hubRelayToken'];
+    final rawHubRelayDeviceId = json['hubRelayDeviceId'];
+    final rawHubRelayDeviceName = json['hubRelayDeviceName'];
+    final rawHubRelayNodeId = json['hubRelayNodeId'];
+    final rawHubRelayShareLocalNode = json['hubRelayShareLocalNode'];
 
     final defaultWs = json['defaultWorkspace'];
     final accent = json['accentColorId'];
@@ -828,6 +842,21 @@ final class AppSettings {
       crossSessionMaxDepth: rawCrossSessionMaxDepth is num
           ? rawCrossSessionMaxDepth.toInt().clamp(1, maxCrossSessionMaxDepth)
           : defaultCrossSessionMaxDepth,
+      hubRelayEnabled: rawHubRelayEnabled is bool ? rawHubRelayEnabled : false,
+      hubRelayUrl: rawHubRelayUrl is String ? rawHubRelayUrl.trim() : '',
+      hubRelayToken: rawHubRelayToken is String ? rawHubRelayToken.trim() : '',
+      hubRelayDeviceId: rawHubRelayDeviceId is String
+          ? rawHubRelayDeviceId.trim()
+          : '',
+      hubRelayDeviceName: rawHubRelayDeviceName is String
+          ? rawHubRelayDeviceName.trim()
+          : '',
+      hubRelayNodeId: rawHubRelayNodeId is String
+          ? rawHubRelayNodeId.trim()
+          : '',
+      hubRelayShareLocalNode: rawHubRelayShareLocalNode is bool
+          ? rawHubRelayShareLocalNode
+          : true,
       hasCompletedFirstRun: firstRun is bool ? firstRun : false,
       preferredModelId: prefModel is String && prefModel.trim().isNotEmpty
           ? prefModel.trim()
@@ -1179,6 +1208,31 @@ final class AppSettings {
 
   /// Maximum delegation depth allowed for chained cross-session dispatches (`1..5`).
   final int crossSessionMaxDepth;
+
+  /// Whether outbound connection to a `polyglot-server` Relay Hub is enabled (M6.1).
+  final bool hubRelayEnabled;
+
+  /// Base HTTP(S) URL of the configured `polyglot-server` instance.
+  final String hubRelayUrl;
+
+  /// Per-device revocable bearer token issued by `POST /v1/pair`.
+  final String hubRelayToken;
+
+  /// Server-assigned device ID returned during pairing.
+  final String hubRelayDeviceId;
+
+  /// Friendly device name shown to peer devices on the Relay Hub.
+  final String hubRelayDeviceName;
+
+  /// Stable Node ID advertised in `node.register` (defaults to [hubRelayDeviceId]).
+  final String hubRelayNodeId;
+
+  /// Whether this desktop registers as a shareable Node on the Relay Hub.
+  final bool hubRelayShareLocalNode;
+
+  /// Whether a paired Relay Hub URL and device token are saved.
+  bool get hasHubRelayPairing =>
+      hubRelayUrl.trim().isNotEmpty && hubRelayToken.trim().isNotEmpty;
 
   /// Whether the first-run Agents card has been dismissed/completed.
   final bool hasCompletedFirstRun;
@@ -1554,6 +1608,13 @@ final class AppSettings {
     bool? crossSessionSendEnabled,
     CrossSessionSendPolicy? crossSessionSendPolicy,
     int? crossSessionMaxDepth,
+    bool? hubRelayEnabled,
+    String? hubRelayUrl,
+    String? hubRelayToken,
+    String? hubRelayDeviceId,
+    String? hubRelayDeviceName,
+    String? hubRelayNodeId,
+    bool? hubRelayShareLocalNode,
     bool? hasCompletedFirstRun,
     String? preferredModelId,
     bool clearPreferredModelId = false,
@@ -1671,6 +1732,14 @@ final class AppSettings {
           1,
           maxCrossSessionMaxDepth,
         ),
+    hubRelayEnabled: hubRelayEnabled ?? this.hubRelayEnabled,
+    hubRelayUrl: hubRelayUrl ?? this.hubRelayUrl,
+    hubRelayToken: hubRelayToken ?? this.hubRelayToken,
+    hubRelayDeviceId: hubRelayDeviceId ?? this.hubRelayDeviceId,
+    hubRelayDeviceName: hubRelayDeviceName ?? this.hubRelayDeviceName,
+    hubRelayNodeId: hubRelayNodeId ?? this.hubRelayNodeId,
+    hubRelayShareLocalNode:
+        hubRelayShareLocalNode ?? this.hubRelayShareLocalNode,
     hasCompletedFirstRun: hasCompletedFirstRun ?? this.hasCompletedFirstRun,
     preferredModelId: clearPreferredModelId
         ? null
@@ -1827,6 +1896,13 @@ final class AppSettings {
     'crossSessionSendEnabled': crossSessionSendEnabled,
     'crossSessionSendPolicy': crossSessionSendPolicy.wireValue,
     'crossSessionMaxDepth': crossSessionMaxDepth,
+    'hubRelayEnabled': hubRelayEnabled,
+    if (hubRelayUrl.isNotEmpty) 'hubRelayUrl': hubRelayUrl,
+    if (hubRelayToken.isNotEmpty) 'hubRelayToken': hubRelayToken,
+    if (hubRelayDeviceId.isNotEmpty) 'hubRelayDeviceId': hubRelayDeviceId,
+    if (hubRelayDeviceName.isNotEmpty) 'hubRelayDeviceName': hubRelayDeviceName,
+    if (hubRelayNodeId.isNotEmpty) 'hubRelayNodeId': hubRelayNodeId,
+    'hubRelayShareLocalNode': hubRelayShareLocalNode,
     'hasCompletedFirstRun': hasCompletedFirstRun,
     'preferredModelId': ?preferredModelId,
     'preferredThoughtLevel': ?preferredThoughtLevel,
@@ -2595,5 +2671,34 @@ final class SettingsService extends ChangeNotifier {
 
   Future<void> clearPetWindowPosition() => update(
     (current) => current.copyWith(clearPetWindowPosition: true),
+  );
+
+  Future<void> setHubRelayConfig({
+    bool? enabled,
+    String? url,
+    String? token,
+    String? deviceId,
+    String? deviceName,
+    String? nodeId,
+    bool? shareLocalNode,
+  }) => update(
+    (current) => current.copyWith(
+      hubRelayEnabled: enabled,
+      hubRelayUrl: url?.trim(),
+      hubRelayToken: token?.trim(),
+      hubRelayDeviceId: deviceId?.trim(),
+      hubRelayDeviceName: deviceName?.trim(),
+      hubRelayNodeId: nodeId?.trim(),
+      hubRelayShareLocalNode: shareLocalNode,
+    ),
+  );
+
+  Future<void> clearHubRelayPairing() => update(
+    (current) => current.copyWith(
+      hubRelayEnabled: false,
+      hubRelayToken: '',
+      hubRelayDeviceId: '',
+      hubRelayNodeId: '',
+    ),
   );
 }

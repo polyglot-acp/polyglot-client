@@ -1,0 +1,994 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+
+/// Current wire version of Polyglot Node/Hub Protocol v1.
+/// Matches `polyglot-acpd/spec/hub-protocol-v1.schema.json` and `polyglot-server`.
+const int kHubProtocolVersion = 1;
+
+/// Canonical Hub Protocol v1 message types plus Milestone 1 C2C aliases
+/// accepted by `polyglot-server`.
+abstract final class HubMessageType {
+  static const String ack = 'ack';
+  static const String error = 'error';
+
+  static const String nodeRegister = 'node.register';
+  static const String nodeHeartbeat = 'node.heartbeat';
+  static const String nodeInventory = 'node.inventory';
+  static const String nodePresence = 'node.presence';
+
+  static const String sessionSubscribe = 'session.subscribe';
+  static const String sessionUnsubscribe = 'session.unsubscribe';
+  static const String sessionSnapshot = 'session.snapshot';
+  static const String sessionDelta = 'session.delta';
+
+  static const String promptSend = 'prompt.send';
+  static const String promptCancel = 'prompt.cancel';
+  static const String sessionPromptAlias = 'session.prompt';
+
+  static const String approvalRequested = 'approval.requested';
+  static const String approvalRequestAlias = 'approval.request';
+  static const String approvalDecide = 'approval.decide';
+  static const String approvalDecisionAlias = 'approval.decision';
+  static const String approvalResolved = 'approval.resolved';
+
+  static const String sendToSession = 'orchestration.send_to_session';
+  static const String sendToSessionResult =
+      'orchestration.send_to_session.result';
+  static const String sessionDispatchAlias = 'session.dispatch';
+}
+
+/// Exception thrown by [HubRelayClient] HTTP or WebSocket operations.
+final class HubRelayException implements Exception {
+  const HubRelayException(this.message, {this.statusCode, this.code});
+
+  final String message;
+  final int? statusCode;
+  final String? code;
+
+  @override
+  String toString() => statusCode != null
+      ? 'HubRelayException($statusCode): $message'
+      : 'HubRelayException: $message';
+}
+
+/// Generates a short random message ID for [HubEnvelope].
+String generateHubMessageId() {
+  final rng = Random.secure();
+  final buf = StringBuffer('msg_');
+  for (var i = 0; i < 8; i++) {
+    buf.write(rng.nextInt(256).toRadixString(16).padLeft(2, '0'));
+  }
+  return buf.toString();
+}
+
+/// Normalizes a user-entered Relay Hub URL into an HTTP(S) base [Uri] without
+/// trailing slash.
+Uri parseHubBaseUri(String rawUrl) {
+  var trimmed = rawUrl.trim();
+  if (trimmed.isEmpty) {
+    throw const HubRelayException('Server URL cannot be empty.');
+  }
+  if (!trimmed.contains('://')) {
+    trimmed = 'http://$trimmed';
+  }
+  final parsed = Uri.tryParse(trimmed);
+  if (parsed == null || parsed.host.isEmpty) {
+    throw HubRelayException('Invalid server URL: $rawUrl');
+  }
+  final scheme = switch (parsed.scheme.toLowerCase()) {
+    'ws' => 'http',
+    'wss' => 'https',
+    'http' => 'http',
+    'https' => 'https',
+    final other => throw HubRelayException(
+      'Unsupported URL scheme "$other". Expected http:// or https://.',
+    ),
+  };
+  var path = parsed.path;
+  while (path.endsWith('/')) {
+    path = path.substring(0, path.length - 1);
+  }
+  return parsed.replace(
+    scheme: scheme,
+    path: path,
+    query: null,
+    fragment: null,
+  );
+}
+
+/// Resolves a relative API path (e.g. `/v1/ws`) against a normalized base URI.
+Uri resolveHubEndpoint(Uri baseUri, String endpointPath, {bool ws = false}) {
+  final scheme = ws
+      ? (baseUri.scheme == 'https' ? 'wss' : 'ws')
+      : baseUri.scheme;
+  final cleanEndpoint = endpointPath.startsWith('/')
+      ? endpointPath
+      : '/$endpointPath';
+  final fullPath = baseUri.path.isEmpty
+      ? cleanEndpoint
+      : '${baseUri.path}$cleanEndpoint';
+  return baseUri.replace(
+    scheme: scheme,
+    path: fullPath,
+    query: null,
+    fragment: null,
+  );
+}
+
+bool _isLoopbackHost(String host) {
+  final lower = host.toLowerCase();
+  return lower == 'localhost' ||
+      lower == '127.0.0.1' ||
+      lower == '::1' ||
+      lower.startsWith('127.');
+}
+
+Map<String, Object?> _asJsonMap(Object? raw) {
+  if (raw is Map<String, Object?>) return raw;
+  if (raw is Map) {
+    return raw.map((key, value) => MapEntry(key.toString(), value));
+  }
+  return const <String, Object?>{};
+}
+
+List<Map<String, Object?>> _asJsonMapList(Object? raw) {
+  if (raw is! List) return const <Map<String, Object?>>[];
+  return raw.map(_asJsonMap).toList(growable: false);
+}
+
+List<String> _asStringList(Object? raw) {
+  if (raw is! List) return const <String>[];
+  return raw
+      .whereType<Object>()
+      .map((e) => e.toString())
+      .toList(growable: false);
+}
+
+DateTime? _parseDateTime(Object? raw) {
+  if (raw is String && raw.trim().isNotEmpty) {
+    return DateTime.tryParse(raw.trim())?.toUtc();
+  }
+  return null;
+}
+
+int _asInt(Object? raw, {int fallback = 0}) =>
+    raw is num ? raw.toInt() : fallback;
+
+bool _asBool(Object? raw, {bool fallback = false}) =>
+    raw is bool ? raw : fallback;
+
+String _asString(Object? raw, {String fallback = ''}) =>
+    raw is String ? raw : fallback;
+
+String? _asNullableString(Object? raw) =>
+    raw is String && raw.isNotEmpty ? raw : null;
+
+/// Versioned outer wire frame exchanged over WebSocket with `polyglot-server`.
+@immutable
+final class HubEnvelope {
+  HubEnvelope({
+    this.version = kHubProtocolVersion,
+    String? id,
+    required this.type,
+    DateTime? timestamp,
+    this.nodeId,
+    this.correlationId,
+    this.payload = const <String, Object?>{},
+  }) : id = (id != null && id.isNotEmpty) ? id : generateHubMessageId(),
+       timestamp = (timestamp ?? DateTime.now()).toUtc();
+
+  factory HubEnvelope.fromJson(Map<String, Object?> json) {
+    return HubEnvelope(
+      version: _asInt(json['version'], fallback: kHubProtocolVersion),
+      id: _asString(json['id']),
+      type: _asString(json['type']),
+      timestamp: _parseDateTime(json['timestamp']) ?? DateTime.now().toUtc(),
+      nodeId: _asNullableString(json['nodeId']),
+      correlationId: _asNullableString(json['correlationId']),
+      payload: _asJsonMap(json['payload']),
+    );
+  }
+
+  final int version;
+  final String id;
+  final String type;
+  final DateTime timestamp;
+  final String? nodeId;
+  final String? correlationId;
+  final Map<String, Object?> payload;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'version': version,
+    'id': id,
+    'type': type,
+    'timestamp': timestamp.toUtc().toIso8601String(),
+    if (nodeId != null && nodeId!.isNotEmpty) 'nodeId': nodeId,
+    if (correlationId != null && correlationId!.isNotEmpty)
+      'correlationId': correlationId,
+    'payload': payload,
+  };
+}
+
+/// Response from `GET /v1/health`.
+@immutable
+final class HubHealthInfo {
+  const HubHealthInfo({
+    required this.ok,
+    required this.service,
+    required this.version,
+    required this.protocolVersion,
+    required this.onlineNodes,
+  });
+
+  factory HubHealthInfo.fromJson(Map<String, Object?> json) => HubHealthInfo(
+    ok: _asBool(json['ok']),
+    service: _asString(json['service']),
+    version: _asString(json['version']),
+    protocolVersion: _asInt(
+      json['protocolVersion'],
+      fallback: kHubProtocolVersion,
+    ),
+    onlineNodes: _asInt(json['onlineNodes']),
+  );
+
+  final bool ok;
+  final String service;
+  final String version;
+  final int protocolVersion;
+  final int onlineNodes;
+}
+
+/// Response from `POST /v1/pair`.
+@immutable
+final class HubPairResponse {
+  const HubPairResponse({
+    required this.deviceId,
+    required this.deviceName,
+    required this.role,
+    required this.token,
+    this.issuedAt,
+  });
+
+  factory HubPairResponse.fromJson(Map<String, Object?> json) =>
+      HubPairResponse(
+        deviceId: _asString(json['deviceId']),
+        deviceName: _asString(json['deviceName']),
+        role: _asString(json['role'], fallback: 'dual'),
+        token: _asString(json['token']),
+        issuedAt: _parseDateTime(json['issuedAt']),
+      );
+
+  final String deviceId;
+  final String deviceName;
+  final String role;
+  final String token;
+  final DateTime? issuedAt;
+}
+
+/// Response from `POST /v1/pairing-codes` (minted by an already-paired device).
+@immutable
+final class HubPairingCodeResponse {
+  const HubPairingCodeResponse({
+    required this.pairingCode,
+    this.expiresAt,
+    this.label = '',
+  });
+
+  factory HubPairingCodeResponse.fromJson(Map<String, Object?> json) =>
+      HubPairingCodeResponse(
+        pairingCode: _asString(json['pairingCode']),
+        expiresAt: _parseDateTime(json['expiresAt']),
+        label: _asString(json['label']),
+      );
+
+  final String pairingCode;
+  final DateTime? expiresAt;
+  final String label;
+}
+
+/// Remote Git worktree / workspace folder summary advertised by a peer Node.
+@immutable
+final class HubRemoteWorktree {
+  const HubRemoteWorktree({
+    required this.path,
+    required this.kind,
+    required this.displayLabel,
+    this.branch,
+    this.isDetached = false,
+    this.exists = true,
+    this.sessionCount = 0,
+  });
+
+  factory HubRemoteWorktree.fromJson(Map<String, Object?> json) =>
+      HubRemoteWorktree(
+        path: _asString(json['path']),
+        kind: _asString(json['kind'], fallback: 'main'),
+        displayLabel: _asString(json['displayLabel']),
+        branch: _asNullableString(json['branch']),
+        isDetached: _asBool(json['isDetached']),
+        exists: _asBool(json['exists'], fallback: true),
+        sessionCount: _asInt(json['sessionCount']),
+      );
+
+  final String path;
+  final String kind;
+  final String displayLabel;
+  final String? branch;
+  final bool isDetached;
+  final bool exists;
+  final int sessionCount;
+}
+
+/// Remote logical Project summary advertised by a peer Node.
+@immutable
+final class HubRemoteProject {
+  const HubRemoteProject({
+    required this.id,
+    required this.rootPath,
+    required this.displayName,
+    this.isGitRepo = false,
+    this.pinned = false,
+    this.exists = true,
+    this.sessionCount = 0,
+    this.workspaces = const <HubRemoteWorktree>[],
+  });
+
+  factory HubRemoteProject.fromJson(Map<String, Object?> json) =>
+      HubRemoteProject(
+        id: _asString(json['id']),
+        rootPath: _asString(json['rootPath'], fallback: _asString(json['path'])),
+        displayName: _asString(json['displayName']),
+        isGitRepo: _asBool(json['isGitRepo']),
+        pinned: _asBool(json['pinned']),
+        exists: _asBool(json['exists'], fallback: true),
+        sessionCount: _asInt(json['sessionCount']),
+        workspaces: _asJsonMapList(
+          json['workspaces'],
+        ).map(HubRemoteWorktree.fromJson).toList(growable: false),
+      );
+
+  final String id;
+  final String rootPath;
+  final String displayName;
+  final bool isGitRepo;
+  final bool pinned;
+  final bool exists;
+  final int sessionCount;
+  final List<HubRemoteWorktree> workspaces;
+}
+
+/// Remote session header advertised by a peer Node.
+@immutable
+final class HubRemoteSession {
+  const HubRemoteSession({
+    required this.id,
+    required this.nodeId,
+    required this.title,
+    required this.agentId,
+    required this.status,
+    this.workspacePath = '',
+    this.projectId,
+    this.worktreeBranch,
+    this.hasWorkspace = false,
+    this.pinned = false,
+    this.isActive = false,
+    this.entryCount = 0,
+    this.queuedPromptCount = 0,
+    this.hasPendingPermission = false,
+    this.hasPendingQuestion = false,
+    this.currentModelLabel,
+    this.updatedAt,
+  });
+
+  factory HubRemoteSession.fromJson(
+    Map<String, Object?> json, {
+    String fallbackNodeId = '',
+  }) => HubRemoteSession(
+    id: _asString(json['id']),
+    nodeId: _asString(json['nodeId'], fallback: fallbackNodeId),
+    title: _asString(json['title'], fallback: 'Untitled session'),
+    agentId: _asString(json['agentId']),
+    status: _asString(json['status'], fallback: 'idle'),
+    workspacePath: _asString(json['workspacePath']),
+    projectId: _asNullableString(json['projectId']),
+    worktreeBranch: _asNullableString(json['worktreeBranch']),
+    hasWorkspace: _asBool(json['hasWorkspace']),
+    pinned: _asBool(json['pinned']),
+    isActive: _asBool(json['isActive']),
+    entryCount: _asInt(json['entryCount']),
+    queuedPromptCount: _asInt(json['queuedPromptCount']),
+    hasPendingPermission: _asBool(json['hasPendingPermission']),
+    hasPendingQuestion: _asBool(json['hasPendingQuestion']),
+    currentModelLabel: _asNullableString(json['currentModelLabel']),
+    updatedAt: _parseDateTime(json['updatedAt']),
+  );
+
+  final String id;
+  final String nodeId;
+  final String title;
+  final String agentId;
+  final String status;
+  final String workspacePath;
+  final String? projectId;
+  final String? worktreeBranch;
+  final bool hasWorkspace;
+  final bool pinned;
+  final bool isActive;
+  final int entryCount;
+  final int queuedPromptCount;
+  final bool hasPendingPermission;
+  final bool hasPendingQuestion;
+  final String? currentModelLabel;
+  final DateTime? updatedAt;
+
+  HubRemoteSession copyWith({
+    String? status,
+    int? entryCount,
+    bool? hasPendingPermission,
+    DateTime? updatedAt,
+  }) => HubRemoteSession(
+    id: id,
+    nodeId: nodeId,
+    title: title,
+    agentId: agentId,
+    status: status ?? this.status,
+    workspacePath: workspacePath,
+    projectId: projectId,
+    worktreeBranch: worktreeBranch,
+    hasWorkspace: hasWorkspace,
+    pinned: pinned,
+    isActive: isActive,
+    entryCount: entryCount ?? this.entryCount,
+    queuedPromptCount: queuedPromptCount,
+    hasPendingPermission: hasPendingPermission ?? this.hasPendingPermission,
+    hasPendingQuestion: hasPendingQuestion,
+    currentModelLabel: currentModelLabel,
+    updatedAt: updatedAt ?? this.updatedAt,
+  );
+}
+
+/// Online peer Node advertised by `GET /v1/nodes`, `node.presence`, or `node.inventory`.
+@immutable
+final class HubNodeInfo {
+  const HubNodeInfo({
+    required this.nodeId,
+    required this.name,
+    required this.kind,
+    this.deviceId = '',
+    this.platform = '',
+    this.arch = '',
+    this.appVersion = '',
+    this.online = true,
+    this.status = 'online',
+    this.connectedAt,
+    this.lastSeenAt,
+    this.activeSessionCount = 0,
+    this.runningSessionCount = 0,
+    this.pendingApprovalCount = 0,
+    this.projects = const <HubRemoteProject>[],
+    this.sessions = const <HubRemoteSession>[],
+  });
+
+  factory HubNodeInfo.fromJson(Map<String, Object?> json) {
+    final nodeId = _asString(json['nodeId']);
+    final sessions = _asJsonMapList(json['sessions'])
+        .map((s) => HubRemoteSession.fromJson(s, fallbackNodeId: nodeId))
+        .toList(growable: false);
+    final projects = _asJsonMapList(
+      json['projects'],
+    ).map(HubRemoteProject.fromJson).toList(growable: false);
+    return HubNodeInfo(
+      nodeId: nodeId,
+      deviceId: _asString(json['deviceId']),
+      name: _asString(json['name'], fallback: nodeId),
+      kind: _asString(json['kind'], fallback: 'desktop'),
+      platform: _asString(json['platform']),
+      arch: _asString(json['arch']),
+      appVersion: _asString(json['appVersion']),
+      online: _asBool(json['online'], fallback: true),
+      status: _asString(json['status'], fallback: 'online'),
+      connectedAt: _parseDateTime(json['connectedAt']),
+      lastSeenAt: _parseDateTime(json['lastSeenAt']),
+      activeSessionCount: _asInt(
+        json['activeSessionCount'],
+        fallback: sessions.length,
+      ),
+      runningSessionCount: _asInt(json['runningSessionCount']),
+      pendingApprovalCount: _asInt(json['pendingApprovalCount']),
+      projects: projects,
+      sessions: sessions,
+    );
+  }
+
+  final String nodeId;
+  final String deviceId;
+  final String name;
+  final String kind;
+  final String platform;
+  final String arch;
+  final String appVersion;
+  final bool online;
+  final String status;
+  final DateTime? connectedAt;
+  final DateTime? lastSeenAt;
+  final int activeSessionCount;
+  final int runningSessionCount;
+  final int pendingApprovalCount;
+  final List<HubRemoteProject> projects;
+  final List<HubRemoteSession> sessions;
+
+  HubNodeInfo copyWith({
+    String? name,
+    String? platform,
+    bool? online,
+    String? status,
+    DateTime? lastSeenAt,
+    int? activeSessionCount,
+    int? runningSessionCount,
+    int? pendingApprovalCount,
+    List<HubRemoteProject>? projects,
+    List<HubRemoteSession>? sessions,
+  }) => HubNodeInfo(
+    nodeId: nodeId,
+    deviceId: deviceId,
+    name: name ?? this.name,
+    kind: kind,
+    platform: platform ?? this.platform,
+    arch: arch,
+    appVersion: appVersion,
+    online: online ?? this.online,
+    status: status ?? this.status,
+    connectedAt: connectedAt,
+    lastSeenAt: lastSeenAt ?? this.lastSeenAt,
+    activeSessionCount: activeSessionCount ?? this.activeSessionCount,
+    runningSessionCount: runningSessionCount ?? this.runningSessionCount,
+    pendingApprovalCount: pendingApprovalCount ?? this.pendingApprovalCount,
+    projects: projects ?? this.projects,
+    sessions: sessions ?? this.sessions,
+  );
+}
+
+/// Normalized transcript entry transferred over `session.snapshot` / `session.delta`.
+@immutable
+final class HubRemoteTranscriptEntry {
+  const HubRemoteTranscriptEntry({
+    required this.id,
+    required this.type,
+    required this.timestamp,
+    this.text = '',
+    this.isStreaming = false,
+    this.agentId,
+    this.modelLabel,
+    this.title,
+    this.status,
+    this.kind,
+    this.command,
+    this.output,
+    this.toolCallId,
+    this.diffFiles = const <String>[],
+  });
+
+  factory HubRemoteTranscriptEntry.fromJson(Map<String, Object?> json) =>
+      HubRemoteTranscriptEntry(
+        id: _asString(json['id']),
+        type: _asString(json['type']),
+        timestamp: _parseDateTime(json['timestamp']) ?? DateTime.now().toUtc(),
+        text: _asString(json['text']),
+        isStreaming: _asBool(json['isStreaming']),
+        agentId: _asNullableString(json['agentId']),
+        modelLabel: _asNullableString(json['modelLabel']),
+        title: _asNullableString(json['title']),
+        status: _asNullableString(json['status']),
+        kind: _asNullableString(json['kind']),
+        command: _asNullableString(json['command']),
+        output: _asNullableString(json['output']),
+        toolCallId: _asNullableString(json['toolCallId']),
+        diffFiles: _asStringList(json['diffFiles']),
+      );
+
+  final String id;
+  final String type;
+  final DateTime timestamp;
+  final String text;
+  final bool isStreaming;
+  final String? agentId;
+  final String? modelLabel;
+  final String? title;
+  final String? status;
+  final String? kind;
+  final String? command;
+  final String? output;
+  final String? toolCallId;
+  final List<String> diffFiles;
+
+  HubRemoteTranscriptEntry copyWith({
+    String? text,
+    bool? isStreaming,
+    String? title,
+    String? status,
+    String? output,
+  }) => HubRemoteTranscriptEntry(
+    id: id,
+    type: type,
+    timestamp: timestamp,
+    text: text ?? this.text,
+    isStreaming: isStreaming ?? this.isStreaming,
+    agentId: agentId,
+    modelLabel: modelLabel,
+    title: title ?? this.title,
+    status: status ?? this.status,
+    kind: kind,
+    command: command,
+    output: output ?? this.output,
+    toolCallId: toolCallId,
+    diffFiles: diffFiles,
+  );
+}
+
+/// Permission option carried inside [HubRemotePendingPermission].
+@immutable
+final class HubRemotePermissionOption {
+  const HubRemotePermissionOption({
+    required this.optionId,
+    required this.name,
+    required this.kind,
+  });
+
+  factory HubRemotePermissionOption.fromJson(Map<String, Object?> json) =>
+      HubRemotePermissionOption(
+        optionId: _asString(json['optionId']),
+        name: _asString(json['name']),
+        kind: _asString(json['kind']),
+      );
+
+  final String optionId;
+  final String name;
+  final String kind;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'optionId': optionId,
+    'name': name,
+    'kind': kind,
+  };
+}
+
+/// Permission details attached to an `approval.requested` event.
+@immutable
+final class HubRemotePendingPermission {
+  const HubRemotePendingPermission({
+    this.toolCallId,
+    this.toolName,
+    this.title,
+    this.kind,
+    this.commandPreview,
+    this.toolCall = const <String, Object?>{},
+    this.options = const <HubRemotePermissionOption>[],
+  });
+
+  factory HubRemotePendingPermission.fromJson(Map<String, Object?> json) =>
+      HubRemotePendingPermission(
+        toolCallId: _asNullableString(json['toolCallId']),
+        toolName: _asNullableString(json['toolName']),
+        title: _asNullableString(json['title']),
+        kind: _asNullableString(json['kind']),
+        commandPreview: _asNullableString(json['commandPreview']),
+        toolCall: _asJsonMap(json['toolCall']),
+        options: _asJsonMapList(
+          json['options'],
+        ).map(HubRemotePermissionOption.fromJson).toList(growable: false),
+      );
+
+  final String? toolCallId;
+  final String? toolName;
+  final String? title;
+  final String? kind;
+  final String? commandPreview;
+  final Map<String, Object?> toolCall;
+  final List<HubRemotePermissionOption> options;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    if (toolCallId != null) 'toolCallId': toolCallId,
+    if (toolName != null) 'toolName': toolName,
+    if (title != null) 'title': title,
+    if (kind != null) 'kind': kind,
+    if (commandPreview != null) 'commandPreview': commandPreview,
+    'toolCall': toolCall,
+    'options': options.map((o) => o.toJson()).toList(growable: false),
+  };
+}
+
+/// Incoming or outgoing `approval.requested` event payload.
+@immutable
+final class HubRemoteApprovalRequest {
+  const HubRemoteApprovalRequest({
+    required this.approvalId,
+    required this.nodeId,
+    required this.sessionId,
+    required this.kind,
+    required this.receivedAt,
+    this.permission,
+  });
+
+  factory HubRemoteApprovalRequest.fromJson(
+    Map<String, Object?> json, {
+    String fallbackNodeId = '',
+  }) => HubRemoteApprovalRequest(
+    approvalId: _asString(json['approvalId']),
+    nodeId: _asString(json['nodeId'], fallback: fallbackNodeId),
+    sessionId: _asString(json['sessionId']),
+    kind: _asString(json['kind'], fallback: 'permission'),
+    receivedAt: _parseDateTime(json['receivedAt']) ?? DateTime.now().toUtc(),
+    permission: json['permission'] is Map
+        ? HubRemotePendingPermission.fromJson(_asJsonMap(json['permission']))
+        : null,
+  );
+
+  final String approvalId;
+  final String nodeId;
+  final String sessionId;
+  final String kind;
+  final DateTime receivedAt;
+  final HubRemotePendingPermission? permission;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'approvalId': approvalId,
+    'nodeId': nodeId,
+    'sessionId': sessionId,
+    'kind': kind,
+    'receivedAt': receivedAt.toUtc().toIso8601String(),
+    if (permission != null) 'permission': permission!.toJson(),
+  };
+}
+
+/// Decision outcome for `approval.decide` and `approval.resolved`.
+@immutable
+final class HubApprovalOutcome {
+  const HubApprovalOutcome({
+    required this.kind,
+    this.optionId,
+    this.decision,
+  });
+
+  factory HubApprovalOutcome.permissionSelected(String optionId) =>
+      HubApprovalOutcome(kind: 'permission_selected', optionId: optionId);
+
+  factory HubApprovalOutcome.permissionCancelled() =>
+      const HubApprovalOutcome(kind: 'permission_cancelled');
+
+  factory HubApprovalOutcome.fromJson(Map<String, Object?> json) =>
+      HubApprovalOutcome(
+        kind: _asString(json['kind']),
+        optionId: _asNullableString(json['optionId']),
+        decision: _asNullableString(json['decision']),
+      );
+
+  final String kind;
+  final String? optionId;
+  final String? decision;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'kind': kind,
+    if (optionId != null && optionId!.isNotEmpty) 'optionId': optionId,
+    if (decision != null && decision!.isNotEmpty) 'decision': decision,
+  };
+}
+
+/// Active WebSocket connection to a `polyglot-server` Hub.
+final class HubWebSocketConnection {
+  HubWebSocketConnection._(this._socket) {
+    _socketSub = _socket.listen(
+      (raw) {
+        if (raw is! String) return;
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map) {
+            _incomingController.add(
+              HubEnvelope.fromJson(_asJsonMap(decoded)),
+            );
+          }
+        } catch (err) {
+          _incomingController.addError(err);
+        }
+      },
+      onError: (Object err, StackTrace st) {
+        if (!_incomingController.isClosed) {
+          _incomingController.addError(err, st);
+        }
+      },
+      onDone: () {
+        _closed = true;
+        if (!_doneCompleter.isCompleted) {
+          _doneCompleter.complete();
+        }
+        unawaited(_incomingController.close());
+      },
+    );
+  }
+
+  final WebSocket _socket;
+  final StreamController<HubEnvelope> _incomingController =
+      StreamController<HubEnvelope>.broadcast();
+  final Completer<void> _doneCompleter = Completer<void>();
+  StreamSubscription<dynamic>? _socketSub;
+  bool _closed = false;
+
+  /// Stream of decoded incoming [HubEnvelope] frames.
+  Stream<HubEnvelope> get incoming => _incomingController.stream;
+
+  /// Completes when the underlying WebSocket closes.
+  Future<void> get done => _doneCompleter.future;
+
+  bool get isClosed => _closed || _socket.readyState != WebSocket.open;
+
+  void send(HubEnvelope envelope) {
+    if (isClosed) {
+      throw const HubRelayException('WebSocket connection is closed.');
+    }
+    _socket.add(jsonEncode(envelope.toJson()));
+  }
+
+  Future<void> close([int code = WebSocketStatus.normalClosure, String? reason]) async {
+    _closed = true;
+    try {
+      await _socket.close(code, reason);
+    } catch (_) {
+      // Ignore close races on already-closed sockets.
+    }
+    await _socketSub?.cancel();
+    if (!_doneCompleter.isCompleted) {
+      _doneCompleter.complete();
+    }
+    if (!_incomingController.isClosed) {
+      await _incomingController.close();
+    }
+  }
+}
+
+/// Pure `dart:io` HTTP + WebSocket client for `polyglot-server` (Hub Protocol v1).
+final class HubRelayClient {
+  const HubRelayClient({
+    this.requestTimeout = const Duration(seconds: 12),
+  });
+
+  final Duration requestTimeout;
+
+  HttpClient _createHttpClient(Uri uri) {
+    final client = HttpClient()..connectionTimeout = requestTimeout;
+    if (_isLoopbackHost(uri.host)) {
+      client.findProxy = (_) => 'DIRECT';
+    }
+    return client;
+  }
+
+  Future<HubHealthInfo> checkHealth(Uri baseUri) async {
+    final uri = resolveHubEndpoint(baseUri, '/v1/health');
+    final json = await _requestJson('GET', uri);
+    return HubHealthInfo.fromJson(json);
+  }
+
+  Future<HubPairResponse> pair(
+    Uri baseUri, {
+    required String pairingCode,
+    required String deviceName,
+    String role = 'dual',
+  }) async {
+    final uri = resolveHubEndpoint(baseUri, '/v1/pair');
+    final json = await _requestJson(
+      'POST',
+      uri,
+      body: <String, Object?>{
+        'pairingCode': pairingCode.trim(),
+        'deviceName': deviceName.trim(),
+        'role': role,
+      },
+    );
+    return HubPairResponse.fromJson(json);
+  }
+
+  Future<List<HubNodeInfo>> listNodes(
+    Uri baseUri, {
+    required String token,
+  }) async {
+    final uri = resolveHubEndpoint(baseUri, '/v1/nodes');
+    final json = await _requestJson('GET', uri, bearerToken: token);
+    return _asJsonMapList(
+      json['nodes'],
+    ).map(HubNodeInfo.fromJson).toList(growable: false);
+  }
+
+  /// Mints a new single-use pairing code for another device via
+  /// `POST /v1/pairing-codes` using an existing paired device's bearer token.
+  Future<HubPairingCodeResponse> mintPairingCode(
+    Uri baseUri, {
+    required String token,
+    int ttlSeconds = 600,
+    String? label,
+  }) async {
+    final uri = resolveHubEndpoint(baseUri, '/v1/pairing-codes');
+    final json = await _requestJson(
+      'POST',
+      uri,
+      bearerToken: token,
+      body: <String, Object?>{
+        'ttlSeconds': ttlSeconds,
+        if (label != null && label.trim().isNotEmpty) 'label': label.trim(),
+      },
+    );
+    return HubPairingCodeResponse.fromJson(json);
+  }
+
+  Future<HubWebSocketConnection> connectWebSocket(
+    Uri baseUri, {
+    required String token,
+  }) async {
+    final wsUri = resolveHubEndpoint(baseUri, '/v1/ws', ws: true);
+    final httpClient = _createHttpClient(wsUri);
+    try {
+      final socket = await WebSocket.connect(
+        wsUri.toString(),
+        headers: <String, Object>{
+          HttpHeaders.authorizationHeader: 'Bearer $token',
+        },
+        customClient: httpClient,
+      ).timeout(requestTimeout);
+      return HubWebSocketConnection._(socket);
+    } on TimeoutException {
+      httpClient.close(force: true);
+      throw HubRelayException('Timed out connecting to $wsUri');
+    } on SocketException catch (err) {
+      httpClient.close(force: true);
+      throw HubRelayException('Cannot reach $wsUri: ${err.message}');
+    } on WebSocketException catch (err) {
+      httpClient.close(force: true);
+      throw HubRelayException('WebSocket handshake failed: ${err.message}');
+    }
+  }
+
+  Future<Map<String, Object?>> _requestJson(
+    String method,
+    Uri uri, {
+    String? bearerToken,
+    Map<String, Object?>? body,
+  }) async {
+    final client = _createHttpClient(uri);
+    try {
+      final req = await client.openUrl(method, uri).timeout(requestTimeout);
+      req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      if (bearerToken != null && bearerToken.isNotEmpty) {
+        req.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Bearer $bearerToken',
+        );
+      }
+      if (body != null) {
+        req.headers.contentType = ContentType.json;
+        req.write(jsonEncode(body));
+      }
+      final resp = await req.close().timeout(requestTimeout);
+      final rawBody = await utf8.decoder.bind(resp).join().timeout(requestTimeout);
+      Map<String, Object?> decoded = const <String, Object?>{};
+      if (rawBody.trim().isNotEmpty) {
+        final parsed = jsonDecode(rawBody);
+        decoded = _asJsonMap(parsed);
+      }
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        final message = _asString(
+          decoded['error'],
+          fallback: 'HTTP ${resp.statusCode} from ${uri.path}',
+        );
+        throw HubRelayException(message, statusCode: resp.statusCode);
+      }
+      return decoded;
+    } on TimeoutException {
+      throw HubRelayException('Request to ${uri.path} timed out.');
+    } on SocketException catch (err) {
+      throw HubRelayException('Cannot reach ${uri.authority}: ${err.message}');
+    } finally {
+      client.close(force: true);
+    }
+  }
+}

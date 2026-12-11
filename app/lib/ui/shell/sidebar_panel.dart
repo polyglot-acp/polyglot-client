@@ -8,6 +8,7 @@ import '../../infra/polyglot_db.dart';
 import '../../l10n/l10n.dart';
 import '../../services/app_settings.dart';
 import '../../services/command_registry.dart';
+import '../../services/hub_relay_service.dart';
 import '../../services/workspace_service.dart';
 import '../../session/agent_state_event.dart';
 import '../../session/session_controller.dart';
@@ -37,6 +38,8 @@ final class SidebarPanel extends StatefulWidget {
     this.onTogglePinSession,
     this.onReferenceSession,
     this.workspaceService,
+    this.hubRelayService,
+    this.onOpenRelaySettings,
     this.onAddProjectFolder,
     this.onNewSessionInFolder,
     this.onRenameProjectFolder,
@@ -62,6 +65,8 @@ final class SidebarPanel extends StatefulWidget {
   final ValueChanged<String>? onTogglePinSession;
   final ValueChanged<String>? onReferenceSession;
   final WorkspaceService? workspaceService;
+  final HubRelayService? hubRelayService;
+  final VoidCallback? onOpenRelaySettings;
   final VoidCallback? onAddProjectFolder;
   final ValueChanged<String>? onNewSessionInFolder;
   final ValueChanged<ProjectFolder>? onRenameProjectFolder;
@@ -178,12 +183,11 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                       ),
                       Expanded(
                         child: ListenableBuilder(
-                          listenable: widget.workspaceService != null
-                              ? Listenable.merge(<Listenable>[
-                                  widget.sessionManager,
-                                  widget.workspaceService!,
-                                ])
-                              : widget.sessionManager,
+                          listenable: Listenable.merge(<Listenable>[
+                            widget.sessionManager,
+                            ?widget.workspaceService,
+                            ?widget.hubRelayService,
+                          ]),
                           builder: (context, _) {
                             final l10n = context.l10n;
                             final sessions = widget.sessionManager.sessions;
@@ -466,6 +470,72 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                     label: context.l10n.sidebarEarlier,
                                   ),
                                   for (final c in earlier) _buildRow(c),
+                                ],
+                                if (widget.hubRelayService != null &&
+                                    widget.hubRelayService!.remoteNodes
+                                        .isNotEmpty) ...[
+                                  _SidebarSectionHeader(
+                                    label: context.l10n.sidebarRemoteNodes,
+                                  ),
+                                  for (final node
+                                      in widget.hubRelayService!.remoteNodes)
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 2),
+                                      child: Material(
+                                        color: Colors.transparent,
+                                        child: InkWell(
+                                          borderRadius: BorderRadius.circular(
+                                            7,
+                                          ),
+                                          onTap: widget.onOpenRelaySettings,
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 6,
+                                            ),
+                                            child: Row(
+                                              children: [
+                                                Container(
+                                                  width: 6,
+                                                  height: 6,
+                                                  decoration: BoxDecoration(
+                                                    color: node.online
+                                                        ? colors.statusOk
+                                                        : colors.textMuted,
+                                                    shape: BoxShape.circle,
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 8),
+                                                Expanded(
+                                                  child: Text(
+                                                    node.name,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style:
+                                                        PolyglotTypography.uiLabel(
+                                                          colors.textSecondary,
+                                                          size: 12,
+                                                          weight:
+                                                              FontWeight.w500,
+                                                        ),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 6),
+                                                Text(
+                                                  '${node.sessions.length}',
+                                                  style:
+                                                      PolyglotTypography.monoBadge(
+                                                        colors.textMuted,
+                                                        size: 10,
+                                                      ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
                                 ],
                                 if (sessions.isEmpty && projects.isEmpty)
                                   Padding(

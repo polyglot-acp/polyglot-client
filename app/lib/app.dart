@@ -23,6 +23,7 @@ import 'services/built_in_browser_service.dart';
 import 'services/command_registry.dart';
 import 'services/composer_history_service.dart';
 import 'services/computer_use_service.dart';
+import 'services/hub_relay_service.dart';
 import 'services/local_api_service.dart';
 import 'services/pet_runtime_service.dart';
 import 'services/shell_assistant_service.dart';
@@ -76,6 +77,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late final PolyglotLocalApiService _localApiService;
   late final PolyglotLocalApiServer _localApiServer;
   late final PetRuntimeService _petRuntimeService;
+  late final HubRelayService _hubRelayService;
   late final SessionManager _sessionManager;
   late final CommandRegistry _commandRegistry;
   late final SkillsRegistry _skillsRegistry;
@@ -269,6 +271,18 @@ final class _PolyglotAppState extends State<PolyglotApp> {
           _themePreference == ThemePreference.light ? 'light' : 'dark',
     );
     _petRuntimeService.attachStreams();
+    _hubRelayService = HubRelayService(
+      settingsService: _settingsService,
+      workspaceService: _workspaceService,
+      agentRegistry: _agentRegistry,
+      getSessionManager: () => _sessionManager,
+      localApiService: _localApiService,
+      logBuffer: _logBuffer,
+    );
+    _hubRelayService.attachSessionManager();
+    if (attachRollingLogs) {
+      unawaited(_hubRelayService.startIfEnabled());
+    }
     if (attachRollingLogs && _settingsService.settings.petEnabled) {
       unawaited(_petRuntimeService.start());
     }
@@ -374,6 +388,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _appLifecycleListener?.dispose();
     _appLifecycleListener = null;
     _petRuntimeService.dispose();
+    _hubRelayService.dispose();
     unawaited(_sessionManager.closeAll());
     _sessionManager.dispose();
     unawaited(_planMcpServer.close());
@@ -456,6 +471,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
           webChipYamlPluginManager: _webChipYamlPluginManager,
           computerUseService: _computerUseService,
           petRuntimeService: _petRuntimeService,
+          hubRelayService: _hubRelayService,
           localApiService: _localApiService,
         ),
       ),

@@ -7061,6 +7061,240 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'+{count} more'**
   String crossSessionApprovalMorePending(int count);
+
+  /// No description provided for @settingsTabRelay.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote Relay'**
+  String get settingsTabRelay;
+
+  /// No description provided for @settingsSubtitleRelay.
+  ///
+  /// In en, this message translates to:
+  /// **'Pair with a self-hosted polyglot-server Hub for cross-device C2C session mirroring and control'**
+  String get settingsSubtitleRelay;
+
+  /// No description provided for @relayConnectionEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'HUB CONNECTION'**
+  String get relayConnectionEyebrow;
+
+  /// No description provided for @relayConnectionTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Self-Hosted Relay Server'**
+  String get relayConnectionTitle;
+
+  /// No description provided for @relayConnectionDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect outbound over WebSocket to a polyglot-server Hub. No inbound router ports required.'**
+  String get relayConnectionDesc;
+
+  /// No description provided for @relayStatusDisconnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnected'**
+  String get relayStatusDisconnected;
+
+  /// No description provided for @relayStatusConnecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Connecting'**
+  String get relayStatusConnecting;
+
+  /// No description provided for @relayStatusConnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected'**
+  String get relayStatusConnected;
+
+  /// No description provided for @relayStatusError.
+  ///
+  /// In en, this message translates to:
+  /// **'Error'**
+  String get relayStatusError;
+
+  /// No description provided for @relayServerUrlHint.
+  ///
+  /// In en, this message translates to:
+  /// **'http://127.0.0.1:8787'**
+  String get relayServerUrlHint;
+
+  /// No description provided for @relayPairingCodeHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Pairing code (e.g. ABCD-1234)'**
+  String get relayPairingCodeHint;
+
+  /// No description provided for @relayDeviceNameHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Device name (optional)'**
+  String get relayDeviceNameHint;
+
+  /// No description provided for @relayTestButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Test'**
+  String get relayTestButton;
+
+  /// No description provided for @relayPairAndConnectButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Pair & Connect'**
+  String get relayPairAndConnectButton;
+
+  /// No description provided for @relayConnectButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect'**
+  String get relayConnectButton;
+
+  /// No description provided for @relayDisconnectButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Disconnect'**
+  String get relayDisconnectButton;
+
+  /// No description provided for @relayUnpairButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Unpair'**
+  String get relayUnpairButton;
+
+  /// No description provided for @relayShareNodeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Share this desktop as a Node'**
+  String get relayShareNodeTitle;
+
+  /// No description provided for @relayShareNodeSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Advertise local projects, sessions, and approvals to other paired devices on the Hub.'**
+  String get relayShareNodeSubtitle;
+
+  /// No description provided for @relayPairedAs.
+  ///
+  /// In en, this message translates to:
+  /// **'Paired as {deviceName} ({deviceId})'**
+  String relayPairedAs(String deviceName, String deviceId);
+
+  /// No description provided for @relayHealthOk.
+  ///
+  /// In en, this message translates to:
+  /// **'Hub reachable ({version}, protocol v{protocolVersion}, {onlineNodes} online nodes)'**
+  String relayHealthOk(String version, int protocolVersion, int onlineNodes);
+
+  /// No description provided for @relayNodesEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'PEER DEVICES'**
+  String get relayNodesEyebrow;
+
+  /// No description provided for @relayNodesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Online Nodes & Remote Sessions'**
+  String get relayNodesTitle;
+
+  /// No description provided for @relayNodesDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Subscribe to a remote session to stream live deltas, send prompts, or resolve approvals.'**
+  String get relayNodesDesc;
+
+  /// No description provided for @relayRefreshNodesButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh'**
+  String get relayRefreshNodesButton;
+
+  /// No description provided for @relayNoRemoteNodes.
+  ///
+  /// In en, this message translates to:
+  /// **'No peer Nodes are online on this Hub yet.'**
+  String get relayNoRemoteNodes;
+
+  /// No description provided for @relayNodeSessionsCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} sessions'**
+  String relayNodeSessionsCount(int count);
+
+  /// No description provided for @relayInspectButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Inspect'**
+  String get relayInspectButton;
+
+  /// No description provided for @relayUnsubscribeButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Close'**
+  String get relayUnsubscribeButton;
+
+  /// No description provided for @relayRemotePromptHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Send a prompt to this remote session…'**
+  String get relayRemotePromptHint;
+
+  /// No description provided for @relaySendPromptButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Send'**
+  String get relaySendPromptButton;
+
+  /// No description provided for @relayCancelTurnButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop'**
+  String get relayCancelTurnButton;
+
+  /// No description provided for @relayPendingApprovalTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Pending Remote Approval'**
+  String get relayPendingApprovalTitle;
+
+  /// No description provided for @relayNoTranscriptEntries.
+  ///
+  /// In en, this message translates to:
+  /// **'Subscribed — waiting for transcript entries…'**
+  String get relayNoTranscriptEntries;
+
+  /// No description provided for @relayGenerateCodeButton.
+  ///
+  /// In en, this message translates to:
+  /// **'New Pairing Code'**
+  String get relayGenerateCodeButton;
+
+  /// No description provided for @relayCopyCodeButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy'**
+  String get relayCopyCodeButton;
+
+  /// No description provided for @relayCodeCopiedNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Pairing code copied to clipboard.'**
+  String get relayCodeCopiedNotice;
+
+  /// No description provided for @relayGeneratedCodeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Single-use pairing code for another device:'**
+  String get relayGeneratedCodeLabel;
+
+  /// No description provided for @sidebarRemoteNodes.
+  ///
+  /// In en, this message translates to:
+  /// **'REMOTE NODES'**
+  String get sidebarRemoteNodes;
 }
 
 class _AppLocalizationsDelegate

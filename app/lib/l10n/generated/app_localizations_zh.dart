@@ -3970,4 +3970,129 @@ class AppLocalizationsZh extends AppLocalizations {
   String crossSessionApprovalMorePending(int count) {
     return '+$count 项待审批';
   }
+
+  @override
+  String get settingsTabRelay => '远程中继';
+
+  @override
+  String get settingsSubtitleRelay =>
+      '连接自托管 polyglot-server Hub，实现跨设备 C2C 会话镜像、指令下发与远程审批';
+
+  @override
+  String get relayConnectionEyebrow => 'HUB 连接';
+
+  @override
+  String get relayConnectionTitle => '自托管中继服务器';
+
+  @override
+  String get relayConnectionDesc =>
+      '通过出站 WebSocket 连接 polyglot-server Hub，无需开放家庭路由器入站端口。';
+
+  @override
+  String get relayStatusDisconnected => '未连接';
+
+  @override
+  String get relayStatusConnecting => '连接中';
+
+  @override
+  String get relayStatusConnected => '已连接';
+
+  @override
+  String get relayStatusError => '连接异常';
+
+  @override
+  String get relayServerUrlHint => 'http://127.0.0.1:8787';
+
+  @override
+  String get relayPairingCodeHint => '配对码（如 ABCD-1234）';
+
+  @override
+  String get relayDeviceNameHint => '设备名称（可选）';
+
+  @override
+  String get relayTestButton => '检测';
+
+  @override
+  String get relayPairAndConnectButton => '配对并连接';
+
+  @override
+  String get relayConnectButton => '连接';
+
+  @override
+  String get relayDisconnectButton => '断开';
+
+  @override
+  String get relayUnpairButton => '解除配对';
+
+  @override
+  String get relayShareNodeTitle => '将本机共享为节点';
+
+  @override
+  String get relayShareNodeSubtitle => '向同一 Hub 上其他已配对设备广播本机项目、会话与待审批请求。';
+
+  @override
+  String relayPairedAs(String deviceName, String deviceId) {
+    return '已配对：$deviceName（$deviceId）';
+  }
+
+  @override
+  String relayHealthOk(String version, int protocolVersion, int onlineNodes) {
+    return 'Hub 可达（$version，协议 v$protocolVersion，$onlineNodes 个在线节点）';
+  }
+
+  @override
+  String get relayNodesEyebrow => '在线节点';
+
+  @override
+  String get relayNodesTitle => '对端设备与远程会话';
+
+  @override
+  String get relayNodesDesc => '订阅任意远端会话即可实时接收增量流、发送提示词或处理审批请求。';
+
+  @override
+  String get relayRefreshNodesButton => '刷新';
+
+  @override
+  String get relayNoRemoteNodes => '当前 Hub 上暂无其他在线节点。';
+
+  @override
+  String relayNodeSessionsCount(int count) {
+    return '$count 个会话';
+  }
+
+  @override
+  String get relayInspectButton => '查看';
+
+  @override
+  String get relayUnsubscribeButton => '关闭';
+
+  @override
+  String get relayRemotePromptHint => '向该远端会话发送提示词…';
+
+  @override
+  String get relaySendPromptButton => '发送';
+
+  @override
+  String get relayCancelTurnButton => '停止';
+
+  @override
+  String get relayPendingApprovalTitle => '远端待审批请求';
+
+  @override
+  String get relayNoTranscriptEntries => '已订阅，等待远端会话消息…';
+
+  @override
+  String get relayGenerateCodeButton => '生成新设备配对码';
+
+  @override
+  String get relayCopyCodeButton => '复制';
+
+  @override
+  String get relayCodeCopiedNotice => '配对码已复制到剪贴板。';
+
+  @override
+  String get relayGeneratedCodeLabel => '供另一台设备使用的一次性配对码：';
+
+  @override
+  String get sidebarRemoteNodes => '远端节点';
 }

@@ -4138,4 +4138,133 @@ class AppLocalizationsEn extends AppLocalizations {
   String crossSessionApprovalMorePending(int count) {
     return '+$count more';
   }
+
+  @override
+  String get settingsTabRelay => 'Remote Relay';
+
+  @override
+  String get settingsSubtitleRelay =>
+      'Pair with a self-hosted polyglot-server Hub for cross-device C2C session mirroring and control';
+
+  @override
+  String get relayConnectionEyebrow => 'HUB CONNECTION';
+
+  @override
+  String get relayConnectionTitle => 'Self-Hosted Relay Server';
+
+  @override
+  String get relayConnectionDesc =>
+      'Connect outbound over WebSocket to a polyglot-server Hub. No inbound router ports required.';
+
+  @override
+  String get relayStatusDisconnected => 'Disconnected';
+
+  @override
+  String get relayStatusConnecting => 'Connecting';
+
+  @override
+  String get relayStatusConnected => 'Connected';
+
+  @override
+  String get relayStatusError => 'Error';
+
+  @override
+  String get relayServerUrlHint => 'http://127.0.0.1:8787';
+
+  @override
+  String get relayPairingCodeHint => 'Pairing code (e.g. ABCD-1234)';
+
+  @override
+  String get relayDeviceNameHint => 'Device name (optional)';
+
+  @override
+  String get relayTestButton => 'Test';
+
+  @override
+  String get relayPairAndConnectButton => 'Pair & Connect';
+
+  @override
+  String get relayConnectButton => 'Connect';
+
+  @override
+  String get relayDisconnectButton => 'Disconnect';
+
+  @override
+  String get relayUnpairButton => 'Unpair';
+
+  @override
+  String get relayShareNodeTitle => 'Share this desktop as a Node';
+
+  @override
+  String get relayShareNodeSubtitle =>
+      'Advertise local projects, sessions, and approvals to other paired devices on the Hub.';
+
+  @override
+  String relayPairedAs(String deviceName, String deviceId) {
+    return 'Paired as $deviceName ($deviceId)';
+  }
+
+  @override
+  String relayHealthOk(String version, int protocolVersion, int onlineNodes) {
+    return 'Hub reachable ($version, protocol v$protocolVersion, $onlineNodes online nodes)';
+  }
+
+  @override
+  String get relayNodesEyebrow => 'PEER DEVICES';
+
+  @override
+  String get relayNodesTitle => 'Online Nodes & Remote Sessions';
+
+  @override
+  String get relayNodesDesc =>
+      'Subscribe to a remote session to stream live deltas, send prompts, or resolve approvals.';
+
+  @override
+  String get relayRefreshNodesButton => 'Refresh';
+
+  @override
+  String get relayNoRemoteNodes => 'No peer Nodes are online on this Hub yet.';
+
+  @override
+  String relayNodeSessionsCount(int count) {
+    return '$count sessions';
+  }
+
+  @override
+  String get relayInspectButton => 'Inspect';
+
+  @override
+  String get relayUnsubscribeButton => 'Close';
+
+  @override
+  String get relayRemotePromptHint => 'Send a prompt to this remote session…';
+
+  @override
+  String get relaySendPromptButton => 'Send';
+
+  @override
+  String get relayCancelTurnButton => 'Stop';
+
+  @override
+  String get relayPendingApprovalTitle => 'Pending Remote Approval';
+
+  @override
+  String get relayNoTranscriptEntries =>
+      'Subscribed — waiting for transcript entries…';
+
+  @override
+  String get relayGenerateCodeButton => 'New Pairing Code';
+
+  @override
+  String get relayCopyCodeButton => 'Copy';
+
+  @override
+  String get relayCodeCopiedNotice => 'Pairing code copied to clipboard.';
+
+  @override
+  String get relayGeneratedCodeLabel =>
+      'Single-use pairing code for another device:';
+
+  @override
+  String get sidebarRemoteNodes => 'REMOTE NODES';
 }

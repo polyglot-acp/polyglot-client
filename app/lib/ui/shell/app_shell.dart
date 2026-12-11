@@ -29,6 +29,7 @@ import '../../services/built_in_browser_service.dart';
 import '../../services/command_registry.dart';
 import '../../services/composer_history_service.dart';
 import '../../services/computer_use_service.dart';
+import '../../services/hub_relay_service.dart';
 import '../../services/local_api_service.dart';
 import '../../services/pet_runtime_service.dart';
 import '../../services/shell_assistant_service.dart';
@@ -85,6 +86,7 @@ final class AppShell extends StatefulWidget {
     this.webChipYamlPluginManager,
     this.computerUseService,
     this.petRuntimeService,
+    this.hubRelayService,
     this.localApiService,
     this.autoDetectOnInit = true,
     this.globalHotkeyBackend,
@@ -104,6 +106,7 @@ final class AppShell extends StatefulWidget {
   final WebChipYamlPluginManager? webChipYamlPluginManager;
   final ComputerUseService? computerUseService;
   final PetRuntimeService? petRuntimeService;
+  final HubRelayService? hubRelayService;
   final PolyglotLocalApiService? localApiService;
   final bool autoDetectOnInit;
   final GlobalHotkeyBackend? globalHotkeyBackend;
@@ -2395,6 +2398,7 @@ final class _AppShellState extends State<AppShell> {
         browserService: widget.browserService,
         computerUseService: widget.computerUseService,
         petRuntimeService: widget.petRuntimeService,
+        hubRelayService: widget.hubRelayService,
         droppedFilesStream: _dropBridge.droppedPaths,
         webChipYamlPluginManager: widget.webChipYamlPluginManager,
         quickPromptHealth: _quickPromptHealth,
@@ -2755,6 +2759,9 @@ final class _AppShellState extends State<AppShell> {
                           isOpen: effectiveSidebarOpen,
                           sessionManager: widget.sessionManager,
                           workspaceService: widget.workspaceService,
+                          hubRelayService: widget.hubRelayService,
+                          onOpenRelaySettings: () =>
+                              _openSettings(initialTab: SettingsTab.relay),
                           agentRegistry: widget.agentRegistry,
                           newSessionShortcutLabel: widget.commandRegistry
                               .effectiveShortcut('session.new')
