@@ -4,10 +4,12 @@ import 'dart:io';
 import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
 
+import '../agents/agent_profile.dart';
 import '../agents/agent_registry.dart';
 import '../infra/diagnostics_bundle.dart';
 import '../infra/hub_protocol.dart';
 import '../infra/log_buffer.dart';
+import '../session/agent_state_event.dart';
 import '../session/session_controller.dart';
 import '../session/transcript_models.dart';
 import 'app_settings.dart';
@@ -141,6 +143,9 @@ final class HubRelayService extends ChangeNotifier {
   List<HubNodeInfo> _nodes = const <HubNodeInfo>[];
   final Map<String, RemoteSessionMirror> _remoteMirrors =
       <String, RemoteSessionMirror>{};
+  final Map<String, SessionController> _mirrorControllers =
+      <String, SessionController>{};
+  final AgentStateEventBus _remoteEventBus = AgentStateEventBus();
   final Map<String, _LocalSessionStreamTracker> _localTrackers =
       <String, _LocalSessionStreamTracker>{};
   final Map<String, ({String sessionId, SessionController controller})>
@@ -167,6 +172,13 @@ final class HubRelayService extends ChangeNotifier {
     if (s.hubRelayNodeId.isNotEmpty) return s.hubRelayNodeId;
     if (s.hubRelayDeviceId.isNotEmpty) return s.hubRelayDeviceId;
     return '';
+  }
+
+  /// Friendly display name of this desktop for cross-device prompt attribution.
+  String get localDeviceName {
+    final configured = settingsService.settings.hubRelayDeviceName.trim();
+    if (configured.isNotEmpty) return configured;
+    return _defaultDeviceName();
   }
 
   /// All online Nodes reported by the Hub (including this desktop when registered).
@@ -196,6 +208,283 @@ final class HubRelayService extends ChangeNotifier {
 
   RemoteSessionMirror? mirrorFor(String nodeId, String sessionId) =>
       _remoteMirrors[mirrorKey(nodeId, sessionId)];
+
+  /// Returns a cached native [SessionController] mirroring the remote session
+  /// `(nodeId, sessionId)` so `TranscriptView`, `ApprovalBar`, and
+  /// `ComposerBar` render remote sessions with 100% native UI parity.
+  SessionController mirrorControllerFor(String nodeId, String sessionId) {
+    final key = mirrorKey(nodeId, sessionId);
+    final existing = _mirrorControllers[key];
+    if (existing != null) return existing;
+
+    final mirror =
+        _remoteMirrors[key] ??
+        RemoteSessionMirror(
+          nodeId: nodeId,
+          sessionId: sessionId,
+          header: _findKnownSessionHeader(nodeId, sessionId),
+        );
+    final profile = _resolveRemoteProfile(mirror.header);
+    final snapshot = _buildRemoteSessionSnapshot(
+      mirror: mirror,
+      profile: profile,
+    );
+    final controller = SessionController.remote(
+      snapshot: snapshot,
+      profile: profile,
+      eventBus: _remoteEventBus,
+      remoteDelegate: RemoteSessionDelegate(
+        nodeId: nodeId,
+        remoteSessionId: sessionId,
+        onSendPrompt: (text, {String dispatchMode = 'normal'}) async {
+          sendRemotePrompt(
+            nodeId: nodeId,
+            sessionId: sessionId,
+            prompt: text,
+            dispatchMode: dispatchMode,
+          );
+        },
+        onCancelTurn: () {
+          cancelRemoteTurn(nodeId: nodeId, sessionId: sessionId);
+        },
+        onRespondToPermission: (outcome) {
+          final current = _remoteMirrors[key];
+          if (current == null || current.pendingApprovals.isEmpty) return;
+          final approval = current.pendingApprovals.first;
+          final hubOutcome = switch (outcome) {
+            PermissionSelected(:final optionId) =>
+              HubApprovalOutcome.permissionSelected(optionId),
+            PermissionCancelled() => HubApprovalOutcome.permissionCancelled(),
+          };
+          decideRemoteApproval(
+            approvalId: approval.approvalId,
+            nodeId: approval.nodeId,
+            sessionId: approval.sessionId,
+            outcome: hubOutcome,
+          );
+        },
+        onSetConfigOption: ({configId, value, modelId, modeId}) async {
+          final resolvedConfigId =
+              configId ??
+              (modelId != null
+                  ? 'model'
+                  : modeId != null
+                  ? 'mode'
+                  : '');
+          final resolvedValue = value ?? modelId ?? modeId ?? '';
+          if (resolvedConfigId.isEmpty || resolvedValue.isEmpty) return false;
+          await setRemoteSessionConfig(
+            nodeId: nodeId,
+            sessionId: sessionId,
+            configId: resolvedConfigId,
+            value: resolvedValue,
+          );
+          return true;
+        },
+        onReconnect: () {
+          if (isConnected) {
+            subscribeRemoteSession(nodeId, sessionId);
+          }
+        },
+      ),
+    );
+    _mirrorControllers[key] = controller;
+    return controller;
+  }
+
+  void _syncMirrorController(String key) {
+    final controller = _mirrorControllers[key];
+    if (controller == null) return;
+    final mirror = _remoteMirrors[key];
+    if (mirror == null) return;
+    final profile = _resolveRemoteProfile(mirror.header);
+    controller.applyRemoteState(
+      _buildRemoteSessionSnapshot(mirror: mirror, profile: profile),
+      profile: profile,
+    );
+  }
+
+  AgentProfile _resolveRemoteProfile(HubRemoteSession? header) {
+    final agentId = header?.agentId ?? '';
+    if (agentId.isNotEmpty) {
+      for (final p in agentRegistry.profiles) {
+        if (p.id == agentId) return p;
+      }
+    }
+    final kind = AgentProviderKind.fromWire(agentId);
+    for (final p in agentRegistry.profiles) {
+      if (p.providerKind == kind) return p;
+    }
+    if (agentRegistry.profiles.isNotEmpty) {
+      return agentRegistry.profiles.first;
+    }
+    return AgentPresets.agy();
+  }
+
+  SessionSnapshot _buildRemoteSessionSnapshot({
+    required RemoteSessionMirror mirror,
+    required AgentProfile profile,
+  }) {
+    final header = mirror.header;
+    final hasPending =
+        mirror.pendingApprovals.isNotEmpty ||
+        (header?.hasPendingPermission ?? false);
+    final status = switch (mirror.status) {
+      'running' => SessionStatus.running,
+      'connecting' => SessionStatus.connecting,
+      'needsPermission' ||
+      'needs_permission' ||
+      'awaitingApproval' => SessionStatus.needsPermission,
+      'error' => SessionStatus.error,
+      _ => hasPending ? SessionStatus.needsPermission : SessionStatus.idle,
+    };
+
+    final entries = <TranscriptEntry>[
+      for (final entry in mirror.entries) _toTranscriptEntry(entry, profile),
+    ];
+
+    final configOptions = <ConfigOption>[
+      for (final opt in mirror.configOptions)
+        ConfigOption(
+          id: opt.id,
+          name: opt.name,
+          type: 'select',
+          currentValue: opt.currentValue,
+          category: opt.category,
+          options: <ConfigOptionChoice>[
+            for (final choice in opt.options)
+              ConfigOptionChoice(
+                value: choice.value,
+                name: choice.name,
+                description: choice.description,
+                group: choice.group,
+              ),
+          ],
+        ),
+    ];
+
+    PendingPermission? pendingPermission;
+    if (mirror.pendingApprovals.isNotEmpty) {
+      final approval = mirror.pendingApprovals.first;
+      final perm = approval.permission;
+      final toolCall = Map<String, Object?>.of(
+        perm?.toolCall ?? const <String, Object?>{},
+      );
+      if (perm?.toolCallId != null && !toolCall.containsKey('toolCallId')) {
+        toolCall['toolCallId'] = perm!.toolCallId;
+      }
+      if (perm?.toolName != null && !toolCall.containsKey('toolName')) {
+        toolCall['toolName'] = perm!.toolName;
+      }
+      if (perm?.title != null && !toolCall.containsKey('title')) {
+        toolCall['title'] = perm!.title;
+      }
+      if (perm?.kind != null && !toolCall.containsKey('kind')) {
+        toolCall['kind'] = perm!.kind;
+      }
+      if (perm?.commandPreview != null && !toolCall.containsKey('rawInput')) {
+        toolCall['rawInput'] = <String, Object?>{
+          'command': perm!.commandPreview,
+        };
+      }
+      pendingPermission = PendingPermission(
+        request: PermissionRequest(
+          sessionId: mirror.sessionId,
+          toolCall: toolCall,
+          options: <PermissionOption>[
+            for (final opt
+                in perm?.options ?? const <HubRemotePermissionOption>[])
+              PermissionOption(
+                optionId: opt.optionId,
+                name: opt.name,
+                kind: opt.kind,
+              ),
+          ],
+        ),
+        receivedAt: approval.receivedAt,
+      );
+    }
+
+    return SessionSnapshot(
+      id: mirror.sessionId,
+      agentProfileId: profile.id,
+      workspacePath: header?.workspacePath ?? '',
+      title: header?.title,
+      status: status,
+      acpSessionId: isConnected ? mirror.sessionId : null,
+      entries: List<TranscriptEntry>.unmodifiable(entries),
+      entriesLoaded: true,
+      configOptions: List<ConfigOption>.unmodifiable(configOptions),
+      pendingPermission: pendingPermission,
+      participatingAgentIds: <String>[profile.id],
+      updatedAt: header?.updatedAt,
+    );
+  }
+
+  TranscriptEntry _toTranscriptEntry(
+    HubRemoteTranscriptEntry entry,
+    AgentProfile profile,
+  ) {
+    final ts = entry.timestamp;
+    return switch (entry.type) {
+      'user_prompt' => UserPromptEntry(
+        id: entry.id,
+        timestamp: ts,
+        text: entry.text,
+        senderDeviceName: entry.senderDeviceName,
+      ),
+      'assistant_message' => AssistantMessageEntry(
+        id: entry.id,
+        timestamp: ts,
+        text: entry.text,
+        isStreaming: entry.isStreaming,
+        agentId: entry.agentId ?? profile.id,
+        modelLabel: entry.modelLabel,
+      ),
+      'thought' => ThoughtEntry(
+        id: entry.id,
+        timestamp: ts,
+        text: entry.text,
+        startedAt: ts,
+        completedAt: entry.isStreaming ? null : ts,
+        agentId: entry.agentId ?? profile.id,
+        modelLabel: entry.modelLabel,
+      ),
+      'tool_call' => ToolCallEntry(
+        id: entry.id,
+        timestamp: ts,
+        toolCallId: entry.toolCallId ?? entry.id,
+        title: entry.title ?? entry.command ?? 'Tool call',
+        kind: entry.kind,
+        status: switch (entry.status) {
+          'pending' => ToolCallStatus.pending,
+          'in_progress' || 'inProgress' || 'running' =>
+            ToolCallStatus.inProgress,
+          'failed' || 'error' => ToolCallStatus.failed,
+          _ => ToolCallStatus.completed,
+        },
+        content: entry.output != null && entry.output!.isNotEmpty
+            ? <ToolCallContent>[
+                ToolCallBlockContent(TextContent(entry.output!)),
+              ]
+            : const <ToolCallContent>[],
+        rawInput: entry.command != null && entry.command!.isNotEmpty
+            ? <String, Object?>{'command': entry.command}
+            : null,
+        agentId: entry.agentId ?? profile.id,
+      ),
+      _ => AssistantMessageEntry(
+        id: entry.id,
+        timestamp: ts,
+        text: entry.text.isNotEmpty
+            ? entry.text
+            : (entry.output ?? entry.title ?? entry.type),
+        isStreaming: entry.isStreaming,
+        agentId: entry.agentId ?? profile.id,
+        modelLabel: entry.modelLabel,
+      ),
+    };
+  }
 
   /// Attaches [SessionManager] listeners once composition root finishes wiring.
   void attachSessionManager() {
@@ -418,6 +707,7 @@ final class HubRelayService extends ChangeNotifier {
     _remoteMirrors[key] = (existing ??
             RemoteSessionMirror(nodeId: nodeId, sessionId: sessionId))
         .copyWith(header: existing?.header ?? knownHeader, isSubscribed: true);
+    _syncMirrorController(key);
     notifyListeners();
 
     conn.send(
@@ -438,6 +728,7 @@ final class HubRelayService extends ChangeNotifier {
   void unsubscribeRemoteSession(String nodeId, String sessionId) {
     final key = mirrorKey(nodeId, sessionId);
     _remoteMirrors.remove(key);
+    _mirrorControllers.remove(key)?.dispose();
     notifyListeners();
 
     final conn = _connection;
@@ -476,6 +767,7 @@ final class HubRelayService extends ChangeNotifier {
           'sessionId': sessionId,
           'prompt': trimmed,
           'dispatchMode': dispatchMode,
+          'senderDeviceName': localDeviceName,
         },
       ),
     );
@@ -1127,6 +1419,8 @@ final class HubRelayService extends ChangeNotifier {
     final prompt = (env.payload['prompt'] as String?) ?? '';
     final dispatchMode =
         (env.payload['dispatchMode'] as String?)?.trim() ?? 'normal';
+    final senderDeviceName =
+        (env.payload['senderDeviceName'] as String?)?.trim();
     if (sessionId.isEmpty || prompt.trim().isEmpty) return;
 
     final controller = getSessionManager().sessionById(sessionId);
@@ -1134,9 +1428,15 @@ final class HubRelayService extends ChangeNotifier {
     controller.ensureEntriesLoaded();
 
     if (dispatchMode == 'steer' && controller.state.isBusy) {
-      await controller.instantSendPrompt(prompt);
+      await controller.instantSendPrompt(
+        prompt,
+        senderDeviceName: senderDeviceName,
+      );
     } else {
-      await controller.sendPrompt(prompt);
+      await controller.sendPrompt(
+        prompt,
+        senderDeviceName: senderDeviceName,
+      );
     }
   }
 
@@ -1557,6 +1857,7 @@ final class HubRelayService extends ChangeNotifier {
           lastSeq: seq,
           isSubscribed: true,
         );
+    _syncMirrorController(key);
     notifyListeners();
   }
 
@@ -1650,6 +1951,7 @@ final class HubRelayService extends ChangeNotifier {
       entries: List<HubRemoteTranscriptEntry>.unmodifiable(entries),
       lastSeq: seq > existing.lastSeq ? seq : existing.lastSeq,
     );
+    _syncMirrorController(key);
     notifyListeners();
   }
 
@@ -1677,6 +1979,7 @@ final class HubRelayService extends ChangeNotifier {
     _remoteMirrors[key] = existing.copyWith(
       pendingApprovals: List<HubRemoteApprovalRequest>.unmodifiable(filtered),
     );
+    _syncMirrorController(key);
     notifyListeners();
   }
 
@@ -1693,6 +1996,7 @@ final class HubRelayService extends ChangeNotifier {
         _remoteMirrors[entry.key] = entry.value.copyWith(
           pendingApprovals: after,
         );
+        _syncMirrorController(entry.key);
         changed = true;
       }
     }
@@ -1848,6 +2152,11 @@ final class HubRelayService extends ChangeNotifier {
         'type': 'user_prompt',
         'text': entry.text,
         if (entry.isSteered) 'isSteered': true,
+        'senderDeviceName':
+            entry.senderDeviceName != null &&
+                entry.senderDeviceName!.trim().isNotEmpty
+            ? entry.senderDeviceName!.trim()
+            : localDeviceName,
       },
       AssistantMessageEntry() => <String, Object?>{
         ...base,
@@ -1994,6 +2303,7 @@ final class HubRelayService extends ChangeNotifier {
   }
 
   void _log(String message) {
+    if (_disposed) return;
     logBuffer?.add(LogSource.app, '[RelayHub] $message', tag: 'relay');
   }
 
@@ -2006,6 +2316,11 @@ final class HubRelayService extends ChangeNotifier {
       getSessionManager().removeListener(_onLocalInventorySourceChanged);
     }
     _clearLocalTrackers();
+    for (final c in _mirrorControllers.values) {
+      c.dispose();
+    }
+    _mirrorControllers.clear();
+    unawaited(_remoteEventBus.dispose());
     unawaited(_incomingSub?.cancel());
     unawaited(_connection?.close());
     _failPendingDispatches('HubRelayService disposed.');

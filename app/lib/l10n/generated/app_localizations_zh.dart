@@ -4044,10 +4044,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get relayNodesEyebrow => '在线节点';
 
   @override
-  String get relayNodesTitle => '对端设备与远程会话';
+  String get relayNodesTitle => '在线对端设备';
 
   @override
-  String get relayNodesDesc => '订阅任意远端会话即可实时接收增量流、发送提示词或处理审批请求。';
+  String get relayNodesDesc => '当前已连入中继的在线设备。请在主工作区或新建对话中直接发起并操控远端会话。';
 
   @override
   String get relayRefreshNodesButton => '刷新';
@@ -4110,5 +4110,91 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String relayRemoteOriginTooltip(String nodeName) {
     return '来自远端节点：$nodeName';
+  }
+
+  @override
+  String get composerLocalDevice => '本机';
+
+  @override
+  String get composerTargetDeviceTooltip => '选择对话运行的设备（本机或远端节点）';
+
+  @override
+  String composerRemoteUplinkPill(String nodeName) {
+    return '$nodeName';
+  }
+
+  @override
+  String get composerRemoteUplinkSubtitle => '正在发起远程会话';
+
+  @override
+  String get composerExitRemoteTooltip => '切回本机创建对话';
+
+  @override
+  String composerHintRemoteHero(String nodeName) {
+    return '向 $nodeName 发送消息，直接创建远程会话…';
+  }
+
+  @override
+  String get composerSearchWorkspaceHint => '搜索设备、项目、文件夹或路径…';
+
+  @override
+  String get composerRemoteProjectsHeading => '远端项目';
+
+  @override
+  String get composerNoMatchingWorkspaces => '没有匹配的项目或文件夹';
+
+  @override
+  String get composerRemoteNoProjects => '该设备暂未添加项目文件夹';
+
+  @override
+  String composerMoreDevicesPill(int count) {
+    return '+$count 台';
+  }
+
+  @override
+  String composerAllDevicesButton(int count) {
+    return '全部设备 ($count)';
+  }
+
+  @override
+  String get composerMatchingDevicesHeading => '设备';
+
+  @override
+  String get remoteNodesDialogTitle => '远端设备';
+
+  @override
+  String remoteNodesDialogSubtitle(int onlineCount, int totalCount) {
+    return '$onlineCount 台在线 · 共 $totalCount 台';
+  }
+
+  @override
+  String remoteNodesDialogMatching(int matchCount, int totalCount) {
+    return '匹配 $matchCount / $totalCount 台设备';
+  }
+
+  @override
+  String get remoteNodesSearchHint => '搜索设备名、平台或项目…';
+
+  @override
+  String get remoteNodesNoMatches => '没有匹配的远端设备';
+
+  @override
+  String remoteNodesProjectsCount(int count) {
+    return '$count 个项目';
+  }
+
+  @override
+  String remoteNodesSessionsCount(int count) {
+    return '$count 个会话';
+  }
+
+  @override
+  String sidebarAllRemoteNodesCount(int count) {
+    return '查看全部 $count 台设备…';
+  }
+
+  @override
+  String sidebarMoreRemoteProjectsCount(int count) {
+    return '还有 $count 个远端项目…';
   }
 }

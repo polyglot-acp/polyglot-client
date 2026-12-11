@@ -82,6 +82,7 @@ abstract final class SessionReducer {
     String? sourceSessionId,
     String? sourceSessionTitle,
     int? delegationDepth,
+    String? senderDeviceName,
   }) {
     final finalized = _finalizeStreamingTail(state.entries, now);
     final updated = List<TranscriptEntry>.unmodifiable([
@@ -97,6 +98,7 @@ abstract final class SessionReducer {
         sourceSessionId: sourceSessionId,
         sourceSessionTitle: sourceSessionTitle,
         delegationDepth: delegationDepth,
+        senderDeviceName: senderDeviceName,
       ),
     ]);
     return SessionReduceResult(
@@ -122,6 +124,7 @@ abstract final class SessionReducer {
     required String entryId,
     required DateTime now,
     List<PromptAttachmentSummary> attachments = const [],
+    String? senderDeviceName,
   }) {
     final finalized = _finalizeStreamingTail(state.entries, now);
     final updated = List<TranscriptEntry>.unmodifiable([
@@ -132,6 +135,7 @@ abstract final class SessionReducer {
         text: text,
         attachments: List<PromptAttachmentSummary>.unmodifiable(attachments),
         isSteered: true,
+        senderDeviceName: senderDeviceName,
       ),
     ]);
     return SessionReduceResult(

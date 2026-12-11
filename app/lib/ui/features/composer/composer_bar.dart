@@ -14,6 +14,7 @@ import '../../../agents/agent_profile.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../infra/clipboard_image.dart';
+import '../../../infra/hub_protocol.dart';
 import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
 import '../../../services/composer_history_service.dart';
@@ -28,6 +29,7 @@ import '../../design/aerospace_icons.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/provider_icon.dart';
+import '../../shell/remote_nodes_dialog.dart';
 import '../preview/image_lightbox_dialog.dart';
 import '../transcript/markdown_view.dart';
 import 'composer_focus_dialog.dart';
@@ -119,6 +121,9 @@ final class ComposerBar extends StatefulWidget {
     this.onRunShellCommand,
     this.shellAssistant,
     this.inputHistory,
+    this.remoteNodes = const <HubNodeInfo>[],
+    this.selectedRemoteNodeId,
+    this.onSelectRemoteTarget,
   });
 
   final TextEditingController controller;
@@ -148,6 +153,18 @@ final class ComposerBar extends StatefulWidget {
   /// recall across prompts and inline `!` / `!!` shell commands.
   final ComposerHistoryService? inputHistory;
   final AgentRegistry? agentRegistry;
+
+  /// Online remote peer nodes available for launching a new remote session
+  /// directly from the hero composer without visiting Settings.
+  final List<HubNodeInfo> remoteNodes;
+
+  /// Currently selected remote node ID for hero session creation (`null` = local).
+  final String? selectedRemoteNodeId;
+
+  /// Invoked when the user switches target device (`nodeId == null` for local)
+  /// or picks a remote/local project folder inside the unified workspace picker.
+  final void Function(String? nodeId, {String? workspacePath})?
+  onSelectRemoteTarget;
 
   /// Null when in an active session whose workspace `cwd` is fixed.
   final ValueChanged<String>? onSelectWorkspace;
@@ -2162,188 +2179,52 @@ final class _ComposerBarState extends State<ComposerBar> {
     }
   }
 
+  HubNodeInfo? get _activeRemoteNode {
+    final targetId = widget.selectedRemoteNodeId;
+    if (targetId == null || targetId.isEmpty) return null;
+    for (final node in widget.remoteNodes) {
+      if (node.nodeId == targetId) return node;
+    }
+    return null;
+  }
+
+  Color _deepSpaceAccent(BuildContext context) =>
+      context.isDark ? const Color(0xFF38BDF8) : const Color(0xFF0284C7);
+
   Future<void> _showWorkspaceMenu() async {
-    final onSelect = widget.onSelectWorkspace;
-    if (onSelect == null) return;
+    final onSelectLocal = widget.onSelectWorkspace;
+    final onSelectRemote = widget.onSelectRemoteTarget;
+    if (onSelectLocal == null && onSelectRemote == null) return;
     final renderBox =
         _workspaceKey.currentContext?.findRenderObject() as RenderBox?;
     if (renderBox == null) return;
 
-    final colors = context.colors;
     final l10n = context.l10n;
-    final isFolderless =
-        widget.workspacePath == null || widget.workspacePath!.trim().isEmpty;
-    final rows = <Widget>[
-      _AnchoredMenuItem(
-        selected: isFolderless,
-        onTap: () => Navigator.of(context).pop<String>('__none__'),
-        child: Row(
+    final selected =
+        await _showAnchoredMenu<({String? nodeId, String path, bool browse})>(
+          context: context,
+          triggerBox: renderBox,
+          preferAbove: !widget.heroMode,
+          minWidth: 312,
+          maxWidth: 380,
           children: [
-            Icon(
-              PolyglotIcons.folderOff,
-              size: 14,
-              color: isFolderless ? colors.accentPrimary : colors.textMuted,
+            _SearchableWorkspaceMenuBody(
+              remoteNodes: widget.remoteNodes,
+              initialNodeId: widget.selectedRemoteNodeId,
+              currentWorkspacePath: widget.workspacePath,
+              recentWorkspaces: widget.recentWorkspaces,
+              canSwitchDevice: onSelectRemote != null,
+              onSelect: (result) => Navigator.of(context).pop(result),
             ),
-            const SizedBox(width: 9),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    l10n.composerNoFolder,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: PolyglotTypography.uiLabel(
-                      colors.textPrimary,
-                      size: 12.5,
-                      weight: isFolderless ? FontWeight.w600 : FontWeight.w400,
-                    ),
-                  ),
-                  Text(
-                    l10n.composerNoFolderSubtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: PolyglotTypography.uiLabel(
-                      colors.textMuted,
-                      size: 10.5,
-                      weight: FontWeight.w400,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (isFolderless)
-              Padding(
-                padding: const EdgeInsets.only(left: 8),
-                child: Icon(
-                  PolyglotIcons.check,
-                  size: 14,
-                  color: colors.accentPrimary,
-                ),
-              ),
           ],
-        ),
-      ),
-      Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: Divider(
-          height: 1,
-          thickness: 1,
-          color: colors.borderSubtle.withValues(alpha: 0.45),
-        ),
-      ),
-    ];
-    if (widget.recentWorkspaces.isNotEmpty) {
-      rows.add(_MenuSectionHeader(label: l10n.composerRecentWorkspaces));
-      for (final ws in widget.recentWorkspaces) {
-        final isSelected = _samePath(ws.path, widget.workspacePath);
-        rows.add(
-          _AnchoredMenuItem(
-            selected: isSelected,
-            onTap: () => Navigator.of(context).pop<String>(ws.path),
-            child: Row(
-              children: [
-                Icon(
-                  PolyglotIcons.folder,
-                  size: 14,
-                  color: isSelected
-                      ? colors.accentPrimary
-                      : colors.accentSecondary,
-                ),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        ws.displayName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: PolyglotTypography.uiLabel(
-                          colors.textPrimary,
-                          size: 12.5,
-                          weight: isSelected
-                              ? FontWeight.w600
-                              : FontWeight.w400,
-                        ),
-                      ),
-                      Text(
-                        ws.path,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: PolyglotTypography.mono(
-                          colors.textMuted,
-                          size: 10,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (isSelected)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 8),
-                    child: Icon(
-                      PolyglotIcons.check,
-                      size: 14,
-                      color: colors.accentPrimary,
-                    ),
-                  ),
-              ],
-            ),
-          ),
         );
-      }
-      rows.add(
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Divider(
-            height: 1,
-            thickness: 1,
-            color: colors.borderSubtle.withValues(alpha: 0.45),
-          ),
-        ),
-      );
-    }
-
-    rows.add(
-      _AnchoredMenuItem(
-        onTap: () => Navigator.of(context).pop<String>('__browse__'),
-        child: Row(
-          children: [
-            Icon(
-              PolyglotIcons.newSession,
-              size: 14,
-              color: colors.textSecondary,
-            ),
-            const SizedBox(width: 9),
-            Text(
-              l10n.composerOpenAnotherFolder,
-              style: PolyglotTypography.uiLabel(colors.textPrimary, size: 12.5),
-            ),
-          ],
-        ),
-      ),
-    );
-
-    final selected = await _showAnchoredMenu<String>(
-      context: context,
-      triggerBox: renderBox,
-      preferAbove: !widget.heroMode,
-      minWidth: 288,
-      maxWidth: 348,
-      children: rows,
-    );
 
     if (selected == null || !mounted) return;
-    if (selected == '__none__') {
-      onSelect('');
-      return;
-    }
-    if (selected == '__browse__') {
+    if (selected.browse) {
       final initialDir =
-          (widget.workspacePath != null && widget.workspacePath!.isNotEmpty)
+          (widget.selectedRemoteNodeId == null &&
+              widget.workspacePath != null &&
+              widget.workspacePath!.isNotEmpty)
           ? widget.workspacePath
           : null;
       final chosen = await getDirectoryPath(
@@ -2351,11 +2232,19 @@ final class _ComposerBarState extends State<ComposerBar> {
         confirmButtonText: l10n.commonSelectWorkspace,
       );
       if (chosen != null && chosen.trim().isNotEmpty) {
-        onSelect(chosen);
+        if (onSelectRemote != null && widget.selectedRemoteNodeId != null) {
+          onSelectRemote(null, workspacePath: chosen);
+        } else {
+          onSelectLocal?.call(chosen);
+        }
       }
       return;
     }
-    onSelect(selected);
+    if (onSelectRemote != null) {
+      onSelectRemote(selected.nodeId, workspacePath: selected.path);
+    } else if (selected.nodeId == null) {
+      onSelectLocal?.call(selected.path);
+    }
   }
 
   /// Unified Provider + Model Picker grouped cleanly by provider
@@ -3049,6 +2938,11 @@ final class _ComposerBarState extends State<ComposerBar> {
                   : (widget.controller.text.trim().isNotEmpty ||
                         _attachments.isNotEmpty)) &&
               !widget.isBusy);
+    final activeRemoteNode = widget.heroMode && shellMode == null
+        ? _activeRemoteNode
+        : null;
+    final isRemoteUplink = activeRemoteNode != null;
+    final uplinkAccent = _deepSpaceAccent(context);
     final shellAccent = shellMode == ComposerShellMode.localOnly
         ? colors.accentSecondary
         : colors.accentPrimary;
@@ -3057,23 +2951,35 @@ final class _ComposerBarState extends State<ComposerBar> {
             shellAccent.withValues(alpha: isDark ? 0.08 : 0.045),
             colors.bgElevated,
           )
+        : isRemoteUplink
+        ? Color.alphaBlend(
+            uplinkAccent.withValues(alpha: isDark ? 0.095 : 0.048),
+            colors.bgElevated,
+          )
         : colors.bgElevated;
     final restingBorderColor = shellMode != null
         ? shellAccent.withValues(alpha: isDark ? 0.52 : 0.48)
+        : isRemoteUplink
+        ? uplinkAccent.withValues(alpha: isDark ? 0.56 : 0.48)
         : (widget.heroMode
               ? colors.borderStrong.withValues(alpha: 0.85)
               : colors.borderSubtle.withValues(alpha: 0.7));
     final focusBorderColor = shellMode != null
         ? shellAccent.withValues(alpha: isDark ? 0.75 : 0.72)
+        : isRemoteUplink
+        ? uplinkAccent.withValues(alpha: isDark ? 0.84 : 0.76)
         : colors.accentPrimary.withValues(alpha: isDark ? 0.48 : 0.45);
     final radius = BorderRadius.circular(widget.heroMode ? 16 : 14);
 
+    final heroGlowAccent = isRemoteUplink ? uplinkAccent : colors.accentPrimary;
     final heroShadows = widget.heroMode
         ? (isDark
               ? [
                   BoxShadow(
-                    color: colors.accentPrimary.withValues(alpha: 0.11),
-                    blurRadius: 34,
+                    color: heroGlowAccent.withValues(
+                      alpha: isRemoteUplink ? 0.16 : 0.11,
+                    ),
+                    blurRadius: isRemoteUplink ? 38 : 34,
                   ),
                   BoxShadow(
                     color: Colors.black.withValues(alpha: 0.42),
@@ -3090,9 +2996,11 @@ final class _ComposerBarState extends State<ComposerBar> {
                     spreadRadius: -6,
                   ),
                   BoxShadow(
-                    color: colors.accentPrimary.withValues(alpha: 0.05),
+                    color: heroGlowAccent.withValues(
+                      alpha: isRemoteUplink ? 0.10 : 0.05,
+                    ),
                     offset: const Offset(0, 2),
-                    blurRadius: 10,
+                    blurRadius: isRemoteUplink ? 16 : 10,
                   ),
                 ])
         : const <BoxShadow>[];
@@ -3145,6 +3053,8 @@ final class _ComposerBarState extends State<ComposerBar> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               if (shellMode != null) _buildShellModePill(colors, shellMode),
+              if (shellMode == null && isRemoteUplink)
+                _buildRemoteUplinkPill(colors, activeRemoteNode),
               if (_activeWorkflowMode != null)
                 _buildWorkflowModePill(colors, _activeWorkflowMode!),
               if (_attachments.isNotEmpty)
@@ -3439,7 +3349,11 @@ final class _ComposerBarState extends State<ComposerBar> {
                           : (_activeWorkflowMode != null
                                 ? _activeWorkflowMode!.hintText
                                 : (widget.heroMode
-                                      ? l10n.composerHintHero
+                                      ? (_activeRemoteNode != null
+                                            ? l10n.composerHintRemoteHero(
+                                                _activeRemoteNode!.name,
+                                              )
+                                            : l10n.composerHintHero)
                                       : l10n.composerHintDocked(
                                           widget.agentName,
                                         ))))),
@@ -3596,6 +3510,97 @@ final class _ComposerBarState extends State<ComposerBar> {
       ),
     ),
   );
+
+  Widget _buildRemoteUplinkPill(PolyglotColors colors, HubNodeInfo node) {
+    final l10n = context.l10n;
+    final accent = _deepSpaceAccent(context);
+    final badgeBg = accent.withValues(alpha: context.isDark ? 0.16 : 0.11);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 7),
+      child: Row(
+        children: [
+          Flexible(
+            child: Tooltip(
+              message: l10n.composerTargetDeviceTooltip,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  key: const ValueKey<String>('composer-remote-uplink-pill'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _showWorkspaceMenu,
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(8, 3.5, 8, 3.5),
+                    decoration: BoxDecoration(
+                      color: badgeBg,
+                      borderRadius: BorderRadius.circular(7),
+                      border: Border.all(
+                        color: accent.withValues(alpha: 0.36),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.satellite_alt_rounded,
+                          size: 12.5,
+                          color: accent,
+                        ),
+                        const SizedBox(width: 5.5),
+                        Text(
+                          l10n.composerRemoteUplinkPill(node.name),
+                          style: PolyglotTypography.mono(
+                            accent,
+                            size: 11,
+                            weight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            l10n.composerRemoteUplinkSubtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: PolyglotTypography.uiLabel(
+                              colors.textSecondary,
+                              size: 11,
+                              weight: FontWeight.w400,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Tooltip(
+            message: l10n.composerExitRemoteTooltip,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                key: const ValueKey<String>('composer-remote-uplink-exit'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  widget.onSelectRemoteTarget?.call(null);
+                  widget.focusNode.requestFocus();
+                },
+                child: Padding(
+                  padding: const EdgeInsets.all(3),
+                  child: Icon(
+                    PolyglotIcons.close,
+                    size: 12.5,
+                    color: colors.textMuted,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _buildShellModePill(PolyglotColors colors, ComposerShellMode mode) {
     final l10n = context.l10n;
@@ -4233,7 +4238,12 @@ final class _ComposerBarState extends State<ComposerBar> {
     final l10n = context.l10n;
     final ws = widget.workspacePath;
     final hasFolder = ws != null && ws.isNotEmpty;
-    final interactive = widget.onSelectWorkspace != null;
+    final remoteNode = widget.heroMode ? _activeRemoteNode : null;
+    final isRemote = remoteNode != null;
+    final uplinkAccent = _deepSpaceAccent(context);
+    final interactive =
+        widget.onSelectWorkspace != null ||
+        widget.onSelectRemoteTarget != null;
     final label = hasFolder
         ? (p.basename(p.normalize(ws)).isNotEmpty
               ? p.basename(p.normalize(ws))
@@ -4243,7 +4253,11 @@ final class _ComposerBarState extends State<ComposerBar> {
     return _GhostInlineTrigger(
       key: _workspaceKey,
       onTap: interactive ? _showWorkspaceMenu : null,
-      tooltip: hasFolder ? ws : l10n.composerNoFolderAttachedTooltip,
+      tooltip: isRemote
+          ? (hasFolder
+                ? '${remoteNode.name} · $ws'
+                : '${remoteNode.name} · ${l10n.composerNoFolder}')
+          : (hasFolder ? ws : l10n.composerNoFolderAttachedTooltip),
       padding: showLabel
           ? EdgeInsets.symmetric(horizontal: compact ? 6 : 8, vertical: 5)
           : const EdgeInsets.all(5),
@@ -4253,7 +4267,9 @@ final class _ComposerBarState extends State<ComposerBar> {
           Icon(
             hasFolder ? PolyglotIcons.folder : PolyglotIcons.folderOff,
             size: 13.5,
-            color: hasFolder ? colors.textSecondary : colors.textMuted,
+            color: isRemote
+                ? uplinkAccent
+                : (hasFolder ? colors.textSecondary : colors.textMuted),
           ),
           if (showLabel) ...[
             const SizedBox(width: 5.5),
@@ -4505,6 +4521,13 @@ final class _ComposerBarState extends State<ComposerBar> {
     }
 
     final radius = BorderRadius.circular(9);
+    final isRemoteUplink = widget.heroMode && _activeRemoteNode != null;
+    final sendAccent = isRemoteUplink
+        ? _deepSpaceAccent(context)
+        : colors.accentPrimary;
+    final onSendAccent = isRemoteUplink
+        ? (context.isDark ? colors.bgCanvas : Colors.white)
+        : colors.accentOnPrimary;
     return MouseRegion(
       cursor: canSend ? SystemMouseCursors.click : SystemMouseCursors.basic,
       child: GestureDetector(
@@ -4527,7 +4550,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                 curve: PolyglotMotion.easeOut,
                 child: DecoratedBox(
                   decoration: BoxDecoration(
-                    color: colors.accentPrimary,
+                    color: sendAccent,
                     borderRadius: radius,
                   ),
                 ),
@@ -4538,20 +4561,13 @@ final class _ComposerBarState extends State<ComposerBar> {
               child: Icon(
                 PolyglotIcons.send,
                 size: 15,
-                color: canSend ? colors.accentOnPrimary : colors.textMuted,
+                color: canSend ? onSendAccent : colors.textMuted,
               ),
             ),
           ],
         ),
       ),
     );
-  }
-
-  static bool _samePath(String a, String? b) {
-    if (b == null) return false;
-    final na = p.normalize(a);
-    final nb = p.normalize(b);
-    return Platform.isWindows ? na.toLowerCase() == nb.toLowerCase() : na == nb;
   }
 
   static String _formatTokenCount(int count) {
@@ -4884,5 +4900,703 @@ final class _AnchoredMenuItemState extends State<_AnchoredMenuItem> {
         ),
       ),
     );
+  }
+}
+
+/// Searchable, device-aware workspace & project picker rendered inside
+/// `_showAnchoredMenu` so users can search folders and switch between this
+/// device and online remote nodes in one gesture without bloating the toolbar.
+final class _SearchableWorkspaceMenuBody extends StatefulWidget {
+  const _SearchableWorkspaceMenuBody({
+    required this.remoteNodes,
+    required this.initialNodeId,
+    required this.currentWorkspacePath,
+    required this.recentWorkspaces,
+    required this.canSwitchDevice,
+    required this.onSelect,
+  });
+
+  final List<HubNodeInfo> remoteNodes;
+  final String? initialNodeId;
+  final String? currentWorkspacePath;
+  final List<WorkspaceEntry> recentWorkspaces;
+  final bool canSwitchDevice;
+  final ValueChanged<({String? nodeId, String path, bool browse})> onSelect;
+
+  @override
+  State<_SearchableWorkspaceMenuBody> createState() =>
+      _SearchableWorkspaceMenuBodyState();
+}
+
+final class _SearchableWorkspaceMenuBodyState
+    extends State<_SearchableWorkspaceMenuBody> {
+  static const int _kMaxInlineDeviceChips = 3;
+  static const int _kMaxQuickSearchDevices = 6;
+  static const double _kDeviceRowHeight = 42;
+
+  final TextEditingController _searchController = TextEditingController();
+  String? _activeNodeId;
+  String _query = '';
+  bool _browsingDevices = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _activeNodeId = widget.initialNodeId;
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  HubNodeInfo? get _activeRemoteNode {
+    final id = _activeNodeId;
+    if (id == null || id.isEmpty) return null;
+    for (final node in widget.remoteNodes) {
+      if (node.nodeId == id) return node;
+    }
+    return null;
+  }
+
+  List<String> _queryTokens() => _query
+      .trim()
+      .toLowerCase()
+      .split(RegExp(r'\s+'))
+      .where((t) => t.isNotEmpty)
+      .toList(growable: false);
+
+  bool _matchesQuery(String name, String path) {
+    final tokens = _queryTokens();
+    if (tokens.isEmpty) return true;
+    final haystack = '$name $path'.toLowerCase();
+    return tokens.every(haystack.contains);
+  }
+
+  void _switchToDevice(String? nodeId) {
+    _searchController.clear();
+    setState(() {
+      _activeNodeId = nodeId;
+      _browsingDevices = false;
+      _query = '';
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final l10n = context.l10n;
+    final isDark = context.isDark;
+    final uplinkAccent = isDark
+        ? const Color(0xFF38BDF8)
+        : const Color(0xFF0284C7);
+    final sortedNodes = sortRemoteNodesForDisplay(
+      widget.remoteNodes,
+      selectedNodeId: _activeNodeId,
+    );
+    final activeNode = _activeRemoteNode;
+    final isRemoteTab = activeNode != null;
+    final isSameDeviceAsSelected = _activeNodeId == widget.initialNodeId;
+    final isFolderless =
+        isSameDeviceAsSelected &&
+        (widget.currentWorkspacePath == null ||
+            widget.currentWorkspacePath!.trim().isEmpty);
+
+    final tokens = _queryTokens();
+    final hasQuery = tokens.isNotEmpty;
+    final matchingNodes = widget.canSwitchDevice && sortedNodes.isNotEmpty
+        ? (hasQuery
+              ? sortedNodes
+                    .where((n) => matchesRemoteNodeTokens(n, tokens))
+                    .toList(growable: false)
+              : sortedNodes)
+        : const <HubNodeInfo>[];
+    final filteredLocal = widget.recentWorkspaces
+        .where((ws) => _matchesQuery(ws.displayName, ws.path))
+        .toList(growable: false);
+    final filteredRemoteProjects =
+        (activeNode?.projects ?? const <HubRemoteProject>[])
+            .where((proj) => _matchesQuery(proj.displayName, proj.rootPath))
+            .toList(growable: false);
+    final useCompactDeviceBar = sortedNodes.length > _kMaxInlineDeviceChips;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Live search input (searches devices, projects, and folders)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
+          child: Container(
+            height: 30,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            decoration: BoxDecoration(
+              color: colors.bgSubtle,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: colors.borderSubtle.withValues(alpha: 0.7),
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(PolyglotIcons.search, size: 13.5, color: colors.textMuted),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: TextField(
+                    key: const ValueKey<String>('workspace-menu-search'),
+                    controller: _searchController,
+                    autofocus: true,
+                    onChanged: (v) => setState(() => _query = v),
+                    style: PolyglotTypography.uiLabel(
+                      colors.textPrimary,
+                      size: 12,
+                    ),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      border: InputBorder.none,
+                      contentPadding: EdgeInsets.zero,
+                      hintText: _browsingDevices
+                          ? l10n.remoteNodesSearchHint
+                          : l10n.composerSearchWorkspaceHint,
+                      hintStyle: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 12,
+                        weight: FontWeight.w400,
+                      ),
+                    ),
+                  ),
+                ),
+                if (_query.isNotEmpty)
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      _searchController.clear();
+                      setState(() => _query = '');
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 4),
+                      child: Icon(
+                        PolyglotIcons.close,
+                        size: 12,
+                        color: colors.textMuted,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        // Device selector strip when remote nodes are online
+        if (widget.canSwitchDevice && sortedNodes.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+            child: useCompactDeviceBar
+                ? Wrap(
+                    spacing: 5,
+                    runSpacing: 5,
+                    children: [
+                      _buildDeviceTabChip(
+                        colors: colors,
+                        label: l10n.composerLocalDevice,
+                        icon: Icons.laptop_mac_rounded,
+                        selected: !_browsingDevices && _activeNodeId == null,
+                        accent: colors.accentPrimary,
+                        onTap: () => setState(() {
+                          _activeNodeId = null;
+                          _browsingDevices = false;
+                        }),
+                      ),
+                      if (activeNode != null)
+                        _buildDeviceTabChip(
+                          colors: colors,
+                          label: activeNode.name,
+                          icon: Icons.satellite_alt_rounded,
+                          selected: !_browsingDevices,
+                          accent: uplinkAccent,
+                          onTap: () =>
+                              setState(() => _browsingDevices = false),
+                        ),
+                      _buildDeviceTabChip(
+                        key: const ValueKey<String>(
+                          'workspace-menu-all-devices',
+                        ),
+                        colors: colors,
+                        label: l10n.composerAllDevicesButton(
+                          sortedNodes.length,
+                        ),
+                        icon: _browsingDevices
+                            ? Icons.keyboard_arrow_up_rounded
+                            : Icons.keyboard_arrow_down_rounded,
+                        selected: _browsingDevices,
+                        accent: uplinkAccent,
+                        onTap: () => setState(
+                          () => _browsingDevices = !_browsingDevices,
+                        ),
+                      ),
+                    ],
+                  )
+                : SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        _buildDeviceTabChip(
+                          colors: colors,
+                          label: l10n.composerLocalDevice,
+                          icon: Icons.laptop_mac_rounded,
+                          selected: _activeNodeId == null,
+                          accent: colors.accentPrimary,
+                          onTap: () => setState(() => _activeNodeId = null),
+                        ),
+                        for (final node in sortedNodes) ...[
+                          const SizedBox(width: 5),
+                          _buildDeviceTabChip(
+                            colors: colors,
+                            label: node.name,
+                            icon: Icons.satellite_alt_rounded,
+                            selected: _activeNodeId == node.nodeId,
+                            accent: uplinkAccent,
+                            onTap: () =>
+                                setState(() => _activeNodeId = node.nodeId),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+          ),
+          Divider(
+            height: 1,
+            thickness: 1,
+            color: colors.borderSubtle.withValues(alpha: 0.45),
+          ),
+          const SizedBox(height: 4),
+        ],
+        // Virtualized inline device picker when browsing 100+ devices
+        if (_browsingDevices && widget.canSwitchDevice) ...[
+          if (matchingNodes.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+              child: Text(
+                l10n.remoteNodesNoMatches,
+                style: PolyglotTypography.uiLabel(colors.textMuted, size: 11.5),
+              ),
+            )
+          else
+            SizedBox(
+              height: math.min(
+                240.0,
+                matchingNodes.length * _kDeviceRowHeight,
+              ),
+              child: ListView.builder(
+                padding: EdgeInsets.zero,
+                itemExtent: _kDeviceRowHeight,
+                itemCount: matchingNodes.length,
+                itemBuilder: (context, index) => _buildDeviceSearchRow(
+                  colors: colors,
+                  l10n: l10n,
+                  node: matchingNodes[index],
+                  selected: matchingNodes[index].nodeId == _activeNodeId,
+                  accent: uplinkAccent,
+                  onTap: () => _switchToDevice(matchingNodes[index].nodeId),
+                ),
+              ),
+            ),
+        ] else ...[
+          // Unified search: matching devices surface right above folders
+          if (hasQuery && matchingNodes.isNotEmpty) ...[
+            _MenuSectionHeader(
+              label: l10n.composerMatchingDevicesHeading,
+              trailing: '${matchingNodes.length}',
+            ),
+            for (final node in matchingNodes.take(_kMaxQuickSearchDevices))
+              _buildDeviceSearchRow(
+                colors: colors,
+                l10n: l10n,
+                node: node,
+                selected: node.nodeId == _activeNodeId,
+                accent: uplinkAccent,
+                onTap: () => _switchToDevice(node.nodeId),
+              ),
+            if (matchingNodes.length > _kMaxQuickSearchDevices)
+              _AnchoredMenuItem(
+                onTap: () => setState(() => _browsingDevices = true),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.satellite_alt_rounded,
+                      size: 13,
+                      color: uplinkAccent,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      l10n.composerAllDevicesButton(matchingNodes.length),
+                      style: PolyglotTypography.uiLabel(
+                        uplinkAccent,
+                        size: 11.5,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Divider(
+                height: 1,
+                thickness: 1,
+                color: colors.borderSubtle.withValues(alpha: 0.45),
+              ),
+            ),
+          ],
+          // Folderless option
+          if (!hasQuery) ...[
+            _AnchoredMenuItem(
+              selected: isFolderless,
+              onTap: () => widget.onSelect((
+                nodeId: _activeNodeId,
+                path: '',
+                browse: false,
+              )),
+              child: Row(
+                children: [
+                  Icon(
+                    PolyglotIcons.folderOff,
+                    size: 14,
+                    color: isFolderless
+                        ? (isRemoteTab ? uplinkAccent : colors.accentPrimary)
+                        : colors.textMuted,
+                  ),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          l10n.composerNoFolder,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textPrimary,
+                            size: 12.5,
+                            weight: isFolderless
+                                ? FontWeight.w600
+                                : FontWeight.w400,
+                          ),
+                        ),
+                        Text(
+                          l10n.composerNoFolderSubtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textMuted,
+                            size: 10.5,
+                            weight: FontWeight.w400,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (isFolderless)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 8),
+                      child: Icon(
+                        PolyglotIcons.check,
+                        size: 14,
+                        color: isRemoteTab
+                            ? uplinkAccent
+                            : colors.accentPrimary,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Divider(
+                height: 1,
+                thickness: 1,
+                color: colors.borderSubtle.withValues(alpha: 0.45),
+              ),
+            ),
+          ],
+          // Local workspaces OR Remote projects
+          if (!isRemoteTab) ...[
+            if (filteredLocal.isNotEmpty) ...[
+              _MenuSectionHeader(label: l10n.composerRecentWorkspaces),
+              for (final ws in filteredLocal)
+                _buildFolderRow(
+                  colors: colors,
+                  displayName: ws.displayName,
+                  fullPath: ws.path,
+                  isSelected:
+                      isSameDeviceAsSelected &&
+                      _samePath(ws.path, widget.currentWorkspacePath),
+                  selectedAccent: colors.accentPrimary,
+                  onTap: () => widget.onSelect((
+                    nodeId: null,
+                    path: ws.path,
+                    browse: false,
+                  )),
+                ),
+            ] else if (hasQuery && matchingNodes.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                child: Text(
+                  l10n.composerNoMatchingWorkspaces,
+                  style: PolyglotTypography.uiLabel(
+                    colors.textMuted,
+                    size: 11.5,
+                  ),
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Divider(
+                height: 1,
+                thickness: 1,
+                color: colors.borderSubtle.withValues(alpha: 0.45),
+              ),
+            ),
+            _AnchoredMenuItem(
+              onTap: () =>
+                  widget.onSelect((nodeId: null, path: '', browse: true)),
+              child: Row(
+                children: [
+                  Icon(
+                    PolyglotIcons.newSession,
+                    size: 14,
+                    color: colors.textSecondary,
+                  ),
+                  const SizedBox(width: 9),
+                  Text(
+                    l10n.composerOpenAnotherFolder,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textPrimary,
+                      size: 12.5,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ] else ...[
+            _MenuSectionHeader(
+              label: l10n.composerRemoteProjectsHeading,
+              trailing: activeNode.name,
+            ),
+            if (filteredRemoteProjects.isNotEmpty)
+              for (final proj in filteredRemoteProjects)
+                _buildFolderRow(
+                  colors: colors,
+                  displayName: proj.displayName,
+                  fullPath: proj.rootPath,
+                  isSelected:
+                      isSameDeviceAsSelected &&
+                      _samePath(proj.rootPath, widget.currentWorkspacePath),
+                  selectedAccent: uplinkAccent,
+                  onTap: () => widget.onSelect((
+                    nodeId: activeNode.nodeId,
+                    path: proj.rootPath,
+                    browse: false,
+                  )),
+                )
+            else if (!hasQuery || matchingNodes.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                child: Text(
+                  hasQuery
+                      ? l10n.composerNoMatchingWorkspaces
+                      : l10n.composerRemoteNoProjects,
+                  style: PolyglotTypography.uiLabel(
+                    colors.textMuted,
+                    size: 11.5,
+                  ),
+                ),
+              ),
+          ],
+        ],
+      ],
+    );
+  }
+
+  Widget _buildDeviceSearchRow({
+    required PolyglotColors colors,
+    required AppLocalizations l10n,
+    required HubNodeInfo node,
+    required bool selected,
+    required Color accent,
+    required VoidCallback onTap,
+  }) {
+    final meta = <String>[
+      if (node.platform.isNotEmpty) node.platform,
+      if (node.projects.isNotEmpty)
+        l10n.remoteNodesProjectsCount(node.projects.length),
+    ];
+    return _AnchoredMenuItem(
+      selected: selected,
+      onTap: onTap,
+      child: Row(
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(
+              color: node.online ? colors.statusOk : colors.textMuted,
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  node.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    selected ? accent : colors.textPrimary,
+                    size: 12,
+                    weight: selected ? FontWeight.w600 : FontWeight.w500,
+                  ),
+                ),
+                if (meta.isNotEmpty)
+                  Text(
+                    meta.join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.monoBadge(
+                      colors.textMuted,
+                      size: 9.5,
+                      weight: FontWeight.w400,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (selected)
+            Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: Icon(PolyglotIcons.check, size: 13.5, color: accent),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDeviceTabChip({
+    Key? key,
+    required PolyglotColors colors,
+    required String label,
+    required IconData icon,
+    required bool selected,
+    required Color accent,
+    required VoidCallback onTap,
+  }) => MouseRegion(
+    key: key,
+    cursor: SystemMouseCursors.click,
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: selected
+              ? accent.withValues(alpha: context.isDark ? 0.18 : 0.12)
+              : colors.bgSubtle,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(
+            color: selected
+                ? accent.withValues(alpha: 0.42)
+                : colors.borderSubtle.withValues(alpha: 0.5),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 11.5, color: selected ? accent : colors.textMuted),
+            const SizedBox(width: 5),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 110),
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.uiLabel(
+                  selected ? accent : colors.textSecondary,
+                  size: 11,
+                  weight: selected ? FontWeight.w600 : FontWeight.w500,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Widget _buildFolderRow({
+    required PolyglotColors colors,
+    required String displayName,
+    required String fullPath,
+    required bool isSelected,
+    required Color selectedAccent,
+    required VoidCallback onTap,
+  }) => _AnchoredMenuItem(
+    selected: isSelected,
+    onTap: onTap,
+    child: Row(
+      children: [
+        Icon(
+          PolyglotIcons.folder,
+          size: 14,
+          color: isSelected ? selectedAccent : colors.accentSecondary,
+        ),
+        const SizedBox(width: 9),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                displayName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.uiLabel(
+                  colors.textPrimary,
+                  size: 12.5,
+                  weight: isSelected ? FontWeight.w600 : FontWeight.w400,
+                ),
+              ),
+              Text(
+                fullPath,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.mono(colors.textMuted, size: 10),
+              ),
+            ],
+          ),
+        ),
+        if (isSelected)
+          Padding(
+            padding: const EdgeInsets.only(left: 8),
+            child: Icon(PolyglotIcons.check, size: 14, color: selectedAccent),
+          ),
+      ],
+    ),
+  );
+
+  static bool _samePath(String a, String? b) {
+    if (b == null || b.isEmpty) return false;
+    final na = p.normalize(a);
+    final nb = p.normalize(b);
+    return Platform.isWindows ? na.toLowerCase() == nb.toLowerCase() : na == nb;
   }
 }

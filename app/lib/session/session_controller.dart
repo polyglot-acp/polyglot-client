@@ -47,6 +47,35 @@ typedef LiveCapabilitiesCallback = void Function({
   List<AvailableCommand>? commands,
 });
 
+/// Remote RPC callbacks attached to a mirrored [SessionController] backed by
+/// `HubRelayService` so remote sessions reuse the exact native `TranscriptView`,
+/// `ApprovalBar`, and `ComposerBar`.
+final class RemoteSessionDelegate {
+  const RemoteSessionDelegate({
+    required this.nodeId,
+    required this.remoteSessionId,
+    required this.onSendPrompt,
+    required this.onCancelTurn,
+    required this.onRespondToPermission,
+    required this.onSetConfigOption,
+    this.onReconnect,
+  });
+
+  final String nodeId;
+  final String remoteSessionId;
+  final Future<void> Function(String text, {String dispatchMode}) onSendPrompt;
+  final VoidCallback onCancelTurn;
+  final void Function(PermissionOutcome outcome) onRespondToPermission;
+  final Future<bool> Function({
+    String? configId,
+    String? value,
+    String? modelId,
+    String? modeId,
+  })
+  onSetConfigOption;
+  final VoidCallback? onReconnect;
+}
+
 /// Controls a single Polyglot conversation session, supporting:
 /// - Cold SQLite restoration at 0% idle CPU
 /// - 3-tier uniform restart resume (`Cold SQLite → session/resume·load → Handoff`)
@@ -84,6 +113,7 @@ final class SessionController extends ChangeNotifier {
     String? parentSessionId,
     DateTime Function()? clock,
   }) : _profile = profile,
+       _remoteDelegate = null,
        _preferredModeId = preferredModeId,
        _processRunner = processRunner ?? IoProcessRunner(),
        _clock = clock ?? DateTime.now,
@@ -127,7 +157,8 @@ final class SessionController extends ChangeNotifier {
     this.shellAssistant,
     ProcessRunner? processRunner,
     DateTime Function()? clock,
-  }) : _preferredModelId = snapshot.currentModelId,
+  }) : _remoteDelegate = null,
+       _preferredModelId = snapshot.currentModelId,
        _preferredThoughtLevel = snapshot.thoughtLevelConfigOption?.currentValue,
        _preferredModeId = snapshot.currentModeId,
        _processRunner = processRunner ?? IoProcessRunner(),
@@ -147,7 +178,62 @@ final class SessionController extends ChangeNotifier {
     }
   }
 
+  /// Constructs a remote-mirrored session controller backed by [remoteDelegate]
+  /// (Relay Hub Protocol v1) without launching any local ACP process or
+  /// persisting to the local SQLite database.
+  SessionController.remote({
+    required SessionSnapshot snapshot,
+    required this._profile,
+    required this._eventBus,
+    required this._remoteDelegate,
+    DateTime Function()? clock,
+  }) : _preferredModelId = snapshot.currentModelId,
+       _preferredThoughtLevel = snapshot.thoughtLevelConfigOption?.currentValue,
+       _preferredModeId = snapshot.currentModeId,
+       autoCancelPermissions = false,
+       onPermissionRequested = null,
+       onLiveCapabilities = null,
+       database = null,
+       planMcpServer = null,
+       browserMcpServer = null,
+       shouldAttachBrowserMcp = null,
+       extraBrowserMcpConfigs = null,
+       computerUseMcpServer = null,
+       shouldAttachComputerUseMcp = null,
+       localApiServer = null,
+       shouldAttachLocalApiMcp = null,
+       shouldPersistQueue = null,
+       defaultSkillsRegistry = null,
+       shellAssistant = null,
+       _connectAgent = _unsupportedRemoteConnect,
+       _processRunner = IoProcessRunner(),
+       _clock = clock ?? DateTime.now,
+       _state = snapshot;
+
+  static Future<AgentConnection> _unsupportedRemoteConnect({
+    required AgentProfile profile,
+    required String workingDirectory,
+    String? executableOverride,
+    PermissionRequestHandler? onPermissionRequest,
+  }) => Future<AgentConnection>.error(
+    StateError('Remote mirror controller does not spawn local agents.'),
+  );
+
+  /// Whether this controller mirrors a session hosted on a remote Relay Node.
+  bool get isRemoteMirror => _remoteDelegate != null;
+
+  /// Updates the mirrored remote snapshot in place (never writes local SQLite).
+  void applyRemoteState(SessionSnapshot snapshot, {AgentProfile? profile}) {
+    if (_disposed || _remoteDelegate == null) return;
+    if (profile != null) {
+      _profile = profile;
+    }
+    _state = snapshot;
+    notifyListeners();
+  }
+
   AgentProfile _profile;
+  final RemoteSessionDelegate? _remoteDelegate;
   String? _executableOverride;
   String? _preferredModelId;
   String? _preferredThoughtLevel;
@@ -484,6 +570,11 @@ final class SessionController extends ChangeNotifier {
   /// 3. Fresh `session/new` + SQLite handoff context fallback if prior turns exist
   Future<void> connect({bool manualRetry = false}) async {
     if (_disposed) return;
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      remote.onReconnect?.call();
+      return;
+    }
     ensureEntriesLoaded();
     if (manualRetry) {
       _consecutiveAutoReconnects = 0;
@@ -1271,10 +1362,21 @@ final class SessionController extends ChangeNotifier {
     String? sourceSessionId,
     String? sourceSessionTitle,
     List<String> delegationChain = const [],
+    String? senderDeviceName,
   }) async {
     final effectiveSkills = skillsRegistry ?? defaultSkillsRegistry;
     final trimmed = text.trim();
     if ((trimmed.isEmpty && attachments.isEmpty) || _disposed) return;
+
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      if (trimmed.isEmpty) return;
+      await remote.onSendPrompt(
+        trimmed,
+        dispatchMode: isSteered ? 'steer' : 'normal',
+      );
+      return;
+    }
 
     ensureEntriesLoaded();
 
@@ -1479,6 +1581,9 @@ final class SessionController extends ChangeNotifier {
         sourceSessionId: effectiveSourceId,
         sourceSessionTitle: effectiveSourceTitle,
         delegationDepth: effectiveDelegationDepth,
+        senderDeviceName: senderDeviceName?.trim().isNotEmpty == true
+            ? senderDeviceName!.trim()
+            : null,
       ),
     );
     _persistNow();
@@ -1646,6 +1751,14 @@ final class SessionController extends ChangeNotifier {
     final trimmed = text.trim();
     if (trimmed.isEmpty && attachments.isEmpty) return null;
 
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      if (trimmed.isNotEmpty) {
+        unawaited(remote.onSendPrompt(trimmed, dispatchMode: 'queue'));
+      }
+      return null;
+    }
+
     final item = QueuedPromptItem(
       id: _nextQueueId(),
       text: trimmed,
@@ -1796,7 +1909,7 @@ final class SessionController extends ChangeNotifier {
     Duration timeout = const Duration(seconds: 60),
   }) async {
     final command = rawCommand.trim();
-    if (command.isEmpty || _disposed) return null;
+    if (command.isEmpty || _disposed || isRemoteMirror) return null;
 
     ensureEntriesLoaded();
     final startedAt = _clock();
@@ -2045,9 +2158,16 @@ final class SessionController extends ChangeNotifier {
     List<ComposerAttachment> attachments = const [],
     SkillsRegistry? skillsRegistry,
     Duration cancelSettleTimeout = const Duration(seconds: 4),
+    String? senderDeviceName,
   }) async {
     final trimmed = text.trim();
     if ((trimmed.isEmpty && attachments.isEmpty) || _disposed) return;
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      if (trimmed.isEmpty) return;
+      await remote.onSendPrompt(trimmed, dispatchMode: 'steer');
+      return;
+    }
     final effectiveSkills = skillsRegistry ?? defaultSkillsRegistry;
 
     if (!_state.isBusy) {
@@ -2055,6 +2175,7 @@ final class SessionController extends ChangeNotifier {
         trimmed,
         attachments: attachments,
         skillsRegistry: effectiveSkills,
+        senderDeviceName: senderDeviceName,
       );
       return;
     }
@@ -2094,6 +2215,9 @@ final class SessionController extends ChangeNotifier {
                 entryId: _nextEntryId(),
                 now: _clock(),
                 attachments: attSummaries,
+                senderDeviceName: senderDeviceName?.trim().isNotEmpty == true
+                    ? senderDeviceName!.trim()
+                    : null,
               ),
             );
             _persistNow();
@@ -2609,6 +2733,11 @@ final class SessionController extends ChangeNotifier {
 
   /// Cancels the currently running turn via `session/cancel`.
   void cancelTurn() {
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      remote.onCancelTurn();
+      return;
+    }
     _activeTurnStartedAt = null;
     final wasAutonomousRunning =
         !_promptRpcInFlight &&
@@ -2656,6 +2785,10 @@ final class SessionController extends ChangeNotifier {
     String value, {
     AgentCapabilityProfile? cachedCapabilities,
   }) async {
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      return remote.onSetConfigOption(configId: configId, value: value);
+    }
     // Allow updating cached local selection immediately even when cold/disconnected
     // so the next connect() applies the user's chosen option automatically.
     final conn = _connection;
@@ -2801,6 +2934,15 @@ final class SessionController extends ChangeNotifier {
     String modelId, {
     AgentCapabilityProfile? cachedCapabilities,
   }) async {
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      await remote.onSetConfigOption(
+        configId: _state.modelConfigOption?.id ?? 'model',
+        value: modelId,
+        modelId: modelId,
+      );
+      return;
+    }
     _preferredModelId = modelId;
     final modelOption = _state.modelConfigOption;
     if (_promptRpcInFlight || _state.isBusy) {
@@ -2885,6 +3027,14 @@ final class SessionController extends ChangeNotifier {
   /// When called mid-turn while the agent is busy, updates local UI state
   /// immediately and queues the RPC to apply automatically before the next turn.
   Future<void> selectThoughtLevel(String level) async {
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      await remote.onSetConfigOption(
+        configId: _state.thoughtLevelConfigOption?.id ?? 'thought_level',
+        value: level,
+      );
+      return;
+    }
     _preferredThoughtLevel = level;
     final thoughtOption = _state.thoughtLevelConfigOption;
     if (thoughtOption == null || _disposed) return;
@@ -2990,6 +3140,15 @@ final class SessionController extends ChangeNotifier {
   /// very next permission decision, while the underlying ACP mode RPC is sent
   /// immediately (with automatic turn-end fallback if the server is busy).
   Future<void> selectMode(String modeId) async {
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      await remote.onSetConfigOption(
+        configId: _state.modeConfigOption?.id ?? 'mode',
+        value: modeId,
+        modeId: modeId,
+      );
+      return;
+    }
     _preferredModeId = modeId;
     final isMidTurn = _promptRpcInFlight || _state.isBusy;
 
@@ -3217,6 +3376,11 @@ final class SessionController extends ChangeNotifier {
 
   /// Resolves an active `session/request_permission` prompt.
   void respondToPermission(PermissionOutcome outcome) {
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      remote.onRespondToPermission(outcome);
+      return;
+    }
     final completer = _permissionCompleter;
     if (completer == null || completer.isCompleted) return;
     _permissionCompleter = null;

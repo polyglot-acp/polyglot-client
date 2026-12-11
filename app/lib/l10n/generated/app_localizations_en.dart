@@ -4213,11 +4213,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get relayNodesEyebrow => 'PEER DEVICES';
 
   @override
-  String get relayNodesTitle => 'Online Nodes & Remote Sessions';
+  String get relayNodesTitle => 'Connected Peer Devices';
 
   @override
   String get relayNodesDesc =>
-      'Subscribe to a remote session to stream live deltas, send prompts, or resolve approvals.';
+      'Online devices connected to your Relay Hub. Create and manage remote sessions directly in the main workspace.';
 
   @override
   String get relayRefreshNodesButton => 'Refresh';
@@ -4282,5 +4282,94 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String relayRemoteOriginTooltip(String nodeName) {
     return 'Remote node: $nodeName';
+  }
+
+  @override
+  String get composerLocalDevice => 'This device';
+
+  @override
+  String get composerTargetDeviceTooltip =>
+      'Choose target device (this device or a remote node)';
+
+  @override
+  String composerRemoteUplinkPill(String nodeName) {
+    return '$nodeName';
+  }
+
+  @override
+  String get composerRemoteUplinkSubtitle => 'Creating remote session';
+
+  @override
+  String get composerExitRemoteTooltip => 'Return to this device';
+
+  @override
+  String composerHintRemoteHero(String nodeName) {
+    return 'Send a prompt to $nodeName to start a remote session…';
+  }
+
+  @override
+  String get composerSearchWorkspaceHint =>
+      'Search devices, projects, or folders…';
+
+  @override
+  String get composerRemoteProjectsHeading => 'REMOTE PROJECTS';
+
+  @override
+  String get composerNoMatchingWorkspaces => 'No matching projects or folders';
+
+  @override
+  String get composerRemoteNoProjects =>
+      'No shared projects on this device yet';
+
+  @override
+  String composerMoreDevicesPill(int count) {
+    return '+$count more';
+  }
+
+  @override
+  String composerAllDevicesButton(int count) {
+    return 'All devices ($count)';
+  }
+
+  @override
+  String get composerMatchingDevicesHeading => 'DEVICES';
+
+  @override
+  String get remoteNodesDialogTitle => 'Remote Devices';
+
+  @override
+  String remoteNodesDialogSubtitle(int onlineCount, int totalCount) {
+    return '$onlineCount online · $totalCount total';
+  }
+
+  @override
+  String remoteNodesDialogMatching(int matchCount, int totalCount) {
+    return '$matchCount of $totalCount devices';
+  }
+
+  @override
+  String get remoteNodesSearchHint => 'Search devices, platforms, or projects…';
+
+  @override
+  String get remoteNodesNoMatches => 'No matching remote devices';
+
+  @override
+  String remoteNodesProjectsCount(int count) {
+    return '$count projects';
+  }
+
+  @override
+  String remoteNodesSessionsCount(int count) {
+    return '$count sessions';
+  }
+
+  @override
+  String sidebarAllRemoteNodesCount(int count) {
+    return 'View all $count devices…';
+  }
+
+  @override
+  String sidebarMoreRemoteProjectsCount(int count) {
+    return '+$count more remote projects…';
   }
 }

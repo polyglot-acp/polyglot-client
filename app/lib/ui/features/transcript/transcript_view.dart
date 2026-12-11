@@ -81,6 +81,7 @@ final class TranscriptView extends StatefulWidget {
     this.shellAssistant,
     this.inputHistory,
     this.onOpenSession,
+    this.hostDeviceName,
   });
 
   final SessionController controller;
@@ -121,6 +122,11 @@ final class TranscriptView extends StatefulWidget {
   final ShellAssistantService? shellAssistant;
   final ComposerHistoryService? inputHistory;
   final ValueChanged<String>? onOpenSession;
+
+  /// Friendly name of the host device owning this session (local desktop name
+  /// or remote peer Node name), used to label per-prompt device origins only
+  /// when multiple devices have participated in the thread.
+  final String? hostDeviceName;
 
   @override
   State<TranscriptView> createState() => _TranscriptViewState();
@@ -986,15 +992,18 @@ final class _TranscriptViewState extends State<TranscriptView> {
                         availableSessions: widget.availableSessions,
                         existingSessionIds: widget.existingSessionIds,
                         attachmentInbox: _effectiveAttachmentInbox,
-                        shellAssistant: widget.shellAssistant,
+                        shellAssistant: widget.controller.isRemoteMirror
+                            ? null
+                            : widget.shellAssistant,
                         inputHistory: widget.inputHistory,
-                        onRunShellCommand: (cmd, {required sharedWithAgent}) =>
-                            unawaited(
-                              widget.controller.runLocalShellCommand(
-                                cmd,
-                                sharedWithAgent: sharedWithAgent,
+                        onRunShellCommand: widget.controller.isRemoteMirror
+                            ? null
+                            : (cmd, {required sharedWithAgent}) => unawaited(
+                                widget.controller.runLocalShellCommand(
+                                  cmd,
+                                  sharedWithAgent: sharedWithAgent,
+                                ),
                               ),
-                            ),
                         onUniversalCommand: widget.onUniversalCommand,
                         droppedFilesStream: widget.droppedFilesStream,
                         activeGoal: state.activeGoal,
@@ -1109,6 +1118,32 @@ final class _TranscriptViewState extends State<TranscriptView> {
     );
   }
 
+  String? _resolvePromptDeviceOrigin(
+    List<TranscriptEntry> entries,
+    UserPromptEntry prompt,
+  ) {
+    final hostName = widget.hostDeviceName?.trim() ?? '';
+    final distinct = <String>{};
+    var hasExplicitForeignSender = false;
+    for (final entry in entries) {
+      if (entry is! UserPromptEntry) continue;
+      final raw = entry.senderDeviceName?.trim() ?? '';
+      final effective = raw.isNotEmpty ? raw : hostName;
+      if (effective.isNotEmpty) {
+        distinct.add(effective);
+      }
+      if (raw.isNotEmpty && hostName.isNotEmpty && raw != hostName) {
+        hasExplicitForeignSender = true;
+      }
+    }
+    if (distinct.length <= 1 && !hasExplicitForeignSender) {
+      return null;
+    }
+    final promptDevice = prompt.senderDeviceName?.trim() ?? '';
+    if (promptDevice.isNotEmpty) return promptDevice;
+    return hostName.isNotEmpty ? hostName : null;
+  }
+
   Widget _buildEntry(
     SessionSnapshot state,
     List<TranscriptEntry> entries,
@@ -1122,6 +1157,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       entry: prompt,
       workspacePath: workspacePath,
       currentSessionId: state.id,
+      deviceOriginLabel: _resolvePromptDeviceOrigin(entries, prompt),
       showImageThumbnails: widget.showImageThumbnails,
       onOpenFileLink: widget.onOpenFileLink,
       onOpenImageLightbox: widget.onOpenImageLightbox,
@@ -1920,6 +1956,7 @@ final class _UserPromptCard extends StatefulWidget {
     required this.entry,
     required this.workspacePath,
     this.currentSessionId,
+    this.deviceOriginLabel,
     this.showImageThumbnails = true,
     this.onOpenFileLink,
     this.onOpenImageLightbox,
@@ -1931,6 +1968,7 @@ final class _UserPromptCard extends StatefulWidget {
   final UserPromptEntry entry;
   final String workspacePath;
   final String? currentSessionId;
+  final String? deviceOriginLabel;
   final bool showImageThumbnails;
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
   final void Function(List<LightboxImageItem> items, {int initialIndex})?
@@ -2384,6 +2422,37 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                                     ],
                                   ),
                                 ),
+                                if (widget.deviceOriginLabel != null &&
+                                    widget.deviceOriginLabel!.isNotEmpty)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: colors.bgSubtle,
+                                      borderRadius: BorderRadius.circular(5),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.devices_outlined,
+                                          size: 10.5,
+                                          color: colors.textMuted,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          widget.deviceOriginLabel!,
+                                          style: PolyglotTypography.monoBadge(
+                                            colors.textSecondary,
+                                            size: 10,
+                                            weight: FontWeight.w500,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                                 if (entry.isCrossSessionDispatched)
                                   _buildFromSessionBadge(context, colors, l10n),
                                 if (entry.isSteered)

@@ -58,7 +58,6 @@ import '../features/settings/agent_auth_dialog.dart';
 import '../features/settings/custom_agent_dialog.dart';
 import '../features/settings/settings_dialog.dart';
 import '../features/settings/shortcuts_settings_tab.dart';
-import '../features/transcript/remote_session_view.dart';
 import '../features/transcript/transcript_export_dialog.dart';
 import '../features/transcript/transcript_view.dart';
 import '../features/transcript/web_chip_interactive_card.dart';
@@ -123,6 +122,8 @@ final class _AppShellState extends State<AppShell> {
   final TextEditingController _composerController =
       MarkdownTextEditingController();
   ({String nodeId, String sessionId})? _activeRemoteSession;
+  String? _draftRemoteNodeId;
+  String? _draftRemoteWorkspacePath;
   final FocusNode _emptyComposerFocusNode = FocusNode(
     debugLabel: 'composer-empty',
   );
@@ -2296,6 +2297,34 @@ final class _AppShellState extends State<AppShell> {
     String text,
     List<ComposerAttachment> attachments,
   ) async {
+    final targetRemoteNodeId = _draftRemoteNodeId;
+    final relay = widget.hubRelayService;
+    if (targetRemoteNodeId != null && relay != null && relay.isConnected) {
+      final remoteWs = _draftRemoteWorkspacePath;
+      final trimmed = text.trim();
+      final created = await relay.createRemoteSession(
+        nodeId: targetRemoteNodeId,
+        workspacePath: remoteWs != null && remoteWs.isNotEmpty
+            ? remoteWs
+            : null,
+        agentId: _effectiveDraftAgentId,
+      );
+      if (!mounted) return;
+      setState(() {
+        _draftRemoteNodeId = null;
+        _draftRemoteWorkspacePath = null;
+      });
+      _selectRemoteSession(targetRemoteNodeId, created.id);
+      if (trimmed.isNotEmpty) {
+        relay.sendRemotePrompt(
+          nodeId: targetRemoteNodeId,
+          sessionId: created.id,
+          prompt: trimmed,
+        );
+      }
+      return;
+    }
+
     // Allow folderless general-chat sessions cleanly without forcing a folder picker.
     final ws = widget.workspaceService.activeWorkspacePath ?? '';
 
@@ -2329,6 +2358,7 @@ final class _AppShellState extends State<AppShell> {
     String command, {
     required bool sharedWithAgent,
   }) async {
+    if (_draftRemoteNodeId != null) return;
     final ws = widget.workspaceService.activeWorkspacePath ?? '';
     final adapter =
         widget.agentRegistry.adapterById(_effectiveDraftAgentId) ??
@@ -2651,6 +2681,20 @@ final class _AppShellState extends State<AppShell> {
                         );
 
                         final activeRemote = _activeRemoteSession;
+                        final remoteController =
+                            activeRemote != null &&
+                                widget.hubRelayService != null &&
+                                widget.hubRelayService!.isConnected
+                            ? widget.hubRelayService!.mirrorControllerFor(
+                                activeRemote.nodeId,
+                                activeRemote.sessionId,
+                              )
+                            : null;
+                        final effectiveSession =
+                            remoteController ?? activeSession;
+                        final effectiveKey = remoteController != null
+                            ? 'remote::${activeRemote!.nodeId}::${activeRemote.sessionId}'
+                            : effectiveSession?.state.id;
                         final centerContent = AnimatedSwitcher(
                           duration: PolyglotMotion.normal(context),
                           switchInCurve: PolyglotMotion.easeOut,
@@ -2660,19 +2704,7 @@ final class _AppShellState extends State<AppShell> {
                                 fit: StackFit.expand,
                                 children: [...previousChildren, ?currentChild],
                               ),
-                          child:
-                              activeRemote != null &&
-                                  widget.hubRelayService != null &&
-                                  widget.hubRelayService!.isConnected
-                              ? RemoteSessionView(
-                                  key: ValueKey<String>(
-                                    'remote::${activeRemote.nodeId}::${activeRemote.sessionId}',
-                                  ),
-                                  hubRelayService: widget.hubRelayService!,
-                                  nodeId: activeRemote.nodeId,
-                                  sessionId: activeRemote.sessionId,
-                                )
-                              : activeSession == null
+                          child: effectiveSession == null
                               ? EmptyStateView(
                                   key: const ValueKey<String>('__empty__'),
                                   composerController: _composerController,
@@ -2686,7 +2718,44 @@ final class _AppShellState extends State<AppShell> {
                                       .workspaceService
                                       .activeWorkspacePath,
                                   recentWorkspaces: widget.workspaceService
-                                      .recentWorkspaces(limit: 3),
+                                      .recentWorkspaces(limit: 20),
+                                  remoteNodes:
+                                      widget.hubRelayService != null &&
+                                          widget.hubRelayService!.isConnected
+                                      ? widget.hubRelayService!.remoteNodes
+                                      : const [],
+                                  selectedRemoteNodeId: _draftRemoteNodeId,
+                                  remoteWorkspacePath: _draftRemoteWorkspacePath,
+                                  onSelectRemoteTarget: (
+                                    nodeId, {
+                                    workspacePath,
+                                  }) {
+                                    if (nodeId == null) {
+                                      setState(() {
+                                        _draftRemoteNodeId = null;
+                                        _draftRemoteWorkspacePath = null;
+                                      });
+                                      if (workspacePath != null) {
+                                        unawaited(
+                                          _selectWorkspace(workspacePath),
+                                        );
+                                      }
+                                    } else {
+                                      setState(() {
+                                        if (_draftRemoteNodeId != nodeId &&
+                                            workspacePath == null) {
+                                          _draftRemoteWorkspacePath = null;
+                                        }
+                                        _draftRemoteNodeId = nodeId;
+                                        if (workspacePath != null) {
+                                          _draftRemoteWorkspacePath =
+                                              workspacePath.isEmpty
+                                              ? null
+                                              : workspacePath;
+                                        }
+                                      });
+                                    }
+                                  },
                                   onSelectWorkspace: (path) =>
                                       unawaited(_selectWorkspace(path)),
                                   onSelectModel: (id) =>
@@ -2756,11 +2825,11 @@ final class _AppShellState extends State<AppShell> {
                                       ),
                                 )
                               : TranscriptView(
-                                  key: ValueKey<String>(activeSession.state.id),
-                                  controller: activeSession,
+                                  key: ValueKey<String>(effectiveKey!),
+                                  controller: effectiveSession,
                                   composerController: _composerController,
                                   composerFocusNode: _focusNodeForSession(
-                                    activeSession.state.id,
+                                    effectiveKey,
                                   ),
                                   recentWorkspaces: widget.workspaceService
                                       .recentWorkspaces(limit: 3),
@@ -2769,7 +2838,7 @@ final class _AppShellState extends State<AppShell> {
                                   onOpenLog: _openLogPanel,
                                   onOpenDiffInReview: _openDiffInReview,
                                   onRetryConnect: () => unawaited(
-                                    activeSession.connect(manualRetry: true),
+                                    effectiveSession.connect(manualRetry: true),
                                   ),
                                   onCopyDiagnostics: _copyRedactedDiagnostics,
                                   isSearchOpen: _transcriptSearchOpen,
@@ -2778,34 +2847,68 @@ final class _AppShellState extends State<AppShell> {
                                   searchRequestEpoch: _transcriptSearchEpoch,
                                   onCloseSearch: _closeInThreadSearch,
                                   onSelectModel: (id) =>
-                                      _selectSessionModel(activeSession, id),
-                                  onSwitchProviderModel: (agentId, modelId) =>
-                                      _switchSessionProviderModel(
-                                        activeSession,
-                                        agentId,
-                                        modelId,
-                                      ),
+                                      effectiveSession.isRemoteMirror
+                                      ? unawaited(
+                                          effectiveSession.selectModel(id),
+                                        )
+                                      : _selectSessionModel(
+                                          effectiveSession,
+                                          id,
+                                        ),
+                                  onSwitchProviderModel:
+                                      effectiveSession.isRemoteMirror
+                                      ? null
+                                      : (agentId, modelId) =>
+                                            _switchSessionProviderModel(
+                                              effectiveSession,
+                                              agentId,
+                                              modelId,
+                                            ),
                                   onAddCustomAgent: () =>
                                       unawaited(_openAddCustomAgent()),
                                   onSelectThoughtLevel: (level) =>
-                                      _selectSessionThoughtLevel(
-                                        activeSession,
-                                        level,
-                                      ),
-                                  onToggleFastMode: (enabled) => unawaited(
-                                    activeSession.setFastMode(enabled),
-                                  ),
-                                  onSelectMode: (modeId) =>
-                                      _selectSessionMode(activeSession, modeId),
-                                  onToggleCollaborationPlan: (enabled) =>
-                                      unawaited(
-                                        activeSession.setCollaborationPlanMode(
-                                          enabled,
+                                      effectiveSession.isRemoteMirror
+                                      ? unawaited(
+                                          effectiveSession.selectThoughtLevel(
+                                            level,
+                                          ),
+                                        )
+                                      : _selectSessionThoughtLevel(
+                                          effectiveSession,
+                                          level,
                                         ),
-                                      ),
-                                  onAuthenticateAgent: () => unawaited(
-                                    _openAuthenticateForSession(activeSession),
-                                  ),
+                                  onToggleFastMode:
+                                      effectiveSession.isRemoteMirror
+                                      ? null
+                                      : (enabled) => unawaited(
+                                          effectiveSession.setFastMode(enabled),
+                                        ),
+                                  onSelectMode: (modeId) =>
+                                      effectiveSession.isRemoteMirror
+                                      ? unawaited(
+                                          effectiveSession.selectMode(modeId),
+                                        )
+                                      : _selectSessionMode(
+                                          effectiveSession,
+                                          modeId,
+                                        ),
+                                  onToggleCollaborationPlan:
+                                      effectiveSession.isRemoteMirror
+                                      ? null
+                                      : (enabled) => unawaited(
+                                          effectiveSession
+                                              .setCollaborationPlanMode(
+                                                enabled,
+                                              ),
+                                        ),
+                                  onAuthenticateAgent:
+                                      effectiveSession.isRemoteMirror
+                                      ? null
+                                      : () => unawaited(
+                                          _openAuthenticateForSession(
+                                            effectiveSession,
+                                          ),
+                                        ),
                                   onOpenUsage: () =>
                                       _openContextTab(ContextPanelTab.usage),
                                   onOpenFileLink: _openFileLink,
@@ -2820,7 +2923,7 @@ final class _AppShellState extends State<AppShell> {
                                   availableSessions:
                                       _buildAvailableSessionReferences(
                                         excludeSessionId:
-                                            activeSession.state.id,
+                                            effectiveSession.state.id,
                                       ),
                                   existingSessionIds: {
                                     for (final s
@@ -2828,15 +2931,26 @@ final class _AppShellState extends State<AppShell> {
                                       s.state.id,
                                   },
                                   attachmentInbox: _composerAttachmentInbox,
-                                  onOpenSession: (id) =>
-                                      widget.sessionManager.selectSession(id),
+                                  onOpenSession: (id) {
+                                    _clearActiveRemoteSession();
+                                    widget.sessionManager.selectSession(id);
+                                  },
+                                  hostDeviceName: remoteController != null
+                                      ? (widget.hubRelayService
+                                                ?.nodeById(activeRemote!.nodeId)
+                                                ?.name ??
+                                            activeRemote!.nodeId)
+                                      : widget.hubRelayService?.localDeviceName,
                                   droppedFilesStream: _dropBridge.droppedPaths,
-                                  onUniversalCommand: (actionId, args) =>
-                                      _handleUniversalSlashCommand(
-                                        actionId,
-                                        args,
-                                        activeSession,
-                                      ),
+                                  onUniversalCommand:
+                                      effectiveSession.isRemoteMirror
+                                      ? null
+                                      : (actionId, args) =>
+                                            _handleUniversalSlashCommand(
+                                              actionId,
+                                              args,
+                                              effectiveSession,
+                                            ),
                                 ),
                         );
 

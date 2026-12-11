@@ -174,6 +174,7 @@ final class UserPromptEntry extends TranscriptEntry {
     this.sourceSessionId,
     this.sourceSessionTitle,
     this.delegationDepth,
+    this.senderDeviceName,
   });
 
   final String text;
@@ -192,6 +193,9 @@ final class UserPromptEntry extends TranscriptEntry {
 
   /// 1-based delegation hop count for cross-session dispatches.
   final int? delegationDepth;
+
+  /// Originating device display name when submitted across Relay Hub devices.
+  final String? senderDeviceName;
 
   /// Whether this turn was dispatched from another session or local control API.
   bool get isCrossSessionDispatched =>

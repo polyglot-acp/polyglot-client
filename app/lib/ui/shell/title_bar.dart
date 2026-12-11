@@ -283,9 +283,12 @@ final class PolyglotTitleBar extends StatelessWidget {
             ],
             if (showRemote) ...[
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 6,
+                  vertical: 1.5,
+                ),
                 decoration: BoxDecoration(
-                  color: colors.accentPrimary.withValues(alpha: 0.12),
+                  color: colors.bgElevated,
                   borderRadius: BorderRadius.circular(5),
                 ),
                 child: Row(
@@ -293,8 +296,8 @@ final class PolyglotTitleBar extends StatelessWidget {
                   children: [
                     Icon(
                       Icons.hub_outlined,
-                      size: 11,
-                      color: colors.accentPrimary,
+                      size: 10.5,
+                      color: colors.textMuted,
                     ),
                     const SizedBox(width: 4),
                     Text(
@@ -302,8 +305,9 @@ final class PolyglotTitleBar extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: PolyglotTypography.monoBadge(
-                        colors.accentPrimary,
+                        colors.textSecondary,
                         size: 10,
+                        weight: FontWeight.w500,
                       ),
                     ),
                   ],

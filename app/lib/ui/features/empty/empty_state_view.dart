@@ -5,6 +5,7 @@ import '../../../agents/agent_adapter.dart';
 import '../../../agents/agent_detector.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
+import '../../../infra/hub_protocol.dart';
 import '../../../l10n/l10n.dart';
 import '../../../services/composer_history_service.dart';
 import '../../../services/shell_assistant_service.dart';
@@ -16,6 +17,7 @@ import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
 import '../../design/provider_icon.dart';
+import '../../shell/remote_nodes_dialog.dart';
 import '../composer/composer_bar.dart';
 import '../composer/composer_overlays.dart';
 
@@ -51,6 +53,10 @@ final class EmptyStateView extends StatelessWidget {
     this.onRunShellCommand,
     this.shellAssistant,
     this.inputHistory,
+    this.remoteNodes = const <HubNodeInfo>[],
+    this.selectedRemoteNodeId,
+    this.remoteWorkspacePath,
+    this.onSelectRemoteTarget,
   });
 
   final TextEditingController composerController;
@@ -82,6 +88,20 @@ final class EmptyStateView extends StatelessWidget {
   onRunShellCommand;
   final ShellAssistantService? shellAssistant;
   final ComposerHistoryService? inputHistory;
+  final List<HubNodeInfo> remoteNodes;
+  final String? selectedRemoteNodeId;
+  final String? remoteWorkspacePath;
+  final void Function(String? nodeId, {String? workspacePath})?
+  onSelectRemoteTarget;
+
+  HubNodeInfo? get _activeRemoteNode {
+    final id = selectedRemoteNodeId;
+    if (id == null || id.isEmpty) return null;
+    for (final node in remoteNodes) {
+      if (node.nodeId == id) return node;
+    }
+    return null;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -134,6 +154,15 @@ final class EmptyStateView extends StatelessWidget {
               ]
             : const <ModeInfo>[];
 
+        final activeRemote = _activeRemoteNode;
+        final isRemoteMode = activeRemote != null;
+        final uplinkAccent = context.isDark
+            ? const Color(0xFF38BDF8)
+            : const Color(0xFF0284C7);
+        final effectiveWorkspacePath = isRemoteMode
+            ? remoteWorkspacePath
+            : workspacePath;
+
         return Column(
           children: [
             Expanded(
@@ -158,7 +187,9 @@ final class EmptyStateView extends StatelessWidget {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 SupernovaCompassMark(
-                                  accentColor: colors.accentPrimary,
+                                  accentColor: isRemoteMode
+                                      ? uplinkAccent
+                                      : colors.accentPrimary,
                                   goldColor: colors.accentSecondary,
                                   size: 36,
                                 ),
@@ -175,7 +206,9 @@ final class EmptyStateView extends StatelessWidget {
                                       TextSpan(
                                         text: l10n.heroTitleAccent,
                                         style: PolyglotTypography.displayHero(
-                                          colors.accentPrimary,
+                                          isRemoteMode
+                                              ? uplinkAccent
+                                              : colors.accentPrimary,
                                           style: isZh
                                               ? FontStyle.normal
                                               : FontStyle.italic,
@@ -191,7 +224,19 @@ final class EmptyStateView extends StatelessWidget {
                                   ),
                                   textAlign: TextAlign.center,
                                 ),
-                                const SizedBox(height: 28),
+                                if (remoteNodes.isNotEmpty &&
+                                    onSelectRemoteTarget != null) ...[
+                                  const SizedBox(height: 18),
+                                  _HeroTargetDeviceStrip(
+                                    remoteNodes: remoteNodes,
+                                    selectedRemoteNodeId: selectedRemoteNodeId,
+                                    uplinkAccent: uplinkAccent,
+                                    onSelectNode: (nodeId) =>
+                                        onSelectRemoteTarget!(nodeId),
+                                  ),
+                                  const SizedBox(height: 14),
+                                ] else
+                                  const SizedBox(height: 28),
                                 ComposerBar(
                                   controller: composerController,
                                   focusNode: composerFocusNode,
@@ -202,9 +247,12 @@ final class EmptyStateView extends StatelessWidget {
                                   agentRegistry: agentRegistry,
                                   isAgentReady: detection?.isReady ?? true,
                                   isBusy: false,
-                                  workspacePath: workspacePath,
+                                  workspacePath: effectiveWorkspacePath,
                                   recentWorkspaces: recentWorkspaces,
                                   onSelectWorkspace: onSelectWorkspace,
+                                  remoteNodes: remoteNodes,
+                                  selectedRemoteNodeId: selectedRemoteNodeId,
+                                  onSelectRemoteTarget: onSelectRemoteTarget,
                                   modelLabel: modelOpt?.currentLabel,
                                   modelConfigOption: modelOpt,
                                   onSelectModel: onSelectModel,
@@ -221,17 +269,26 @@ final class EmptyStateView extends StatelessWidget {
                                       : modeOpt?.currentValue,
                                   availableModes: availableModes,
                                   onSelectMode: onSelectMode,
-                                  availableCommands:
-                                      cached?.commands ??
-                                      const <AvailableCommand>[],
-                                  hubSkills: hubSkills,
+                                  availableCommands: isRemoteMode
+                                      ? const <AvailableCommand>[]
+                                      : (cached?.commands ??
+                                            const <AvailableCommand>[]),
+                                  hubSkills: isRemoteMode
+                                      ? const <PolyglotSkill>[]
+                                      : hubSkills,
                                   availableSessions: availableSessions,
                                   existingSessionIds: existingSessionIds,
                                   attachmentInbox: attachmentInbox,
-                                  onRunShellCommand: onRunShellCommand,
-                                  shellAssistant: shellAssistant,
+                                  onRunShellCommand: isRemoteMode
+                                      ? null
+                                      : onRunShellCommand,
+                                  shellAssistant: isRemoteMode
+                                      ? null
+                                      : shellAssistant,
                                   inputHistory: inputHistory,
-                                  onUniversalCommand: onUniversalCommand,
+                                  onUniversalCommand: isRemoteMode
+                                      ? null
+                                      : onUniversalCommand,
                                   droppedFilesStream: droppedFilesStream,
                                   onSubmit: onSubmitPrompt,
                                   onStop: () {},
@@ -255,6 +312,204 @@ final class EmptyStateView extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+/// Quiet, zero-bloat target device switcher displayed above the Hero Composer
+/// only when at least one remote Relay Node is online.
+///
+/// Displays at most [kMaxInlineRemoteNodes] remote pills directly (always
+/// keeping the currently selected remote node visible) and collapses any
+/// overflow into a `+N more` pill opening the searchable [RemoteNodesDialog].
+final class _HeroTargetDeviceStrip extends StatelessWidget {
+  const _HeroTargetDeviceStrip({
+    required this.remoteNodes,
+    required this.selectedRemoteNodeId,
+    required this.uplinkAccent,
+    required this.onSelectNode,
+  });
+
+  static const int kMaxInlineRemoteNodes = 3;
+
+  final List<HubNodeInfo> remoteNodes;
+  final String? selectedRemoteNodeId;
+  final Color uplinkAccent;
+  final ValueChanged<String?> onSelectNode;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final l10n = context.l10n;
+    final isDark = context.isDark;
+    final sorted = sortRemoteNodesForDisplay(
+      remoteNodes,
+      selectedNodeId: selectedRemoteNodeId,
+    );
+    final visibleNodes = sorted
+        .take(kMaxInlineRemoteNodes)
+        .toList(growable: false);
+    final hiddenCount = sorted.length - visibleNodes.length;
+
+    return Tooltip(
+      message: l10n.composerTargetDeviceTooltip,
+      waitDuration: const Duration(milliseconds: 500),
+      child: Container(
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(
+          color: colors.bgSubtle.withValues(alpha: isDark ? 0.85 : 0.9),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: selectedRemoteNodeId != null
+                ? uplinkAccent.withValues(alpha: 0.34)
+                : colors.borderSubtle.withValues(alpha: 0.65),
+          ),
+        ),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _TargetDevicePill(
+                label: l10n.composerLocalDevice,
+                icon: Icons.laptop_mac_rounded,
+                selected: selectedRemoteNodeId == null,
+                accent: colors.textPrimary,
+                activeBg: colors.bgElevated,
+                onTap: () => onSelectNode(null),
+              ),
+              for (final node in visibleNodes) ...[
+                const SizedBox(width: 2),
+                _TargetDevicePill(
+                  label: node.name,
+                  icon: Icons.satellite_alt_rounded,
+                  selected: selectedRemoteNodeId == node.nodeId,
+                  accent: uplinkAccent,
+                  activeBg: uplinkAccent.withValues(
+                    alpha: isDark ? 0.16 : 0.11,
+                  ),
+                  showLiveDot: node.online,
+                  onTap: () => onSelectNode(node.nodeId),
+                ),
+              ],
+              if (hiddenCount > 0) ...[
+                const SizedBox(width: 2),
+                _TargetDevicePill(
+                  key: const ValueKey<String>('hero-more-devices-pill'),
+                  label: l10n.composerMoreDevicesPill(hiddenCount),
+                  icon: Icons.keyboard_arrow_down_rounded,
+                  selected: false,
+                  accent: uplinkAccent,
+                  activeBg: uplinkAccent.withValues(
+                    alpha: isDark ? 0.16 : 0.11,
+                  ),
+                  onTap: () async {
+                    final picked = await RemoteNodesDialog.show(
+                      context,
+                      remoteNodes: sorted,
+                      selectedNodeId: selectedRemoteNodeId,
+                      includeLocalDevice: true,
+                    );
+                    if (picked != null) {
+                      onSelectNode(picked.nodeId);
+                    }
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _TargetDevicePill extends StatefulWidget {
+  const _TargetDevicePill({
+    super.key,
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.accent,
+    required this.activeBg,
+    required this.onTap,
+    this.showLiveDot = false,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final Color accent;
+  final Color activeBg;
+  final VoidCallback onTap;
+  final bool showLiveDot;
+
+  @override
+  State<_TargetDevicePill> createState() => _TargetDevicePillState();
+}
+
+final class _TargetDevicePillState extends State<_TargetDevicePill> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: PolyglotMotion.fast(context),
+          curve: PolyglotMotion.easeOut,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+          decoration: BoxDecoration(
+            color: widget.selected
+                ? widget.activeBg
+                : (_hovered
+                      ? colors.bgHover.withValues(alpha: 0.65)
+                      : colors.bgHover.withValues(alpha: 0.0)),
+            borderRadius: BorderRadius.circular(7),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                widget.icon,
+                size: 12,
+                color: widget.selected ? widget.accent : colors.textMuted,
+              ),
+              const SizedBox(width: 5.5),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 140),
+                child: Text(
+                  widget.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    widget.selected ? widget.accent : colors.textSecondary,
+                    size: 11.5,
+                    weight: widget.selected ? FontWeight.w600 : FontWeight.w500,
+                  ),
+                ),
+              ),
+              if (widget.showLiveDot) ...[
+                const SizedBox(width: 5),
+                Container(
+                  width: 5,
+                  height: 5,
+                  decoration: BoxDecoration(
+                    color: widget.selected ? widget.accent : colors.statusOk,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

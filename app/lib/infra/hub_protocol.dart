@@ -652,6 +652,7 @@ final class HubRemoteTranscriptEntry {
     this.output,
     this.toolCallId,
     this.diffFiles = const <String>[],
+    this.senderDeviceName,
   });
 
   factory HubRemoteTranscriptEntry.fromJson(Map<String, Object?> json) =>
@@ -670,6 +671,7 @@ final class HubRemoteTranscriptEntry {
         output: _asNullableString(json['output']),
         toolCallId: _asNullableString(json['toolCallId']),
         diffFiles: _asStringList(json['diffFiles']),
+        senderDeviceName: _asNullableString(json['senderDeviceName']),
       );
 
   final String id;
@@ -686,6 +688,7 @@ final class HubRemoteTranscriptEntry {
   final String? output;
   final String? toolCallId;
   final List<String> diffFiles;
+  final String? senderDeviceName;
 
   HubRemoteTranscriptEntry copyWith({
     String? text,
@@ -708,6 +711,7 @@ final class HubRemoteTranscriptEntry {
     output: output ?? this.output,
     toolCallId: toolCallId,
     diffFiles: diffFiles,
+    senderDeviceName: senderDeviceName,
   );
 }
 

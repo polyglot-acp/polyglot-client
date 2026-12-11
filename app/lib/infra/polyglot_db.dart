@@ -1356,6 +1356,7 @@ ON CONFLICT(agent_id) DO UPDATE SET
           :final sourceSessionId,
           :final sourceSessionTitle,
           :final delegationDepth,
+          :final senderDeviceName,
         ) =>
           _SerializedEntry(
             kind: 'user',
@@ -1371,6 +1372,7 @@ ON CONFLICT(agent_id) DO UPDATE SET
               'sourceSessionId': ?sourceSessionId,
               'sourceSessionTitle': ?sourceSessionTitle,
               'delegationDepth': ?delegationDepth,
+              'senderDeviceName': ?senderDeviceName,
             },
           ),
         ThoughtEntry(
@@ -1526,6 +1528,7 @@ ON CONFLICT(agent_id) DO UPDATE SET
         delegationDepth: payload['delegationDepth'] is num
             ? (payload['delegationDepth']! as num).toInt()
             : null,
+        senderDeviceName: payload['senderDeviceName'] as String?,
       ),
       'thought' => ThoughtEntry(
         id: id,
