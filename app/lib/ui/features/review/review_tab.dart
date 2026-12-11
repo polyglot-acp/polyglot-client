@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../../infra/desktop_window.dart';
+import '../../../infra/file_preview_loader.dart';
 import '../../../services/app_settings.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/file_icon_theme.dart';
@@ -36,6 +37,10 @@ final class ReviewTab extends StatefulWidget {
     this.onOpenFileLink,
     this.onOpenImageLightbox,
     this.settings,
+    this.remoteFileReader,
+    this.remoteFileWriter,
+    this.remoteNodeId,
+    this.remoteNodeName,
   });
 
   final List<SessionDiffEntry> diffs;
@@ -49,6 +54,10 @@ final class ReviewTab extends StatefulWidget {
   final void Function(String pathOrUrl, {Uint8List? bytes, String? displayName})?
   onOpenImageLightbox;
   final AppSettings? settings;
+  final RemoteFilePreviewReader? remoteFileReader;
+  final RemoteFilePreviewWriter? remoteFileWriter;
+  final String? remoteNodeId;
+  final String? remoteNodeName;
 
   @override
   State<ReviewTab> createState() => _ReviewTabState();
@@ -72,14 +81,24 @@ final class _ReviewTabState extends State<ReviewTab> {
   bool _showFindBar = false;
   String _findQuery = '';
 
-  String _tabKey(String rawPath, {String? workspacePath}) {
+  String _tabKey(
+    String rawPath, {
+    String? workspacePath,
+    String? remoteNodeId,
+  }) {
     final trimmed = rawPath.trim();
     if (PolyglotImageCodec.isDataUri(trimmed) ||
         PolyglotImageCodec.isRemoteUrl(trimmed)) {
       return trimmed;
     }
     final ws = workspacePath ?? widget.workspacePath;
+    final effectiveNodeId = remoteNodeId ?? widget.remoteNodeId;
     final resolved = DesktopWindow.resolveLocalPath(trimmed, workspacePath: ws);
+    if (effectiveNodeId != null && effectiveNodeId.isNotEmpty) {
+      final isWin = DesktopWindow.isWindowsStylePath(resolved);
+      final normalized = isWin ? resolved.toLowerCase() : resolved;
+      return 'remote::$effectiveNodeId::$normalized';
+    }
     return canonicalFileKey(resolved);
   }
 
@@ -183,9 +202,19 @@ final class _ReviewTabState extends State<ReviewTab> {
   }
 
   String _upsertPreviewTab(FilePreviewRequest req) {
-    final key = _tabKey(req.path, workspacePath: req.workspacePath);
+    final key = _tabKey(
+      req.path,
+      workspacePath: req.workspacePath,
+      remoteNodeId: req.remoteNodeId,
+    );
     final existingIdx = _openedPreviewTabs.indexWhere(
-      (item) => _tabKey(item.path, workspacePath: item.workspacePath) == key,
+      (item) =>
+          _tabKey(
+            item.path,
+            workspacePath: item.workspacePath,
+            remoteNodeId: item.remoteNodeId,
+          ) ==
+          key,
     );
     if (existingIdx >= 0) {
       _openedPreviewTabs[existingIdx] = req;
@@ -243,7 +272,11 @@ final class _ReviewTabState extends State<ReviewTab> {
     final purePreviewEntries = <({String key, FilePreviewRequest preview})>[];
     final seenPreviewKeys = <String>{};
     for (final req in _openedPreviewTabs) {
-      final key = _tabKey(req.path, workspacePath: req.workspacePath);
+      final key = _tabKey(
+        req.path,
+        workspacePath: req.workspacePath,
+        remoteNodeId: req.remoteNodeId,
+      );
       if (key.isEmpty || !seenPreviewKeys.add(key)) continue;
       previewByKey[key] = req;
       if (!diffKeys.contains(key) && !_closedTabKeys.contains(key)) {
@@ -302,8 +335,13 @@ final class _ReviewTabState extends State<ReviewTab> {
       final ws = preview?.workspacePath ?? widget.workspacePath;
       final wantDiffMode = _diffModeByKey[tab.key] ?? true;
       final rawPath = preview?.path ?? diff.path;
+      final effectiveRemoteNodeId =
+          preview?.remoteNodeId ?? widget.remoteNodeId;
+      final isRemote =
+          effectiveRemoteNodeId != null && effectiveRemoteNodeId.isNotEmpty;
       final resolvedPath =
-          PolyglotImageCodec.isDataUri(rawPath) ||
+          isRemote ||
+              PolyglotImageCodec.isDataUri(rawPath) ||
               PolyglotImageCodec.isRemoteUrl(rawPath)
           ? rawPath
           : DesktopWindow.resolveLocalPath(rawPath, workspacePath: ws);
@@ -322,6 +360,8 @@ final class _ReviewTabState extends State<ReviewTab> {
         diffOldText: diff.oldText,
         inlineBytes: preview?.inlineBytes,
         mimeType: preview?.mimeType,
+        remoteNodeId: effectiveRemoteNodeId,
+        remoteNodeName: preview?.remoteNodeName ?? widget.remoteNodeName,
         isPendingReview: diff.isPending,
         addedLines: diff.addedLines,
         removedLines: diff.removedLines,
@@ -347,7 +387,13 @@ final class _ReviewTabState extends State<ReviewTab> {
       );
     }
     _openedPreviewTabs.removeWhere(
-      (req) => _tabKey(req.path, workspacePath: req.workspacePath) == tab.key,
+      (req) =>
+          _tabKey(
+            req.path,
+            workspacePath: req.workspacePath,
+            remoteNodeId: req.remoteNodeId,
+          ) ==
+          tab.key,
     );
   }
 
@@ -776,6 +822,8 @@ final class _ReviewTabState extends State<ReviewTab> {
               ? FilePreviewPane(
                   request: activeRequest,
                   settings: widget.settings,
+                  remoteFileReader: widget.remoteFileReader,
+                  remoteFileWriter: widget.remoteFileWriter,
                   externalRefreshToken: widget.externalRefreshToken,
                   onOpenFileLink: (target) {
                     if (widget.onOpenFileLink != null) {
@@ -787,6 +835,11 @@ final class _ReviewTabState extends State<ReviewTab> {
                           workspacePath: widget.workspacePath,
                           startLine: target.startLine,
                           endLine: target.endLine,
+                          remoteNodeId:
+                              activeRequest.remoteNodeId ?? widget.remoteNodeId,
+                          remoteNodeName:
+                              activeRequest.remoteNodeName ??
+                              widget.remoteNodeName,
                         ),
                       );
                     }

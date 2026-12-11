@@ -58,7 +58,10 @@ final class RemoteSessionDelegate {
     required this.onCancelTurn,
     required this.onRespondToPermission,
     required this.onSetConfigOption,
+    this.onRunShellCommand,
     this.onReconnect,
+    this.getLocalNodeId,
+    this.getLocalDeviceName,
   });
 
   final String nodeId;
@@ -73,7 +76,11 @@ final class RemoteSessionDelegate {
     String? modeId,
   })
   onSetConfigOption;
+  final Future<void> Function(String command, {required bool sharedWithAgent})?
+  onRunShellCommand;
   final VoidCallback? onReconnect;
+  final String? Function()? getLocalNodeId;
+  final String? Function()? getLocalDeviceName;
 }
 
 /// Controls a single Polyglot conversation session, supporting:
@@ -1370,9 +1377,16 @@ final class SessionController extends ChangeNotifier {
 
     final remote = _remoteDelegate;
     if (remote != null) {
-      if (trimmed.isEmpty) return;
-      await remote.onSendPrompt(
+      final wirePrompt = AgentAdapter.formatRemoteContextAttachments(
         trimmed,
+        attachments,
+        targetNodeId: remote.nodeId,
+        localNodeId: remote.getLocalNodeId?.call(),
+        localDeviceName: remote.getLocalDeviceName?.call(),
+      );
+      if (wirePrompt.trim().isEmpty) return;
+      await remote.onSendPrompt(
+        wirePrompt,
         dispatchMode: isSteered ? 'steer' : 'normal',
       );
       return;
@@ -1909,7 +1923,15 @@ final class SessionController extends ChangeNotifier {
     Duration timeout = const Duration(seconds: 60),
   }) async {
     final command = rawCommand.trim();
-    if (command.isEmpty || _disposed || isRemoteMirror) return null;
+    if (command.isEmpty || _disposed) return null;
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      await remote.onRunShellCommand?.call(
+        command,
+        sharedWithAgent: sharedWithAgent,
+      );
+      return null;
+    }
 
     ensureEntriesLoaded();
     final startedAt = _clock();

@@ -474,38 +474,15 @@ abstract class AgentAdapter {
             ),
           );
         case ComposerAttachmentKind.session:
-          final sessionId = att.sourceSessionId;
-          if (sessionId == null || sessionId.trim().isEmpty) continue;
-          final attrs = <String>[
-            'id="${_escapeXmlAttr(sessionId)}"',
-            'title="${_escapeXmlAttr(att.displayName)}"',
-            if (att.projectName != null && att.projectName!.isNotEmpty)
-              'project="${_escapeXmlAttr(att.projectName!)}"',
-            if (att.workspacePath != null && att.workspacePath!.isNotEmpty)
-              'workspace="${_escapeXmlAttr(att.workspacePath!)}"',
-          ];
-          contextNotes.add(
-            '<polyglot_referenced_session ${attrs.join(' ')}>\n'
-            'Use polyglot_read_session or polyglot_read_session_diffs (MCP server polyglot_app) with id="$sessionId" to inspect its transcript, plan, or diffs on demand.\n'
-            '</polyglot_referenced_session>',
+          final note = _formatSessionReferenceBlock(
+            att,
+            effectiveNodeId: att.sourceNodeId,
+            effectiveNodeName: att.sourceNodeName,
           );
+          if (note != null) contextNotes.add(note);
         case ComposerAttachmentKind.quote:
-          final quoted = att.quotedText;
-          if (quoted == null || quoted.trim().isEmpty) continue;
-          final attrs = <String>[
-            if (att.sourceSessionId != null && att.sourceSessionId!.isNotEmpty)
-              'session_id="${_escapeXmlAttr(att.sourceSessionId!)}"',
-            if (att.sourceEntryId != null && att.sourceEntryId!.isNotEmpty)
-              'entry_id="${_escapeXmlAttr(att.sourceEntryId!)}"',
-            if (att.turnIndex != null && att.turnIndex! > 0)
-              'turn="${att.turnIndex}"',
-            if (att.agentId != null && att.agentId!.isNotEmpty)
-              'agent="${_escapeXmlAttr(att.agentId!)}"',
-          ];
-          final openTag = attrs.isEmpty
-              ? '<polyglot_quote>'
-              : '<polyglot_quote ${attrs.join(' ')}>';
-          contextNotes.add('$openTag\n${quoted.trim()}\n</polyglot_quote>');
+          final note = _formatQuoteBlock(att);
+          if (note != null) contextNotes.add(note);
       }
     }
 
@@ -514,6 +491,129 @@ abstract class AgentAdapter {
         : '${contextNotes.join('\n\n')}\n\n$text';
     blocks.insert(0, TextContent(finalText));
     return List<ContentBlock>.unmodifiable(blocks);
+  }
+
+  /// Formats composer session and quote attachments into inline XML context
+  /// blocks tailored to a remote Relay node's perspective.
+  ///
+  /// - References to sessions residing on [targetNodeId] omit `nodeId` so the
+  ///   remote agent reads them directly from its local Polyglot MCP server.
+  /// - References to sessions residing on this desktop (`sourceNodeId == null`)
+  ///   stamp [localNodeId] so the remote agent reads them back across the Hub
+  ///   via `polyglot_read_session(id, nodeId)` / `polyglot_read_session_diffs`.
+  /// - References to sessions on a third peer node preserve that peer's
+  ///   `sourceNodeId`.
+  static String formatRemoteContextAttachments(
+    String text,
+    List<ComposerAttachment> attachments, {
+    required String targetNodeId,
+    String? localNodeId,
+    String? localDeviceName,
+  }) {
+    final trimmed = text.trim();
+    if (attachments.isEmpty) return trimmed;
+    final contextNotes = <String>[];
+    final normalizedTarget = targetNodeId.trim();
+    final normalizedLocal = localNodeId?.trim();
+    final normalizedLocalName = localDeviceName?.trim();
+
+    for (final att in attachments) {
+      switch (att.kind) {
+        case ComposerAttachmentKind.session:
+          final rawNodeId = att.sourceNodeId?.trim();
+          String? effectiveNodeId;
+          String? effectiveNodeName;
+          var missingLocalNodeId = false;
+          if (rawNodeId == null || rawNodeId.isEmpty) {
+            if (normalizedLocal != null &&
+                normalizedLocal.isNotEmpty &&
+                normalizedLocal != normalizedTarget) {
+              effectiveNodeId = normalizedLocal;
+              effectiveNodeName = normalizedLocalName;
+            } else if (normalizedLocal == null || normalizedLocal.isEmpty) {
+              missingLocalNodeId = true;
+              effectiveNodeName = normalizedLocalName;
+            }
+          } else if (rawNodeId != normalizedTarget) {
+            effectiveNodeId = rawNodeId;
+            effectiveNodeName = att.sourceNodeName;
+          }
+          final note = _formatSessionReferenceBlock(
+            att,
+            effectiveNodeId: effectiveNodeId,
+            effectiveNodeName: effectiveNodeName,
+            missingRemoteNodeIdHint: missingLocalNodeId,
+          );
+          if (note != null) contextNotes.add(note);
+        case ComposerAttachmentKind.quote:
+          final note = _formatQuoteBlock(att);
+          if (note != null) contextNotes.add(note);
+        case ComposerAttachmentKind.file:
+        case ComposerAttachmentKind.folder:
+        case ComposerAttachmentKind.image:
+          // Local filesystem paths/bytes cannot be read by a remote machine
+          // directly unless explicitly uploaded; skip silently here.
+          continue;
+      }
+    }
+
+    if (contextNotes.isEmpty) return trimmed;
+    final body = trimmed.isNotEmpty
+        ? trimmed
+        : 'Inspect attached context (${contextNotes.length})';
+    return '${contextNotes.join('\n\n')}\n\n$body';
+  }
+
+  static String? _formatSessionReferenceBlock(
+    ComposerAttachment att, {
+    String? effectiveNodeId,
+    String? effectiveNodeName,
+    bool missingRemoteNodeIdHint = false,
+  }) {
+    final sessionId = att.sourceSessionId?.trim();
+    if (sessionId == null || sessionId.isEmpty) return null;
+    final nodeId = effectiveNodeId?.trim();
+    final nodeName = effectiveNodeName?.trim();
+    final hasRemoteNode = nodeId != null && nodeId.isNotEmpty;
+    final attrs = <String>[
+      'id="${_escapeXmlAttr(sessionId)}"',
+      'title="${_escapeXmlAttr(att.displayName)}"',
+      if (hasRemoteNode) 'nodeId="${_escapeXmlAttr(nodeId)}"',
+      if ((hasRemoteNode || missingRemoteNodeIdHint) &&
+          nodeName != null &&
+          nodeName.isNotEmpty)
+        'nodeName="${_escapeXmlAttr(nodeName)}"',
+      if (att.projectName != null && att.projectName!.isNotEmpty)
+        'project="${_escapeXmlAttr(att.projectName!)}"',
+      if (att.workspacePath != null && att.workspacePath!.isNotEmpty)
+        'workspace="${_escapeXmlAttr(att.workspacePath!)}"',
+    ];
+    final hint = hasRemoteNode
+        ? 'Use polyglot_read_session or polyglot_read_session_diffs (MCP server polyglot_app) with id="$sessionId" and nodeId="$nodeId" to inspect this remote session\'s transcript, plan, or diffs on demand.'
+        : missingRemoteNodeIdHint
+        ? 'Call polyglot_list_nodes (MCP server polyglot_app) to locate the originating node for id="$sessionId", then pass its nodeId to polyglot_read_session or polyglot_read_session_diffs.'
+        : 'Use polyglot_read_session or polyglot_read_session_diffs (MCP server polyglot_app) with id="$sessionId" to inspect its transcript, plan, or diffs on demand.';
+    return '<polyglot_referenced_session ${attrs.join(' ')}>\n'
+        '$hint\n'
+        '</polyglot_referenced_session>';
+  }
+
+  static String? _formatQuoteBlock(ComposerAttachment att) {
+    final quoted = att.quotedText;
+    if (quoted == null || quoted.trim().isEmpty) return null;
+    final attrs = <String>[
+      if (att.sourceSessionId != null && att.sourceSessionId!.isNotEmpty)
+        'session_id="${_escapeXmlAttr(att.sourceSessionId!)}"',
+      if (att.sourceEntryId != null && att.sourceEntryId!.isNotEmpty)
+        'entry_id="${_escapeXmlAttr(att.sourceEntryId!)}"',
+      if (att.turnIndex != null && att.turnIndex! > 0) 'turn="${att.turnIndex}"',
+      if (att.agentId != null && att.agentId!.isNotEmpty)
+        'agent="${_escapeXmlAttr(att.agentId!)}"',
+    ];
+    final openTag = attrs.isEmpty
+        ? '<polyglot_quote>'
+        : '<polyglot_quote ${attrs.join(' ')}>';
+    return '$openTag\n${quoted.trim()}\n</polyglot_quote>';
   }
 
   static String _escapeXmlAttr(String raw) => raw

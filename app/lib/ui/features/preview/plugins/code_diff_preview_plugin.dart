@@ -63,7 +63,9 @@ final class CodeDiffPreviewPlugin extends FilePreviewPlugin {
   @override
   Widget buildView(BuildContext context, PreviewPluginContext pluginContext) =>
       _CodeDiffPreviewView(
-        key: ValueKey<String>('code-diff:${pluginContext.request.path}'),
+        key: ValueKey<String>(
+          'code-diff:${pluginContext.request.remoteNodeId ?? 'local'}:${pluginContext.request.path}',
+        ),
         pluginContext: pluginContext,
       );
 }
@@ -417,11 +419,16 @@ final class _CodeDiffPreviewViewState extends State<_CodeDiffPreviewView> {
       final diskText = _hadCrLf
           ? _normalizeLf(normalizedText).replaceAll('\n', '\r\n')
           : normalizedText;
-      await FilePreviewLoader.saveText(
-        widget.pluginContext.request.path,
-        diskText,
-        workspacePath: widget.pluginContext.request.workspacePath,
-      );
+      final remoteSave = widget.pluginContext.onRemoteSave;
+      if (remoteSave != null) {
+        await remoteSave(diskText);
+      } else {
+        await FilePreviewLoader.saveText(
+          widget.pluginContext.request.path,
+          diskText,
+          workspacePath: widget.pluginContext.request.workspacePath,
+        );
+      }
       if (!mounted) return;
       final shouldExitDiff =
           _diffMode && widget.pluginContext.payload.diffBaselineText == null;

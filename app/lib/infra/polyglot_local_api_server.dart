@@ -141,6 +141,21 @@ abstract interface class PolyglotLocalApiDelegate {
   });
 }
 
+/// Callback forwarding a Polyglot MCP tool call (`polyglot_*`) to a connected
+/// remote peer node over the Relay Hub when `nodeId` is specified.
+typedef RemoteMcpToolForwarder =
+    Future<LocalApiResponse> Function({
+      required String nodeId,
+      required String toolName,
+      required Map<String, Object?> args,
+      String? callerSessionId,
+      List<String> delegationChain,
+    });
+
+/// Callback returning online remote peer nodes and local node identity for the
+/// `polyglot_list_nodes` MCP tool.
+typedef RemoteNodesSummaryProvider = Map<String, Object?> Function();
+
 /// Unified local loopback control server (`127.0.0.1:0`) exposing:
 /// 1. Authenticated HTTP+JSON REST endpoints (`/v1/health`, `/v1/projects`,
 ///    `/v1/projects/{id}/worktrees`, `/v1/sessions`, plus legacy `/v1/folders`
@@ -174,6 +189,22 @@ final class PolyglotLocalApiServer {
   Future<void>? _starting;
   bool _closed = false;
   bool _wroteDiscoveryFile = false;
+  RemoteMcpToolForwarder? _remoteMcpForwarder;
+  RemoteNodesSummaryProvider? _remoteNodesProvider;
+  String Function()? _localNodeIdProvider;
+
+  /// Attaches optional cross-device Relay Hub callbacks so agents can discover
+  /// online peer nodes via `polyglot_list_nodes` and target any remote desktop
+  /// by passing `nodeId` to any `polyglot_*` MCP tool.
+  void attachRemoteMcpBridge({
+    required RemoteMcpToolForwarder onForwardRemoteMcpTool,
+    required RemoteNodesSummaryProvider onListRemoteNodes,
+    required String Function() getLocalNodeId,
+  }) {
+    _remoteMcpForwarder = onForwardRemoteMcpTool;
+    _remoteNodesProvider = onListRemoteNodes;
+    _localNodeIdProvider = getLocalNodeId;
+  }
 
   bool get isRunning => _server != null && !_closed;
   int? get port => _server?.port;
@@ -1005,7 +1036,7 @@ final class PolyglotLocalApiServer {
         return <String, Object?>{
           'jsonrpc': '2.0',
           'id': id,
-          'result': <String, Object?>{'tools': _mcpToolDefinitions},
+          'result': <String, Object?>{'tools': _buildMcpToolDefinitions()},
         };
 
       case 'tools/call':
@@ -1036,6 +1067,100 @@ final class PolyglotLocalApiServer {
   Future<Map<String, Object?>> _handleMcpToolCall({
     required Object id,
     required String? toolName,
+    required Map<String, Object?> args,
+    String? callerSessionId,
+  }) async {
+    if (toolName == null || toolName.trim().isEmpty) {
+      return <String, Object?>{
+        'jsonrpc': '2.0',
+        'id': id,
+        'error': <String, Object?>{
+          'code': -32602,
+          'message': 'Unknown tool: $toolName',
+        },
+      };
+    }
+
+    final LocalApiResponse? resp;
+    if (toolName == 'polyglot_list_nodes') {
+      final summary =
+          _remoteNodesProvider?.call() ??
+          const <String, Object?>{
+            'ok': true,
+            'connected': false,
+            'nodes': <Object?>[],
+          };
+      resp = LocalApiResponse.ok(summary);
+    } else {
+      final rawTargetNodeId = args['nodeId'] is String
+          ? (args['nodeId']! as String).trim()
+          : '';
+      final localId = _localNodeIdProvider?.call().trim() ?? '';
+      if (rawTargetNodeId.isNotEmpty && rawTargetNodeId != localId) {
+        final forwarder = _remoteMcpForwarder;
+        if (forwarder == null) {
+          resp = LocalApiResponse.error(
+            HttpStatus.serviceUnavailable,
+            'Remote Relay Hub bridge is not configured on this Polyglot instance.',
+          );
+        } else {
+          final forwardedArgs = Map<String, Object?>.of(args)..remove('nodeId');
+          final rawChain = args['delegationChain'];
+          final chain = rawChain is List
+              ? rawChain.whereType<String>().toList(growable: false)
+              : const <String>[];
+          resp = await forwarder(
+            nodeId: rawTargetNodeId,
+            toolName: toolName,
+            args: forwardedArgs,
+            callerSessionId: callerSessionId,
+            delegationChain: chain,
+          );
+        }
+      } else {
+        resp = await executeLocalMcpTool(
+          delegate: delegate,
+          toolName: toolName,
+          args: args,
+          callerSessionId: callerSessionId,
+        );
+      }
+    }
+
+    if (resp == null) {
+      return <String, Object?>{
+        'jsonrpc': '2.0',
+        'id': id,
+        'error': <String, Object?>{
+          'code': -32602,
+          'message': 'Unknown tool: $toolName',
+        },
+      };
+    }
+
+    return <String, Object?>{
+      'jsonrpc': '2.0',
+      'id': id,
+      'result': <String, Object?>{
+        'isError': !resp.isSuccess,
+        'content': <Map<String, Object?>>[
+          <String, Object?>{
+            'type': 'text',
+            'text': jsonEncode(resp.body),
+          },
+        ],
+      },
+    };
+  }
+
+  /// Dispatches a local `polyglot_*` MCP tool invocation directly against
+  /// [delegate]. Shared between the local Streamable HTTP MCP server and
+  /// inbound cross-device `node.mcp.call` relay requests.
+  ///
+  /// Returns `null` when [toolName] is unknown.
+  static Future<LocalApiResponse?> executeLocalMcpTool({
+    required PolyglotLocalApiDelegate delegate,
+    required String toolName,
     required Map<String, Object?> args,
     String? callerSessionId,
   }) async {
@@ -1079,7 +1204,8 @@ final class PolyglotLocalApiServer {
             name: rawName is String ? rawName : null,
             clearName:
                 hasName &&
-                (rawName == null || (rawName is String && rawName.trim().isEmpty)),
+                (rawName == null ||
+                    (rawName is String && rawName.trim().isEmpty)),
             pinned: args['pinned'] is bool ? args['pinned']! as bool : null,
           );
         }
@@ -1249,7 +1375,8 @@ final class PolyglotLocalApiServer {
           final rawTimeout = args['timeoutSec'];
           // Prefer server-verified MCP session ID; only fall back to explicit
           // argument when invoked via the unscoped /mcp endpoint.
-          final effectiveCaller = callerSessionId ??
+          final effectiveCaller =
+              callerSessionId ??
               (args['fromSessionId'] is String &&
                       (args['fromSessionId']! as String).trim().isNotEmpty
                   ? (args['fromSessionId']! as String).trim()
@@ -1277,29 +1404,49 @@ final class PolyglotLocalApiServer {
           );
         }
       default:
-        return <String, Object?>{
-          'jsonrpc': '2.0',
-          'id': id,
-          'error': <String, Object?>{
-            'code': -32602,
-            'message': 'Unknown tool: $toolName',
-          },
-        };
+        return null;
     }
+    return resp;
+  }
 
-    return <String, Object?>{
-      'jsonrpc': '2.0',
-      'id': id,
-      'result': <String, Object?>{
-        'isError': !resp.isSuccess,
-        'content': <Map<String, Object?>>[
-          <String, Object?>{
-            'type': 'text',
-            'text': jsonEncode(resp.body),
-          },
-        ],
-      },
+  static List<Map<String, Object?>> _buildMcpToolDefinitions() {
+    const nodeIdSchema = <String, Object?>{
+      'type': 'string',
+      'description':
+          'Optional remote Polyglot node ID (from polyglot_list_nodes). Omit to run locally on this desktop; set to execute on the specified remote desktop over the Relay Hub.',
     };
+    final out = <Map<String, Object?>>[
+      const <String, Object?>{
+        'name': 'polyglot_list_nodes',
+        'description':
+            'List all online remote Polyglot desktop nodes connected to the Relay Hub along with their platform, projects, and sessions. Use the returned nodeId with any other polyglot_* tool to inspect sessions, read diffs, create projects/worktrees, or dispatch tasks across devices.',
+        'annotations': <String, Object?>{
+          'readOnlyHint': true,
+          'destructiveHint': false,
+          'idempotentHint': true,
+          'openWorldHint': false,
+        },
+        'inputSchema': <String, Object?>{
+          'type': 'object',
+          'properties': <String, Object?>{},
+        },
+      },
+    ];
+    for (final raw in _mcpToolDefinitions) {
+      final copy = Map<String, Object?>.of(raw);
+      final schema = Map<String, Object?>.of(
+        raw['inputSchema']! as Map<String, Object?>,
+      );
+      final props = Map<String, Object?>.of(
+        (schema['properties'] as Map<String, Object?>?) ??
+            const <String, Object?>{},
+      );
+      props['nodeId'] = nodeIdSchema;
+      schema['properties'] = props;
+      copy['inputSchema'] = schema;
+      out.add(copy);
+    }
+    return out;
   }
 
   static const List<Map<String, Object?>> _mcpToolDefinitions =

@@ -19,9 +19,16 @@ abstract final class HubMessageType {
   static const String nodeHeartbeat = 'node.heartbeat';
   static const String nodeInventory = 'node.inventory';
   static const String nodePresence = 'node.presence';
+  static const String nodeSkillsList = 'node.skills.list';
+  static const String nodeFileRead = 'node.file.read';
+  static const String nodeFileWrite = 'node.file.write';
+  static const String nodeMcpCall = 'node.mcp.call';
 
   static const String sessionCreate = 'session.create';
   static const String sessionConfigSet = 'session.config.set';
+  static const String sessionShell = 'session.shell';
+  static const String shellHighlight = 'shell.highlight';
+  static const String shellComplete = 'shell.complete';
   static const String sessionSubscribe = 'session.subscribe';
   static const String sessionUnsubscribe = 'session.unsubscribe';
   static const String sessionSnapshot = 'session.snapshot';
@@ -439,6 +446,8 @@ final class HubRemoteSession {
   final DateTime? updatedAt;
 
   HubRemoteSession copyWith({
+    String? title,
+    String? workspacePath,
     String? status,
     int? entryCount,
     bool? hasPendingPermission,
@@ -450,10 +459,10 @@ final class HubRemoteSession {
   }) => HubRemoteSession(
     id: id,
     nodeId: nodeId,
-    title: title,
+    title: title ?? this.title,
     agentId: agentId,
     status: status ?? this.status,
-    workspacePath: workspacePath,
+    workspacePath: workspacePath ?? this.workspacePath,
     projectId: projectId,
     worktreeBranch: worktreeBranch,
     hasWorkspace: hasWorkspace,
@@ -634,6 +643,179 @@ final class HubNodeInfo {
   );
 }
 
+/// Diff entry serialized inside a remote `tool_call` transcript item.
+@immutable
+final class HubRemoteDiff {
+  const HubRemoteDiff({
+    required this.path,
+    this.oldText,
+    required this.newText,
+  });
+
+  factory HubRemoteDiff.fromJson(Map<String, Object?> json) => HubRemoteDiff(
+    path: _asString(json['path']),
+    oldText: _asNullableString(json['oldText']),
+    newText: _asString(json['newText']),
+  );
+
+  final String path;
+  final String? oldText;
+  final String newText;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'path': path,
+    if (oldText != null) 'oldText': oldText,
+    'newText': newText,
+  };
+}
+
+/// Lightweight skill summary returned by `node.skills.list` (metadata only;
+/// skill bodies and assets stay on the remote node).
+@immutable
+final class HubRemoteSkillSummary {
+  const HubRemoteSkillSummary({
+    required this.slug,
+    required this.name,
+    required this.description,
+    required this.sourceId,
+    this.argumentHint,
+    this.requiredMcpHints = const <String>[],
+    this.tags = const <String>[],
+  });
+
+  factory HubRemoteSkillSummary.fromJson(Map<String, Object?> json) =>
+      HubRemoteSkillSummary(
+        slug: _asString(json['slug']),
+        name: _asString(json['name'], fallback: _asString(json['slug'])),
+        description: _asString(json['description']),
+        sourceId: _asString(json['source'], fallback: 'polyglot'),
+        argumentHint: _asNullableString(json['argumentHint']),
+        requiredMcpHints: _asStringList(json['requiredMcpHints']),
+        tags: _asStringList(json['tags']),
+      );
+
+  final String slug;
+  final String name;
+  final String description;
+  final String sourceId;
+  final String? argumentHint;
+  final List<String> requiredMcpHints;
+  final List<String> tags;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'slug': slug,
+    'name': name,
+    'description': description,
+    'source': sourceId,
+    if (argumentHint != null && argumentHint!.isNotEmpty)
+      'argumentHint': argumentHint,
+    if (requiredMcpHints.isNotEmpty) 'requiredMcpHints': requiredMcpHints,
+    if (tags.isNotEmpty) 'tags': tags,
+  };
+}
+
+/// Lightweight slash-command descriptor returned by `node.skills.list`.
+@immutable
+final class HubRemoteCommandSummary {
+  const HubRemoteCommandSummary({
+    required this.name,
+    required this.description,
+    this.inputHint,
+  });
+
+  factory HubRemoteCommandSummary.fromJson(Map<String, Object?> json) =>
+      HubRemoteCommandSummary(
+        name: _asString(json['name']),
+        description: _asString(json['description']),
+        inputHint: _asNullableString(json['inputHint']),
+      );
+
+  final String name;
+  final String description;
+  final String? inputHint;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'name': name,
+    'description': description,
+    if (inputHint != null && inputHint!.isNotEmpty) 'inputHint': inputHint,
+  };
+}
+
+/// File payload returned by `node.file.read` for remote Preview Plugin Hub
+/// rendering (Markdown, Code & Diff, Images, SVG, etc.).
+@immutable
+final class HubRemoteFileReadResult {
+  const HubRemoteFileReadResult({
+    required this.path,
+    required this.resolvedPath,
+    required this.exists,
+    required this.isBinary,
+    required this.mimeType,
+    this.byteSize,
+    this.truncated = false,
+    this.text,
+    this.base64Bytes,
+    this.diffBaselineText,
+    this.modifiedAtMs,
+    this.error,
+  });
+
+  factory HubRemoteFileReadResult.fromJson(Map<String, Object?> json) =>
+      HubRemoteFileReadResult(
+        path: _asString(json['path']),
+        resolvedPath: _asString(
+          json['resolvedPath'],
+          fallback: _asString(json['path']),
+        ),
+        exists: _asBool(json['exists'], fallback: true),
+        isBinary: _asBool(json['isBinary']),
+        mimeType: _asString(json['mimeType'], fallback: 'text/plain'),
+        byteSize: json['byteSize'] is num
+            ? (json['byteSize']! as num).toInt()
+            : null,
+        truncated: _asBool(json['truncated']),
+        text: json['text'] is String ? json['text']! as String : null,
+        base64Bytes: json['base64Bytes'] is String
+            ? json['base64Bytes']! as String
+            : null,
+        diffBaselineText: json['diffBaselineText'] is String
+            ? json['diffBaselineText']! as String
+            : null,
+        modifiedAtMs: json['modifiedAtMs'] is num
+            ? (json['modifiedAtMs']! as num).toInt()
+            : null,
+        error: _asNullableString(json['error']),
+      );
+
+  final String path;
+  final String resolvedPath;
+  final bool exists;
+  final bool isBinary;
+  final String mimeType;
+  final int? byteSize;
+  final bool truncated;
+  final String? text;
+  final String? base64Bytes;
+  final String? diffBaselineText;
+  final int? modifiedAtMs;
+  final String? error;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'path': path,
+    'resolvedPath': resolvedPath,
+    'exists': exists,
+    'isBinary': isBinary,
+    'mimeType': mimeType,
+    if (byteSize != null) 'byteSize': byteSize,
+    if (truncated) 'truncated': true,
+    if (text != null) 'text': text,
+    if (base64Bytes != null) 'base64Bytes': base64Bytes,
+    if (diffBaselineText != null) 'diffBaselineText': diffBaselineText,
+    if (modifiedAtMs != null) 'modifiedAtMs': modifiedAtMs,
+    if (error != null && error!.isNotEmpty) 'error': error,
+  };
+}
+
 /// Normalized transcript entry transferred over `session.snapshot` / `session.delta`.
 @immutable
 final class HubRemoteTranscriptEntry {
@@ -652,7 +834,16 @@ final class HubRemoteTranscriptEntry {
     this.output,
     this.toolCallId,
     this.diffFiles = const <String>[],
+    this.diffs = const <HubRemoteDiff>[],
     this.senderDeviceName,
+    this.workingDirectory,
+    this.stdout = '',
+    this.stderr = '',
+    this.exitCode,
+    this.isRunning = false,
+    this.sharedWithAgent = true,
+    this.contextDelivered = false,
+    this.durationMs,
   });
 
   factory HubRemoteTranscriptEntry.fromJson(Map<String, Object?> json) =>
@@ -671,7 +862,22 @@ final class HubRemoteTranscriptEntry {
         output: _asNullableString(json['output']),
         toolCallId: _asNullableString(json['toolCallId']),
         diffFiles: _asStringList(json['diffFiles']),
+        diffs: _asJsonMapList(
+          json['diffs'],
+        ).map(HubRemoteDiff.fromJson).toList(growable: false),
         senderDeviceName: _asNullableString(json['senderDeviceName']),
+        workingDirectory: _asNullableString(json['workingDirectory']),
+        stdout: _asString(json['stdout']),
+        stderr: _asString(json['stderr']),
+        exitCode: json['exitCode'] is num
+            ? (json['exitCode']! as num).toInt()
+            : null,
+        isRunning: _asBool(json['isRunning']),
+        sharedWithAgent: _asBool(json['sharedWithAgent'], fallback: true),
+        contextDelivered: _asBool(json['contextDelivered']),
+        durationMs: json['durationMs'] is num
+            ? (json['durationMs']! as num).toInt()
+            : null,
       );
 
   final String id;
@@ -688,7 +894,16 @@ final class HubRemoteTranscriptEntry {
   final String? output;
   final String? toolCallId;
   final List<String> diffFiles;
+  final List<HubRemoteDiff> diffs;
   final String? senderDeviceName;
+  final String? workingDirectory;
+  final String stdout;
+  final String stderr;
+  final int? exitCode;
+  final bool isRunning;
+  final bool sharedWithAgent;
+  final bool contextDelivered;
+  final int? durationMs;
 
   HubRemoteTranscriptEntry copyWith({
     String? text,
@@ -711,7 +926,16 @@ final class HubRemoteTranscriptEntry {
     output: output ?? this.output,
     toolCallId: toolCallId,
     diffFiles: diffFiles,
+    diffs: diffs,
     senderDeviceName: senderDeviceName,
+    workingDirectory: workingDirectory,
+    stdout: stdout,
+    stderr: stderr,
+    exitCode: exitCode,
+    isRunning: isRunning,
+    sharedWithAgent: sharedWithAgent,
+    contextDelivered: contextDelivered,
+    durationMs: durationMs,
   );
 }
 

@@ -34,6 +34,8 @@ final class FilePreviewPane extends StatefulWidget {
     required this.onOpenImageLightbox,
     this.settings,
     this.registry,
+    this.remoteFileReader,
+    this.remoteFileWriter,
     this.externalRefreshToken = 0,
   });
 
@@ -43,6 +45,8 @@ final class FilePreviewPane extends StatefulWidget {
   onOpenImageLightbox;
   final AppSettings? settings;
   final PreviewPluginRegistry? registry;
+  final RemoteFilePreviewReader? remoteFileReader;
+  final RemoteFilePreviewWriter? remoteFileWriter;
 
   /// Monotonically increasing token bumped by the host whenever an agent edits
   /// or deletes workspace files, prompting an incremental background disk check.
@@ -88,6 +92,7 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
   }
 
   static bool _isDiskBacked(FilePreviewRequest req) =>
+      !req.isRemoteNode &&
       req.inlineText == null &&
       req.inlineBytes == null &&
       !_isSyntheticOrRemotePath(req.path);
@@ -105,7 +110,8 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
     super.didUpdateWidget(oldWidget);
     final a = oldWidget.request;
     final b = widget.request;
-    final pathChanged = a?.path != b?.path;
+    final pathChanged =
+        a?.path != b?.path || a?.remoteNodeId != b?.remoteNodeId;
     final payloadInputChanged =
         pathChanged ||
         a?.inlineText != b?.inlineText ||
@@ -240,7 +246,35 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
     });
   }
 
-  Future<void> _loadCurrent({bool fromInit = false}) async {
+  Future<FilePreviewPayload> _loadRemotePayload(
+    FilePreviewRequest req, {
+    bool forceRefresh = false,
+  }) async {
+    final reader = widget.remoteFileReader;
+    final nodeId = req.remoteNodeId!;
+    if (reader == null) {
+      return FilePreviewPayload(
+        descriptor: FilePreviewDescriptor.fromPath(
+          req.path,
+          mimeTypeOverride: req.mimeType,
+        ),
+        error: 'Not connected to Relay Hub to preview remote file.',
+      );
+    }
+    return reader(
+      nodeId,
+      req.path,
+      workspacePath: req.workspacePath,
+      mimeTypeOverride: req.mimeType,
+      diffOldTextOverride: req.diffOldText,
+      forceRefresh: forceRefresh,
+    );
+  }
+
+  Future<void> _loadCurrent({
+    bool fromInit = false,
+    bool forceRefresh = false,
+  }) async {
     final req = widget.request;
     if (req == null) {
       if (fromInit) {
@@ -263,36 +297,45 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
       return;
     }
     final epoch = ++_loadEpoch;
+    final reqCacheKey = '${req.remoteNodeId ?? 'local'}::${req.path}';
     if (fromInit) {
       _loading = true;
-      if (_loadedPath != req.path) {
+      if (_loadedPath != reqCacheKey) {
         _payload = null;
         _loadedPath = null;
       }
     } else {
       setState(() {
         _loading = true;
-        if (_loadedPath != req.path) {
+        if (_loadedPath != reqCacheKey) {
           _payload = null;
           _loadedPath = null;
         }
       });
     }
-    final payload = await FilePreviewLoader.load(
-      req.path,
-      workspacePath: req.workspacePath,
-      inlineTextOverride: req.inlineText,
-      diffOldTextOverride: req.diffOldText,
-      inlineBytesOverride: req.inlineBytes,
-      mimeTypeOverride: req.mimeType,
-    );
+    final FilePreviewPayload payload;
+    if (req.isRemoteNode &&
+        req.inlineText == null &&
+        req.inlineBytes == null &&
+        !_isSyntheticOrRemotePath(req.path)) {
+      payload = await _loadRemotePayload(req, forceRefresh: forceRefresh);
+    } else {
+      payload = await FilePreviewLoader.load(
+        req.path,
+        workspacePath: req.workspacePath,
+        inlineTextOverride: req.inlineText,
+        diffOldTextOverride: req.diffOldText,
+        inlineBytesOverride: req.inlineBytes,
+        mimeTypeOverride: req.mimeType,
+      );
+    }
     if (!mounted || epoch != _loadEpoch) return;
     if (payload.text != null) {
       _lastKnownText = payload.text;
     }
     setState(() {
       _payload = payload;
-      _loadedPath = req.path;
+      _loadedPath = reqCacheKey;
       _loading = false;
       _hasExternalConflict = false;
       _externallyDeleted = false;
@@ -554,7 +597,8 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
       );
     }
 
-    if (_loading && (_payload == null || _loadedPath != req.path)) {
+    final reqCacheKey = '${req.remoteNodeId ?? 'local'}::${req.path}';
+    if (_loading && (_payload == null || _loadedPath != reqCacheKey)) {
       return Center(
         child: SizedBox(
           width: 18,
@@ -567,7 +611,7 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
       );
     }
 
-    final payload = _loadedPath == req.path ? _payload : null;
+    final payload = _loadedPath == reqCacheKey ? _payload : null;
     if (payload == null) return const SizedBox.shrink();
 
     final desc = payload.descriptor;
@@ -769,27 +813,60 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
                         color: _copied ? colors.statusOk : null,
                         onPressed: _copyContent,
                       ),
-                      const SizedBox(width: 6),
-                      if (compactActions)
+                      if (req.isRemoteNode) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 3.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.bgElevated,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: colors.borderSubtle.withValues(alpha: 0.7),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.satellite_alt_rounded,
+                                size: 11.5,
+                                color: colors.textSecondary,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                req.remoteNodeName?.isNotEmpty == true
+                                    ? req.remoteNodeName!
+                                    : req.remoteNodeId!,
+                                style: PolyglotTypography.monoBadge(
+                                  colors.textSecondary,
+                                  size: 10,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 4),
                         PolyglotIconButton(
-                          icon: PolyglotIcons.openInNew,
-                          tooltip: 'Open in $editorLabel',
+                          icon: PolyglotIcons.refresh,
+                          tooltip: 'Refresh remote file',
                           size: 13.5,
                           padding: const EdgeInsets.all(5.5),
                           onPressed: () => unawaited(
-                            DesktopWindow.openInExternalEditor(
-                              req.path,
-                              workspacePath: req.workspacePath,
-                              line: req.startLine,
-                              settings: widget.settings,
-                            ),
+                            _loadCurrent(forceRefresh: true),
                           ),
-                        )
-                      else
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(minHeight: 26),
-                          child: PolyglotChip(
-                            onTap: () => unawaited(
+                        ),
+                      ] else ...[
+                        const SizedBox(width: 6),
+                        if (compactActions)
+                          PolyglotIconButton(
+                            icon: PolyglotIcons.openInNew,
+                            tooltip: 'Open in $editorLabel',
+                            size: 13.5,
+                            padding: const EdgeInsets.all(5.5),
+                            onPressed: () => unawaited(
                               DesktopWindow.openInExternalEditor(
                                 req.path,
                                 workspacePath: req.workspacePath,
@@ -797,45 +874,59 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
                                 settings: widget.settings,
                               ),
                             ),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 9,
-                              vertical: 4.5,
-                            ),
-                            borderRadius: 6,
-                            backgroundColor: colors.bgHover,
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  PolyglotIcons.openInNew,
-                                  size: 12,
-                                  color: colors.textSecondary,
+                          )
+                        else
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 26),
+                            child: PolyglotChip(
+                              onTap: () => unawaited(
+                                DesktopWindow.openInExternalEditor(
+                                  req.path,
+                                  workspacePath: req.workspacePath,
+                                  line: req.startLine,
+                                  settings: widget.settings,
                                 ),
-                                const SizedBox(width: 5),
-                                Text(
-                                  editorLabel,
-                                  style: PolyglotTypography.uiLabel(
-                                    colors.textSecondary,
-                                    size: 11,
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 4.5,
+                              ),
+                              borderRadius: 6,
+                              backgroundColor: colors.bgHover,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    PolyglotIcons.openInNew,
+                                    size: 12,
+                                    color: colors.textSecondary,
                                   ),
-                                ),
-                              ],
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    editorLabel,
+                                    style: PolyglotTypography.uiLabel(
+                                      colors.textSecondary,
+                                      size: 11,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        const SizedBox(width: 6),
+                        PolyglotIconButton(
+                          icon: PolyglotIcons.folderOpen,
+                          tooltip: 'Reveal in folder',
+                          size: 13.5,
+                          padding: const EdgeInsets.all(5.5),
+                          onPressed: () => unawaited(
+                            DesktopWindow.revealInFileManager(
+                              req.path,
+                              workspacePath: req.workspacePath,
                             ),
                           ),
                         ),
-                      const SizedBox(width: 6),
-                      PolyglotIconButton(
-                        icon: PolyglotIcons.folderOpen,
-                        tooltip: 'Reveal in folder',
-                        size: 13.5,
-                        padding: const EdgeInsets.all(5.5),
-                        onPressed: () => unawaited(
-                          DesktopWindow.revealInFileManager(
-                            req.path,
-                            workspacePath: req.workspacePath,
-                          ),
-                        ),
-                      ),
+                      ],
                     ],
                   );
 
@@ -932,8 +1023,33 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
                           externalNotice: _externalNotice,
                           hasExternalConflict: _hasExternalConflict,
                           externallyDeleted: _externallyDeleted,
-                          onReloadFromDisk: () => unawaited(_reloadFromDisk()),
+                          onReloadFromDisk: () => unawaited(
+                            req.isRemoteNode
+                                ? _loadCurrent(forceRefresh: true)
+                                : _reloadFromDisk(),
+                          ),
                           onKeepLocalEdits: () => unawaited(_keepLocalEdits()),
+                          remoteFileLoader:
+                              req.isRemoteNode &&
+                                  widget.remoteFileReader != null
+                              ? (path, {workspacePath}) =>
+                                    widget.remoteFileReader!(
+                                      req.remoteNodeId!,
+                                      path,
+                                      workspacePath:
+                                          workspacePath ?? req.workspacePath,
+                                    )
+                              : null,
+                          onRemoteSave:
+                              req.isRemoteNode &&
+                                  widget.remoteFileWriter != null
+                              ? (text) => widget.remoteFileWriter!(
+                                  req.remoteNodeId!,
+                                  req.path,
+                                  text,
+                                  workspacePath: req.workspacePath,
+                                )
+                              : null,
                           onOpenFileLink: (rawLink) {
                             final parsed = FileLinkTarget.parse(
                               rawLink,
@@ -1047,12 +1163,20 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
       final host = Uri.tryParse(trimmed)?.host;
       return (host != null && host.isNotEmpty) ? host : null;
     }
-    final dir = p.dirname(filePath);
+    final pathCtx = DesktopWindow.pathContextFor(
+      trimmed,
+      workspacePath: workspacePath,
+    );
+    final dir = pathCtx.dirname(trimmed);
     if (workspacePath != null && workspacePath.isNotEmpty) {
-      final rel = p.relative(dir, from: workspacePath);
-      if (!rel.startsWith('..')) {
-        final posix = rel.replaceAll('\\', '/');
-        return posix == '.' ? './' : '$posix/';
+      try {
+        final rel = pathCtx.relative(dir, from: workspacePath);
+        if (!rel.startsWith('..') && !pathCtx.isAbsolute(rel)) {
+          final posix = rel.replaceAll('\\', '/');
+          return posix == '.' ? './' : '$posix/';
+        }
+      } catch (_) {
+        // Fall back to full directory path for cross-root/cross-drive paths.
       }
     }
     return '${dir.replaceAll('\\', '/')}/';

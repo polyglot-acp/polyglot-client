@@ -42,11 +42,19 @@ final class MarkdownPreviewPlugin extends FilePreviewPlugin {
     final colors = context.colors;
     final text = pluginContext.payload.text ?? '';
     final workspacePath = pluginContext.request.workspacePath;
-    final resolvedDocPath = DesktopWindow.resolveLocalPath(
-      pluginContext.request.path,
-      workspacePath: workspacePath,
-    );
-    final docDir = p.dirname(resolvedDocPath);
+    final isRemote = pluginContext.request.isRemoteNode;
+    final rawDocPath = pluginContext.payload.descriptor.path.isNotEmpty
+        ? pluginContext.payload.descriptor.path
+        : pluginContext.request.path;
+    final resolvedDocPath = isRemote
+        ? rawDocPath
+        : DesktopWindow.resolveLocalPath(
+            pluginContext.request.path,
+            workspacePath: workspacePath,
+          );
+    final docDir = isRemote
+        ? _remoteDirname(resolvedDocPath)
+        : p.dirname(resolvedDocPath);
 
     if (text.trim().isEmpty) {
       return Center(
@@ -57,11 +65,13 @@ final class MarkdownPreviewPlugin extends FilePreviewPlugin {
       );
     }
 
-    final displayMarkdown = _resolveWorkspaceImageFallbacks(
-      text,
-      docDir: docDir,
-      workspacePath: workspacePath,
-    );
+    final displayMarkdown = isRemote
+        ? text
+        : _resolveWorkspaceImageFallbacks(
+            text,
+            docDir: docDir,
+            workspacePath: workspacePath,
+          );
 
     return ColoredBox(
       color: colors.bgCanvas,
@@ -70,13 +80,16 @@ final class MarkdownPreviewPlugin extends FilePreviewPlugin {
         child: PolyglotMarkdownView(
           data: displayMarkdown,
           workspacePath: docDir,
+          remoteFileLoader: pluginContext.remoteFileLoader,
           onOpenFileLink: (target) {
-            final resolvedPath = _resolveDocThenWorkspace(
-              target.path,
-              docDir: docDir,
-              workspacePath: workspacePath,
-              allowDirectory: true,
-            );
+            final resolvedPath = isRemote
+                ? _remoteJoin(docDir, target.path)
+                : _resolveDocThenWorkspace(
+                    target.path,
+                    docDir: docDir,
+                    workspacePath: workspacePath,
+                    allowDirectory: true,
+                  );
             final lineFrag = target.startLine != null
                 ? '#L${target.startLine}'
                     '${target.endLine != null && target.endLine != target.startLine ? '-L${target.endLine}' : ''}'
@@ -97,6 +110,10 @@ final class MarkdownPreviewPlugin extends FilePreviewPlugin {
               );
               return;
             }
+            if (isRemote) {
+              pluginContext.onOpenImageLightbox(_remoteJoin(docDir, trimmed));
+              return;
+            }
             final docCandidate = DesktopWindow.resolveLocalPath(
               trimmed,
               workspacePath: docDir,
@@ -111,6 +128,19 @@ final class MarkdownPreviewPlugin extends FilePreviewPlugin {
         ),
       ),
     );
+  }
+
+  static String _remoteDirname(String raw) {
+    final ctx = DesktopWindow.pathContextFor(raw);
+    return ctx.dirname(raw);
+  }
+
+  static String _remoteJoin(String baseDir, String target) {
+    final trimmed = target.trim();
+    if (trimmed.isEmpty) return baseDir;
+    final ctx = DesktopWindow.pathContextFor(trimmed, workspacePath: baseDir);
+    if (ctx.isAbsolute(trimmed)) return ctx.normalize(trimmed);
+    return ctx.normalize(ctx.join(baseDir, trimmed));
   }
 
   static bool _existsOnDisk(String path, {bool allowDirectory = false}) =>

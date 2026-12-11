@@ -351,7 +351,9 @@ final class ImageMediaPreviewPlugin extends FilePreviewPlugin {
     final resolvedPath =
         pluginContext.payload.remoteUrl ?? pluginContext.request.path;
     return PolyglotImageViewerCanvas(
-      key: ValueKey<String>(resolvedPath),
+      key: ValueKey<String>(
+        '${pluginContext.request.remoteNodeId ?? 'local'}:$resolvedPath',
+      ),
       descriptor: pluginContext.payload.descriptor,
       bytes: pluginContext.payload.bytes,
       svgText: pluginContext.payload.text,

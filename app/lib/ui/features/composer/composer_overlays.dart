@@ -22,6 +22,8 @@ final class SessionReferenceOption {
     this.workspacePath,
     this.worktreeBranch,
     this.agentId,
+    this.remoteNodeId,
+    this.remoteNodeName,
   });
 
   final String id;
@@ -30,6 +32,10 @@ final class SessionReferenceOption {
   final String? workspacePath;
   final String? worktreeBranch;
   final String? agentId;
+  final String? remoteNodeId;
+  final String? remoteNodeName;
+
+  bool get isRemote => remoteNodeId != null && remoteNodeId!.isNotEmpty;
 
   String get subtitle {
     final parts = <String>[
@@ -165,6 +171,9 @@ final class _UniformAttachmentChipState extends State<_UniformAttachmentChip> {
     final sizeLabel = att.kind == ComposerAttachmentKind.image
         ? att.formattedSize
         : null;
+    final remoteAccent = context.isDark
+        ? const Color(0xFF38BDF8)
+        : const Color(0xFF0284C7);
     final tooltipText = switch (att.kind) {
       ComposerAttachmentKind.quote => [
         att.quotedText != null && att.quotedText!.isNotEmpty
@@ -176,9 +185,14 @@ final class _UniformAttachmentChipState extends State<_UniformAttachmentChip> {
       ].join(' '),
       ComposerAttachmentKind.session =>
         widget.isDeletedSession
-            ? 'Referenced session was deleted: ${att.displayName}'
+            ? (att.isRemoteSession
+                  ? 'Remote session offline: ${att.displayName}'
+                  : 'Referenced session was deleted: ${att.displayName}')
             : [
-                'Session: ${att.displayName}',
+                if (att.isRemoteSession)
+                  'Remote session (${att.sourceNodeName ?? att.sourceNodeId}): ${att.displayName}'
+                else
+                  'Session: ${att.displayName}',
                 if (att.projectName != null && att.projectName!.isNotEmpty)
                   att.projectName!,
                 if (att.workspacePath != null && att.workspacePath!.isNotEmpty)
@@ -233,10 +247,34 @@ final class _UniformAttachmentChipState extends State<_UniformAttachmentChip> {
                   ),
                 ),
               ),
+              if (att.isRemoteSession) ...[
+                const SizedBox(width: 5),
+                Container(
+                  constraints: const BoxConstraints(maxWidth: 96),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4.5,
+                    vertical: 1.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: remoteAccent.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    att.sourceNodeName ?? att.sourceNodeId!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.mono(
+                      remoteAccent,
+                      size: 9.5,
+                      weight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
               if (widget.isDeletedSession) ...[
                 const SizedBox(width: 5),
                 Text(
-                  'Deleted',
+                  att.isRemoteSession ? 'Offline' : 'Deleted',
                   style: PolyglotTypography.mono(colors.textMuted, size: 9.5),
                 ),
               ],
@@ -328,10 +366,15 @@ final class _AttachmentLeadingIcon extends StatelessWidget {
           size: iconSize,
         );
       case ComposerAttachmentKind.session:
+        final sessionIconColor = attachment.isRemoteSession
+            ? (context.isDark
+                  ? const Color(0xFF38BDF8)
+                  : const Color(0xFF0284C7))
+            : colors.accentPrimary;
         return Icon(
           Icons.forum_outlined,
           size: iconSize,
-          color: colors.accentPrimary,
+          color: sessionIconColor,
         );
       case ComposerAttachmentKind.quote:
         return Icon(
@@ -1445,6 +1488,18 @@ final class _WorkspaceMentionPopoverState
                   if (index < widget.sessions.length) {
                     final session = widget.sessions[index];
                     final sub = session.subtitle;
+                    final remoteAccent = isDark
+                        ? const Color(0xFF38BDF8)
+                        : const Color(0xFF0284C7);
+                    final badgeColor = session.isRemote
+                        ? remoteAccent
+                        : colors.accentPrimary;
+                    final badgeBg = session.isRemote
+                        ? remoteAccent.withValues(alpha: 0.14)
+                        : colors.bgAccentSubtle;
+                    final badgeText = session.isRemote
+                        ? (session.remoteNodeName ?? session.remoteNodeId!)
+                        : 'Session';
                     return _TonalPopoverRow(
                       selected: active,
                       onTap: () => widget.onSelectSession?.call(session),
@@ -1453,7 +1508,7 @@ final class _WorkspaceMentionPopoverState
                           Icon(
                             Icons.forum_outlined,
                             size: 14.5,
-                            color: colors.accentPrimary,
+                            color: badgeColor,
                           ),
                           const SizedBox(width: 9),
                           Expanded(
@@ -1494,18 +1549,21 @@ final class _WorkspaceMentionPopoverState
                           ),
                           const SizedBox(width: 8),
                           Container(
+                            constraints: const BoxConstraints(maxWidth: 132),
                             padding: const EdgeInsets.symmetric(
                               horizontal: 6,
                               vertical: 2,
                             ),
                             decoration: BoxDecoration(
-                              color: colors.bgAccentSubtle,
+                              color: badgeBg,
                               borderRadius: BorderRadius.circular(4),
                             ),
                             child: Text(
-                              'Session',
+                              badgeText,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: PolyglotTypography.mono(
-                                colors.accentPrimary,
+                                badgeColor,
                                 size: 9.5,
                                 weight: FontWeight.w500,
                               ),

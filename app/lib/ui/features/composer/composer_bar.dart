@@ -14,6 +14,7 @@ import '../../../agents/agent_profile.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../infra/clipboard_image.dart';
+import '../../../infra/desktop_window.dart';
 import '../../../infra/hub_protocol.dart';
 import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
@@ -120,6 +121,7 @@ final class ComposerBar extends StatefulWidget {
     this.attachmentInbox,
     this.onRunShellCommand,
     this.shellAssistant,
+    this.remoteShellTargetLabel,
     this.inputHistory,
     this.remoteNodes = const <HubNodeInfo>[],
     this.selectedRemoteNodeId,
@@ -145,9 +147,14 @@ final class ComposerBar extends StatefulWidget {
   final void Function(String command, {required bool sharedWithAgent})?
   onRunShellCommand;
 
-  /// Optional shell intelligence service powering real zsh syntax-highlighting
-  /// plugin integration and cross-platform `Tab` completion in `!` / `!!` mode.
-  final ShellAssistantService? shellAssistant;
+  /// Optional shell intelligence provider powering real syntax-highlighting
+  /// plugin integration and cross-platform `Tab` completion in `!` / `!!` mode
+  /// (local [ShellAssistantService] or remote L2 proxy).
+  final ShellAssistantProvider? shellAssistant;
+
+  /// When non-null, `!` / `!!` shell commands execute on a remote Relay node
+  /// (e.g. `macOS · zsh · MacBook Pro`) rather than on this local machine.
+  final String? remoteShellTargetLabel;
 
   /// Optional shared input history store powering terminal-style `↑` / `↓`
   /// recall across prompts and inline `!` / `!!` shell commands.
@@ -413,7 +420,8 @@ final class _ComposerBarState extends State<ComposerBar> {
                 _attachments.any(
                   (existing) =>
                       existing.kind == ComposerAttachmentKind.session &&
-                      existing.sourceSessionId == att.sourceSessionId,
+                      existing.sourceSessionId == att.sourceSessionId &&
+                      existing.sourceNodeId == att.sourceNodeId,
                 ));
         if (!dup) {
           _attachments.add(att);
@@ -1157,7 +1165,15 @@ final class _ComposerBarState extends State<ComposerBar> {
     if (all.isEmpty) return const <SessionReferenceOption>[];
     final trimmed = query.trim().toLowerCase();
     if (trimmed.isEmpty) {
-      return all.take(5).toList(growable: false);
+      final locals = all.where((s) => !s.isRemote).toList(growable: false);
+      final remotes = all.where((s) => s.isRemote).toList(growable: false);
+      if (locals.isNotEmpty && remotes.isNotEmpty) {
+        return <SessionReferenceOption>[
+          ...locals.take(4),
+          ...remotes.take(3),
+        ];
+      }
+      return all.take(6).toList(growable: false);
     }
     final tokens = trimmed
         .split(RegExp(r'\s+'))
@@ -1166,11 +1182,11 @@ final class _ComposerBarState extends State<ComposerBar> {
     return all
         .where((s) {
           final hay =
-              '${s.title} ${s.projectName ?? ''} ${s.worktreeBranch ?? ''} ${s.id}'
+              '${s.title} ${s.projectName ?? ''} ${s.worktreeBranch ?? ''} ${s.remoteNodeName ?? ''} ${s.remoteNodeId ?? ''} ${s.id}'
                   .toLowerCase();
           return tokens.every(hay.contains);
         })
-        .take(6)
+        .take(8)
         .toList(growable: false);
   }
 
@@ -1273,7 +1289,8 @@ final class _ComposerBarState extends State<ComposerBar> {
     final alreadyAttached = _attachments.any(
       (a) =>
           a.kind == ComposerAttachmentKind.session &&
-          a.sourceSessionId == session.id,
+          a.sourceSessionId == session.id &&
+          a.sourceNodeId == session.remoteNodeId,
     );
     if (!alreadyAttached) {
       _attachments.add(
@@ -1283,6 +1300,8 @@ final class _ComposerBarState extends State<ComposerBar> {
           title: session.title,
           projectName: session.projectName,
           workspacePath: session.workspacePath,
+          sourceNodeId: session.remoteNodeId,
+          sourceNodeName: session.remoteNodeName,
         ),
       );
     }
@@ -1883,6 +1902,17 @@ final class _ComposerBarState extends State<ComposerBar> {
         (event.logicalKey == LogicalKeyboardKey.backspace ||
             event.logicalKey == LogicalKeyboardKey.escape)) {
       setState(() => _activeWorkflowMode = null);
+      return KeyEventResult.handled;
+    }
+
+    // Exit Hero remote target mode cleanly on Backspace or Esc when input is empty.
+    if (widget.heroMode &&
+        _activeRemoteNode != null &&
+        widget.onSelectRemoteTarget != null &&
+        widget.controller.text.isEmpty &&
+        (event.logicalKey == LogicalKeyboardKey.backspace ||
+            event.logicalKey == LogicalKeyboardKey.escape)) {
+      widget.onSelectRemoteTarget!(null);
       return KeyEventResult.handled;
     }
 
@@ -3605,73 +3635,87 @@ final class _ComposerBarState extends State<ComposerBar> {
   Widget _buildShellModePill(PolyglotColors colors, ComposerShellMode mode) {
     final l10n = context.l10n;
     final isLocalOnly = mode == ComposerShellMode.localOnly;
-    final accent = isLocalOnly ? colors.accentSecondary : colors.accentPrimary;
+    final remoteLabel = widget.remoteShellTargetLabel?.trim();
+    final isRemoteShell = remoteLabel != null && remoteLabel.isNotEmpty;
+    final accent = isRemoteShell
+        ? _deepSpaceAccent(context)
+        : (isLocalOnly ? colors.accentSecondary : colors.accentPrimary);
     final badgeBg = accent.withValues(alpha: context.isDark ? 0.16 : 0.12);
     final label = isLocalOnly
         ? l10n.composerLocalShellPill
         : l10n.composerSharedShellPill;
-    final subtitle = isLocalOnly
-        ? l10n.composerLocalShellSubtitle
-        : l10n.composerSharedShellSubtitle;
+    final subtitle = isRemoteShell
+        ? '$remoteLabel · ${isLocalOnly ? l10n.composerLocalShellSubtitle : l10n.composerSharedShellSubtitle}'
+        : (isLocalOnly
+              ? l10n.composerLocalShellSubtitle
+              : l10n.composerSharedShellSubtitle);
     return Padding(
       padding: const EdgeInsets.only(bottom: 7),
       child: Row(
         children: [
-          Tooltip(
-            message: isLocalOnly
-                ? l10n.composerSwitchToSharedShellTooltip
-                : l10n.composerSwitchToLocalShellTooltip,
-            child: MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: GestureDetector(
-                key: const ValueKey<String>('composer-shell-mode-pill'),
-                behavior: HitTestBehavior.opaque,
-                onTap: () {
-                  setState(() {
-                    _shellMode = isLocalOnly
-                        ? ComposerShellMode.agentAware
-                        : ComposerShellMode.localOnly;
-                  });
-                  widget.focusNode.requestFocus();
-                },
-                child: Container(
-                  padding: const EdgeInsets.fromLTRB(8, 3.5, 8, 3.5),
-                  decoration: BoxDecoration(
-                    color: badgeBg,
-                    borderRadius: BorderRadius.circular(7),
-                    border: Border.all(
-                      color: accent.withValues(alpha: 0.35),
+          Flexible(
+            child: Tooltip(
+              message: isLocalOnly
+                  ? l10n.composerSwitchToSharedShellTooltip
+                  : l10n.composerSwitchToLocalShellTooltip,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  key: const ValueKey<String>('composer-shell-mode-pill'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    setState(() {
+                      _shellMode = isLocalOnly
+                          ? ComposerShellMode.agentAware
+                          : ComposerShellMode.localOnly;
+                    });
+                    widget.focusNode.requestFocus();
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(8, 3.5, 8, 3.5),
+                    decoration: BoxDecoration(
+                      color: badgeBg,
+                      borderRadius: BorderRadius.circular(7),
+                      border: Border.all(
+                        color: accent.withValues(alpha: 0.35),
+                      ),
                     ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        isLocalOnly
-                            ? Icons.visibility_off_outlined
-                            : Icons.terminal_rounded,
-                        size: 13,
-                        color: accent,
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        label,
-                        style: PolyglotTypography.mono(
-                          accent,
-                          size: 11,
-                          weight: FontWeight.w600,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          isRemoteShell
+                              ? Icons.satellite_alt_rounded
+                              : (isLocalOnly
+                                    ? Icons.visibility_off_outlined
+                                    : Icons.terminal_rounded),
+                          size: 13,
+                          color: accent,
                         ),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        subtitle,
-                        style: PolyglotTypography.uiLabel(
-                          colors.textSecondary,
-                          size: 11,
-                          weight: FontWeight.w400,
+                        const SizedBox(width: 5),
+                        Text(
+                          label,
+                          style: PolyglotTypography.mono(
+                            accent,
+                            size: 11,
+                            weight: FontWeight.w600,
+                          ),
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: PolyglotTypography.uiLabel(
+                              colors.textSecondary,
+                              size: 11,
+                              weight: FontWeight.w400,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -4245,9 +4289,7 @@ final class _ComposerBarState extends State<ComposerBar> {
         widget.onSelectWorkspace != null ||
         widget.onSelectRemoteTarget != null;
     final label = hasFolder
-        ? (p.basename(p.normalize(ws)).isNotEmpty
-              ? p.basename(p.normalize(ws))
-              : ws)
+        ? DesktopWindow.crossOsBasename(ws)
         : l10n.composerNoFolder;
 
     return _GhostInlineTrigger(
@@ -5595,8 +5637,11 @@ final class _SearchableWorkspaceMenuBodyState
 
   static bool _samePath(String a, String? b) {
     if (b == null || b.isEmpty) return false;
-    final na = p.normalize(a);
-    final nb = p.normalize(b);
-    return Platform.isWindows ? na.toLowerCase() == nb.toLowerCase() : na == nb;
+    final ctx = DesktopWindow.pathContextFor(a, workspacePath: b);
+    final na = ctx.normalize(a);
+    final nb = ctx.normalize(b);
+    return DesktopWindow.isWindowsStylePath(na)
+        ? na.toLowerCase() == nb.toLowerCase()
+        : na == nb;
   }
 }

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../agents/agent_registry.dart';
 import '../../infra/desktop_window.dart';
+import '../../infra/file_preview_loader.dart';
 import '../../infra/log_buffer.dart';
 import '../../l10n/l10n.dart';
 import '../../services/app_settings.dart';
@@ -52,6 +53,10 @@ final class ContextPanel extends StatefulWidget {
     this.settings,
     this.settingsService,
     this.browserService,
+    this.remoteFileReader,
+    this.remoteFileWriter,
+    this.remoteNodeId,
+    this.remoteNodeName,
     this.commandRegistry,
     this.onOpenAllUsage,
     this.onOpenBrowserSettings,
@@ -83,6 +88,10 @@ final class ContextPanel extends StatefulWidget {
   final AppSettings? settings;
   final SettingsService? settingsService;
   final BuiltInBrowserService? browserService;
+  final RemoteFilePreviewReader? remoteFileReader;
+  final RemoteFilePreviewWriter? remoteFileWriter;
+  final String? remoteNodeId;
+  final String? remoteNodeName;
   final CommandRegistry? commandRegistry;
   final VoidCallback? onOpenAllUsage;
   final VoidCallback? onOpenBrowserSettings;
@@ -849,6 +858,10 @@ final class _ContextPanelState extends State<ContextPanel> {
                     onOpenFileLink: widget.onOpenFileLink,
                     onOpenImageLightbox: widget.onOpenImageLightbox,
                     settings: widget.settings,
+                    remoteFileReader: widget.remoteFileReader,
+                    remoteFileWriter: widget.remoteFileWriter,
+                    remoteNodeId: widget.remoteNodeId,
+                    remoteNodeName: widget.remoteNodeName,
                   ),
                 ),
               ),

@@ -443,10 +443,50 @@ abstract final class DesktopWindow {
     });
   }
 
+  static final RegExp _windowsDrivePathRe = RegExp(r'^[A-Za-z]:[/\\]');
+  static final RegExp _leadingSlashWindowsDriveRe = RegExp(r'^/[A-Za-z]:[/\\]');
+
+  /// Returns `true` when [rawPath] uses Windows drive (`C:\...`, `C:/...`),
+  /// UNC (`\\server\share`), or backslash path syntax.
+  static bool isWindowsStylePath(String rawPath) {
+    final trimmed = rawPath.trim();
+    return _windowsDrivePathRe.hasMatch(trimmed) ||
+        trimmed.startsWith(r'\\') ||
+        (trimmed.contains('\\') && !trimmed.startsWith('/'));
+  }
+
+  /// Selects the matching `package:path` context (`p.windows` vs `p.posix` vs
+  /// host default) based on [rawPath] and optional [workspacePath], keeping
+  /// remote macOS/Linux POSIX paths POSIX on Windows and remote Windows paths
+  /// Windows-style on macOS/Linux.
+  static p.Context pathContextFor(String rawPath, {String? workspacePath}) {
+    final trimmed = rawPath.trim();
+    if (isWindowsStylePath(trimmed)) return p.windows;
+    if (trimmed.startsWith('/')) return p.posix;
+    final ws = workspacePath?.trim();
+    if (ws != null && ws.isNotEmpty) {
+      if (isWindowsStylePath(ws)) return p.windows;
+      if (ws.startsWith('/')) return p.posix;
+    }
+    return p.context;
+  }
+
+  /// Cross-OS-safe basename handling both Windows (`C:\a\b`) and POSIX (`/a/b`)
+  /// paths regardless of the local host OS.
+  static String crossOsBasename(String rawPath) {
+    final trimmed = rawPath.trim();
+    if (trimmed.isEmpty) return '';
+    final ctx = pathContextFor(trimmed);
+    final normalized = ctx.normalize(trimmed);
+    final base = ctx.basename(normalized);
+    return base.isNotEmpty ? base : trimmed;
+  }
+
   /// Normalizes ACP file paths (handling case-insensitive `file://` URIs,
   /// `file://localhost/...` and 2-slash `file://C:/...` Windows URIs, percent-
   /// encoded local paths, Windows `/C:/...` prefixes, and resolving relative
-  /// paths against [workspacePath]).
+  /// paths against [workspacePath] using the matching Windows/POSIX path
+  /// semantics).
   static String resolveLocalPath(String rawPath, {String? workspacePath}) {
     var cleaned = rawPath.trim();
     if (cleaned.toLowerCase().startsWith('file://')) {
@@ -459,16 +499,16 @@ abstract final class DesktopWindow {
 
   static String _normalizeAndJoin(String cleanedPath, {String? workspacePath}) {
     var cleaned = cleanedPath;
-    if (Platform.isWindows &&
-        RegExp(r'^/[A-Za-z]:[/\\]').hasMatch(cleaned)) {
+    if (_leadingSlashWindowsDriveRe.hasMatch(cleaned)) {
       cleaned = cleaned.substring(1);
     }
+    final ctx = pathContextFor(cleaned, workspacePath: workspacePath);
     if (workspacePath != null &&
         workspacePath.isNotEmpty &&
-        !p.isAbsolute(cleaned)) {
-      cleaned = p.join(workspacePath, cleaned);
+        !ctx.isAbsolute(cleaned)) {
+      cleaned = ctx.join(workspacePath, cleaned);
     }
-    return p.normalize(cleaned);
+    return ctx.normalize(cleaned);
   }
 
   static String _extractFileUriPath(String input) {
@@ -488,20 +528,19 @@ abstract final class DesktopWindow {
     if (parsedUri != null) {
       try {
         final isWinTarget =
-            Platform.isWindows ||
-            RegExp(r'^/[A-Za-z]:[/\\]').hasMatch(parsedUri.path);
+            _leadingSlashWindowsDriveRe.hasMatch(parsedUri.path) ||
+            parsedUri.host.isNotEmpty;
         return parsedUri.toFilePath(windows: isWinTarget);
       } catch (_) {
         var fallback = _safeDecodePercent(parsedUri.path);
-        if (Platform.isWindows &&
-            RegExp(r'^/[A-Za-z]:[/\\]').hasMatch(fallback)) {
+        if (_leadingSlashWindowsDriveRe.hasMatch(fallback)) {
           fallback = fallback.substring(1);
         }
         return fallback;
       }
     }
     var raw = _safeDecodePercent(normalized.substring(7));
-    if (Platform.isWindows && RegExp(r'^/[A-Za-z]:[/\\]').hasMatch(raw)) {
+    if (_leadingSlashWindowsDriveRe.hasMatch(raw)) {
       raw = raw.substring(1);
     }
     return raw;

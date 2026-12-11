@@ -57,6 +57,10 @@ final class EmptyStateView extends StatelessWidget {
     this.selectedRemoteNodeId,
     this.remoteWorkspacePath,
     this.onSelectRemoteTarget,
+    this.remoteShellAssistant,
+    this.remoteShellTargetLabel,
+    this.remoteSkills,
+    this.remoteCommands,
   });
 
   final TextEditingController composerController;
@@ -86,7 +90,11 @@ final class EmptyStateView extends StatelessWidget {
   final ComposerAttachmentInbox? attachmentInbox;
   final void Function(String command, {required bool sharedWithAgent})?
   onRunShellCommand;
-  final ShellAssistantService? shellAssistant;
+  final ShellAssistantProvider? shellAssistant;
+  final ShellAssistantProvider? remoteShellAssistant;
+  final String? remoteShellTargetLabel;
+  final List<PolyglotSkill>? remoteSkills;
+  final List<AvailableCommand>? remoteCommands;
   final ComposerHistoryService? inputHistory;
   final List<HubNodeInfo> remoteNodes;
   final String? selectedRemoteNodeId;
@@ -270,21 +278,28 @@ final class EmptyStateView extends StatelessWidget {
                                   availableModes: availableModes,
                                   onSelectMode: onSelectMode,
                                   availableCommands: isRemoteMode
-                                      ? const <AvailableCommand>[]
+                                      ? (remoteCommands ??
+                                            const <AvailableCommand>[])
                                       : (cached?.commands ??
                                             const <AvailableCommand>[]),
                                   hubSkills: isRemoteMode
-                                      ? const <PolyglotSkill>[]
+                                      ? (remoteSkills ??
+                                            const <PolyglotSkill>[])
                                       : hubSkills,
                                   availableSessions: availableSessions,
                                   existingSessionIds: existingSessionIds,
                                   attachmentInbox: attachmentInbox,
                                   onRunShellCommand: isRemoteMode
-                                      ? null
+                                      ? (remoteShellAssistant != null
+                                            ? onRunShellCommand
+                                            : null)
                                       : onRunShellCommand,
                                   shellAssistant: isRemoteMode
-                                      ? null
+                                      ? remoteShellAssistant
                                       : shellAssistant,
+                                  remoteShellTargetLabel: isRemoteMode
+                                      ? remoteShellTargetLabel
+                                      : null,
                                   inputHistory: inputHistory,
                                   onUniversalCommand: isRemoteMode
                                       ? null

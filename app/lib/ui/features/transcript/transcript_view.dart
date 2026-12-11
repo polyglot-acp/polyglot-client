@@ -12,6 +12,7 @@ import '../../../agents/agent_connection.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../infra/desktop_window.dart';
+import '../../../infra/file_preview_loader.dart';
 import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
 import '../../../services/command_registry.dart';
@@ -79,6 +80,10 @@ final class TranscriptView extends StatefulWidget {
     this.existingSessionIds,
     this.attachmentInbox,
     this.shellAssistant,
+    this.remoteShellTargetLabel,
+    this.remoteSkills,
+    this.remoteCommands,
+    this.remoteFileLoader,
     this.inputHistory,
     this.onOpenSession,
     this.hostDeviceName,
@@ -119,7 +124,11 @@ final class TranscriptView extends StatefulWidget {
   final List<SessionReferenceOption> availableSessions;
   final Set<String>? existingSessionIds;
   final ComposerAttachmentInbox? attachmentInbox;
-  final ShellAssistantService? shellAssistant;
+  final ShellAssistantProvider? shellAssistant;
+  final String? remoteShellTargetLabel;
+  final List<PolyglotSkill>? remoteSkills;
+  final List<AvailableCommand>? remoteCommands;
+  final RemoteAssetPreviewLoader? remoteFileLoader;
   final ComposerHistoryService? inputHistory;
   final ValueChanged<String>? onOpenSession;
 
@@ -987,23 +996,28 @@ final class _TranscriptViewState extends State<TranscriptView> {
                                           .setCollaborationPlanMode(v),
                                     ))
                                 .call(enabled),
-                        availableCommands: state.availableCommands,
-                        hubSkills: widget.skillsRegistry?.skills ?? const [],
+                        availableCommands: widget.controller.isRemoteMirror
+                            ? (widget.remoteCommands ??
+                                  const <AvailableCommand>[])
+                            : state.availableCommands,
+                        hubSkills: widget.controller.isRemoteMirror
+                            ? (widget.remoteSkills ?? const <PolyglotSkill>[])
+                            : (widget.skillsRegistry?.skills ?? const []),
                         availableSessions: widget.availableSessions,
                         existingSessionIds: widget.existingSessionIds,
                         attachmentInbox: _effectiveAttachmentInbox,
-                        shellAssistant: widget.controller.isRemoteMirror
-                            ? null
-                            : widget.shellAssistant,
+                        shellAssistant: widget.shellAssistant,
+                        remoteShellTargetLabel: widget.controller.isRemoteMirror
+                            ? widget.remoteShellTargetLabel
+                            : null,
                         inputHistory: widget.inputHistory,
-                        onRunShellCommand: widget.controller.isRemoteMirror
-                            ? null
-                            : (cmd, {required sharedWithAgent}) => unawaited(
-                                widget.controller.runLocalShellCommand(
-                                  cmd,
-                                  sharedWithAgent: sharedWithAgent,
-                                ),
+                        onRunShellCommand:
+                            (cmd, {required sharedWithAgent}) => unawaited(
+                              widget.controller.runLocalShellCommand(
+                                cmd,
+                                sharedWithAgent: sharedWithAgent,
                               ),
+                            ),
                         onUniversalCommand: widget.onUniversalCommand,
                         droppedFilesStream: widget.droppedFilesStream,
                         activeGoal: state.activeGoal,
@@ -1161,6 +1175,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       showImageThumbnails: widget.showImageThumbnails,
       onOpenFileLink: widget.onOpenFileLink,
       onOpenImageLightbox: widget.onOpenImageLightbox,
+      remoteFileLoader: widget.remoteFileLoader,
       onJumpToEntry: _jumpToQuotedEntry,
       onOpenSession: widget.onOpenSession,
       existingSessionIds: widget.existingSessionIds,
@@ -1302,6 +1317,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       isStreaming: message.isStreaming,
       workspacePath: workspacePath,
       onOpenFileLink: widget.onOpenFileLink,
+      remoteFileLoader: widget.remoteFileLoader,
       onOpenImage: (urlOrPath) => _openImageTarget(
         urlOrPath,
         workspacePath: workspacePath,
@@ -1616,6 +1632,7 @@ final class _MemoizedMarkdownBody extends StatefulWidget {
     required this.workspacePath,
     this.onOpenFileLink,
     this.onOpenImage,
+    this.remoteFileLoader,
     this.onQuoteSelection,
     this.onSelectionTextChanged,
   });
@@ -1625,6 +1642,7 @@ final class _MemoizedMarkdownBody extends StatefulWidget {
   final String workspacePath;
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
   final ValueChanged<String>? onOpenImage;
+  final RemoteAssetPreviewLoader? remoteFileLoader;
   final ValueChanged<String>? onQuoteSelection;
   final ValueChanged<String>? onSelectionTextChanged;
 
@@ -1656,6 +1674,7 @@ final class _MemoizedMarkdownBodyState extends State<_MemoizedMarkdownBody> {
         workspacePath: widget.workspacePath,
         onOpenFileLink: widget.onOpenFileLink,
         onOpenImage: widget.onOpenImage,
+        remoteFileLoader: widget.remoteFileLoader,
       );
     }
 
@@ -1703,6 +1722,7 @@ final class _MemoizedMarkdownBodyState extends State<_MemoizedMarkdownBody> {
       workspacePath: widget.workspacePath,
       onOpenFileLink: widget.onOpenFileLink,
       onOpenImage: widget.onOpenImage,
+      remoteFileLoader: widget.remoteFileLoader,
       onQuoteSelection: widget.onQuoteSelection,
       onSelectionTextChanged: widget.onSelectionTextChanged,
     );
@@ -1960,6 +1980,7 @@ final class _UserPromptCard extends StatefulWidget {
     this.showImageThumbnails = true,
     this.onOpenFileLink,
     this.onOpenImageLightbox,
+    this.remoteFileLoader,
     this.onJumpToEntry,
     this.onOpenSession,
     this.existingSessionIds,
@@ -1973,6 +1994,7 @@ final class _UserPromptCard extends StatefulWidget {
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
   final void Function(List<LightboxImageItem> items, {int initialIndex})?
   onOpenImageLightbox;
+  final RemoteAssetPreviewLoader? remoteFileLoader;
   final ValueChanged<String>? onJumpToEntry;
   final ValueChanged<String>? onOpenSession;
   final Set<String>? existingSessionIds;
@@ -2174,6 +2196,9 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
       }
     }
 
+    final remoteAccent = isDark
+        ? const Color(0xFF38BDF8)
+        : const Color(0xFF0284C7);
     final tooltipMessage = switch (att.kind) {
       ComposerAttachmentKind.quote => [
         att.quotedText != null && att.quotedText!.isNotEmpty
@@ -2188,6 +2213,8 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
             ? l10n.transcriptRefSessionDeleted(att.displayName)
             : [
                 l10n.transcriptOpenRefSession(att.displayName),
+                if (att.isRemoteSession)
+                  att.sourceNodeName ?? att.sourceNodeId!,
                 if (att.projectName != null && att.projectName!.isNotEmpty)
                   att.projectName!,
               ].join(' · '),
@@ -2239,7 +2266,9 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                 color: isReferencedSessionDeleted
                     ? colors.borderSubtle.withValues(alpha: 0.45)
                     : (isSession
-                          ? colors.accentPrimary.withValues(alpha: 0.35)
+                          ? (att.isRemoteSession
+                                ? remoteAccent.withValues(alpha: 0.42)
+                                : colors.accentPrimary.withValues(alpha: 0.35))
                           : (isQuote
                                 ? colors.accentSecondary.withValues(alpha: 0.38)
                                 : colors.borderSubtle.withValues(alpha: 0.65))),
@@ -2259,7 +2288,9 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                     size: 12.5,
                     color: isReferencedSessionDeleted
                         ? colors.textMuted
-                        : colors.accentPrimary,
+                        : (att.isRemoteSession
+                              ? remoteAccent
+                              : colors.accentPrimary),
                   )
                 else if (att.kind == ComposerAttachmentKind.quote)
                   Icon(
@@ -2301,6 +2332,30 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                     ),
                   ),
                 ),
+                if (att.isRemoteSession) ...[
+                  const SizedBox(width: 5),
+                  Container(
+                    constraints: const BoxConstraints(maxWidth: 96),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4.5,
+                      vertical: 1,
+                    ),
+                    decoration: BoxDecoration(
+                      color: remoteAccent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      att.sourceNodeName ?? att.sourceNodeId!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.mono(
+                        remoteAccent,
+                        size: 9.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
                 if (isReferencedSessionDeleted) ...[
                   const SizedBox(width: 5),
                   Text(
@@ -2632,6 +2687,7 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                         workspacePath: widget.workspacePath,
                         onOpenFileLink: widget.onOpenFileLink,
                         onOpenImage: _handleOpenMarkdownImage,
+                        remoteFileLoader: widget.remoteFileLoader,
                       )
                     else
                       PolyglotMarkdownView(
@@ -2640,6 +2696,7 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                         workspacePath: widget.workspacePath,
                         onOpenFileLink: widget.onOpenFileLink,
                         onOpenImage: _handleOpenMarkdownImage,
+                        remoteFileLoader: widget.remoteFileLoader,
                       ),
                   ],
                 ),

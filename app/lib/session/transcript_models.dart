@@ -93,6 +93,8 @@ final class PromptAttachmentSummary {
     this.sizeLabel,
     this.sourceSessionId,
     this.sourceEntryId,
+    this.sourceNodeId,
+    this.sourceNodeName,
     this.turnIndex,
     this.quotedText,
     this.projectName,
@@ -107,6 +109,8 @@ final class PromptAttachmentSummary {
         sizeLabel: att.formattedSize,
         sourceSessionId: att.sourceSessionId,
         sourceEntryId: att.sourceEntryId,
+        sourceNodeId: att.sourceNodeId,
+        sourceNodeName: att.sourceNodeName,
         turnIndex: att.turnIndex,
         quotedText: att.quotedText,
         projectName: att.projectName,
@@ -128,6 +132,8 @@ final class PromptAttachmentSummary {
       sizeLabel: json['sizeLabel'] as String?,
       sourceSessionId: json['sourceSessionId'] as String?,
       sourceEntryId: json['sourceEntryId'] as String?,
+      sourceNodeId: json['sourceNodeId'] as String?,
+      sourceNodeName: json['sourceNodeName'] as String?,
       turnIndex: rawTurn is num ? rawTurn.toInt() : null,
       quotedText: json['quotedText'] as String?,
       projectName: json['projectName'] as String?,
@@ -141,10 +147,17 @@ final class PromptAttachmentSummary {
   final String? sizeLabel;
   final String? sourceSessionId;
   final String? sourceEntryId;
+  final String? sourceNodeId;
+  final String? sourceNodeName;
   final int? turnIndex;
   final String? quotedText;
   final String? projectName;
   final String? workspacePath;
+
+  bool get isRemoteSession =>
+      kind == ComposerAttachmentKind.session &&
+      sourceNodeId != null &&
+      sourceNodeId!.isNotEmpty;
 
   Map<String, Object?> toJson() => <String, Object?>{
     'kind': kind.name,
@@ -153,6 +166,8 @@ final class PromptAttachmentSummary {
     'sizeLabel': ?sizeLabel,
     'sourceSessionId': ?sourceSessionId,
     'sourceEntryId': ?sourceEntryId,
+    'sourceNodeId': ?sourceNodeId,
+    'sourceNodeName': ?sourceNodeName,
     'turnIndex': ?turnIndex,
     'quotedText': ?quotedText,
     'projectName': ?projectName,

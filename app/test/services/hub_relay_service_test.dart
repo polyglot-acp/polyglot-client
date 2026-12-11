@@ -2,26 +2,39 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'package:polyglot/agents/agent_adapter.dart';
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/agents/agent_registry.dart';
+import 'package:polyglot/agents/composer_attachment.dart';
 import 'package:polyglot/infra/app_paths.dart';
+import 'package:polyglot/infra/desktop_window.dart';
+import 'package:polyglot/infra/file_preview_loader.dart';
 import 'package:polyglot/infra/hub_protocol.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/log_buffer.dart';
 import 'package:polyglot/infra/polyglot_db.dart';
+import 'package:polyglot/infra/polyglot_local_api_server.dart';
 import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/l10n/l10n.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/hub_relay_service.dart';
 import 'package:polyglot/services/local_api_service.dart';
+import 'package:polyglot/services/shell_assistant_service.dart';
+import 'package:polyglot/services/skills_registry.dart';
 import 'package:polyglot/services/workspace_service.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_controller.dart';
+import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
+import 'package:polyglot/ui/features/composer/composer_overlays.dart';
 import 'package:polyglot/ui/features/empty/empty_state_view.dart';
+import 'package:polyglot/ui/features/preview/file_preview_pane.dart';
+import 'package:polyglot/ui/features/preview/preview_plugin.dart';
+import 'package:polyglot/ui/features/review/review_tab.dart';
 import 'package:polyglot/ui/features/settings/relay_settings_tab.dart';
 import 'package:polyglot/ui/features/settings/settings_dialog.dart';
 import 'package:polyglot/ui/features/transcript/transcript_view.dart';
@@ -223,6 +236,15 @@ final class _FakeProcessRunner implements ProcessRunner {
     String? workingDirectory,
     Map<String, String>? environment,
   }) async {
+    if (arguments.length >= 2 &&
+        (arguments.first == '/c' || arguments.first == '-c')) {
+      return const IoProcessRunner().start(
+        executable,
+        arguments,
+        workingDirectory: workingDirectory,
+        environment: environment,
+      );
+    }
     final proc = _FakeAcpProcess(
       requirePermissionOnPrompt: requirePermissionOnPrompt,
     );
@@ -243,6 +265,8 @@ final class _DesktopHarness {
     required this.logBuffer,
     required this.sessionManager,
     required this.localApiService,
+    required this.shellAssistant,
+    required this.skillsRegistry,
     required this.relayService,
   });
 
@@ -284,12 +308,16 @@ final class _DesktopHarness {
       database: db,
       agentRegistry: registry,
     );
+    final shellAssistant = ShellAssistantService(enableZshBridge: false);
+    final skillsRegistry = SkillsRegistry(homeDirectoryOverride: tmpDir.path);
     final relayService = HubRelayService(
       settingsService: settingsService,
       workspaceService: workspaceService,
       agentRegistry: registry,
       getSessionManager: () => sessionManager,
       localApiService: localApiService,
+      shellAssistant: shellAssistant,
+      skillsRegistry: skillsRegistry,
       logBuffer: logBuffer,
     );
     relayService.attachSessionManager();
@@ -305,6 +333,8 @@ final class _DesktopHarness {
       logBuffer: logBuffer,
       sessionManager: sessionManager,
       localApiService: localApiService,
+      shellAssistant: shellAssistant,
+      skillsRegistry: skillsRegistry,
       relayService: relayService,
     );
   }
@@ -319,11 +349,15 @@ final class _DesktopHarness {
   final LogBuffer logBuffer;
   final SessionManager sessionManager;
   final PolyglotLocalApiService localApiService;
+  final ShellAssistantService shellAssistant;
+  final SkillsRegistry skillsRegistry;
   final HubRelayService relayService;
 
   Future<void> dispose() async {
     await relayService.disconnect();
     relayService.dispose();
+    shellAssistant.dispose();
+    skillsRegistry.dispose();
     await sessionManager.closeAll();
     sessionManager.dispose();
     localApiService.dispose();
@@ -351,6 +385,7 @@ final class _InProcessRelayHub {
   final Map<String, Map<String, Object?>> _nodesById =
       <String, Map<String, Object?>>{};
   final Map<String, Set<String>> _subsBySession = <String, Set<String>>{};
+  final Map<String, String> _pendingRpcWaiters = <String, String>{};
   int _deviceSeq = 0;
 
   String get baseUrl => 'http://127.0.0.1:${_server.port}';
@@ -545,6 +580,29 @@ final class _InProcessRelayHub {
       case HubMessageType.sendToSessionResult:
         final targetNodeId = (env['nodeId'] as String?) ?? '';
         _safeSend(_socketsByDeviceId[targetNodeId], raw);
+      case HubMessageType.sessionShell ||
+          HubMessageType.shellHighlight ||
+          HubMessageType.shellComplete ||
+          HubMessageType.nodeSkillsList ||
+          HubMessageType.nodeFileRead ||
+          HubMessageType.nodeFileWrite ||
+          HubMessageType.nodeMcpCall:
+        final targetNodeId =
+            (payload['nodeId'] as String?) ?? (env['nodeId'] as String?) ?? '';
+        final reqId = env['id'] as String?;
+        if (reqId != null && reqId.isNotEmpty) {
+          _pendingRpcWaiters[reqId] = device.id;
+        }
+        final fwd = Map<String, Object?>.of(env)..['correlationId'] = reqId;
+        _safeSend(_socketsByDeviceId[targetNodeId], jsonEncode(fwd));
+      case HubMessageType.ack || HubMessageType.error:
+        final corr = env['correlationId'] as String?;
+        if (corr != null) {
+          final waiterDeviceId = _pendingRpcWaiters.remove(corr);
+          if (waiterDeviceId != null) {
+            _safeSend(_socketsByDeviceId[waiterDeviceId], raw);
+          }
+        }
     }
   }
 
@@ -573,6 +631,50 @@ Future<void> _waitUntil(
     await Future<void>.delayed(const Duration(milliseconds: 20));
   }
   throw TimeoutException('Condition not met within $timeout');
+}
+
+Future<Map<String, Object?>> _mcpRpc(
+  PolyglotLocalApiServer server, {
+  required String method,
+  Map<String, Object?> params = const <String, Object?>{},
+  int id = 1,
+}) async {
+  final client = HttpClient();
+  try {
+    final req = await client.postUrl(Uri.parse('${server.baseUrl}/mcp'));
+    req.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
+    req.headers.set(
+      HttpHeaders.authorizationHeader,
+      'Bearer ${server.authToken}',
+    );
+    req.write(
+      jsonEncode(<String, Object?>{
+        'jsonrpc': '2.0',
+        'id': id,
+        'method': method,
+        'params': params,
+      }),
+    );
+    final resp = await req.close();
+    final raw = await utf8.decoder.bind(resp).join();
+    expect(resp.statusCode, HttpStatus.ok, reason: 'MCP response: $raw');
+    return (jsonDecode(raw) as Map<Object?, Object?>).cast<String, Object?>();
+  } finally {
+    client.close(force: true);
+  }
+}
+
+Map<String, Object?> _decodeMcpToolResult(Map<String, Object?> rpcResp) {
+  final result = (rpcResp['result'] as Map<Object?, Object?>)
+      .cast<String, Object?>();
+  final structured = result['structuredContent'];
+  if (structured is Map<Object?, Object?>) {
+    return structured.cast<String, Object?>();
+  }
+  final content = result['content'] as List<Object?>;
+  final first = (content.first as Map<Object?, Object?>).cast<String, Object?>();
+  return (jsonDecode(first['text']! as String) as Map<Object?, Object?>)
+      .cast<String, Object?>();
 }
 
 Future<int> _allocateFreePort() async {
@@ -930,6 +1032,261 @@ void main() {
               .state
               .bypassPermissions,
           isTrue,
+        );
+
+        // Verify live remote title synchronization from untitled session -> first prompt auto-title.
+        final untitledRemote = await desktopB.relayService.createRemoteSession(
+          nodeId: nodeA.nodeId,
+        );
+        desktopB.relayService.subscribeRemoteSession(
+          nodeA.nodeId,
+          untitledRemote.id,
+        );
+        final untitledMirrorCtrl = desktopB.relayService.mirrorControllerFor(
+          nodeA.nodeId,
+          untitledRemote.id,
+        );
+        desktopB.relayService.sendRemotePrompt(
+          nodeId: nodeA.nodeId,
+          sessionId: untitledRemote.id,
+          prompt: 'Inspect docs/report.md summary',
+        );
+        await _waitUntil(() {
+          final m = desktopB.relayService.mirrorFor(
+            nodeA.nodeId,
+            untitledRemote.id,
+          );
+          final title = m?.header?.title ?? '';
+          return title.contains('Inspect docs/report.md');
+        });
+        expect(
+          untitledMirrorCtrl.state.title,
+          contains('Inspect docs/report.md'),
+        );
+        expect(
+          desktopB.relayService
+              .nodeById(nodeA.nodeId)!
+              .sessions
+              .firstWhere((s) => s.id == untitledRemote.id)
+              .title,
+          contains('Inspect docs/report.md'),
+        );
+
+        // 4. Remote shell L1+L2, on-demand remote skills discovery, and remote file preview read/write over real Go server.
+        final skillDir = Directory(
+          p.join(desktopA.tmpDir.path, '.agents', 'skills', 'remote-deploy'),
+        )..createSync(recursive: true);
+        File(p.join(skillDir.path, 'SKILL.md')).writeAsStringSync(
+          '---\nname: Remote Deploy\ndescription: Deploy remote service\nargument-hint: <env>\n---\nRun deploy for \$ARGUMENTS on remote host.\n',
+        );
+        final sampleCodeFile = File(p.join(desktopA.tmpDir.path, 'hello.dart'))
+          ..writeAsStringSync('void main() => print("v1");\n');
+        // Minimal valid 1x1 PNG
+        final pngBytes = base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        );
+        File(p.join(desktopA.tmpDir.path, 'shot.png')).writeAsBytesSync(pngBytes);
+
+        // Remote shell L1 execution + L2 highlight/complete
+        await desktopB.relayService.runRemoteShellCommand(
+          nodeId: nodeA.nodeId,
+          sessionId: sessionA.state.id,
+          command: 'echo POLYGLOT_REMOTE_SHELL_OK',
+          sharedWithAgent: true,
+        );
+        await _waitUntil(() {
+          final m = desktopB.relayService.mirrorFor(
+            nodeA.nodeId,
+            sessionA.state.id,
+          );
+          if (m == null) return false;
+          return m.entries.any(
+            (e) =>
+                e.type == 'local_shell' &&
+                !e.isRunning &&
+                e.exitCode == 0 &&
+                (e.stdout.contains('POLYGLOT_REMOTE_SHELL_OK') ||
+                    (e.output ?? '').contains('POLYGLOT_REMOTE_SHELL_OK')),
+          );
+        });
+        final remoteAssistant = desktopB.relayService.remoteShellAssistantFor(
+          nodeA.nodeId,
+        );
+        final hl = await desktopB.relayService.highlightRemoteShell(
+          nodeId: nodeA.nodeId,
+          command: 'echo hi',
+          workspacePath: desktopA.tmpDir.path,
+        );
+        expect(hl.platform, isNotEmpty);
+        expect(hl.shellName, isNotEmpty);
+        final comp = await remoteAssistant.complete(
+          'cat hel',
+          cursorOffset: 7,
+          cwd: desktopA.tmpDir.path,
+        );
+        expect(comp.items.any((i) => i.label.contains('hello.dart')), isTrue);
+
+        // On-demand remote skills discovery (metadata only, zero body transfer)
+        final skillsSnap = await desktopB.relayService.listRemoteSkills(
+          nodeId: nodeA.nodeId,
+          workspacePath: desktopA.tmpDir.path,
+          agentId: 'agy',
+        );
+        final remoteSkill = skillsSnap.skills.firstWhere(
+          (s) => s.slug == 'remote-deploy',
+        );
+        expect(remoteSkill.body, isEmpty);
+        expect(remoteSkill.description, contains('Deploy remote service'));
+
+        // Remote file preview read (code + binary PNG) & remote save write
+        final readCode = await desktopB.relayService.readRemoteFile(
+          nodeId: nodeA.nodeId,
+          path: 'hello.dart',
+          workspacePath: desktopA.tmpDir.path,
+        );
+        expect(readCode.exists, isTrue);
+        expect(readCode.text, contains('print("v1")'));
+
+        final readPng = await desktopB.relayService.readRemoteFile(
+          nodeId: nodeA.nodeId,
+          path: 'shot.png',
+          workspacePath: desktopA.tmpDir.path,
+        );
+        expect(readPng.exists, isTrue);
+        expect(readPng.isBinary, isTrue);
+        expect(readPng.mimeType, 'image/png');
+        expect(base64Decode(readPng.base64Bytes!), pngBytes);
+
+        await desktopB.relayService.writeRemoteFile(
+          nodeId: nodeA.nodeId,
+          path: 'hello.dart',
+          workspacePath: desktopA.tmpDir.path,
+          text: 'void main() => print("v2-remote");\n',
+        );
+        expect(sampleCodeFile.readAsStringSync(), contains('v2-remote'));
+
+        // Cross-device Polyglot MCP forwarding over real polyglot-server (`node.mcp.call`)
+        final mcpServerB = PolyglotLocalApiServer(
+          delegate: desktopB.localApiService,
+        );
+        mcpServerB.attachRemoteMcpBridge(
+          onForwardRemoteMcpTool: desktopB.relayService.callRemoteMcpTool,
+          onListRemoteNodes: desktopB.relayService.describeNodesForMcp,
+          getLocalNodeId: () => desktopB.relayService.localNodeId,
+        );
+        await mcpServerB.ensureStarted();
+        addTearDown(mcpServerB.close);
+
+        final listResp = await _mcpRpc(mcpServerB, method: 'tools/list');
+        final tools =
+            ((listResp['result'] as Map<Object?, Object?>)['tools']
+                    as List<Object?>)
+                .cast<Map<Object?, Object?>>();
+        expect(tools.any((t) => t['name'] == 'polyglot_list_nodes'), isTrue);
+        final readTool = tools.firstWhere(
+          (t) => t['name'] == 'polyglot_read_session',
+        );
+        final readProps =
+            ((readTool['inputSchema'] as Map<Object?, Object?>)['properties']
+                    as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        expect(readProps.containsKey('nodeId'), isTrue);
+
+        final nodesRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: const <String, Object?>{
+              'name': 'polyglot_list_nodes',
+              'arguments': <String, Object?>{},
+            },
+          ),
+        );
+        expect(nodesRes['connected'], isTrue);
+        final advertisedNodes = (nodesRes['nodes'] as List<Object?>)
+            .cast<Map<Object?, Object?>>();
+        expect(
+          advertisedNodes.any((n) => n['nodeId'] == nodeA.nodeId),
+          isTrue,
+        );
+
+        final remoteReadRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_read_session',
+              'arguments': <String, Object?>{
+                'id': sessionA.state.id,
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(remoteReadRes['ok'], isTrue);
+        expect(jsonEncode(remoteReadRes), contains('Verify real Go Hub relay'));
+
+        final remoteProjDir = p.join(desktopA.tmpDir.path, 'mcp-remote-proj');
+        final addProjRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_add_project',
+              'arguments': <String, Object?>{
+                'path': remoteProjDir,
+                'createIfMissing': true,
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(addProjRes['ok'], isTrue);
+        expect(Directory(remoteProjDir).existsSync(), isTrue);
+
+        final createSessRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_create_session',
+              'arguments': <String, Object?>{
+                'workspacePath': remoteProjDir,
+                'title': 'MCP Remote Created',
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(createSessRes['ok'], isTrue);
+        final createdRemoteSess =
+            (createSessRes['session'] as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        final createdRemoteSessId = createdRemoteSess['id']! as String;
+        expect(
+          desktopA.sessionManager.sessionById(createdRemoteSessId),
+          isNotNull,
+        );
+
+        final sendRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_send_to_session',
+              'arguments': <String, Object?>{
+                'sessionId': sessionA.state.id,
+                'prompt': 'Cross-device MCP dispatch via Go Hub',
+                'waitForTurn': true,
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(sendRes['ok'], isTrue);
+        expect(
+          jsonEncode(sendRes),
+          contains('Cross-device MCP dispatch via Go Hub'),
         );
       }, _RealHttpOverrides()),
       skip: serverBin.isEmpty || !File(serverBin).existsSync()
@@ -1427,6 +1784,909 @@ void main() {
         );
         expect(sorted.first.nodeId, 'dev_node_073');
         expect(sorted.last.online, isFalse);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'FilePreviewPane renders remote Markdown (with embedded remote image), Code, PNG, and SVG over HubRelayService',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 860);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final setup = await tester.runAsync(() async {
+          final hub = await _InProcessRelayHub.start();
+          final desktopA = await _DesktopHarness.create(label: 'prev_a_');
+          final desktopB = await _DesktopHarness.create(label: 'prev_b_');
+          await HttpOverrides.runWithHttpOverrides(() async {
+            final docsDir = Directory(p.join(desktopA.tmpDir.path, 'docs'))
+              ..createSync(recursive: true);
+            File(p.join(docsDir.path, 'report.md')).writeAsStringSync(
+              '# Remote Report\n\n![Shot](./shot.png)\n',
+            );
+            File(p.join(docsDir.path, 'shot.png')).writeAsBytesSync(
+              base64Decode(
+                'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+              ),
+            );
+            File(p.join(docsDir.path, 'icon.svg')).writeAsStringSync(
+              '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="10" fill="#38BDF8"/></svg>',
+            );
+            File(p.join(docsDir.path, 'sample.dart')).writeAsStringSync(
+              'String greet() => "remote dart file";\n',
+            );
+
+            await desktopA.relayService.pairWithCode(
+              serverUrl: hub.baseUrl,
+              pairingCode: 'TEST-PAIR-1234',
+              deviceName: 'Remote Studio',
+            );
+            await desktopB.relayService.pairWithCode(
+              serverUrl: hub.baseUrl,
+              pairingCode: 'TEST-PAIR-1234',
+              deviceName: 'Local Laptop',
+            );
+            await _waitUntil(() => desktopB.relayService.remoteNodes.isNotEmpty);
+          }, _RealHttpOverrides());
+          return (hub: hub, desktopA: desktopA, desktopB: desktopB);
+        });
+        addTearDown(() async {
+          await tester.runAsync(() async {
+            await setup!.desktopB.dispose();
+            await setup.desktopA.dispose();
+            await setup.hub.close();
+          });
+        });
+
+        final nodeA = setup!.desktopB.relayService.remoteNodes.first;
+        final remoteWs = setup.desktopA.tmpDir.path;
+
+        // 1. Remote Markdown preview with embedded remote image
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'supernova',
+            ),
+            home: Scaffold(
+              body: FilePreviewPane(
+                request: FilePreviewRequest(
+                  path: 'docs/report.md',
+                  workspacePath: remoteWs,
+                  remoteNodeId: nodeA.nodeId,
+                  remoteNodeName: nodeA.name,
+                ),
+                remoteFileReader: (
+                  nodeId,
+                  path, {
+                  workspacePath,
+                  mimeTypeOverride,
+                  diffOldTextOverride,
+                  forceRefresh = false,
+                }) => setup.desktopB.relayService.readRemoteFilePayload(
+                  nodeId: nodeId,
+                  path: path,
+                  workspacePath: workspacePath,
+                  mimeTypeOverride: mimeTypeOverride,
+                  diffOldTextOverride: diffOldTextOverride,
+                  forceRefresh: forceRefresh,
+                ),
+                remoteFileWriter: (nodeId, path, text, {workspacePath}) =>
+                    setup.desktopB.relayService.writeRemoteFile(
+                      nodeId: nodeId,
+                      path: path,
+                      text: text,
+                      workspacePath: workspacePath,
+                    ),
+                onOpenFileLink: (_) {},
+                onOpenImageLightbox: (_, {bytes, displayName}) {},
+              ),
+            ),
+          ),
+        );
+        Future<void> pumpRemotePreview() async {
+          await tester.pump();
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 250)),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 100));
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 150)),
+          );
+          await tester.pump();
+        }
+
+        await pumpRemotePreview();
+        expect(find.text('Remote Studio'), findsOneWidget);
+        expect(find.textContaining('Remote Report'), findsAtLeastNWidgets(1));
+
+        // 2. Remote PNG image preview
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'supernova',
+            ),
+            home: Scaffold(
+              body: FilePreviewPane(
+                request: FilePreviewRequest(
+                  path: 'docs/shot.png',
+                  workspacePath: remoteWs,
+                  remoteNodeId: nodeA.nodeId,
+                  remoteNodeName: nodeA.name,
+                ),
+                remoteFileReader: (
+                  nodeId,
+                  path, {
+                  workspacePath,
+                  mimeTypeOverride,
+                  diffOldTextOverride,
+                  forceRefresh = false,
+                }) => setup.desktopB.relayService.readRemoteFilePayload(
+                  nodeId: nodeId,
+                  path: path,
+                  workspacePath: workspacePath,
+                  mimeTypeOverride: mimeTypeOverride,
+                  diffOldTextOverride: diffOldTextOverride,
+                  forceRefresh: forceRefresh,
+                ),
+                remoteFileWriter: (nodeId, path, text, {workspacePath}) =>
+                    setup.desktopB.relayService.writeRemoteFile(
+                      nodeId: nodeId,
+                      path: path,
+                      text: text,
+                      workspacePath: workspacePath,
+                    ),
+                onOpenFileLink: (_) {},
+                onOpenImageLightbox: (_, {bytes, displayName}) {},
+              ),
+            ),
+          ),
+        );
+        await pumpRemotePreview();
+        expect(find.text('shot.png'), findsOneWidget);
+        expect(find.textContaining('Failed to load'), findsNothing);
+
+        // 3. Remote SVG preview
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'supernova',
+            ),
+            home: Scaffold(
+              body: FilePreviewPane(
+                request: FilePreviewRequest(
+                  path: 'docs/icon.svg',
+                  workspacePath: remoteWs,
+                  remoteNodeId: nodeA.nodeId,
+                  remoteNodeName: nodeA.name,
+                ),
+                remoteFileReader: (
+                  nodeId,
+                  path, {
+                  workspacePath,
+                  mimeTypeOverride,
+                  diffOldTextOverride,
+                  forceRefresh = false,
+                }) => setup.desktopB.relayService.readRemoteFilePayload(
+                  nodeId: nodeId,
+                  path: path,
+                  workspacePath: workspacePath,
+                  mimeTypeOverride: mimeTypeOverride,
+                  diffOldTextOverride: diffOldTextOverride,
+                  forceRefresh: forceRefresh,
+                ),
+                remoteFileWriter: (nodeId, path, text, {workspacePath}) =>
+                    setup.desktopB.relayService.writeRemoteFile(
+                      nodeId: nodeId,
+                      path: path,
+                      text: text,
+                      workspacePath: workspacePath,
+                    ),
+                onOpenFileLink: (_) {},
+                onOpenImageLightbox: (_, {bytes, displayName}) {},
+              ),
+            ),
+          ),
+        );
+        await pumpRemotePreview();
+        expect(find.text('icon.svg'), findsOneWidget);
+        expect(find.textContaining('Failed to load'), findsNothing);
+
+        // 4. Remote Code file preview
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'supernova',
+            ),
+            home: Scaffold(
+              body: FilePreviewPane(
+                request: FilePreviewRequest(
+                  path: 'docs/sample.dart',
+                  workspacePath: remoteWs,
+                  remoteNodeId: nodeA.nodeId,
+                  remoteNodeName: nodeA.name,
+                ),
+                remoteFileReader: (
+                  nodeId,
+                  path, {
+                  workspacePath,
+                  mimeTypeOverride,
+                  diffOldTextOverride,
+                  forceRefresh = false,
+                }) => setup.desktopB.relayService.readRemoteFilePayload(
+                  nodeId: nodeId,
+                  path: path,
+                  workspacePath: workspacePath,
+                  mimeTypeOverride: mimeTypeOverride,
+                  diffOldTextOverride: diffOldTextOverride,
+                  forceRefresh: forceRefresh,
+                ),
+                remoteFileWriter: (nodeId, path, text, {workspacePath}) =>
+                    setup.desktopB.relayService.writeRemoteFile(
+                      nodeId: nodeId,
+                      path: path,
+                      text: text,
+                      workspacePath: workspacePath,
+                    ),
+                onOpenFileLink: (_) {},
+                onOpenImageLightbox: (_, {bytes, displayName}) {},
+              ),
+            ),
+          ),
+        );
+        await pumpRemotePreview();
+        expect(find.text('sample.dart'), findsOneWidget);
+        expect(find.textContaining('Failed to load'), findsNothing);
+
+        // Also test remote skill execution via SkillCompatibilityBridge on Desktop A!
+        final skillResult = await tester.runAsync(() async {
+          final skillDir = Directory(
+            p.join(remoteWs, '.agents', 'skills', 'ping-remote'),
+          )..createSync(recursive: true);
+          File(p.join(skillDir.path, 'SKILL.md')).writeAsStringSync(
+            '---\nname: Ping Remote\ndescription: Ping remote target\n---\nPing target \$ARGUMENTS now.\n',
+          );
+          final snap = await setup.desktopB.relayService.listRemoteSkills(
+            nodeId: nodeA.nodeId,
+            workspacePath: remoteWs,
+          );
+          final sessA = setup.desktopA.sessionManager.createSession(
+            profile: AgentPresets.agy(),
+            workspacePath: remoteWs,
+            initialTitle: 'Skill Exec Session',
+          );
+          setup.desktopB.relayService.subscribeRemoteSession(
+            nodeA.nodeId,
+            sessA.state.id,
+          );
+          setup.desktopB.relayService.sendRemotePrompt(
+            nodeId: nodeA.nodeId,
+            sessionId: sessA.state.id,
+            prompt: '/ping-remote canary-99',
+          );
+          await _waitUntil(
+            () =>
+                setup.desktopA.processRunner.started.isNotEmpty &&
+                setup.desktopA.processRunner.started.first.receivedPrompts
+                    .isNotEmpty,
+          );
+          return (
+            skills: snap.skills,
+            sentToAgent:
+                setup.desktopA.processRunner.started.first.receivedPrompts.last,
+          );
+        });
+        expect(
+          skillResult!.skills.any((s) => s.slug == 'ping-remote'),
+          isTrue,
+        );
+        expect(skillResult.sentToAgent, contains('canary-99'));
+
+        // Also verify remote mirror controller routes runLocalShellCommand -> session.shell RPC!
+        final mirrorShellOk = await tester.runAsync(() async {
+          final sessA = setup.desktopA.sessionManager.sessions.first;
+          final mirrorCtrl = setup.desktopB.relayService.mirrorControllerFor(
+            nodeA.nodeId,
+            sessA.state.id,
+          );
+          await mirrorCtrl.runLocalShellCommand(
+            'echo MIRROR_SHELL_BRIDGE_OK',
+            sharedWithAgent: false,
+          );
+          await _waitUntil(
+            () => mirrorCtrl.state.entries.any(
+              (e) =>
+                  e is LocalShellEntry &&
+                  !e.isRunning &&
+                  e.exitCode == 0 &&
+                  e.combinedOutput.contains('MIRROR_SHELL_BRIDGE_OK'),
+            ),
+          );
+          return true;
+        });
+        expect(mirrorShellOk, isTrue);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+  });
+
+  group('Cross-OS remote path resolution (Windows ↔ macOS/Linux)', () {
+    test('preserves POSIX and Windows paths bidirectionally regardless of host OS', () {
+      // Windows controlling macOS/Linux POSIX workspace: must never introduce backslashes.
+      expect(
+        DesktopWindow.resolveLocalPath(
+          'docs/report.md',
+          workspacePath: '/Users/alice/mac-repo',
+        ),
+        '/Users/alice/mac-repo/docs/report.md',
+      );
+      expect(
+        DesktopWindow.resolveLocalPath(
+          '../assets/shot.png',
+          workspacePath: '/Users/alice/mac-repo/docs',
+        ),
+        '/Users/alice/mac-repo/assets/shot.png',
+      );
+      final posixUri = FileLinkTarget.parse(
+        'file:///Users/alice/mac-repo/lib/main.dart#L12-L20',
+      );
+      expect(posixUri, isNotNull);
+      expect(posixUri!.path, '/Users/alice/mac-repo/lib/main.dart');
+      expect(posixUri.startLine, 12);
+      expect(posixUri.endLine, 20);
+
+      final posixDesc = FilePreviewDescriptor.fromPath(
+        '/Users/alice/mac-repo/docs/report.md',
+      );
+      expect(posixDesc.path, '/Users/alice/mac-repo/docs/report.md');
+      expect(posixDesc.displayName, 'report.md');
+      expect(posixDesc.extension, 'md');
+
+      // macOS/Linux controlling Windows drive workspace: preserves Windows separators & drive letter.
+      expect(
+        DesktopWindow.resolveLocalPath(
+          'docs/report.md',
+          workspacePath: r'C:\Users\chen\win-repo',
+        ),
+        r'C:\Users\chen\win-repo\docs\report.md',
+      );
+      final winUri = FileLinkTarget.parse(
+        'file:///C:/Users/chen/win-repo/lib/main.dart#L5',
+      );
+      expect(winUri, isNotNull);
+      expect(winUri!.path, r'C:\Users\chen\win-repo\lib\main.dart');
+      expect(winUri.startLine, 5);
+
+      final winDesc = FilePreviewDescriptor.fromPath(
+        r'C:\Users\chen\win-repo\docs\report.md',
+      );
+      expect(winDesc.path, r'C:\Users\chen\win-repo\docs\report.md');
+      expect(winDesc.displayName, 'report.md');
+      expect(winDesc.extension, 'md');
+
+      expect(DesktopWindow.crossOsBasename('/Users/alice/mac-repo/'), 'mac-repo');
+      expect(DesktopWindow.crossOsBasename(r'C:\Users\chen\win-repo\'), 'win-repo');
+    });
+
+    testWidgets(
+      'ReviewTab and MarkdownPreviewPlugin keep remote POSIX paths intact on Windows',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final requestedPaths = <({String nodeId, String path, String? ws})>[];
+        final pngBytes = base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        );
+
+        Future<FilePreviewPayload> fakeRemoteReader(
+          String nodeId,
+          String path, {
+          String? workspacePath,
+          String? mimeTypeOverride,
+          String? diffOldTextOverride,
+          bool forceRefresh = false,
+        }) async {
+          requestedPaths.add((nodeId: nodeId, path: path, ws: workspacePath));
+          if (path.endsWith('.md')) {
+            return FilePreviewPayload(
+              descriptor: FilePreviewDescriptor.fromPath(
+                '/Users/alice/mac-repo/docs/report.md',
+              ),
+              text: '# Mac Report\n\n![Shot](../assets/shot.png)\n',
+              lineCount: 3,
+            );
+          }
+          if (path.endsWith('.png')) {
+            return FilePreviewPayload(
+              descriptor: FilePreviewDescriptor.fromPath(
+                '/Users/alice/mac-repo/assets/shot.png',
+                mimeTypeOverride: 'image/png',
+                headerBytes: pngBytes,
+              ),
+              bytes: pngBytes,
+            );
+          }
+          return FilePreviewPayload(
+            descriptor: FilePreviewDescriptor.fromPath(
+              '/Users/alice/mac-repo/lib/main.dart',
+            ),
+            text: 'void main() => print("mac");\n',
+            diffBaselineText: diffOldTextOverride,
+            lineCount: 1,
+          );
+        }
+
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'supernova',
+            ),
+            home: Scaffold(
+              body: ReviewTab(
+                diffs: const [
+                  SessionDiffEntry(
+                    id: 'diff-mac-1',
+                    toolCallId: 'tc-mac-1',
+                    path: 'lib/main.dart',
+                    displayPath: 'lib/main.dart',
+                    oldText: 'void main() {}\n',
+                    newText: 'void main() => print("mac");\n',
+                    status: ToolCallStatus.completed,
+                    addedLines: 1,
+                    removedLines: 1,
+                  ),
+                ],
+                workspacePath: '/Users/alice/mac-repo',
+                remoteNodeId: 'mac-studio-1',
+                remoteNodeName: 'Mac Studio',
+                remoteFileReader: fakeRemoteReader,
+                previewRequest: const FilePreviewRequest(
+                  path: 'docs/report.md',
+                  workspacePath: '/Users/alice/mac-repo',
+                  remoteNodeId: 'mac-studio-1',
+                  remoteNodeName: 'Mac Studio',
+                ),
+                previewRequestRevision: 1,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+
+        // Verify remote Markdown + embedded relative image never received backslashes.
+        expect(requestedPaths, isNotEmpty);
+        for (final req in requestedPaths) {
+          expect(req.path.contains('\\'), isFalse, reason: 'Unexpected backslash in ${req.path}');
+          if (req.ws != null) {
+            expect(req.ws!.contains('\\'), isFalse, reason: 'Unexpected backslash in ws ${req.ws}');
+          }
+        }
+        expect(
+          requestedPaths.any(
+            (r) => r.path == '../assets/shot.png' && r.ws == '/Users/alice/mac-repo/docs',
+          ),
+          isTrue,
+        );
+
+        // Switch to the remote diff tab (`lib/main.dart`) and ensure it also avoids Windows path mangling.
+        await tester.tap(find.text('main.dart'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(
+          requestedPaths.any(
+            (r) => r.path == 'lib/main.dart' && r.ws == '/Users/alice/mac-repo',
+          ),
+          isTrue,
+        );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+  });
+
+  group('Cross-device Polyglot MCP & bidirectional @remote-session handoff', () {
+    test(
+      'serializes Local→Remote, Remote→Local, and Remote→Remote session references accurately',
+      () async {
+        // 1. ComposerAttachment & PromptAttachmentSummary JSON round-trip
+        final remoteAtt = ComposerAttachment.session(
+          id: 'att-remote-1',
+          sessionId: 'sess-remote-42',
+          title: 'Fix Mac Build',
+          projectName: 'polyglot',
+          workspacePath: '/Users/alice/polyglot',
+          sourceNodeId: 'node-mac-studio',
+          sourceNodeName: 'Mac Studio',
+        );
+        expect(remoteAtt.isRemoteSession, isTrue);
+        final roundTripped = ComposerAttachment.fromJson(remoteAtt.toJson());
+        expect(roundTripped.sourceNodeId, 'node-mac-studio');
+        expect(roundTripped.sourceNodeName, 'Mac Studio');
+        expect(roundTripped.isRemoteSession, isTrue);
+
+        final summary = PromptAttachmentSummary.fromAttachment(remoteAtt);
+        final summaryRoundTrip = PromptAttachmentSummary.fromJson(
+          summary.toJson(),
+        );
+        expect(summaryRoundTrip.sourceNodeId, 'node-mac-studio');
+        expect(summaryRoundTrip.sourceNodeName, 'Mac Studio');
+        expect(summaryRoundTrip.isRemoteSession, isTrue);
+
+        // 2. Local agent prompt referencing a remote session includes nodeId in XML + MCP hint
+        final adapter = AgentAdapterFactory.forProfile(AgentPresets.agy());
+        final localBlocks = await adapter.buildPromptBlocks(
+          text: 'Continue the work from this remote session',
+          attachments: [remoteAtt],
+          capabilities: const PromptCapabilities(),
+        );
+        final localText = (localBlocks.first as TextContent).text;
+        expect(localText, contains('id="sess-remote-42"'));
+        expect(localText, contains('nodeId="node-mac-studio"'));
+        expect(localText, contains('nodeName="Mac Studio"'));
+        expect(
+          localText,
+          contains('with id="sess-remote-42" and nodeId="node-mac-studio"'),
+        );
+
+        // 3. Remote prompt referencing a LOCAL session stamps localNodeId so the remote agent calls back
+        final localAtt = ComposerAttachment.session(
+          id: 'att-local-1',
+          sessionId: 'sess-local-7',
+          title: 'Local Analysis',
+          projectName: 'win-repo',
+          workspacePath: r'C:\work\win-repo',
+        );
+        final remoteToLocal = AgentAdapter.formatRemoteContextAttachments(
+          'Pick up my local investigation',
+          [localAtt],
+          targetNodeId: 'node-mac-studio',
+          localNodeId: 'node-win-desktop',
+          localDeviceName: 'Windows Desktop',
+        );
+        expect(remoteToLocal, contains('id="sess-local-7"'));
+        expect(remoteToLocal, contains('nodeId="node-win-desktop"'));
+        expect(remoteToLocal, contains('nodeName="Windows Desktop"'));
+        expect(
+          remoteToLocal,
+          contains('with id="sess-local-7" and nodeId="node-win-desktop"'),
+        );
+
+        // 4. Remote prompt referencing a session on the SAME remote node omits nodeId
+        final remoteToSame = AgentAdapter.formatRemoteContextAttachments(
+          'Check sibling session',
+          [remoteAtt],
+          targetNodeId: 'node-mac-studio',
+          localNodeId: 'node-win-desktop',
+          localDeviceName: 'Windows Desktop',
+        );
+        expect(remoteToSame, contains('id="sess-remote-42"'));
+        expect(remoteToSame, isNot(contains('nodeId=')));
+
+        // 5. Remote prompt referencing a session on a 3rd peer node preserves that 3rd nodeId
+        final thirdPeerAtt = ComposerAttachment.session(
+          id: 'att-peer-c',
+          sessionId: 'sess-gpu-9',
+          title: 'Training Run',
+          sourceNodeId: 'node-gpu-box',
+          sourceNodeName: 'GPU Box',
+        );
+        final remoteToThird = AgentAdapter.formatRemoteContextAttachments(
+          '',
+          [thirdPeerAtt],
+          targetNodeId: 'node-mac-studio',
+          localNodeId: 'node-win-desktop',
+          localDeviceName: 'Windows Desktop',
+        );
+        expect(remoteToThird, contains('id="sess-gpu-9"'));
+        expect(remoteToThird, contains('nodeId="node-gpu-box"'));
+        expect(remoteToThird, contains('Inspect attached context (1)'));
+      },
+    );
+
+    test(
+      'in-process C2C Polyglot MCP server lists nodes, reads remote sessions, creates remote projects/sessions, and dispatches prompts',
+      () => HttpOverrides.runWithHttpOverrides(() async {
+        final hub = await _InProcessRelayHub.start();
+        final desktopA = await _DesktopHarness.create(label: 'mcp_a_');
+        final desktopB = await _DesktopHarness.create(label: 'mcp_b_');
+        final mcpServerB = PolyglotLocalApiServer(
+          delegate: desktopB.localApiService,
+        );
+        mcpServerB.attachRemoteMcpBridge(
+          onForwardRemoteMcpTool: desktopB.relayService.callRemoteMcpTool,
+          onListRemoteNodes: desktopB.relayService.describeNodesForMcp,
+          getLocalNodeId: () => desktopB.relayService.localNodeId,
+        );
+        await mcpServerB.ensureStarted();
+        addTearDown(() async {
+          await mcpServerB.close();
+          await desktopB.dispose();
+          await desktopA.dispose();
+          await hub.close();
+        });
+
+        final sessA = desktopA.sessionManager.createSession(
+          profile: AgentPresets.agy(),
+          workspacePath: desktopA.tmpDir.path,
+          initialTitle: 'Node A Investigation',
+        );
+        await sessA.sendPrompt('Inspect remote auth middleware');
+
+        await desktopA.relayService.pairWithCode(
+          serverUrl: hub.baseUrl,
+          pairingCode: 'TEST-PAIR-1234',
+          deviceName: 'Mac Studio A',
+        );
+        await desktopB.relayService.pairWithCode(
+          serverUrl: hub.baseUrl,
+          pairingCode: 'TEST-PAIR-1234',
+          deviceName: 'Windows Workstation B',
+        );
+        await _waitUntil(() => desktopB.relayService.remoteNodes.isNotEmpty);
+        final nodeA = desktopB.relayService.remoteNodes.first;
+
+        // 1. tools/list advertises polyglot_list_nodes + nodeId on all 14 existing tools
+        final listResp = await _mcpRpc(mcpServerB, method: 'tools/list');
+        final tools =
+            ((listResp['result'] as Map<Object?, Object?>)['tools']
+                    as List<Object?>)
+                .cast<Map<Object?, Object?>>();
+        expect(tools.length, 15);
+        expect(tools.any((t) => t['name'] == 'polyglot_list_nodes'), isTrue);
+        for (final tool in tools) {
+          if (tool['name'] == 'polyglot_list_nodes') continue;
+          final props =
+              ((tool['inputSchema'] as Map<Object?, Object?>)['properties']
+                      as Map<Object?, Object?>)
+                  .cast<String, Object?>();
+          expect(
+            props.containsKey('nodeId'),
+            isTrue,
+            reason: '${tool['name']} should expose optional nodeId',
+          );
+        }
+
+        // 2. polyglot_list_nodes discovers Mac Studio A
+        final nodesRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: const <String, Object?>{
+              'name': 'polyglot_list_nodes',
+              'arguments': <String, Object?>{},
+            },
+          ),
+        );
+        expect(nodesRes['connected'], isTrue);
+        expect(jsonEncode(nodesRes), contains('Mac Studio A'));
+
+        // 3. polyglot_read_session reads Desktop A's session transcript
+        final readRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_read_session',
+              'arguments': <String, Object?>{
+                'id': sessA.state.id,
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(readRes['ok'], isTrue);
+        expect(jsonEncode(readRes), contains('Inspect remote auth middleware'));
+
+        // 4. polyglot_add_project + polyglot_create_session + polyglot_send_to_session on Desktop A
+        final remoteRepo = p.join(desktopA.tmpDir.path, 'delegated-repo');
+        final addRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_add_project',
+              'arguments': <String, Object?>{
+                'path': remoteRepo,
+                'createIfMissing': true,
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(addRes['ok'], isTrue);
+        expect(Directory(remoteRepo).existsSync(), isTrue);
+
+        final createRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_create_session',
+              'arguments': <String, Object?>{
+                'workspacePath': remoteRepo,
+                'title': 'Delegated Build Task',
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(createRes['ok'], isTrue);
+        final createdId =
+            ((createRes['session'] as Map<Object?, Object?>)['id'])! as String;
+
+        final dispatchRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_send_to_session',
+              'arguments': <String, Object?>{
+                'sessionId': createdId,
+                'prompt': 'Run cargo test on remote machine',
+                'waitForTurn': true,
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(dispatchRes['ok'], isTrue);
+        expect(
+          jsonEncode(dispatchRes),
+          contains('Run cargo test on remote machine'),
+        );
+      }, _RealHttpOverrides()),
+    );
+
+    testWidgets(
+      '@ picker displays remote sessions with device badges and submits remote sourceNodeId metadata',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 860);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final harness = await tester.runAsync(
+          () => _DesktopHarness.create(label: 'mention_remote_'),
+        );
+        addTearDown(() => tester.runAsync(() => harness!.dispose()));
+
+        final composerController = TextEditingController();
+        final composerFocusNode = FocusNode();
+        addTearDown(composerController.dispose);
+        addTearDown(composerFocusNode.dispose);
+
+        List<ComposerAttachment> submittedAttachments = const [];
+        String submittedText = '';
+
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'supernova',
+            ),
+            home: Scaffold(
+              body: EmptyStateView(
+                composerController: composerController,
+                composerFocusNode: composerFocusNode,
+                agentRegistry: harness!.agentRegistry,
+                selectedAgentId: 'agy',
+                selectedModelId: null,
+                selectedThoughtLevel: null,
+                selectedModeId: null,
+                workspacePath: '',
+                recentWorkspaces: const [],
+                availableSessions: const <SessionReferenceOption>[
+                  SessionReferenceOption(
+                    id: 'sess-local-1',
+                    title: 'Local Refactor',
+                    projectName: 'client',
+                  ),
+                  SessionReferenceOption(
+                    id: 'sess-remote-99',
+                    title: 'Mac Backend Debug',
+                    projectName: 'server',
+                    workspacePath: '/Users/alice/server',
+                    remoteNodeId: 'node-mac-1',
+                    remoteNodeName: 'Mac Studio',
+                  ),
+                ],
+                existingSessionIds: const <String>{
+                  'sess-local-1',
+                  'sess-remote-99',
+                },
+                onSelectWorkspace: (_) {},
+                onSelectModel: (_) {},
+                onSwitchProviderModel: (_, _) {},
+                onSelectThoughtLevel: (_) {},
+                onSelectMode: (_) {},
+                onSubmitPrompt: (text, attachments) {
+                  submittedText = text;
+                  submittedAttachments = attachments;
+                },
+                onOpenSettings: () {},
+                onOpenAgentsSettings: () {},
+                onAddCustomAgent: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Focus composer and type `@Mac` to trigger session mention popover.
+        final textField = find.byType(TextField).first;
+        await tester.tap(textField);
+        await tester.pump();
+        composerController.value = const TextEditingValue(
+          text: '@Mac',
+          selection: TextSelection.collapsed(offset: 4),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Mac Backend Debug'), findsOneWidget);
+        expect(find.text('Mac Studio'), findsOneWidget);
+
+        // Select the remote session from the `@` popover.
+        await tester.tap(find.text('Mac Backend Debug'));
+        await tester.pumpAndSettle();
+
+        // Attachment chip should display both title and remote node badge.
+        expect(find.text('Mac Backend Debug'), findsOneWidget);
+        expect(find.text('Mac Studio'), findsOneWidget);
+
+        // Type handoff instruction and submit.
+        composerController.value = const TextEditingValue(
+          text: 'Continue fixing this bug locally',
+          selection: TextSelection.collapsed(offset: 32),
+        );
+        await tester.pump();
+        await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
+        await tester.pumpAndSettle();
+
+        expect(submittedText, 'Continue fixing this bug locally');
+        expect(submittedAttachments, hasLength(1));
+        expect(submittedAttachments.first.sourceSessionId, 'sess-remote-99');
+        expect(submittedAttachments.first.sourceNodeId, 'node-mac-1');
+        expect(submittedAttachments.first.sourceNodeName, 'Mac Studio');
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();

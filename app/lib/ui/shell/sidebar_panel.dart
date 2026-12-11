@@ -41,6 +41,7 @@ final class SidebarPanel extends StatefulWidget {
     this.onSelectSearchHit,
     this.onTogglePinSession,
     this.onReferenceSession,
+    this.onReferenceRemoteSession,
     this.workspaceService,
     this.hubRelayService,
     this.selectedRemoteSession,
@@ -71,6 +72,8 @@ final class SidebarPanel extends StatefulWidget {
   final ValueChanged<String> onCloseSession;
   final ValueChanged<String>? onTogglePinSession;
   final ValueChanged<String>? onReferenceSession;
+  final void Function(String nodeId, String sessionId)?
+  onReferenceRemoteSession;
   final WorkspaceService? workspaceService;
   final HubRelayService? hubRelayService;
   final ({String nodeId, String sessionId})? selectedRemoteSession;
@@ -967,6 +970,9 @@ final class _SidebarPanelState extends State<SidebarPanel> {
       session: session,
       isSelected: isSelected,
       onTap: () => widget.onSelectRemoteSession?.call(node.nodeId, session.id),
+      onReference: widget.onReferenceRemoteSession != null
+          ? () => widget.onReferenceRemoteSession!(node.nodeId, session.id)
+          : null,
     );
   }
 
@@ -1918,12 +1924,14 @@ final class _RemoteSidebarSessionRow extends StatefulWidget {
     required this.session,
     required this.isSelected,
     required this.onTap,
+    this.onReference,
   });
 
   final HubNodeInfo node;
   final HubRemoteSession session;
   final bool isSelected;
   final VoidCallback onTap;
+  final VoidCallback? onReference;
 
   @override
   State<_RemoteSidebarSessionRow> createState() =>
@@ -1938,7 +1946,11 @@ final class _RemoteSidebarSessionRowState
   Widget build(BuildContext context) {
     final colors = context.colors;
     final l10n = context.l10n;
+    final isDark = context.isDark;
     final radius = BorderRadius.circular(8);
+    final actionHoverBg = widget.isSelected
+        ? colors.bgHover
+        : colors.textPrimary.withValues(alpha: isDark ? 0.11 : 0.085);
     final session = widget.session;
     final isBusy =
         session.status == 'running' || session.status == 'connecting';
@@ -2004,110 +2016,135 @@ final class _RemoteSidebarSessionRowState
                   horizontal: 9,
                   vertical: 7.5,
                 ),
-                child: Tooltip(
-                  message:
-                      '${session.title}\n${l10n.relayRemoteOriginTooltip(widget.node.name)}',
-                  waitDuration: const Duration(milliseconds: 450),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SizedBox(
-                        width: 14,
-                        height: 17,
-                        child: Center(
-                          child: StatusDot(
-                            color: dotColor,
-                            size: 6.5,
-                            pulsing: isBusy,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: Tooltip(
+                        message:
+                            '${session.title}\n${l10n.relayRemoteOriginTooltip(widget.node.name)}',
+                        waitDuration: const Duration(milliseconds: 450),
+                        child: Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text(
-                              session.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: PolyglotTypography.uiLabel(
-                                widget.isSelected
-                                    ? colors.textPrimary
-                                    : colors.textSecondary,
-                                size: 12,
-                                weight: widget.isSelected
-                                    ? FontWeight.w600
-                                    : FontWeight.w500,
+                            SizedBox(
+                              width: 14,
+                              height: 17,
+                              child: Center(
+                                child: StatusDot(
+                                  color: dotColor,
+                                  size: 6.5,
+                                  pulsing: isBusy,
+                                ),
                               ),
                             ),
-                            const SizedBox(height: 3),
-                            Row(
-                              children: [
-                                ProviderIcon(
-                                  kind: providerKind,
-                                  size: 10.5,
-                                  color: colors.textMuted,
-                                ),
-                                const SizedBox(width: 5),
-                                Flexible(
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 4.5,
-                                      vertical: 1,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: colors.bgHover.withValues(
-                                        alpha: 0.75,
-                                      ),
-                                      borderRadius: BorderRadius.circular(4),
-                                    ),
-                                    child: Text(
-                                      widget.node.name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: PolyglotTypography.mono(
-                                        colors.textMuted,
-                                        size: 9.5,
-                                      ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    session.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: PolyglotTypography.uiLabel(
+                                      widget.isSelected
+                                          ? colors.textPrimary
+                                          : colors.textSecondary,
+                                      size: 12,
+                                      weight: widget.isSelected
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
                                     ),
                                   ),
-                                ),
-                                if (session.worktreeBranch != null &&
-                                    session.worktreeBranch!.isNotEmpty) ...[
-                                  const SizedBox(width: 4),
-                                  Flexible(
-                                    child: Text(
-                                      session.worktreeBranch!,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: PolyglotTypography.mono(
-                                        colors.accentSecondary,
-                                        size: 9.5,
+                                  const SizedBox(height: 3),
+                                  Row(
+                                    children: [
+                                      ProviderIcon(
+                                        kind: providerKind,
+                                        size: 10.5,
+                                        color: colors.textMuted,
                                       ),
-                                    ),
+                                      const SizedBox(width: 5),
+                                      Flexible(
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 4.5,
+                                            vertical: 1,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: colors.bgHover.withValues(
+                                              alpha: 0.75,
+                                            ),
+                                            borderRadius: BorderRadius.circular(
+                                              4,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            widget.node.name,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: PolyglotTypography.mono(
+                                              colors.textMuted,
+                                              size: 9.5,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      if (session.worktreeBranch != null &&
+                                          session
+                                              .worktreeBranch!
+                                              .isNotEmpty) ...[
+                                        const SizedBox(width: 4),
+                                        Flexible(
+                                          child: Text(
+                                            session.worktreeBranch!,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: PolyglotTypography.mono(
+                                              colors.accentSecondary,
+                                              size: 9.5,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        '· $timeText',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: PolyglotTypography.mono(
+                                          needsPermission
+                                              ? colors.accentSecondary
+                                              : colors.textMuted,
+                                          size: 9.5,
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ],
-                                const SizedBox(width: 4),
-                                Text(
-                                  '· $timeText',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: PolyglotTypography.mono(
-                                    needsPermission
-                                        ? colors.accentSecondary
-                                        : colors.textMuted,
-                                    size: 9.5,
-                                  ),
-                                ),
-                              ],
+                              ),
                             ),
                           ],
                         ),
                       ),
+                    ),
+                    if (_hovered &&
+                        widget.onReference != null &&
+                        !widget.isSelected) ...[
+                      const SizedBox(width: 4),
+                      _SessionRowActionIcon(
+                        icon: Icons.alternate_email_rounded,
+                        iconSize: 12.5,
+                        tooltip: l10n.sidebarReferenceInActiveSession,
+                        iconColor: colors.textMuted,
+                        hoverIconColor: colors.accentPrimary,
+                        hoverBackgroundColor: actionHoverBg,
+                        onTap: widget.onReference!,
+                      ),
                     ],
-                  ),
+                  ],
                 ),
               ),
             ],

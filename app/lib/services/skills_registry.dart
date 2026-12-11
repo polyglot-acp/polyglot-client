@@ -566,6 +566,18 @@ final class SkillsRegistry extends ChangeNotifier {
     return future;
   }
 
+  /// Scans all skill roots for [workspacePath] in a background isolate without
+  /// mutating this registry's active workspace selection (used by `node.skills.list`
+  /// when a remote client queries skills for a specific project folder).
+  Future<List<PolyglotSkill>> scanForWorkspace(String? workspacePath) =>
+      _scanInIsolate(
+        homeDirectory: homeDirectory,
+        canonicalHubDir: canonicalHubDir,
+        sharedAgentsSkillsDir: sharedAgentsSkillsDir,
+        workspacePath: workspacePath,
+        disabledSources: Set<String>.of(_disabledSourceIds),
+      );
+
   /// Runs [_scanAllRootsSync] in a background isolate from a `static` scope so
   /// the spawned closure cannot transitively capture `this` (`ChangeNotifier`
   /// listeners holding unsendable Flutter UI/Completer references).

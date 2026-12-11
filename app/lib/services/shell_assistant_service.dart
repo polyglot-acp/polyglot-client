@@ -44,6 +44,33 @@ final class ShellHighlightSpan {
   bool get hasStyle =>
       fg != null || bg != null || bold || italic || underline || faint;
 
+  Map<String, Object?> toJson() => <String, Object?>{
+    'start': start,
+    'end': end,
+    if (fg != null) 'fg': fg,
+    if (bg != null) 'bg': bg,
+    if (bold) 'bold': true,
+    if (italic) 'italic': true,
+    if (underline) 'underline': true,
+    if (faint) 'faint': true,
+  };
+
+  static ShellHighlightSpan? fromJson(Map<String, Object?> json) {
+    final start = json['start'] is num ? (json['start']! as num).toInt() : null;
+    final end = json['end'] is num ? (json['end']! as num).toInt() : null;
+    if (start == null || end == null || end <= start) return null;
+    return ShellHighlightSpan(
+      start: start,
+      end: end,
+      fg: json['fg'] is String ? json['fg']! as String : null,
+      bg: json['bg'] is String ? json['bg']! as String : null,
+      bold: json['bold'] == true,
+      italic: json['italic'] == true,
+      underline: json['underline'] == true,
+      faint: json['faint'] == true,
+    );
+  }
+
   bool sameStyleAs(ShellHighlightSpan other) =>
       fg == other.fg &&
       bg == other.bg &&
@@ -334,6 +361,34 @@ final class ShellCompletionItem {
   /// Whether accepting this candidate appends a trailing space automatically
   /// (`false` for directories so the user can keep pressing `Tab` deeper).
   final bool appendSpaceOnComplete;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'value': value,
+    'label': label,
+    'kind': kind.name,
+    if (detail != null && detail!.isNotEmpty) 'detail': detail,
+    'appendSpaceOnComplete': appendSpaceOnComplete,
+  };
+
+  static ShellCompletionItem? fromJson(Map<String, Object?> json) {
+    final value = json['value'] is String ? json['value']! as String : '';
+    final label = json['label'] is String ? json['label']! as String : value;
+    if (value.isEmpty && label.isEmpty) return null;
+    final rawKind = json['kind'] is String ? json['kind']! as String : '';
+    final kind = ShellCompletionKind.values.firstWhere(
+      (k) => k.name == rawKind,
+      orElse: () => ShellCompletionKind.command,
+    );
+    return ShellCompletionItem(
+      value: value,
+      label: label,
+      kind: kind,
+      detail: json['detail'] is String ? json['detail']! as String : null,
+      appendSpaceOnComplete: json['appendSpaceOnComplete'] is bool
+          ? json['appendSpaceOnComplete']! as bool
+          : true,
+    );
+  }
 }
 
 /// Result of computing Tab completion at a cursor offset inside a shell command.
@@ -347,6 +402,34 @@ final class ShellCompletionResult {
     required this.items,
   });
 
+  factory ShellCompletionResult.fromJson(Map<String, Object?> json) {
+    final rawItems = json['items'];
+    final items = <ShellCompletionItem>[];
+    if (rawItems is List) {
+      for (final raw in rawItems) {
+        if (raw is Map) {
+          final parsed = ShellCompletionItem.fromJson(
+            raw.map((k, v) => MapEntry(k.toString(), v)),
+          );
+          if (parsed != null) items.add(parsed);
+        }
+      }
+    }
+    return ShellCompletionResult(
+      replaceStart: json['replaceStart'] is num
+          ? (json['replaceStart']! as num).toInt()
+          : 0,
+      replaceEnd: json['replaceEnd'] is num
+          ? (json['replaceEnd']! as num).toInt()
+          : 0,
+      prefix: json['prefix'] is String ? json['prefix']! as String : '',
+      commonPrefix: json['commonPrefix'] is String
+          ? json['commonPrefix']! as String
+          : '',
+      items: List<ShellCompletionItem>.unmodifiable(items),
+    );
+  }
+
   final int replaceStart;
   final int replaceEnd;
   final String prefix;
@@ -354,6 +437,28 @@ final class ShellCompletionResult {
   final List<ShellCompletionItem> items;
 
   bool get isEmpty => items.isEmpty;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'replaceStart': replaceStart,
+    'replaceEnd': replaceEnd,
+    'prefix': prefix,
+    'commonPrefix': commonPrefix,
+    'items': [for (final item in items) item.toJson()],
+  };
+}
+
+/// Common interface implemented by local [ShellAssistantService] and remote
+/// Hub-backed shell assistant proxies (L2 remote terminal intelligence).
+abstract interface class ShellAssistantProvider implements Listenable {
+  Future<void> ensureReady();
+
+  Future<List<ShellHighlightSpan>> highlight(String text, {String? cwd});
+
+  Future<ShellCompletionResult> complete(
+    String text, {
+    required int cursorOffset,
+    String? cwd,
+  });
 }
 
 /// Snapshot of shell commands, aliases, functions, and builtins discovered from
@@ -398,7 +503,8 @@ final class ShellCommandIndex {
 /// 3. **Cross-platform `Tab` completion** (macOS, Linux, Windows): commands,
 ///    aliases, functions, workspace/absolute/`~/` paths, `git` branches &
 ///    changed files, and `package.json` scripts.
-final class ShellAssistantService extends ChangeNotifier {
+final class ShellAssistantService extends ChangeNotifier
+    implements ShellAssistantProvider {
   ShellAssistantService({
     ProcessRunner? processRunner,
     bool? enableZshBridge,
@@ -482,6 +588,7 @@ final class ShellAssistantService extends ChangeNotifier {
   /// Lazily initializes `$PATH` indexing and (on Unix zsh) the headless plugin
   /// bridge. Safe to call repeatedly; restarts automatically if `~/.zshrc`
   /// mtime changed since last load.
+  @override
   Future<void> ensureReady() async {
     if (_disposed) return;
 
@@ -511,6 +618,7 @@ final class ShellAssistantService extends ChangeNotifier {
   /// Queries the user's real zsh syntax-highlighting plugin for [command]
   /// evaluated in [cwd]. Returns an empty list if no real plugin is installed,
   /// on Windows, or if [command] is empty.
+  @override
   Future<List<ShellHighlightSpan>> highlight(
     String command, {
     String? cwd,
@@ -629,6 +737,7 @@ final class ShellAssistantService extends ChangeNotifier {
 
   /// Computes cross-platform Tab-completion candidates at [cursorOffset] in
   /// [input], relative to [cwd].
+  @override
   Future<ShellCompletionResult> complete(
     String input, {
     required int cursorOffset,

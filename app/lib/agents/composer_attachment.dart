@@ -23,6 +23,8 @@ final class ComposerAttachment {
     this.byteSize,
     this.sourceSessionId,
     this.sourceEntryId,
+    this.sourceNodeId,
+    this.sourceNodeName,
     this.turnIndex,
     this.agentId,
     this.quotedText,
@@ -82,11 +84,19 @@ final class ComposerAttachment {
     required String title,
     String? projectName,
     String? workspacePath,
+    String? sourceNodeId,
+    String? sourceNodeName,
   }) => ComposerAttachment(
     id: id,
     kind: ComposerAttachmentKind.session,
     displayName: title.trim().isEmpty ? sessionId : title.trim(),
     sourceSessionId: sessionId,
+    sourceNodeId: (sourceNodeId != null && sourceNodeId.trim().isNotEmpty)
+        ? sourceNodeId.trim()
+        : null,
+    sourceNodeName: (sourceNodeName != null && sourceNodeName.trim().isNotEmpty)
+        ? sourceNodeName.trim()
+        : null,
     projectName: (projectName != null && projectName.trim().isNotEmpty)
         ? projectName.trim()
         : null,
@@ -137,11 +147,19 @@ final class ComposerAttachment {
   final int? byteSize;
   final String? sourceSessionId;
   final String? sourceEntryId;
+  final String? sourceNodeId;
+  final String? sourceNodeName;
   final int? turnIndex;
   final String? agentId;
   final String? quotedText;
   final String? projectName;
   final String? workspacePath;
+
+  /// Whether this session attachment references a session on a remote Relay node.
+  bool get isRemoteSession =>
+      kind == ComposerAttachmentKind.session &&
+      sourceNodeId != null &&
+      sourceNodeId!.isNotEmpty;
 
   /// Concise human-readable file size badge (`214 KB`, `1.2 MB`).
   String? get formattedSize {
@@ -280,6 +298,8 @@ final class ComposerAttachment {
     'byteSize': ?byteSize,
     'sourceSessionId': ?sourceSessionId,
     'sourceEntryId': ?sourceEntryId,
+    'sourceNodeId': ?sourceNodeId,
+    'sourceNodeName': ?sourceNodeName,
     'turnIndex': ?turnIndex,
     'agentId': ?agentId,
     'quotedText': ?quotedText,
@@ -320,6 +340,8 @@ final class ComposerAttachment {
       byteSize: rawSize is num ? rawSize.toInt() : decodedBytes?.length,
       sourceSessionId: json['sourceSessionId'] as String?,
       sourceEntryId: json['sourceEntryId'] as String?,
+      sourceNodeId: json['sourceNodeId'] as String?,
+      sourceNodeName: json['sourceNodeName'] as String?,
       turnIndex: rawTurn is num ? rawTurn.toInt() : null,
       agentId: json['agentId'] as String?,
       quotedText: json['quotedText'] as String?,
