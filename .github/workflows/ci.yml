@@ -99,3 +99,14 @@ jobs:
       - run: flutter analyze
       - name: Build ${{ matrix.target }} Debug
         run: flutter build ${{ matrix.target }} --debug
+
+  dispatch-integration:
+    name: Dispatch Org Integration
+    needs: [test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.POLYGLOT_APP_ID != ''
+    uses: polyglot-acp/.github/.github/workflows/dispatch-integration.yml@main
+    with:
+      app_id: ${{ vars.POLYGLOT_APP_ID }}
+      event_type: client-acp-updated
+      client_ref: ${{ github.sha }}
+    secrets: inherit
