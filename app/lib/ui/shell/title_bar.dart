@@ -27,6 +27,7 @@ final class PolyglotTitleBar extends StatelessWidget {
     required this.onToggleSidebar,
     required this.onToggleContextPanel,
     required this.onOpenPalette,
+    this.remoteNodeLabel,
     this.workspaceLabel,
     this.sessionTitle,
     this.activeProviderKind,
@@ -51,6 +52,9 @@ final class PolyglotTitleBar extends StatelessWidget {
   final VoidCallback onToggleSidebar;
   final VoidCallback onToggleContextPanel;
   final VoidCallback onOpenPalette;
+
+  /// Quiet remote node origin badge shown when inspecting a remote session.
+  final String? remoteNodeLabel;
 
   /// Quiet read-only workspace folder name shown alongside active session title.
   final String? workspaceLabel;
@@ -264,6 +268,9 @@ final class PolyglotTitleBar extends StatelessWidget {
           );
         }
         final ws = workspaceLabel;
+        final remote = remoteNodeLabel;
+        final showRemote =
+            remote != null && remote.isNotEmpty && maxWidth >= 180;
         final showWorkspace = ws != null && ws.isNotEmpty && maxWidth >= 220;
         final showStatusDot = statusColor != null && maxWidth >= 48;
         final showProviderIcon = activeProviderKind != null && maxWidth >= 72;
@@ -273,6 +280,36 @@ final class PolyglotTitleBar extends StatelessWidget {
             if (showStatusDot) ...[
               StatusDot(color: statusColor!, size: 6.5, pulsing: isBusy),
               const SizedBox(width: 8),
+            ],
+            if (showRemote) ...[
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: colors.accentPrimary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.hub_outlined,
+                      size: 11,
+                      color: colors.accentPrimary,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      remote,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.monoBadge(
+                        colors.accentPrimary,
+                        size: 10,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 7),
             ],
             if (showWorkspace) ...[
               Flexible(

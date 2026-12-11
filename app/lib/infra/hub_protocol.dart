@@ -20,6 +20,8 @@ abstract final class HubMessageType {
   static const String nodeInventory = 'node.inventory';
   static const String nodePresence = 'node.presence';
 
+  static const String sessionCreate = 'session.create';
+  static const String sessionConfigSet = 'session.config.set';
   static const String sessionSubscribe = 'session.subscribe';
   static const String sessionUnsubscribe = 'session.unsubscribe';
   static const String sessionSnapshot = 'session.snapshot';
@@ -380,7 +382,10 @@ final class HubRemoteSession {
     this.queuedPromptCount = 0,
     this.hasPendingPermission = false,
     this.hasPendingQuestion = false,
+    this.currentModelId,
     this.currentModelLabel,
+    this.currentModeId,
+    this.currentThoughtLevelLabel,
     this.updatedAt,
   });
 
@@ -403,7 +408,12 @@ final class HubRemoteSession {
     queuedPromptCount: _asInt(json['queuedPromptCount']),
     hasPendingPermission: _asBool(json['hasPendingPermission']),
     hasPendingQuestion: _asBool(json['hasPendingQuestion']),
+    currentModelId: _asNullableString(json['currentModelId']),
     currentModelLabel: _asNullableString(json['currentModelLabel']),
+    currentModeId: _asNullableString(json['currentModeId']),
+    currentThoughtLevelLabel: _asNullableString(
+      json['currentThoughtLevelLabel'],
+    ),
     updatedAt: _parseDateTime(json['updatedAt']),
   );
 
@@ -422,13 +432,20 @@ final class HubRemoteSession {
   final int queuedPromptCount;
   final bool hasPendingPermission;
   final bool hasPendingQuestion;
+  final String? currentModelId;
   final String? currentModelLabel;
+  final String? currentModeId;
+  final String? currentThoughtLevelLabel;
   final DateTime? updatedAt;
 
   HubRemoteSession copyWith({
     String? status,
     int? entryCount,
     bool? hasPendingPermission,
+    String? currentModelId,
+    String? currentModelLabel,
+    String? currentModeId,
+    String? currentThoughtLevelLabel,
     DateTime? updatedAt,
   }) => HubRemoteSession(
     id: id,
@@ -446,9 +463,74 @@ final class HubRemoteSession {
     queuedPromptCount: queuedPromptCount,
     hasPendingPermission: hasPendingPermission ?? this.hasPendingPermission,
     hasPendingQuestion: hasPendingQuestion,
-    currentModelLabel: currentModelLabel,
+    currentModelId: currentModelId ?? this.currentModelId,
+    currentModelLabel: currentModelLabel ?? this.currentModelLabel,
+    currentModeId: currentModeId ?? this.currentModeId,
+    currentThoughtLevelLabel:
+        currentThoughtLevelLabel ?? this.currentThoughtLevelLabel,
     updatedAt: updatedAt ?? this.updatedAt,
   );
+}
+
+/// Selectable choice within a [HubRemoteConfigOption].
+@immutable
+final class HubRemoteConfigChoice {
+  const HubRemoteConfigChoice({
+    required this.value,
+    required this.name,
+    this.description,
+    this.group,
+  });
+
+  factory HubRemoteConfigChoice.fromJson(Map<String, Object?> json) =>
+      HubRemoteConfigChoice(
+        value: _asString(json['value']),
+        name: _asString(json['name'], fallback: _asString(json['value'])),
+        description: _asNullableString(json['description']),
+        group: _asNullableString(json['group']),
+      );
+
+  final String value;
+  final String name;
+  final String? description;
+  final String? group;
+}
+
+/// Session configuration option (model, thought_level, mode, etc.) streamed in
+/// `session.snapshot`.
+@immutable
+final class HubRemoteConfigOption {
+  const HubRemoteConfigOption({
+    required this.id,
+    required this.name,
+    required this.currentValue,
+    this.category,
+    this.options = const <HubRemoteConfigChoice>[],
+  });
+
+  factory HubRemoteConfigOption.fromJson(Map<String, Object?> json) =>
+      HubRemoteConfigOption(
+        id: _asString(json['id']),
+        name: _asString(json['name'], fallback: _asString(json['id'])),
+        currentValue: _asString(json['currentValue']),
+        category: _asNullableString(json['category']),
+        options: _asJsonMapList(
+          json['options'],
+        ).map(HubRemoteConfigChoice.fromJson).toList(growable: false),
+      );
+
+  final String id;
+  final String name;
+  final String currentValue;
+  final String? category;
+  final List<HubRemoteConfigChoice> options;
+
+  String get currentLabel {
+    for (final choice in options) {
+      if (choice.value == currentValue) return choice.name;
+    }
+    return currentValue;
+  }
 }
 
 /// Online peer Node advertised by `GET /v1/nodes`, `node.presence`, or `node.inventory`.

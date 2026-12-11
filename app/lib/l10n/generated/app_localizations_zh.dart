@@ -4095,4 +4095,20 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sidebarRemoteNodes => '远端节点';
+
+  @override
+  String get relayOpenInWorkspaceButton => '打开';
+
+  @override
+  String get relayNewRemoteSessionButton => '新建会话';
+
+  @override
+  String relayNewRemoteSessionTooltip(String nodeName) {
+    return '在「$nodeName」上新建会话';
+  }
+
+  @override
+  String relayRemoteOriginTooltip(String nodeName) {
+    return '来自远端节点：$nodeName';
+  }
 }

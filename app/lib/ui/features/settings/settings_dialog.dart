@@ -78,6 +78,8 @@ final class SettingsDialog extends StatefulWidget {
     this.onCopyDiagnostics,
     this.onOpenLogsFolder,
     this.onDraftAgentPrompt,
+    this.onOpenRemoteSession,
+    this.onCreateRemoteSession,
     this.workingDirectory,
     this.initialTab = SettingsTab.appearance,
   });
@@ -98,6 +100,13 @@ final class SettingsDialog extends StatefulWidget {
   final Future<void> Function()? onCopyDiagnostics;
   final VoidCallback? onOpenLogsFolder;
   final ValueChanged<String>? onDraftAgentPrompt;
+  final void Function(String nodeId, String sessionId)? onOpenRemoteSession;
+  final Future<void> Function(
+    String nodeId, {
+    String? projectId,
+    String? workspacePath,
+  })?
+  onCreateRemoteSession;
   final String? workingDirectory;
   final SettingsTab initialTab;
 
@@ -120,6 +129,13 @@ final class SettingsDialog extends StatefulWidget {
     Future<void> Function()? onCopyDiagnostics,
     VoidCallback? onOpenLogsFolder,
     ValueChanged<String>? onDraftAgentPrompt,
+    void Function(String nodeId, String sessionId)? onOpenRemoteSession,
+    Future<void> Function(
+      String nodeId, {
+      String? projectId,
+      String? workspacePath,
+    })?
+    onCreateRemoteSession,
     String? workingDirectory,
     SettingsTab initialTab = SettingsTab.appearance,
   }) {
@@ -147,6 +163,8 @@ final class SettingsDialog extends StatefulWidget {
         onCopyDiagnostics: onCopyDiagnostics,
         onOpenLogsFolder: onOpenLogsFolder,
         onDraftAgentPrompt: onDraftAgentPrompt,
+        onOpenRemoteSession: onOpenRemoteSession,
+        onCreateRemoteSession: onCreateRemoteSession,
         workingDirectory: workingDirectory,
         initialTab: initialTab,
       ),
@@ -738,6 +756,32 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                         settingsService: widget.settingsService,
                                         hubRelayService:
                                             widget.hubRelayService!,
+                                        onOpenRemoteSession:
+                                            widget.onOpenRemoteSession != null
+                                            ? (nodeId, sessionId) {
+                                                Navigator.of(context).pop();
+                                                widget.onOpenRemoteSession!(
+                                                  nodeId,
+                                                  sessionId,
+                                                );
+                                              }
+                                            : null,
+                                        onCreateRemoteSession:
+                                            widget.onCreateRemoteSession != null
+                                            ? (
+                                                nodeId, {
+                                                projectId,
+                                                workspacePath,
+                                              }) async {
+                                                Navigator.of(context).pop();
+                                                await widget
+                                                    .onCreateRemoteSession!(
+                                                  nodeId,
+                                                  projectId: projectId,
+                                                  workspacePath: workspacePath,
+                                                );
+                                              }
+                                            : null,
                                       )
                                     : const SizedBox.shrink(),
                               SettingsTab.usage => _buildUsageTab(colors),

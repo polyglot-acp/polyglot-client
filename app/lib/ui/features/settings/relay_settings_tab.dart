@@ -18,10 +18,19 @@ final class RelaySettingsTab extends StatefulWidget {
     super.key,
     required this.settingsService,
     required this.hubRelayService,
+    this.onOpenRemoteSession,
+    this.onCreateRemoteSession,
   });
 
   final SettingsService settingsService;
   final HubRelayService hubRelayService;
+  final void Function(String nodeId, String sessionId)? onOpenRemoteSession;
+  final Future<void> Function(
+    String nodeId, {
+    String? projectId,
+    String? workspacePath,
+  })?
+  onCreateRemoteSession;
 
   @override
   State<RelaySettingsTab> createState() => _RelaySettingsTabState();
@@ -224,6 +233,11 @@ final class _RelaySettingsTabState extends State<RelaySettingsTab> {
   }
 
   void _inspectRemoteSession(String nodeId, String sessionId) {
+    final openInMain = widget.onOpenRemoteSession;
+    if (openInMain != null) {
+      openInMain(nodeId, sessionId);
+      return;
+    }
     final prev = _inspectedSession;
     if (prev != null &&
         (prev.nodeId != nodeId || prev.sessionId != sessionId)) {
@@ -236,6 +250,34 @@ final class _RelaySettingsTabState extends State<RelaySettingsTab> {
     setState(() {
       _inspectedSession = (nodeId: nodeId, sessionId: sessionId);
     });
+  }
+
+  Future<void> _createRemoteSession(String nodeId) async {
+    if (_busy) return;
+    final createHandler = widget.onCreateRemoteSession;
+    if (createHandler != null) {
+      await createHandler(nodeId);
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _notice = null;
+    });
+    try {
+      final created = await widget.hubRelayService.createRemoteSession(
+        nodeId: nodeId,
+      );
+      if (!mounted) return;
+      _inspectRemoteSession(nodeId, created.id);
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _noticeTone = SettingsTone.danger;
+        _notice = err.toString();
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   void _closeInspector() {
@@ -566,6 +608,12 @@ final class _RelaySettingsTabState extends State<RelaySettingsTab> {
               tone: node.online ? SettingsTone.success : SettingsTone.neutral,
               showDot: true,
             ),
+            const SizedBox(width: 8),
+            SettingsButton(
+              label: l10n.relayNewRemoteSessionButton,
+              icon: Icons.add_rounded,
+              onTap: _busy ? null : () => unawaited(_createRemoteSession(node.nodeId)),
+            ),
           ],
         ),
         if (node.sessions.isNotEmpty) ...[
@@ -589,7 +637,9 @@ final class _RelaySettingsTabState extends State<RelaySettingsTab> {
                   ),
                   const SizedBox(width: 8),
                   SettingsButton(
-                    label: l10n.relayInspectButton,
+                    label: widget.onOpenRemoteSession != null
+                        ? l10n.relayOpenInWorkspaceButton
+                        : l10n.relayInspectButton,
                     icon: Icons.open_in_new_rounded,
                     onTap: () => _inspectRemoteSession(node.nodeId, session.id),
                   ),

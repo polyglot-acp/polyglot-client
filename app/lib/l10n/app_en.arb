@@ -2701,5 +2701,23 @@
   "relayCopyCodeButton": "Copy",
   "relayCodeCopiedNotice": "Pairing code copied to clipboard.",
   "relayGeneratedCodeLabel": "Single-use pairing code for another device:",
-  "sidebarRemoteNodes": "REMOTE NODES"
+  "sidebarRemoteNodes": "REMOTE NODES",
+  "relayOpenInWorkspaceButton": "Open",
+  "relayNewRemoteSessionButton": "New Session",
+  "relayNewRemoteSessionTooltip": "New session on {nodeName}",
+  "@relayNewRemoteSessionTooltip": {
+    "placeholders": {
+      "nodeName": {
+        "type": "String"
+      }
+    }
+  },
+  "relayRemoteOriginTooltip": "Remote node: {nodeName}",
+  "@relayRemoteOriginTooltip": {
+    "placeholders": {
+      "nodeName": {
+        "type": "String"
+      }
+    }
+  }
 }

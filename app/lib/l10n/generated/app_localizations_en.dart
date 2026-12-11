@@ -4267,4 +4267,20 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sidebarRemoteNodes => 'REMOTE NODES';
+
+  @override
+  String get relayOpenInWorkspaceButton => 'Open';
+
+  @override
+  String get relayNewRemoteSessionButton => 'New Session';
+
+  @override
+  String relayNewRemoteSessionTooltip(String nodeName) {
+    return 'New session on $nodeName';
+  }
+
+  @override
+  String relayRemoteOriginTooltip(String nodeName) {
+    return 'Remote node: $nodeName';
+  }
 }

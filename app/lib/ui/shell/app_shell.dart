@@ -58,6 +58,7 @@ import '../features/settings/agent_auth_dialog.dart';
 import '../features/settings/custom_agent_dialog.dart';
 import '../features/settings/settings_dialog.dart';
 import '../features/settings/shortcuts_settings_tab.dart';
+import '../features/transcript/remote_session_view.dart';
 import '../features/transcript/transcript_export_dialog.dart';
 import '../features/transcript/transcript_view.dart';
 import '../features/transcript/web_chip_interactive_card.dart';
@@ -121,6 +122,7 @@ final class _AppShellState extends State<AppShell> {
 
   final TextEditingController _composerController =
       MarkdownTextEditingController();
+  ({String nodeId, String sessionId})? _activeRemoteSession;
   final FocusNode _emptyComposerFocusNode = FocusNode(
     debugLabel: 'composer-empty',
   );
@@ -1980,7 +1982,69 @@ final class _AppShellState extends State<AppShell> {
     _activeComposerFocusNode.requestFocus();
   }
 
+  void _selectRemoteSession(
+    String nodeId,
+    String sessionId, {
+    bool closeFloatingSidebar = false,
+  }) {
+    final prev = _activeRemoteSession;
+    if (prev != null &&
+        (prev.nodeId != nodeId || prev.sessionId != sessionId)) {
+      widget.hubRelayService?.unsubscribeRemoteSession(
+        prev.nodeId,
+        prev.sessionId,
+      );
+    }
+    widget.hubRelayService?.subscribeRemoteSession(nodeId, sessionId);
+    setState(() {
+      _activeRemoteSession = (nodeId: nodeId, sessionId: sessionId);
+      if (closeFloatingSidebar) {
+        _sidebarOpen = false;
+      }
+    });
+  }
+
+  void _clearActiveRemoteSession() {
+    final prev = _activeRemoteSession;
+    if (prev == null) return;
+    widget.hubRelayService?.unsubscribeRemoteSession(
+      prev.nodeId,
+      prev.sessionId,
+    );
+    setState(() => _activeRemoteSession = null);
+  }
+
+  Future<void> _createAndSelectRemoteSession(
+    String nodeId, {
+    String? projectId,
+    String? workspacePath,
+    bool closeFloatingSidebar = false,
+  }) async {
+    final relay = widget.hubRelayService;
+    if (relay == null || !relay.isConnected) return;
+    try {
+      final created = await relay.createRemoteSession(
+        nodeId: nodeId,
+        projectId: projectId,
+        workspacePath: workspacePath,
+      );
+      if (!mounted) return;
+      _selectRemoteSession(
+        nodeId,
+        created.id,
+        closeFloatingSidebar: closeFloatingSidebar,
+      );
+    } catch (err) {
+      widget.logBuffer.add(
+        LogSource.app,
+        '[RelayHub] Failed to create remote session on $nodeId: $err',
+        tag: 'relay',
+      );
+    }
+  }
+
   void _startNewSessionView() {
+    _clearActiveRemoteSession();
     final s = widget.settingsService.settings;
     setState(() {
       if (_transcriptSearchOpen) {
@@ -2409,6 +2473,14 @@ final class _AppShellState extends State<AppShell> {
         onCopyDiagnostics: _copyRedactedDiagnostics,
         onOpenLogsFolder: _openLogsFolder,
         onDraftAgentPrompt: _draftAgentPrompt,
+        onOpenRemoteSession: (nodeId, sessionId) =>
+            _selectRemoteSession(nodeId, sessionId),
+        onCreateRemoteSession: (nodeId, {projectId, workspacePath}) =>
+            _createAndSelectRemoteSession(
+              nodeId,
+              projectId: projectId,
+              workspacePath: workspacePath,
+            ),
         workingDirectory: widget.workspaceService.activeWorkspacePath,
         initialTab: initialTab,
       ),
@@ -2578,6 +2650,7 @@ final class _AppShellState extends State<AppShell> {
                           contextMax,
                         );
 
+                        final activeRemote = _activeRemoteSession;
                         final centerContent = AnimatedSwitcher(
                           duration: PolyglotMotion.normal(context),
                           switchInCurve: PolyglotMotion.easeOut,
@@ -2587,7 +2660,19 @@ final class _AppShellState extends State<AppShell> {
                                 fit: StackFit.expand,
                                 children: [...previousChildren, ?currentChild],
                               ),
-                          child: activeSession == null
+                          child:
+                              activeRemote != null &&
+                                  widget.hubRelayService != null &&
+                                  widget.hubRelayService!.isConnected
+                              ? RemoteSessionView(
+                                  key: ValueKey<String>(
+                                    'remote::${activeRemote.nodeId}::${activeRemote.sessionId}',
+                                  ),
+                                  hubRelayService: widget.hubRelayService!,
+                                  nodeId: activeRemote.nodeId,
+                                  sessionId: activeRemote.sessionId,
+                                )
+                              : activeSession == null
                               ? EmptyStateView(
                                   key: const ValueKey<String>('__empty__'),
                                   composerController: _composerController,
@@ -2760,6 +2845,21 @@ final class _AppShellState extends State<AppShell> {
                           sessionManager: widget.sessionManager,
                           workspaceService: widget.workspaceService,
                           hubRelayService: widget.hubRelayService,
+                          selectedRemoteSession: _activeRemoteSession,
+                          onSelectRemoteSession: (nodeId, sessionId) =>
+                              _selectRemoteSession(
+                                nodeId,
+                                sessionId,
+                                closeFloatingSidebar: floatPanels,
+                              ),
+                          onNewRemoteSession:
+                              (nodeId, {projectId, workspacePath}) =>
+                                  _createAndSelectRemoteSession(
+                                    nodeId,
+                                    projectId: projectId,
+                                    workspacePath: workspacePath,
+                                    closeFloatingSidebar: floatPanels,
+                                  ),
                           onOpenRelaySettings: () =>
                               _openSettings(initialTab: SettingsTab.relay),
                           agentRegistry: widget.agentRegistry,
@@ -2799,6 +2899,7 @@ final class _AppShellState extends State<AppShell> {
                             }
                           },
                           onSelectSession: (id) {
+                            _clearActiveRemoteSession();
                             final changed =
                                 widget.sessionManager.activeSessionId != id;
                             if (changed && _transcriptSearchOpen) {
@@ -3135,6 +3236,59 @@ final class _AppShellState extends State<AppShell> {
         .platformLabel;
     final showQuickPromptButton =
         widget.settingsService.settings.quickPromptEnabled;
+
+    final activeRemote = _activeRemoteSession;
+    if (activeRemote != null &&
+        widget.hubRelayService != null &&
+        widget.hubRelayService!.isConnected) {
+      final relay = widget.hubRelayService!;
+      return ListenableBuilder(
+        listenable: relay,
+        builder: (context, _) {
+          final node = relay.nodeById(activeRemote.nodeId);
+          final mirror = relay.mirrorFor(
+            activeRemote.nodeId,
+            activeRemote.sessionId,
+          );
+          final header = mirror?.header;
+          final wsPath = header?.workspacePath ?? '';
+          final wsLabel = wsPath.isNotEmpty
+              ? (p.basename(p.normalize(wsPath)).isNotEmpty
+                    ? p.basename(p.normalize(wsPath))
+                    : wsPath)
+              : null;
+          final isBusy =
+              mirror?.status == 'running' || mirror?.status == 'connecting';
+          final statusColor = switch (mirror?.status) {
+            'running' || 'connecting' => colors.accentPrimary,
+            'needsPermission' || 'needs_permission' => colors.accentSecondary,
+            'error' => colors.statusDanger,
+            _ => colors.statusOk,
+          };
+          return PolyglotTitleBar(
+            isSidebarOpen: isSidebarOpen,
+            isContextPanelOpen: isContextPanelOpen,
+            isPaletteOpen: _paletteOpen,
+            isMaximized: _isMaximized,
+            onToggleSidebar: _toggleSidebar,
+            onToggleContextPanel: _toggleContextPanel,
+            onOpenPalette: _togglePalette,
+            onOpenQuickPrompt: showQuickPromptButton
+                ? _toggleQuickPromptMode
+                : null,
+            quickPromptShortcutLabel: quickPromptShortcut,
+            sidebarShortcutLabel: sidebarShortcut,
+            contextPanelShortcutLabel: contextShortcut,
+            paletteShortcutLabel: paletteShortcut,
+            remoteNodeLabel: node?.name ?? activeRemote.nodeId,
+            workspaceLabel: wsLabel,
+            sessionTitle: header?.title ?? activeRemote.sessionId,
+            statusColor: statusColor,
+            isBusy: isBusy,
+          );
+        },
+      );
+    }
 
     if (activeSession == null) {
       return PolyglotTitleBar(

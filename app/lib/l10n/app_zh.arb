@@ -1195,5 +1195,9 @@
   "relayCopyCodeButton": "复制",
   "relayCodeCopiedNotice": "配对码已复制到剪贴板。",
   "relayGeneratedCodeLabel": "供另一台设备使用的一次性配对码：",
-  "sidebarRemoteNodes": "远端节点"
+  "sidebarRemoteNodes": "远端节点",
+  "relayOpenInWorkspaceButton": "打开",
+  "relayNewRemoteSessionButton": "新建会话",
+  "relayNewRemoteSessionTooltip": "在「{nodeName}」上新建会话",
+  "relayRemoteOriginTooltip": "来自远端节点：{nodeName}"
 }

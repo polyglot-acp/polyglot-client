@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../agents/agent_profile.dart';
 import '../../agents/agent_registry.dart';
 import '../../infra/git_worktree_inspector.dart';
+import '../../infra/hub_protocol.dart';
 import '../../infra/polyglot_db.dart';
 import '../../l10n/l10n.dart';
 import '../../services/app_settings.dart';
@@ -39,6 +42,9 @@ final class SidebarPanel extends StatefulWidget {
     this.onReferenceSession,
     this.workspaceService,
     this.hubRelayService,
+    this.selectedRemoteSession,
+    this.onSelectRemoteSession,
+    this.onNewRemoteSession,
     this.onOpenRelaySettings,
     this.onAddProjectFolder,
     this.onNewSessionInFolder,
@@ -66,6 +72,14 @@ final class SidebarPanel extends StatefulWidget {
   final ValueChanged<String>? onReferenceSession;
   final WorkspaceService? workspaceService;
   final HubRelayService? hubRelayService;
+  final ({String nodeId, String sessionId})? selectedRemoteSession;
+  final void Function(String nodeId, String sessionId)? onSelectRemoteSession;
+  final Future<void> Function(
+    String nodeId, {
+    String? projectId,
+    String? workspacePath,
+  })?
+  onNewRemoteSession;
   final VoidCallback? onOpenRelaySettings;
   final VoidCallback? onAddProjectFolder;
   final ValueChanged<String>? onNewSessionInFolder;
@@ -215,7 +229,49 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                   ),
                                 );
                               }
-                              return ListView(
+                              final remoteNodes =
+                                widget.hubRelayService?.remoteNodes ??
+                                const <HubNodeInfo>[];
+                            final remoteProjectEntries =
+                                <({
+                                  HubNodeInfo node,
+                                  HubRemoteProject project,
+                                  List<HubRemoteSession> sessions,
+                                })>[];
+                            final generalRemoteSessions =
+                                <({
+                                  HubNodeInfo node,
+                                  HubRemoteSession session,
+                                })>[];
+                            for (final node in remoteNodes) {
+                              final projectIds = node.projects
+                                  .map((p) => p.id)
+                                  .toSet();
+                              final byProj = <String, List<HubRemoteSession>>{
+                                for (final p in node.projects)
+                                  p.id: <HubRemoteSession>[],
+                              };
+                              for (final s in node.sessions) {
+                                final pid = s.projectId;
+                                if (pid != null && projectIds.contains(pid)) {
+                                  byProj[pid]!.add(s);
+                                } else {
+                                  generalRemoteSessions.add((
+                                    node: node,
+                                    session: s,
+                                  ));
+                                }
+                              }
+                              for (final p in node.projects) {
+                                remoteProjectEntries.add((
+                                  node: node,
+                                  project: p,
+                                  sessions: byProj[p.id]!,
+                                ));
+                              }
+                            }
+
+                            return ListView(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 10,
                                   vertical: 2,
@@ -308,6 +364,48 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                               }
                             }
 
+                            final remoteNodes =
+                                widget.hubRelayService?.remoteNodes ??
+                                const <HubNodeInfo>[];
+                            final remoteProjectEntries =
+                                <({
+                                  HubNodeInfo node,
+                                  HubRemoteProject project,
+                                  List<HubRemoteSession> sessions,
+                                })>[];
+                            final generalRemoteSessions =
+                                <({
+                                  HubNodeInfo node,
+                                  HubRemoteSession session,
+                                })>[];
+                            for (final node in remoteNodes) {
+                              final projectIds = node.projects
+                                  .map((p) => p.id)
+                                  .toSet();
+                              final byProj = <String, List<HubRemoteSession>>{
+                                for (final p in node.projects)
+                                  p.id: <HubRemoteSession>[],
+                              };
+                              for (final s in node.sessions) {
+                                final pid = s.projectId;
+                                if (pid != null && projectIds.contains(pid)) {
+                                  byProj[pid]!.add(s);
+                                } else {
+                                  generalRemoteSessions.add((
+                                    node: node,
+                                    session: s,
+                                  ));
+                                }
+                              }
+                              for (final p in node.projects) {
+                                remoteProjectEntries.add((
+                                  node: node,
+                                  project: p,
+                                  sessions: byProj[p.id]!,
+                                ));
+                              }
+                            }
+
                             return ListView(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 10,
@@ -332,7 +430,8 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                           )
                                         : null,
                                   ),
-                                  if (projects.isEmpty)
+                                  if (projects.isEmpty &&
+                                      remoteProjectEntries.isEmpty)
                                     Padding(
                                       padding: const EdgeInsets.fromLTRB(
                                         10,
@@ -358,7 +457,7 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                         ),
                                       ),
                                     )
-                                  else
+                                  else ...[
                                     for (final folder in projects) ...[
                                       _ProjectFolderRow(
                                         folder: folder,
@@ -458,12 +557,45 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                             ),
                                           ),
                                     ],
+                                    for (final rp in remoteProjectEntries) ...[
+                                      _buildRemoteProjectRow(
+                                        colors,
+                                        l10n,
+                                        node: rp.node,
+                                        project: rp.project,
+                                        sessionCount: rp.sessions.length,
+                                      ),
+                                      if (!_collapsedProjectIds.contains(
+                                        'remote::${rp.node.nodeId}::${rp.project.id}',
+                                      ))
+                                        for (final rs in rp.sessions)
+                                          Padding(
+                                            padding: const EdgeInsets.only(
+                                              left: 12,
+                                            ),
+                                            child: _buildRemoteSessionRow(
+                                              colors,
+                                              l10n,
+                                              node: rp.node,
+                                              session: rs,
+                                            ),
+                                          ),
+                                    ],
+                                  ],
                                 ],
-                                if (today.isNotEmpty) ...[
+                                if (today.isNotEmpty ||
+                                    generalRemoteSessions.isNotEmpty) ...[
                                   _SidebarSectionHeader(
                                     label: context.l10n.sidebarToday,
                                   ),
                                   for (final c in today) _buildRow(c),
+                                  for (final item in generalRemoteSessions)
+                                    _buildRemoteSessionRow(
+                                      colors,
+                                      l10n,
+                                      node: item.node,
+                                      session: item.session,
+                                    ),
                                 ],
                                 if (earlier.isNotEmpty) ...[
                                   _SidebarSectionHeader(
@@ -471,73 +603,111 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                   ),
                                   for (final c in earlier) _buildRow(c),
                                 ],
-                                if (widget.hubRelayService != null &&
-                                    widget.hubRelayService!.remoteNodes
-                                        .isNotEmpty) ...[
+                                if (remoteNodes.isNotEmpty) ...[
                                   _SidebarSectionHeader(
                                     label: context.l10n.sidebarRemoteNodes,
                                   ),
-                                  for (final node
-                                      in widget.hubRelayService!.remoteNodes)
+                                  for (final node in remoteNodes)
                                     Padding(
                                       padding: const EdgeInsets.only(bottom: 2),
-                                      child: Material(
-                                        color: Colors.transparent,
-                                        child: InkWell(
-                                          borderRadius: BorderRadius.circular(
-                                            7,
-                                          ),
-                                          onTap: widget.onOpenRelaySettings,
-                                          child: Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 8,
-                                              vertical: 6,
-                                            ),
-                                            child: Row(
-                                              children: [
-                                                Container(
-                                                  width: 6,
-                                                  height: 6,
-                                                  decoration: BoxDecoration(
-                                                    color: node.online
-                                                        ? colors.statusOk
-                                                        : colors.textMuted,
-                                                    shape: BoxShape.circle,
-                                                  ),
-                                                ),
-                                                const SizedBox(width: 8),
-                                                Expanded(
-                                                  child: Text(
-                                                    node.name,
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style:
-                                                        PolyglotTypography.uiLabel(
-                                                          colors.textSecondary,
-                                                          size: 12,
-                                                          weight:
-                                                              FontWeight.w500,
-                                                        ),
-                                                  ),
-                                                ),
-                                                const SizedBox(width: 6),
-                                                Text(
-                                                  '${node.sessions.length}',
-                                                  style:
-                                                      PolyglotTypography.monoBadge(
-                                                        colors.textMuted,
-                                                        size: 10,
+                                      child: Row(
+                                        children: [
+                                          Expanded(
+                                            child: Material(
+                                              color: Colors.transparent,
+                                              child: InkWell(
+                                                borderRadius:
+                                                    BorderRadius.circular(7),
+                                                onTap:
+                                                    widget.onOpenRelaySettings,
+                                                child: Padding(
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                        horizontal: 8,
+                                                        vertical: 5,
                                                       ),
+                                                  child: Row(
+                                                    children: [
+                                                      Container(
+                                                        width: 6,
+                                                        height: 6,
+                                                        decoration:
+                                                            BoxDecoration(
+                                                              color: node.online
+                                                                  ? colors
+                                                                        .statusOk
+                                                                  : colors
+                                                                        .textMuted,
+                                                              shape: BoxShape
+                                                                  .circle,
+                                                            ),
+                                                      ),
+                                                      const SizedBox(width: 7),
+                                                      Expanded(
+                                                        child: Text(
+                                                          node.name,
+                                                          maxLines: 1,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style:
+                                                              PolyglotTypography.uiLabel(
+                                                                colors
+                                                                    .textSecondary,
+                                                                size: 11.5,
+                                                                weight:
+                                                                    FontWeight
+                                                                        .w500,
+                                                              ),
+                                                        ),
+                                                      ),
+                                                      Text(
+                                                        '${node.sessions.length}',
+                                                        style:
+                                                            PolyglotTypography.monoBadge(
+                                                              colors.textMuted,
+                                                              size: 10,
+                                                            ),
+                                                      ),
+                                                    ],
+                                                  ),
                                                 ),
-                                              ],
+                                              ),
                                             ),
                                           ),
-                                        ),
+                                          if (widget.onNewRemoteSession != null)
+                                            Tooltip(
+                                              message: l10n
+                                                  .relayNewRemoteSessionTooltip(
+                                                    node.name,
+                                                  ),
+                                              child: InkWell(
+                                                borderRadius:
+                                                    BorderRadius.circular(6),
+                                                onTap: () => unawaited(
+                                                  widget.onNewRemoteSession!(
+                                                    node.nodeId,
+                                                  ),
+                                                ),
+                                                child: Padding(
+                                                  padding: const EdgeInsets.all(
+                                                    5,
+                                                  ),
+                                                  child: Icon(
+                                                    Icons.add_rounded,
+                                                    size: 14,
+                                                    color: colors.textMuted,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                        ],
                                       ),
                                     ),
                                 ],
-                                if (sessions.isEmpty && projects.isEmpty)
+                                if (sessions.isEmpty &&
+                                    projects.isEmpty &&
+                                    remoteProjectEntries.isEmpty &&
+                                    generalRemoteSessions.isEmpty)
                                   Padding(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 10,
@@ -603,6 +773,229 @@ final class _SidebarPanelState extends State<SidebarPanel> {
     widget.onNewSessionInFolder?.call(picked);
   }
 
+  Widget _buildRemoteOriginPill(
+    PolyglotColors colors,
+    AppLocalizations l10n,
+    String nodeName, {
+    double maxWidth = 88,
+  }) {
+    return Tooltip(
+      message: l10n.relayRemoteOriginTooltip(nodeName),
+      child: Container(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+        decoration: BoxDecoration(
+          color: colors.accentPrimary.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.hub_outlined, size: 9.5, color: colors.accentPrimary),
+            const SizedBox(width: 3),
+            Flexible(
+              child: Text(
+                nodeName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: PolyglotTypography.monoBadge(
+                  colors.accentPrimary,
+                  size: 9,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRemoteProjectRow(
+    PolyglotColors colors,
+    AppLocalizations l10n, {
+    required HubNodeInfo node,
+    required HubRemoteProject project,
+    required int sessionCount,
+  }) {
+    final key = 'remote::${node.nodeId}::${project.id}';
+    final isExpanded = !_collapsedProjectIds.contains(key);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: Row(
+        children: [
+          Expanded(
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(7),
+                onTap: () => setState(() {
+                  if (isExpanded) {
+                    _collapsedProjectIds.add(key);
+                  } else {
+                    _collapsedProjectIds.remove(key);
+                  }
+                }),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 5,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        isExpanded
+                            ? Icons.keyboard_arrow_down_rounded
+                            : Icons.keyboard_arrow_right_rounded,
+                        size: 14,
+                        color: colors.textMuted,
+                      ),
+                      const SizedBox(width: 3),
+                      Icon(
+                        Icons.folder_outlined,
+                        size: 13.5,
+                        color: colors.textSecondary,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          project.displayName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textPrimary,
+                            size: 12,
+                            weight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      _buildRemoteOriginPill(colors, l10n, node.name),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (widget.onNewRemoteSession != null)
+            Tooltip(
+              message: l10n.relayNewRemoteSessionTooltip(node.name),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: () => unawaited(
+                  widget.onNewRemoteSession!(
+                    node.nodeId,
+                    projectId: project.id,
+                    workspacePath: project.rootPath,
+                  ),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: Icon(
+                    Icons.add_rounded,
+                    size: 14,
+                    color: colors.textMuted,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRemoteSessionRow(
+    PolyglotColors colors,
+    AppLocalizations l10n, {
+    required HubNodeInfo node,
+    required HubRemoteSession session,
+  }) {
+    final sel = widget.selectedRemoteSession;
+    final isSelected =
+        sel != null && sel.nodeId == node.nodeId && sel.sessionId == session.id;
+    final isBusy =
+        session.status == 'running' || session.status == 'connecting';
+    final dotColor = switch (session.status) {
+      'running' || 'connecting' => colors.accentPrimary,
+      'needsPermission' ||
+      'needs_permission' ||
+      'awaitingApproval' => colors.accentSecondary,
+      'error' => colors.statusDanger,
+      _ => colors.statusOk,
+    };
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: Material(
+        color: isSelected
+            ? colors.bgElevated
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () =>
+              widget.onSelectRemoteSession?.call(node.nodeId, session.id),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    StatusDot(color: dotColor, size: 6.5, pulsing: isBusy),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        session.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: PolyglotTypography.uiLabel(
+                          isSelected
+                              ? colors.textPrimary
+                              : colors.textSecondary,
+                          size: 12.5,
+                          weight: isSelected
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    const SizedBox(width: 14.5),
+                    _buildRemoteOriginPill(
+                      colors,
+                      l10n,
+                      node.name,
+                      maxWidth: 180,
+                    ),
+                    if (session.worktreeBranch != null &&
+                        session.worktreeBranch!.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          session.worktreeBranch!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.monoBadge(
+                            colors.textMuted,
+                            size: 10,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildRow(SessionController controller, {ProjectRecord? project}) {
     String? worktreeLabel;
     if (project != null &&
@@ -622,7 +1015,9 @@ final class _SidebarPanelState extends State<SidebarPanel> {
       controller: controller,
       agentRegistry: widget.agentRegistry,
       isPanelOpen: widget.isOpen,
-      isSelected: controller.state.id == widget.sessionManager.activeSessionId,
+      isSelected:
+          widget.selectedRemoteSession == null &&
+          controller.state.id == widget.sessionManager.activeSessionId,
       worktreeLabel: worktreeLabel,
       onTap: () => widget.onSelectSession(controller.state.id),
       onClose: () => widget.onCloseSession(controller.state.id),

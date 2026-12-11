@@ -30,6 +30,7 @@ final class RemoteSessionMirror {
     required this.sessionId,
     this.header,
     this.entries = const <HubRemoteTranscriptEntry>[],
+    this.configOptions = const <HubRemoteConfigOption>[],
     this.pendingApprovals = const <HubRemoteApprovalRequest>[],
     this.lastSeq = 0,
     this.isSubscribed = false,
@@ -39,6 +40,7 @@ final class RemoteSessionMirror {
   final String sessionId;
   final HubRemoteSession? header;
   final List<HubRemoteTranscriptEntry> entries;
+  final List<HubRemoteConfigOption> configOptions;
   final List<HubRemoteApprovalRequest> pendingApprovals;
   final int lastSeq;
   final bool isSubscribed;
@@ -48,6 +50,7 @@ final class RemoteSessionMirror {
   RemoteSessionMirror copyWith({
     HubRemoteSession? header,
     List<HubRemoteTranscriptEntry>? entries,
+    List<HubRemoteConfigOption>? configOptions,
     List<HubRemoteApprovalRequest>? pendingApprovals,
     int? lastSeq,
     bool? isSubscribed,
@@ -56,6 +59,7 @@ final class RemoteSessionMirror {
     sessionId: sessionId,
     header: header ?? this.header,
     entries: entries ?? this.entries,
+    configOptions: configOptions ?? this.configOptions,
     pendingApprovals: pendingApprovals ?? this.pendingApprovals,
     lastSeq: lastSeq ?? this.lastSeq,
     isSubscribed: isSubscribed ?? this.isSubscribed,
@@ -144,6 +148,8 @@ final class HubRelayService extends ChangeNotifier {
       <String, ({String sessionId, SessionController controller})>{};
   final Map<String, Completer<Map<String, Object?>>> _dispatchWaiters =
       <String, Completer<Map<String, Object?>>>{};
+  final Map<String, Completer<Map<String, Object?>>> _ackWaiters =
+      <String, Completer<Map<String, Object?>>>{};
   int _approvalCounter = 0;
 
   HubRelayConnectionState get connectionState => _connectionState;
@@ -171,6 +177,14 @@ final class HubRelayService extends ChangeNotifier {
     final selfId = localNodeId;
     if (selfId.isEmpty) return _nodes;
     return _nodes.where((n) => n.nodeId != selfId).toList(growable: false);
+  }
+
+  /// Looks up a known online [HubNodeInfo] by [nodeId].
+  HubNodeInfo? nodeById(String nodeId) {
+    for (final node in _nodes) {
+      if (node.nodeId == nodeId) return node;
+    }
+    return null;
   }
 
   /// Active subscribed remote session mirrors keyed by `<nodeId>::<sessionId>`.
@@ -511,6 +525,91 @@ final class HubRelayService extends ChangeNotifier {
     );
   }
 
+  /// Sends a cross-device `session.create` request to [nodeId] and awaits the
+  /// newly created remote [HubRemoteSession] header.
+  Future<HubRemoteSession> createRemoteSession({
+    required String nodeId,
+    String? projectId,
+    String? workspacePath,
+    String? agentId,
+    String? title,
+    bool select = false,
+  }) async {
+    final conn = _connection;
+    if (conn == null || conn.isClosed) {
+      throw const HubRelayException('Not connected to Relay Hub.');
+    }
+    final env = HubEnvelope(
+      type: HubMessageType.sessionCreate,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        if (projectId != null && projectId.isNotEmpty) 'projectId': projectId,
+        if (workspacePath != null && workspacePath.isNotEmpty)
+          'workspacePath': workspacePath,
+        if (agentId != null && agentId.isNotEmpty) 'agentId': agentId,
+        if (title != null && title.isNotEmpty) 'title': title,
+        'select': select,
+      },
+    );
+    final completer = Completer<Map<String, Object?>>();
+    _ackWaiters[env.id] = completer;
+    conn.send(env);
+    try {
+      final ackPayload = await completer.future.timeout(
+        const Duration(seconds: 15),
+      );
+      final rawSession = ackPayload['session'];
+      if (rawSession is! Map) {
+        throw const HubRelayException(
+          'Remote node did not return created session metadata.',
+        );
+      }
+      final created = HubRemoteSession.fromJson(
+        rawSession.map((k, v) => MapEntry(k.toString(), v)),
+        fallbackNodeId: nodeId,
+      );
+      _upsertKnownRemoteSession(nodeId, created);
+      return created;
+    } on TimeoutException {
+      _ackWaiters.remove(env.id);
+      throw const HubRelayException('Timed out creating remote session.');
+    }
+  }
+
+  /// Sends a `session.config.set` request (`model`, `thought_level`, `mode`,
+  /// or any ACP config option ID) to a remote session on [nodeId].
+  Future<void> setRemoteSessionConfig({
+    required String nodeId,
+    required String sessionId,
+    required String configId,
+    required String value,
+  }) async {
+    final conn = _connection;
+    if (conn == null || conn.isClosed) {
+      throw const HubRelayException('Not connected to Relay Hub.');
+    }
+    final env = HubEnvelope(
+      type: HubMessageType.sessionConfigSet,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'configId': configId,
+        'value': value,
+      },
+    );
+    final completer = Completer<Map<String, Object?>>();
+    _ackWaiters[env.id] = completer;
+    conn.send(env);
+    try {
+      await completer.future.timeout(const Duration(seconds: 15));
+    } on TimeoutException {
+      _ackWaiters.remove(env.id);
+      throw const HubRelayException('Timed out updating remote session config.');
+    }
+  }
+
   /// Sends a cross-device `orchestration.send_to_session` request to [targetNodeId]
   /// and awaits its `orchestration.send_to_session.result`.
   Future<Map<String, Object?>> dispatchToRemoteSession({
@@ -649,20 +748,34 @@ final class HubRelayService extends ChangeNotifier {
           _isRegisteredAsNode = true;
           notifyListeners();
         }
+        if (env.correlationId != null) {
+          final waiter = _ackWaiters.remove(env.correlationId);
+          if (waiter != null && !waiter.isCompleted) {
+            waiter.complete(env.payload);
+          }
+        }
       case HubMessageType.error:
         final msg = (env.payload['message'] as String?) ?? 'Hub protocol error';
         final code = env.payload['code'] as String?;
         _log('Hub error${code != null ? ' [$code]' : ''}: $msg');
         if (env.correlationId != null) {
-          final waiter = _dispatchWaiters.remove(env.correlationId);
-          if (waiter != null && !waiter.isCompleted) {
-            waiter.completeError(HubRelayException(msg, code: code));
+          final dispatchWaiter = _dispatchWaiters.remove(env.correlationId);
+          if (dispatchWaiter != null && !dispatchWaiter.isCompleted) {
+            dispatchWaiter.completeError(HubRelayException(msg, code: code));
+          }
+          final ackWaiter = _ackWaiters.remove(env.correlationId);
+          if (ackWaiter != null && !ackWaiter.isCompleted) {
+            ackWaiter.completeError(HubRelayException(msg, code: code));
           }
         }
       case HubMessageType.nodePresence:
         _handleNodePresence(env);
       case HubMessageType.nodeInventory:
         _handleNodeInventory(env);
+      case HubMessageType.sessionCreate:
+        unawaited(_handleIncomingSessionCreate(env));
+      case HubMessageType.sessionConfigSet:
+        unawaited(_handleIncomingSessionConfigSet(env));
       case HubMessageType.sessionSubscribe:
         _handleIncomingSessionSubscribe(env);
       case HubMessageType.sessionUnsubscribe:
@@ -812,6 +925,178 @@ final class HubRelayService extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   // Node-side handlers (incoming commands from remote clients via Hub)
   // ---------------------------------------------------------------------------
+
+  Future<void> _handleIncomingSessionCreate(HubEnvelope env) async {
+    final conn = _connection;
+    final corr = env.correlationId ?? env.id;
+    try {
+      final projectId = (env.payload['projectId'] as String?)?.trim();
+      final workspacePath = (env.payload['workspacePath'] as String?)?.trim();
+      final agentId = (env.payload['agentId'] as String?)?.trim();
+      final title = (env.payload['title'] as String?)?.trim();
+      final select = env.payload['select'] == true;
+
+      SessionController? createdController;
+      if (localApiService != null) {
+        final resp = await localApiService!.createSession(
+          projectId: (projectId != null && projectId.isNotEmpty)
+              ? projectId
+              : null,
+          workspacePath: (workspacePath != null && workspacePath.isNotEmpty)
+              ? workspacePath
+              : null,
+          agentId: (agentId != null && agentId.isNotEmpty) ? agentId : null,
+          title: (title != null && title.isNotEmpty) ? title : null,
+          select: select,
+        );
+        if (resp.statusCode >= 400) {
+          final errMsg =
+              (resp.body['error'] as String?) ?? 'Failed to create session';
+          conn?.send(
+            HubEnvelope(
+              type: HubMessageType.error,
+              nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+              correlationId: corr,
+              payload: <String, Object?>{
+                'code': 'session_create_failed',
+                'message': errMsg,
+              },
+            ),
+          );
+          return;
+        }
+        final createdId =
+            ((resp.body['session'] as Map<Object?, Object?>?)?['id'])
+                as String?;
+        if (createdId != null) {
+          createdController = getSessionManager().sessionById(createdId);
+        }
+      } else {
+        final defaultId = settingsService.settings.defaultAgentId;
+        final profile =
+            (agentId != null && agentId.isNotEmpty
+                ? agentRegistry.adapterById(agentId)?.profile
+                : null) ??
+            agentRegistry.adapterById(defaultId)?.profile ??
+            agentRegistry.adapters.first.profile;
+        createdController = getSessionManager().createSession(
+          profile: profile,
+          workspacePath: workspacePath ?? '',
+          initialTitle: (title != null && title.isNotEmpty) ? title : null,
+          select: select,
+        );
+      }
+
+      if (createdController == null) {
+        conn?.send(
+          HubEnvelope(
+            type: HubMessageType.error,
+            nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+            correlationId: corr,
+            payload: const <String, Object?>{
+              'code': 'session_create_failed',
+              'message': 'Created session could not be resolved.',
+            },
+          ),
+        );
+        return;
+      }
+
+      final serialized = _serializeSession(
+        createdController,
+        activeSessionId: getSessionManager().activeSessionId,
+      );
+      _sendNodeInventory();
+      conn?.send(
+        HubEnvelope(
+          type: HubMessageType.ack,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'ok': true,
+            'detail': 'session_created',
+            'session': serialized,
+          },
+        ),
+      );
+    } catch (err) {
+      conn?.send(
+        HubEnvelope(
+          type: HubMessageType.error,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'code': 'session_create_failed',
+            'message': err.toString(),
+          },
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleIncomingSessionConfigSet(HubEnvelope env) async {
+    final conn = _connection;
+    final corr = env.correlationId ?? env.id;
+    final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
+    final configId = (env.payload['configId'] as String?)?.trim() ?? '';
+    final value = (env.payload['value'] as String?) ?? '';
+    final controller = getSessionManager().sessionById(sessionId);
+    if (controller == null) {
+      conn?.send(
+        HubEnvelope(
+          type: HubMessageType.error,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'code': 'session_not_found',
+            'message': 'Session not found: $sessionId',
+          },
+        ),
+      );
+      return;
+    }
+
+    try {
+      switch (configId) {
+        case 'model':
+          await controller.selectModel(value);
+        case 'thought_level':
+          await controller.selectThoughtLevel(value);
+        case 'mode':
+          await controller.selectMode(value);
+        default:
+          await controller.setConfigOption(configId, value);
+      }
+      final tracker = _localTrackers[sessionId];
+      if (tracker != null) {
+        _sendSessionSnapshot(controller, seq: tracker.seq);
+      }
+      _sendNodeInventory();
+      conn?.send(
+        HubEnvelope(
+          type: HubMessageType.ack,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: const <String, Object?>{
+            'ok': true,
+            'detail': 'config_updated',
+          },
+        ),
+      );
+    } catch (err) {
+      conn?.send(
+        HubEnvelope(
+          type: HubMessageType.error,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'code': 'config_update_failed',
+            'message': err.toString(),
+          },
+        ),
+      );
+    }
+  }
 
   void _handleIncomingSessionSubscribe(HubEnvelope env) {
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
@@ -1181,6 +1466,21 @@ final class HubRelayService extends ChangeNotifier {
         )
         .toList(growable: false);
 
+    final configOptions = st.configOptions
+        .map(
+          (opt) => <String, Object?>{
+            'id': opt.id,
+            'name': opt.name,
+            'type': opt.type,
+            'currentValue': opt.currentValue,
+            if (opt.category != null) 'category': opt.category,
+            'options': opt.options
+                .map((c) => c.toJson())
+                .toList(growable: false),
+          },
+        )
+        .toList(growable: false);
+
     conn.send(
       HubEnvelope(
         type: HubMessageType.sessionSnapshot,
@@ -1193,6 +1493,7 @@ final class HubRelayService extends ChangeNotifier {
             activeSessionId: getSessionManager().activeSessionId,
           ),
           'entries': entries,
+          'configOptions': configOptions,
           'plan': plan,
         },
       ),
@@ -1232,6 +1533,17 @@ final class HubRelayService extends ChangeNotifier {
               )
               .toList(growable: false)
         : const <HubRemoteTranscriptEntry>[];
+    final rawConfigOptions = env.payload['configOptions'];
+    final configOptions = rawConfigOptions is List
+        ? rawConfigOptions
+              .whereType<Map<Object?, Object?>>()
+              .map(
+                (m) => HubRemoteConfigOption.fromJson(
+                  m.map((k, v) => MapEntry(k.toString(), v)),
+                ),
+              )
+              .toList(growable: false)
+        : existing?.configOptions ?? const <HubRemoteConfigOption>[];
     final seq = env.payload['seq'] is num
         ? (env.payload['seq']! as num).toInt()
         : (existing?.lastSeq ?? 0);
@@ -1241,6 +1553,7 @@ final class HubRelayService extends ChangeNotifier {
         .copyWith(
           header: header,
           entries: entries,
+          configOptions: configOptions,
           lastSeq: seq,
           isSubscribed: true,
         );
@@ -1491,6 +1804,11 @@ final class HubRelayService extends ChangeNotifier {
       'hasPendingPermission': st.pendingPermission != null,
       'hasPendingQuestion': st.pendingQuestion != null,
       if (st.currentModelId != null) 'currentModelId': st.currentModelId,
+      if (st.currentModelLabel != null)
+        'currentModelLabel': st.currentModelLabel,
+      if (st.currentModeId != null) 'currentModeId': st.currentModeId,
+      if (st.currentThoughtLevelLabel != null)
+        'currentThoughtLevelLabel': st.currentThoughtLevelLabel,
       if (st.createdAt != null)
         'createdAt': st.createdAt!.toUtc().toIso8601String(),
       if (st.updatedAt != null)
@@ -1621,12 +1939,43 @@ final class HubRelayService extends ChangeNotifier {
     return 'linux';
   }
 
+  void _upsertKnownRemoteSession(String nodeId, HubRemoteSession session) {
+    final next = <HubNodeInfo>[];
+    for (final node in _nodes) {
+      if (node.nodeId == nodeId) {
+        final filtered = node.sessions
+            .where((s) => s.id != session.id)
+            .toList();
+        filtered.insert(0, session);
+        next.add(
+          node.copyWith(
+            sessions: List<HubRemoteSession>.unmodifiable(filtered),
+            activeSessionCount: filtered.length,
+          ),
+        );
+      } else {
+        next.add(node);
+      }
+    }
+    _nodes = List<HubNodeInfo>.unmodifiable(next);
+    notifyListeners();
+  }
+
   void _failPendingDispatches(String reason) {
     final pending = Map<String, Completer<Map<String, Object?>>>.of(
       _dispatchWaiters,
     );
     _dispatchWaiters.clear();
     for (final completer in pending.values) {
+      if (!completer.isCompleted) {
+        completer.completeError(HubRelayException(reason));
+      }
+    }
+    final pendingAcks = Map<String, Completer<Map<String, Object?>>>.of(
+      _ackWaiters,
+    );
+    _ackWaiters.clear();
+    for (final completer in pendingAcks.values) {
       if (!completer.isCompleted) {
         completer.completeError(HubRelayException(reason));
       }

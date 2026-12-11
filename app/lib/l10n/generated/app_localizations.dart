@@ -7295,6 +7295,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'REMOTE NODES'**
   String get sidebarRemoteNodes;
+
+  /// No description provided for @relayOpenInWorkspaceButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Open'**
+  String get relayOpenInWorkspaceButton;
+
+  /// No description provided for @relayNewRemoteSessionButton.
+  ///
+  /// In en, this message translates to:
+  /// **'New Session'**
+  String get relayNewRemoteSessionButton;
+
+  /// No description provided for @relayNewRemoteSessionTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'New session on {nodeName}'**
+  String relayNewRemoteSessionTooltip(String nodeName);
+
+  /// No description provided for @relayRemoteOriginTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote node: {nodeName}'**
+  String relayRemoteOriginTooltip(String nodeName);
 }
 
 class _AppLocalizationsDelegate

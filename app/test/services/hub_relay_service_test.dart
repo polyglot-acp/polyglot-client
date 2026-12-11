@@ -23,6 +23,8 @@ import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/settings/relay_settings_tab.dart';
 import 'package:polyglot/ui/features/settings/settings_dialog.dart';
+import 'package:polyglot/ui/features/transcript/remote_session_view.dart';
+import 'package:polyglot/ui/shell/sidebar_panel.dart';
 
 /// Restores real `dart:io` loopback sockets when `testWidgets` is present in
 /// the same test file (Flutter's `TestWidgetsFlutterBinding` intercepts all
@@ -440,6 +442,15 @@ final class _InProcessRelayHub {
     }
   }
 
+  void _safeSend(WebSocket? ws, String data) {
+    if (ws == null || ws.readyState != WebSocket.open) return;
+    try {
+      ws.add(data);
+    } catch (_) {
+      // Peer closed concurrently during teardown.
+    }
+  }
+
   void _handleFrame(({String id, String name}) device, WebSocket ws, String raw) {
     final env = (jsonDecode(raw) as Map<Object?, Object?>).cast<String, Object?>();
     final type = env['type'] as String? ?? '';
@@ -460,7 +471,8 @@ final class _InProcessRelayHub {
           'projects': payload['projects'] ?? const <Object?>[],
           'sessions': payload['sessions'] ?? const <Object?>[],
         };
-        ws.add(
+        _safeSend(
+          ws,
           jsonEncode(
             HubEnvelope(
               type: HubMessageType.ack,
@@ -479,13 +491,13 @@ final class _InProcessRelayHub {
           ).toJson(),
         );
         for (final entry in _socketsByDeviceId.entries) {
-          if (entry.key != device.id) entry.value.add(presence);
+          if (entry.key != device.id) _safeSend(entry.value, presence);
         }
       case HubMessageType.sessionSubscribe:
         final nodeId = (payload['nodeId'] as String?) ?? (env['nodeId'] as String?) ?? '';
         final sessionId = (payload['sessionId'] as String?) ?? '';
         _subsBySession.putIfAbsent('$nodeId::$sessionId', () => <String>{}).add(device.id);
-        _socketsByDeviceId[nodeId]?.add(raw);
+        _safeSend(_socketsByDeviceId[nodeId], raw);
       case HubMessageType.sessionSnapshot ||
           HubMessageType.sessionDelta ||
           HubMessageType.approvalRequested:
@@ -496,16 +508,16 @@ final class _InProcessRelayHub {
         final subs = _subsBySession['$nodeId::$sessionId'] ?? const <String>{};
         for (final subId in subs) {
           if (subId != device.id) {
-            _socketsByDeviceId[subId]?.add(raw);
+            _safeSend(_socketsByDeviceId[subId], raw);
           }
         }
       case HubMessageType.promptSend || HubMessageType.promptCancel:
         final nodeId = (payload['nodeId'] as String?) ?? (env['nodeId'] as String?) ?? '';
-        _socketsByDeviceId[nodeId]?.add(raw);
+        _safeSend(_socketsByDeviceId[nodeId], raw);
       case HubMessageType.approvalDecide:
         final nodeId = (payload['nodeId'] as String?) ?? (env['nodeId'] as String?) ?? '';
         final sessionId = (payload['sessionId'] as String?) ?? '';
-        _socketsByDeviceId[nodeId]?.add(raw);
+        _safeSend(_socketsByDeviceId[nodeId], raw);
         final resolved = jsonEncode(
           HubEnvelope(
             type: HubMessageType.approvalResolved,
@@ -522,15 +534,15 @@ final class _InProcessRelayHub {
         );
         final subs = _subsBySession['$nodeId::$sessionId'] ?? const <String>{};
         for (final subId in subs) {
-          _socketsByDeviceId[subId]?.add(resolved);
+          _safeSend(_socketsByDeviceId[subId], resolved);
         }
       case HubMessageType.sendToSession:
         final targetNodeId =
             (payload['targetNodeId'] as String?) ?? (env['nodeId'] as String?) ?? '';
-        _socketsByDeviceId[targetNodeId]?.add(raw);
+        _safeSend(_socketsByDeviceId[targetNodeId], raw);
       case HubMessageType.sendToSessionResult:
         final targetNodeId = (env['nodeId'] as String?) ?? '';
-        _socketsByDeviceId[targetNodeId]?.add(raw);
+        _safeSend(_socketsByDeviceId[targetNodeId], raw);
     }
   }
 
@@ -891,6 +903,32 @@ void main() {
           dispatchRes['assistantReply'],
           contains('Second turn via send_to_session'),
         );
+
+        // 5. Remote session.create & session.config.set routed through real Go Hub.
+        final createdRemote = await desktopB.relayService.createRemoteSession(
+          nodeId: nodeA.nodeId,
+          title: 'Created Remotely From B',
+        );
+        expect(createdRemote.id, isNotEmpty);
+        expect(createdRemote.title, 'Created Remotely From B');
+        expect(
+          desktopA.sessionManager.sessionById(createdRemote.id),
+          isNotNull,
+        );
+
+        await desktopB.relayService.setRemoteSessionConfig(
+          nodeId: nodeA.nodeId,
+          sessionId: createdRemote.id,
+          configId: 'mode',
+          value: 'bypass-permissions',
+        );
+        expect(
+          desktopA.sessionManager
+              .sessionById(createdRemote.id)!
+              .state
+              .bypassPermissions,
+          isTrue,
+        );
       }, _RealHttpOverrides()),
       skip: serverBin.isEmpty || !File(serverBin).existsSync()
           ? 'Set POLYGLOT_SERVER_BIN to run live E2E against compiled polyglot-server'
@@ -939,5 +977,128 @@ void main() {
       expect(find.text('配对并连接'), findsOneWidget);
       expect(find.text('未连接'), findsOneWidget);
     });
+
+    testWidgets(
+      'SidebarPanel and RemoteSessionView render remote projects & sessions as first-class items',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 960);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final setup = await tester.runAsync(() async {
+          final hub = await _InProcessRelayHub.start();
+          final desktopA = await _DesktopHarness.create(label: 'ui_first_a_');
+          final desktopB = await _DesktopHarness.create(label: 'ui_first_b_');
+
+          await HttpOverrides.runWithHttpOverrides(() async {
+            final projDir = Directory(
+              p.join(desktopA.tmpDir.path, 'alpha-repo'),
+            )..createSync(recursive: true);
+            await desktopA.workspaceService.addProjectFolder(projDir.path);
+            final sessA = desktopA.sessionManager.createSession(
+              profile: AgentPresets.agy(),
+              workspacePath: projDir.path,
+              initialTitle: 'Remote Feature Work',
+            );
+
+            await desktopA.relayService.pairWithCode(
+              serverUrl: hub.baseUrl,
+              pairingCode: 'TEST-PAIR-1234',
+              deviceName: 'Mac Studio A',
+            );
+            await desktopB.relayService.pairWithCode(
+              serverUrl: hub.baseUrl,
+              pairingCode: 'TEST-PAIR-1234',
+              deviceName: 'Laptop B',
+            );
+
+            await _waitUntil(() => desktopB.relayService.remoteNodes.isNotEmpty);
+            final nodeA = desktopB.relayService.remoteNodes.first;
+            desktopB.relayService.subscribeRemoteSession(
+              nodeA.nodeId,
+              sessA.state.id,
+            );
+            await _waitUntil(() {
+              final m = desktopB.relayService.mirrorFor(
+                nodeA.nodeId,
+                sessA.state.id,
+              );
+              return m != null && m.header?.title == 'Remote Feature Work';
+            });
+          }, _RealHttpOverrides());
+          return (hub: hub, desktopA: desktopA, desktopB: desktopB);
+        });
+        final hub = setup!.hub;
+        final desktopA = setup.desktopA;
+        final desktopB = setup.desktopB;
+        addTearDown(() async {
+          await tester.runAsync(() async {
+            await desktopB.dispose();
+            await desktopA.dispose();
+            await hub.close();
+          });
+        });
+
+        final nodeA = desktopB.relayService.remoteNodes.first;
+        final remoteSess = nodeA.sessions.first;
+        String? clickedSessionId;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: buildPolyglotTheme(
+              brightness: Brightness.light,
+              accentId: 'supernova',
+            ),
+            home: Scaffold(
+              body: Row(
+                children: [
+                  SidebarPanel(
+                    isOpen: true,
+                    sessionManager: desktopB.sessionManager,
+                    workspaceService: desktopB.workspaceService,
+                    hubRelayService: desktopB.relayService,
+                    selectedRemoteSession: (
+                      nodeId: nodeA.nodeId,
+                      sessionId: remoteSess.id,
+                    ),
+                    onSelectRemoteSession: (_, sid) => clickedSessionId = sid,
+                    onNewSession: () {},
+                    onSelectSession: (_) {},
+                    onCloseSession: (_) {},
+                    onOpenSettings: () {},
+                  ),
+                  Expanded(
+                    child: RemoteSessionView(
+                      hubRelayService: desktopB.relayService,
+                      nodeId: nodeA.nodeId,
+                      sessionId: remoteSess.id,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Remote project & remote session both appear first-class in Sidebar with origin badge.
+        expect(find.text('alpha-repo'), findsAtLeastNWidgets(1));
+        expect(find.text('Remote Feature Work'), findsOneWidget);
+        expect(find.text('Mac Studio A'), findsAtLeastNWidgets(1));
+
+        await tester.tap(find.text('Remote Feature Work'));
+        await tester.pump();
+        expect(clickedSessionId, remoteSess.id);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
   });
 }
