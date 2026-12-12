@@ -597,6 +597,26 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                             ),
                           ),
                         ),
+                        Divider(
+                          height: 1,
+                          thickness: 1,
+                          color: colors.borderSubtle.withValues(alpha: 0.55),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+                          child: _NavRailItem(
+                            icon: Icons.gavel_outlined,
+                            label: l10n.settingsOpenSourceLicenses,
+                            selected: false,
+                            onTap: () => showLicensePage(
+                              context: context,
+                              applicationName: 'Polyglot',
+                              applicationLegalese:
+                                  'Copyright 2026 Polyglot Contributors\n'
+                                  'Licensed under the Apache License, Version 2.0.',
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                   ),

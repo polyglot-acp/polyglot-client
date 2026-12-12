@@ -98,6 +98,59 @@ final class WebsiteFaviconService {
     '.invalid',
     '.test',
   };
+  static const Set<String> _multiPartPublicSuffixes = <String>{
+    'ac.cn',
+    'ac.jp',
+    'ac.uk',
+    'co.id',
+    'co.il',
+    'co.in',
+    'co.jp',
+    'co.kr',
+    'co.nz',
+    'co.th',
+    'co.uk',
+    'co.za',
+    'com.au',
+    'com.br',
+    'com.cn',
+    'com.hk',
+    'com.mx',
+    'com.my',
+    'com.sg',
+    'com.tr',
+    'com.tw',
+    'edu.au',
+    'edu.cn',
+    'edu.hk',
+    'edu.tw',
+    'gov.au',
+    'gov.cn',
+    'gov.hk',
+    'gov.tw',
+    'gov.uk',
+    'ne.jp',
+    'net.au',
+    'net.cn',
+    'or.jp',
+    'org.au',
+    'org.cn',
+    'org.hk',
+    'org.tw',
+    'org.uk',
+  };
+
+  /// Returns the next parent public host for subdomain fallback (for example
+  /// `ecs.console.aliyun.com` -> `console.aliyun.com` -> `aliyun.com`), or
+  /// `null` when [host] is already at a registrable apex domain.
+  static String? parentPublicHost(String host) {
+    final labels = host.split('.');
+    if (labels.length <= 2) return null;
+    final parent = labels.sublist(1).join('.');
+    if (_multiPartPublicSuffixes.contains(parent)) return null;
+    if (!isPublicFaviconHost(parent)) return null;
+    return parent;
+  }
 
   /// Extracts and normalizes a public hostname suitable for favicon lookup, or
   /// returns `null` for private, local, IP-literal, or non-HTTP(S) inputs.
@@ -206,7 +259,13 @@ final class WebsiteFaviconService {
   ) async {
     try {
       final raw = await fetcher(host);
-      final asset = raw == null ? null : parseFaviconBytes(raw);
+      var asset = raw == null ? null : parseFaviconBytes(raw);
+      if (asset == null) {
+        final parent = parentPublicHost(host);
+        if (parent != null) {
+          asset = await resolveForHost(parent);
+        }
+      }
       _putCache(host, asset);
       return asset;
     } catch (_) {
@@ -219,7 +278,13 @@ final class WebsiteFaviconService {
 
   static Future<FaviconAsset?> _resolveFromNetwork(String host) async {
     try {
-      final asset = await _fetchAcrossProviders(host);
+      var asset = await _fetchAcrossProviders(host);
+      if (asset == null) {
+        final parent = parentPublicHost(host);
+        if (parent != null) {
+          asset = await resolveForHost(parent);
+        }
+      }
       _putCache(host, asset);
       return asset;
     } catch (_) {
@@ -379,12 +444,13 @@ final class WebsiteFaviconService {
       return FaviconAsset(bytes: bytes, format: FaviconFormat.raster);
     }
 
-    // 2. ICO container — extract highest-resolution embedded PNG if available.
+    // 2. ICO container — extract highest-resolution embedded PNG, or decode
+    //    uncompressed 32-bit/24-bit DIB frames into lossless RGBA PNG.
     if (_isIco(bytes)) {
-      final extractedPng = _extractLargestPngFromIco(
-        bytes,
-        minDimension: rejectTinyPlaceholders ? 8 : 1,
-      );
+      final minDim = rejectTinyPlaceholders ? 8 : 1;
+      final extractedPng =
+          _extractLargestPngFromIco(bytes, minDimension: minDim) ??
+          _decodeLargestBmpFromIco(bytes, minDimension: minDim);
       if (extractedPng == null) return null;
       return FaviconAsset(bytes: extractedPng, format: FaviconFormat.raster);
     }
@@ -516,6 +582,183 @@ final class WebsiteFaviconService {
       }
     }
     return bestPng;
+  }
+
+  static int _readU16Le(Uint8List b, int offset) =>
+      b[offset] | (b[offset + 1] << 8);
+
+  static int _readU32Le(Uint8List b, int offset) =>
+      b[offset] |
+      (b[offset + 1] << 8) |
+      (b[offset + 2] << 16) |
+      (b[offset + 3] << 24);
+
+  static int _readI32Le(Uint8List b, int offset) {
+    final v = _readU32Le(b, offset);
+    return v >= 0x80000000 ? v - 0x100000000 : v;
+  }
+
+  /// Decodes the largest valid uncompressed 32-bit BGRA or 24-bit BGR DIB frame
+  /// inside an `.ico` container into a standard RGBA PNG byte buffer so Flutter
+  /// decodes classic Windows favicons (such as `aliyun.com/favicon.ico`).
+  static Uint8List? _decodeLargestBmpFromIco(
+    Uint8List bytes, {
+    required int minDimension,
+  }) {
+    final count = _readU16Le(bytes, 4);
+    if (count <= 0 || count > 64) return null;
+
+    Uint8List? bestPng;
+    var bestArea = -1;
+
+    for (var i = 0; i < count; i++) {
+      final entryOffset = 6 + (i * 16);
+      if (entryOffset + 16 > bytes.length) break;
+
+      final sizeInBytes = _readU32Le(bytes, entryOffset + 8);
+      final imageOffset = _readU32Le(bytes, entryOffset + 12);
+      if (sizeInBytes <= 40 ||
+          imageOffset < 6 ||
+          imageOffset + sizeInBytes > bytes.length) {
+        continue;
+      }
+
+      final slice = Uint8List.sublistView(
+        bytes,
+        imageOffset,
+        imageOffset + sizeInBytes,
+      );
+      if (_isPng(slice)) continue;
+
+      final biSize = _readU32Le(slice, 0);
+      if (biSize != 40) continue;
+
+      final rawWidth = _readI32Le(slice, 4);
+      final rawHeight = _readI32Le(slice, 8);
+      final planes = _readU16Le(slice, 12);
+      final bpp = _readU16Le(slice, 14);
+      final compression = _readU32Le(slice, 16);
+
+      if (planes != 1 || compression != 0 || (bpp != 32 && bpp != 24)) {
+        continue;
+      }
+      final width = rawWidth;
+      final topDown = rawHeight < 0;
+      final height = rawHeight.abs() ~/ 2;
+      if (width < minDimension ||
+          height < minDimension ||
+          width > 256 ||
+          height > 256) {
+        continue;
+      }
+
+      final xorRowStride = ((width * bpp + 31) ~/ 32) * 4;
+      final xorSize = xorRowStride * height;
+      final pixelOffset = biSize;
+      if (pixelOffset + xorSize > slice.length) continue;
+
+      final andRowStride = ((width + 31) ~/ 32) * 4;
+      final andOffset = pixelOffset + xorSize;
+      final hasAndMask = andOffset + (andRowStride * height) <= slice.length;
+
+      final rgba = Uint8List(width * height * 4);
+      var anyNonZeroAlpha = false;
+      for (var y = 0; y < height; y++) {
+        final srcY = topDown ? y : (height - 1 - y);
+        final srcRow = pixelOffset + (srcY * xorRowStride);
+        final dstRow = y * width * 4;
+        for (var x = 0; x < width; x++) {
+          final dstIdx = dstRow + (x * 4);
+          if (bpp == 32) {
+            final srcIdx = srcRow + (x * 4);
+            final a = slice[srcIdx + 3];
+            if (a != 0) anyNonZeroAlpha = true;
+            rgba[dstIdx] = slice[srcIdx + 2];
+            rgba[dstIdx + 1] = slice[srcIdx + 1];
+            rgba[dstIdx + 2] = slice[srcIdx];
+            rgba[dstIdx + 3] = a;
+          } else {
+            final srcIdx = srcRow + (x * 3);
+            rgba[dstIdx] = slice[srcIdx + 2];
+            rgba[dstIdx + 1] = slice[srcIdx + 1];
+            rgba[dstIdx + 2] = slice[srcIdx];
+            rgba[dstIdx + 3] = 0xFF;
+          }
+        }
+      }
+
+      // Apply 1-bit AND transparency mask for 24-bit DIBs or legacy 32-bit DIBs
+      // that leave the alpha channel zeroed.
+      if (bpp == 24 || !anyNonZeroAlpha) {
+        for (var y = 0; y < height; y++) {
+          final srcY = topDown ? y : (height - 1 - y);
+          final maskRow = andOffset + (srcY * andRowStride);
+          final dstRow = y * width * 4;
+          for (var x = 0; x < width; x++) {
+            final transparent =
+                hasAndMask &&
+                ((slice[maskRow + (x >> 3)] >> (7 - (x & 7))) & 1) != 0;
+            rgba[dstRow + (x * 4) + 3] = transparent ? 0x00 : 0xFF;
+          }
+        }
+      }
+
+      final area = width * height;
+      if (area > bestArea) {
+        bestArea = area;
+        bestPng = _encodeRgbaPng(width, height, rgba);
+      }
+    }
+    return bestPng;
+  }
+
+  static Uint8List _encodeRgbaPng(int width, int height, Uint8List rgba) {
+    int crc32(List<int> data) {
+      var crc = 0xFFFFFFFF;
+      for (final byte in data) {
+        crc ^= byte;
+        for (var i = 0; i < 8; i++) {
+          crc = (crc & 1) != 0 ? (crc >>> 1) ^ 0xEDB88320 : (crc >>> 1);
+        }
+      }
+      return crc ^ 0xFFFFFFFF;
+    }
+
+    void writeU32Be(BytesBuilder out, int value) {
+      out.add(<int>[
+        (value >>> 24) & 0xFF,
+        (value >>> 16) & 0xFF,
+        (value >>> 8) & 0xFF,
+        value & 0xFF,
+      ]);
+    }
+
+    void writeChunk(BytesBuilder out, String type, List<int> data) {
+      writeU32Be(out, data.length);
+      final typeBytes = ascii.encode(type);
+      out.add(typeBytes);
+      out.add(data);
+      writeU32Be(out, crc32(<int>[...typeBytes, ...data]));
+    }
+
+    final rawRows = BytesBuilder(copy: false);
+    final rowLen = width * 4;
+    for (var y = 0; y < height; y++) {
+      rawRows.addByte(0); // PNG filter type 0 (None)
+      rawRows.add(Uint8List.sublistView(rgba, y * rowLen, (y + 1) * rowLen));
+    }
+
+    final ihdr = BytesBuilder();
+    writeU32Be(ihdr, width);
+    writeU32Be(ihdr, height);
+    ihdr.add(const <int>[8, 6, 0, 0, 0]); // 8-bit RGBA
+
+    final png = BytesBuilder(copy: false);
+    png.add(const <int>[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+    writeChunk(png, 'IHDR', ihdr.toBytes());
+    writeChunk(png, 'IDAT', zlib.encode(rawRows.toBytes()));
+    writeChunk(png, 'IEND', const <int>[]);
+    return png.toBytes();
   }
 
   static bool _looksLikeSvg(Uint8List bytes) {

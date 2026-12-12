@@ -32,6 +32,7 @@ final class WebChipDescriptor {
     this.compactBadge,
     this.kindBadge,
     this.brandIconId,
+    this.faviconHost,
     this.customIconSvg,
     this.preserveCustomIconColors = false,
     this.tooltipSubtitle,
@@ -64,6 +65,12 @@ final class WebChipDescriptor {
   /// Optional key into `WebChipBrandIcons` for frame-0 offline vector paint.
   final String? brandIconId;
 
+  /// Optional explicit public host (e.g. `aliyun.com`) for live website
+  /// favicon lookup authored via YAML `chip.faviconHost`. When omitted,
+  /// Polyglot resolves the favicon directly from the matched link URL (with
+  /// automatic parent-domain fallback).
+  final String? faviconHost;
+
   /// Optional custom inline SVG markup authored by a YAML plugin (`chip.iconSvg`
   /// or loaded from a relative `chip.iconFile` asset).
   final String? customIconSvg;
@@ -95,6 +102,11 @@ final class WebChipDescriptor {
   String? customIconSvgForBrightness({required bool isDark}) =>
       inlineStyle?.resolvedForBrightness(isDark: isDark).iconSvg ??
       customIconSvg;
+
+  /// Effective favicon host override for the active brightness, if authored.
+  String? faviconHostForBrightness({required bool isDark}) =>
+      inlineStyle?.resolvedForBrightness(isDark: isDark).faviconHost ??
+      faviconHost;
 
   /// Whether custom SVG fills should be preserved for the active brightness.
   bool preserveCustomIconColorsForBrightness({required bool isDark}) =>
@@ -649,6 +661,7 @@ final class WebChipYamlPresetPlugin extends WebChipPresetPlugin {
       kindBadge: kindBadge,
       category: base?.category ?? WebChipCategory.custom,
       brandIconId: brandIconId,
+      faviconHost: chip.faviconHost,
       customIconSvg: chip.iconSvg,
       preserveCustomIconColors: chip.preserveIconColors ?? false,
       tooltipSubtitle: tooltipSubtitle,

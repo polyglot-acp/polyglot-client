@@ -90,9 +90,11 @@ jobs:
           TAG_NAME: ${{ inputs.tag || github.ref_name }}
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $releaseDir = "app/build/windows/x64/runner/Release"
+          Copy-Item -Path "LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt" -Destination $releaseDir -Force
           $zipName = "polyglot-$env:TAG_NAME-windows-x64.zip"
           $zipPath = Join-Path "dist" $zipName
-          Compress-Archive -Path "app/build/windows/x64/runner/Release/*" -DestinationPath $zipPath -Force
+          Compress-Archive -Path "$releaseDir/*" -DestinationPath $zipPath -Force
           $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $zipName" | Out-File -FilePath "$zipPath.sha256" -Encoding ascii -NoNewline
       - uses: actions/upload-artifact@v4
@@ -169,6 +171,7 @@ jobs:
           done
           codesign --force --deep --sign - "$APP_BUNDLE"
           cp -R "$APP_BUNDLE" dmg_stage/
+          cp LICENSE NOTICE THIRD_PARTY_LICENSES.txt dmg_stage/
           ln -s /Applications dmg_stage/Applications
           DMG_NAME="polyglot-${TAG_NAME}-macos.dmg"
           hdiutil create -volname "Polyglot ${TAG_NAME}" -srcfolder dmg_stage -ov -format UDZO "dist/${DMG_NAME}"

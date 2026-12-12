@@ -14,6 +14,7 @@ import '../../design/polyglot_theme.dart';
 import '../../design/web_chip_brand_icons.dart';
 import '../../design/web_chip_presets.dart';
 import '../../design/web_chip_site_theme.dart';
+import '../../design/website_favicon.dart';
 import 'settings_primitives.dart';
 
 /// Settings tab managing Polyglot's pluggable [WebChipPresetRegistry]:
@@ -1341,7 +1342,9 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                                       ),
                                     ),
                                     child: WebChipIcon(
-                                      urlOrHost: rep.samplePreviewUrl,
+                                      urlOrHost:
+                                          resolved.faviconHost ??
+                                          rep.samplePreviewUrl,
                                       customIconSvg: resolved.iconSvg,
                                       preserveCustomIconColors:
                                           resolved.preserveIconColors ?? false,
@@ -1351,6 +1354,29 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                                       overrideColor: resolved.iconArgb != null
                                           ? Color(resolved.iconArgb!)
                                           : Color(suite.swatchArgbs.first),
+                                    ),
+                                  );
+                                },
+                              )
+                            else if (suite.representativePreviewPlugin != null)
+                              Builder(
+                                builder: (ctx) {
+                                  final rep =
+                                      suite.representativePreviewPlugin!;
+                                  final resolved = rep.chip
+                                      .resolvedForBrightness(
+                                        isDark: ctx.isDark,
+                                      );
+                                  return WebsiteFavicon(
+                                    urlOrHost:
+                                        resolved.faviconHost ??
+                                        rep.samplePreviewUrl,
+                                    size: 16,
+                                    borderRadius: 4.5,
+                                    fallbackWidget: _ColorSwatchDot(
+                                      argbs: suite.swatchArgbs,
+                                      size: 16,
+                                      radius: 4.5,
                                     ),
                                   );
                                 },
@@ -1539,10 +1565,21 @@ final class _WebChipsSettingsTabState extends State<WebChipsSettingsTab> {
                               ),
                             )
                           else
-                            _ColorSwatchDot(
-                              argbs: plugin.previewSwatchArgbs,
+                            WebsiteFavicon(
+                              urlOrHost:
+                                  plugin.chip
+                                      .resolvedForBrightness(
+                                        isDark: context.isDark,
+                                      )
+                                      .faviconHost ??
+                                  plugin.samplePreviewUrl,
                               size: 15,
-                              radius: 4.5,
+                              borderRadius: 4.5,
+                              fallbackWidget: _ColorSwatchDot(
+                                argbs: plugin.previewSwatchArgbs,
+                                size: 15,
+                                radius: 4.5,
+                              ),
                             ),
                           const SizedBox(width: 10),
                           Expanded(
@@ -2007,7 +2044,8 @@ final class _PreviewChipBadge extends StatelessWidget {
         children: [
           if (visuals.showIcon) ...[
             WebChipIcon(
-              urlOrHost: url,
+              urlOrHost:
+                  d?.faviconHostForBrightness(isDark: context.isDark) ?? url,
               brandIconId: d?.brandIconId,
               customIconSvg: d?.customIconSvgForBrightness(
                 isDark: context.isDark,
@@ -2127,7 +2165,11 @@ final class _PreviewCardStrip extends StatelessWidget {
             child: Row(
               children: [
                 WebChipIcon(
-                  urlOrHost: url,
+                  urlOrHost:
+                      descriptor?.faviconHostForBrightness(
+                        isDark: context.isDark,
+                      ) ??
+                      url,
                   brandIconId: descriptor?.brandIconId,
                   customIconSvg: descriptor?.customIconSvgForBrightness(
                     isDark: context.isDark,

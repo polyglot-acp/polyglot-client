@@ -1221,5 +1221,6 @@
   "remoteNodesProjectsCount": "{count} 个项目",
   "remoteNodesSessionsCount": "{count} 个会话",
   "sidebarAllRemoteNodesCount": "查看全部 {count} 台设备…",
-  "sidebarMoreRemoteProjectsCount": "还有 {count} 个远端项目…"
+  "sidebarMoreRemoteProjectsCount": "还有 {count} 个远端项目…",
+  "settingsOpenSourceLicenses": "开源许可"
 }

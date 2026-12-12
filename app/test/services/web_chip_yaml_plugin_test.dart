@@ -1406,5 +1406,33 @@ buttons:
         expect(find.text('RocketMQ Dashboard'), findsOneWidget);
       },
     );
+
+    test('parses optional chip.faviconHost and defaults to live website favicon when iconFile omitted', () {
+      final plugin = WebChipYamlParser.parse('''
+id: aliyun-ecs
+name: Alibaba Cloud ECS
+suite: aliyun
+suiteName: Alibaba Cloud (Aliyun)
+match:
+  domains: [ecs.console.aliyun.com]
+chip:
+  siteName: Alibaba Cloud ECS
+  badge: ECS
+  faviconHost: aliyun.com
+''');
+      expect(plugin.isValid, isTrue, reason: plugin.parseError);
+      expect(plugin.chip.iconFile, isNull);
+      expect(plugin.chip.iconSvg, isNull);
+      expect(plugin.chip.faviconHost, 'aliyun.com');
+
+      final adapter = WebChipYamlPresetPlugin(plugin);
+      final desc = adapter.match(
+        Uri.parse('https://ecs.console.aliyun.com/server/i-123?regionId=cn-hangzhou'),
+      );
+      expect(desc, isNotNull);
+      expect(desc!.customIconSvg, isNull);
+      expect(desc.brandIconId, isNull);
+      expect(desc.faviconHostForBrightness(isDark: false), 'aliyun.com');
+    });
   });
 }

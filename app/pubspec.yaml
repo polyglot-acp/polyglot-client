@@ -57,7 +57,7 @@ dependencies:
   desktop_webview_window: ^0.4.3
   webview_cef:
     git:
-      url: https://github.com/eicc27/polyglot-webview-cef.git
+      url: https://github.com/polyglot-acp/polyglot-webview-cef.git
       ref: v0.6.2-polyglot.10
   yaml: ^3.1.2
 dev_dependencies:
@@ -80,8 +80,13 @@ flutter:
   uses-material-design: true
   assets:
     - assets/icons/providers/
+    - assets/icons/catppuccin/LICENSE
     - assets/icons/catppuccin/mocha/
     - assets/icons/catppuccin/latte/
+    - assets/fonts/OFL-Inter.txt
+    - assets/fonts/OFL-Newsreader.txt
+    - assets/fonts/OFL-JetBrainsMono.txt
+    - assets/licenses/CEF-LICENSE.txt
   fonts:
     - family: Newsreader
       fonts:

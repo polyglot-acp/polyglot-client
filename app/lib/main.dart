@@ -6,11 +6,13 @@ import 'infra/desktop_window.dart';
 import 'infra/json_store.dart';
 import 'infra/process_runner.dart';
 import 'infra/quick_prompt_ipc.dart';
+import 'infra/third_party_licenses.dart';
 import 'services/app_settings.dart';
 import 'ui/features/quick_prompt/quick_prompt_panel_app.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  registerPolyglotThirdPartyLicenses();
   DesktopWindow.configureInitialWindow();
   await DesktopShellEnvironment.loadMacOsLoginShellEnvironment();
 

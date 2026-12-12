@@ -108,6 +108,63 @@ Uint8List _makePngIco(List<Uint8List> pngFrames) {
   return out.toBytes();
 }
 
+/// Wraps a genuine uncompressed 32-bit BGRA DIB frame inside a valid `.ico`
+/// container (matching classic Windows favicons such as `aliyun.com/favicon.ico`).
+Uint8List _make32BitBmpIco(
+  int width,
+  int height, {
+  int r = 0xFF,
+  int g = 0x6A,
+  int b = 0x00,
+  int a = 0xFF,
+}) {
+  final xorBytes = width * height * 4;
+  final andRowStride = ((width + 31) ~/ 32) * 4;
+  final andBytes = andRowStride * height;
+  final dibSize = 40 + xorBytes + andBytes;
+  final out = BytesBuilder();
+
+  void writeU16Le(int v) => out.add(<int>[v & 0xFF, (v >>> 8) & 0xFF]);
+  void writeU32Le(int v) => out.add(<int>[
+    v & 0xFF,
+    (v >>> 8) & 0xFF,
+    (v >>> 16) & 0xFF,
+    (v >>> 24) & 0xFF,
+  ]);
+
+  // ICONDIR (6 bytes)
+  writeU16Le(0);
+  writeU16Le(1);
+  writeU16Le(1);
+  // ICONDIRENTRY (16 bytes)
+  out.add(<int>[width >= 256 ? 0 : width, height >= 256 ? 0 : height, 0, 0]);
+  writeU16Le(1);
+  writeU16Le(32);
+  writeU32Le(dibSize);
+  writeU32Le(22);
+
+  // BITMAPINFOHEADER (40 bytes) — height is doubled in ICO DIBs
+  writeU32Le(40);
+  writeU32Le(width);
+  writeU32Le(height * 2);
+  writeU16Le(1);
+  writeU16Le(32);
+  writeU32Le(0); // BI_RGB
+  writeU32Le(xorBytes + andBytes);
+  writeU32Le(0);
+  writeU32Le(0);
+  writeU32Le(0);
+  writeU32Le(0);
+
+  // XOR bitmap (BGRA, bottom-up)
+  for (var i = 0; i < width * height; i++) {
+    out.add(<int>[b, g, r, a]);
+  }
+  // AND mask (all opaque)
+  out.add(Uint8List(andBytes));
+  return out.toBytes();
+}
+
 void main() {
   tearDown(WebsiteFaviconService.resetForTesting);
 
@@ -224,6 +281,61 @@ void main() {
       final f3 = await WebsiteFaviconService.resolveForHost('x.com');
       expect(f3, isNotNull);
       expect(calls, 1);
+    });
+
+    test('decodes valid 32-bit BMP-in-ICO favicons into PNG', () {
+      final bmpIco = _make32BitBmpIco(32, 32, r: 0xFF, g: 0x6A, b: 0x00);
+      final parsed = WebsiteFaviconService.parseFaviconBytes(bmpIco);
+      expect(parsed, isNotNull);
+      expect(parsed!.format, FaviconFormat.raster);
+      // Converted output is a standard PNG header (89 50 4E 47)
+      expect(parsed.bytes.sublist(0, 4), const <int>[0x89, 0x50, 0x4E, 0x47]);
+    });
+
+    test('walks parent public hosts when subdomain favicon is unavailable', () async {
+      expect(
+        WebsiteFaviconService.parentPublicHost('ecs.console.aliyun.com'),
+        'console.aliyun.com',
+      );
+      expect(
+        WebsiteFaviconService.parentPublicHost('console.aliyun.com'),
+        'aliyun.com',
+      );
+      expect(WebsiteFaviconService.parentPublicHost('aliyun.com'), isNull);
+      // Must not strip registrable multi-part public suffixes down to `com.cn`.
+      expect(WebsiteFaviconService.parentPublicHost('foo.com.cn'), isNull);
+      expect(
+        WebsiteFaviconService.parentPublicHost('sub.foo.com.cn'),
+        'foo.com.cn',
+      );
+
+      final png32 = _makeSolidPng(32, 32, r: 0xFF, g: 0x6A, b: 0x00);
+      final fetchedHosts = <String>[];
+      WebsiteFaviconService.debugFetcher = (host) async {
+        fetchedHosts.add(host);
+        if (host == 'aliyun.com') return png32;
+        return null;
+      };
+
+      final resolved = await WebsiteFaviconService.resolveForHost(
+        'polardb.console.aliyun.com',
+      );
+      expect(resolved, isNotNull);
+      expect(resolved!.bytes, equals(png32));
+      expect(
+        fetchedHosts,
+        const <String>[
+          'polardb.console.aliyun.com',
+          'console.aliyun.com',
+          'aliyun.com',
+        ],
+      );
+      // Both subdomain and apex are now warm-cached.
+      expect(
+        WebsiteFaviconService.cachedForHost('polardb.console.aliyun.com'),
+        isNotNull,
+      );
+      expect(WebsiteFaviconService.cachedForHost('aliyun.com'), isNotNull);
     });
   });
 }

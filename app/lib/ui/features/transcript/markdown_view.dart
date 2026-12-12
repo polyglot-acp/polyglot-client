@@ -1575,7 +1575,11 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
                         children: [
                           if (visuals.showIcon) ...[
                             WebChipIcon(
-                              urlOrHost: widget.url,
+                              urlOrHost:
+                                  d?.faviconHostForBrightness(
+                                    isDark: context.isDark,
+                                  ) ??
+                                  widget.url,
                               brandIconId: d?.brandIconId,
                               customIconSvg: d?.customIconSvgForBrightness(
                                 isDark: context.isDark,
@@ -1789,7 +1793,11 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
                         children: [
                           if (visuals.showIcon) ...[
                             WebChipIcon(
-                              urlOrHost: widget.url,
+                              urlOrHost:
+                                  d?.faviconHostForBrightness(
+                                    isDark: context.isDark,
+                                  ) ??
+                                  widget.url,
                               brandIconId: d?.brandIconId,
                               customIconSvg: d?.customIconSvgForBrightness(
                                 isDark: context.isDark,

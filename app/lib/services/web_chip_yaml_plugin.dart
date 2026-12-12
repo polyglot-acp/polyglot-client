@@ -211,6 +211,7 @@ final class WebChipYamlChipStyle {
     this.labelTemplate,
     this.tooltip,
     this.icon,
+    this.faviconHost,
     this.iconSvg,
     this.iconFile,
     this.preserveIconColors,
@@ -250,6 +251,7 @@ final class WebChipYamlChipStyle {
   final String? labelTemplate;
   final String? tooltip;
   final String? icon;
+  final String? faviconHost;
   final String? iconSvg;
   final String? iconFile;
   final bool? preserveIconColors;
@@ -323,6 +325,7 @@ final class WebChipYamlChipStyle {
       labelTemplate: over.labelTemplate ?? labelTemplate,
       tooltip: over.tooltip ?? tooltip,
       icon: over.icon ?? icon,
+      faviconHost: over.faviconHost ?? faviconHost,
       iconSvg: over.iconSvg ?? iconSvg,
       iconFile: over.iconFile ?? iconFile,
       preserveIconColors: over.preserveIconColors ?? preserveIconColors,
@@ -1103,6 +1106,7 @@ chip:
   paddingY: 3
   maxWidth: 320
   # badge: DOC
+  # faviconHost: example.com          # Optional override; defaults to matched URL host
   # iconSvg: '<path d="..."/>'
   # iconFile: icons/brand.svg
   # labelTemplate: "{site} · {slug}"
@@ -1908,6 +1912,7 @@ abstract final class WebChipYamlParser {
       labelTemplate: style.labelTemplate,
       tooltip: style.tooltip,
       icon: style.icon,
+      faviconHost: style.faviconHost,
       iconSvg: resolvedSvg,
       iconFile: style.iconFile,
       preserveIconColors: style.preserveIconColors,
@@ -2016,6 +2021,7 @@ abstract final class WebChipYamlParser {
       labelTemplate: _readString(map, const ['labelTemplate', 'label_template', 'template']),
       tooltip: _readString(map, const ['tooltip', 'tooltipSubtitle', 'tooltip_subtitle']),
       icon: _readString(map, const ['icon', 'brandIcon', 'brand_icon', 'brandIconId']),
+      faviconHost: _readString(map, const ['faviconHost', 'favicon_host', 'faviconDomain', 'favicon_domain']),
       iconSvg: _readString(map, const ['iconSvg', 'icon_svg', 'svg', 'svgIcon', 'svg_icon']),
       iconFile: _readString(map, const ['iconFile', 'icon_file', 'svgFile', 'svg_file']),
       preserveIconColors: _readBool(
@@ -2636,6 +2642,22 @@ final class WebChipYamlSuiteGroup {
       fallback ??= plugin;
     }
     return fallback;
+  }
+
+  /// Representative plugin for the suite header preview (prefers a plugin with
+  /// a custom SVG, then a root/console plugin matching the suite ID, then the
+  /// first plugin so live website favicons can be fetched automatically).
+  WebChipYamlPlugin? get representativePreviewPlugin {
+    final svgRep = representativeIconPlugin;
+    if (svgRep != null) return svgRep;
+    for (final plugin in plugins) {
+      if (plugin.id == id ||
+          plugin.id == '$id-console' ||
+          plugin.id == '$id-home') {
+        return plugin;
+      }
+    }
+    return plugins.isEmpty ? null : plugins.first;
   }
 }
 

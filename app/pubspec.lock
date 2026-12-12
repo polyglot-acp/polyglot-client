@@ -727,7 +727,7 @@ packages:
       path: "."
       ref: "v0.6.2-polyglot.10"
       resolved-ref: "6d6e1f0bdfccf562069f882e2c316d8763da8263"
-      url: "https://github.com/eicc27/polyglot-webview-cef.git"
+      url: "https://github.com/polyglot-acp/polyglot-webview-cef.git"
     source: git
     version: "0.6.2"
   window_manager:

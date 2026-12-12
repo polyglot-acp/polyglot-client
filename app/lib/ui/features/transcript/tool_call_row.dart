@@ -786,7 +786,11 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                   padding: const EdgeInsets.only(top: 1.5),
                   child: details.query == null && details.targetUrl != null
                       ? WebChipIcon(
-                          urlOrHost: details.targetUrl!,
+                          urlOrHost:
+                              targetDescriptor?.faviconHostForBrightness(
+                                isDark: context.isDark,
+                              ) ??
+                              details.targetUrl!,
                           brandIconId: targetDescriptor?.brandIconId,
                           customIconSvg:
                               targetDescriptor?.customIconSvgForBrightness(
@@ -941,7 +945,12 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
                                           WebChipIcon(
-                                            urlOrHost: url,
+                                            urlOrHost:
+                                                descriptor
+                                                    ?.faviconHostForBrightness(
+                                                      isDark: context.isDark,
+                                                    ) ??
+                                                url,
                                             brandIconId:
                                                 descriptor?.brandIconId,
                                             customIconSvg: descriptor

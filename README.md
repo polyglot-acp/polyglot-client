@@ -64,3 +64,4 @@ flutter build windows --release
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE).
+See [NOTICE](NOTICE) and [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) for bundled third-party font, icon, and runtime attributions as well as trademark disclaimers.

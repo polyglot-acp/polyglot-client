@@ -7451,6 +7451,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'+{count} more remote projects…'**
   String sidebarMoreRemoteProjectsCount(int count);
+
+  /// No description provided for @settingsOpenSourceLicenses.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Source Licenses'**
+  String get settingsOpenSourceLicenses;
 }
 
 class _AppLocalizationsDelegate

@@ -4372,4 +4372,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String sidebarMoreRemoteProjectsCount(int count) {
     return '+$count more remote projects…';
   }
+
+  @override
+  String get settingsOpenSourceLicenses => 'Open Source Licenses';
 }

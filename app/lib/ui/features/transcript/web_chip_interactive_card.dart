@@ -761,7 +761,9 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
           child: Row(
             children: [
               WebChipIcon(
-                urlOrHost: widget.url,
+                urlOrHost:
+                    d?.faviconHostForBrightness(isDark: context.isDark) ??
+                    widget.url,
                 brandIconId: d?.brandIconId,
                 customIconSvg: d?.customIconSvgForBrightness(
                   isDark: context.isDark,

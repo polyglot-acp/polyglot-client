@@ -1,13 +1,39 @@
 Polyglot
-Copyright 2026 eicc27
+Copyright 2026 Polyglot Contributors (eicc27)
 
 This product is licensed under the Apache License, Version 2.0.
+See LICENSE for the full license text.
+
+Full third-party license texts and copyright notices for bundled fonts,
+icons, and native components are provided in THIRD_PARTY_LICENSES.txt and
+in-app via Settings -> Open Source Licenses.
 
 Bundled third-party fonts (SIL Open Font License 1.1):
-- Newsreader (Production Type)
-- Inter (Rasmus Andersson)
-- JetBrains Mono (JetBrains s.r.o.)
+- Newsreader — Copyright 2020 The Newsreader Project Authors
+  (app/assets/fonts/OFL-Newsreader.txt)
+- Inter — Copyright (c) 2016 The Inter Project Authors
+  (app/assets/fonts/OFL-Inter.txt)
+- JetBrains Mono — Copyright 2020 The JetBrains Mono Project Authors
+  (app/assets/fonts/OFL-JetBrainsMono.txt)
 
 Bundled third-party SVG icons (MIT License):
-- Catppuccin Icons for VSCode (Catppuccin)
-- LobeHub Icons — Antigravity, OpenAI & Grok marks (@lobehub/icons)
+- Catppuccin Icons for VSCode — Copyright (c) 2023 Catppuccin, thang-nm
+  (app/assets/icons/catppuccin/LICENSE)
+- @lobehub/icons (Antigravity, OpenAI & Grok marks) — Copyright (c) 2023 LobeHub
+  (app/assets/icons/providers/LICENSE)
+
+Bundled native browser runtime & plugin attribution:
+- Chromium Embedded Framework (CEF) — BSD 3-Clause License
+  Copyright (c) 2008-2020 Marshall A. Greenblatt; portions Copyright (c)
+  2006-2009 Google Inc. (app/assets/licenses/CEF-LICENSE.txt)
+- webview_cef — Apache License 2.0, derived from https://github.com/hlwhl/webview_cef
+  (maintained fork at https://github.com/polyglot-acp/polyglot-webview-cef)
+
+Trademark Notice:
+All third-party product names, service names, logos, and brand marks
+referenced or displayed for nominative identification (including Antigravity,
+Google, OpenAI, Codex, Grok, xAI, and built-in website chip marks in
+app/lib/ui/design/web_chip_brand_icons.dart) are the property of their
+respective trademark owners. The Apache License 2.0 grant for Polyglot does
+not confer any trademark rights over third-party marks, and Polyglot is not
+affiliated with or endorsed by those trademark owners.

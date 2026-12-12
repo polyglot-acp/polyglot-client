@@ -4197,4 +4197,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String sidebarMoreRemoteProjectsCount(int count) {
     return '还有 $count 个远端项目…';
   }
+
+  @override
+  String get settingsOpenSourceLicenses => '开源许可';
 }
