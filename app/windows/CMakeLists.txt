@@ -87,6 +87,21 @@ if(PLUGIN_BUNDLED_LIBRARIES)
     COMPONENT Runtime)
 endif()
 
+# Bundle Rust polyglot-acpd FFI shared library (`acpd_ffi.dll`) when staged or built locally.
+set(ACPD_FFI_CANDIDATES
+  "${CMAKE_CURRENT_SOURCE_DIR}/acpd/acpd_ffi.dll"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../../polyglot-acpd/target/release/acpd_ffi.dll"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../../polyglot-acpd-impl/target/release/acpd_ffi.dll"
+)
+foreach(ACPD_DLL ${ACPD_FFI_CANDIDATES})
+  if(EXISTS "${ACPD_DLL}")
+    install(FILES "${ACPD_DLL}"
+      DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+      COMPONENT Runtime)
+    break()
+  endif()
+endforeach()
+
 # Copy the native assets provided by the hook/build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/windows/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}"

@@ -1,11 +1,9 @@
-import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
-import 'package:polyglot/agents/agent_connection.dart';
+import 'package:polyglot/agents/agent_error.dart';
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/agents/agent_registry.dart';
 import 'package:polyglot/infra/diagnostics_bundle.dart';
@@ -21,146 +19,9 @@ import 'package:polyglot/session/transcript_exporter.dart';
 import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/ui/features/transcript/transcript_search_bar.dart';
 
-/// Controllable in-memory ACP process supporting simulated unexpected crashes.
-final class _CrashableAcpProcess implements ManagedProcess {
-  _CrashableAcpProcess({
-    required this.recordedMethods,
-    required this.recordedResumedIds,
-    required this.sessionIdToIssue,
-  }) {
-    _stdinController.stream
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen(
-          _handleLine,
-          onDone: () {
-            if (!_exitCompleter.isCompleted) _exitCompleter.complete(0);
-          },
-        );
-  }
+import '../helpers/fake_acpd_engine_bridge.dart';
 
-  final List<String> recordedMethods;
-  final List<String> recordedResumedIds;
-  final String sessionIdToIssue;
-
-  final _stdoutController = StreamController<List<int>>();
-  final _stderrController = StreamController<List<int>>();
-  final _stdinController = StreamController<List<int>>();
-  final _exitCompleter = Completer<int>();
-
-  bool killed = false;
-
-  @override
-  int get pid => 9001;
-
-  @override
-  Stream<List<int>> get stdout => _stdoutController.stream;
-
-  @override
-  Stream<List<int>> get stderr => _stderrController.stream;
-
-  @override
-  StreamSink<List<int>> get stdin => _stdinController.sink;
-
-  @override
-  Future<int> get exitCode => _exitCompleter.future;
-
-  void _send(Map<String, Object?> payload) {
-    if (!_stdoutController.isClosed) {
-      _stdoutController.add(utf8.encode('${jsonEncode(payload)}\n'));
-    }
-  }
-
-  void _handleLine(String line) {
-    if (line.trim().isEmpty) return;
-    final msg = (jsonDecode(line) as Map).cast<String, Object?>();
-    final id = msg['id'];
-    final method = msg['method'] as String?;
-    final params = (msg['params'] as Map?)?.cast<String, Object?>() ?? const {};
-    if (method == null) return;
-    recordedMethods.add(method);
-
-    switch (method) {
-      case 'initialize':
-        _send({
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': {
-            'protocolVersion': 1,
-            'agentInfo': {'name': 'Antigravity', 'version': '2.0.0'},
-            'agentCapabilities': {
-              'loadSession': false,
-              'sessionCapabilities': {
-                'resume': <String, Object?>{},
-              },
-            },
-          },
-        });
-      case 'session/new':
-        _send({
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': {'sessionId': sessionIdToIssue},
-        });
-      case 'session/resume':
-        final reqId = params['sessionId'] as String?;
-        if (reqId != null) recordedResumedIds.add(reqId);
-        _send({
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': {'sessionId': reqId ?? sessionIdToIssue},
-        });
-      case 'session/prompt':
-        final sid = (params['sessionId'] as String?) ?? sessionIdToIssue;
-        _send({
-          'jsonrpc': '2.0',
-          'method': 'session/update',
-          'params': {
-            'sessionId': sid,
-            'update': {
-              'sessionUpdate': 'agent_message_chunk',
-              'content': {'type': 'text', 'text': 'Recovered turn response.'},
-            },
-          },
-        });
-        _send({
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': {'stopReason': 'end_turn'},
-        });
-    }
-  }
-
-  /// Simulates an unexpected native process crash with [code].
-  Future<void> simulateCrash({int code = 137}) async {
-    if (!_stderrController.isClosed) {
-      _stderrController.add(utf8.encode('fatal: segmentation fault\n'));
-      await _stderrController.close();
-    }
-    if (!_stdoutController.isClosed) {
-      await _stdoutController.close();
-    }
-    if (!_exitCompleter.isCompleted) {
-      _exitCompleter.complete(code);
-    }
-  }
-
-  @override
-  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
-    killed = true;
-    if (!_stdoutController.isClosed) unawaited(_stdoutController.close());
-    if (!_stderrController.isClosed) unawaited(_stderrController.close());
-    if (!_exitCompleter.isCompleted) _exitCompleter.complete(0);
-    return true;
-  }
-}
-
-final class _CrashTestProcessRunner implements ProcessRunner {
-  final List<_CrashableAcpProcess> spawned = [];
-  final List<String> recordedMethods = [];
-  final List<String> recordedResumedIds = [];
-  int _counter = 0;
-
+final class _NoopProcessRunner implements ProcessRunner {
   @override
   Future<String?> findExecutable(
     String command, {
@@ -182,34 +43,8 @@ final class _CrashTestProcessRunner implements ProcessRunner {
     List<String> arguments, {
     String? workingDirectory,
     Map<String, String>? environment,
-  }) async {
-    _counter++;
-    final proc = _CrashableAcpProcess(
-      recordedMethods: recordedMethods,
-      recordedResumedIds: recordedResumedIds,
-      sessionIdToIssue: 'acp-crash-$_counter',
-    );
-    spawned.add(proc);
-    return proc;
-  }
+  }) => throw UnimplementedError();
 }
-
-AgentConnectionFactory _connectFactory(
-  ProcessRunner runner,
-  LogBuffer logBuffer,
-) => ({
-  required AgentProfile profile,
-  required String workingDirectory,
-  String? executableOverride,
-  Future<PermissionOutcome> Function(PermissionRequest)? onPermissionRequest,
-}) => AgentConnection.connect(
-  profile: profile,
-  workingDirectory: workingDirectory,
-  processRunner: runner,
-  logBuffer: logBuffer,
-  executableOverride: executableOverride,
-  onPermissionRequest: onPermissionRequest,
-);
 
 void main() {
   group('M4-A: RollingFileLogSink & LogBuffer', () {
@@ -306,7 +141,7 @@ LinuxPath: /home/bob/work
         tag: 'codex',
       );
 
-      final runner = _CrashTestProcessRunner();
+      final runner = _NoopProcessRunner();
       final registry = AgentRegistry(
         processRunner: runner,
         settingsService: settingsService,
@@ -372,16 +207,15 @@ LinuxPath: /home/bob/work
     });
   });
 
-  group('M4-A: Crash recovery & 1-retry auto-reconnect', () {
+  group('M4-A: Rust engine error recovery & manual reconnect', () {
     test(
-      'auto-reconnects once via session/resume, stops on 2nd crash, re-arms on manual reconnect & clean turn',
+      'surfaces engine errors cleanly, recovers on manual reconnect, and sends follow-up turn',
       () async {
-        final runner = _CrashTestProcessRunner();
+        final fakeEngine = FakeAcpdEngineBridge();
         final eventBus = AgentStateEventBus();
-        final logBuffer = LogBuffer();
         addTearDown(() async {
+          fakeEngine.dispose();
           await eventBus.dispose();
-          logBuffer.dispose();
         });
 
         final controller = SessionController(
@@ -389,64 +223,38 @@ LinuxPath: /home/bob/work
           profile: AgentPresets.agy(),
           workspacePath: '/workspace/demo',
           eventBus: eventBus,
-          connectAgent: _connectFactory(runner, logBuffer),
+          acpdEngine: fakeEngine.bridge,
         );
         addTearDown(controller.dispose);
 
-        final notices = <String?>[];
-        controller.addListener(() {
-          notices.add(controller.state.recoveryNotice);
-        });
-
-        // Initial connect creates acp-crash-1
         await controller.connect();
-        expect(controller.state.acpSessionId, 'acp-crash-1');
-        expect(runner.spawned.length, 1);
+        expect(controller.isConnectedLocally, isTrue);
+        expect(fakeEngine.createdSessionIds, contains('sess-crash-test'));
 
-        // 1st unexpected crash -> automatic silent 3-tier reconnect via session/resume
-        await runner.spawned[0].simulateCrash(code: 137);
-        await Future<void>.delayed(const Duration(milliseconds: 80));
-
-        expect(runner.spawned.length, 2);
-        expect(runner.recordedResumedIds, contains('acp-crash-1'));
-        expect(controller.state.isConnected, isTrue);
-        expect(controller.state.error, isNull);
-        expect(controller.state.recoveryNotice, isNull);
-        expect(
-          notices.any(
-            (n) => n != null && n.contains('exited unexpectedly (code 137)'),
-          ),
-          isTrue,
-        );
-
-        // 2nd consecutive crash without a clean turn -> surfaces actionable error banner
-        await runner.spawned[1].simulateCrash(code: 139);
-        await Future<void>.delayed(const Duration(milliseconds: 80));
-
-        expect(runner.spawned.length, 2);
+        fakeEngine.emitDelta('sess-crash-test', [
+          {
+            'op': 'status_update',
+            'status': 'error',
+            'activityState': 'error',
+            'detail': 'Antigravity exited unexpectedly (code 139).',
+          },
+        ]);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
         expect(controller.state.status, SessionStatus.error);
-        expect(controller.state.error?.isUnexpectedExit, isTrue);
-        expect(controller.state.error?.exitCode, 139);
-        expect(controller.state.isColdRestored, isTrue);
+        expect(controller.state.error?.message, contains('code 139'));
 
-        // Manual Reconnect resets retry counter and resumes via 3-tier recovery
         await controller.connect(manualRetry: true);
-        expect(runner.spawned.length, 3);
-        expect(controller.state.isConnected, isTrue);
+        expect(fakeEngine.disconnectedSessionIds, contains('sess-crash-test'));
         expect(controller.state.error, isNull);
 
-        // Clean prompt turn re-arms auto-reconnect as well
         await controller.sendPrompt('hello after reconnect');
         expect(
           controller.state.entries.whereType<AssistantMessageEntry>().last.text,
-          contains('Recovered turn response'),
+          contains('Echo: hello after reconnect'),
         );
 
-        // Intentional close must NOT trigger crash recovery
         await controller.close();
-        await Future<void>.delayed(const Duration(milliseconds: 60));
-        expect(runner.spawned.length, 3);
-        expect(controller.state.error, isNull);
+        expect(fakeEngine.evictedSessionIds, contains('sess-crash-test'));
       },
     );
   });
@@ -525,7 +333,7 @@ LinuxPath: /home/bob/work
       final db = PolyglotDatabase.inMemory();
       addTearDown(db.close);
 
-      final runner = _CrashTestProcessRunner();
+      final runner = _NoopProcessRunner();
       final eventBus = AgentStateEventBus();
       final logBuffer = LogBuffer();
       addTearDown(() async {

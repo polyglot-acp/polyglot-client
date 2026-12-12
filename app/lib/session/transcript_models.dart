@@ -4,7 +4,7 @@ import 'package:acp/acp.dart';
 import 'package:path/path.dart' as p;
 
 import '../agents/agent_adapter.dart';
-import '../agents/agent_connection.dart';
+import '../agents/agent_error.dart';
 import '../agents/composer_attachment.dart';
 import 'agent_state_event.dart';
 import 'user_question.dart';

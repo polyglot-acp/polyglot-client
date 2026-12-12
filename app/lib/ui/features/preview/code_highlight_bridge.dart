@@ -5,6 +5,38 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:re_editor/re_editor.dart';
 import 'package:re_highlight/languages/all.dart';
+import 'package:re_highlight/languages/bash.dart';
+import 'package:re_highlight/languages/c.dart';
+import 'package:re_highlight/languages/cmake.dart';
+import 'package:re_highlight/languages/cpp.dart';
+import 'package:re_highlight/languages/csharp.dart';
+import 'package:re_highlight/languages/css.dart';
+import 'package:re_highlight/languages/dart.dart';
+import 'package:re_highlight/languages/diff.dart';
+import 'package:re_highlight/languages/dockerfile.dart';
+import 'package:re_highlight/languages/dos.dart';
+import 'package:re_highlight/languages/go.dart';
+import 'package:re_highlight/languages/gradle.dart';
+import 'package:re_highlight/languages/graphql.dart';
+import 'package:re_highlight/languages/ini.dart';
+import 'package:re_highlight/languages/java.dart';
+import 'package:re_highlight/languages/javascript.dart';
+import 'package:re_highlight/languages/json.dart';
+import 'package:re_highlight/languages/kotlin.dart';
+import 'package:re_highlight/languages/makefile.dart';
+import 'package:re_highlight/languages/markdown.dart';
+import 'package:re_highlight/languages/php.dart';
+import 'package:re_highlight/languages/powershell.dart';
+import 'package:re_highlight/languages/protobuf.dart';
+import 'package:re_highlight/languages/python.dart';
+import 'package:re_highlight/languages/ruby.dart';
+import 'package:re_highlight/languages/rust.dart';
+import 'package:re_highlight/languages/scss.dart';
+import 'package:re_highlight/languages/sql.dart';
+import 'package:re_highlight/languages/swift.dart';
+import 'package:re_highlight/languages/typescript.dart';
+import 'package:re_highlight/languages/xml.dart';
+import 'package:re_highlight/languages/yaml.dart';
 import 'package:re_highlight/re_highlight.dart';
 
 import '../../design/polyglot_theme.dart';
@@ -13,8 +45,74 @@ import '../markdown/markdown_perf_cache.dart';
 /// Shared syntax-highlighting bridge powering `re_editor`, `diff_view`, and
 /// `PolyglotMarkdownView` code fences using one Aerospace color palette.
 abstract final class PolyglotCodeHighlight {
-  static final Highlight _highlight = Highlight()
-    ..registerLanguages(builtinAllLanguages);
+  static final Highlight _highlight = Highlight();
+  static final Set<String> _registeredLanguages = <String>{};
+
+  /// Lazy per-language factories for common coding languages so touching the
+  /// first code block never evaluates `builtinAllLanguages` (~190 grammars,
+  /// ~50 ms cold UI stall + several MB of unused grammar ASTs in Dart heap).
+  static final Map<String, Mode Function()> _commonLanguageLoaders =
+      <String, Mode Function()>{
+        'bash': () => langBash,
+        'c': () => langC,
+        'cmake': () => langCmake,
+        'cpp': () => langCpp,
+        'csharp': () => langCsharp,
+        'css': () => langCss,
+        'dart': () => langDart,
+        'diff': () => langDiff,
+        'dockerfile': () => langDockerfile,
+        'dos': () => langDos,
+        'go': () => langGo,
+        'gradle': () => langGradle,
+        'graphql': () => langGraphql,
+        'ini': () => langIni,
+        'java': () => langJava,
+        'javascript': () => langJavascript,
+        'json': () => langJson,
+        'kotlin': () => langKotlin,
+        'makefile': () => langMakefile,
+        'markdown': () => langMarkdown,
+        'php': () => langPhp,
+        'powershell': () => langPowershell,
+        'protobuf': () => langProtobuf,
+        'python': () => langPython,
+        'ruby': () => langRuby,
+        'rust': () => langRust,
+        'scss': () => langScss,
+        'sql': () => langSql,
+        'swift': () => langSwift,
+        'typescript': () => langTypescript,
+        'xml': () => langXml,
+        'yaml': () => langYaml,
+      };
+
+  static Mode? _loadMode(String langId) {
+    final common = _commonLanguageLoaders[langId];
+    if (common != null) return common();
+    return builtinAllLanguages[langId];
+  }
+
+  static void _ensureLanguageRegistered(String langId) {
+    if (_registeredLanguages.contains(langId)) return;
+    final mode = _loadMode(langId);
+    if (mode != null) {
+      _highlight.registerLanguage(langId, mode);
+      _registeredLanguages.add(langId);
+      // Register common embedded sub-languages for HTML/XML/Markdown/PHP.
+      if (langId == 'xml' || langId == 'markdown' || langId == 'php') {
+        for (final sub in const <String>['xml', 'css', 'javascript']) {
+          if (sub != langId && !_registeredLanguages.contains(sub)) {
+            final subMode = _commonLanguageLoaders[sub]?.call();
+            if (subMode != null) {
+              _highlight.registerLanguage(sub, subMode);
+              _registeredLanguages.add(sub);
+            }
+          }
+        }
+      }
+    }
+  }
 
   /// Resolves a `re_highlight` language ID from a filename, extension, or
   /// Markdown fence label.
@@ -54,8 +152,12 @@ abstract final class PolyglotCodeHighlight {
       'makefile' => 'makefile',
       'gradle' => 'gradle',
       'diff' || 'patch' => 'diff',
+      'proto' => 'protobuf',
+      'gql' || 'graphql' => 'graphql',
+      'cmake' => 'cmake',
       _ => ext,
     };
+    if (_commonLanguageLoaders.containsKey(mapped)) return mapped;
     return builtinAllLanguages.containsKey(mapped) ? mapped : null;
   }
 
@@ -125,7 +227,7 @@ abstract final class PolyglotCodeHighlight {
     String? languageHint,
   }) {
     final langId = resolveLanguageId(languageHint);
-    final mode = langId != null ? builtinAllLanguages[langId] : null;
+    final mode = langId != null ? _loadMode(langId) : null;
     if (langId == null || mode == null) return null;
     return CodeHighlightTheme(
       languages: <String, CodeHighlightThemeMode>{
@@ -161,6 +263,7 @@ abstract final class PolyglotCodeHighlight {
       height: baseStyle.height,
       compute: () {
         try {
+          _ensureLanguageRegistered(langId);
           final result = _highlight.highlight(code: code, language: langId);
           final renderer = TextSpanRenderer(
             baseStyle,
@@ -293,6 +396,7 @@ abstract final class PolyglotCodeHighlight {
       if (cached != null) return cached.spans;
       Uint32List? computed;
       try {
+        _ensureLanguageRegistered(langId);
         final result = _highlight.highlight(code: line, language: langId);
         final renderer = TextSpanRenderer(
           const TextStyle(color: Color(0xFF000000)),

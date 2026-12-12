@@ -13,12 +13,18 @@ final class MarkdownCodeCard extends StatefulWidget {
     super.key,
     required this.language,
     required this.code,
+    this.isStreaming = false,
     this.trailingActions = const [],
     this.onQuote,
   });
 
   final String language;
   final String code;
+
+  /// When `true` (an actively growing unclosed fence during live streaming),
+  /// skips per-frame `re_highlight` tokenization and avoids polluting the
+  /// shared [CodeHighlightSpanCache] with throwaway partial prefixes.
+  final bool isStreaming;
   final List<Widget> trailingActions;
   final VoidCallback? onQuote;
 
@@ -44,6 +50,14 @@ final class _MarkdownCodeCardState extends State<MarkdownCodeCard> {
   }
 
   TextSpan _highlightedSpan(PolyglotColors colors, bool isDark) {
+    final baseStyle = PolyglotTypography.mono(
+      colors.textPrimary,
+      size: 12.5,
+      height: 1.5,
+    );
+    if (widget.isStreaming) {
+      return TextSpan(text: widget.code, style: baseStyle);
+    }
     final accentArgb = colors.accentPrimary.toARGB32();
     final textPrimaryArgb = colors.textPrimary.toARGB32();
     final existing = _cachedSpan;
@@ -55,11 +69,6 @@ final class _MarkdownCodeCardState extends State<MarkdownCodeCard> {
         _cachedTextPrimaryArgb == textPrimaryArgb) {
       return existing;
     }
-    final baseStyle = PolyglotTypography.mono(
-      colors.textPrimary,
-      size: 12.5,
-      height: 1.5,
-    );
     final highlighted = PolyglotCodeHighlight.highlightToTextSpan(
       code: widget.code,
       baseStyle: baseStyle,

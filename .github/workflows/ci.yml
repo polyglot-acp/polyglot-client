@@ -24,6 +24,17 @@ jobs:
         with:
           channel: stable
           cache: true
+      - name: Cache pinned acpd-ffi binary
+        uses: actions/cache@v4
+        with:
+          path: app/windows/acpd
+          key: acpd-ffi-windows-x64-${{ hashFiles('acpd-ffi.lock.json') }}
+      - name: Fetch pinned acpd-ffi (Windows x64)
+        working-directory: .
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/fetch_acpd_ffi.ps1 -Platform windows-x64 -AllowUnreleased
       - name: Cache Dart native assets hooks
         uses: actions/cache@v4
         with:
@@ -51,8 +62,12 @@ jobs:
         include:
           - os: windows-latest
             target: windows
+            acpd_platform: windows-x64
+            acpd_dir: app/windows/acpd
           - os: macos-latest
             target: macos
+            acpd_platform: macos-universal
+            acpd_dir: app/macos/acpd
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -64,6 +79,25 @@ jobs:
         with:
           channel: stable
           cache: true
+      - name: Cache pinned acpd-ffi binary
+        uses: actions/cache@v4
+        with:
+          path: ${{ matrix.acpd_dir }}
+          key: acpd-ffi-${{ matrix.acpd_platform }}-${{ hashFiles('acpd-ffi.lock.json') }}
+      - name: Fetch pinned acpd-ffi (Windows)
+        if: matrix.target == 'windows'
+        working-directory: .
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/fetch_acpd_ffi.ps1 -Platform ${{ matrix.acpd_platform }} -AllowUnreleased
+      - name: Fetch pinned acpd-ffi (macOS)
+        if: matrix.target == 'macos'
+        working-directory: .
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash ./scripts/fetch_acpd_ffi.sh --platform ${{ matrix.acpd_platform }} --allow-unreleased
       - name: Cache Dart native assets hooks
         uses: actions/cache@v4
         with:

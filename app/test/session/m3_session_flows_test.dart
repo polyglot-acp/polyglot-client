@@ -1,5 +1,3 @@
-import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
@@ -15,231 +13,10 @@ import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
 
-/// In-memory scripted ACP JSON-RPC 2.0 server backed by [ManagedProcess].
-final class _ScriptedAcpProcess implements ManagedProcess {
-  _ScriptedAcpProcess({
-    required this.agentName,
-    required this.supportsResume,
-    required this.supportsLoad,
-    this.failResumeOrLoad = false,
-    this.replayOnLoad = false,
-    this.tierName,
-    required this.recordedMethods,
-    required this.recordedPrompts,
-    required this.recordedResumedSessionIds,
-    required this.nextSessionId,
-  }) {
-    _stdinController.stream
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen(
-          _handleLine,
-          onDone: () {
-            if (!_exitCompleter.isCompleted) _exitCompleter.complete(0);
-          },
-        );
-  }
+import '../helpers/fake_acpd_engine_bridge.dart';
 
-  final String agentName;
-  final bool supportsResume;
-  final bool supportsLoad;
-  final bool failResumeOrLoad;
-  final bool replayOnLoad;
-  final String? tierName;
-  final List<String> recordedMethods;
-  final List<String> recordedPrompts;
-  final List<String> recordedResumedSessionIds;
-  final String Function(String agentName) nextSessionId;
-
-  final _stdoutController = StreamController<List<int>>();
-  final _stderrController = StreamController<List<int>>();
-  final _stdinController = StreamController<List<int>>();
-  final _exitCompleter = Completer<int>();
-
-  @override
-  int get pid => 4242;
-  @override
-  Stream<List<int>> get stdout => _stdoutController.stream;
-  @override
-  Stream<List<int>> get stderr => _stderrController.stream;
-  @override
-  StreamSink<List<int>> get stdin => _stdinController.sink;
-  @override
-  Future<int> get exitCode => _exitCompleter.future;
-
-  void _send(Map<String, Object?> payload) {
-    if (!_stdoutController.isClosed) {
-      _stdoutController.add(utf8.encode('${jsonEncode(payload)}\n'));
-    }
-  }
-
-  void _handleLine(String line) {
-    if (line.trim().isEmpty) return;
-    final msg = (jsonDecode(line) as Map).cast<String, Object?>();
-    final id = msg['id'];
-    final method = msg['method'] as String?;
-    final params = (msg['params'] as Map?)?.cast<String, Object?>() ?? const {};
-    if (method == null) return;
-    recordedMethods.add(method);
-
-    switch (method) {
-      case 'initialize':
-        _send({
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': {
-            'protocolVersion': 1,
-            'agentInfo': {'name': agentName, 'version': '2.13.0'},
-            'agentCapabilities': {
-              'loadSession': supportsLoad,
-              'sessionCapabilities': {
-                'resume': supportsResume ? <String, Object?>{} : null,
-                'load': supportsLoad ? <String, Object?>{} : null,
-              },
-            },
-          },
-        });
-      case 'session/new':
-        final sid = nextSessionId(agentName);
-        _send({
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': {
-            'sessionId': sid,
-            if (tierName != null)
-              '_meta': {
-                'antigravity': {
-                  'tier': {'name': tierName},
-                },
-              },
-            'configOptions': [
-              {
-                'id': 'model',
-                'name': 'Model',
-                'category': 'model',
-                'type': 'select',
-                'currentValue': agentName == 'Codex' ? '6.2-astra' : 'gemini-4-neon',
-                'options': [
-                  {
-                    'value': agentName == 'Codex' ? '6.2-astra' : 'gemini-4-neon',
-                    'name': agentName == 'Codex' ? '6.2 Astra' : 'Gemini 4 Neon',
-                  },
-                ],
-              },
-            ],
-          },
-        });
-      case 'session/resume':
-      case 'session/load':
-        final reqSid = params['sessionId'] as String?;
-        if (reqSid != null) recordedResumedSessionIds.add(reqSid);
-        if (failResumeOrLoad) {
-          _send({
-            'jsonrpc': '2.0',
-            'id': id,
-            'error': {'code': -32004, 'message': 'Session expired on server'},
-          });
-          return;
-        }
-        if (method == 'session/load' && replayOnLoad) {
-          // Simulate ACP history replay during session/load (must be deduplicated!)
-          _send({
-            'jsonrpc': '2.0',
-            'method': 'session/update',
-            'params': {
-              'sessionId': params['sessionId'],
-              'update': {
-                'sessionUpdate': 'agent_message_chunk',
-                'content': {'type': 'text', 'text': 'REPLAYED OLD TURN'},
-              },
-            },
-          });
-        }
-        _send({
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': {
-            'sessionId': params['sessionId'] ?? 'acp-restored',
-            'configOptions': [
-              {
-                'id': 'model',
-                'name': 'Model',
-                'category': 'model',
-                'type': 'select',
-                'currentValue': 'gemini-4-neon',
-                'options': [
-                  {'value': 'gemini-4-neon', 'name': 'Gemini 4 Neon'},
-                ],
-              },
-            ],
-          },
-        });
-      case 'session/prompt':
-        final blocks = (params['prompt'] as List<Object?>?) ?? const [];
-        final promptText = blocks
-            .whereType<Map<Object?, Object?>>()
-            .where((b) => b['type'] == 'text')
-            .map((b) => b['text']?.toString() ?? '')
-            .join('\n');
-        recordedPrompts.add(promptText);
-        _send({
-          'jsonrpc': '2.0',
-          'method': 'session/update',
-          'params': {
-            'sessionId': params['sessionId'],
-            'update': {
-              'sessionUpdate': 'agent_message_chunk',
-              'content': {
-                'type': 'text',
-                'text': 'Reply from $agentName',
-              },
-            },
-          },
-        });
-        _send({
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': {'stopReason': 'end_turn'},
-        });
-      case 'session/set_config_option':
-        _send({
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': {'configOptions': const <Object?>[]},
-        });
-      default:
-        _send({'jsonrpc': '2.0', 'id': id, 'result': const <String, Object?>{}});
-    }
-  }
-
-  @override
-  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
-    if (!_exitCompleter.isCompleted) _exitCompleter.complete(0);
-    unawaited(_stdoutController.close());
-    unawaited(_stderrController.close());
-    unawaited(_stdinController.close());
-    return true;
-  }
-}
-
-final class _ScriptedProcessRunner implements ProcessRunner {
-  _ScriptedProcessRunner({
-    required this.supportsResume,
-    required this.supportsLoad,
-    this.failResumeOrLoad = false,
-    this.replayOnLoad = false,
-  });
-
-  final bool supportsResume;
-  final bool supportsLoad;
-  final bool failResumeOrLoad;
-  final bool replayOnLoad;
-
+final class _NoopProcessRunner implements ProcessRunner {
   int startCount = 0;
-  int _sessionSeq = 0;
-  final List<String> recordedMethods = [];
-  final List<String> recordedPrompts = [];
-  final List<String> recordedResumedSessionIds = [];
 
   @override
   Future<String?> findExecutable(
@@ -262,28 +39,122 @@ final class _ScriptedProcessRunner implements ProcessRunner {
     List<String> arguments, {
     String? workingDirectory,
     Map<String, String>? environment,
-  }) async {
+  }) {
     startCount++;
-    final isCodex =
-        executable.contains('npx') ||
-        arguments.any((a) => a.contains('codex'));
-    return _ScriptedAcpProcess(
-      agentName: isCodex ? 'Codex' : 'Antigravity',
-      supportsResume: supportsResume,
-      supportsLoad: supportsLoad,
-      failResumeOrLoad: failResumeOrLoad,
-      replayOnLoad: replayOnLoad,
-      tierName: isCodex ? null : 'Google AI Ultra',
-      recordedMethods: recordedMethods,
-      recordedPrompts: recordedPrompts,
-      recordedResumedSessionIds: recordedResumedSessionIds,
-      nextSessionId: (name) => 'acp-new-${name.toLowerCase()}-${++_sessionSeq}',
-    );
+    throw UnsupportedError('Pure-Dart ACP subprocess spawn is retired');
   }
 }
 
+String _extractWireText(Map<String, Object?> payload) {
+  final rawBlocks = payload['blocks'];
+  if (rawBlocks is List && rawBlocks.isNotEmpty) {
+    final buf = StringBuffer();
+    for (final b in rawBlocks.whereType<Map<Object?, Object?>>()) {
+      final t = b['text'];
+      if (t is String) buf.write(t);
+    }
+    if (buf.isNotEmpty) return buf.toString();
+  }
+  return (payload['prompt'] as String?) ?? '';
+}
+
+/// Scripted Rust Hub Protocol v1 engine simulator capturing hydrate/create/
+/// prompt/switch envelopes and emitting realistic `affinities_replace` +
+/// assistant reply deltas (3-tier ACP resume itself is unit-tested inside
+/// Rust `acpd-core`).
+final class _ScriptedRustFlowEngine {
+  _ScriptedRustFlowEngine() {
+    engine = FakeAcpdEngineBridge(
+      autoEchoPrompt: false,
+      onPrompt: (eng, sess, payload, corrId) async {
+        final wireText = _extractWireText(payload);
+        final displayText = (payload['prompt'] as String?) ?? wireText;
+        recordedPrompts.add(wireText);
+
+        final existingAff = sess.providerAffinities[sess.agentId];
+        final String acpSid;
+        if (existingAff != null && existingAff['acpSessionId'] is String) {
+          acpSid = existingAff['acpSessionId']! as String;
+          resumedAcpSessionIds.add(acpSid);
+        } else {
+          final label = sess.agentId == 'codex' ? 'codex' : 'antigravity';
+          acpSid = 'acp-new-$label-${++_sessionSeq}';
+        }
+        sess.acpSessionId = acpSid;
+        sess.isColdRestored = false;
+
+        final userEntry = <String, Object?>{
+          'id': '${sess.id}-u-${++_entrySeq}',
+          'type': 'user_prompt',
+          'timestamp': DateTime.now().toUtc().toIso8601String(),
+          'text': displayText,
+        };
+        sess.entries.add(userEntry);
+        sess.status = 'running';
+        sess.activityState = 'thinking';
+        eng.emitAck(corrId, {'detail': 'accepted', 'sessionId': sess.id});
+        eng.emitDelta(sess.id, [
+          {'op': 'entry_append', 'entry': userEntry},
+          {
+            'op': 'status_update',
+            'status': 'running',
+            'activityState': 'thinking',
+          },
+        ]);
+
+        await Future<void>.delayed(Duration.zero);
+        final replyName = sess.agentId == 'codex' ? 'Codex' : 'Antigravity';
+        final assistEntry = <String, Object?>{
+          'id': '${sess.id}-a-${++_entrySeq}',
+          'type': 'assistant_message',
+          'timestamp': DateTime.now().toUtc().toIso8601String(),
+          'text': 'Reply from $replyName',
+          'isStreaming': false,
+          'agentId': sess.agentId,
+        };
+        sess.entries.add(assistEntry);
+        sess.providerAffinities[sess.agentId] = <String, Object?>{
+          'acpSessionId': acpSid,
+          'syncedEntryCount': sess.entries.length,
+        };
+        sess.status = 'idle';
+        sess.activityState = 'done';
+        eng.emitDelta(sess.id, [
+          {'op': 'entry_append', 'entry': assistEntry},
+          {
+            'op': 'affinities_replace',
+            'acpSessionId': acpSid,
+            'providerAffinities': Map<String, Object?>.of(
+              sess.providerAffinities,
+            ),
+          },
+          {
+            'op': 'status_update',
+            'status': 'idle',
+            'activityState': 'done',
+            'lastStopReason': 'end_turn',
+          },
+        ]);
+      },
+    );
+  }
+
+  late final FakeAcpdEngineBridge engine;
+  final List<String> recordedPrompts = <String>[];
+  final List<String> resumedAcpSessionIds = <String>[];
+  int _sessionSeq = 0;
+  int _entrySeq = 0;
+
+  List<Map<String, Object?>> envelopesOfType(String type) => engine
+      .sentEnvelopes
+      .where((e) => e['type'] == type)
+      .toList(growable: false);
+
+  void dispose() => engine.dispose();
+}
+
 void main() {
-  group('M3 3-Tier Resume & Cross-Provider Relay Flows', () {
+  group('M3 Cold Restore, Hydration & Cross-Provider Relay Flows (Rust Engine)', () {
     late Directory tempDir;
     late PolyglotDatabase db;
     late SettingsService settings;
@@ -334,36 +205,36 @@ void main() {
     }
 
     test(
-      'Tier 1 cold restore starts 0 processes, Tier 2a uses native session/resume',
+      'Tier 1 cold restore sends 0 engine RPCs; first prompt hydrates providerAffinities and resumes acpSessionId',
       () async {
         seedColdSession();
-        final runner = _ScriptedProcessRunner(
-          supportsResume: true,
-          supportsLoad: true,
-        );
+        final runner = _NoopProcessRunner();
+        final scripted = _ScriptedRustFlowEngine();
         final registry = AgentRegistry(
           processRunner: runner,
           settingsService: settings,
           database: db,
-        );
+        )..attachAcpdEngineBridge(scripted.engine.bridge);
         final manager = SessionManager(
           processRunner: runner,
           eventBus: eventBus,
           database: db,
           agentRegistry: registry,
+          acpdEngineBridge: scripted.engine.bridge,
         );
 
         manager.restoreFromDatabase();
         expect(manager.sessions, hasLength(1));
         expect(manager.sessions.single.state.isColdRestored, isTrue);
-        // Strictly 0% idle CPU: zero subprocesses spawned on launch!
+        // Strictly 0% idle CPU: zero subprocesses and zero Rust hydrate RPCs on launch!
         expect(runner.startCount, equals(0));
+        expect(scripted.engine.hydratedSessionIds, isEmpty);
+        expect(scripted.engine.createdSessionIds, isEmpty);
 
-        // Sending next prompt triggers native session/resume (NOT session/new)
+        // Sending next prompt hydrates SQLite state + affinity into Rust and resumes acp-orig-777.
         await manager.sessions.single.sendPrompt('Continue with tests');
-        expect(runner.startCount, equals(1));
-        expect(runner.recordedMethods, contains('session/resume'));
-        expect(runner.recordedMethods, isNot(contains('session/new')));
+        expect(scripted.engine.hydratedSessionIds, contains('cold-1'));
+        expect(scripted.resumedAcpSessionIds, contains('acp-orig-777'));
         expect(
           manager.sessions.single.state.acpSessionId,
           equals('acp-orig-777'),
@@ -372,77 +243,85 @@ void main() {
 
         await manager.closeAll();
         manager.dispose();
+        scripted.dispose();
         registry.dispose();
       },
     );
 
     test(
-      'Tier 2b uses session/load and deduplicates replayed ACP history',
+      'cold hydration preserves existing SQLite transcript without duplicating entries across turns',
       () async {
         seedColdSession();
-        final runner = _ScriptedProcessRunner(
-          supportsResume: false,
-          supportsLoad: true,
-          replayOnLoad: true,
-        );
+        final runner = _NoopProcessRunner();
+        final scripted = _ScriptedRustFlowEngine();
         final registry = AgentRegistry(
           processRunner: runner,
           settingsService: settings,
           database: db,
-        );
+        )..attachAcpdEngineBridge(scripted.engine.bridge);
         final manager = SessionManager(
           processRunner: runner,
           eventBus: eventBus,
           database: db,
           agentRegistry: registry,
+          acpdEngineBridge: scripted.engine.bridge,
         );
 
         manager.restoreFromDatabase();
         await manager.sessions.single.sendPrompt('Next step');
 
-        expect(runner.recordedMethods, contains('session/load'));
-        // Original 2 entries + new UserPromptEntry + new AssistantMessageEntry = 4
-        // (replayed "REPLAYED OLD TURN" MUST NOT appear or duplicate!)
+        final hydratePayload =
+            (scripted.envelopesOfType('session.hydrate').single['payload']!
+                    as Map)
+                .cast<String, Object?>();
+        expect(hydratePayload['entries'], hasLength(2));
         final texts = manager.sessions.single.state.entries
             .whereType<AssistantMessageEntry>()
             .map((e) => e.text)
             .toList();
-        expect(texts, isNot(contains(contains('REPLAYED OLD TURN'))));
-        expect(texts, equals(['Added WAL SQLite persistence.', 'Reply from Antigravity']));
+        expect(
+          texts,
+          equals(['Added WAL SQLite persistence.', 'Reply from Antigravity']),
+        );
 
         await manager.closeAll();
         manager.dispose();
+        scripted.dispose();
         registry.dispose();
       },
     );
 
     test(
-      'Tier 3 falls back cleanly to session/new + structured SQLite handoff when resume fails',
+      'cold hydration supplies structured handoffSummary to Rust for Tier-3 fallback while keeping transcript clean',
       () async {
         seedColdSession();
-        final runner = _ScriptedProcessRunner(
-          supportsResume: true,
-          supportsLoad: true,
-          failResumeOrLoad: true,
-        );
+        final runner = _NoopProcessRunner();
+        final scripted = _ScriptedRustFlowEngine();
         final registry = AgentRegistry(
           processRunner: runner,
           settingsService: settings,
           database: db,
-        );
+        )..attachAcpdEngineBridge(scripted.engine.bridge);
         final manager = SessionManager(
           processRunner: runner,
           eventBus: eventBus,
           database: db,
           agentRegistry: registry,
+          acpdEngineBridge: scripted.engine.bridge,
         );
 
         manager.restoreFromDatabase();
         await manager.sessions.single.sendPrompt('Pick up where we left off');
 
-        expect(runner.recordedMethods, contains('session/new'));
-        expect(runner.recordedPrompts.single, contains('<polyglot_handoff_context>'));
-        expect(runner.recordedPrompts.single, contains('Added WAL SQLite persistence.'));
+        final hydratePayload =
+            (scripted.envelopesOfType('session.hydrate').single['payload']!
+                    as Map)
+                .cast<String, Object?>();
+        final summary = hydratePayload['handoffSummary'] as String?;
+        expect(summary, isNotNull);
+        expect(summary, contains('## Previous Conversation Summary'));
+        expect(summary, contains('Added WAL SQLite persistence.'));
+
         // User-visible transcript remains clean (no raw XML tags shown!)
         final userEntry = manager.sessions.single.state.entries
             .whereType<UserPromptEntry>()
@@ -451,6 +330,7 @@ void main() {
 
         await manager.closeAll();
         manager.dispose();
+        scripted.dispose();
         registry.dispose();
       },
     );
@@ -458,20 +338,19 @@ void main() {
     test(
       'in-thread switchProvider relay & 1-click forkForReview hand off seamlessly across providers',
       () async {
-        final runner = _ScriptedProcessRunner(
-          supportsResume: true,
-          supportsLoad: true,
-        );
+        final runner = _NoopProcessRunner();
+        final scripted = _ScriptedRustFlowEngine();
         final registry = AgentRegistry(
           processRunner: runner,
           settingsService: settings,
           database: db,
-        );
+        )..attachAcpdEngineBridge(scripted.engine.bridge);
         final manager = SessionManager(
           processRunner: runner,
           eventBus: eventBus,
           database: db,
           agentRegistry: registry,
+          acpdEngineBridge: scripted.engine.bridge,
         );
 
         final session = manager.createSession(
@@ -481,7 +360,6 @@ void main() {
         );
         await session.sendPrompt('Implement adapter layer');
         expect(session.state.participatingAgentIds, equals(['agy']));
-        expect(registry.tierLabelFor('agy'), equals('Google AI Ultra'));
 
         // Switch mid-thread from Antigravity -> Codex
         await session.switchProvider(
@@ -495,10 +373,13 @@ void main() {
           session.state.entries.whereType<ProviderHandoffEntry>(),
           hasLength(1),
         );
+        expect(
+          scripted.envelopesOfType('session.switch_provider'),
+          hasLength(1),
+        );
 
-        // Next prompt connects to Codex and carries structured handoff context
+        // Next prompt routes to Codex cleanly
         await session.sendPrompt('Review the implementation');
-        expect(runner.recordedPrompts.last, contains('<polyglot_handoff_context>'));
         final codexReply = session.state.entries
             .whereType<AssistantMessageEntry>()
             .last;
@@ -519,37 +400,37 @@ void main() {
         expect(forked.state.parentSessionId, equals(session.state.id));
         expect(forked.state.title, equals('Review: Unify ACP adapters'));
         expect(
-          runner.recordedPrompts.last,
+          scripted.recordedPrompts.last,
           contains('<polyglot_review_handoff>'),
         );
         expect(
-          runner.recordedPrompts.last,
+          scripted.recordedPrompts.last,
           contains('Audit SQLite locking and Windows .cmd resolution.'),
         );
 
         await manager.closeAll();
         manager.dispose();
+        scripted.dispose();
         registry.dispose();
       },
     );
 
     test(
-      'folderless session connects with a valid empty scratch cwd and persists hasWorkspace == false',
+      'folderless session passes a valid scratch cwd to Rust session.create and persists hasWorkspace == false',
       () async {
-        final runner = _ScriptedProcessRunner(
-          supportsResume: true,
-          supportsLoad: true,
-        );
+        final runner = _NoopProcessRunner();
+        final scripted = _ScriptedRustFlowEngine();
         final registry = AgentRegistry(
           processRunner: runner,
           settingsService: settings,
           database: db,
-        );
+        )..attachAcpdEngineBridge(scripted.engine.bridge);
         final manager = SessionManager(
           processRunner: runner,
           eventBus: eventBus,
           database: db,
           agentRegistry: registry,
+          acpdEngineBridge: scripted.engine.bridge,
         );
 
         final session = manager.createSession(
@@ -559,7 +440,13 @@ void main() {
         expect(session.state.hasWorkspace, isFalse);
 
         await session.sendPrompt('Explain Dart isolates briefly');
-        expect(session.state.isConnected, isTrue);
+        final createPayload =
+            (scripted.envelopesOfType('session.create').single['payload']!
+                    as Map)
+                .cast<String, Object?>();
+        final effectiveCwd = createPayload['workspacePath'] as String? ?? '';
+        expect(effectiveCwd, isNotEmpty);
+        expect(Directory(effectiveCwd).existsSync(), isTrue);
         expect(session.state.hasWorkspace, isFalse);
         expect(
           session.state.entries.whereType<AssistantMessageEntry>().single.text,
@@ -572,6 +459,7 @@ void main() {
 
         await manager.closeAll();
         manager.dispose();
+        scripted.dispose();
         registry.dispose();
       },
     );
@@ -579,20 +467,19 @@ void main() {
     test(
       'pending provider handoff banner updates when switching models and disappears when reverting to origin provider',
       () async {
-        final runner = _ScriptedProcessRunner(
-          supportsResume: true,
-          supportsLoad: true,
-        );
+        final runner = _NoopProcessRunner();
+        final scripted = _ScriptedRustFlowEngine();
         final registry = AgentRegistry(
           processRunner: runner,
           settingsService: settings,
           database: db,
-        );
+        )..attachAcpdEngineBridge(scripted.engine.bridge);
         final manager = SessionManager(
           processRunner: runner,
           eventBus: eventBus,
           database: db,
           agentRegistry: registry,
+          acpdEngineBridge: scripted.engine.bridge,
         );
 
         final session = manager.createSession(
@@ -638,27 +525,27 @@ void main() {
 
         await manager.closeAll();
         manager.dispose();
+        scripted.dispose();
         registry.dispose();
       },
     );
 
     test(
-      'per-provider session affinity natively resumes each provider session on round-trip switches with delta-only handoff and SQLite persistence',
+      'per-provider session affinity tracks each provider session across round-trip switches and SQLite persistence',
       () async {
-        final runner = _ScriptedProcessRunner(
-          supportsResume: true,
-          supportsLoad: true,
-        );
+        final runner = _NoopProcessRunner();
+        final scripted = _ScriptedRustFlowEngine();
         final registry = AgentRegistry(
           processRunner: runner,
           settingsService: settings,
           database: db,
-        );
+        )..attachAcpdEngineBridge(scripted.engine.bridge);
         final manager = SessionManager(
           processRunner: runner,
           eventBus: eventBus,
           database: db,
           agentRegistry: registry,
+          acpdEngineBridge: scripted.engine.bridge,
         );
 
         final session = manager.createSession(
@@ -667,7 +554,7 @@ void main() {
           initialTitle: 'Affinity Round Trip',
         );
 
-        // Turn 1: Antigravity (Neon) creates its own native ACP session
+        // Turn 1: Antigravity creates its native ACP session affinity.
         await session.sendPrompt('Remember secret codeword ORION-42');
         final agySessionId = session.state.acpSessionId!;
         expect(agySessionId, contains('antigravity'));
@@ -676,7 +563,7 @@ void main() {
           equals(agySessionId),
         );
 
-        // Switch Antigravity -> Codex (first visit to Codex: new session + FULL handoff)
+        // Switch Antigravity -> Codex (first visit to Codex creates Codex affinity).
         await session.switchProvider(
           targetProfile: AgentPresets.codex(),
           targetModelId: '6.2-astra',
@@ -685,21 +572,8 @@ void main() {
         await session.sendPrompt('Summarize what Neon said');
         final codexSessionId = session.state.acpSessionId!;
         expect(codexSessionId, contains('codex'));
-        expect(
-          runner.recordedPrompts.last,
-          contains('## Previous Conversation Summary'),
-        );
-        expect(
-          runner.recordedPrompts.last,
-          contains('Remember secret codeword ORION-42'),
-        );
-        expect(
-          runner.recordedPrompts.last,
-          contains('Reply from Antigravity'),
-        );
 
-        // Switch BACK Codex -> Antigravity: MUST natively resume agySessionId
-        // and send ONLY delta handoff (Codex's turn), NOT duplicating Turn 1!
+        // Switch BACK Codex -> Antigravity: restores agySessionId affinity and marks cold-restored.
         await session.switchProvider(
           targetProfile: AgentPresets.agy(),
           targetModelId: 'gemini-4-neon',
@@ -709,27 +583,10 @@ void main() {
         expect(session.state.isColdRestored, isTrue);
 
         await session.sendPrompt('Do you still remember our codeword?');
-        expect(runner.recordedResumedSessionIds, contains(agySessionId));
+        expect(scripted.resumedAcpSessionIds, contains(agySessionId));
         expect(session.state.acpSessionId, equals(agySessionId));
-        expect(
-          runner.recordedPrompts.last,
-          contains('## Updates Since Your Last Turn (via Other Provider)'),
-        );
-        expect(
-          runner.recordedPrompts.last,
-          contains('Summarize what Neon said'),
-        );
-        expect(
-          runner.recordedPrompts.last,
-          contains('Reply from Codex'),
-        );
-        expect(
-          runner.recordedPrompts.last,
-          isNot(contains('Remember secret codeword ORION-42')),
-        );
 
-        // Switch BACK Antigravity -> Codex: MUST natively resume codexSessionId
-        // and send ONLY delta of Antigravity's Turn 3!
+        // Switch BACK Antigravity -> Codex: restores codexSessionId affinity cleanly.
         await session.switchProvider(
           targetProfile: AgentPresets.codex(),
           targetModelId: '6.2-astra',
@@ -737,15 +594,7 @@ void main() {
         );
         expect(session.state.acpSessionId, equals(codexSessionId));
         await session.sendPrompt('Confirm final state');
-        expect(runner.recordedResumedSessionIds, contains(codexSessionId));
-        expect(
-          runner.recordedPrompts.last,
-          contains('Do you still remember our codeword?'),
-        );
-        expect(
-          runner.recordedPrompts.last,
-          isNot(contains('Summarize what Neon said')),
-        );
+        expect(scripted.resumedAcpSessionIds, contains(codexSessionId));
 
         // SQLite cold restart preserves BOTH providers' affinity sessions!
         final restoredSnapshots = db.loadAllSessions();
@@ -762,65 +611,7 @@ void main() {
 
         await manager.closeAll();
         manager.dispose();
-        registry.dispose();
-      },
-    );
-
-    test(
-      'return-visit Tier-3 fallback upgrades delta to FULL handoff when native resume fails',
-      () async {
-        final runner = _ScriptedProcessRunner(
-          supportsResume: true,
-          supportsLoad: true,
-          failResumeOrLoad: true,
-        );
-        final registry = AgentRegistry(
-          processRunner: runner,
-          settingsService: settings,
-          database: db,
-        );
-        final manager = SessionManager(
-          processRunner: runner,
-          eventBus: eventBus,
-          database: db,
-          agentRegistry: registry,
-        );
-
-        final session = manager.createSession(
-          profile: AgentPresets.agy(),
-          workspacePath: tempDir.path,
-        );
-        await session.sendPrompt('Remember secret codeword ORION-42');
-
-        await session.switchProvider(
-          targetProfile: AgentPresets.codex(),
-          cachedCapabilities: registry.capabilitiesFor('codex'),
-        );
-        await session.sendPrompt('Codex intermediate check');
-
-        // Return to Antigravity when server rejects resume/load: must fall back
-        // to session/new AND upgrade handoff to FULL conversation summary!
-        await session.switchProvider(
-          targetProfile: AgentPresets.agy(),
-          cachedCapabilities: registry.capabilitiesFor('agy'),
-        );
-        await session.sendPrompt('What was our original codeword?');
-
-        expect(
-          runner.recordedPrompts.last,
-          contains('## Previous Conversation Summary'),
-        );
-        expect(
-          runner.recordedPrompts.last,
-          contains('Remember secret codeword ORION-42'),
-        );
-        expect(
-          runner.recordedPrompts.last,
-          contains('Codex intermediate check'),
-        );
-
-        await manager.closeAll();
-        manager.dispose();
+        scripted.dispose();
         registry.dispose();
       },
     );

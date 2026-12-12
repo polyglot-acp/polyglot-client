@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   verify:
-    name: Verify (ACP + Flutter)
+    name: Verify (ACP + Flutter + Pinned acpd-ffi)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,6 +24,16 @@ jobs:
         with:
           channel: stable
           cache: true
+      - name: Cache pinned acpd-ffi binary
+        uses: actions/cache@v4
+        with:
+          path: app/windows/acpd
+          key: acpd-ffi-windows-x64-${{ hashFiles('acpd-ffi.lock.json') }}
+      - name: Fetch pinned acpd-ffi (strict SHA256 verification)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/fetch_acpd_ffi.ps1 -Platform windows-x64
       - name: Cache Dart native assets hooks
         uses: actions/cache@v4
         with:
@@ -56,6 +66,16 @@ jobs:
         with:
           channel: stable
           cache: true
+      - name: Cache pinned acpd-ffi binary
+        uses: actions/cache@v4
+        with:
+          path: app/windows/acpd
+          key: acpd-ffi-windows-x64-${{ hashFiles('acpd-ffi.lock.json') }}
+      - name: Fetch pinned acpd-ffi (strict SHA256 verification)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/fetch_acpd_ffi.ps1 -Platform windows-x64
       - name: Cache Dart native assets hooks
         uses: actions/cache@v4
         with:
@@ -84,6 +104,14 @@ jobs:
         working-directory: app
         shell: pwsh
         run: flutter build windows --release
+      - name: Verify bundled acpd_ffi.dll
+        shell: pwsh
+        run: |
+          $bundled = "app/build/windows/x64/runner/Release/acpd_ffi.dll"
+          if (-not (Test-Path $bundled)) {
+            throw "Release bundle is missing required native engine: $bundled"
+          }
+          Write-Host "Verified bundled $bundled ($((Get-Item $bundled).Length) bytes)"
       - name: Zip Windows Release & checksum
         shell: pwsh
         env:
@@ -111,6 +139,16 @@ jobs:
         with:
           channel: stable
           cache: true
+      - name: Cache pinned acpd-ffi binary
+        uses: actions/cache@v4
+        with:
+          path: app/macos/acpd
+          key: acpd-ffi-macos-universal-${{ hashFiles('acpd-ffi.lock.json') }}
+      - name: Fetch pinned acpd-ffi (strict SHA256 verification)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash ./scripts/fetch_acpd_ffi.sh --platform macos-universal
       - name: Cache Dart native assets hooks
         uses: actions/cache@v4
         with:
@@ -148,7 +186,7 @@ jobs:
         env:
           CEF_WRAPPER_BUILD_TYPE: Release
         run: flutter build macos --release
-      - name: Ad-hoc sign & create DMG
+      - name: Verify embedded libacpd_ffi.dylib, ad-hoc sign & create DMG
         shell: bash
         env:
           TAG_NAME: ${{ inputs.tag || github.ref_name }}
@@ -160,6 +198,12 @@ jobs:
             echo "No .app bundle found" >&2
             exit 1
           fi
+          ACPD_DYLIB="$APP_BUNDLE/Contents/Frameworks/libacpd_ffi.dylib"
+          if [ ! -f "$ACPD_DYLIB" ]; then
+            echo "Release bundle is missing required native engine: $ACPD_DYLIB" >&2
+            exit 1
+          fi
+          codesign --force --sign - "$ACPD_DYLIB"
           CEF_FW="$APP_BUNDLE/Contents/Frameworks/Chromium Embedded Framework.framework"
           if [ -d "$CEF_FW" ]; then
             codesign --force --deep --sign - "$CEF_FW"
@@ -169,7 +213,7 @@ jobs:
               codesign --force --deep --sign - "$helper"
             fi
           done
-          codesign --force --deep --sign - "$APP_BUNDLE"
+          codesign --force --sign - "$APP_BUNDLE"
           cp -R "$APP_BUNDLE" dmg_stage/
           cp LICENSE NOTICE THIRD_PARTY_LICENSES.txt dmg_stage/
           ln -s /Applications dmg_stage/Applications

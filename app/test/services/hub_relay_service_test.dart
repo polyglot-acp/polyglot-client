@@ -41,179 +41,14 @@ import 'package:polyglot/ui/features/transcript/transcript_view.dart';
 import 'package:polyglot/ui/shell/remote_nodes_dialog.dart';
 import 'package:polyglot/ui/shell/sidebar_panel.dart';
 
+import '../helpers/fake_acpd_engine_bridge.dart';
+
 /// Restores real `dart:io` loopback sockets when `testWidgets` is present in
 /// the same test file (Flutter's `TestWidgetsFlutterBinding` intercepts all
 /// `HttpClient` calls with HTTP 400 by default).
 final class _RealHttpOverrides extends HttpOverrides {}
 
-final class _FakeAcpProcess implements ManagedProcess {
-  _FakeAcpProcess({this.requirePermissionOnPrompt = false}) {
-    _stdin.stream
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen(_handleLine);
-  }
-
-  final bool requirePermissionOnPrompt;
-  final _stdout = StreamController<List<int>>();
-  final _stderr = StreamController<List<int>>();
-  final _stdin = StreamController<List<int>>();
-  final _exit = Completer<int>();
-
-  final List<String> receivedPrompts = <String>[];
-  Object? _pendingPromptRpcId;
-  String? _pendingPromptText;
-  String? resolvedPermissionOptionId;
-
-  @override
-  int get pid => 9101;
-  @override
-  Stream<List<int>> get stdout => _stdout.stream;
-  @override
-  Stream<List<int>> get stderr => _stderr.stream;
-  @override
-  StreamSink<List<int>> get stdin => _stdin.sink;
-  @override
-  Future<int> get exitCode => _exit.future;
-
-  void _emit(Map<String, Object?> payload) {
-    if (_stdout.isClosed) return;
-    _stdout.add(utf8.encode('${jsonEncode(payload)}\n'));
-  }
-
-  void _completePrompt(Object id, String reply) {
-    _emit(<String, Object?>{
-      'jsonrpc': '2.0',
-      'method': 'session/update',
-      'params': <String, Object?>{
-        'sessionId': 'fake-acp-session',
-        'update': <String, Object?>{
-          'sessionUpdate': 'agent_message_chunk',
-          'content': <String, Object?>{'type': 'text', 'text': reply},
-        },
-      },
-    });
-    _emit(<String, Object?>{
-      'jsonrpc': '2.0',
-      'id': id,
-      'result': const <String, Object?>{'stopReason': 'end_turn'},
-    });
-  }
-
-  void _handleLine(String line) {
-    if (line.trim().isEmpty) return;
-    final msg = (jsonDecode(line) as Map<Object?, Object?>)
-        .cast<String, Object?>();
-    final method = msg['method'] as String?;
-    final id = msg['id'];
-    final params = (msg['params'] as Map<Object?, Object?>?)
-        ?.cast<String, Object?>();
-
-    // Response to our incoming session/request_permission RPC.
-    if (method == null && id == 'perm-req-1') {
-      final result = (msg['result'] as Map<Object?, Object?>?)
-          ?.cast<String, Object?>();
-      final outcome = (result?['outcome'] as Map<Object?, Object?>?)
-          ?.cast<String, Object?>();
-      resolvedPermissionOptionId = outcome?['optionId'] as String?;
-      final promptId = _pendingPromptRpcId;
-      final promptText = _pendingPromptText ?? '';
-      _pendingPromptRpcId = null;
-      _pendingPromptText = null;
-      if (promptId != null) {
-        _completePrompt(
-          promptId,
-          'Approved ($resolvedPermissionOptionId) and replied to: $promptText',
-        );
-      }
-      return;
-    }
-
-    if (id == null || method == null) return;
-    switch (method) {
-      case 'initialize':
-        _emit(<String, Object?>{
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': const <String, Object?>{
-            'protocolVersion': 1,
-            'agentCapabilities': <String, Object?>{},
-          },
-        });
-      case 'session/new':
-        _emit(<String, Object?>{
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': const <String, Object?>{'sessionId': 'fake-acp-session'},
-        });
-      case 'session/prompt':
-        final blocks = params?['prompt'];
-        final buf = StringBuffer();
-        if (blocks is List<Object?>) {
-          for (final b in blocks.whereType<Map<Object?, Object?>>()) {
-            final t = b['text'];
-            if (t is String) buf.write(t);
-          }
-        }
-        final promptText = buf.toString();
-        receivedPrompts.add(promptText);
-        if (requirePermissionOnPrompt && resolvedPermissionOptionId == null) {
-          _pendingPromptRpcId = id;
-          _pendingPromptText = promptText;
-          _emit(<String, Object?>{
-            'jsonrpc': '2.0',
-            'id': 'perm-req-1',
-            'method': 'session/request_permission',
-            'params': <String, Object?>{
-              'sessionId': 'fake-acp-session',
-              'toolCall': <String, Object?>{
-                'toolCallId': 'tc-1',
-                'name': 'run_command',
-                'title': 'Run unit tests',
-                'kind': 'execute',
-                'rawInput': const <String, Object?>{'command': 'flutter test'},
-              },
-              'options': const <Map<String, Object?>>[
-                <String, Object?>{
-                  'optionId': 'allow_once',
-                  'name': 'Allow once',
-                  'kind': 'allow_once',
-                },
-                <String, Object?>{
-                  'optionId': 'reject_once',
-                  'name': 'Deny',
-                  'kind': 'reject_once',
-                },
-              ],
-            },
-          });
-        } else {
-          _completePrompt(id, 'Echo from remote node: $promptText');
-        }
-      case 'session/cancel':
-        _emit(<String, Object?>{
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': const <String, Object?>{},
-        });
-    }
-  }
-
-  @override
-  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
-    if (!_exit.isCompleted) _exit.complete(0);
-    unawaited(_stdout.close());
-    unawaited(_stderr.close());
-    return true;
-  }
-}
-
-final class _FakeProcessRunner implements ProcessRunner {
-  _FakeProcessRunner({this.requirePermissionOnPrompt = false});
-
-  final bool requirePermissionOnPrompt;
-  final List<_FakeAcpProcess> started = <_FakeAcpProcess>[];
-
+final class _LocalShellProcessRunner implements ProcessRunner {
   @override
   Future<String?> findExecutable(
     String command, {
@@ -245,12 +80,21 @@ final class _FakeProcessRunner implements ProcessRunner {
         environment: environment,
       );
     }
-    final proc = _FakeAcpProcess(
-      requirePermissionOnPrompt: requirePermissionOnPrompt,
-    );
-    started.add(proc);
-    return proc;
+    throw UnsupportedError('Pure-Dart ACP subprocess spawn is retired');
   }
+}
+
+String _extractRelayWirePrompt(Map<String, Object?> payload) {
+  final rawBlocks = payload['blocks'];
+  if (rawBlocks is List && rawBlocks.isNotEmpty) {
+    final buf = StringBuffer();
+    for (final b in rawBlocks.whereType<Map<Object?, Object?>>()) {
+      final t = b['text'];
+      if (t is String) buf.write(t);
+    }
+    if (buf.isNotEmpty) return buf.toString();
+  }
+  return (payload['prompt'] as String?) ?? '';
 }
 
 final class _DesktopHarness {
@@ -260,6 +104,9 @@ final class _DesktopHarness {
     required this.database,
     required this.workspaceService,
     required this.processRunner,
+    required this.fakeEngine,
+    required this.receivedPrompts,
+    required this.getResolvedPermissionOptionId,
     required this.agentRegistry,
     required this.eventBus,
     required this.logBuffer,
@@ -283,8 +130,89 @@ final class _DesktopHarness {
     );
     final db = PolyglotDatabase.inMemory();
     final workspaceService = WorkspaceService(settingsService: settingsService);
-    final runner = _FakeProcessRunner(
-      requirePermissionOnPrompt: requirePermissionOnPrompt,
+    final runner = _LocalShellProcessRunner();
+    final receivedPrompts = <String>[];
+    String? resolvedPermissionOptionId;
+    var entrySeq = 0;
+    final fakeEngine = FakeAcpdEngineBridge(
+      autoEchoPrompt: false,
+      onPrompt: (eng, sess, payload, corrId) async {
+        final wireText = _extractRelayWirePrompt(payload);
+        final displayText = (payload['prompt'] as String?) ?? wireText;
+        receivedPrompts.add(wireText);
+        final userEntry = <String, Object?>{
+          'id': '${sess.id}-u-${++entrySeq}',
+          'type': 'user_prompt',
+          'timestamp': DateTime.now().toUtc().toIso8601String(),
+          'text': displayText,
+          if (payload['invokedSkillLabel'] is String)
+            'invokedSkillLabel': payload['invokedSkillLabel'],
+          if (payload['compatNotice'] is String)
+            'compatNotice': payload['compatNotice'],
+          if (payload['senderDeviceName'] is String)
+            'senderDeviceName': payload['senderDeviceName'],
+          if (payload['sourceSessionId'] is String)
+            'sourceSessionId': payload['sourceSessionId'],
+          if (payload['sourceSessionTitle'] is String)
+            'sourceSessionTitle': payload['sourceSessionTitle'],
+          if (payload['delegationDepth'] is num)
+            'delegationDepth': (payload['delegationDepth']! as num).toInt(),
+        };
+        sess.entries.add(userEntry);
+        sess.status = 'running';
+        sess.activityState = 'thinking';
+        eng.emitAck(corrId, {'detail': 'accepted', 'sessionId': sess.id});
+        eng.emitDelta(sess.id, [
+          {'op': 'entry_append', 'entry': userEntry},
+          {
+            'op': 'status_update',
+            'status': 'running',
+            'activityState': 'thinking',
+          },
+        ]);
+        if (requirePermissionOnPrompt && resolvedPermissionOptionId == null) {
+          unawaited(
+            eng
+                .requestApproval(
+                  sessionId: sess.id,
+                  kind: 'permission',
+                  permission: const <String, Object?>{
+                    'toolCallId': 'tc-1',
+                    'toolName': 'run_command',
+                    'title': 'Run unit tests',
+                    'kind': 'execute',
+                    'commandPreview': 'flutter test',
+                    'options': <Map<String, Object?>>[
+                      <String, Object?>{
+                        'optionId': 'allow_once',
+                        'name': 'Allow once',
+                        'kind': 'allow_once',
+                      },
+                      <String, Object?>{
+                        'optionId': 'reject_once',
+                        'name': 'Deny',
+                        'kind': 'reject_once',
+                      },
+                    ],
+                  },
+                )
+                .then((outcome) {
+                  resolvedPermissionOptionId = outcome['optionId'] as String?;
+                  eng.completeTurn(
+                    sess,
+                    assistantText:
+                        'Approved ($resolvedPermissionOptionId) and replied to: $wireText',
+                  );
+                }),
+          );
+        } else {
+          await Future<void>.delayed(Duration.zero);
+          eng.completeTurn(
+            sess,
+            assistantText: 'Echo from remote node: $wireText',
+          );
+        }
+      },
     );
     final logBuffer = LogBuffer();
     final registry = AgentRegistry(
@@ -292,7 +220,7 @@ final class _DesktopHarness {
       settingsService: settingsService,
       database: db,
       logBuffer: logBuffer,
-    );
+    )..attachAcpdEngineBridge(fakeEngine.bridge);
     final eventBus = AgentStateEventBus();
     late final SessionManager sessionManager;
     final localApiService = PolyglotLocalApiService(
@@ -307,6 +235,7 @@ final class _DesktopHarness {
       logBuffer: logBuffer,
       database: db,
       agentRegistry: registry,
+      acpdEngineBridge: fakeEngine.bridge,
     );
     final shellAssistant = ShellAssistantService(enableZshBridge: false);
     final skillsRegistry = SkillsRegistry(homeDirectoryOverride: tmpDir.path);
@@ -319,6 +248,7 @@ final class _DesktopHarness {
       shellAssistant: shellAssistant,
       skillsRegistry: skillsRegistry,
       logBuffer: logBuffer,
+      acpdEngineBridge: fakeEngine.bridge,
     );
     relayService.attachSessionManager();
 
@@ -328,6 +258,9 @@ final class _DesktopHarness {
       database: db,
       workspaceService: workspaceService,
       processRunner: runner,
+      fakeEngine: fakeEngine,
+      receivedPrompts: receivedPrompts,
+      getResolvedPermissionOptionId: () => resolvedPermissionOptionId,
       agentRegistry: registry,
       eventBus: eventBus,
       logBuffer: logBuffer,
@@ -343,7 +276,11 @@ final class _DesktopHarness {
   final SettingsService settingsService;
   final PolyglotDatabase database;
   final WorkspaceService workspaceService;
-  final _FakeProcessRunner processRunner;
+  final _LocalShellProcessRunner processRunner;
+  final FakeAcpdEngineBridge fakeEngine;
+  final List<String> receivedPrompts;
+  final String? Function() getResolvedPermissionOptionId;
+  String? get resolvedPermissionOptionId => getResolvedPermissionOptionId();
   final AgentRegistry agentRegistry;
   final AgentStateEventBus eventBus;
   final LogBuffer logBuffer;
@@ -360,6 +297,7 @@ final class _DesktopHarness {
     skillsRegistry.dispose();
     await sessionManager.closeAll();
     sessionManager.dispose();
+    fakeEngine.dispose();
     localApiService.dispose();
     await eventBus.dispose();
     agentRegistry.dispose();
@@ -881,7 +819,7 @@ void main() {
             );
       });
 
-      expect(desktopA.processRunner.started.first.resolvedPermissionOptionId, 'allow_once');
+      expect(desktopA.resolvedPermissionOptionId, 'allow_once');
     }, _RealHttpOverrides()));
   });
 
@@ -2087,15 +2025,11 @@ void main() {
             prompt: '/ping-remote canary-99',
           );
           await _waitUntil(
-            () =>
-                setup.desktopA.processRunner.started.isNotEmpty &&
-                setup.desktopA.processRunner.started.first.receivedPrompts
-                    .isNotEmpty,
+            () => setup.desktopA.receivedPrompts.isNotEmpty,
           );
           return (
             skills: snap.skills,
-            sentToAgent:
-                setup.desktopA.processRunner.started.first.receivedPrompts.last,
+            sentToAgent: setup.desktopA.receivedPrompts.last,
           );
         });
         expect(

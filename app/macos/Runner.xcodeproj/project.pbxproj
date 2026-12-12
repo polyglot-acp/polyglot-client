@@ -206,6 +206,7 @@
 				33CC110E2044A8840003C045 /* Bundle Framework */,
 				3399D490228B24CF009A79C7 /* ShellScript */,
 				EA0C52FF48CA53FA7804DC0F /* Embed CEF Helpers */,
+				A1C9D00148CA53FA7804AC01 /* Embed acpd_ffi */,
 			);
 			buildRules = (
 			);
@@ -350,6 +351,25 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/bash;
 			shellScript = "bash \"${SRCROOT}/Flutter/ephemeral/webview_cef_dir/scripts/embed_cef_helpers.sh\"";
+		};
+		A1C9D00148CA53FA7804AC01 /* Embed acpd_ffi */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Embed acpd_ffi";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "bash \"${SRCROOT}/scripts/embed_acpd_ffi.sh\"";
 		};
 /* End PBXShellScriptBuildPhase section */
 

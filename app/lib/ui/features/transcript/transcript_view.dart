@@ -8,7 +8,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../agents/agent_connection.dart';
+import '../../../agents/agent_error.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../infra/desktop_window.dart';
@@ -33,6 +33,7 @@ import '../../design/web_chip_presets.dart';
 import '../approval/approval_bar.dart';
 import '../composer/composer_bar.dart';
 import '../composer/composer_overlays.dart';
+import '../markdown/markdown_perf_cache.dart';
 import '../preview/image_lightbox_dialog.dart';
 import '../question/question_prompt_card.dart';
 import '../usage/usage_widgets.dart';
@@ -215,6 +216,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       final entries = widget.controller.state.entries;
       _lastEntryCount = entries.length;
       _entryKeys.clear();
+      _selectedTextByEntryId.clear();
       _knownUpToIndex = entries.length;
       _revealedDynamicIds.clear();
       _resetAnchorFor(entries.length);
@@ -257,6 +259,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
   @override
   void dispose() {
     _quoteHighlightTimer?.cancel();
+    _entryKeys.clear();
+    _selectedTextByEntryId.clear();
+    _revealedDynamicIds.clear();
     _localAttachmentInbox.dispose();
     widget.controller.removeListener(_onSessionChanged);
     _searchController.dispose();
@@ -1651,6 +1656,8 @@ final class _MemoizedMarkdownBody extends StatefulWidget {
 }
 
 final class _MemoizedMarkdownBodyState extends State<_MemoizedMarkdownBody> {
+  static const int _backgroundPrewarmThresholdChars = 4096;
+
   Widget? _cachedChild;
   String? _cachedData;
   String? _cachedWorkspacePath;
@@ -1662,6 +1669,39 @@ final class _MemoizedMarkdownBodyState extends State<_MemoizedMarkdownBody> {
   bool? _cachedGlowEnabled;
   String? _cachedFileIconThemeId;
   int? _cachedWebChipRevision;
+  late bool _everStreamed;
+
+  @override
+  void initState() {
+    super.initState();
+    _everStreamed = widget.isStreaming;
+  }
+
+  @override
+  void didUpdateWidget(covariant _MemoizedMarkdownBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isStreaming) {
+      _everStreamed = true;
+      return;
+    }
+    // Keep the already-mounted segment-cached GptMarkdown tree alive on turn
+    // completion (zero teardown/relayout of settled blocks!) while silently
+    // prewarming the finalized AST in a background isolate for future
+    // scroll-back recycling.
+    if (oldWidget.isStreaming &&
+        !widget.isStreaming &&
+        widget.data.length >= _backgroundPrewarmThresholdChars &&
+        MarkdownDocumentCache.shared.peek(widget.data) == null) {
+      unawaited(
+        MarkdownDocumentCache.shared.prewarmAsync(widget.data).catchError(
+          (_, _) => const CachedMarkdownDocument(
+            sanitized: '',
+            segments: <CachedMarkdownSegment>[],
+          ),
+        ),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1670,11 +1710,15 @@ final class _MemoizedMarkdownBodyState extends State<_MemoizedMarkdownBody> {
       return PolyglotMarkdownView(
         data: widget.data,
         isStreaming: true,
-        selectable: false,
+        preferIncrementalView: true,
+        selectable: true,
+        suppressSelectionPill: true,
         workspacePath: widget.workspacePath,
         onOpenFileLink: widget.onOpenFileLink,
         onOpenImage: widget.onOpenImage,
         remoteFileLoader: widget.remoteFileLoader,
+        onQuoteSelection: widget.onQuoteSelection,
+        onSelectionTextChanged: widget.onSelectionTextChanged,
       );
     }
 
@@ -1718,6 +1762,7 @@ final class _MemoizedMarkdownBodyState extends State<_MemoizedMarkdownBody> {
     return _cachedChild = PolyglotMarkdownView(
       data: widget.data,
       isStreaming: false,
+      preferIncrementalView: _everStreamed,
       selectable: true,
       workspacePath: widget.workspacePath,
       onOpenFileLink: widget.onOpenFileLink,

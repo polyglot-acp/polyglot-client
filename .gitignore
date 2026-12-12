@@ -1,6 +1,11 @@
 # Godot local cache
 pet_runtime/.godot/
 
+# Staged Rust polyglot-acpd FFI shared libraries
+app/windows/acpd/
+app/macos/acpd/
+app/linux/acpd/
+
 # OS files
 .DS_Store
 Thumbs.db

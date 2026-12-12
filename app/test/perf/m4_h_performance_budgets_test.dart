@@ -1,13 +1,7 @@
-import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:acp/acp.dart';
 import 'package:diff_view/diff_view.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:polyglot/agents/agent_adapter.dart';
-import 'package:polyglot/agents/agent_connection.dart';
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/infra/log_buffer.dart';
 import 'package:polyglot/infra/polyglot_db.dart';
@@ -15,8 +9,8 @@ import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/l10n/l10n.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/session/agent_state_event.dart';
+import 'package:polyglot/session/hub_session_mapper.dart';
 import 'package:polyglot/session/session_controller.dart';
-import 'package:polyglot/session/session_reducer.dart';
 import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/ui/design/glow_layer.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
@@ -29,6 +23,8 @@ import 'package:polyglot/ui/features/transcript/transcript_view.dart';
 import 'package:polyglot/ui/shell/context_panel.dart';
 import 'package:polyglot/ui/shell/sidebar_panel.dart';
 
+import '../helpers/fake_acpd_engine_bridge.dart';
+
 const bool _logPerf = bool.fromEnvironment('PERF_REPORT');
 
 void _reportPerf(String label, String detail) {
@@ -38,94 +34,7 @@ void _reportPerf(String label, String detail) {
   }
 }
 
-/// Minimal in-memory ACP process for deterministic streaming coalescing tests.
-final class _BurstAcpProcess implements ManagedProcess {
-  _BurstAcpProcess() {
-    _stdin.stream
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen(_handleLine);
-  }
-
-  final _stdout = StreamController<List<int>>();
-  final _stderr = StreamController<List<int>>();
-  final _stdin = StreamController<List<int>>();
-  final _exit = Completer<int>();
-  Object? _activePromptId;
-
-  @override
-  int get pid => 9001;
-  @override
-  Stream<List<int>> get stdout => _stdout.stream;
-  @override
-  Stream<List<int>> get stderr => _stderr.stream;
-  @override
-  StreamSink<List<int>> get stdin => _stdin.sink;
-  @override
-  Future<int> get exitCode => _exit.future;
-
-  void emit(Map<String, Object?> payload) {
-    if (_stdout.isClosed) return;
-    _stdout.add(utf8.encode('${jsonEncode(payload)}\n'));
-  }
-
-  void completeActivePrompt() {
-    final id = _activePromptId;
-    if (id == null) return;
-    _activePromptId = null;
-    emit(<String, Object?>{
-      'jsonrpc': '2.0',
-      'id': id,
-      'result': <String, Object?>{'stopReason': 'end_turn'},
-    });
-  }
-
-  void _handleLine(String line) {
-    if (line.trim().isEmpty) return;
-    final msg = (jsonDecode(line) as Map<Object?, Object?>)
-        .cast<String, Object?>();
-    final method = msg['method'] as String?;
-    final id = msg['id'];
-    if (id == null || method == null) return;
-
-    switch (method) {
-      case 'initialize':
-        emit(<String, Object?>{
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': <String, Object?>{
-            'protocolVersion': 1,
-            'agentInfo': <String, Object?>{
-              'name': 'burst-acp',
-              'version': '1.0.0',
-            },
-            'agentCapabilities': <String, Object?>{},
-          },
-        });
-      case 'session/new':
-        emit(<String, Object?>{
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': <String, Object?>{'sessionId': 'burst-session-1'},
-        });
-      case 'session/prompt':
-        _activePromptId = id;
-    }
-  }
-
-  @override
-  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
-    if (!_exit.isCompleted) _exit.complete(0);
-    unawaited(_stdout.close());
-    unawaited(_stderr.close());
-    return true;
-  }
-}
-
-final class _BurstProcessRunner implements ProcessRunner {
-  _BurstProcessRunner(this.process);
-  final _BurstAcpProcess process;
-
+final class _NoopPerfProcessRunner implements ProcessRunner {
   @override
   Future<String?> findExecutable(
     String command, {
@@ -147,7 +56,7 @@ final class _BurstProcessRunner implements ProcessRunner {
     List<String> arguments, {
     String? workingDirectory,
     Map<String, String>? environment,
-  }) async => process;
+  }) => throw UnimplementedError();
 }
 
 AgentProfile _testProfile() => const AgentProfile(
@@ -157,13 +66,6 @@ AgentProfile _testProfile() => const AgentProfile(
   args: <String>['--acp'],
   providerKind: AgentProviderKind.antigravity,
 );
-
-Future<AgentConnection> _neverConnect({
-  required AgentProfile profile,
-  required String workingDirectory,
-  String? executableOverride,
-  PermissionRequestHandler? onPermissionRequest,
-}) => throw UnimplementedError('Not expected to spawn in cold test');
 
 String _richMarkdownSample(int index) =>
     '''
@@ -445,7 +347,7 @@ void main() {
 
         // 3. Verify SessionManager.restoreFromDatabase(lazyLoadEntries: true)
         // hydrates ONLY the selected session on demand.
-        final runner = _BurstProcessRunner(_BurstAcpProcess());
+        final runner = _NoopPerfProcessRunner();
         final manager = SessionManager(
           processRunner: runner,
           eventBus: AgentStateEventBus(),
@@ -594,13 +496,23 @@ void main() {
         expect(initialConsolidated, hasLength(10));
         expect(initialMulti, isFalse);
 
+        final profile = _testProfile();
+        final tailEntryId = entries.last.id;
         final sw = Stopwatch()..start();
         for (var i = 0; i < 500; i++) {
-          snap = SessionReducer.reduceUpdate(
+          snap = HubSessionMapper.applyDeltaOps(
             snap,
-            AgentMessageChunkUpdate(content: TextContent(' tok$i')),
+            [
+              {
+                'op': 'text_append',
+                'entryId': tailEntryId,
+                'field': 'text',
+                'delta': ' tok$i',
+                'isStreaming': true,
+              },
+            ],
+            profile: profile,
             now: now,
-            nextEntryId: () => 'next-$i',
           ).state;
           // Diffs/touchedFiles/consolidatedDiffs MUST remain identical (O(1)).
           expect(identical(snap.allDiffs, initialDiffs), isTrue);
@@ -613,83 +525,109 @@ void main() {
           sw.elapsedMilliseconds,
           lessThan(250),
           reason:
-              '500 streaming reductions on 10,000 entries took ${sw.elapsedMilliseconds}ms',
+              '500 streaming deltas on 10,000 entries took ${sw.elapsedMilliseconds}ms',
         );
         _reportPerf(
-          'SessionReducer (500 streaming chunks on 10k entries)',
+          'HubSessionMapper (500 streaming deltas on 10k entries)',
           '${sw.elapsedMilliseconds}ms (allDiffs/consolidatedDiffs O(1) identity preserved)',
         );
       },
     );
 
     test(
-      'SessionController coalesces 200 burst tokens into <= 60fps updates with 0ms TTFT and exact tool ordering',
+      'SessionController applies coalesced Rust delta batches with exact text + tool ordering',
       () async {
-        final fakeProc = _BurstAcpProcess();
-        final runner = _BurstProcessRunner(fakeProc);
+        final fakeEngine = FakeAcpdEngineBridge(
+          autoEchoPrompt: false,
+          onPrompt: (engine, sess, payload, corrId) async {
+            engine.emitAck(corrId, {'detail': 'accepted', 'sessionId': sess.id});
+            engine.emitDelta(sess.id, [
+              {
+                'op': 'entry_append',
+                'entry': {
+                  'id': 'u-burst-1',
+                  'type': 'user_prompt',
+                  'timestamp': DateTime.now().toUtc().toIso8601String(),
+                  'text': payload['prompt'],
+                },
+              },
+              {
+                'op': 'entry_append',
+                'entry': {
+                  'id': 'a-burst-1',
+                  'type': 'assistant_message',
+                  'timestamp': DateTime.now().toUtc().toIso8601String(),
+                  'text': 'w0 ',
+                  'isStreaming': true,
+                },
+              },
+              {
+                'op': 'status_update',
+                'status': 'running',
+                'activityState': 'talking',
+              },
+            ]);
+          },
+        );
         final controller = SessionController(
           id: 'burst-1',
           profile: _testProfile(),
           workspacePath: '/ws',
           eventBus: AgentStateEventBus(),
-          connectAgent: ({
-            required profile,
-            required workingDirectory,
-            executableOverride,
-            onPermissionRequest,
-          }) => AgentAdapterFactory.forProfile(profile).connect(
-            runner,
-            workingDirectory: workingDirectory,
-            onPermissionRequest: onPermissionRequest,
-          ),
+          acpdEngine: fakeEngine.bridge,
         );
-        addTearDown(controller.close);
+        addTearDown(() async {
+          await controller.close();
+          fakeEngine.dispose();
+        });
 
         await controller.connect();
         var notifications = 0;
         controller.addListener(() => notifications++);
 
         final promptFuture = controller.sendPrompt('stream fast');
-        // Let session/prompt reach the fake ACP process.
-        await Future<void>.delayed(const Duration(milliseconds: 5));
+        await Future<void>.delayed(const Duration(milliseconds: 10));
         notifications = 0;
 
-        // Emit 200 rapid token chunks back-to-back in < 1ms.
-        for (var i = 0; i < 200; i++) {
-          fakeProc.emit(<String, Object?>{
-            'jsonrpc': '2.0',
-            'method': 'session/update',
-            'params': <String, Object?>{
-              'sessionId': 'burst-session-1',
-              'update': <String, Object?>{
-                'sessionUpdate': 'agent_message_chunk',
-                'content': <String, Object?>{'type': 'text', 'text': 'w$i '},
-              },
-            },
-          });
-        }
-        // Emit a tool call immediately after to verify chronological flush.
-        fakeProc.emit(<String, Object?>{
-          'jsonrpc': '2.0',
-          'method': 'session/update',
-          'params': <String, Object?>{
-            'sessionId': 'burst-session-1',
-            'update': <String, Object?>{
-              'sessionUpdate': 'tool_call',
+        // Emit coalesced batches mirroring Rust 16ms coalescer output + tool call.
+        final burstText = [for (var i = 1; i < 200; i++) 'w$i '].join();
+        fakeEngine.emitDelta('burst-1', [
+          {
+            'op': 'text_append',
+            'entryId': 'a-burst-1',
+            'field': 'text',
+            'delta': burstText,
+            'isStreaming': true,
+          },
+          {
+            'op': 'entry_finalize',
+            'entryId': 'a-burst-1',
+            'isStreaming': false,
+          },
+          {
+            'op': 'entry_append',
+            'entry': {
+              'id': 'tc-entry-1',
+              'type': 'tool_call',
+              'timestamp': DateTime.now().toUtc().toIso8601String(),
               'toolCallId': 'tc-after-burst',
               'title': 'Run verify',
               'kind': 'execute',
               'status': 'completed',
             },
           },
-        });
-        fakeProc.completeActivePrompt();
+          {
+            'op': 'status_update',
+            'status': 'idle',
+            'activityState': 'done',
+            'lastStopReason': 'end_turn',
+          },
+        ]);
         await promptFuture;
 
-        // 200 chunks + 1 tool call + turn finish must coalesce way below 200!
         expect(notifications, lessThan(25));
         _reportPerf(
-          'SessionController burst coalescing (200 chunks)',
+          'SessionController coalesced Rust delta batch (200 chunks)',
           'notifyListeners=$notifications (reduced from 200+)',
         );
 
@@ -750,7 +688,6 @@ void main() {
             entries: tenKEntries,
           ),
           eventBus: AgentStateEventBus(),
-          connectAgent: _neverConnect,
         );
         final composer = TextEditingController();
         final focusNode = FocusNode();
@@ -976,7 +913,7 @@ void main() {
 
         // 3. Collapsed SidebarPanel + collapsed ContextPanel with an active
         // busy session -> 0 scheduled frames (TickerMode off + gated listener).
-        final runner = _BurstProcessRunner(_BurstAcpProcess());
+        final runner = _NoopPerfProcessRunner();
         final manager = SessionManager(
           processRunner: runner,
           eventBus: AgentStateEventBus(),
@@ -991,7 +928,6 @@ void main() {
             activityState: AgentActivityState.working,
           ),
           eventBus: AgentStateEventBus(),
-          connectAgent: _neverConnect,
         );
         addTearDown(() async {
           await busyController.close();

@@ -40,6 +40,8 @@ final class PolyglotMarkdownView extends StatelessWidget {
     super.key,
     required this.data,
     this.isStreaming = false,
+    this.preferIncrementalView = false,
+    this.suppressSelectionPill = false,
     this.workspacePath,
     this.onOpenFileLink,
     this.onOpenImage,
@@ -52,6 +54,16 @@ final class PolyglotMarkdownView extends StatelessWidget {
 
   final String data;
   final bool isStreaming;
+
+  /// When `true`, keeps rendering through `GptMarkdown`'s segment-cached
+  /// `_IncrementalMdView` even after [isStreaming] flips to `false` so
+  /// live-streamed long messages never tear down and relayout settled blocks
+  /// on turn completion.
+  final bool preferIncrementalView;
+
+  /// Suppresses the floating Quote pill while text is still actively streaming
+  /// without unmounting the surrounding [SelectionArea].
+  final bool suppressSelectionPill;
   final String? workspacePath;
 
   /// Invoked when the user clicks a `file://` or workspace path link.
@@ -112,7 +124,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
     return WebChipInlineHost(
       builder: (hostContext) {
         final List<Widget> segmentChildren;
-        if (!isStreaming) {
+        if (!isStreaming && !preferIncrementalView) {
           final cached = MarkdownDocumentCache.shared.getOrParse(data);
           if (cached.isEmpty) return const SizedBox.shrink();
           segmentChildren = <Widget>[
@@ -138,7 +150,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
         } else {
           final sanitized = GoalPromptFormat.stripHtmlComments(
             data,
-            hideTrailingPartialGoalMarker: true,
+            hideTrailingPartialGoalMarker: isStreaming,
           );
           if (sanitized.trim().isEmpty) return const SizedBox.shrink();
           final segments = MarkdownPreprocessing.splitRawHtmlSegments(sanitized);
@@ -149,14 +161,14 @@ final class PolyglotMarkdownView extends StatelessWidget {
                 _buildHtmlSegment(
                   colors,
                   segments[i].content,
-                  segmentIsStreaming: i == segments.length - 1,
+                  segmentIsStreaming: isStreaming && i == segments.length - 1,
                 )
               else
                 _buildGptMarkdown(
                   hostContext,
                   segments[i].content,
                   bodyStyle,
-                  segmentIsStreaming: i == segments.length - 1,
+                  segmentIsStreaming: isStreaming && i == segments.length - 1,
                 ),
             ],
           ];
@@ -176,6 +188,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
           return _QuotableSelectionArea(
             onQuoteSelection: onQuoteSelection!,
             onSelectionTextChanged: onSelectionTextChanged,
+            suppressFloatingPill: suppressSelectionPill,
             child: content,
           );
         }
@@ -341,6 +354,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
     return MarkdownCodeCard(
       language: name.trim(),
       code: code,
+      isStreaming: segmentIsStreaming && !closed,
       onQuote: onQuoteSelection != null
           ? () {
               final fenceLang = name.trim();
@@ -1871,10 +1885,12 @@ final class _QuotableSelectionArea extends StatefulWidget {
     required this.onQuoteSelection,
     required this.child,
     this.onSelectionTextChanged,
+    this.suppressFloatingPill = false,
   });
 
   final ValueChanged<String> onQuoteSelection;
   final ValueChanged<String>? onSelectionTextChanged;
+  final bool suppressFloatingPill;
   final Widget child;
 
   @override
@@ -1904,8 +1920,12 @@ final class _QuotableSelectionAreaState extends State<_QuotableSelectionArea> {
   }
 
   void _scheduleFloatingPillIfSelected() {
+    if (widget.suppressFloatingPill) {
+      _removeFloatingPill();
+      return;
+    }
     scheduleMicrotask(() {
-      if (!mounted || _pointerDown) return;
+      if (!mounted || _pointerDown || widget.suppressFloatingPill) return;
       final quoted = _selectedText.trim();
       if (quoted.isEmpty) {
         if (!_interactingWithPill) _removeFloatingPill();

@@ -10,9 +10,11 @@ import '../agents/agent_registry.dart';
 import '../infra/diagnostics_bundle.dart';
 import '../infra/file_preview_loader.dart';
 import '../infra/hub_protocol.dart';
+import '../infra/hub_sync.dart';
 import '../infra/log_buffer.dart';
 import '../infra/polyglot_local_api_server.dart';
 import '../session/session_controller.dart';
+import 'acpd_engine_bridge.dart';
 import 'app_settings.dart';
 import 'local_api_service.dart';
 import 'relay/relay_host_handler.dart';
@@ -40,6 +42,7 @@ final class HubRelayService extends ChangeNotifier {
     this.shellAssistant,
     this.skillsRegistry,
     this.logBuffer,
+    this.acpdEngineBridge,
     HubRelayClient? client,
     String? appVersionOverride,
   }) : _client = client ?? const HubRelayClient(),
@@ -67,6 +70,7 @@ final class HubRelayService extends ChangeNotifier {
       localApiService: localApiService,
       shellAssistant: shellAssistant,
       skillsRegistry: skillsRegistry,
+      acpdEngineBridge: acpdEngineBridge,
       appVersion: _appVersion,
       isConnected: () => isConnected,
       isRegisteredAsNode: () => _isRegisteredAsNode,
@@ -84,6 +88,7 @@ final class HubRelayService extends ChangeNotifier {
   final ShellAssistantService? shellAssistant;
   final SkillsRegistry? skillsRegistry;
   final LogBuffer? logBuffer;
+  final AcpdEngineBridge? acpdEngineBridge;
   final HubRelayClient _client;
   final String _appVersion;
 
@@ -91,6 +96,8 @@ final class HubRelayService extends ChangeNotifier {
 
   late final RelayMirrorStore _mirrorStore;
   late final RelayHostHandler _hostHandler;
+  final PromptIdempotencyTracker _promptIdempotency =
+      PromptIdempotencyTracker();
 
   final Map<String, RemoteShellAssistantProvider> _remoteShellAssistants =
       <String, RemoteShellAssistantProvider>{};
@@ -318,6 +325,7 @@ final class HubRelayService extends ChangeNotifier {
 
     _nodes = const <HubNodeInfo>[];
     _mirrorStore.clearMirrors();
+    _promptIdempotency.clear();
     _failPendingDispatches('Disconnected from Relay Hub.');
 
     if (!_disposed) {
@@ -415,16 +423,25 @@ final class HubRelayService extends ChangeNotifier {
     );
   }
 
-  /// Sends a prompt to a remote session on [nodeId].
+  /// Sends a prompt to a remote session on [nodeId] with a stable
+  /// `clientMessageId` for weak-network retry idempotency.
   void sendRemotePrompt({
     required String nodeId,
     required String sessionId,
     required String prompt,
     String dispatchMode = 'normal',
+    String? clientMessageId,
   }) {
     final conn = _requireConnection();
     final trimmed = prompt.trim();
     if (trimmed.isEmpty) return;
+    final pending = _promptIdempotency.register(
+      nodeId: nodeId,
+      sessionId: sessionId,
+      prompt: trimmed,
+      dispatchMode: dispatchMode,
+      explicitClientMessageId: clientMessageId,
+    );
     conn.send(
       HubEnvelope(
         type: HubMessageType.promptSend,
@@ -434,6 +451,7 @@ final class HubRelayService extends ChangeNotifier {
           'sessionId': sessionId,
           'prompt': trimmed,
           'dispatchMode': dispatchMode,
+          'clientMessageId': pending.clientMessageId,
           'senderDeviceName': localDeviceName,
         },
       ),
@@ -1129,6 +1147,15 @@ final class HubRelayService extends ChangeNotifier {
         if (detail == 'registered') {
           _isRegisteredAsNode = true;
           _notifyIfAlive();
+        } else if (detail == 'up_to_date') {
+          final ackNodeId =
+              (env.payload['nodeId'] as String?) ?? env.nodeId ?? '';
+          final ackSessionId = (env.payload['sessionId'] as String?) ?? '';
+          _mirrorStore.handleSubscribeUpToDate(ackNodeId, ackSessionId);
+        }
+        final ackCmid = env.payload['clientMessageId'];
+        if (ackCmid is String && ackCmid.isNotEmpty) {
+          _promptIdempotency.acknowledge(ackCmid);
         }
         if (env.correlationId != null) {
           final waiter = _ackWaiters.remove(env.correlationId);
@@ -1173,7 +1200,7 @@ final class HubRelayService extends ChangeNotifier {
       case HubMessageType.nodeMcpCall:
         unawaited(_hostHandler.handleNodeMcpCall(env));
       case HubMessageType.sessionSubscribe:
-        _hostHandler.handleSessionSubscribe(env);
+        unawaited(_hostHandler.handleSessionSubscribe(env));
       case HubMessageType.sessionUnsubscribe:
         _hostHandler.handleSessionUnsubscribe(env);
       case HubMessageType.promptSend || HubMessageType.sessionPromptAlias:
@@ -1339,6 +1366,7 @@ final class HubRelayService extends ChangeNotifier {
     if (_intentionalDisconnect) {
       _setState(HubRelayConnectionState.disconnected, error: _lastError);
     } else {
+      _mirrorStore.beginReconnectResyncAll();
       _log('Relay Hub connection closed unexpectedly.');
       _setState(
         HubRelayConnectionState.error,
@@ -1470,6 +1498,7 @@ final class HubRelayService extends ChangeNotifier {
     _disposed = true;
     _hostHandler.dispose();
     _mirrorStore.dispose();
+    _promptIdempotency.clear();
     for (final a in _remoteShellAssistants.values) {
       a.dispose();
     }

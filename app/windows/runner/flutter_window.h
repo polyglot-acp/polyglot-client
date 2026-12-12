@@ -17,6 +17,10 @@ class FlutterWindow : public Win32Window {
   explicit FlutterWindow(const flutter::DartProject& project);
   virtual ~FlutterWindow();
 
+  // Whether the delay-loaded `webview_cef_plugin.dll` has been registered on
+  // demand for the built-in browser.
+  bool IsCefPluginRegistered() const { return cef_plugin_registered_; }
+
  protected:
   // Win32Window:
   bool OnCreate() override;
@@ -26,6 +30,7 @@ class FlutterWindow : public Win32Window {
 
  private:
   void RegisterHostChannel();
+  bool EnsureCefPluginRegistered();
   void ShowCuOverlay(uint32_t argb);
   void HideCuOverlay();
   void DestroyCuOverlay();
@@ -45,6 +50,12 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       cu_overlay_channel_;
   HWND cu_overlay_hwnd_ = nullptr;
+
+  // On-demand CEF registration channel so `libcef.dll` (~260 MB) stays unloaded
+  // until the user actually initializes the built-in browser.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      cef_host_channel_;
+  bool cef_plugin_registered_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

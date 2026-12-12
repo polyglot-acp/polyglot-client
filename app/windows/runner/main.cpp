@@ -20,6 +20,16 @@ bool HasFlag(const std::vector<std::string>& args, const char* flag) {
   return std::find(args.begin(), args.end(), flag) != args.end();
 }
 
+bool IsCefSubprocess(const std::vector<std::string>& args) {
+  constexpr const char* kTypePrefix = "--type=";
+  for (const auto& arg : args) {
+    if (arg.rfind(kTypePrefix, 0) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 HWND ParseParentHwnd(const std::vector<std::string>& args) {
   constexpr const char* kPrefix = "--qp-parent-hwnd=";
   const size_t prefix_len = std::char_traits<char>::length(kPrefix);
@@ -69,11 +79,16 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     return EXIT_SUCCESS;
   }
 
-  // Start CEF sub-processes (GPU, renderer, utility) before any Flutter/window
-  // setup.
-  int cef_exit_code = initCEFProcesses(instance);
-  if (cef_exit_code >= 0) {
-    return cef_exit_code;
+  // Only initialize CEF eagerly when spawned as a CEF helper subprocess
+  // (`--type=gpu-process`, `--type=renderer`, `--type=utility`, etc.).
+  // The main GUI process lazily registers CEF on demand via `polyglot/cef_host`
+  // so `webview_cef_plugin.dll` / `libcef.dll` (~260 MB) and its DXGI VSync
+  // thread stay completely unloaded until the built-in browser is actually used.
+  if (IsCefSubprocess(command_line_arguments)) {
+    int cef_exit_code = initCEFProcesses(instance);
+    if (cef_exit_code >= 0) {
+      return cef_exit_code;
+    }
   }
 
   // Attach to console when present (e.g., 'flutter run') or create a
@@ -124,7 +139,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   while (::GetMessage(&msg, nullptr, 0, 0)) {
     ::TranslateMessage(&msg);
     ::DispatchMessage(&msg);
-    handleWndProcForCEF(msg.hwnd, msg.message, msg.wParam, msg.lParam);
+    if (window.IsCefPluginRegistered()) {
+      handleWndProcForCEF(msg.hwnd, msg.message, msg.wParam, msg.lParam);
+    }
   }
 
   ::CoUninitialize();

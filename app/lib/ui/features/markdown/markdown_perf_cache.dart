@@ -1,5 +1,6 @@
 import 'dart:collection';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -15,19 +16,32 @@ import '../../../session/goal_format.dart';
 /// scrolling back over historical messages never repeats expensive CPU or I/O
 /// work while keeping heap usage strictly bounded.
 final class LruCache<K extends Object, V extends Object> {
-  LruCache({required this.maxEntries}) : assert(maxEntries > 0);
+  LruCache({
+    required this.maxEntries,
+    this.maxTotalWeight,
+    this.weightOf,
+  }) : assert(maxEntries > 0),
+       assert(maxTotalWeight == null || maxTotalWeight > 0),
+       assert(maxTotalWeight == null || weightOf != null);
 
   final int maxEntries;
+  final int? maxTotalWeight;
+  final int Function(V value)? weightOf;
   final LinkedHashMap<K, V> _map = LinkedHashMap<K, V>();
 
   int _hits = 0;
   int _misses = 0;
   int _evictions = 0;
+  int _totalWeight = 0;
 
   int get length => _map.length;
   int get hits => _hits;
   int get misses => _misses;
   int get evictions => _evictions;
+  int get totalWeight => _totalWeight;
+
+  /// Looks up [key] without mutating hit/miss stats or LRU order.
+  V? peek(K key) => _map[key];
 
   /// Looks up [key] and promotes it to the most-recently-used tail on hit.
   V? get(K key) {
@@ -41,18 +55,34 @@ final class LruCache<K extends Object, V extends Object> {
     return existing;
   }
 
-  /// Inserts or promotes [key] -> [value], evicting the oldest entry if needed.
+  /// Inserts or promotes [key] -> [value], evicting the oldest entries if
+  /// either [maxEntries] or [maxTotalWeight] is exceeded.
   void put(K key, V value) {
-    _map.remove(key);
+    final wf = weightOf;
+    final removed = _map.remove(key);
+    if (removed != null && wf != null) {
+      _totalWeight -= wf(removed);
+    }
     _map[key] = value;
-    while (_map.length > maxEntries) {
-      _map.remove(_map.keys.first);
+    if (wf != null) {
+      _totalWeight += wf(value);
+    }
+    final budget = maxTotalWeight;
+    while (_map.length > maxEntries ||
+        (budget != null && _map.length > 1 && _totalWeight > budget)) {
+      final oldestKey = _map.keys.first;
+      final evicted = _map.remove(oldestKey);
+      if (evicted != null && wf != null) {
+        _totalWeight -= wf(evicted);
+      }
       _evictions++;
     }
+    if (_totalWeight < 0) _totalWeight = 0;
   }
 
   void clear() {
     _map.clear();
+    _totalWeight = 0;
   }
 
   void resetStats() {
@@ -629,46 +659,74 @@ abstract final class MarkdownPreprocessing {
 /// so intermediate tokens never evict settled transcript entries.
 final class MarkdownDocumentCache {
   MarkdownDocumentCache({
-    int maxEntries = 512,
+    int maxEntries = 192,
     this.maxSourceChars = 262144,
+    int maxTotalSourceChars = 4 * 1024 * 1024,
   }) : _cache = LruCache<String, CachedMarkdownDocument>(
          maxEntries: maxEntries,
+         maxTotalWeight: maxTotalSourceChars,
+         weightOf: (doc) => doc.sanitized.isNotEmpty ? doc.sanitized.length : 1,
        );
 
   static final MarkdownDocumentCache shared = MarkdownDocumentCache();
 
   final LruCache<String, CachedMarkdownDocument> _cache;
   final int maxSourceChars;
+  final Map<String, Future<CachedMarkdownDocument>> _inFlightPrewarms =
+      <String, Future<CachedMarkdownDocument>>{};
 
   int get length => _cache.length;
   int get hits => _cache.hits;
   int get misses => _cache.misses;
   int get evictions => _cache.evictions;
+  int get totalSourceChars => _cache.totalWeight;
 
-  void clear() => _cache.clear();
+  void clear() {
+    _cache.clear();
+    _inFlightPrewarms.clear();
+  }
+
   void resetStats() => _cache.resetStats();
 
-  CachedMarkdownDocument getOrParse(
-    String rawMarkdown, {
-    bool cacheable = true,
-  }) {
-    final canCache = cacheable && rawMarkdown.length <= maxSourceChars;
-    if (canCache) {
-      final hit = _cache.get(rawMarkdown);
-      if (hit != null) return hit;
-    }
+  /// Returns the cached document if already parsed, without triggering a parse.
+  CachedMarkdownDocument? peek(String rawMarkdown) => _cache.peek(rawMarkdown);
 
+  /// Parses [rawMarkdown] off the UI thread via [Isolate.run] and populates
+  /// this cache so the subsequent widget build hits the cache in microseconds.
+  Future<CachedMarkdownDocument> prewarmAsync(String rawMarkdown) {
+    final existing = _cache.peek(rawMarkdown);
+    if (existing != null) {
+      return Future<CachedMarkdownDocument>.value(existing);
+    }
+    final inFlight = _inFlightPrewarms[rawMarkdown];
+    if (inFlight != null) return inFlight;
+
+    final canCache = rawMarkdown.length <= maxSourceChars;
+    final future = Isolate.run(() => parseDocument(rawMarkdown)).then((doc) {
+      _inFlightPrewarms.remove(rawMarkdown);
+      if (canCache) {
+        _cache.put(rawMarkdown, doc);
+      }
+      return doc;
+    }, onError: (Object err, StackTrace st) {
+      _inFlightPrewarms.remove(rawMarkdown);
+      Error.throwWithStackTrace(err, st);
+    });
+    _inFlightPrewarms[rawMarkdown] = future;
+    return future;
+  }
+
+  /// Pure isolate-safe Markdown + HTML + SVG + LaTeX AST parser.
+  static CachedMarkdownDocument parseDocument(String rawMarkdown) {
     final sanitized = GoalPromptFormat.stripHtmlComments(
       rawMarkdown,
       hideTrailingPartialGoalMarker: false,
     );
     if (sanitized.trim().isEmpty) {
-      final emptyDoc = CachedMarkdownDocument(
+      return CachedMarkdownDocument(
         sanitized: sanitized,
         segments: const <CachedMarkdownSegment>[],
       );
-      if (canCache) _cache.put(rawMarkdown, emptyDoc);
-      return emptyDoc;
     }
 
     final rawSegments = MarkdownPreprocessing.splitRawHtmlSegments(sanitized);
@@ -723,10 +781,23 @@ final class MarkdownDocumentCache {
       }
     }
 
-    final doc = CachedMarkdownDocument(
+    return CachedMarkdownDocument(
       sanitized: sanitized,
       segments: List<CachedMarkdownSegment>.unmodifiable(parsedSegments),
     );
+  }
+
+  CachedMarkdownDocument getOrParse(
+    String rawMarkdown, {
+    bool cacheable = true,
+  }) {
+    final canCache = cacheable && rawMarkdown.length <= maxSourceChars;
+    if (canCache) {
+      final hit = _cache.get(rawMarkdown);
+      if (hit != null) return hit;
+    }
+
+    final doc = parseDocument(rawMarkdown);
     if (canCache) _cache.put(rawMarkdown, doc);
     return doc;
   }
@@ -759,11 +830,14 @@ typedef _ThemeMapKey = (
 /// blocks in `ListView.builder`.
 final class CodeHighlightSpanCache {
   CodeHighlightSpanCache({
-    int maxEntries = 256,
+    int maxEntries = 128,
     this.maxCodeChars = 65536,
+    int maxTotalCodeChars = 2 * 1024 * 1024,
     int maxThemeEntries = 16,
-  }) : _spanCache = LruCache<_HighlightSpanKey, TextSpan>(
+  }) : _spanCache = LruCache<_HighlightSpanKey, ({TextSpan span, int chars})>(
          maxEntries: maxEntries,
+         maxTotalWeight: maxTotalCodeChars,
+         weightOf: (entry) => entry.chars > 0 ? entry.chars : 1,
        ),
        _themeCache = LruCache<_ThemeMapKey, Map<String, TextStyle>>(
          maxEntries: maxThemeEntries,
@@ -771,7 +845,7 @@ final class CodeHighlightSpanCache {
 
   static final CodeHighlightSpanCache shared = CodeHighlightSpanCache();
 
-  final LruCache<_HighlightSpanKey, TextSpan> _spanCache;
+  final LruCache<_HighlightSpanKey, ({TextSpan span, int chars})> _spanCache;
   final LruCache<_ThemeMapKey, Map<String, TextStyle>> _themeCache;
   final int maxCodeChars;
 
@@ -779,6 +853,7 @@ final class CodeHighlightSpanCache {
   int get hits => _spanCache.hits;
   int get misses => _spanCache.misses;
   int get evictions => _spanCache.evictions;
+  int get totalCodeChars => _spanCache.totalWeight;
 
   void clear() {
     _spanCache.clear();
@@ -843,9 +918,9 @@ final class CodeHighlightSpanCache {
       height,
     );
     final hit = _spanCache.get(key);
-    if (hit != null) return hit;
+    if (hit != null) return hit.span;
     final computed = compute();
-    _spanCache.put(key, computed);
+    _spanCache.put(key, (span: computed, chars: code.length));
     return computed;
   }
 }

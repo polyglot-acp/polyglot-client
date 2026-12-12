@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../infra/process_runner.dart';
+import '../services/acpd_ffi_service.dart';
 import 'agent_profile.dart';
 
 /// Authentication readiness of a locally detected agent.
@@ -71,10 +72,20 @@ final class AgentDetector {
         ? override
         : profile.command;
 
-    final resolvedPath = await _processRunner.findExecutable(
-      commandToFind,
-      extraSearchPaths: profile.fallbackSearchPaths,
-    );
+    final ffiRuntime = _processRunner is IoProcessRunner
+        ? AcpdFfiService.trySharedRuntime()
+        : null;
+    final resolvedPath =
+        (ffiRuntime != null && !ffiRuntime.isDisposed
+            ? ffiRuntime.resolveExecutable(
+                commandToFind,
+                fallbackSearchPaths: profile.fallbackSearchPaths,
+              )
+            : null) ??
+        await _processRunner.findExecutable(
+          commandToFind,
+          extraSearchPaths: profile.fallbackSearchPaths,
+        );
 
     if (resolvedPath == null) {
       return AgentDetectionResult(

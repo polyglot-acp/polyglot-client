@@ -1,11 +1,12 @@
 #include "flutter_window.h"
 
+#include <desktop_webview_window/desktop_webview_window_plugin.h>
+#include <file_selector_windows/file_selector_windows.h>
 #include <flutter/standard_method_codec.h>
+#include <webview_cef/webview_cef_plugin_c_api.h>
 
 #include <cstdint>
 #include <optional>
-
-#include "flutter/generated_plugin_registrant.h"
 
 namespace {
 
@@ -96,7 +97,15 @@ bool FlutterWindow::OnCreate() {
   if (!flutter_controller_->engine() || !flutter_controller_->view()) {
     return false;
   }
-  RegisterPlugins(flutter_controller_->engine());
+  // Register lightweight native plugins eagerly; defer `webview_cef` until
+  // `polyglot/cef_host -> ensureRegistered` is called so `libcef.dll` (~260 MB)
+  // and its DXGI VSync thread stay completely unloaded when the built-in
+  // browser is unused.
+  auto* registry = flutter_controller_->engine();
+  DesktopWebviewWindowPluginRegisterWithRegistrar(
+      registry->GetRegistrarForPlugin("DesktopWebviewWindowPlugin"));
+  FileSelectorWindowsRegisterWithRegistrar(
+      registry->GetRegistrarForPlugin("FileSelectorWindows"));
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
   RegisterHostChannel();
 
@@ -181,6 +190,36 @@ void FlutterWindow::RegisterHostChannel() {
         }
         result->NotImplemented();
       });
+
+  cef_host_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "polyglot/cef_host",
+          &flutter::StandardMethodCodec::GetInstance());
+  cef_host_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() == "ensureRegistered") {
+          result->Success(flutter::EncodableValue(EnsureCefPluginRegistered()));
+          return;
+        }
+        result->NotImplemented();
+      });
+}
+
+bool FlutterWindow::EnsureCefPluginRegistered() {
+  if (cef_plugin_registered_) {
+    return true;
+  }
+  if (!flutter_controller_ || !flutter_controller_->engine()) {
+    return false;
+  }
+  initCEFProcesses(::GetModuleHandleW(nullptr));
+  WebviewCefPluginCApiRegisterWithRegistrar(
+      flutter_controller_->engine()->GetRegistrarForPlugin(
+          "WebviewCefPluginCApi"));
+  cef_plugin_registered_ = true;
+  return true;
 }
 
 void FlutterWindow::ShowCuOverlay(uint32_t argb) {
@@ -243,6 +282,10 @@ void FlutterWindow::DestroyCuOverlay() {
 
 void FlutterWindow::OnDestroy() {
   DestroyCuOverlay();
+  if (cef_host_channel_) {
+    cef_host_channel_->SetMethodCallHandler(nullptr);
+    cef_host_channel_.reset();
+  }
   if (cu_overlay_channel_) {
     cu_overlay_channel_->SetMethodCallHandler(nullptr);
     cu_overlay_channel_.reset();

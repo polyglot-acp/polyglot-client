@@ -1,7 +1,7 @@
-/// Pure-Dart Agent Client Protocol (ACP) transport and typed message models.
+/// Agent Client Protocol (ACP) typed message models and Rust `acpd-ffi` Surface 2 bindings.
 library;
 
-export 'src/acp_client.dart';
-export 'src/json_rpc.dart';
+export 'src/acpd_ffi_bindings.dart';
+export 'src/acpd_ffi_runtime.dart';
 export 'src/protocol_types.dart';
 export 'src/session_updates.dart';

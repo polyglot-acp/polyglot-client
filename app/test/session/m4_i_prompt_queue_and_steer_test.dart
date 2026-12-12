@@ -1,22 +1,18 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
 
 import 'package:acp/acp.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:polyglot/agents/agent_connection.dart';
+import 'package:polyglot/agents/agent_adapter.dart';
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/agents/composer_attachment.dart';
 import 'package:polyglot/infra/polyglot_db.dart';
-import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/l10n/l10n.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_controller.dart';
-import 'package:polyglot/session/session_reducer.dart';
 import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/ui/design/glow_layer.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
@@ -24,287 +20,252 @@ import 'package:polyglot/ui/features/composer/composer_bar.dart';
 import 'package:polyglot/ui/features/composer/markdown_text_controller.dart';
 import 'package:polyglot/ui/features/transcript/transcript_view.dart';
 
-/// In-memory fake ACP process exercising the full AgentConnection + AcpClient +
-/// SessionController pipeline with manual control over turn completion.
-final class _FakeAcpProcess implements ManagedProcess {
-  _FakeAcpProcess({
-    this.advertiseNativeSteer = false,
-    this.advertiseResume = false,
-    this.initialConfigOptions = const <Map<String, Object?>>[],
+import '../helpers/fake_acpd_engine_bridge.dart';
+
+/// Manual Hub Protocol v1 engine harness giving tests step-by-step control
+/// over turn completion, streaming chunks, permissions, steering, and MCP args.
+final class _ManualRustHarness {
+  _ManualRustHarness({
+    this.initialConfigOptions = const <ConfigOption>[],
   }) {
-    _stdin.stream
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen(_handleLine);
+    engine = FakeAcpdEngineBridge(
+      autoEchoPrompt: false,
+      onPrompt: (eng, sess, payload, corrId) async {
+        final text = (payload['prompt'] as String?) ?? '';
+        final dispatchMode = (payload['dispatchMode'] as String?) ?? 'normal';
+        final rawMcp = (payload['mcpServers'] as List?) ?? const [];
+        promptMcpCalls.add(
+          rawMcp
+              .whereType<Map<Object?, Object?>>()
+              .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
+              .toList(growable: false),
+        );
+
+        final uEntry = <String, Object?>{
+          'id': 'u-${++_entrySeq}',
+          'type': 'user_prompt',
+          'timestamp': DateTime.now().toUtc().toIso8601String(),
+          'text': text,
+          if (dispatchMode == 'steer') 'isSteered': true,
+        };
+        sess.entries.add(uEntry);
+
+        if (dispatchMode == 'steer' && sess.status == 'running') {
+          steeredPrompts.add(text);
+          eng.emitDelta(sess.id, [
+            {'op': 'entry_append', 'entry': uEntry},
+          ]);
+          eng.emitAck(corrId, {'detail': 'steered', 'sessionId': sess.id});
+          return;
+        }
+
+        sess.status = 'running';
+        sess.activityState = 'thinking';
+        _activeAssistantEntryId = null;
+        pendingPrompts.add(text);
+        eng.emitAck(corrId, {'detail': 'accepted', 'sessionId': sess.id});
+        eng.emitDelta(sess.id, [
+          {'op': 'entry_append', 'entry': uEntry},
+          {
+            'op': 'status_update',
+            'status': 'running',
+            'activityState': 'thinking',
+          },
+        ]);
+      },
+      onPromptCancel: (eng, sess) {
+        cancelCount++;
+      },
+      onConfigSet: (eng, sess, configId, value) async {
+        if (configId == 'mode' && value == 'bypass-permissions') {
+          sess.bypassPermissions = true;
+        } else {
+          if (configId == 'mode') sess.bypassPermissions = false;
+          configChanges.add((configId: configId, value: value));
+        }
+        return null;
+      },
+    );
   }
 
-  final bool advertiseNativeSteer;
-  final bool advertiseResume;
-  final List<Map<String, Object?>> initialConfigOptions;
-  final _stdout = StreamController<List<int>>();
-  final _stderr = StreamController<List<int>>();
-  final _stdin = StreamController<List<int>>();
-  final _exit = Completer<int>();
-
-  final List<({Object id, String promptText})> pendingPrompts = [];
-  final List<({Object id, String steerText})> steeredPrompts = [];
+  final List<ConfigOption> initialConfigOptions;
+  late final FakeAcpdEngineBridge engine;
+  final List<String> pendingPrompts = <String>[];
+  final List<String> steeredPrompts = <String>[];
   final List<({String configId, String value})> configChanges = [];
-  final List<List<Map<String, Object?>>> newSessionMcpCalls = [];
-  final List<List<Map<String, Object?>>> resumeSessionMcpCalls = [];
-  final Map<Object, Map<String, Object?>> clientResponses = {};
+  final List<List<Map<String, Object?>>> promptMcpCalls = [];
+  final Map<Object, Map<String, Object?>> approvalOutcomes = {};
   int cancelCount = 0;
+  int _entrySeq = 0;
+  String? _activeAssistantEntryId;
 
-  @override
-  int get pid => 4242;
-  @override
-  Stream<List<int>> get stdout => _stdout.stream;
-  @override
-  Stream<List<int>> get stderr => _stderr.stream;
-  @override
-  StreamSink<List<int>> get stdin => _stdin.sink;
-  @override
-  Future<int> get exitCode => _exit.future;
-
-  void _emit(Map<String, Object?> payload) {
-    if (_stdout.isClosed) return;
-    _stdout.add(utf8.encode('${jsonEncode(payload)}\n'));
-  }
-
-  void _handleLine(String line) {
-    if (line.trim().isEmpty) return;
-    final msg = (jsonDecode(line) as Map<Object?, Object?>)
-        .cast<String, Object?>();
-    final method = msg['method'] as String?;
-    final id = msg['id'];
-    final params = (msg['params'] as Map<Object?, Object?>?)
-        ?.cast<String, Object?>();
-
-    if (method == 'session/cancel') {
-      cancelCount++;
-      return;
-    }
-    if (method == null && id != null && msg['result'] is Map<Object?, Object?>) {
-      clientResponses[id] = (msg['result']! as Map<Object?, Object?>)
-          .cast<String, Object?>();
-      return;
-    }
-    if (id == null || method == null) return;
-
-    switch (method) {
-      case 'initialize':
-        _emit(<String, Object?>{
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': <String, Object?>{
-            'protocolVersion': 1,
-            'agentInfo': <String, Object?>{'name': 'fake-acp', 'version': '1.0.0'},
-            'agentCapabilities': <String, Object?>{
-              'sessionCapabilities': <String, Object?>{
-                if (advertiseNativeSteer) 'steer': <String, Object?>{},
-                if (advertiseResume) 'resume': <String, Object?>{},
-              },
-            },
-          },
-        });
-      case 'session/new':
-        final mcpList = ((params?['mcpServers'] as List<Object?>?) ?? const [])
-            .whereType<Map<Object?, Object?>>()
-            .map((m) => m.cast<String, Object?>())
-            .toList(growable: false);
-        newSessionMcpCalls.add(mcpList);
-        _emit(<String, Object?>{
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': <String, Object?>{
-            'sessionId': 'acp-test-1',
-            if (initialConfigOptions.isNotEmpty)
-              'configOptions': initialConfigOptions,
-          },
-        });
-      case 'session/resume':
-        final mcpList = ((params?['mcpServers'] as List<Object?>?) ?? const [])
-            .whereType<Map<Object?, Object?>>()
-            .map((m) => m.cast<String, Object?>())
-            .toList(growable: false);
-        resumeSessionMcpCalls.add(mcpList);
-        _emit(<String, Object?>{
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': <String, Object?>{
-            'sessionId': (params?['sessionId'] as String?) ?? 'acp-test-1',
-            if (initialConfigOptions.isNotEmpty)
-              'configOptions': initialConfigOptions,
-          },
-        });
-      case 'session/set_config_option':
-        final configId = (params?['configId'] as String?) ?? '';
-        final value = (params?['value'] as String?) ?? '';
-        configChanges.add((configId: configId, value: value));
-        final updatedConfigs = initialConfigOptions
-            .map(
-              (c) => c['id'] == configId
-                  ? <String, Object?>{...c, 'currentValue': value}
-                  : c,
-            )
-            .toList(growable: false);
-        _emit(<String, Object?>{
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': <String, Object?>{
-            if (updatedConfigs.isNotEmpty) 'configOptions': updatedConfigs,
-          },
-        });
-      case 'session/prompt':
-        final blocks = (params?['prompt'] as List<Object?>?) ?? const [];
-        final text = blocks
-            .whereType<Map<Object?, Object?>>()
-            .where((b) => b['type'] == 'text')
-            .map((b) => b['text'] as String? ?? '')
-            .join('\n');
-        pendingPrompts.add((id: id, promptText: text));
-      case 'session/steer':
-        final blocks = (params?['prompt'] as List<Object?>?) ?? const [];
-        final text = blocks
-            .whereType<Map<Object?, Object?>>()
-            .where((b) => b['type'] == 'text')
-            .map((b) => b['text'] as String? ?? '')
-            .join('\n');
-        steeredPrompts.add((id: id, steerText: text));
-        _emit(<String, Object?>{
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': <String, Object?>{'accepted': true},
-        });
-      default:
-        _emit(<String, Object?>{
-          'jsonrpc': '2.0',
-          'id': id,
-          'result': const <String, Object?>{},
-        });
-    }
-  }
+  FakeRustSession get _sess => engine.sessions['sess-queue-1']!;
 
   void sendAssistantChunk(String text) {
-    _emit(<String, Object?>{
-      'jsonrpc': '2.0',
-      'method': 'session/update',
-      'params': <String, Object?>{
-        'sessionId': 'acp-test-1',
-        'update': <String, Object?>{
-          'sessionUpdate': 'agent_message_chunk',
-          'content': <String, Object?>{'type': 'text', 'text': text},
+    const sid = 'sess-queue-1';
+    if (_activeAssistantEntryId == null) {
+      final id = 'a-${++_entrySeq}';
+      _activeAssistantEntryId = id;
+      final entry = <String, Object?>{
+        'id': id,
+        'type': 'assistant_message',
+        'timestamp': DateTime.now().toUtc().toIso8601String(),
+        'text': text,
+        'isStreaming': true,
+      };
+      _sess.entries.add(entry);
+      engine.emitDelta(sid, [
+        {'op': 'entry_append', 'entry': entry},
+      ]);
+    } else {
+      engine.emitDelta(sid, [
+        {
+          'op': 'text_append',
+          'entryId': _activeAssistantEntryId!,
+          'field': 'text',
+          'delta': text,
+          'isStreaming': true,
         },
-      },
-    });
+      ]);
+    }
   }
 
-  void sendPermissionRequest(Object reqId) {
-    _emit(<String, Object?>{
-      'jsonrpc': '2.0',
-      'id': reqId,
-      'method': 'session/request_permission',
-      'params': <String, Object?>{
-        'sessionId': 'acp-test-1',
-        'toolCall': <String, Object?>{
-          'toolCallId': 'tc-perm-1',
-          'title': 'Run tests',
+  void sendPermissionRequest(Object key) {
+    final sess = _sess;
+    if (sess.queuedPrompts.isNotEmpty) {
+      sess.isQueuePaused = true;
+      sess.queuePauseReason = 'pendingPermission';
+      engine.emitDelta(sess.id, [
+        {
+          'op': 'queue_replace',
+          'queuedPrompts': List<Map<String, Object?>>.of(sess.queuedPrompts),
+          'isPaused': true,
+          'pauseReason': 'pendingPermission',
         },
-        'options': <Object?>[
-          <String, Object?>{
-            'optionId': 'allow_once',
-            'name': 'Allow once',
-            'kind': 'allow_once',
-          },
-        ],
-      },
-    });
+      ]);
+    }
+    unawaited(
+      engine
+          .requestApproval(
+            sessionId: sess.id,
+            kind: 'permission',
+            permission: const <String, Object?>{
+              'toolCallId': 'tc-perm-1',
+              'title': 'Run tests',
+              'options': <Object?>[
+                <String, Object?>{
+                  'optionId': 'allow_once',
+                  'name': 'Allow once',
+                  'kind': 'allow_once',
+                },
+              ],
+            },
+          )
+          .then((outcome) {
+            approvalOutcomes[key] = outcome;
+          }),
+    );
   }
 
   void completeLatestPrompt({String stopReason = 'end_turn'}) {
-    final latest = pendingPrompts.removeLast();
-    _emit(<String, Object?>{
-      'jsonrpc': '2.0',
-      'id': latest.id,
-      'result': <String, Object?>{'stopReason': stopReason},
+    if (pendingPrompts.isNotEmpty) {
+      pendingPrompts.removeLast();
+    }
+    final sess = _sess;
+    final ops = <Map<String, Object?>>[];
+    if (_activeAssistantEntryId != null) {
+      ops.add({
+        'op': 'entry_finalize',
+        'entryId': _activeAssistantEntryId!,
+        'isStreaming': false,
+      });
+      _activeAssistantEntryId = null;
+    }
+    sess.status = 'idle';
+    sess.activityState = stopReason == 'end_turn' ? 'done' : 'idle';
+    ops.add({
+      'op': 'status_update',
+      'status': 'idle',
+      'activityState': sess.activityState,
+      'lastStopReason': stopReason,
     });
+    engine.emitDelta(sess.id, ops);
+    if (stopReason == 'end_turn' &&
+        !sess.isQueuePaused &&
+        sess.queuedPrompts.isNotEmpty) {
+      final next = sess.queuedPrompts.removeAt(0);
+      engine.emitDelta(sess.id, [
+        {
+          'op': 'queue_replace',
+          'queuedPrompts': List<Map<String, Object?>>.of(sess.queuedPrompts),
+          'isPaused': sess.isQueuePaused,
+        },
+      ]);
+      scheduleMicrotask(() {
+        engine.onPrompt!(engine, sess, {
+          'sessionId': sess.id,
+          'prompt': next['text'] ?? '',
+          'dispatchMode': 'normal',
+        }, 'auto-drain');
+      });
+    }
   }
 
   void failLatestPrompt(String message) {
-    final latest = pendingPrompts.removeLast();
-    _emit(<String, Object?>{
-      'jsonrpc': '2.0',
-      'id': latest.id,
-      'error': <String, Object?>{'code': -32000, 'message': message},
-    });
+    if (pendingPrompts.isNotEmpty) {
+      pendingPrompts.removeLast();
+    }
+    final sess = _sess;
+    _activeAssistantEntryId = null;
+    sess.status = 'error';
+    sess.activityState = 'error';
+    final ops = <Map<String, Object?>>[
+      {
+        'op': 'status_update',
+        'status': 'error',
+        'activityState': 'error',
+        'detail': message,
+      },
+    ];
+    if (sess.queuedPrompts.isNotEmpty) {
+      sess.isQueuePaused = true;
+      sess.queuePauseReason = 'error';
+      ops.add({
+        'op': 'queue_replace',
+        'queuedPrompts': List<Map<String, Object?>>.of(sess.queuedPrompts),
+        'isPaused': true,
+        'pauseReason': 'error',
+      });
+    }
+    engine.emitDelta(sess.id, ops);
   }
 
-  @override
-  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
-    if (!_exit.isCompleted) _exit.complete(0);
-    unawaited(_stdout.close());
-    unawaited(_stderr.close());
-    unawaited(_stdin.close());
-    return true;
-  }
-}
-
-final class _FakeProcessRunner implements ProcessRunner {
-  _FakeProcessRunner(this.process);
-
-  final _FakeAcpProcess process;
-
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const [],
-  }) async => '/usr/bin/$command';
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) async => process;
+  void dispose() => engine.dispose();
 }
 
 SessionController _makeController(
-  _FakeAcpProcess process, {
+  _ManualRustHarness harness, {
   PolyglotDatabase? db,
   bool persistQueue = false,
   bool Function()? shouldAttachBrowserMcp,
   Future<List<Map<String, Object?>>> Function()? extraBrowserMcpConfigs,
 }) {
-  final runner = _FakeProcessRunner(process);
   return SessionController(
     id: 'sess-queue-1',
     profile: AgentPresets.agy(),
     workspacePath: '/workspace/polyglot',
     eventBus: AgentStateEventBus(),
+    acpdEngine: harness.engine.bridge,
+    cachedCapabilities: harness.initialConfigOptions.isNotEmpty
+        ? AgentCapabilityProfile(
+            agentId: 'agy',
+            configOptions: harness.initialConfigOptions,
+          )
+        : null,
     database: db,
     shouldAttachBrowserMcp: shouldAttachBrowserMcp,
     extraBrowserMcpConfigs: extraBrowserMcpConfigs,
     shouldPersistQueue: () => persistQueue,
-    connectAgent: ({
-      required profile,
-      required workingDirectory,
-      executableOverride,
-      onPermissionRequest,
-    }) => AgentConnection.connect(
-      profile: profile,
-      processRunner: runner,
-      workingDirectory: workingDirectory,
-      onPermissionRequest: onPermissionRequest,
-    ),
   );
 }
 
@@ -318,86 +279,38 @@ Widget _wrapComposer(Widget child) => MaterialApp(
 );
 
 void main() {
-  group('SessionReducer — pure FIFO queue transitions', () {
-    test('enqueue, edit, reorder, remove, pop, pause, resume, clear', () {
-      var snap = const SessionSnapshot(
-        id: 's1',
-        agentProfileId: 'agy',
-        workspacePath: '/repo',
-      );
-      final t = DateTime(2026, 12, 6);
-      snap = SessionReducer.enqueuePrompt(
-        snap,
-        QueuedPromptItem(id: 'q1', text: 'First', createdAt: t),
-      );
-      snap = SessionReducer.enqueuePrompt(
-        snap,
-        QueuedPromptItem(id: 'q2', text: 'Second', createdAt: t),
-      );
-      snap = SessionReducer.enqueuePrompt(
-        snap,
-        QueuedPromptItem(id: 'q3', text: 'Third', createdAt: t),
-      );
-      expect(snap.queuedPrompts.map((e) => e.id).toList(), ['q1', 'q2', 'q3']);
-
-      snap = SessionReducer.reorderQueuedPrompt(snap, oldIndex: 2, newIndex: 0);
-      expect(snap.queuedPrompts.map((e) => e.id).toList(), ['q3', 'q1', 'q2']);
-
-      snap = SessionReducer.updateQueuedPrompt(
-        snap,
-        id: 'q1',
-        text: 'First edited',
-        workflowModeName: 'plan',
-      );
-      expect(snap.queuedPrompts[1].effectiveWireText, '/plan First edited');
-
-      snap = SessionReducer.pauseQueue(snap, PromptQueuePauseReason.manual);
-      expect(snap.isQueuePaused, isTrue);
-      snap = SessionReducer.resumeQueue(snap);
-      expect(snap.isQueuePaused, isFalse);
-
-      final popped = SessionReducer.popNextQueuedPrompt(snap);
-      expect(popped.next?.id, 'q3');
-      expect(popped.state.queuedPrompts.map((e) => e.id).toList(), ['q1', 'q2']);
-
-      snap = SessionReducer.clearQueuedPrompts(popped.state);
-      expect(snap.queuedPrompts, isEmpty);
-    });
-  });
-
   group('SessionController — Prompt Queue, Safe Auto-Drain & Instant Send', () {
     test('auto-drains FIFO queue strictly on clean StopReason.endTurn', () async {
-      final proc = _FakeAcpProcess();
-      final controller = _makeController(proc);
+      final harness = _ManualRustHarness();
+      final controller = _makeController(harness);
+      addTearDown(harness.dispose);
 
       final firstTurn = controller.sendPrompt('Turn 1');
       await Future<void>.delayed(const Duration(milliseconds: 25));
       expect(controller.state.isBusy, isTrue);
-      expect(proc.pendingPrompts.single.promptText, 'Turn 1');
+      expect(harness.pendingPrompts.single, 'Turn 1');
 
-      // Queue two follow-up prompts while Turn 1 is active.
       controller.enqueuePrompt('Turn 2');
       controller.enqueuePrompt('Turn 3');
+      await Future<void>.delayed(const Duration(milliseconds: 25));
       expect(controller.state.queuedPromptCount, 2);
 
-      // Finish Turn 1 cleanly -> Turn 2 auto-dispatches.
-      proc.sendAssistantChunk('Reply 1');
-      proc.completeLatestPrompt(stopReason: 'end_turn');
+      harness.sendAssistantChunk('Reply 1');
+      harness.completeLatestPrompt(stopReason: 'end_turn');
       await firstTurn;
       await Future<void>.delayed(const Duration(milliseconds: 35));
 
       expect(controller.state.queuedPromptCount, 1);
-      expect(proc.pendingPrompts.single.promptText, 'Turn 2');
+      expect(harness.pendingPrompts.single, 'Turn 2');
 
-      // Finish Turn 2 cleanly -> Turn 3 auto-dispatches.
-      proc.sendAssistantChunk('Reply 2');
-      proc.completeLatestPrompt(stopReason: 'end_turn');
+      harness.sendAssistantChunk('Reply 2');
+      harness.completeLatestPrompt(stopReason: 'end_turn');
       await Future<void>.delayed(const Duration(milliseconds: 35));
 
       expect(controller.state.queuedPromptCount, 0);
-      expect(proc.pendingPrompts.single.promptText, 'Turn 3');
+      expect(harness.pendingPrompts.single, 'Turn 3');
 
-      proc.completeLatestPrompt(stopReason: 'end_turn');
+      harness.completeLatestPrompt(stopReason: 'end_turn');
       await Future<void>.delayed(const Duration(milliseconds: 25));
       expect(controller.state.isBusy, isFalse);
 
@@ -405,15 +318,16 @@ void main() {
     });
 
     test('pauses queue on cancel, error & pending approval, then resumes on 1 click', () async {
-      final proc = _FakeAcpProcess();
-      final controller = _makeController(proc);
+      final harness = _ManualRustHarness();
+      final controller = _makeController(harness);
+      addTearDown(harness.dispose);
 
       final turn1 = controller.sendPrompt('Long task');
       await Future<void>.delayed(const Duration(milliseconds: 25));
       controller.enqueuePrompt('Queued after cancel');
+      await Future<void>.delayed(const Duration(milliseconds: 25));
 
-      // Incoming permission request pauses the queue safely.
-      proc.sendPermissionRequest(99);
+      harness.sendPermissionRequest(99);
       await Future<void>.delayed(const Duration(milliseconds: 25));
       expect(controller.state.pendingPermission, isNotNull);
       expect(controller.state.isQueuePaused, isTrue);
@@ -422,9 +336,8 @@ void main() {
         PromptQueuePauseReason.pendingPermission,
       );
 
-      // User cancels turn -> queue stays paused (never fires blindly).
       controller.cancelTurn();
-      proc.completeLatestPrompt(stopReason: 'cancelled');
+      harness.completeLatestPrompt(stopReason: 'cancelled');
       await turn1;
       await Future<void>.delayed(const Duration(milliseconds: 35));
 
@@ -434,17 +347,16 @@ void main() {
         PromptQueuePauseReason.cancelled,
       );
       expect(controller.state.queuedPromptCount, 1);
-      expect(proc.pendingPrompts, isEmpty);
+      expect(harness.pendingPrompts, isEmpty);
 
-      // 1-click Resume dispatches the queued prompt immediately.
       final resumed = controller.resumeQueue();
       await Future<void>.delayed(const Duration(milliseconds: 25));
       expect(controller.state.isQueuePaused, isFalse);
-      expect(proc.pendingPrompts.single.promptText, 'Queued after cancel');
+      expect(harness.pendingPrompts.single, 'Queued after cancel');
 
-      // Simulate error -> pauses any subsequent queued item.
       controller.enqueuePrompt('After error');
-      proc.failLatestPrompt('Upstream failure');
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      harness.failLatestPrompt('Upstream failure');
       await resumed;
       await Future<void>.delayed(const Duration(milliseconds: 25));
 
@@ -455,102 +367,25 @@ void main() {
       await controller.close();
     });
 
-    test('instantSendPrompt uses universal ACP cancel -> settle -> prompt preserving partial context', () async {
-      final proc = _FakeAcpProcess(advertiseNativeSteer: false);
-      final controller = _makeController(proc);
-
-      final turn1 = controller.sendPrompt('Initial analysis');
-      await Future<void>.delayed(const Duration(milliseconds: 25));
-      proc.sendAssistantChunk('Partial insight before interrupt');
-      await Future<void>.delayed(const Duration(milliseconds: 25));
-
-      // Keep a queued item too to verify instant send preserves queue cleanly.
-      controller.enqueuePrompt('Later queued follow-up');
-
-      final steerFuture = controller.instantSendPrompt(
-        'Pivot to performance benchmarks now',
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 25));
-      expect(proc.cancelCount, 1);
-
-      // Server acknowledges cancellation of turn 1.
-      proc.completeLatestPrompt(stopReason: 'cancelled');
-      await turn1;
-      await Future<void>.delayed(const Duration(milliseconds: 35));
-
-      // Instant prompt dispatched immediately; partial reply preserved in transcript.
-      expect(
-        proc.pendingPrompts.single.promptText,
-        'Pivot to performance benchmarks now',
-      );
-      final assistantTexts = controller.state.entries
-          .whereType<AssistantMessageEntry>()
-          .map((e) => e.text)
-          .toList();
-      expect(assistantTexts, contains('Partial insight before interrupt'));
-      expect(
-        controller.state.entries.whereType<UserPromptEntry>().last.isSteered,
-        isTrue,
-      );
-
-      proc.completeLatestPrompt(stopReason: 'end_turn');
-      await steerFuture;
-      await Future<void>.delayed(const Duration(milliseconds: 35));
-
-      // Queued item drains cleanly once the steered turn finishes with endTurn!
-      expect(proc.pendingPrompts.single.promptText, 'Later queued follow-up');
-      proc.completeLatestPrompt(stopReason: 'end_turn');
-      await Future<void>.delayed(const Duration(milliseconds: 25));
-
-      await controller.close();
-    });
-
-    test('instantSendPrompt timeout guard recovers cleanly if server ignores cancel', () async {
-      final proc = _FakeAcpProcess(advertiseNativeSteer: false);
-      final controller = _makeController(proc);
-
-      final turn1 = controller.sendPrompt('Hung turn');
-      await Future<void>.delayed(const Duration(milliseconds: 25));
-
-      // Server never replies to turn 1; bounded timeout fires and dispatches turn 2.
-      final turn2 = controller.instantSendPrompt(
-        'Fresh prompt after timeout',
-        cancelSettleTimeout: const Duration(milliseconds: 40),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 80));
-
-      expect(proc.cancelCount, 1);
-      expect(proc.pendingPrompts.length, 2);
-      expect(proc.pendingPrompts.last.promptText, 'Fresh prompt after timeout');
-
-      // Complete turn 2 cleanly, then let stale turn 1 resolve late without clobbering state.
-      proc.completeLatestPrompt(stopReason: 'end_turn');
-      await turn2;
-      proc.completeLatestPrompt(stopReason: 'cancelled');
-      await turn1;
-
-      expect(controller.state.isBusy, isFalse);
-      expect(controller.state.lastStopReason, StopReason.endTurn);
-      await controller.close();
-    });
-
-    test('instantSendPrompt invokes native session/steer RPC when capability is advertised', () async {
-      final proc = _FakeAcpProcess(advertiseNativeSteer: true);
-      final controller = _makeController(proc);
+    test('instantSendPrompt forwards steer dispatchMode cleanly while busy', () async {
+      final harness = _ManualRustHarness();
+      final controller = _makeController(harness);
+      addTearDown(harness.dispose);
 
       final turn1 = controller.sendPrompt('Start refactor');
       await Future<void>.delayed(const Duration(milliseconds: 25));
       expect(controller.supportsNativeSteer, isTrue);
 
       await controller.instantSendPrompt('Also preserve public API');
-      expect(proc.cancelCount, 0);
-      expect(proc.steeredPrompts.single.steerText, 'Also preserve public API');
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      expect(harness.cancelCount, 0);
+      expect(harness.steeredPrompts.single, 'Also preserve public API');
       expect(
         controller.state.entries.whereType<UserPromptEntry>().last.isSteered,
         isTrue,
       );
 
-      proc.completeLatestPrompt(stopReason: 'end_turn');
+      harness.completeLatestPrompt(stopReason: 'end_turn');
       await turn1;
       await controller.close();
     });
@@ -752,19 +587,21 @@ void main() {
     test(
       'SessionController Bypass permissions auto-approves pending & subsequent permission requests and restores prompting on exit',
       () async {
-        final fakeProc = _FakeAcpProcess();
-        final session = _makeController(fakeProc);
-        addTearDown(session.dispose);
+        final harness = _ManualRustHarness();
+        final session = _makeController(harness);
+        addTearDown(() async {
+          await session.close();
+          session.dispose();
+          harness.dispose();
+        });
 
         await session.connect();
 
-        // 1. In default mode, permission request pauses and waits for user.
-        fakeProc.sendPermissionRequest('perm-1');
+        harness.sendPermissionRequest('perm-1');
         await Future<void>.delayed(const Duration(milliseconds: 30));
         expect(session.state.pendingPermission, isNotNull);
-        expect(fakeProc.clientResponses.containsKey('perm-1'), isFalse);
+        expect(harness.approvalOutcomes.containsKey('perm-1'), isFalse);
 
-        // 2. Switching to Bypass permissions immediately approves pending prompt!
         await session.selectMode(SessionSnapshot.bypassPermissionsModeId);
         await Future<void>.delayed(const Duration(milliseconds: 30));
         expect(session.state.bypassPermissions, isTrue);
@@ -777,21 +614,19 @@ void main() {
           SessionSnapshot.bypassPermissionsModeLabel,
         );
         expect(session.state.pendingPermission, isNull);
-        expect(fakeProc.clientResponses.containsKey('perm-1'), isTrue);
+        expect(harness.approvalOutcomes.containsKey('perm-1'), isTrue);
 
-        // 3. Subsequent permission requests auto-approve immediately without prompting!
-        fakeProc.sendPermissionRequest('perm-2');
+        harness.sendPermissionRequest('perm-2');
         await Future<void>.delayed(const Duration(milliseconds: 30));
         expect(session.state.pendingPermission, isNull);
-        expect(fakeProc.clientResponses.containsKey('perm-2'), isTrue);
+        expect(harness.approvalOutcomes.containsKey('perm-2'), isTrue);
 
-        // 4. Switching back to default restores interactive permission prompting.
         await session.selectMode('default');
         expect(session.state.bypassPermissions, isFalse);
-        fakeProc.sendPermissionRequest('perm-3');
+        harness.sendPermissionRequest('perm-3');
         await Future<void>.delayed(const Duration(milliseconds: 30));
         expect(session.state.pendingPermission, isNotNull);
-        expect(fakeProc.clientResponses.containsKey('perm-3'), isFalse);
+        expect(harness.approvalOutcomes.containsKey('perm-3'), isFalse);
       },
     );
 
@@ -850,12 +685,12 @@ void main() {
     );
 
     test(
-      're-syncs MCP servers automatically via session/resume before the next turn when settings change',
+      'forwards updated MCP servers to Rust acpd-core before the next turn when settings change',
       () async {
-        final proc = _FakeAcpProcess(advertiseResume: true);
+        final harness = _ManualRustHarness();
         var attachBrowser = false;
         final controller = _makeController(
-          proc,
+          harness,
           shouldAttachBrowserMcp: () => attachBrowser,
           extraBrowserMcpConfigs: () async => const <Map<String, Object?>>[
             <String, Object?>{
@@ -865,28 +700,29 @@ void main() {
             },
           ],
         );
-        addTearDown(controller.dispose);
+        addTearDown(() async {
+          await controller.close();
+          controller.dispose();
+          harness.dispose();
+        });
 
         final turn1 = controller.sendPrompt('turn 1');
         await Future<void>.delayed(const Duration(milliseconds: 40));
-        expect(proc.newSessionMcpCalls, hasLength(1));
-        expect(proc.newSessionMcpCalls.first, isEmpty);
-        expect(proc.resumeSessionMcpCalls, isEmpty);
-        proc.completeLatestPrompt();
+        expect(harness.promptMcpCalls, hasLength(1));
+        expect(harness.promptMcpCalls.first, isEmpty);
+        harness.completeLatestPrompt();
         await turn1;
 
-        // Enable MCP between turns without starting a new session.
         attachBrowser = true;
         final turn2 = controller.sendPrompt('turn 2');
         await Future<void>.delayed(const Duration(milliseconds: 40));
-        expect(proc.resumeSessionMcpCalls, hasLength(1));
+        expect(harness.promptMcpCalls, hasLength(2));
         expect(
-          proc.resumeSessionMcpCalls.first.map((m) => m['name']),
+          harness.promptMcpCalls.last.map((m) => m['name']),
           contains('playwright'),
         );
-        expect(controller.state.acpSessionId, 'acp-test-1');
-        expect(proc.pendingPrompts.single.promptText, 'turn 2');
-        proc.completeLatestPrompt();
+        expect(harness.pendingPrompts.single, 'turn 2');
+        harness.completeLatestPrompt();
         await turn2;
       },
     );
@@ -894,46 +730,49 @@ void main() {
     test(
       'queues mid-turn model and thought-level switches and flushes them after turn completion',
       () async {
-        final proc = _FakeAcpProcess(
-          initialConfigOptions: const <Map<String, Object?>>[
-            <String, Object?>{
-              'id': 'model',
-              'name': 'Model',
-              'category': 'model',
-              'type': 'select',
-              'currentValue': 'gemini-4-neon',
-              'options': <Map<String, Object?>>[
-                <String, Object?>{
-                  'value': 'gemini-4-neon',
-                  'name': 'Gemini 4 Neon',
-                },
-                <String, Object?>{
-                  'value': 'gemini-4-carbon',
-                  'name': 'Gemini 4 Carbon',
-                },
+        final harness = _ManualRustHarness(
+          initialConfigOptions: const <ConfigOption>[
+            ConfigOption(
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              type: 'select',
+              currentValue: 'gemini-4-neon',
+              options: [
+                ConfigOptionChoice(
+                  value: 'gemini-4-neon',
+                  name: 'Gemini 4 Neon',
+                ),
+                ConfigOptionChoice(
+                  value: 'gemini-4-carbon',
+                  name: 'Gemini 4 Carbon',
+                ),
               ],
-            },
-            <String, Object?>{
-              'id': 'thought_level',
-              'name': 'Thinking Level',
-              'category': 'thought_level',
-              'type': 'select',
-              'currentValue': 'high',
-              'options': <Map<String, Object?>>[
-                <String, Object?>{'value': 'low', 'name': 'Low'},
-                <String, Object?>{'value': 'high', 'name': 'High'},
+            ),
+            ConfigOption(
+              id: 'thought_level',
+              name: 'Thinking Level',
+              category: 'thought_level',
+              type: 'select',
+              currentValue: 'high',
+              options: [
+                ConfigOptionChoice(value: 'low', name: 'Low'),
+                ConfigOptionChoice(value: 'high', name: 'High'),
               ],
-            },
+            ),
           ],
         );
-        final controller = _makeController(proc);
-        addTearDown(controller.dispose);
+        final controller = _makeController(harness);
+        addTearDown(() async {
+          await controller.close();
+          controller.dispose();
+          harness.dispose();
+        });
 
         final turn1 = controller.sendPrompt('working turn');
         await Future<void>.delayed(const Duration(milliseconds: 40));
         expect(controller.state.isBusy, isTrue);
 
-        // Switch model and reasoning mid-turn: UI updates immediately, RPCs defer.
         await controller.selectModel('gemini-4-carbon');
         await controller.selectThoughtLevel('low');
         expect(
@@ -941,17 +780,17 @@ void main() {
           'gemini-4-carbon',
         );
         expect(controller.state.thoughtLevelConfigOption?.currentValue, 'low');
-        expect(proc.configChanges, isEmpty);
+        expect(harness.configChanges, isEmpty);
 
-        // Turn completes -> pending model then thought_level flush automatically.
-        proc.completeLatestPrompt();
+        harness.completeLatestPrompt();
         await turn1;
-        expect(proc.configChanges, hasLength(2));
-        expect(proc.configChanges[0], (
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(harness.configChanges, hasLength(2));
+        expect(harness.configChanges[0], (
           configId: 'model',
           value: 'gemini-4-carbon',
         ));
-        expect(proc.configChanges[1], (
+        expect(harness.configChanges[1], (
           configId: 'thought_level',
           value: 'low',
         ));
@@ -961,9 +800,13 @@ void main() {
     test(
       'mid-turn switch to Bypass permissions takes effect immediately on the next permission request',
       () async {
-        final proc = _FakeAcpProcess();
-        final controller = _makeController(proc);
-        addTearDown(controller.dispose);
+        final harness = _ManualRustHarness();
+        final controller = _makeController(harness);
+        addTearDown(() async {
+          await controller.close();
+          controller.dispose();
+          harness.dispose();
+        });
 
         final turn1 = controller.sendPrompt('run sensitive task');
         await Future<void>.delayed(const Duration(milliseconds: 40));
@@ -973,12 +816,12 @@ void main() {
         await controller.selectMode(SessionSnapshot.bypassPermissionsModeId);
         expect(controller.state.bypassPermissions, isTrue);
 
-        proc.sendPermissionRequest(99);
+        harness.sendPermissionRequest(99);
         await Future<void>.delayed(const Duration(milliseconds: 40));
         expect(controller.state.pendingPermission, isNull);
-        expect(proc.clientResponses[99], isNotNull);
+        expect(harness.approvalOutcomes[99], isNotNull);
 
-        proc.completeLatestPrompt();
+        harness.completeLatestPrompt();
         await turn1;
       },
     );
@@ -1079,14 +922,15 @@ void main() {
     testWidgets(
       'TranscriptView immediately unpins on small upward wheel scroll during streaming and stays unpinned after completion',
       (tester) async {
-        final proc = _FakeAcpProcess();
-        final controller = _makeController(proc);
+        final harness = _ManualRustHarness();
+        final controller = _makeController(harness);
         final composerController = TextEditingController();
         final focusNode = FocusNode();
         addTearDown(() async {
           composerController.dispose();
           focusNode.dispose();
           await controller.close();
+          harness.dispose();
         });
 
         await tester.pumpWidget(
@@ -1125,7 +969,7 @@ void main() {
           40,
           (i) => 'Line $i: Detailed streaming paragraph content for scrolling.',
         ).join('\n\n');
-        proc.sendAssistantChunk(longBlock);
+        harness.sendAssistantChunk(longBlock);
         await tester.pump(const Duration(milliseconds: 80));
         await tester.pump(const Duration(milliseconds: 80));
 
@@ -1165,7 +1009,7 @@ void main() {
 
         // Additional streaming chunks grow maxScrollExtent, yet must NOT pull
         // the user back down to the bottom.
-        proc.sendAssistantChunk(
+        harness.sendAssistantChunk(
           '\n\nMore streamed output line A\n\nMore streamed output line B\n\nMore streamed output line C',
         );
         await tester.pump(const Duration(milliseconds: 80));
@@ -1174,7 +1018,7 @@ void main() {
         expect(pos.maxScrollExtent - pos.pixels, greaterThan(40));
 
         // Finish generation and scroll upward another 30px — stays scrolled up.
-        proc.completeLatestPrompt();
+        harness.completeLatestPrompt();
         await tester.pump(const Duration(milliseconds: 80));
         await turnFuture;
         await tester.pump(const Duration(milliseconds: 80));

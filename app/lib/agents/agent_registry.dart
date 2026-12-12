@@ -9,10 +9,11 @@ import '../infra/log_buffer.dart';
 import '../infra/platform_browser.dart';
 import '../infra/polyglot_db.dart';
 import '../infra/process_runner.dart';
+import '../services/acpd_engine_bridge.dart';
 import '../services/app_settings.dart';
 import 'agent_adapter.dart';
-import 'agent_connection.dart';
 import 'agent_detector.dart';
+import 'agent_error.dart';
 import 'agent_profile.dart';
 import 'agent_quota.dart';
 
@@ -37,7 +38,23 @@ final class AgentRegistry extends ChangeNotifier {
   final PolyglotDatabase? database;
   final LogBuffer? logBuffer;
   final Map<String, String>? _environment;
+  AcpdEngineBridge? _acpdEngineBridge;
   late String _lastAgyApiSignature;
+
+  /// Attaches the embedded Rust `acpd-ffi` Surface 2 engine bridge so provider
+  /// handshakes, model config probes, auth flows, quotas, and ACP logouts
+  /// execute natively in Rust `acpd-core`.
+  void attachAcpdEngineBridge(AcpdEngineBridge? bridge) {
+    _acpdEngineBridge = bridge;
+  }
+
+  AcpdEngineBridge _requireEngineBridge() {
+    final bridge = _acpdEngineBridge;
+    if (bridge == null || !bridge.isAvailable) {
+      throw StateError('Embedded Rust ACP engine is unavailable.');
+    }
+    return bridge;
+  }
 
   String _computeAgyApiSignature() {
     final s = settingsService.settings;
@@ -200,6 +217,7 @@ final class AgentRegistry extends ChangeNotifier {
       final override = settingsService.settings.executableOverrideFor(agentId);
       final snapshot = await adapter.fetchUsageQuota(
         processRunner,
+        engineBridge: _acpdEngineBridge,
         executableOverride: override,
         workingDirectory: workingDirectory,
         tierLabel: tierLabelFor(agentId),
@@ -212,7 +230,7 @@ final class AgentRegistry extends ChangeNotifier {
     } catch (error) {
       final raw = error is StateError
           ? error.message
-          : AgentConnection.classifyError(error, adapter.profile).message;
+          : classifyAgentError(error, adapter.profile).message;
       _quotaErrors[agentId] = raw;
       return existing;
     } finally {
@@ -938,9 +956,10 @@ final class AgentRegistry extends ChangeNotifier {
   final Set<String> _probingModelConfigIds = <String>{};
   final Set<String> _probedModelConfigIds = <String>{};
 
-  /// Lazily queries the live ACP server once per app run to discover the exact
-  /// per-model `thought_level` / `reasoning_effort` options for every model
-  /// advertised by [agentId] and persists them in SQLite.
+  /// Lazily queries the live ACP server once per app run via Rust `acpd-core`
+  /// (`provider.probe` with `includeModelConfigProbe: true`) to discover the
+  /// exact per-model `thought_level` / `reasoning_effort` options for every
+  /// model advertised by [agentId] and persists them in SQLite.
   Future<void> probeModelThoughtLevels(
     String agentId, {
     String? workingDirectory,
@@ -948,6 +967,8 @@ final class AgentRegistry extends ChangeNotifier {
   }) async {
     final adapter = adapterById(agentId);
     if (adapter == null) return;
+    final bridge = _acpdEngineBridge;
+    if (bridge == null || !bridge.isAvailable) return;
     if (!force &&
         (_probingModelConfigIds.contains(agentId) ||
             _probedModelConfigIds.contains(agentId))) {
@@ -957,68 +978,66 @@ final class AgentRegistry extends ChangeNotifier {
     if (det != null && (!det.installed || !det.isReady)) return;
 
     _probingModelConfigIds.add(agentId);
-    AgentConnection? conn;
     try {
       final cwd = await _resolveAuthCwd(workingDirectory);
       final override = settingsService.settings.executableOverrideFor(agentId);
-      conn = await adapter.connect(
-        processRunner,
-        workingDirectory: cwd,
+      await bridge.ensureProviderProfile(
+        adapter.profile,
         executableOverride: override,
-        logBuffer: logBuffer,
       );
-      final init = conn.initializeResult;
-      final sess = await conn.client
-          .newSession(cwd: cwd)
-          .timeout(const Duration(seconds: 15));
-      final baseConfigs = adapter.normalizeConfigOptions(
-        adapter.extractConfigOptions(initResult: init, sessionResult: sess),
+      final res = await bridge.probeProvider(
+        providerId: agentId,
+        workingDirectory: cwd,
+        includeSessionProbe: true,
+        includeModelConfigProbe: true,
+        timeout: const Duration(seconds: 60),
       );
+      final parsed = _parseProbeResponse(res, adapter.profile);
+      final baseConfigs = adapter.normalizeConfigOptions(parsed.configOptions);
+      final discovered = <String, ConfigOption?>{};
       final modelOpt = AgentAdapter.findOptionForSlot(
         baseConfigs,
         AgentConfigSlot.model,
       );
-      final discovered = <String, ConfigOption?>{};
       if (modelOpt != null) {
         discovered[modelOpt.currentValue] = AgentAdapter.findOptionForSlot(
           baseConfigs,
           AgentConfigSlot.thoughtLevel,
         );
-        for (final choice in modelOpt.options) {
-          if (choice.value == modelOpt.currentValue) continue;
-          try {
-            final res = await conn.client
-                .setConfigOption(
-                  sessionId: sess.sessionId,
-                  configId: modelOpt.id,
-                  value: choice.value,
-                )
-                .timeout(const Duration(seconds: 5));
-            if (res.configOptions.isNotEmpty) {
-              final norm = adapter.normalizeConfigOptions(res.configOptions);
-              discovered[choice.value] = AgentAdapter.findOptionForSlot(
-                norm,
-                AgentConfigSlot.thoughtLevel,
-              );
-            }
-          } catch (_) {
-            // Skip individual model probe failures without aborting the rest.
-          }
+      }
+      final rawModelMap = res['modelConfigOptions'];
+      if (rawModelMap is Map) {
+        for (final entry in rawModelMap.entries) {
+          final modelValue = entry.key.toString();
+          final rawList = entry.value;
+          if (rawList is! List) continue;
+          final parsedList = rawList
+              .whereType<Map<Object?, Object?>>()
+              .map(
+                (m) => ConfigOption.fromJson(
+                  m.map((k, v) => MapEntry(k.toString(), v)),
+                ),
+              )
+              .toList(growable: false);
+          final norm = adapter.normalizeConfigOptions(parsedList);
+          discovered[modelValue] = AgentAdapter.findOptionForSlot(
+            norm,
+            AgentConfigSlot.thoughtLevel,
+          );
         }
       }
       _probedModelConfigIds.add(agentId);
       recordLiveCapabilities(
         agentId: agentId,
-        initResult: init,
-        sessionResult: sess,
+        initResult: parsed.initResult,
         configOptions: baseConfigs,
         thoughtLevelByModel: discovered,
+        commands: parsed.commands,
       );
     } catch (_) {
       // Non-fatal: UI keeps cached fallback options until live session connects.
     } finally {
       _probingModelConfigIds.remove(agentId);
-      await conn?.disconnect();
     }
   }
 
@@ -1067,61 +1086,51 @@ final class AgentRegistry extends ChangeNotifier {
   }
 
   /// Runs a live non-destructive `initialize` + `session/new` handshake probe
-  /// against [profile] to validate a Custom ACP server before saving.
+  /// against [profile] via Rust `acpd-core` to validate a Custom ACP server.
   Future<AgentHandshakeResult> testHandshake(
     AgentProfile profile, {
     String? workingDirectory,
     String? executableOverride,
   }) async {
-    final adapter = AgentAdapterFactory.forProfile(
-      profile,
-      environment: _environment,
-    );
-    AgentConnection? conn;
+    final cwd = workingDirectory ?? Directory.current.path;
     try {
-      conn = await adapter.connect(
-        processRunner,
-        workingDirectory: workingDirectory ?? Directory.current.path,
+      final bridge = _requireEngineBridge();
+      await bridge.ensureProviderProfile(
+        profile,
         executableOverride: executableOverride,
-        logBuffer: logBuffer,
       );
-      final init = conn.initializeResult;
-      SessionNewResult? sess;
-      try {
-        sess = await conn.client
-            .newSession(cwd: workingDirectory ?? Directory.current.path)
-            .timeout(const Duration(seconds: 15));
-      } catch (_) {
-        // Some servers require auth before session/new; initialize still succeeded.
-      }
-
+      final res = await bridge.probeProvider(
+        providerId: profile.id,
+        workingDirectory: cwd,
+        includeSessionProbe: true,
+      );
+      final parsed = _parseProbeResponse(res, profile);
       final cap = AgentCapabilityProfile(
         agentId: profile.id,
-        agentName: init.agentInfo?.name ?? profile.name,
-        agentVersion: init.agentInfo?.version,
-        tierLabel: sess?.tierName,
-        capabilities: init.agentCapabilities,
-        configOptions: sess?.configOptions ?? const [],
-        authMethods: init.authMethods,
+        agentName: parsed.initResult.agentInfo?.name ?? profile.name,
+        agentVersion: parsed.initResult.agentInfo?.version,
+        tierLabel: parsed.tierName,
+        capabilities: parsed.initResult.agentCapabilities,
+        configOptions: parsed.configOptions,
+        authMethods: parsed.initResult.authMethods,
+        commands: parsed.commands,
         updatedAt: DateTime.now(),
       );
       return AgentHandshakeResult(
         success: true,
-        protocolVersion: init.protocolVersion,
-        agentName: init.agentInfo?.name ?? profile.name,
-        agentVersion: init.agentInfo?.version,
-        loadSession: init.agentCapabilities.loadSession,
-        configOptionCount: sess?.configOptions.length ?? 0,
+        protocolVersion: parsed.initResult.protocolVersion,
+        agentName: parsed.initResult.agentInfo?.name ?? profile.name,
+        agentVersion: parsed.initResult.agentInfo?.version,
+        loadSession: parsed.initResult.agentCapabilities.loadSession,
+        configOptionCount: parsed.configOptions.length,
         capabilityProfile: cap,
       );
     } catch (error) {
-      final classified = AgentConnection.classifyError(error, profile);
+      final classified = classifyAgentError(error, profile);
       return AgentHandshakeResult(
         success: false,
         errorMessage: classified.message,
       );
-    } finally {
-      await conn?.disconnect();
     }
   }
 
@@ -1141,45 +1150,47 @@ final class AgentRegistry extends ChangeNotifier {
     return scratch;
   }
 
-  /// Queries live `authMethods` via a quick `initialize` handshake and caches
-  /// them so newly supported methods (like `chat-gpt-device-code`) appear.
+  /// Queries live `authMethods` via a quick `provider.probe` handshake and
+  /// caches them so newly supported methods (like `chat-gpt-device-code`) appear.
   Future<List<AuthMethod>> refreshAuthMethods(
     String agentId, {
     String? workingDirectory,
   }) async {
     final adapter = adapterById(agentId);
     if (adapter == null) return const [];
+    final bridge = _acpdEngineBridge;
+    if (bridge == null || !bridge.isAvailable) {
+      return _capabilities[agentId]?.authMethods ?? const [];
+    }
     final override = settingsService.settings.executableOverrideFor(agentId);
-    AgentConnection? conn;
     try {
       final cwd = await _resolveAuthCwd(workingDirectory);
-      conn = await adapter.connect(
-        processRunner,
-        workingDirectory: cwd,
+      await bridge.ensureProviderProfile(
+        adapter.profile,
         executableOverride: override,
-        logBuffer: logBuffer,
       );
-      final init = conn.initializeResult;
-      if (init.authMethods.isNotEmpty) {
-        recordLiveCapabilities(agentId: agentId, initResult: init);
-        return init.authMethods;
+      final res = await bridge.probeProvider(
+        providerId: agentId,
+        workingDirectory: cwd,
+        includeSessionProbe: false,
+      );
+      final parsed = _parseProbeResponse(res, adapter.profile);
+      if (parsed.initResult.authMethods.isNotEmpty) {
+        recordLiveCapabilities(
+          agentId: agentId,
+          initResult: parsed.initResult,
+        );
+        return parsed.initResult.authMethods;
       }
       return _capabilities[agentId]?.authMethods ?? const [];
     } catch (_) {
       return _capabilities[agentId]?.authMethods ?? const [];
-    } finally {
-      await conn?.disconnect();
     }
   }
 
-  /// Runs ACP `authenticate(methodId)` for [agentId] (e.g., Codex ChatGPT OAuth,
-  /// ChatGPT device-code URL elicitation, or API key).
-  ///
-  /// When [logoutFirst] is `true`, calls ACP `logout` first so already-signed-in
-  /// agents open a fresh browser sign-in instead of returning immediately.
-  /// When the agent issues an `elicitation/create` (`mode: "url"`) request,
-  /// Polyglot opens the user's default browser directly via [PlatformBrowser]
-  /// and notifies [onUrlPrompt] so the dialog can display the URL / one-time code.
+  /// Runs ACP `authenticate(methodId)` for [agentId] via Rust `acpd-core`
+  /// (`provider.auth`), streaming stderr lines for Grok device-code parsing and
+  /// routing URL elicitations through [PlatformBrowser].
   Future<String?> runAuthenticate({
     required String agentId,
     required String methodId,
@@ -1192,11 +1203,10 @@ final class AgentRegistry extends ChangeNotifier {
     final adapter = adapterById(agentId);
     if (adapter == null) return 'Agent "$agentId" not found.';
     final override = settingsService.settings.executableOverrideFor(agentId);
-    AgentConnection? conn;
     var cancelledByUser = false;
     onRegisterCancel?.call(() {
       cancelledByUser = true;
-      unawaited(conn?.disconnect());
+      _acpdEngineBridge?.cancelProviderAuth(agentId);
     });
     final isGrok = adapter.providerKind == AgentProviderKind.grok;
     final isGrokOauth =
@@ -1208,12 +1218,32 @@ final class AgentRegistry extends ChangeNotifier {
     var openedBrowserUrl = '';
 
     try {
+      final bridge = _requireEngineBridge();
       final cwd = await _resolveAuthCwd(workingDirectory);
-      conn = await adapter.connect(
-        processRunner,
-        workingDirectory: cwd,
+      await bridge.ensureProviderProfile(
+        adapter.profile,
         executableOverride: override,
-        logBuffer: logBuffer,
+      );
+      if (cancelledByUser) return 'Sign-in cancelled.';
+
+      var wireMethodId = methodId;
+      Map<String, Object?>? wireMeta = meta;
+      if (isGrok) {
+        wireMethodId = GrokAgentAdapter.acpAuthMethodId;
+        wireMeta = <String, Object?>{
+          ...?meta,
+          'headless': true,
+          if (isGrokOauth) 'use_oauth': true,
+          if (logoutFirst) 'reauth': true,
+        };
+      }
+
+      final res = await bridge.authenticateProvider(
+        providerId: agentId,
+        methodId: wireMethodId,
+        workingDirectory: cwd,
+        meta: wireMeta,
+        logoutFirst: logoutFirst,
         onStderrLine: grokStderrParser == null
             ? null
             : (line) {
@@ -1242,47 +1272,39 @@ final class AgentRegistry extends ChangeNotifier {
       );
       if (cancelledByUser) return 'Sign-in cancelled.';
 
-      final init = conn.initializeResult;
-      if (init.authMethods.isNotEmpty) {
-        recordLiveCapabilities(agentId: agentId, initResult: init);
-      }
-
-      if (logoutFirst && init.agentCapabilities.supportsLogout) {
-        try {
-          await conn.client.logout().timeout(const Duration(seconds: 15));
-        } catch (_) {
-          // Proceed to authenticate even if there was no active session.
+      final rawAuth = res['authMethods'];
+      if (rawAuth is List && rawAuth.isNotEmpty) {
+        final methods = rawAuth
+            .whereType<Map<Object?, Object?>>()
+            .map(
+              (m) => AuthMethod.fromJson(
+                m.map((k, v) => MapEntry(k.toString(), v)),
+              ),
+            )
+            .toList(growable: false);
+        if (methods.isNotEmpty) {
+          recordLiveCapabilities(
+            agentId: agentId,
+            initResult: InitializeResult(
+              protocolVersion: 1,
+              agentCapabilities: const AgentCapabilities(),
+              authMethods: methods,
+            ),
+          );
         }
       }
 
-      var wireMethodId = methodId;
-      Map<String, Object?>? wireMeta = meta;
-      if (isGrok) {
-        wireMethodId = GrokAgentAdapter.acpAuthMethodId;
-        wireMeta = <String, Object?>{
-          ...?meta,
-          'headless': true,
-          if (isGrokOauth) 'use_oauth': true,
-          if (logoutFirst) 'reauth': true,
-        };
-      }
-
-      await conn.client
-          .authenticate(methodId: wireMethodId, meta: wireMeta)
-          .timeout(const Duration(minutes: 3));
       await detectAgent(agentId, checkAuth: true);
       unawaited(refreshQuota(agentId, force: true, workingDirectory: cwd));
       return null;
     } catch (error) {
       if (cancelledByUser) return 'Sign-in cancelled.';
-      return AgentConnection.classifyError(error, adapter.profile).message;
-    } finally {
-      await conn?.disconnect();
+      return classifyAgentError(error, adapter.profile).message;
     }
   }
 
-  /// Runs ACP `logout` (or CLI logout fallback) for [agentId] and refreshes
-  /// local auth detection.
+  /// Runs ACP `logout` (or CLI logout fallback) for [agentId] via Rust
+  /// `acpd-core` and refreshes local auth detection.
   Future<String?> runLogout({
     required String agentId,
     String? workingDirectory,
@@ -1290,35 +1312,114 @@ final class AgentRegistry extends ChangeNotifier {
     final adapter = adapterById(agentId);
     if (adapter == null) return 'Agent "$agentId" not found.';
     final override = settingsService.settings.executableOverrideFor(agentId);
-    AgentConnection? conn;
     try {
       final cwd = await _resolveAuthCwd(workingDirectory);
-      conn = await adapter.connect(
-        processRunner,
-        workingDirectory: cwd,
-        executableOverride: override,
-        logBuffer: logBuffer,
-      );
-      if (conn.capabilities.supportsLogout) {
-        await conn.client.logout().timeout(const Duration(seconds: 20));
-      } else {
-        await conn.disconnect();
-        conn = null;
-        final loggedOut = await adapter.logoutViaCli(
+      final bridge = _acpdEngineBridge;
+      var loggedOut = false;
+      if (bridge != null && bridge.isAvailable) {
+        await bridge.ensureProviderProfile(
+          adapter.profile,
+          executableOverride: override,
+        );
+        try {
+          await bridge.logoutProvider(
+            providerId: agentId,
+            workingDirectory: cwd,
+          );
+          loggedOut = true;
+        } catch (_) {
+          // Fall back to CLI logout below when ACP logout is unsupported.
+        }
+      }
+      if (!loggedOut) {
+        loggedOut = await adapter.logoutViaCli(
           processRunner,
           executableOverride: override,
         );
-        if (!loggedOut) {
-          return '${adapter.name} does not support signing out from Polyglot.';
-        }
+      }
+      if (!loggedOut) {
+        return '${adapter.name} does not support signing out from Polyglot.';
       }
       _quotas.remove(agentId);
       await detectAgent(agentId, checkAuth: true);
       return null;
     } catch (error) {
-      return AgentConnection.classifyError(error, adapter.profile).message;
-    } finally {
-      await conn?.disconnect();
+      return classifyAgentError(error, adapter.profile).message;
     }
   }
+
+  _ParsedProbePayload _parseProbeResponse(
+    Map<String, Object?> res,
+    AgentProfile profile,
+  ) {
+    final protocolVersion = (res['protocolVersion'] as num?)?.toInt() ?? 1;
+    final rawInfo = res['agentInfo'];
+    final info = rawInfo is Map
+        ? AgentInfo.fromJson(rawInfo.map((k, v) => MapEntry(k.toString(), v)))
+        : null;
+    final rawCaps = res['agentCapabilities'];
+    final caps = rawCaps is Map
+        ? AgentCapabilities.fromJson(
+            rawCaps.map((k, v) => MapEntry(k.toString(), v)),
+          )
+        : const AgentCapabilities();
+    final rawAuth = res['authMethods'];
+    final authMethods = rawAuth is List
+        ? rawAuth
+              .whereType<Map<Object?, Object?>>()
+              .map(
+                (m) => AuthMethod.fromJson(
+                  m.map((k, v) => MapEntry(k.toString(), v)),
+                ),
+              )
+              .toList(growable: false)
+        : const <AuthMethod>[];
+    final rawConfigs = res['configOptions'];
+    final configs = rawConfigs is List
+        ? rawConfigs
+              .whereType<Map<Object?, Object?>>()
+              .map(
+                (m) => ConfigOption.fromJson(
+                  m.map((k, v) => MapEntry(k.toString(), v)),
+                ),
+              )
+              .toList(growable: false)
+        : const <ConfigOption>[];
+    final rawCommands = res['commands'];
+    final commands = rawCommands is List
+        ? rawCommands
+              .whereType<Map<Object?, Object?>>()
+              .map(
+                (m) => AvailableCommand.fromJson(
+                  m.map((k, v) => MapEntry(k.toString(), v)),
+                ),
+              )
+              .toList(growable: false)
+        : const <AvailableCommand>[];
+    return _ParsedProbePayload(
+      initResult: InitializeResult(
+        protocolVersion: protocolVersion,
+        agentInfo: info,
+        agentCapabilities: caps,
+        authMethods: authMethods,
+      ),
+      configOptions: configs,
+      commands: commands,
+      tierName: res['tierName'] as String?,
+    );
+  }
+}
+
+final class _ParsedProbePayload {
+  const _ParsedProbePayload({
+    required this.initResult,
+    required this.configOptions,
+    required this.commands,
+    this.tierName,
+  });
+
+  final InitializeResult initResult;
+  final List<ConfigOption> configOptions;
+  final List<AvailableCommand> commands;
+  final String? tierName;
 }

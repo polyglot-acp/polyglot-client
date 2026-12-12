@@ -719,8 +719,8 @@ enum GoalStatus {
   }
 }
 
-/// Typed outcome returned by `AcpClient.controlGoal` so empty `{}` acknowledgements
-/// (e.g. `codex-acp` `_session/goal`) are distinguished from unsupported RPCs.
+/// Typed outcome returned for `_session/goal` control requests so empty `{}`
+/// acknowledgements (e.g. `codex-acp`) are distinguished from unsupported RPCs.
 final class GoalControlResult {
   const GoalControlResult({required this.accepted, this.snapshot});
 

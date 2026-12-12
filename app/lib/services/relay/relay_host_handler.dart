@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
-import 'package:flutter/foundation.dart';
 
 import '../../agents/agent_registry.dart';
 import '../../infra/desktop_window.dart';
@@ -11,46 +10,22 @@ import '../../infra/file_preview_loader.dart';
 import '../../infra/hub_protocol.dart';
 import '../../infra/polyglot_local_api_server.dart';
 import '../../session/session_controller.dart';
-import '../../session/transcript_models.dart';
+import '../../session/slash_command_catalog.dart';
+import '../acpd_engine_bridge.dart';
 import '../app_settings.dart';
 import '../local_api_service.dart';
 import '../shell_assistant_service.dart';
 import '../skills_registry.dart';
 import '../workspace_service.dart';
 
-final class _LocalSessionStreamTracker {
-  _LocalSessionStreamTracker({
-    required this.controller,
-    required this.listener,
-    required this.lastEntryIds,
-    required this.lastEntryTexts,
-    required this.lastEntryStreaming,
-    required this.lastStatus,
-    required this.lastActivityState,
-    required this.lastTitle,
-  });
-
-  final SessionController controller;
-  final VoidCallback listener;
-  List<String> lastEntryIds;
-  Map<String, String> lastEntryTexts;
-  Map<String, bool> lastEntryStreaming;
-  SessionStatus lastStatus;
-  String lastActivityState;
-  String lastTitle;
-  int seq = 0;
-  String? activeApprovalId;
-  DateTime? activeApprovalReceivedAt;
-  Timer? coalesceTimer;
-  final List<Map<String, Object?>> pendingOps = <Map<String, Object?>>[];
-}
-
 /// Host-side (Node role) relay handler exposing this Polyglot desktop's local
 /// sessions, inline shell, skills metadata, and workspace files to remote peer
 /// clients over the Hub connection.
 ///
-/// Handles outbound inventory publishing, 16 ms coalesced `session.delta`
-/// streaming, single-winner approval arbitration, and all incoming host RPCs.
+/// All session streaming, 16 ms coalesced `session.delta` batches, sync replay,
+/// prompt idempotency, and single-winner approvals are delegated directly to
+/// embedded Rust `acpd-core` via [AcpdEngineBridge], while this handler serves
+/// Desktop-host-only RPCs (filesystem previews, inline shell, skills, inventory).
 final class RelayHostHandler {
   RelayHostHandler({
     required this.settingsService,
@@ -66,12 +41,15 @@ final class RelayHostHandler {
     this.localApiService,
     this.shellAssistant,
     this.skillsRegistry,
+    this.acpdEngineBridge,
   }) {
     workspaceService.addListener(_onLocalInventorySourceChanged);
+    if (acpdEngineBridge != null && acpdEngineBridge!.isAvailable) {
+      _rustEventSub = acpdEngineBridge!.rawEvents.listen(_handleRustEngineEvent);
+    }
   }
 
   static const int hardMaxRemoteFileReadBytes = 8 * 1024 * 1024;
-  static const int _kMaxRemoteDiffChars = 256 * 1024;
 
   final SettingsService settingsService;
   final WorkspaceService workspaceService;
@@ -80,6 +58,7 @@ final class RelayHostHandler {
   final PolyglotLocalApiService? localApiService;
   final ShellAssistantService? shellAssistant;
   final SkillsRegistry? skillsRegistry;
+  final AcpdEngineBridge? acpdEngineBridge;
   final String appVersion;
   final bool Function() isConnected;
   final bool Function() isRegisteredAsNode;
@@ -90,12 +69,90 @@ final class RelayHostHandler {
   bool _sessionManagerAttached = false;
   bool _disposed = false;
   Timer? _inventoryDebounce;
-  final Map<String, _LocalSessionStreamTracker> _localTrackers =
-      <String, _LocalSessionStreamTracker>{};
-  final Map<String, ({String sessionId, SessionController controller})>
-  _localApprovalsById =
-      <String, ({String sessionId, SessionController controller})>{};
-  int _approvalCounter = 0;
+  final Set<String> _rustRelayedSessions = <String>{};
+  final Map<String, String> _rustPendingApprovals = <String, String>{};
+  final Set<String> _forwardedCorrelationIds = <String>{};
+  StreamSubscription<Map<String, Object?>>? _rustEventSub;
+
+  bool get _hasEngine =>
+      acpdEngineBridge != null && acpdEngineBridge!.isAvailable;
+
+  void _forwardRemoteToRust(HubEnvelope env) {
+    final corr = env.correlationId ?? env.id;
+    if (corr.isNotEmpty) {
+      _forwardedCorrelationIds.add(corr);
+    }
+    acpdEngineBridge!.forwardHubEnvelope(env);
+  }
+
+  void _handleRustEngineEvent(Map<String, Object?> rawEnv) {
+    if (_disposed || !isConnected()) return;
+    final typeStr = rawEnv['type'] as String? ?? '';
+    final corrId = rawEnv['correlationId'] as String?;
+    final rawPayload = rawEnv['payload'];
+    final payload = rawPayload is Map
+        ? rawPayload.map((k, v) => MapEntry(k.toString(), v))
+        : const <String, Object?>{};
+
+    final sessionId =
+        (payload['sessionId'] as String?) ??
+        (payload['header'] is Map
+            ? (payload['header']! as Map)['id'] as String?
+            : null) ??
+        '';
+    final approvalId = (payload['approvalId'] as String?) ?? '';
+
+    var shouldForward = false;
+    if (typeStr == HubMessageType.sessionSnapshot ||
+        typeStr == HubMessageType.sessionDelta) {
+      shouldForward =
+          sessionId.isNotEmpty && _rustRelayedSessions.contains(sessionId);
+    } else if (typeStr == HubMessageType.approvalRequested) {
+      if (sessionId.isNotEmpty && _rustRelayedSessions.contains(sessionId)) {
+        if (approvalId.isNotEmpty) {
+          _rustPendingApprovals[approvalId] = sessionId;
+        }
+        shouldForward = true;
+      }
+    } else if (typeStr == HubMessageType.approvalResolved) {
+      final trackedSid = _rustPendingApprovals.remove(approvalId);
+      shouldForward =
+          trackedSid != null ||
+          (sessionId.isNotEmpty && _rustRelayedSessions.contains(sessionId));
+    } else if (typeStr == HubMessageType.ack ||
+        typeStr == HubMessageType.error) {
+      if (corrId != null && _forwardedCorrelationIds.remove(corrId)) {
+        shouldForward = true;
+      }
+    }
+
+    if (!shouldForward) return;
+    final localNodeId = getLocalNodeId();
+    final rewrittenPayload = Map<String, Object?>.of(payload);
+    if (localNodeId.isNotEmpty) {
+      if (rewrittenPayload.containsKey('nodeId') ||
+          typeStr == HubMessageType.sessionDelta ||
+          typeStr == HubMessageType.approvalRequested ||
+          typeStr == HubMessageType.approvalResolved) {
+        rewrittenPayload['nodeId'] = localNodeId;
+      }
+      final rawHeader = rewrittenPayload['header'];
+      if (rawHeader is Map) {
+        final headerMap = rawHeader.map((k, v) => MapEntry(k.toString(), v));
+        headerMap['nodeId'] = localNodeId;
+        rewrittenPayload['header'] = headerMap;
+      }
+    }
+    sendEnvelope(
+      HubEnvelope(
+        type: typeStr,
+        id: rawEnv['id'] as String?,
+        nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+        correlationId: corrId,
+        payload: rewrittenPayload,
+      ),
+    );
+  }
 
   void attachSessionManager() {
     if (_sessionManagerAttached || _disposed) return;
@@ -280,34 +337,23 @@ final class RelayHostHandler {
   Future<void> handleSessionConfigSet(HubEnvelope env) async {
     final corr = env.correlationId ?? env.id;
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
-    final configId = (env.payload['configId'] as String?)?.trim() ?? '';
-    final value = (env.payload['value'] as String?) ?? '';
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) {
       _sendError(corr, 'session_not_found', 'Session not found: $sessionId');
       return;
     }
-
+    if (!controller.isRustEngineBacked || !_hasEngine) {
+      _sendError(
+        corr,
+        'engine_unavailable',
+        'Embedded Rust ACP engine is unavailable on this host.',
+      );
+      return;
+    }
     try {
-      switch (configId) {
-        case 'model':
-          await controller.selectModel(value);
-        case 'thought_level':
-          await controller.selectThoughtLevel(value);
-        case 'mode':
-          await controller.selectMode(value);
-        default:
-          await controller.setConfigOption(configId, value);
-      }
-      final tracker = _localTrackers[sessionId];
-      if (tracker != null) {
-        _sendSessionSnapshot(controller, seq: tracker.seq);
-      }
+      await controller.ensureRustEngineHydrated();
+      _forwardRemoteToRust(env);
       sendNodeInventory();
-      _sendAck(corr, const <String, Object?>{
-        'ok': true,
-        'detail': 'config_updated',
-      });
     } catch (err) {
       _sendError(corr, 'config_update_failed', err.toString());
     }
@@ -325,18 +371,16 @@ final class RelayHostHandler {
       _sendError(corr, 'session_not_found', 'Session not found: $sessionId');
       return;
     }
-
     try {
       controller.ensureEntriesLoaded();
-      _attachLocalTracker(controller);
+      if (controller.isRustEngineBacked && _hasEngine) {
+        _rustRelayedSessions.add(sessionId);
+        await controller.ensureRustEngineHydrated();
+      }
       final entry = await controller.runLocalShellCommand(
         command,
         sharedWithAgent: sharedWithAgent,
       );
-      final tracker = _localTrackers[sessionId];
-      if (tracker != null) {
-        _diffAndQueueLocalSession(tracker);
-      }
       _sendAck(corr, <String, Object?>{
         'ok': true,
         'detail': 'shell_completed',
@@ -631,92 +675,107 @@ final class RelayHostHandler {
     }
   }
 
-  void handleSessionSubscribe(HubEnvelope env) {
+  Future<void> handleSessionSubscribe(HubEnvelope env) async {
+    final corr = env.correlationId ?? env.id;
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     if (sessionId.isEmpty) return;
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) return;
-
-    // Ensure SQLite-persisted entries are hydrated before snapshotting.
-    controller.ensureEntriesLoaded();
-
-    final tracker = _attachLocalTracker(controller);
-    _sendSessionSnapshot(controller, seq: tracker.seq);
-
-    final pendingPerm = controller.state.pendingPermission;
-    if (pendingPerm != null) {
-      _publishLocalPermissionApproval(tracker, pendingPerm);
+    if (!controller.isRustEngineBacked || !_hasEngine) {
+      _sendError(
+        corr,
+        'engine_unavailable',
+        'Embedded Rust ACP engine is unavailable on this host.',
+      );
+      return;
     }
+    controller.ensureEntriesLoaded();
+    _rustRelayedSessions.add(sessionId);
+    await controller.ensureRustEngineHydrated();
+    _forwardRemoteToRust(env);
   }
 
   void handleSessionUnsubscribe(HubEnvelope env) {
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     if (sessionId.isEmpty) return;
-    _detachLocalTracker(sessionId);
+    if (_rustRelayedSessions.remove(sessionId) && _hasEngine) {
+      acpdEngineBridge!.forwardHubEnvelope(env);
+    }
   }
 
   Future<void> handlePromptSend(HubEnvelope env) async {
+    final corr = env.correlationId ?? env.id;
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     final prompt = (env.payload['prompt'] as String?) ?? '';
-    final dispatchMode =
-        (env.payload['dispatchMode'] as String?)?.trim() ?? 'normal';
-    final senderDeviceName = (env.payload['senderDeviceName'] as String?)
-        ?.trim();
     if (sessionId.isEmpty || prompt.trim().isEmpty) return;
-
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) return;
-    controller.ensureEntriesLoaded();
-    _attachLocalTracker(controller);
-
-    if (dispatchMode == 'steer' && controller.state.isBusy) {
-      await controller.instantSendPrompt(
-        prompt,
-        skillsRegistry: skillsRegistry,
-        senderDeviceName: senderDeviceName,
+    if (!controller.isRustEngineBacked || !_hasEngine) {
+      _sendError(
+        corr,
+        'engine_unavailable',
+        'Embedded Rust ACP engine is unavailable on this host.',
       );
-    } else {
-      await controller.sendPrompt(
-        prompt,
-        skillsRegistry: skillsRegistry,
-        senderDeviceName: senderDeviceName,
-      );
+      return;
     }
+    controller.ensureEntriesLoaded();
+    _rustRelayedSessions.add(sessionId);
+    await controller.ensureRustEngineHydrated();
+
+    // Expand Desktop-local `/skill` invocations via SkillCompatibilityBridge
+    // before forwarding to Rust `acpd-core` (which stays filesystem-skill-free).
+    var effectiveEnv = env;
+    final parsedSlash = SlashCommandCatalog.parseLeadingSlash(prompt.trim());
+    if (parsedSlash != null && skillsRegistry != null) {
+      final ws = controller.state.workspacePath.trim();
+      var skill = skillsRegistry!.bySlug(parsedSlash.command);
+      if (skill == null && ws.isNotEmpty) {
+        await skillsRegistry!.scanForWorkspace(ws);
+        skill = skillsRegistry!.bySlug(parsedSlash.command);
+      }
+      if (skill != null) {
+        final plan = SkillCompatibilityBridge.buildInvocation(
+          skill: skill,
+          userArgs: parsedSlash.args,
+          providerKind: controller.profile.providerKind,
+          advertisedCommands: controller.state.availableCommands,
+        );
+        final updatedPayload = Map<String, Object?>.of(env.payload);
+        updatedPayload['prompt'] = plan.displayPrompt;
+        updatedPayload['blocks'] = <Map<String, Object?>>[
+          <String, Object?>{'type': 'text', 'text': plan.wirePrompt},
+        ];
+        updatedPayload['invokedSkillLabel'] = skill.slug;
+        if (plan.compatNotice != null) {
+          updatedPayload['compatNotice'] = plan.compatNotice;
+        }
+        effectiveEnv = HubEnvelope(
+          id: env.id,
+          type: env.type,
+          nodeId: env.nodeId,
+          correlationId: env.correlationId,
+          payload: updatedPayload,
+        );
+      }
+    }
+    _forwardRemoteToRust(effectiveEnv);
   }
 
   void handlePromptCancel(HubEnvelope env) {
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     if (sessionId.isEmpty) return;
     final controller = getSessionManager().sessionById(sessionId);
-    controller?.cancelTurn();
+    if (controller != null && controller.isRustEngineBacked && _hasEngine) {
+      _forwardRemoteToRust(env);
+    }
   }
 
   void handleApprovalDecide(HubEnvelope env) {
     final approvalId = (env.payload['approvalId'] as String?)?.trim() ?? '';
     final rawOutcome = env.payload['outcome'];
     if (approvalId.isEmpty || rawOutcome is! Map) return;
-    final outcome = HubApprovalOutcome.fromJson(
-      rawOutcome.map((k, v) => MapEntry(k.toString(), v)),
-    );
-
-    final binding = _localApprovalsById.remove(approvalId);
-    if (binding == null) return;
-
-    final tracker = _localTrackers[binding.sessionId];
-    if (tracker != null && tracker.activeApprovalId == approvalId) {
-      tracker.activeApprovalId = null;
-      tracker.activeApprovalReceivedAt = null;
-    }
-
-    if (binding.controller.state.pendingPermission == null) return;
-    if (outcome.kind == 'permission_selected' &&
-        outcome.optionId != null &&
-        outcome.optionId!.isNotEmpty) {
-      binding.controller.respondToPermission(
-        PermissionSelected(outcome.optionId!),
-      );
-    } else {
-      binding.controller.respondToPermission(const PermissionCancelled());
+    if (_hasEngine) {
+      _forwardRemoteToRust(env);
     }
   }
 
@@ -761,295 +820,12 @@ final class RelayHostHandler {
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // Local SessionController → Hub delta streaming (16 ms single-shot coalesced)
-  // ---------------------------------------------------------------------------
-
-  _LocalSessionStreamTracker _attachLocalTracker(SessionController controller) {
-    final existing = _localTrackers[controller.state.id];
-    if (existing != null) return existing;
-
-    final st = controller.state;
-    late _LocalSessionStreamTracker tracker;
-    void onChanged() {
-      _diffAndQueueLocalSession(tracker);
-    }
-
-    tracker = _LocalSessionStreamTracker(
-      controller: controller,
-      listener: onChanged,
-      lastEntryIds: st.entries.map((e) => e.id).toList(),
-      lastEntryTexts: <String, String>{
-        for (final entry in st.entries) entry.id: _entryText(entry),
-      },
-      lastEntryStreaming: <String, bool>{
-        for (final entry in st.entries) entry.id: _entryStreaming(entry),
-      },
-      lastStatus: st.status,
-      lastActivityState: st.activityState.name,
-      lastTitle: st.displayTitle,
-    );
-    controller.addListener(onChanged);
-    _localTrackers[st.id] = tracker;
-    return tracker;
-  }
-
-  void _detachLocalTracker(String sessionId) {
-    final tracker = _localTrackers.remove(sessionId);
-    if (tracker == null) return;
-    tracker.coalesceTimer?.cancel();
-    tracker.controller.removeListener(tracker.listener);
-    if (tracker.activeApprovalId != null) {
-      _localApprovalsById.remove(tracker.activeApprovalId);
-    }
-  }
-
   void clearTrackers() {
     _inventoryDebounce?.cancel();
     _inventoryDebounce = null;
-    for (final tracker in _localTrackers.values) {
-      tracker.coalesceTimer?.cancel();
-      tracker.controller.removeListener(tracker.listener);
-    }
-    _localTrackers.clear();
-    _localApprovalsById.clear();
-  }
-
-  void _diffAndQueueLocalSession(_LocalSessionStreamTracker tracker) {
-    if (_disposed || !isConnected()) return;
-    final st = tracker.controller.state;
-    final ops = <Map<String, Object?>>[];
-
-    final prevIds = tracker.lastEntryIds;
-    final entries = st.entries;
-    for (var i = 0; i < entries.length; i++) {
-      final entry = entries[i];
-      if (i >= prevIds.length || prevIds[i] != entry.id) {
-        ops.add(<String, Object?>{
-          'op': 'entry_append',
-          'entry': _serializeEntry(entry, index: i),
-        });
-      } else {
-        final prevText = tracker.lastEntryTexts[entry.id] ?? '';
-        final nextText = _entryText(entry);
-        final prevStreaming = tracker.lastEntryStreaming[entry.id] ?? false;
-        final nextStreaming = _entryStreaming(entry);
-
-        final supportsTextAppend =
-            entry is AssistantMessageEntry || entry is ThoughtEntry;
-        if (supportsTextAppend &&
-            nextText.length > prevText.length &&
-            nextText.startsWith(prevText)) {
-          ops.add(<String, Object?>{
-            'op': 'text_append',
-            'entryId': entry.id,
-            'field': 'text',
-            'delta': nextText.substring(prevText.length),
-            'isStreaming': nextStreaming,
-          });
-        } else if (nextText != prevText || nextStreaming != prevStreaming) {
-          ops.add(<String, Object?>{
-            'op': 'entry_update',
-            'entryId': entry.id,
-            'entry': _serializeEntry(entry, index: i),
-          });
-        }
-      }
-    }
-
-    final nextTitle = st.displayTitle;
-    final titleChanged = nextTitle != tracker.lastTitle;
-    if (titleChanged) {
-      ops.add(<String, Object?>{
-        'op': 'title_update',
-        'title': nextTitle,
-      });
-    }
-
-    if (st.status != tracker.lastStatus ||
-        st.activityState.name != tracker.lastActivityState) {
-      ops.add(<String, Object?>{
-        'op': 'status_update',
-        'status': st.status.name,
-        'activityState': st.activityState.name,
-        if (titleChanged) 'title': nextTitle,
-      });
-    }
-
-    tracker.lastEntryIds = entries.map((e) => e.id).toList();
-    tracker.lastEntryTexts = <String, String>{
-      for (final entry in entries) entry.id: _entryText(entry),
-    };
-    tracker.lastEntryStreaming = <String, bool>{
-      for (final entry in entries) entry.id: _entryStreaming(entry),
-    };
-    tracker.lastStatus = st.status;
-    tracker.lastActivityState = st.activityState.name;
-    tracker.lastTitle = nextTitle;
-
-    if (titleChanged) {
-      _onLocalInventorySourceChanged();
-    }
-
-    if (ops.isNotEmpty) {
-      tracker.pendingOps.addAll(ops);
-      tracker.coalesceTimer ??= Timer(
-        const Duration(milliseconds: 16),
-        () => _flushLocalSessionDelta(tracker),
-      );
-    }
-
-    final pendingPerm = st.pendingPermission;
-    if (pendingPerm != null &&
-        tracker.activeApprovalReceivedAt != pendingPerm.receivedAt) {
-      _publishLocalPermissionApproval(tracker, pendingPerm);
-    } else if (pendingPerm == null && tracker.activeApprovalId != null) {
-      final clearedId = tracker.activeApprovalId!;
-      tracker.activeApprovalId = null;
-      tracker.activeApprovalReceivedAt = null;
-      _localApprovalsById.remove(clearedId);
-      if (isConnected()) {
-        final localNodeId = getLocalNodeId();
-        sendEnvelope(
-          HubEnvelope(
-            type: HubMessageType.approvalDecide,
-            nodeId: localNodeId.isNotEmpty ? localNodeId : null,
-            payload: <String, Object?>{
-              'approvalId': clearedId,
-              if (localNodeId.isNotEmpty) 'nodeId': localNodeId,
-              'sessionId': st.id,
-              'outcome': HubApprovalOutcome.permissionCancelled().toJson(),
-            },
-          ),
-        );
-      }
-    }
-  }
-
-  void _flushLocalSessionDelta(_LocalSessionStreamTracker tracker) {
-    tracker.coalesceTimer = null;
-    if (_disposed || !isConnected() || tracker.pendingOps.isEmpty) return;
-    final ops = List<Map<String, Object?>>.of(tracker.pendingOps);
-    tracker.pendingOps.clear();
-    tracker.seq += 1;
-    final localNodeId = getLocalNodeId();
-
-    sendEnvelope(
-      HubEnvelope(
-        type: HubMessageType.sessionDelta,
-        nodeId: localNodeId.isNotEmpty ? localNodeId : null,
-        payload: <String, Object?>{
-          if (localNodeId.isNotEmpty) 'nodeId': localNodeId,
-          'sessionId': tracker.controller.state.id,
-          'seq': tracker.seq,
-          'coalesceWindowMs': 16,
-          'ops': ops,
-        },
-      ),
-    );
-  }
-
-  void _publishLocalPermissionApproval(
-    _LocalSessionStreamTracker tracker,
-    PendingPermission pending,
-  ) {
-    if (!isConnected()) return;
-    final localNodeId = getLocalNodeId();
-    final sessionId = tracker.controller.state.id;
-    final approvalId =
-        'apr_${sessionId}_${++_approvalCounter}_${pending.receivedAt.millisecondsSinceEpoch}';
-    tracker.activeApprovalId = approvalId;
-    tracker.activeApprovalReceivedAt = pending.receivedAt;
-    _localApprovalsById[approvalId] = (
-      sessionId: sessionId,
-      controller: tracker.controller,
-    );
-
-    final req = pending.request;
-    final hubPerm = HubRemotePendingPermission(
-      toolCallId: req.toolCallId,
-      toolName: req.toolName,
-      title: req.title,
-      kind: req.kind,
-      commandPreview: req.commandPreview,
-      toolCall: req.toolCall,
-      options: req.options
-          .map(
-            (o) => HubRemotePermissionOption(
-              optionId: o.optionId,
-              name: o.name,
-              kind: o.kind,
-            ),
-          )
-          .toList(growable: false),
-    );
-    final payload = HubRemoteApprovalRequest(
-      approvalId: approvalId,
-      nodeId: localNodeId,
-      sessionId: sessionId,
-      kind: 'permission',
-      receivedAt: pending.receivedAt.toUtc(),
-      permission: hubPerm,
-    );
-    sendEnvelope(
-      HubEnvelope(
-        type: HubMessageType.approvalRequested,
-        nodeId: localNodeId.isNotEmpty ? localNodeId : null,
-        payload: payload.toJson(),
-      ),
-    );
-  }
-
-  void _sendSessionSnapshot(SessionController controller, {required int seq}) {
-    if (!isConnected()) return;
-    final localNodeId = getLocalNodeId();
-    final st = controller.state;
-    final entries = <Map<String, Object?>>[
-      for (var i = 0; i < st.entries.length; i++)
-        _serializeEntry(st.entries[i], index: i),
-    ];
-    final plan = st.plan
-        .map(
-          (p) => <String, Object?>{
-            'content': p.content,
-            'status': p.status,
-            if (p.priority != null) 'priority': p.priority,
-          },
-        )
-        .toList(growable: false);
-
-    final configOptions = st.configOptions
-        .map(
-          (opt) => <String, Object?>{
-            'id': opt.id,
-            'name': opt.name,
-            'type': opt.type,
-            'currentValue': opt.currentValue,
-            if (opt.category != null) 'category': opt.category,
-            'options': opt.options
-                .map((c) => c.toJson())
-                .toList(growable: false),
-          },
-        )
-        .toList(growable: false);
-
-    sendEnvelope(
-      HubEnvelope(
-        type: HubMessageType.sessionSnapshot,
-        nodeId: localNodeId.isNotEmpty ? localNodeId : null,
-        payload: <String, Object?>{
-          'sessionId': st.id,
-          'seq': seq,
-          'header': _serializeSession(
-            controller,
-            activeSessionId: getSessionManager().activeSessionId,
-          ),
-          'entries': entries,
-          'configOptions': configOptions,
-          'plan': plan,
-        },
-      ),
-    );
+    _rustRelayedSessions.clear();
+    _rustPendingApprovals.clear();
+    _forwardedCorrelationIds.clear();
   }
 
   // ---------------------------------------------------------------------------
@@ -1169,120 +945,6 @@ final class RelayHostHandler {
         .toList(growable: false);
   }
 
-  Map<String, Object?> _serializeEntry(
-    TranscriptEntry entry, {
-    required int index,
-  }) {
-    final base = <String, Object?>{
-      'index': index,
-      'id': entry.id,
-      'timestamp': entry.timestamp.toUtc().toIso8601String(),
-    };
-    return switch (entry) {
-      UserPromptEntry() => <String, Object?>{
-        ...base,
-        'type': 'user_prompt',
-        'text': entry.text,
-        if (entry.isSteered) 'isSteered': true,
-        'senderDeviceName':
-            entry.senderDeviceName != null &&
-                entry.senderDeviceName!.trim().isNotEmpty
-            ? entry.senderDeviceName!.trim()
-            : getLocalDeviceName(),
-      },
-      AssistantMessageEntry() => <String, Object?>{
-        ...base,
-        'type': 'assistant_message',
-        'text': entry.text,
-        if (entry.isStreaming) 'isStreaming': true,
-        if (entry.agentId != null) 'agentId': entry.agentId,
-        if (entry.modelLabel != null) 'modelLabel': entry.modelLabel,
-      },
-      ThoughtEntry() => <String, Object?>{
-        ...base,
-        'type': 'thought',
-        'text': entry.text,
-        if (entry.agentId != null) 'agentId': entry.agentId,
-      },
-      ProviderHandoffEntry() => <String, Object?>{
-        ...base,
-        'type': 'provider_handoff',
-        'fromAgentId': entry.fromAgentId,
-        'toAgentId': entry.toAgentId,
-        'toAgentName': entry.toAgentName,
-        if (entry.summaryNote != null) 'summaryNote': entry.summaryNote,
-      },
-      LocalShellEntry() => <String, Object?>{
-        ...base,
-        'type': 'local_shell',
-        'command': entry.command,
-        'workingDirectory': entry.workingDirectory,
-        if (entry.stdout.isNotEmpty) 'stdout': entry.stdout,
-        if (entry.stderr.isNotEmpty) 'stderr': entry.stderr,
-        if (entry.exitCode != null) 'exitCode': entry.exitCode,
-        'isRunning': entry.isRunning,
-        'sharedWithAgent': entry.sharedWithAgent,
-        if (entry.contextDelivered) 'contextDelivered': true,
-        if (entry.durationMs != null) 'durationMs': entry.durationMs,
-        if (entry.combinedOutput.isNotEmpty) 'output': entry.combinedOutput,
-      },
-      ToolCallEntry() => <String, Object?>{
-        ...base,
-        'type': 'tool_call',
-        'toolCallId': entry.toolCallId,
-        'title': entry.title,
-        'status': entry.status.name,
-        if (entry.kind != null) 'kind': entry.kind,
-        if (entry.agentId != null) 'agentId': entry.agentId,
-        if (entry.commandPreview != null) 'command': entry.commandPreview,
-        if (entry.hasDiff)
-          'diffFiles': entry.diffs.map((d) => d.path).toList(growable: false),
-        if (entry.hasDiff)
-          'diffs': [
-            for (final d in entry.diffs)
-              if (d.newText.length <= _kMaxRemoteDiffChars &&
-                  (d.oldText?.length ?? 0) <= _kMaxRemoteDiffChars)
-                HubRemoteDiff(
-                  path: d.path,
-                  oldText: d.oldText,
-                  newText: d.newText,
-                ).toJson(),
-          ],
-        if (entry.outputText != null && entry.outputText!.isNotEmpty)
-          'output': entry.outputText,
-      },
-    };
-  }
-
-  static String _entryText(TranscriptEntry entry) => switch (entry) {
-    UserPromptEntry(:final text) => text,
-    AssistantMessageEntry(:final text) => text,
-    ThoughtEntry(:final text) => text,
-    ToolCallEntry(
-      :final title,
-      :final outputText,
-      :final status,
-      :final diffs,
-    ) =>
-      '${status.name}|$title|${diffs.length}|${outputText ?? ''}',
-    LocalShellEntry(
-      :final command,
-      :final stdout,
-      :final stderr,
-      :final exitCode,
-      :final isRunning,
-    ) =>
-      '$command|$isRunning|$exitCode|$stdout|$stderr',
-    ProviderHandoffEntry(:final summaryNote) => summaryNote ?? '',
-  };
-
-  static bool _entryStreaming(TranscriptEntry entry) => switch (entry) {
-    AssistantMessageEntry(:final isStreaming) => isStreaming,
-    LocalShellEntry(:final isRunning) => isRunning,
-    ToolCallEntry(:final status) => status == ToolCallStatus.inProgress,
-    _ => false,
-  };
-
   static String _detectLocalShellName() {
     if (Platform.isWindows) {
       final comspec = (Platform.environment['COMSPEC'] ?? 'cmd.exe')
@@ -1306,6 +968,8 @@ final class RelayHostHandler {
 
   void dispose() {
     _disposed = true;
+    unawaited(_rustEventSub?.cancel());
+    _rustEventSub = null;
     clearTrackers();
     workspaceService.removeListener(_onLocalInventorySourceChanged);
     if (_sessionManagerAttached) {

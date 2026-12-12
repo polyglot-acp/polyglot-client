@@ -3,13 +3,13 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
-import 'package:flutter/foundation.dart' show ValueChanged;
 import 'package:path/path.dart' as p;
 
 import '../infra/app_paths.dart';
+import '../infra/hub_protocol.dart';
 import '../infra/log_buffer.dart';
 import '../infra/process_runner.dart';
-import 'agent_connection.dart';
+import '../services/acpd_engine_bridge.dart';
 import 'agent_detector.dart';
 import 'agent_profile.dart';
 import 'agent_quota.dart';
@@ -283,27 +283,6 @@ abstract class AgentAdapter {
     bool checkAuth = true,
   });
 
-  /// Launches the ACP server and completes `initialize`.
-  Future<AgentConnection> connect(
-    ProcessRunner runner, {
-    required String workingDirectory,
-    String? executableOverride,
-    LogBuffer? logBuffer,
-    PermissionRequestHandler? onPermissionRequest,
-    ElicitationRequestHandler? onElicitationRequest,
-    ValueChanged<String>? onStderrLine,
-  }) => AgentConnection.connect(
-    profile: profile,
-    processRunner: runner,
-    workingDirectory: workingDirectory,
-    executableOverride: executableOverride,
-    logBuffer: logBuffer,
-    onPermissionRequest: onPermissionRequest,
-    onElicitationRequest: onElicitationRequest,
-    onStderrLine: onStderrLine,
-    initializeTimeout: connectTimeout,
-  );
-
   /// Startup handshake timeout (npx-backed agents allow extra time for warm-up).
   Duration get connectTimeout => const Duration(seconds: 25);
 
@@ -322,10 +301,6 @@ abstract class AgentAdapter {
 
   /// Capability probe for native mid-turn prompt steering without first
   /// cancelling the active turn.
-  ///
-  /// Defaults to inspecting `sessionCapabilities.steer` (or `_meta.steer`)
-  /// reported during `initialize`; individual provider adapters may override
-  /// this hook if they expose a provider-specific steer RPC.
   bool supportsNativeSteer(AgentCapabilities capabilities) {
     if (capabilities.sessionCapabilities.steer) return true;
     final meta = capabilities.meta;
@@ -338,28 +313,11 @@ abstract class AgentAdapter {
   String nativeSteerMethod(AgentCapabilities capabilities) =>
       capabilities.sessionCapabilities.steerMethod ?? 'session/steer';
 
-  /// Attempts native mid-turn prompt steering when [supportsNativeSteer] is
-  /// true. Returns `true` if the agent accepted the steer RPC natively, or
-  /// `false` so [SessionController] falls back seamlessly to universal ACP
-  /// cancel-and-send (`session/cancel` -> settle -> `session/prompt`).
-  Future<bool> tryNativeSteer({
-    required AcpClient client,
-    required String sessionId,
-    required List<ContentBlock> blocks,
-    required AgentCapabilities capabilities,
-  }) async {
-    if (!supportsNativeSteer(capabilities)) return false;
-    return client.steerPrompt(
-      sessionId: sessionId,
-      prompt: blocks,
-      method: nativeSteerMethod(capabilities),
-    );
-  }
-
   /// Fetches the live subscription quota snapshot for this provider, or `null`
   /// if unsupported. Implementations should consume zero LLM tokens.
   Future<AgentQuotaSnapshot?> fetchUsageQuota(
     ProcessRunner runner, {
+    AcpdEngineBridge? engineBridge,
     String? executableOverride,
     String? workingDirectory,
     String? tierLabel,
@@ -856,30 +814,6 @@ final class AntigravityAgentAdapter extends AgentAdapter {
   bool supportsHttpMcp(AgentCapabilities capabilities) => true;
 
   @override
-  Future<AgentConnection> connect(
-    ProcessRunner runner, {
-    required String workingDirectory,
-    String? executableOverride,
-    LogBuffer? logBuffer,
-    PermissionRequestHandler? onPermissionRequest,
-    ElicitationRequestHandler? onElicitationRequest,
-    ValueChanged<String>? onStderrLine,
-  }) async {
-    if (isCustomApiMode) {
-      ensureCustomApiSettingsFile(environment: environment);
-    }
-    return super.connect(
-      runner,
-      workingDirectory: workingDirectory,
-      executableOverride: executableOverride,
-      logBuffer: logBuffer,
-      onPermissionRequest: onPermissionRequest,
-      onElicitationRequest: onElicitationRequest,
-      onStderrLine: onStderrLine,
-    );
-  }
-
-  @override
   Future<AgentDetectionResult> detect(
     ProcessRunner runner, {
     String? executableOverride,
@@ -923,6 +857,7 @@ final class AntigravityAgentAdapter extends AgentAdapter {
   @override
   Future<AgentQuotaSnapshot?> fetchUsageQuota(
     ProcessRunner runner, {
+    AcpdEngineBridge? engineBridge,
     String? executableOverride,
     String? workingDirectory,
     String? tierLabel,
@@ -1104,70 +1039,20 @@ final class CodexAgentAdapter extends AgentAdapter {
   }
 
   @override
-  Future<AgentConnection> connect(
-    ProcessRunner runner, {
-    required String workingDirectory,
-    String? executableOverride,
-    LogBuffer? logBuffer,
-    PermissionRequestHandler? onPermissionRequest,
-    ElicitationRequestHandler? onElicitationRequest,
-    ValueChanged<String>? onStderrLine,
-  }) async {
-    final override = executableOverride?.trim();
-    final hasExplicitOverride = override != null && override.isNotEmpty;
-    final env = environment ?? DesktopShellEnvironment.effectiveEnvironment;
-
-    // Wait for any in-flight background pre-warm so two simultaneous `npx`
-    // invocations do not race over the same `_npx` cache folder.
-    if (!hasExplicitOverride && _isPrewarming && _prewarmFuture != null) {
-      try {
-        await _prewarmFuture;
-      } catch (_) {}
-    }
-
-    AgentProfile effectiveProfile = profile;
-    Duration effectiveTimeout = connectTimeout;
-
-    if (!hasExplicitOverride &&
-        profile.command == 'npx' &&
-        runner is IoProcessRunner) {
-      final cachedBin =
-          await runner.findExecutable('codex-acp') ??
-          findCachedCodexAcpBinary(environment: env);
-      if (cachedBin != null) {
-        effectiveProfile = profile.copyWith(
-          command: cachedBin,
-          args: const <String>[],
-        );
-      } else {
-        effectiveTimeout = coldStartConnectTimeout;
-      }
-    }
-
-    return AgentConnection.connect(
-      profile: effectiveProfile,
-      processRunner: runner,
-      workingDirectory: workingDirectory,
-      executableOverride: executableOverride,
-      logBuffer: logBuffer,
-      onPermissionRequest: onPermissionRequest,
-      onElicitationRequest: onElicitationRequest,
-      onStderrLine: onStderrLine,
-      initializeTimeout: effectiveTimeout,
-    );
-  }
-
-  @override
   bool get supportsSubscriptionQuota => true;
 
   @override
   Future<AgentQuotaSnapshot?> fetchUsageQuota(
     ProcessRunner runner, {
+    AcpdEngineBridge? engineBridge,
     String? executableOverride,
     String? workingDirectory,
     String? tierLabel,
     LogBuffer? logBuffer,
   }) async {
+    if (engineBridge == null || !engineBridge.isAvailable) {
+      throw StateError('Embedded Rust ACP engine is unavailable.');
+    }
     // Always run the zero-token `/status` query inside an isolated scratch dir
     // (or caller-provided dir) so it works cleanly in folderless sessions too.
     String effectiveDir;
@@ -1184,53 +1069,28 @@ final class CodexAgentAdapter extends AgentAdapter {
       effectiveDir = scratch;
     }
 
-    AgentConnection? conn;
-    StreamSubscription<SessionUpdateEvent>? sub;
-    try {
-      conn = await connect(
-        runner,
-        workingDirectory: effectiveDir,
-        executableOverride: executableOverride,
-        logBuffer: logBuffer,
-      );
-      final buffer = StringBuffer();
-      sub = conn.client.updates.listen((event) {
-        final update = event.update;
-        if (update is AgentMessageChunkUpdate) {
-          final content = update.content;
-          if (content is TextContent) {
-            buffer.write(content.text);
-          }
-        }
-      });
-
-      final session = await conn.client
-          .newSession(cwd: effectiveDir)
-          .timeout(const Duration(seconds: 25));
-
-      await conn.client
-          .prompt(
-            sessionId: session.sessionId,
-            prompt: const [TextContent('/status')],
-          )
-          .timeout(const Duration(seconds: 25));
-
-      final reply = buffer.toString().trim();
-      final parsed = AgentQuotaSnapshot.parseCodexStatusMarkdown(
-        reply,
-        agentId: id,
-        fallbackTierLabel: tierLabel,
-      );
-      if (parsed != null) return parsed;
-      throw StateError(
-        reply.isEmpty
-            ? 'Codex did not return quota limits.'
-            : 'Quota limits are unavailable for this Codex account (e.g., API key billing).',
-      );
-    } finally {
-      await sub?.cancel();
-      await conn?.disconnect();
-    }
+    await engineBridge.ensureProviderProfile(
+      profile,
+      executableOverride: executableOverride,
+    );
+    final res = await engineBridge.queryProvider(
+      providerId: id,
+      workingDirectory: effectiveDir,
+      promptText: '/status',
+      timeout: const Duration(seconds: 35),
+    );
+    final reply = (res['text'] as String? ?? '').trim();
+    final parsed = AgentQuotaSnapshot.parseCodexStatusMarkdown(
+      reply,
+      agentId: id,
+      fallbackTierLabel: tierLabel,
+    );
+    if (parsed != null) return parsed;
+    throw StateError(
+      reply.isEmpty
+          ? 'Codex did not return quota limits.'
+          : 'Quota limits are unavailable for this Codex account (e.g., API key billing).',
+    );
   }
 
   @override
@@ -1560,11 +1420,15 @@ final class GrokAgentAdapter extends AgentAdapter {
   @override
   Future<AgentQuotaSnapshot?> fetchUsageQuota(
     ProcessRunner runner, {
+    AcpdEngineBridge? engineBridge,
     String? executableOverride,
     String? workingDirectory,
     String? tierLabel,
     LogBuffer? logBuffer,
   }) async {
+    if (engineBridge == null || !engineBridge.isAvailable) {
+      throw StateError('Embedded Rust ACP engine is unavailable.');
+    }
     String effectiveDir;
     final trimmedDir = workingDirectory?.trim();
     if (trimmedDir != null &&
@@ -1579,30 +1443,32 @@ final class GrokAgentAdapter extends AgentAdapter {
       effectiveDir = scratch;
     }
 
-    AgentConnection? conn;
     try {
-      conn = await connect(
-        runner,
-        workingDirectory: effectiveDir,
+      await engineBridge.ensureProviderProfile(
+        profile,
         executableOverride: executableOverride,
-        logBuffer: logBuffer,
       );
-
-      final billing = await conn.client
-          .sendExtensionRequest('_x.ai/billing')
-          .timeout(const Duration(seconds: 15));
-
+      final res = await engineBridge.queryProvider(
+        providerId: id,
+        workingDirectory: effectiveDir,
+        extensionMethods: const ['_x.ai/billing'],
+        optionalExtensionMethods: const ['_x.ai/auth/info'],
+      );
+      final extResults = res['extensionResults'];
+      final extMap = extResults is Map
+          ? extResults.map((k, v) => MapEntry(k.toString(), v))
+          : const <String, Object?>{};
+      final rawBilling = extMap['_x.ai/billing'];
+      final billing = rawBilling is Map
+          ? rawBilling.map((k, v) => MapEntry(k.toString(), v))
+          : const <String, Object?>{};
+      final rawAuthInfo = extMap['_x.ai/auth/info'];
       String? email;
-      try {
-        final authInfo = await conn.client
-            .sendExtensionRequest('_x.ai/auth/info')
-            .timeout(const Duration(seconds: 6));
-        final rawEmail = authInfo['email'];
+      if (rawAuthInfo is Map) {
+        final rawEmail = rawAuthInfo['email'];
         if (rawEmail is String && rawEmail.trim().isNotEmpty) {
           email = rawEmail.trim();
         }
-      } catch (_) {
-        // Optional metadata; billing snapshot still succeeds without email.
       }
 
       final parsed = AgentQuotaSnapshot.parseGrokBillingJson(
@@ -1615,13 +1481,11 @@ final class GrokAgentAdapter extends AgentAdapter {
       throw StateError(
         'Quota limits are unavailable for this Grok account (e.g., API key billing).',
       );
-    } on AcpRpcException catch (error) {
-      if (error.isAuthRequired) {
+    } on HubRelayException catch (error) {
+      if (error.code == 'auth_required') {
         throw StateError('Sign in to Grok to view subscription limits.');
       }
       rethrow;
-    } finally {
-      await conn?.disconnect();
     }
   }
 

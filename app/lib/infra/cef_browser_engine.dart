@@ -131,6 +131,10 @@ final class _DefaultCefTabHandle implements CefTabHandle {
 final class DefaultCefRuntimeAdapter implements CefRuntimeAdapter {
   const DefaultCefRuntimeAdapter();
 
+  static const MethodChannel _windowsHostChannel = MethodChannel(
+    'polyglot/cef_host',
+  );
+
   @override
   Future<void> initialize({
     String? userAgent,
@@ -140,15 +144,24 @@ final class DefaultCefRuntimeAdapter implements CefRuntimeAdapter {
     String? proxyBypassList,
     bool noProxyServer = false,
     bool allowRemoteOrigins = true,
-  }) => WebviewManager().initialize(
-    userAgent: userAgent,
-    rootCachePath: rootCachePath,
-    remoteDebuggingPort: remoteDebuggingPort,
-    proxyServer: proxyServer,
-    proxyBypassList: proxyBypassList,
-    noProxyServer: noProxyServer,
-    allowRemoteOrigins: allowRemoteOrigins,
-  );
+  }) async {
+    if (Platform.isWindows) {
+      try {
+        await _windowsHostChannel.invokeMethod<bool>('ensureRegistered');
+      } on MissingPluginException {
+        // Unit test or host binary without lazy CEF channel.
+      }
+    }
+    await WebviewManager().initialize(
+      userAgent: userAgent,
+      rootCachePath: rootCachePath,
+      remoteDebuggingPort: remoteDebuggingPort,
+      proxyServer: proxyServer,
+      proxyBypassList: proxyBypassList,
+      noProxyServer: noProxyServer,
+      allowRemoteOrigins: allowRemoteOrigins,
+    );
+  }
 
   @override
   void setPopupLifecycleHandlers({

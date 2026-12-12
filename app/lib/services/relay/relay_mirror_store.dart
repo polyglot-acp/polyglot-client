@@ -6,7 +6,9 @@ import 'package:flutter/foundation.dart';
 import '../../agents/agent_profile.dart';
 import '../../agents/agent_registry.dart';
 import '../../infra/hub_protocol.dart';
+import '../../infra/hub_sync.dart';
 import '../../session/agent_state_event.dart';
+import '../../session/hub_session_mapper.dart';
 import '../../session/session_controller.dart';
 import '../../session/transcript_models.dart';
 import 'relay_models.dart';
@@ -77,9 +79,19 @@ final class RelayMirrorStore {
 
   final Map<String, RemoteSessionMirror> _remoteMirrors =
       <String, RemoteSessionMirror>{};
+  final Map<String, SessionSnapshot> _mappedSnapshots =
+      <String, SessionSnapshot>{};
+  final Map<String, SessionSyncTracker> _syncTrackers =
+      <String, SessionSyncTracker>{};
   final Map<String, SessionController> _mirrorControllers =
       <String, SessionController>{};
   final AgentStateEventBus _remoteEventBus = AgentStateEventBus();
+
+  SessionSyncTracker _trackerFor(String key, {int initialSeq = 0}) =>
+      _syncTrackers.putIfAbsent(
+        key,
+        () => SessionSyncTracker(initialSeq: initialSeq),
+      );
 
   static String mirrorKey(String nodeId, String sessionId) =>
       '$nodeId::$sessionId';
@@ -191,6 +203,7 @@ final class RelayMirrorStore {
     final key = mirrorKey(nodeId, sessionId);
     final existing = _remoteMirrors[key];
     final knownHeader = findKnownSessionHeader(nodeId, sessionId);
+    final tracker = _trackerFor(key, initialSeq: existing?.lastSeq ?? 0);
     _remoteMirrors[key] =
         (existing ?? RemoteSessionMirror(nodeId: nodeId, sessionId: sessionId))
             .copyWith(
@@ -199,18 +212,37 @@ final class RelayMirrorStore {
             );
     _syncMirrorController(key);
     onChanged();
-    return (existing != null && existing.lastSeq > 0) ? existing.lastSeq : null;
+    return (existing != null && tracker.lastSeq > 0) ? tracker.lastSeq : null;
+  }
+
+  /// Clears in-flight resync state when a Hub/Node acknowledges `up_to_date`
+  /// for a `session.subscribe(fromSeq)` request.
+  void handleSubscribeUpToDate(String nodeId, String sessionId) {
+    if (nodeId.isEmpty || sessionId.isEmpty) return;
+    _syncTrackers[mirrorKey(nodeId, sessionId)]?.markUpToDate();
+  }
+
+  /// Marks every currently tracked mirror for `fromSeq` catch-up after an
+  /// unexpected transport drop so subsequent re-subscriptions stay contiguous.
+  void beginReconnectResyncAll() {
+    for (final tracker in _syncTrackers.values) {
+      tracker.beginReconnectResync();
+    }
   }
 
   void removeMirror(String nodeId, String sessionId) {
     final key = mirrorKey(nodeId, sessionId);
     _remoteMirrors.remove(key);
+    _mappedSnapshots.remove(key);
+    _syncTrackers.remove(key);
     _mirrorControllers.remove(key)?.dispose();
     onChanged();
   }
 
   void clearMirrors() {
     _remoteMirrors.clear();
+    _mappedSnapshots.clear();
+    _syncTrackers.clear();
   }
 
   /// Keeps subscribed mirror headers (such as auto-generated session titles or
@@ -281,6 +313,7 @@ final class RelayMirrorStore {
     final seq = env.payload['seq'] is num
         ? (env.payload['seq']! as num).toInt()
         : (existing?.lastSeq ?? 0);
+    _trackerFor(key).applySnapshot(seq);
 
     _remoteMirrors[key] =
         (existing ?? RemoteSessionMirror(nodeId: nodeId, sessionId: sessionId))
@@ -291,6 +324,14 @@ final class RelayMirrorStore {
               lastSeq: seq,
               isSubscribed: true,
             );
+    final profile = _resolveRemoteProfile(header);
+    final baseSnapshot = _mappedSnapshots[key] ??
+        _emptySnapshotFor(sessionId: sessionId, header: header, profile: profile);
+    _mappedSnapshots[key] = HubSessionMapper.applySnapshot(
+      baseSnapshot,
+      env.payload,
+      profile: profile,
+    ).state.copyWith(acpSessionId: isConnected() ? sessionId : null);
     _syncMirrorController(key);
     onChanged();
   }
@@ -309,9 +350,27 @@ final class RelayMirrorStore {
           header: findKnownSessionHeader(nodeId, sessionId),
           isSubscribed: true,
         );
-    final seq = env.payload['seq'] is num
-        ? (env.payload['seq']! as num).toInt()
-        : existing.lastSeq;
+    final rawSeq = env.payload['seq'];
+    final int seq;
+    if (rawSeq is num && rawSeq.toInt() > 0) {
+      final incomingSeq = rawSeq.toInt();
+      final tracker = _trackerFor(key, initialSeq: existing.lastSeq);
+      final decision = tracker.ingestDelta(incomingSeq);
+      switch (decision.kind) {
+        case DeltaIngestKind.ignoreDuplicate:
+        case DeltaIngestKind.awaitingResync:
+          return;
+        case DeltaIngestKind.requestResync:
+          if (isConnected()) {
+            onResubscribe(nodeId, sessionId);
+          }
+          return;
+        case DeltaIngestKind.apply:
+          seq = incomingSeq;
+      }
+    } else {
+      seq = existing.lastSeq;
+    }
     final rawOps = env.payload['ops'];
     if (rawOps is! List) return;
 
@@ -413,6 +472,14 @@ final class RelayMirrorStore {
       entries: List<HubRemoteTranscriptEntry>.unmodifiable(entries),
       lastSeq: seq > existing.lastSeq ? seq : existing.lastSeq,
     );
+    final profile = _resolveRemoteProfile(header);
+    final baseSnapshot = _mappedSnapshots[key] ??
+        _emptySnapshotFor(sessionId: sessionId, header: header, profile: profile);
+    _mappedSnapshots[key] = HubSessionMapper.applyDeltaOps(
+      baseSnapshot,
+      rawOps,
+      profile: profile,
+    ).state.copyWith(acpSessionId: isConnected() ? sessionId : null);
     _syncMirrorController(key);
     if (headerTitleChanged) {
       onHeaderUpdated?.call(nodeId, header);
@@ -444,6 +511,17 @@ final class RelayMirrorStore {
     _remoteMirrors[key] = existing.copyWith(
       pendingApprovals: List<HubRemoteApprovalRequest>.unmodifiable(filtered),
     );
+    final profile = _resolveRemoteProfile(existing.header);
+    final baseSnapshot = _mappedSnapshots[key] ??
+        _emptySnapshotFor(
+          sessionId: req.sessionId,
+          header: existing.header,
+          profile: profile,
+        );
+    _mappedSnapshots[key] = HubSessionMapper.applyApprovalRequested(
+      baseSnapshot,
+      env.payload,
+    ).state;
     _syncMirrorController(key);
     onChanged();
   }
@@ -461,6 +539,12 @@ final class RelayMirrorStore {
         _remoteMirrors[entry.key] = entry.value.copyWith(
           pendingApprovals: after,
         );
+        final mapped = _mappedSnapshots[entry.key];
+        if (mapped != null) {
+          _mappedSnapshots[entry.key] = HubSessionMapper.applyApprovalResolved(
+            mapped,
+          ).state;
+        }
         _syncMirrorController(entry.key);
         changed = true;
       }
@@ -499,189 +583,44 @@ final class RelayMirrorStore {
     return AgentPresets.agy();
   }
 
+  SessionSnapshot _emptySnapshotFor({
+    required String sessionId,
+    required HubRemoteSession? header,
+    required AgentProfile profile,
+  }) => SessionSnapshot(
+    id: sessionId,
+    agentProfileId: profile.id,
+    workspacePath: header?.workspacePath ?? '',
+    title: header?.title,
+    acpSessionId: isConnected() ? sessionId : null,
+    entriesLoaded: true,
+    participatingAgentIds: <String>[profile.id],
+    updatedAt: header?.updatedAt,
+  );
+
   SessionSnapshot _buildRemoteSessionSnapshot({
     required RemoteSessionMirror mirror,
     required AgentProfile profile,
   }) {
-    final header = mirror.header;
-    final hasPending =
-        mirror.pendingApprovals.isNotEmpty ||
-        (header?.hasPendingPermission ?? false);
-    final status = switch (mirror.status) {
-      'running' => SessionStatus.running,
-      'connecting' => SessionStatus.connecting,
-      'needsPermission' ||
-      'needs_permission' ||
-      'awaitingApproval' => SessionStatus.needsPermission,
-      'error' => SessionStatus.error,
-      _ => hasPending ? SessionStatus.needsPermission : SessionStatus.idle,
-    };
-
-    final entries = <TranscriptEntry>[
-      for (final entry in mirror.entries) _toTranscriptEntry(entry, profile),
-    ];
-
-    final configOptions = <ConfigOption>[
-      for (final opt in mirror.configOptions)
-        ConfigOption(
-          id: opt.id,
-          name: opt.name,
-          type: 'select',
-          currentValue: opt.currentValue,
-          category: opt.category,
-          options: <ConfigOptionChoice>[
-            for (final choice in opt.options)
-              ConfigOptionChoice(
-                value: choice.value,
-                name: choice.name,
-                description: choice.description,
-                group: choice.group,
-              ),
-          ],
-        ),
-    ];
-
-    PendingPermission? pendingPermission;
-    if (mirror.pendingApprovals.isNotEmpty) {
-      final approval = mirror.pendingApprovals.first;
-      final perm = approval.permission;
-      final toolCall = Map<String, Object?>.of(
-        perm?.toolCall ?? const <String, Object?>{},
-      );
-      if (perm?.toolCallId != null && !toolCall.containsKey('toolCallId')) {
-        toolCall['toolCallId'] = perm!.toolCallId;
-      }
-      if (perm?.toolName != null && !toolCall.containsKey('toolName')) {
-        toolCall['toolName'] = perm!.toolName;
-      }
-      if (perm?.title != null && !toolCall.containsKey('title')) {
-        toolCall['title'] = perm!.title;
-      }
-      if (perm?.kind != null && !toolCall.containsKey('kind')) {
-        toolCall['kind'] = perm!.kind;
-      }
-      if (perm?.commandPreview != null && !toolCall.containsKey('rawInput')) {
-        toolCall['rawInput'] = <String, Object?>{
-          'command': perm!.commandPreview,
-        };
-      }
-      pendingPermission = PendingPermission(
-        request: PermissionRequest(
-          sessionId: mirror.sessionId,
-          toolCall: toolCall,
-          options: <PermissionOption>[
-            for (final opt
-                in perm?.options ?? const <HubRemotePermissionOption>[])
-              PermissionOption(
-                optionId: opt.optionId,
-                name: opt.name,
-                kind: opt.kind,
-              ),
-          ],
-        ),
-        receivedAt: approval.receivedAt,
+    final key = mirrorKey(mirror.nodeId, mirror.sessionId);
+    final mapped = _mappedSnapshots[key];
+    if (mapped != null) {
+      final header = mirror.header;
+      return mapped.copyWith(
+        agentProfileId: profile.id,
+        workspacePath: header?.workspacePath ?? mapped.workspacePath,
+        title: (header?.title != null && header!.title.isNotEmpty)
+            ? header.title
+            : mapped.title,
+        acpSessionId: isConnected() ? mirror.sessionId : null,
+        updatedAt: header?.updatedAt ?? mapped.updatedAt,
       );
     }
-
-    return SessionSnapshot(
-      id: mirror.sessionId,
-      agentProfileId: profile.id,
-      workspacePath: header?.workspacePath ?? '',
-      title: header?.title,
-      status: status,
-      acpSessionId: isConnected() ? mirror.sessionId : null,
-      entries: List<TranscriptEntry>.unmodifiable(entries),
-      entriesLoaded: true,
-      configOptions: List<ConfigOption>.unmodifiable(configOptions),
-      pendingPermission: pendingPermission,
-      participatingAgentIds: <String>[profile.id],
-      updatedAt: header?.updatedAt,
+    return _emptySnapshotFor(
+      sessionId: mirror.sessionId,
+      header: mirror.header,
+      profile: profile,
     );
-  }
-
-  TranscriptEntry _toTranscriptEntry(
-    HubRemoteTranscriptEntry entry,
-    AgentProfile profile,
-  ) {
-    final ts = entry.timestamp;
-    return switch (entry.type) {
-      'user_prompt' => UserPromptEntry(
-        id: entry.id,
-        timestamp: ts,
-        text: entry.text,
-        senderDeviceName: entry.senderDeviceName,
-      ),
-      'assistant_message' => AssistantMessageEntry(
-        id: entry.id,
-        timestamp: ts,
-        text: entry.text,
-        isStreaming: entry.isStreaming,
-        agentId: entry.agentId ?? profile.id,
-        modelLabel: entry.modelLabel,
-      ),
-      'thought' => ThoughtEntry(
-        id: entry.id,
-        timestamp: ts,
-        text: entry.text,
-        startedAt: ts,
-        completedAt: entry.isStreaming ? null : ts,
-        agentId: entry.agentId ?? profile.id,
-        modelLabel: entry.modelLabel,
-      ),
-      'local_shell' => LocalShellEntry(
-        id: entry.id,
-        timestamp: ts,
-        command: entry.command ?? entry.text,
-        workingDirectory: entry.workingDirectory ?? '',
-        stdout: entry.stdout.isNotEmpty
-            ? entry.stdout
-            : (entry.stderr.isEmpty ? (entry.output ?? '') : ''),
-        stderr: entry.stderr,
-        exitCode: entry.exitCode,
-        isRunning: entry.isRunning,
-        sharedWithAgent: entry.sharedWithAgent,
-        contextDelivered: entry.contextDelivered,
-        durationMs: entry.durationMs,
-      ),
-      'tool_call' => ToolCallEntry(
-        id: entry.id,
-        timestamp: ts,
-        toolCallId: entry.toolCallId ?? entry.id,
-        title: entry.title ?? entry.command ?? 'Tool call',
-        kind: entry.kind,
-        status: switch (entry.status) {
-          'pending' => ToolCallStatus.pending,
-          'in_progress' || 'inProgress' || 'running' =>
-            ToolCallStatus.inProgress,
-          'failed' || 'error' => ToolCallStatus.failed,
-          _ => ToolCallStatus.completed,
-        },
-        content: <ToolCallContent>[
-          for (final d in entry.diffs)
-            ToolCallDiffContent(
-              path: d.path,
-              oldText: d.oldText,
-              newText: d.newText,
-            ),
-          if (entry.output != null && entry.output!.isNotEmpty)
-            ToolCallBlockContent(TextContent(entry.output!)),
-        ],
-        rawInput: entry.command != null && entry.command!.isNotEmpty
-            ? <String, Object?>{'command': entry.command}
-            : null,
-        agentId: entry.agentId ?? profile.id,
-      ),
-      _ => AssistantMessageEntry(
-        id: entry.id,
-        timestamp: ts,
-        text: entry.text.isNotEmpty
-            ? entry.text
-            : (entry.output ?? entry.title ?? entry.type),
-        isStreaming: entry.isStreaming,
-        agentId: entry.agentId ?? profile.id,
-        modelLabel: entry.modelLabel,
-      ),
-    };
   }
 
   void dispose() {
@@ -690,6 +629,8 @@ final class RelayMirrorStore {
     }
     _mirrorControllers.clear();
     _remoteMirrors.clear();
+    _mappedSnapshots.clear();
+    _syncTrackers.clear();
     unawaited(_remoteEventBus.dispose());
   }
 }

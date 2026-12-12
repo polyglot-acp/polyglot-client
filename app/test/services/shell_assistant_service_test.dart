@@ -544,12 +544,6 @@ void main() {
           profile: AgentPresets.agy(),
           workspacePath: Directory.current.path,
           eventBus: bus,
-          connectAgent: ({
-            required profile,
-            required workingDirectory,
-            executableOverride,
-            onPermissionRequest,
-          }) => throw UnimplementedError(),
           processRunner: runner,
           shellAssistant: assistant,
         );
@@ -598,12 +592,6 @@ void main() {
           profile: AgentPresets.agy(),
           workspacePath: Directory.current.path,
           eventBus: bus,
-          connectAgent: ({
-            required profile,
-            required workingDirectory,
-            executableOverride,
-            onPermissionRequest,
-          }) => throw UnimplementedError(),
           processRunner: execRunner,
           shellAssistant: assistant,
         );

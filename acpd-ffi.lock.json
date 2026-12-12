@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "repo": "polyglot-acp/polyglot-acpd",
+  "version": "v0.1.0-pre.1",
+  "commit": "3fbf8ef218e9e2ae08f05b47e282c861fe1575a0",
+  "assets": {
+    "windows-x64": {
+      "filename": "acpd_ffi-windows-x64.dll",
+      "stagePath": "app/windows/acpd/acpd_ffi.dll",
+      "sha256": "db34e9b9e791b3bfc5c5bd28290638db0f4d89dcbd3b7c78709235acffcadc36"
+    },
+    "macos-universal": {
+      "filename": "libacpd_ffi-macos-universal.dylib",
+      "stagePath": "app/macos/acpd/libacpd_ffi.dylib",
+      "sha256": "789cf765d112a9cd355beed317c5e57d9eceb425fd486cc17adcb72bfcc44298"
+    },
+    "linux-x64": {
+      "filename": "libacpd_ffi-linux-x64.so",
+      "stagePath": "app/linux/acpd/libacpd_ffi.so",
+      "sha256": "b70e30e381123eeb4e1584073a5291b1ff4a0896b7fceff3562df647fb5edbb0"
+    }
+  }
+}

@@ -5,6 +5,7 @@ import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
+import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/infra/app_paths.dart';
 import 'package:polyglot/infra/computer_use_engine.dart';
 import 'package:polyglot/infra/computer_use_safety.dart';
@@ -13,8 +14,13 @@ import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/polyglot_cu_mcp_server.dart';
 import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/infra/quick_prompt_hotkey.dart';
+import 'package:polyglot/services/acpd_engine_bridge.dart';
+import 'package:polyglot/services/acpd_ffi_service.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/computer_use_service.dart';
+import 'package:polyglot/session/agent_state_event.dart';
+import 'package:polyglot/session/session_controller.dart';
+import 'package:polyglot/session/transcript_models.dart';
 
 /// Opt-in live Windows E2E suite executed against the real Windows host:
 ///   flutter test --dart-define=RUN_LIVE_CU_E2E=true test/services/m4_k_live_windows_e2e_test.dart
@@ -776,105 +782,59 @@ rl.on('line', (line) => {
           final mcp = PolyglotComputerUseMcpServer(delegate: cuService);
           await mcp.ensureStarted();
           addTearDown(mcp.close);
-          final cfg = mcp.mcpServerConfig()!;
 
-          final proc = await Process.start(
-            'npx',
-            const <String>['-y', '@agentclientprotocol/codex-acp'],
-            workingDirectory: tmp.path,
-            runInShell: Platform.isWindows,
+          final ffi = AcpdFfiService.initialize(
+            dataDir: tmp.path,
+            nodeId: 'cu-e2e-codex',
+            nodeName: 'CU E2E Codex',
+            registerAsShared: false,
           );
-          addTearDown(() async {
-            if (Platform.isWindows) {
-              await Process.run('taskkill', <String>[
-                '/PID',
-                '${proc.pid}',
-                '/T',
-                '/F',
-              ]);
-            }
-            proc.kill();
-          });
+          addTearDown(ffi.dispose);
+          final bridge = AcpdEngineBridge(ffiService: ffi);
+          addTearDown(bridge.dispose);
+          final bus = AgentStateEventBus();
+          addTearDown(bus.dispose);
 
-          final acp = AcpClient.fromByteStreams(
-            incomingBytes: proc.stdout,
-            outgoingSink: proc.stdin,
-            onPermissionRequest: (req) async {
-              final opt = req.options.firstWhere(
-                (o) => o.kind == 'allow_once' || o.kind == 'allow_always',
-                orElse: () => req.options.first,
-              );
-              return PermissionSelected(opt.optionId);
-            },
-            onElicitationRequest: (_) async =>
-                const ElicitationResponse.cancel(),
+          final controller = SessionController(
+            id: 'cu-codex-e2e',
+            profile: AgentPresets.codex(),
+            workspacePath: tmp.path,
+            eventBus: bus,
+            acpdEngine: bridge,
+            preferredModeId: SessionSnapshot.bypassPermissionsModeId,
+            computerUseMcpServer: mcp,
+            shouldAttachComputerUseMcp: () => true,
           );
-          addTearDown(() async {
-            await acp.close();
-          });
+          addTearDown(controller.close);
 
-          final init = await acp
-              .initialize(
-                clientInfo: const ClientInfo(
-                  name: 'polyglot-agent-cu-e2e',
-                  version: '1.0.0',
-                ),
-                clientCapabilities: const ClientCapabilities(),
-              )
-              .timeout(const Duration(seconds: 25));
-          expect(init.agentCapabilities.mcpCapabilities.http, isTrue);
-
-          final created = await acp
-              .newSession(
-                cwd: tmp.path,
-                mcpServers: <Map<String, Object?>>[cfg],
-              )
-              .timeout(const Duration(seconds: 25));
-
-          final replyBuf = StringBuffer();
-          final seenToolTitles = <String>[];
-          final sub = acp.updates.listen((ev) {
-            final u = ev.update;
-            if (u is ToolCallStartUpdate) {
-              seenToolTitles.add(u.title);
-            } else if (u is AgentMessageChunkUpdate &&
-                u.content is TextContent) {
-              replyBuf.write((u.content as TextContent).text);
-            }
-          });
-          addTearDown(sub.cancel);
-
-          final promptRes = await acp
-              .prompt(
-                sessionId: created.sessionId,
-                prompt: const <ContentBlock>[
-                  TextContent(
-                    'Use the polyglot_computer_use MCP tools to call cu_status and cu_backend_call with toolName="get_applications_and_windows_list". Then reply in 1-2 short sentences confirming the platform and backend you read.',
-                  ),
-                ],
+          await controller
+              .sendPrompt(
+                'Use the polyglot_computer_use MCP tools to call cu_status and cu_backend_call with toolName="get_applications_and_windows_list". Then reply in 1-2 short sentences confirming the platform and backend you read.',
               )
               .timeout(const Duration(seconds: 90));
 
-          // Print real observed agent interaction for transparent E2E verification.
+          final reply = controller.state.entries
+              .whereType<AssistantMessageEntry>()
+              .map((e) => e.text)
+              .join('\n')
+              .trim();
           // ignore: avoid_print
-          print('AGENT_STOP=${promptRes.stopReason.wireValue}');
-          // ignore: avoid_print
-          print('AGENT_TOOLS=$seenToolTitles');
+          print('AGENT_STOP=${controller.state.lastStopReason?.wireValue}');
           // ignore: avoid_print
           print(
             'CU_AUDIT=${cuService.auditLog.map((e) => '${e.action}:${e.summary}').toList()}',
           );
           // ignore: avoid_print
-          print('AGENT_REPLY=${replyBuf.toString().trim()}');
+          print('AGENT_REPLY=$reply');
 
-          expect(promptRes.stopReason, StopReason.endTurn);
+          expect(controller.state.lastStopReason, StopReason.endTurn);
           expect(
             cuService.auditLog.any((e) => e.action == 'cu_backend_call'),
             isTrue,
             reason:
                 'Expected live Codex ACP agent to invoke cu_backend_call on PolyglotComputerUseMcpServer',
           );
-          expect(replyBuf.toString().trim(), isNotEmpty);
+          expect(reply, isNotEmpty);
         },
         skip: !_runLiveAgentCuE2e
             ? 'Run with --dart-define=RUN_LIVE_AGENT_CU_E2E=true to test live Codex ACP + Computer Use'
@@ -924,91 +884,53 @@ rl.on('line', (line) => {
           final mcp = PolyglotComputerUseMcpServer(delegate: cuService);
           await mcp.ensureStarted();
           addTearDown(mcp.close);
-          final cfg = mcp.mcpServerConfig()!;
 
-          final proc = await Process.start(
-            'agy',
-            const <String>['acp'],
-            workingDirectory: tmp.path,
-            runInShell: Platform.isWindows,
+          final ffi = AcpdFfiService.initialize(
+            dataDir: tmp.path,
+            nodeId: 'cu-e2e-agy',
+            nodeName: 'CU E2E Agy',
+            registerAsShared: false,
           );
-          addTearDown(() async {
-            if (Platform.isWindows) {
-              await Process.run('taskkill', <String>[
-                '/PID',
-                '${proc.pid}',
-                '/T',
-                '/F',
-              ]);
-            }
-            proc.kill();
-          });
+          addTearDown(ffi.dispose);
+          final bridge = AcpdEngineBridge(ffiService: ffi);
+          addTearDown(bridge.dispose);
+          final bus = AgentStateEventBus();
+          addTearDown(bus.dispose);
 
-          final acp = AcpClient.fromByteStreams(
-            incomingBytes: proc.stdout,
-            outgoingSink: proc.stdin,
-            onPermissionRequest: (req) async {
-              final opt = req.options.firstWhere(
-                (o) => o.kind == 'allow_once' || o.kind == 'allow_always',
-                orElse: () => req.options.first,
-              );
-              return PermissionSelected(opt.optionId);
-            },
-            onElicitationRequest: (_) async =>
-                const ElicitationResponse.cancel(),
+          final controller = SessionController(
+            id: 'cu-agy-e2e',
+            profile: AgentPresets.agy(),
+            workspacePath: tmp.path,
+            eventBus: bus,
+            acpdEngine: bridge,
+            preferredModeId: SessionSnapshot.bypassPermissionsModeId,
+            computerUseMcpServer: mcp,
+            shouldAttachComputerUseMcp: () => true,
           );
-          addTearDown(() async {
-            await acp.close();
-          });
+          addTearDown(controller.close);
 
-          await acp
-              .initialize(
-                clientInfo: const ClientInfo(
-                  name: 'polyglot-agy-cu-e2e',
-                  version: '1.0.0',
-                ),
-                clientCapabilities: const ClientCapabilities(),
-              )
-              .timeout(const Duration(seconds: 25));
-
-          final created = await acp
-              .newSession(
-                cwd: tmp.path,
-                mcpServers: <Map<String, Object?>>[cfg],
-              )
-              .timeout(const Duration(seconds: 25));
-
-          final replyBuf = StringBuffer();
-          final sub = acp.updates.listen((ev) {
-            final u = ev.update;
-            if (u is AgentMessageChunkUpdate && u.content is TextContent) {
-              replyBuf.write((u.content as TextContent).text);
-            }
-          });
-          addTearDown(sub.cancel);
-
-          final promptRes = await acp
-              .prompt(
-                sessionId: created.sessionId,
-                prompt: const <ContentBlock>[
-                  TextContent(
-                    'Call cu_status and cu_backend_call with toolName="get_applications_and_windows_list" using polyglot_computer_use, then summarize in one sentence.',
-                  ),
-                ],
+          await controller
+              .sendPrompt(
+                'Call cu_status and cu_backend_call with toolName="get_applications_and_windows_list" using polyglot_computer_use, then summarize in one sentence.',
               )
               .timeout(const Duration(seconds: 90));
 
+          final reply = controller.state.entries
+              .whereType<AssistantMessageEntry>()
+              .map((e) => e.text)
+              .join('\n')
+              .trim();
           // ignore: avoid_print
-          print('AGY_STOP=${promptRes.stopReason.wireValue}');
+          print('AGY_STOP=${controller.state.lastStopReason?.wireValue}');
           // ignore: avoid_print
-          print('AGY_REPLY=${replyBuf.toString().trim()}');
+          print('AGY_REPLY=$reply');
 
-          expect(promptRes.stopReason, StopReason.endTurn);
+          expect(controller.state.lastStopReason, StopReason.endTurn);
           expect(
             cuService.auditLog.any((e) => e.action == 'cu_backend_call'),
             isTrue,
           );
-          expect(replyBuf.toString().trim(), isNotEmpty);
+          expect(reply, isNotEmpty);
         },
         skip: !_runLiveAgentCuE2e
             ? 'Run with --dart-define=RUN_LIVE_AGENT_CU_E2E=true to test live Antigravity ACP + Computer Use'

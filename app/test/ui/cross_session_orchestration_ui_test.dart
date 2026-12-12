@@ -116,12 +116,6 @@ void main() {
           snapshot: snapshot,
           profile: AgentPresets.agy(),
           eventBus: eventBus,
-          connectAgent: ({
-            required profile,
-            required workingDirectory,
-            executableOverride,
-            onPermissionRequest,
-          }) => throw UnimplementedError(),
         );
         addTearDown(controller.dispose);
 
