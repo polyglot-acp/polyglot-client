@@ -349,15 +349,18 @@ final class HubRemoteProject {
   factory HubRemoteProject.fromJson(Map<String, Object?> json) =>
       HubRemoteProject(
         id: _asString(json['id']),
-        rootPath: _asString(json['rootPath'], fallback: _asString(json['path'])),
+        rootPath: _asString(
+          json['rootPath'],
+          fallback: _asString(json['path']),
+        ),
         displayName: _asString(json['displayName']),
         isGitRepo: _asBool(json['isGitRepo']),
         pinned: _asBool(json['pinned']),
         exists: _asBool(json['exists'], fallback: true),
         sessionCount: _asInt(json['sessionCount']),
-        workspaces: _asJsonMapList(
-          json['workspaces'],
-        ).map(HubRemoteWorktree.fromJson).toList(growable: false),
+        workspaces: _asJsonMapList(json['workspaces'])
+            .map(HubRemoteWorktree.fromJson)
+            .toList(growable: false),
       );
 
   final String id;
@@ -523,9 +526,9 @@ final class HubRemoteConfigOption {
         name: _asString(json['name'], fallback: _asString(json['id'])),
         currentValue: _asString(json['currentValue']),
         category: _asNullableString(json['category']),
-        options: _asJsonMapList(
-          json['options'],
-        ).map(HubRemoteConfigChoice.fromJson).toList(growable: false),
+        options: _asJsonMapList(json['options'])
+            .map(HubRemoteConfigChoice.fromJson)
+            .toList(growable: false),
       );
 
   final String id;
@@ -569,9 +572,9 @@ final class HubNodeInfo {
     final sessions = _asJsonMapList(json['sessions'])
         .map((s) => HubRemoteSession.fromJson(s, fallbackNodeId: nodeId))
         .toList(growable: false);
-    final projects = _asJsonMapList(
-      json['projects'],
-    ).map(HubRemoteProject.fromJson).toList(growable: false);
+    final projects = _asJsonMapList(json['projects'])
+        .map(HubRemoteProject.fromJson)
+        .toList(growable: false);
     return HubNodeInfo(
       nodeId: nodeId,
       deviceId: _asString(json['deviceId']),
@@ -862,9 +865,9 @@ final class HubRemoteTranscriptEntry {
         output: _asNullableString(json['output']),
         toolCallId: _asNullableString(json['toolCallId']),
         diffFiles: _asStringList(json['diffFiles']),
-        diffs: _asJsonMapList(
-          json['diffs'],
-        ).map(HubRemoteDiff.fromJson).toList(growable: false),
+        diffs: _asJsonMapList(json['diffs'])
+            .map(HubRemoteDiff.fromJson)
+            .toList(growable: false),
         senderDeviceName: _asNullableString(json['senderDeviceName']),
         workingDirectory: _asNullableString(json['workingDirectory']),
         stdout: _asString(json['stdout']),
@@ -987,9 +990,9 @@ final class HubRemotePendingPermission {
         kind: _asNullableString(json['kind']),
         commandPreview: _asNullableString(json['commandPreview']),
         toolCall: _asJsonMap(json['toolCall']),
-        options: _asJsonMapList(
-          json['options'],
-        ).map(HubRemotePermissionOption.fromJson).toList(growable: false),
+        options: _asJsonMapList(json['options'])
+            .map(HubRemotePermissionOption.fromJson)
+            .toList(growable: false),
       );
 
   final String? toolCallId;
@@ -1057,11 +1060,7 @@ final class HubRemoteApprovalRequest {
 /// Decision outcome for `approval.decide` and `approval.resolved`.
 @immutable
 final class HubApprovalOutcome {
-  const HubApprovalOutcome({
-    required this.kind,
-    this.optionId,
-    this.decision,
-  });
+  const HubApprovalOutcome({required this.kind, this.optionId, this.decision});
 
   factory HubApprovalOutcome.permissionSelected(String optionId) =>
       HubApprovalOutcome(kind: 'permission_selected', optionId: optionId);
@@ -1096,9 +1095,7 @@ final class HubWebSocketConnection {
         try {
           final decoded = jsonDecode(raw);
           if (decoded is Map) {
-            _incomingController.add(
-              HubEnvelope.fromJson(_asJsonMap(decoded)),
-            );
+            _incomingController.add(HubEnvelope.fromJson(_asJsonMap(decoded)));
           }
         } catch (err) {
           _incomingController.addError(err);
@@ -1141,7 +1138,10 @@ final class HubWebSocketConnection {
     _socket.add(jsonEncode(envelope.toJson()));
   }
 
-  Future<void> close([int code = WebSocketStatus.normalClosure, String? reason]) async {
+  Future<void> close([
+    int code = WebSocketStatus.normalClosure,
+    String? reason,
+  ]) async {
     _closed = true;
     try {
       await _socket.close(code, reason);
@@ -1162,9 +1162,11 @@ final class HubWebSocketConnection {
 final class HubRelayClient {
   const HubRelayClient({
     this.requestTimeout = const Duration(seconds: 12),
+    this.pingInterval = const Duration(seconds: 25),
   });
 
   final Duration requestTimeout;
+  final Duration? pingInterval;
 
   HttpClient _createHttpClient(Uri uri) {
     final client = HttpClient()..connectionTimeout = requestTimeout;
@@ -1205,9 +1207,9 @@ final class HubRelayClient {
   }) async {
     final uri = resolveHubEndpoint(baseUri, '/v1/nodes');
     final json = await _requestJson('GET', uri, bearerToken: token);
-    return _asJsonMapList(
-      json['nodes'],
-    ).map(HubNodeInfo.fromJson).toList(growable: false);
+    return _asJsonMapList(json['nodes'])
+        .map(HubNodeInfo.fromJson)
+        .toList(growable: false);
   }
 
   /// Mints a new single-use pairing code for another device via
@@ -1234,6 +1236,7 @@ final class HubRelayClient {
   Future<HubWebSocketConnection> connectWebSocket(
     Uri baseUri, {
     required String token,
+    Duration? pingInterval,
   }) async {
     final wsUri = resolveHubEndpoint(baseUri, '/v1/ws', ws: true);
     final httpClient = _createHttpClient(wsUri);
@@ -1245,6 +1248,10 @@ final class HubRelayClient {
         },
         customClient: httpClient,
       ).timeout(requestTimeout);
+      final effectivePing = pingInterval ?? this.pingInterval;
+      if (effectivePing != null && effectivePing > Duration.zero) {
+        socket.pingInterval = effectivePing;
+      }
       return HubWebSocketConnection._(socket);
     } on TimeoutException {
       httpClient.close(force: true);
@@ -1269,17 +1276,17 @@ final class HubRelayClient {
       final req = await client.openUrl(method, uri).timeout(requestTimeout);
       req.headers.set(HttpHeaders.acceptHeader, 'application/json');
       if (bearerToken != null && bearerToken.isNotEmpty) {
-        req.headers.set(
-          HttpHeaders.authorizationHeader,
-          'Bearer $bearerToken',
-        );
+        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $bearerToken');
       }
       if (body != null) {
         req.headers.contentType = ContentType.json;
         req.write(jsonEncode(body));
       }
       final resp = await req.close().timeout(requestTimeout);
-      final rawBody = await utf8.decoder.bind(resp).join().timeout(requestTimeout);
+      final rawBody = await utf8.decoder
+          .bind(resp)
+          .join()
+          .timeout(requestTimeout);
       Map<String, Object?> decoded = const <String, Object?>{};
       if (rawBody.trim().isNotEmpty) {
         final parsed = jsonDecode(rawBody);

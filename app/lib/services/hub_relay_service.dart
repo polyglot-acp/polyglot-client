@@ -45,6 +45,11 @@ final class HubRelayService extends ChangeNotifier {
     this.acpdEngineBridge,
     HubRelayClient? client,
     String? appVersionOverride,
+    this.heartbeatInterval = const Duration(seconds: 25),
+    this.heartbeatTimeout = const Duration(seconds: 12),
+    this.initialReconnectDelay = const Duration(seconds: 2),
+    this.maxReconnectDelay = const Duration(seconds: 30),
+    this.autoReconnect = true,
   }) : _client = client ?? const HubRelayClient(),
        _appVersion = appVersionOverride ?? DiagnosticsBundleBuilder.appVersion {
     _mirrorStore = RelayMirrorStore(
@@ -91,6 +96,11 @@ final class HubRelayService extends ChangeNotifier {
   final AcpdEngineBridge? acpdEngineBridge;
   final HubRelayClient _client;
   final String _appVersion;
+  final Duration heartbeatInterval;
+  final Duration heartbeatTimeout;
+  final Duration initialReconnectDelay;
+  final Duration maxReconnectDelay;
+  final bool autoReconnect;
 
   static const int _kMaxRemoteFileCacheEntries = 24;
 
@@ -114,6 +124,13 @@ final class HubRelayService extends ChangeNotifier {
   HubHealthInfo? _lastHealth;
   HubWebSocketConnection? _connection;
   StreamSubscription<HubEnvelope>? _incomingSub;
+  Timer? _heartbeatTimer;
+  Timer? _heartbeatWatchdogTimer;
+  Timer? _reconnectTimer;
+  String? _pendingHeartbeatId;
+  DateTime? _lastHeartbeatAckAt;
+  int _reconnectAttempts = 0;
+  bool _connectInFlight = false;
   bool _isRegisteredAsNode = false;
   bool _disposed = false;
   bool _intentionalDisconnect = false;
@@ -132,6 +149,7 @@ final class HubRelayService extends ChangeNotifier {
   bool get isRegisteredAsNode => _isRegisteredAsNode;
   String? get lastError => _lastError;
   HubHealthInfo? get lastHealth => _lastHealth;
+  DateTime? get lastHeartbeatAckAt => _lastHeartbeatAckAt;
 
   /// Effective local Node ID advertised when sharing this desktop.
   String get localNodeId {
@@ -222,8 +240,7 @@ final class HubRelayService extends ChangeNotifier {
     if (trimmedCode.isEmpty) {
       throw const HubRelayException('Pairing code cannot be empty.');
     }
-    final effectiveName =
-        (deviceName != null && deviceName.trim().isNotEmpty)
+    final effectiveName = (deviceName != null && deviceName.trim().isNotEmpty)
         ? deviceName.trim()
         : _defaultDeviceName();
 
@@ -248,8 +265,15 @@ final class HubRelayService extends ChangeNotifier {
   }
 
   /// Opens the outbound authenticated WebSocket to the configured Relay Hub.
-  Future<void> connect() async {
+  Future<void> connect() =>
+      _connectInternal(preserveMirrors: false, isAutoReconnect: false);
+
+  Future<void> _connectInternal({
+    required bool preserveMirrors,
+    required bool isAutoReconnect,
+  }) async {
     if (_disposed) return;
+    if (isAutoReconnect && (_intentionalDisconnect || _connectInFlight)) return;
     attachSessionManager();
 
     final s = settingsService.settings;
@@ -261,57 +285,99 @@ final class HubRelayService extends ChangeNotifier {
       return;
     }
 
-    await disconnect(clearError: true);
-
-    Uri baseUri;
+    _connectInFlight = true;
+    _cancelReconnectTimer();
     try {
-      baseUri = parseHubBaseUri(s.hubRelayUrl);
-    } on HubRelayException catch (err) {
-      _setState(HubRelayConnectionState.error, error: err.message);
-      return;
-    }
-
-    _intentionalDisconnect = false;
-    _setState(HubRelayConnectionState.connecting, error: null);
-
-    try {
-      final conn = await _client.connectWebSocket(
-        baseUri,
-        token: s.hubRelayToken,
+      await _teardownTransport(
+        intentional: false,
+        clearError: !isAutoReconnect,
+        preserveMirrors: preserveMirrors,
       );
-      if (_disposed || _intentionalDisconnect) {
-        await conn.close();
+      if (_disposed) return;
+
+      Uri baseUri;
+      try {
+        baseUri = parseHubBaseUri(s.hubRelayUrl);
+      } on HubRelayException catch (err) {
+        _setState(HubRelayConnectionState.error, error: err.message);
         return;
       }
-      _connection = conn;
-      _incomingSub = conn.incoming.listen(
-        _handleIncomingEnvelope,
-        onError: (Object err) {
-          _log('WebSocket frame error: $err');
-        },
-        onDone: _handleSocketClosed,
-      );
 
-      _setState(HubRelayConnectionState.connected, error: null);
-      _log('Connected to Relay Hub at $baseUri');
+      _intentionalDisconnect = false;
+      _setState(HubRelayConnectionState.connecting, error: null);
 
-      if (s.hubRelayShareLocalNode) {
-        _hostHandler.sendNodeRegister();
-        _isRegisteredAsNode = true;
+      try {
+        final conn = await _client.connectWebSocket(
+          baseUri,
+          token: s.hubRelayToken,
+        );
+        if (_disposed || _intentionalDisconnect) {
+          await conn.close();
+          return;
+        }
+        _connection = conn;
+        _reconnectAttempts = 0;
+        _incomingSub = conn.incoming.listen(
+          _handleIncomingEnvelope,
+          onError: (Object err) {
+            _log('WebSocket frame error: $err');
+          },
+          onDone: () => _handleSocketClosed(conn),
+        );
+
+        _setState(HubRelayConnectionState.connected, error: null);
+        _log(
+          isAutoReconnect
+              ? 'Reconnected to Relay Hub at $baseUri'
+              : 'Connected to Relay Hub at $baseUri',
+        );
+
+        if (s.hubRelayShareLocalNode) {
+          _hostHandler.sendNodeRegister();
+          _isRegisteredAsNode = true;
+          _startHeartbeatLoop();
+        }
+        await refreshNodes();
+        if (preserveMirrors && isConnected) {
+          _resubscribeActiveMirrors();
+        }
+      } on HubRelayException catch (err) {
+        _log('Relay Hub connection failed: ${err.message}');
+        _setState(HubRelayConnectionState.error, error: err.message);
+        final isAuthFailure =
+            err.statusCode == HttpStatus.unauthorized ||
+            err.statusCode == HttpStatus.forbidden;
+        if (!isAuthFailure) {
+          _scheduleReconnect();
+        }
+      } catch (err) {
+        _log('Relay Hub connection failed: $err');
+        _setState(HubRelayConnectionState.error, error: err.toString());
+        _scheduleReconnect();
       }
-      await refreshNodes();
-    } on HubRelayException catch (err) {
-      _log('Relay Hub connection failed: ${err.message}');
-      _setState(HubRelayConnectionState.error, error: err.message);
-    } catch (err) {
-      _log('Relay Hub connection failed: $err');
-      _setState(HubRelayConnectionState.error, error: err.toString());
+    } finally {
+      _connectInFlight = false;
     }
   }
 
   /// Closes the WebSocket connection cleanly and detaches local streaming hooks.
   Future<void> disconnect({bool clearError = false}) async {
     _intentionalDisconnect = true;
+    _reconnectAttempts = 0;
+    _cancelReconnectTimer();
+    await _teardownTransport(
+      intentional: true,
+      clearError: clearError,
+      preserveMirrors: false,
+    );
+  }
+
+  Future<void> _teardownTransport({
+    required bool intentional,
+    required bool clearError,
+    required bool preserveMirrors,
+  }) async {
+    _stopHeartbeatTimers();
     _hostHandler.clearTrackers();
     _isRegisteredAsNode = false;
 
@@ -323,12 +389,14 @@ final class HubRelayService extends ChangeNotifier {
     _connection = null;
     await conn?.close();
 
-    _nodes = const <HubNodeInfo>[];
-    _mirrorStore.clearMirrors();
-    _promptIdempotency.clear();
+    if (!preserveMirrors) {
+      _nodes = const <HubNodeInfo>[];
+      _mirrorStore.clearMirrors();
+      _promptIdempotency.clear();
+    }
     _failPendingDispatches('Disconnected from Relay Hub.');
 
-    if (!_disposed) {
+    if (intentional && !_disposed) {
       _setState(
         HubRelayConnectionState.disconnected,
         error: clearError ? null : _lastError,
@@ -459,10 +527,7 @@ final class HubRelayService extends ChangeNotifier {
   }
 
   /// Cancels the active turn on a remote session.
-  void cancelRemoteTurn({
-    required String nodeId,
-    required String sessionId,
-  }) {
+  void cancelRemoteTurn({required String nodeId, required String sessionId}) {
     _sendIfOpen(
       HubEnvelope(
         type: HubMessageType.promptCancel,
@@ -661,7 +726,9 @@ final class HubRelayService extends ChangeNotifier {
     }
     return RemoteShellHighlightResponse(
       spans: List<ShellHighlightSpan>.unmodifiable(spans),
-      shellName: ack['shellName'] is String ? ack['shellName']! as String : null,
+      shellName: ack['shellName'] is String
+          ? ack['shellName']! as String
+          : null,
       platform: ack['platform'] is String ? ack['platform']! as String : null,
     );
   }
@@ -923,8 +990,9 @@ final class HubRelayService extends ChangeNotifier {
         text: text,
         bytes: decodedBytes,
         diffBaselineText: diffOldTextOverride ?? remote.diffBaselineText,
-        diffBaselineLabel:
-            diffOldTextOverride != null ? 'Before edit' : 'Remote HEAD',
+        diffBaselineLabel: diffOldTextOverride != null
+            ? 'Before edit'
+            : 'Remote HEAD',
         lineCount: lineCount,
         truncated: remote.truncated,
         isDeleted: !remote.exists,
@@ -1069,11 +1137,14 @@ final class HubRelayService extends ChangeNotifier {
       final ack = await _sendCorrelatedRpc(
         env,
         timeout: timeout,
-        timeoutMessage: 'Timed out invoking remote MCP tool "$toolName" on $nodeId.',
+        timeoutMessage:
+            'Timed out invoking remote MCP tool "$toolName" on $nodeId.',
       );
       final statusCode = ack['statusCode'] is num
           ? (ack['statusCode']! as num).toInt()
-          : (ack['ok'] == false ? HttpStatus.internalServerError : HttpStatus.ok);
+          : (ack['ok'] == false
+                ? HttpStatus.internalServerError
+                : HttpStatus.ok);
       final rawBody = ack['body'];
       final body = rawBody is Map
           ? rawBody.map((k, v) => MapEntry(k.toString(), v))
@@ -1177,6 +1248,8 @@ final class HubRelayService extends ChangeNotifier {
             ackWaiter.completeError(HubRelayException(msg, code: code));
           }
         }
+      case HubMessageType.nodeHeartbeat:
+        _handleNodeHeartbeatAck(env);
       case HubMessageType.nodePresence:
         _handleNodePresence(env);
       case HubMessageType.nodeInventory:
@@ -1356,12 +1429,157 @@ final class HubRelayService extends ChangeNotifier {
     }
   }
 
-  void _handleSocketClosed() {
+  void _startHeartbeatLoop() {
+    _stopHeartbeatTimers();
+    if (_disposed || heartbeatInterval <= Duration.zero) return;
+    _heartbeatTimer = Timer.periodic(heartbeatInterval, (_) {
+      _sendNodeHeartbeat();
+    });
+  }
+
+  void _stopHeartbeatTimers() {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
+    _heartbeatWatchdogTimer?.cancel();
+    _heartbeatWatchdogTimer = null;
+    _pendingHeartbeatId = null;
+  }
+
+  void _sendNodeHeartbeat() {
+    if (_disposed || !isConnected || !_isRegisteredAsNode) return;
+    final nodeId = localNodeId;
+    if (nodeId.isEmpty) return;
+
+    final conn = _connection;
+    if (conn == null || conn.isClosed) return;
+
+    // Never cancel or reset an already-armed watchdog when a prior heartbeat
+    // has not been acknowledged yet; let the timeout trip and reconnect.
+    if (_pendingHeartbeatId != null) return;
+
+    var activeCount = 0;
+    var runningCount = 0;
+    try {
+      final sessions = getSessionManager().sessions;
+      activeCount = sessions.length;
+      runningCount = sessions
+          .where((s) => s.state.status.name == 'running')
+          .length;
+    } catch (_) {
+      // Ignore if session manager is not attached yet.
+    }
+
+    final env = HubEnvelope(
+      type: HubMessageType.nodeHeartbeat,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'status': 'online',
+        'activeSessionCount': activeCount,
+        'runningSessionCount': runningCount,
+      },
+    );
+
+    _pendingHeartbeatId = env.id;
+    _heartbeatWatchdogTimer?.cancel();
+    if (heartbeatTimeout > Duration.zero) {
+      _heartbeatWatchdogTimer = Timer(heartbeatTimeout, () {
+        _handleHeartbeatTimeout(conn, env.id);
+      });
+    }
+    try {
+      conn.send(env);
+    } catch (_) {
+      _handleSocketClosed(conn);
+    }
+  }
+
+  void _handleNodeHeartbeatAck(HubEnvelope env) {
+    _lastHeartbeatAckAt = DateTime.now().toUtc();
+    if (_pendingHeartbeatId == null ||
+        env.correlationId == null ||
+        env.correlationId == _pendingHeartbeatId) {
+      _pendingHeartbeatId = null;
+      _heartbeatWatchdogTimer?.cancel();
+      _heartbeatWatchdogTimer = null;
+    }
+  }
+
+  void _handleHeartbeatTimeout(
+    HubWebSocketConnection timedOutConn,
+    String expectedId,
+  ) {
+    if (_disposed ||
+        _intentionalDisconnect ||
+        !identical(_connection, timedOutConn) ||
+        _pendingHeartbeatId != expectedId) {
+      return;
+    }
+    _log(
+      'Relay Hub heartbeat timed out after ${heartbeatTimeout.inMilliseconds}ms; reconnecting.',
+    );
+    unawaited(
+      timedOutConn.close(WebSocketStatus.goingAway, 'heartbeat timeout'),
+    );
+    _handleSocketClosed(timedOutConn);
+  }
+
+  void _cancelReconnectTimer() {
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+  }
+
+  void _scheduleReconnect() {
+    if (_disposed || _intentionalDisconnect || !autoReconnect) return;
+    final s = settingsService.settings;
+    if (!s.hubRelayEnabled || !s.hasHubRelayPairing) return;
+
+    _cancelReconnectTimer();
+    final shift = _reconnectAttempts.clamp(0, 6);
+    final rawMs = initialReconnectDelay.inMilliseconds * (1 << shift);
+    final cappedMs = rawMs > maxReconnectDelay.inMilliseconds
+        ? maxReconnectDelay.inMilliseconds
+        : rawMs;
+    final delay = Duration(milliseconds: cappedMs < 1 ? 1 : cappedMs);
+    _reconnectAttempts++;
+
+    _log(
+      'Scheduling Relay Hub reconnect attempt #$_reconnectAttempts in ${delay.inMilliseconds}ms.',
+    );
+    _reconnectTimer = Timer(delay, () {
+      _reconnectTimer = null;
+      unawaited(_connectInternal(preserveMirrors: true, isAutoReconnect: true));
+    });
+  }
+
+  void _resubscribeActiveMirrors() {
+    final activeMirrors = _mirrorStore.remoteMirrors.values
+        .where((m) => m.isSubscribed)
+        .toList(growable: false);
+    for (final mirror in activeMirrors) {
+      try {
+        subscribeRemoteSession(mirror.nodeId, mirror.sessionId);
+      } catch (err) {
+        _log(
+          'Failed to resubscribe mirror ${mirror.nodeId}/${mirror.sessionId}: $err',
+        );
+      }
+    }
+  }
+
+  void _handleSocketClosed(HubWebSocketConnection closedConn) {
     if (_disposed) return;
+    if (!identical(_connection, closedConn)) return;
+
+    _stopHeartbeatTimers();
     _hostHandler.clearTrackers();
     _isRegisteredAsNode = false;
     _connection = null;
+    final sub = _incomingSub;
     _incomingSub = null;
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
     _failPendingDispatches('Relay Hub WebSocket closed.');
     if (_intentionalDisconnect) {
       _setState(HubRelayConnectionState.disconnected, error: _lastError);
@@ -1372,6 +1590,7 @@ final class HubRelayService extends ChangeNotifier {
         HubRelayConnectionState.error,
         error: 'Connection closed by Relay Hub.',
       );
+      _scheduleReconnect();
     }
   }
 
@@ -1496,6 +1715,8 @@ final class HubRelayService extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _cancelReconnectTimer();
+    _stopHeartbeatTimers();
     _hostHandler.dispose();
     _mirrorStore.dispose();
     _promptIdempotency.clear();
