@@ -338,6 +338,7 @@ final class _InProcessRelayHub {
   int heartbeatCount = 0;
   int wsConnectCount = 0;
   bool suppressHeartbeatAck = false;
+  final List<Map<String, Object?>> inventoryPayloads = <Map<String, Object?>>[];
 
   String get baseUrl => 'http://127.0.0.1:${_server.port}';
 
@@ -504,6 +505,24 @@ final class _InProcessRelayHub {
         );
         for (final entry in _socketsByDeviceId.entries) {
           if (entry.key != device.id) _safeSend(entry.value, presence);
+        }
+      case HubMessageType.nodeInventory:
+        inventoryPayloads.add(payload);
+        final nodeId =
+            (payload['nodeId'] as String?) ??
+            (env['nodeId'] as String?) ??
+            device.id;
+        final existing = _nodesById[nodeId];
+        if (existing != null) {
+          if (payload['projects'] != null) {
+            existing['projects'] = payload['projects'];
+          }
+          if (payload['sessions'] != null) {
+            existing['sessions'] = payload['sessions'];
+          }
+          if (payload['agents'] != null) {
+            existing['agents'] = payload['agents'];
+          }
         }
       case HubMessageType.nodeHeartbeat:
         heartbeatCount++;
@@ -2786,6 +2805,67 @@ void main() {
               HubRelayConnectionState.disconnected,
             );
             expect(hub.wsConnectCount, connectsBeforeDisconnect);
+          } finally {
+            await desktop.dispose();
+            await hub.close();
+          }
+        }, _RealHttpOverrides()),
+      );
+
+      test(
+        'republishes node.inventory with updated agents when AgentRegistry notifies',
+        () => HttpOverrides.runWithHttpOverrides(() async {
+          final hub = await _InProcessRelayHub.start();
+          final desktop = await _DesktopHarness.create(
+            label: 'agents-inventory',
+            autoReconnect: false,
+          );
+          try {
+            await desktop.relayService.pairWithCode(
+              serverUrl: hub.baseUrl,
+              pairingCode: 'TEST-PAIR-1234',
+              deviceName: 'Desktop Agents Sync',
+            );
+            await _waitUntil(
+              () =>
+                  desktop.relayService.isConnected &&
+                  desktop.relayService.isRegisteredAsNode,
+            );
+
+            final beforeCount = hub.inventoryPayloads.length;
+            await desktop.agentRegistry.upsertCustomProfile(
+              const AgentProfile(
+                id: 'custom-local-test',
+                name: 'Custom Local Test',
+                command: 'echo',
+                args: <String>[],
+                isBuiltIn: false,
+                providerKind: AgentProviderKind.custom,
+              ),
+            );
+
+            await _waitUntil(() {
+              if (hub.inventoryPayloads.length <= beforeCount) return false;
+              final latest = hub.inventoryPayloads.last;
+              final rawAgents = latest['agents'];
+              if (rawAgents is! List) return false;
+              return rawAgents.any(
+                (item) =>
+                    item is Map && item['id'] == 'custom-local-test',
+              );
+            });
+
+            final latestAgents =
+                (hub.inventoryPayloads.last['agents']! as List)
+                    .cast<Map<Object?, Object?>>();
+            expect(
+              latestAgents.any((a) => a['id'] == 'agy'),
+              isTrue,
+            );
+            expect(
+              latestAgents.any((a) => a['id'] == 'custom-local-test'),
+              isTrue,
+            );
           } finally {
             await desktop.dispose();
             await hub.close();

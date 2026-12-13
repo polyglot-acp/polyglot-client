@@ -44,6 +44,7 @@ final class RelayHostHandler {
     this.acpdEngineBridge,
   }) {
     workspaceService.addListener(_onLocalInventorySourceChanged);
+    agentRegistry.addListener(_onLocalInventorySourceChanged);
     if (acpdEngineBridge != null && acpdEngineBridge!.isAvailable) {
       _rustEventSub = acpdEngineBridge!.rawEvents.listen(_handleRustEngineEvent);
     }
@@ -251,6 +252,7 @@ final class RelayHostHandler {
             'activeSessionId': mgr.activeSessionId,
           'projects': _serializeLocalProjects(),
           'sessions': _serializeLocalSessions(),
+          'agents': _serializeLocalAgents(),
         },
       ),
     );
@@ -972,6 +974,7 @@ final class RelayHostHandler {
     _rustEventSub = null;
     clearTrackers();
     workspaceService.removeListener(_onLocalInventorySourceChanged);
+    agentRegistry.removeListener(_onLocalInventorySourceChanged);
     if (_sessionManagerAttached) {
       getSessionManager().removeListener(_onLocalInventorySourceChanged);
     }
