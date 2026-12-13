@@ -294,6 +294,131 @@ final class PolyglotMarkdownView extends StatelessWidget {
     );
   }
 
+  static final RegExp _cjkRunSplitRe = RegExp(
+    r'([\u3000-\u303F\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]+)',
+  );
+
+  /// Styles `<cjk-em>` spans so CJK characters render upright in Kaiti /
+  /// LXGW WenKai with warm editorial ink (zero faux oblique shearing) while
+  /// embedded Latin words retain true `IBMPlexSans-Italic`.
+  static Map<String, HtmlTag?> _buildCjkEmphasisHtmlTags(
+    PolyglotColors colors, {
+    required bool isDark,
+  }) {
+    final emphasisColor = PolyglotTypography.cjkEmphasisColor(
+      colors,
+      isDark: isDark,
+    );
+    return <String, HtmlTag?>{
+      'cjk-em': HtmlTag.inline((context, element) {
+        final baseStyle = element.style;
+        final cjkStyle = baseStyle.copyWith(
+          fontFamily: PolyglotTypography.cjkEmphasisFamily,
+          fontFamilyFallback: PolyglotTypography.cjkEmphasisFallback,
+          fontStyle: FontStyle.normal,
+          color: emphasisColor,
+          letterSpacing: 0.35,
+          height: 1.78,
+        );
+        final latinStyle = baseStyle.copyWith(
+          fontFamily: PolyglotTypography.uiFamily,
+          fontFamilyFallback: PolyglotTypography.cjkEmphasisFallback,
+          fontStyle: FontStyle.italic,
+          color: emphasisColor,
+        );
+
+        InlineSpan restyle(InlineSpan span) {
+          if (span is CodeTextSpan || span is PlaceholderSpan) return span;
+          if (span is TextSpan) {
+            final text = span.text;
+            final children = span.children;
+            final restyledChildren = children?.map(restyle).toList();
+            if (text == null || text.isEmpty) {
+              return TextSpan(
+                style: span.style?.copyWith(color: emphasisColor) ?? cjkStyle,
+                recognizer: span.recognizer,
+                mouseCursor: span.mouseCursor,
+                children: restyledChildren,
+              );
+            }
+            if (!MarkdownPreprocessing.cjkCharPattern.hasMatch(text)) {
+              final mergedLatin = (span.style ?? latinStyle).copyWith(
+                fontFamily: PolyglotTypography.uiFamily,
+                fontStyle: FontStyle.italic,
+                color: emphasisColor,
+              );
+              return TextSpan(
+                text: text,
+                style: mergedLatin,
+                recognizer: span.recognizer,
+                mouseCursor: span.mouseCursor,
+                children: restyledChildren,
+              );
+            }
+            // Split mixed CJK + Latin runs cleanly so Latin gets true italic
+            // and CJK gets upright Kaiti/WenKai.
+            final parts = <InlineSpan>[];
+            var cursor = 0;
+            for (final m in _cjkRunSplitRe.allMatches(text)) {
+              if (m.start > cursor) {
+                parts.add(
+                  TextSpan(
+                    text: text.substring(cursor, m.start),
+                    style: (span.style ?? latinStyle).copyWith(
+                      fontFamily: PolyglotTypography.uiFamily,
+                      fontStyle: FontStyle.italic,
+                      color: emphasisColor,
+                    ),
+                    recognizer: span.recognizer,
+                    mouseCursor: span.mouseCursor,
+                  ),
+                );
+              }
+              parts.add(
+                TextSpan(
+                  text: m.group(0),
+                  style: (span.style ?? cjkStyle).copyWith(
+                    fontFamily: PolyglotTypography.cjkEmphasisFamily,
+                    fontFamilyFallback: PolyglotTypography.cjkEmphasisFallback,
+                    fontStyle: FontStyle.normal,
+                    color: emphasisColor,
+                    letterSpacing: 0.35,
+                  ),
+                  recognizer: span.recognizer,
+                  mouseCursor: span.mouseCursor,
+                ),
+              );
+              cursor = m.end;
+            }
+            if (cursor < text.length) {
+              parts.add(
+                TextSpan(
+                  text: text.substring(cursor),
+                  style: (span.style ?? latinStyle).copyWith(
+                    fontFamily: PolyglotTypography.uiFamily,
+                    fontStyle: FontStyle.italic,
+                    color: emphasisColor,
+                  ),
+                  recognizer: span.recognizer,
+                  mouseCursor: span.mouseCursor,
+                ),
+              );
+            }
+            if (restyledChildren != null) {
+              parts.addAll(restyledChildren);
+            }
+            return TextSpan(children: parts);
+          }
+          return span;
+        }
+
+        return TextSpan(
+          children: element.children.map(restyle).toList(),
+        );
+      }),
+    };
+  }
+
   /// Renders pre-parsed `plusparse` [MdDocument] AST slices without re-running
   /// Markdown parsing when finalized rows recycle through `ListView.builder`.
   Widget _buildCachedAstMarkdown(
@@ -303,12 +428,14 @@ final class PolyglotMarkdownView extends StatelessWidget {
   ) {
     if (astSegments.isEmpty) return const SizedBox.shrink();
     final colors = context.colors;
+    final isDark = context.isDark;
     final config = GptMarkdownConfig(
       textDirection: TextDirection.ltr,
       style: bodyStyle,
       onLinkTap: _handleLinkTap,
       autolink: true,
       html: true,
+      htmlTags: _buildCjkEmphasisHtmlTags(colors, isDark: isDark),
       blocksRenderDirectly: true,
       codeBuilder: (ctx, name, code, closed) =>
           _buildCodeBlock(name, code, closed: closed, segmentIsStreaming: false),
@@ -374,15 +501,16 @@ final class PolyglotMarkdownView extends StatelessWidget {
     required bool segmentIsStreaming,
   }) {
     final colors = context.colors;
-    final preparedMarkdown = MarkdownPreprocessing.wrapBareLatexEnvironments(
-      markdown,
-    );
+    final isDark = context.isDark;
+    final wrapped = MarkdownPreprocessing.wrapBareLatexEnvironments(markdown);
+    final preparedMarkdown = MarkdownPreprocessing.stylizeCjkEmphasis(wrapped);
     return GptMarkdown(
       preparedMarkdown,
       style: bodyStyle,
       isStreaming: segmentIsStreaming,
       useDollarSignsForLatex: true,
       html: true,
+      htmlTags: _buildCjkEmphasisHtmlTags(colors, isDark: isDark),
       autolink: true,
       onLinkTap: _handleLinkTap,
       codeBuilder: (ctx, name, code, closed) => _buildCodeBlock(
@@ -454,7 +582,16 @@ final class PolyglotMarkdownView extends StatelessWidget {
         }
       }
     }
-    return CodeTextSpan(text: code, codeStyle: codeStyle, style: textStyle);
+    // Surround CodeTextSpan with non-copyable 5px outer spacers so
+    // InlineCodeDecoration's horizontal padding (4px) never overlaps adjacent
+    // CJK characters, parentheses, or punctuation while keeping copy-paste exact.
+    return TextSpan(
+      children: [
+        const WidgetSpan(child: SizedBox(width: 5)),
+        CodeTextSpan(text: code, codeStyle: codeStyle, style: textStyle),
+        const WidgetSpan(child: SizedBox(width: 5)),
+      ],
+    );
   }
 
   InlineSpan _buildInteractiveLinkSpan(

@@ -14,7 +14,7 @@ void main() {
     }
 
     expect(packages, contains('Newsreader (Font)'));
-    expect(packages, contains('Inter (Font)'));
+    expect(packages, contains('IBM Plex Sans (Font)'));
     expect(packages, contains('JetBrains Mono (Font)'));
     expect(packages, contains('Catppuccin Icons for VSCode'));
     expect(packages, contains('@lobehub/icons'));

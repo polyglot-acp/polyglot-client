@@ -54,24 +54,37 @@ abstract final class PolyglotMarkdownTheme {
     linkHoverColor: colors.accentSecondary,
     autoAddDividerLineAfterH1: false,
     inlineCode: InlineCodeStyle(
-      fontFamily: 'JetBrainsMono',
+      fontFamily: PolyglotTypography.monoFamily,
       fontFamilyFallback: PolyglotTypography.cjkFallback,
-      fontSizeFactor: 0.88,
+      fontSizeFactor: 0.86,
       fontWeight: FontWeight.w500,
-      color: colors.textPrimary,
-      backgroundColor: colors.bgSubtle,
-      borderColor: colors.borderSubtle.withValues(alpha: isDark ? 0.65 : 0.75),
+      color: PolyglotTypography.inlineCodeForeground(isDark: isDark),
+      backgroundColor: PolyglotTypography.inlineCodeBackground(isDark: isDark),
+      borderColor: PolyglotTypography.inlineCodeBorder(isDark: isDark),
       borderWidth: 1,
-      borderRadius: const Radius.circular(4),
-      // InlineCodeDecoration expands painted boxes outward without adding text
-      // layout advance width; keep horizontal padding at 0 so chips never
-      // collide with adjacent parentheses, commas, or prose glyphs.
-      padding: const EdgeInsets.symmetric(vertical: 0.5),
+      borderRadius: const Radius.circular(5),
+      // Paired with 5px outer non-copyable WidgetSpan spacers around
+      // CodeTextSpan in PolyglotMarkdownView so horizontal pill padding never
+      // collides with adjacent CJK glyphs, commas, or parentheses.
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.2),
     ),
     styleSheet: GptMarkdownStyleSheet(
+      blockSpacing: 12,
       blockQuote: BlockQuoteStyle(
-        barColor: colors.accentSecondary.withValues(alpha: 0.7),
+        barColor: colors.accentSecondary.withValues(alpha: 0.72),
         barWidth: 2.5,
+      ),
+      list: ListStyle(
+        bulletSize: 5,
+        bulletColor: colors.accentSecondary.withValues(alpha: 0.85),
+        markerTextStyle: PolyglotTypography.mono(
+          colors.textMuted,
+          size: 12.5,
+          weight: FontWeight.w500,
+          height: 1.72,
+        ),
+        indent: 6,
+        gapAfterMarker: 8,
       ),
       link: LinkStyle(
         color: colors.accentPrimary,

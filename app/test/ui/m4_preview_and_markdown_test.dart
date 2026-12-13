@@ -212,7 +212,7 @@ void main() {
 
   group('PolyglotMarkdownTheme inline code layout', () {
     testWidgets(
-      'keeps zero horizontal inline-code padding & CJK fallback to prevent glyph overlap',
+      'uses balanced horizontal pill padding (within outer 5px spacers) & CJK fallback',
       (tester) async {
         late final InlineCodeStyle? lightCodeStyle;
         await tester.pumpWidget(
@@ -235,7 +235,9 @@ void main() {
           ),
         );
         expect(lightCodeStyle, isNotNull);
-        expect(lightCodeStyle!.padding?.horizontal ?? 0, 0);
+        expect(lightCodeStyle!.padding?.left ?? 0, greaterThan(0));
+        expect(lightCodeStyle!.padding?.left ?? 0, lessThanOrEqualTo(4.5));
+        expect(lightCodeStyle!.padding?.right ?? 0, lessThanOrEqualTo(4.5));
         expect(lightCodeStyle!.fontFamilyFallback, isNotEmpty);
         expect(lightCodeStyle!.fontSizeFactor, lessThanOrEqualTo(0.90));
       },

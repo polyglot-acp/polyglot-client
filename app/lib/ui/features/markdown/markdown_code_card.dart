@@ -52,8 +52,8 @@ final class _MarkdownCodeCardState extends State<MarkdownCodeCard> {
   TextSpan _highlightedSpan(PolyglotColors colors, bool isDark) {
     final baseStyle = PolyglotTypography.mono(
       colors.textPrimary,
-      size: 12.5,
-      height: 1.5,
+      size: 12.8,
+      height: 1.62,
     );
     if (widget.isStreaming) {
       return TextSpan(text: widget.code, style: baseStyle);
@@ -91,9 +91,9 @@ final class _MarkdownCodeCardState extends State<MarkdownCodeCard> {
     final highlighted = _highlightedSpan(colors, isDark);
 
     return Container(
-      margin: const EdgeInsets.symmetric(vertical: 4),
+      margin: const EdgeInsets.symmetric(vertical: 6),
       decoration: BoxDecoration(
-        color: colors.bgSubtle,
+        color: PolyglotTypography.codeBlockCanvas(isDark: isDark),
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: colors.borderSubtle),
       ),
@@ -101,7 +101,8 @@ final class _MarkdownCodeCardState extends State<MarkdownCodeCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
+          Container(
+            color: PolyglotTypography.codeBlockHeader(isDark: isDark),
             padding: const EdgeInsets.fromLTRB(14, 7, 10, 7),
             child: Row(
               children: [
@@ -190,7 +191,7 @@ final class _MarkdownCodeCardState extends State<MarkdownCodeCard> {
           Divider(height: 1, thickness: 1, color: colors.borderSubtle),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
+            padding: const EdgeInsets.fromLTRB(16, 13, 16, 14),
             child: Text.rich(highlighted, softWrap: false),
           ),
         ],

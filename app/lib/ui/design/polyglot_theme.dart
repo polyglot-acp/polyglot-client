@@ -230,64 +230,150 @@ final class PolyglotColors extends ThemeExtension<PolyglotColors> {
   }
 }
 
-/// Editorial serif + UI sans + code monospace typography with CJK fallback.
+/// Editorial serif + Aerospace UI sans (`IBM Plex Sans`) + code monospace
+/// (`JetBrains Mono`) typography with modern CJK fallbacks (`Noto Sans SC`,
+/// `Noto Serif SC`, and upright Kaiti/LXGW WenKai for CJK emphasis).
 abstract final class PolyglotTypography {
   static const String displayFamily = 'Newsreader';
-  static const String uiFamily = 'Inter';
+  static const String uiFamily = 'IBMPlexSans';
   static const String monoFamily = 'JetBrainsMono';
+  static const String cjkEmphasisFamily = 'LXGW WenKai';
 
   static List<String> get cjkFallback {
     if (Platform.isMacOS) {
-      return const ['PingFang SC', 'Hiragino Sans GB', 'Heiti SC'];
+      return const ['PingFang SC', 'Noto Sans SC', 'Hiragino Sans GB', 'Heiti SC'];
     }
     if (Platform.isWindows) {
-      return const ['Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI'];
+      return const [
+        'Noto Sans SC',
+        'Noto Sans CJK SC',
+        'HarmonyOS Sans SC',
+        'MiSans',
+        'Microsoft YaHei UI',
+        'Microsoft YaHei',
+        'Segoe UI',
+      ];
     }
-    return const ['Noto Sans CJK SC', 'WenQuanYi Micro Hei', 'sans-serif'];
+    return const ['Noto Sans CJK SC', 'Noto Sans SC', 'WenQuanYi Micro Hei', 'sans-serif'];
   }
+
+  /// Editorial CJK serif fallback for Hero & Markdown headings.
+  static List<String> get cjkSerifFallback {
+    if (Platform.isMacOS) {
+      return const ['Songti SC', 'Noto Serif SC', 'STSong', 'PingFang SC'];
+    }
+    if (Platform.isWindows) {
+      return const [
+        'Noto Serif SC',
+        'Noto Serif CJK SC',
+        'STSong',
+        'SimSun',
+        'Noto Sans SC',
+        'Microsoft YaHei UI',
+      ];
+    }
+    return const ['Noto Serif CJK SC', 'Noto Serif SC', 'Noto Sans CJK SC', 'serif'];
+  }
+
+  /// Upright Kaiti / WenKai fallback used for CJK `*emphasis*` runs so Skia
+  /// renders refined editorial calligraphy instead of jagged synthetic slants.
+  static List<String> get cjkEmphasisFallback {
+    if (Platform.isMacOS) {
+      return const [
+        'LXGW WenKai Screen',
+        'LXGW WenKai Lite',
+        'Kaiti SC',
+        'STKaiti',
+        'Songti SC',
+        'Noto Serif SC',
+      ];
+    }
+    if (Platform.isWindows) {
+      return const [
+        'LXGW WenKai Screen',
+        'LXGW WenKai Lite',
+        'STKaiti',
+        'KaiTi',
+        'Noto Serif SC',
+        'STSong',
+        'Noto Sans SC',
+      ];
+    }
+    return const [
+      'LXGW WenKai Screen',
+      'LXGW WenKai Lite',
+      'AR PL UKai CN',
+      'Noto Serif CJK SC',
+      'Noto Sans CJK SC',
+    ];
+  }
+
+  static Color cjkEmphasisColor(PolyglotColors colors, {required bool isDark}) =>
+      Color.lerp(
+        colors.textPrimary,
+        colors.accentSecondary,
+        isDark ? 0.22 : 0.20,
+      )!.withValues(alpha: isDark ? 0.88 : 0.84);
+
+  static Color inlineCodeForeground({required bool isDark}) =>
+      isDark ? const Color(0xFFF4B792) : const Color(0xFF9C3A14);
+
+  static Color inlineCodeBackground({required bool isDark}) =>
+      isDark ? const Color(0xFF161D2E) : const Color(0xFFECE7DB);
+
+  static Color inlineCodeBorder({required bool isDark}) =>
+      isDark ? const Color(0xFF28344E) : const Color(0xFFD5CDBC);
+
+  static Color codeBlockCanvas({required bool isDark}) =>
+      isDark ? const Color(0xFF080B12) : const Color(0xFFF3EFE6);
+
+  static Color codeBlockHeader({required bool isDark}) =>
+      isDark ? const Color(0xFF121724) : const Color(0xFFEAE4D7);
 
   static TextStyle displayHero(
     Color color, {
     FontStyle style = FontStyle.normal,
   }) => TextStyle(
     fontFamily: displayFamily,
-    fontFamilyFallback: cjkFallback,
+    fontFamilyFallback: cjkSerifFallback,
     fontSize: 34,
-    height: 42 / 34,
-    fontWeight: FontWeight.w400,
+    height: 1.24,
+    fontWeight: FontWeight.w500,
     fontStyle: style,
     color: color,
-    letterSpacing: -0.3,
+    letterSpacing: -0.25,
   );
 
   static TextStyle displayTitle(Color color) => TextStyle(
     fontFamily: displayFamily,
-    fontFamilyFallback: cjkFallback,
+    fontFamilyFallback: cjkSerifFallback,
     fontSize: 20,
-    height: 28 / 20,
+    height: 1.35,
     fontWeight: FontWeight.w600,
     color: color,
-    letterSpacing: -0.2,
+    letterSpacing: -0.15,
   );
 
   static TextStyle heading(Color color, {double size = 18}) => TextStyle(
     fontFamily: displayFamily,
-    fontFamilyFallback: cjkFallback,
+    fontFamilyFallback: cjkSerifFallback,
     fontSize: size,
     height: 1.35,
     fontWeight: FontWeight.w600,
+    letterSpacing: -0.15,
     color: color,
   );
 
   static TextStyle body(
     Color color, {
-    double size = 14,
+    double size = 14.5,
     FontWeight weight = FontWeight.w400,
   }) => TextStyle(
     fontFamily: uiFamily,
     fontFamilyFallback: cjkFallback,
     fontSize: size,
-    height: 1.55,
+    height: 1.72,
+    letterSpacing: 0.15,
     fontWeight: weight,
     color: color,
   );
@@ -310,7 +396,7 @@ abstract final class PolyglotTypography {
     Color color, {
     double size = 12.5,
     FontWeight weight = FontWeight.w400,
-    double height = 1.55,
+    double height = 1.62,
   }) => TextStyle(
     fontFamily: monoFamily,
     fontFamilyFallback: cjkFallback,

@@ -409,6 +409,227 @@ abstract final class MarkdownPreprocessing {
     return out.toString();
   }
 
+  /// HTML syntax table extending [MarkdownHtml.defaults] with `<cjk-em>` so
+  /// CJK emphasis spans render in upright Kaiti/WenKai rather than jagged
+  /// synthetic oblique slanting.
+  static final MarkdownHtml cjkHtmlSyntax = MarkdownHtml.defaults.extend(
+    const <String, HtmlTagSyntax?>{'cjk-em': HtmlTagSyntax.inlineElement},
+  );
+
+  /// Matches Han/CJK characters and CJK punctuation.
+  static final RegExp cjkCharPattern = RegExp(
+    r'[\u3000-\u303F\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]',
+  );
+
+  /// Converts closed single-asterisk `*...*` emphasis spans that contain CJK
+  /// characters into `<cjk-em>...</cjk-em>` while leaving pure-Latin `*...*`,
+  /// `**bold**`, list bullets, inline code, fenced code, and LaTeX untouched.
+  static String stylizeCjkEmphasis(String input) {
+    if (!input.contains('*') || !cjkCharPattern.hasMatch(input)) {
+      return input;
+    }
+    final lines = input.split('\n');
+    final out = StringBuffer();
+    var inFence = false;
+    String? fenceChar;
+    var fenceLen = 0;
+    var inDollarBlock = false;
+    var inBracketBlock = false;
+
+    for (var lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+      final line = lines[lineIdx];
+      final trimmed = line.trim();
+      final isLast = lineIdx == lines.length - 1;
+
+      void emit(String text) {
+        out.write(text);
+        if (!isLast) out.write('\n');
+      }
+
+      if (!inDollarBlock && !inBracketBlock) {
+        final fenceMatch = RegExp(r'^(`{3,}|~{3,})').firstMatch(trimmed);
+        if (fenceMatch != null) {
+          final marker = fenceMatch.group(1)!;
+          if (!inFence) {
+            inFence = true;
+            fenceChar = marker[0];
+            fenceLen = marker.length;
+          } else if (marker[0] == fenceChar &&
+              marker.length >= fenceLen &&
+              trimmed.length == marker.length) {
+            inFence = false;
+            fenceChar = null;
+            fenceLen = 0;
+          }
+          emit(line);
+          continue;
+        }
+      }
+
+      if (inFence) {
+        emit(line);
+        continue;
+      }
+
+      if (trimmed == r'$$') {
+        inDollarBlock = !inDollarBlock;
+        emit(line);
+        continue;
+      }
+      if (!inDollarBlock && trimmed == r'\[') {
+        inBracketBlock = true;
+        emit(line);
+        continue;
+      }
+      if (inBracketBlock && trimmed == r'\]') {
+        inBracketBlock = false;
+        emit(line);
+        continue;
+      }
+      if (inDollarBlock ||
+          inBracketBlock ||
+          !line.contains('*') ||
+          !cjkCharPattern.hasMatch(line)) {
+        emit(line);
+        continue;
+      }
+
+      emit(_stylizeCjkEmphasisLine(line));
+    }
+
+    return out.toString();
+  }
+
+  static String _stylizeCjkEmphasisLine(String line) {
+    final buf = StringBuffer();
+    final len = line.length;
+    var i = 0;
+
+    while (i < len) {
+      final ch = line[i];
+
+      // Preserve backslash-escaped characters verbatim.
+      if (ch == r'\' && i + 1 < len) {
+        buf.write(line.substring(i, i + 2));
+        i += 2;
+        continue;
+      }
+
+      // Preserve inline code spans (`...`, ``...``, etc.).
+      if (ch == '`') {
+        var tickEnd = i;
+        while (tickEnd < len && line[tickEnd] == '`') {
+          tickEnd++;
+        }
+        final ticks = line.substring(i, tickEnd);
+        final close = line.indexOf(ticks, tickEnd);
+        if (close >= 0) {
+          buf.write(line.substring(i, close + ticks.length));
+          i = close + ticks.length;
+        } else {
+          buf.write(ticks);
+          i = tickEnd;
+        }
+        continue;
+      }
+
+      // Preserve inline $...$ math spans.
+      if (ch == r'$' && i + 1 < len && line[i + 1] != ' ') {
+        final isDouble = line[i + 1] == r'$';
+        final delim = isDouble ? r'$$' : r'$';
+        final startAfter = i + delim.length;
+        final close = line.indexOf(delim, startAfter);
+        if (close > startAfter) {
+          buf.write(line.substring(i, close + delim.length));
+          i = close + delim.length;
+          continue;
+        }
+      }
+
+      // Skip runs of 2+ asterisks (**bold**, ***bold-italic***).
+      if (ch == '*') {
+        var starEnd = i;
+        while (starEnd < len && line[starEnd] == '*') {
+          starEnd++;
+        }
+        if (starEnd - i > 1) {
+          buf.write(line.substring(i, starEnd));
+          i = starEnd;
+          continue;
+        }
+
+        // Single `*`: ignore bullet (`* item`) or whitespace-opening `*`.
+        final nextIdx = i + 1;
+        if (nextIdx >= len || _isSpace(line.codeUnitAt(nextIdx))) {
+          buf.write('*');
+          i++;
+          continue;
+        }
+
+        // Find matching single closing `*` on this line, skipping inline code
+        // and bold `**` spans inside.
+        var j = nextIdx;
+        var foundClose = -1;
+        while (j < len) {
+          final cj = line[j];
+          if (cj == r'\' && j + 1 < len) {
+            j += 2;
+            continue;
+          }
+          if (cj == '`') {
+            var te = j;
+            while (te < len && line[te] == '`') {
+              te++;
+            }
+            final t = line.substring(j, te);
+            final tc = line.indexOf(t, te);
+            if (tc >= 0) {
+              j = tc + t.length;
+              continue;
+            }
+            j = te;
+            continue;
+          }
+          if (cj == '*') {
+            var se = j;
+            while (se < len && line[se] == '*') {
+              se++;
+            }
+            if (se - j > 1) {
+              j = se;
+              continue;
+            }
+            if (j > nextIdx && !_isSpace(line.codeUnitAt(j - 1))) {
+              foundClose = j;
+              break;
+            }
+          }
+          j++;
+        }
+
+        if (foundClose > nextIdx) {
+          final inner = line.substring(nextIdx, foundClose);
+          if (cjkCharPattern.hasMatch(inner)) {
+            buf.write('<cjk-em>$inner</cjk-em>');
+            i = foundClose + 1;
+            continue;
+          }
+        }
+
+        buf.write('*');
+        i++;
+        continue;
+      }
+
+      buf.write(ch);
+      i++;
+    }
+
+    return buf.toString();
+  }
+
+  static bool _isSpace(int cu) => cu == 0x20 || cu == 0x09;
+
   /// Splits standalone HTML container blocks from standard Markdown runs.
   static List<({bool isHtmlBlock, String content})> splitRawHtmlSegments(
     String input,
@@ -753,15 +974,16 @@ final class MarkdownDocumentCache {
         final wrapped = MarkdownPreprocessing.wrapBareLatexEnvironments(
           seg.content,
         );
-        final normalized = MarkdownPreprocessing.normalizeForPlusparse(wrapped);
+        final stylized = MarkdownPreprocessing.stylizeCjkEmphasis(wrapped);
+        final normalized = MarkdownPreprocessing.normalizeForPlusparse(stylized);
         if (normalized.isEmpty) continue;
         final blockTexts = splitStreamSegments(
           normalized,
-          html: MarkdownHtml.defaults,
+          html: MarkdownPreprocessing.cjkHtmlSyntax,
         );
         final definitions = MarkdownDefinitions.collect(
           normalized,
-          html: MarkdownHtml.defaults,
+          html: MarkdownPreprocessing.cjkHtmlSyntax,
         );
         final astDocs = <MdDocument>[
           for (final blockText in blockTexts)
@@ -769,7 +991,7 @@ final class MarkdownDocumentCache {
               blockText,
               useDollarSignsForLatex: true,
               definitions: definitions,
-              html: MarkdownHtml.defaults,
+              html: MarkdownPreprocessing.cjkHtmlSyntax,
             ),
         ];
         parsedSegments.add(

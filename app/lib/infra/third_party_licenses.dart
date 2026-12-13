@@ -17,8 +17,8 @@ void registerPolyglotThirdPartyLicenses() {
         assetPath: 'assets/fonts/OFL-Newsreader.txt',
       ),
       (
-        packages: <String>['Inter (Font)'],
-        assetPath: 'assets/fonts/OFL-Inter.txt',
+        packages: <String>['IBM Plex Sans (Font)'],
+        assetPath: 'assets/fonts/OFL-IBMPlexSans.txt',
       ),
       (
         packages: <String>['JetBrains Mono (Font)'],

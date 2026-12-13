@@ -32,11 +32,11 @@ final class MarkdownMermaidCard extends StatefulWidget {
 
 final class _MarkdownMermaidCardState extends State<MarkdownMermaidCard> {
   static final MermaidTheme _darkMermaidTheme = MermaidTheme.darkTheme.copyWith(
-    fontFamily: 'Inter',
+    fontFamily: PolyglotTypography.uiFamily,
     fontSize: 12.5,
   );
   static final MermaidTheme _lightMermaidTheme = MermaidTheme.defaultTheme
-      .copyWith(fontFamily: 'Inter', fontSize: 12.5);
+      .copyWith(fontFamily: PolyglotTypography.uiFamily, fontSize: 12.5);
 
   bool _showSource = false;
   bool _copied = false;
