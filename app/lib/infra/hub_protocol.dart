@@ -26,6 +26,7 @@ abstract final class HubMessageType {
 
   static const String sessionCreate = 'session.create';
   static const String sessionConfigSet = 'session.config.set';
+  static const String sessionSwitchProvider = 'session.switch_provider';
   static const String sessionShell = 'session.shell';
   static const String shellHighlight = 'shell.highlight';
   static const String shellComplete = 'shell.complete';

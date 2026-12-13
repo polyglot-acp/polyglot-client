@@ -607,7 +607,8 @@ final class _InProcessRelayHub {
       case HubMessageType.sendToSessionResult:
         final targetNodeId = (env['nodeId'] as String?) ?? '';
         _safeSend(_socketsByDeviceId[targetNodeId], raw);
-      case HubMessageType.sessionShell ||
+      case HubMessageType.sessionSwitchProvider ||
+          HubMessageType.sessionShell ||
           HubMessageType.shellHighlight ||
           HubMessageType.shellComplete ||
           HubMessageType.nodeSkillsList ||
@@ -2868,6 +2869,100 @@ void main() {
             );
           } finally {
             await desktop.dispose();
+            await hub.close();
+          }
+        }, _RealHttpOverrides()),
+      );
+
+      test(
+        'handles session.switch_provider RPC and republishes inventory on title_update delta',
+        () => HttpOverrides.runWithHttpOverrides(() async {
+          final hub = await _InProcessRelayHub.start();
+          final desktopHost = await _DesktopHarness.create(
+            label: 'switch-host',
+            autoReconnect: false,
+          );
+          final desktopClient = await _DesktopHarness.create(
+            label: 'switch-client',
+            autoReconnect: false,
+          );
+          try {
+            final session = desktopHost.sessionManager.createSession(
+              profile: AgentPresets.agy(),
+              workspacePath: desktopHost.tmpDir.path,
+            );
+            await desktopHost.relayService.pairWithCode(
+              serverUrl: hub.baseUrl,
+              pairingCode: 'TEST-PAIR-1234',
+              deviceName: 'Host Switch Node',
+            );
+            await desktopClient.relayService.pairWithCode(
+              serverUrl: hub.baseUrl,
+              pairingCode: 'TEST-PAIR-1234',
+              deviceName: 'Client Switch Node',
+            );
+            await _waitUntil(
+              () =>
+                  desktopClient.relayService.remoteNodes.isNotEmpty &&
+                  desktopHost.relayService.isRegisteredAsNode,
+            );
+            final remoteNodeId =
+                desktopClient.relayService.remoteNodes.first.nodeId;
+
+            // Subscribe from client so session is hydrated and relayed.
+            desktopClient.relayService.subscribeRemoteSession(
+              remoteNodeId,
+              session.state.id,
+            );
+            await _waitUntil(() {
+              final mirror = desktopClient.relayService.mirrorFor(
+                remoteNodeId,
+                session.state.id,
+              );
+              return mirror != null && mirror.header != null;
+            });
+
+            // 1. Switch provider from agy -> codex via session.switch_provider.
+            final updatedSummary = await desktopClient.relayService
+                .switchRemoteSessionProvider(
+                  nodeId: remoteNodeId,
+                  sessionId: session.state.id,
+                  targetAgentId: 'codex',
+                );
+            expect(updatedSummary, isNotNull);
+            expect(updatedSummary!.agentId, 'codex');
+            expect(session.state.agentProfileId, 'codex');
+
+            await _waitUntil(() {
+              final mirror = desktopClient.relayService.mirrorFor(
+                remoteNodeId,
+                session.state.id,
+              );
+              return mirror != null &&
+                  mirror.entries.any((e) => e.type == 'provider_handoff');
+            });
+
+            // 2. Rust `title_update` delta triggers debounced `node.inventory`
+            //    with the fresh session title visible to remote peers.
+            final invCountBefore = hub.inventoryPayloads.length;
+            desktopHost.fakeEngine.emitDelta(session.state.id, [
+              {'op': 'title_update', 'title': 'Aerospace Telemetry Sync'},
+            ]);
+            await _waitUntil(() {
+              if (hub.inventoryPayloads.length <= invCountBefore) return false;
+              final latest = hub.inventoryPayloads.last;
+              final rawSessions = latest['sessions'];
+              if (rawSessions is! List) return false;
+              return rawSessions.any(
+                (item) =>
+                    item is Map &&
+                    item['id'] == session.state.id &&
+                    item['title'] == 'Aerospace Telemetry Sync',
+              );
+            });
+          } finally {
+            await desktopClient.dispose();
+            await desktopHost.dispose();
             await hub.close();
           }
         }, _RealHttpOverrides()),

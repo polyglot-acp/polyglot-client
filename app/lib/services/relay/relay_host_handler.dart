@@ -103,6 +103,15 @@ final class RelayHostHandler {
         '';
     final approvalId = (payload['approvalId'] as String?) ?? '';
 
+    // Propagate session-level metadata changes (auto-generated titles, first
+    // user prompt display titles, status transitions, model/effort config
+    // updates, and provider handoffs) via debounced `node.inventory` so all
+    // connected remote clients refresh their sidebar and topbar headers live.
+    if (typeStr == HubMessageType.sessionDelta &&
+        _deltaAffectsInventory(payload)) {
+      _onLocalInventorySourceChanged();
+    }
+
     var shouldForward = false;
     if (typeStr == HubMessageType.sessionSnapshot ||
         typeStr == HubMessageType.sessionDelta) {
@@ -183,6 +192,31 @@ final class RelayHostHandler {
         payload: <String, Object?>{'code': code, 'message': message},
       ),
     );
+  }
+
+  static bool _deltaAffectsInventory(Map<String, Object?> payload) {
+    final ops = payload['ops'];
+    if (ops is! List) return false;
+    for (final raw in ops) {
+      if (raw is! Map) continue;
+      final opName = raw['op'] as String?;
+      if (opName == 'title_update' ||
+          opName == 'status_update' ||
+          opName == 'config_options_replace' ||
+          opName == 'affinities_replace') {
+        return true;
+      }
+      if (opName == 'entry_append') {
+        final entry = raw['entry'];
+        if (entry is Map) {
+          final entryType = entry['type'] as String?;
+          if (entryType == 'user_prompt' || entryType == 'provider_handoff') {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
   }
 
   // ---------------------------------------------------------------------------
@@ -358,6 +392,98 @@ final class RelayHostHandler {
       sendNodeInventory();
     } catch (err) {
       _sendError(corr, 'config_update_failed', err.toString());
+    }
+  }
+
+  Future<void> handleSessionSwitchProvider(HubEnvelope env) async {
+    final corr = env.correlationId ?? env.id;
+    final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
+    final targetAgentId =
+        (env.payload['targetAgentId'] as String?)?.trim() ?? '';
+    final targetModelId = (env.payload['targetModelId'] as String?)?.trim();
+    final targetThoughtLevel =
+        (env.payload['targetThoughtLevel'] as String?)?.trim();
+    final targetModeId = (env.payload['targetModeId'] as String?)?.trim();
+
+    if (sessionId.isEmpty || targetAgentId.isEmpty) {
+      _sendError(
+        corr,
+        'invalid_payload',
+        'session.switch_provider requires sessionId and targetAgentId.',
+      );
+      return;
+    }
+
+    final controller = getSessionManager().sessionById(sessionId);
+    if (controller == null) {
+      _sendError(corr, 'session_not_found', 'Session not found: $sessionId');
+      return;
+    }
+    if (controller.state.isBusy) {
+      _sendError(
+        corr,
+        'session_busy',
+        'Cannot switch agent while the session has an active turn.',
+      );
+      return;
+    }
+    if (!controller.isRustEngineBacked || !_hasEngine) {
+      _sendError(
+        corr,
+        'engine_unavailable',
+        'Embedded Rust ACP engine is unavailable on this host.',
+      );
+      return;
+    }
+
+    final adapter = agentRegistry.adapterById(targetAgentId);
+    if (adapter == null) {
+      _sendError(
+        corr,
+        'agent_not_found',
+        'Unknown agent profile on host: $targetAgentId',
+      );
+      return;
+    }
+
+    try {
+      controller.ensureEntriesLoaded();
+      _rustRelayedSessions.add(sessionId);
+      final cachedCaps = agentRegistry.capabilitiesFor(adapter.profile.id);
+      await controller.switchProvider(
+        targetProfile: adapter.profile,
+        targetModelId:
+            targetModelId != null && targetModelId.isNotEmpty
+                ? targetModelId
+                : null,
+        targetThoughtLevel:
+            targetThoughtLevel != null && targetThoughtLevel.isNotEmpty
+                ? targetThoughtLevel
+                : null,
+        targetModeId:
+            targetModeId != null && targetModeId.isNotEmpty
+                ? targetModeId
+                : null,
+        executableOverride: settingsService.settings.executableOverrideFor(
+          adapter.profile.id,
+        ),
+        cachedCapabilities: cachedCaps,
+      );
+      final serialized = _serializeSession(
+        controller,
+        activeSessionId: getSessionManager().activeSessionId,
+      );
+      sendNodeInventory();
+      _sendAck(corr, <String, Object?>{
+        'ok': true,
+        'detail': 'provider_switched',
+        'session': serialized,
+        'configOptions': [
+          for (final opt in controller.state.configOptions) opt.toJson(),
+        ],
+      });
+    } catch (err) {
+      _sendError(corr, 'switch_provider_failed', err.toString());
     }
   }
 

@@ -624,6 +624,49 @@ final class HubRelayService extends ChangeNotifier {
     );
   }
 
+  /// Requests an in-thread ACP provider handoff on a remote session on [nodeId].
+  Future<HubRemoteSession?> switchRemoteSessionProvider({
+    required String nodeId,
+    required String sessionId,
+    required String targetAgentId,
+    String? targetModelId,
+    String? targetThoughtLevel,
+    String? targetModeId,
+    String? summaryNote,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionSwitchProvider,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'targetAgentId': targetAgentId,
+        if (targetModelId != null && targetModelId.trim().isNotEmpty)
+          'targetModelId': targetModelId.trim(),
+        if (targetThoughtLevel != null && targetThoughtLevel.trim().isNotEmpty)
+          'targetThoughtLevel': targetThoughtLevel.trim(),
+        if (targetModeId != null && targetModeId.trim().isNotEmpty)
+          'targetModeId': targetModeId.trim(),
+        if (summaryNote != null && summaryNote.trim().isNotEmpty)
+          'summaryNote': summaryNote.trim(),
+      },
+    );
+    final ackPayload = await _sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out switching remote session provider.',
+    );
+    final rawSession = ackPayload['session'];
+    if (rawSession is Map) {
+      final updated = HubRemoteSession.fromJson(
+        rawSession.map((k, v) => MapEntry(k.toString(), v)),
+        fallbackNodeId: nodeId,
+      );
+      _upsertKnownRemoteSession(nodeId, updated);
+      return updated;
+    }
+    return null;
+  }
+
   /// Returns a cached Hub-backed [RemoteShellAssistantProvider] for [nodeId]
   /// enabling L2 remote `!` / `!!` syntax highlighting and `Tab` completion.
   RemoteShellAssistantProvider remoteShellAssistantFor(String nodeId) =>
@@ -1258,6 +1301,8 @@ final class HubRelayService extends ChangeNotifier {
         unawaited(_hostHandler.handleSessionCreate(env));
       case HubMessageType.sessionConfigSet:
         unawaited(_hostHandler.handleSessionConfigSet(env));
+      case HubMessageType.sessionSwitchProvider:
+        unawaited(_hostHandler.handleSessionSwitchProvider(env));
       case HubMessageType.sessionShell:
         unawaited(_hostHandler.handleSessionShell(env));
       case HubMessageType.shellHighlight:
