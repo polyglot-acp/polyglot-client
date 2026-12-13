@@ -454,10 +454,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get cmdThemeSystem => 'Theme: Follow system';
 
   @override
-  String get cmdThemeDark => 'Theme: Dark (\"Deep Field\")';
+  String get cmdThemeDark => 'Theme: Dark';
 
   @override
-  String get cmdThemeLight => 'Theme: Light (\"Flight Manual\")';
+  String get cmdThemeLight => 'Theme: Light';
 
   @override
   String get cmdLanguageSystem => 'Language: Follow system';
@@ -490,7 +490,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsTabWorkspace => 'Workspace';
 
   @override
-  String get settingsThemeAccentHeading => 'Theme & Aerospace Accent';
+  String get settingsThemeAccentHeading => 'Theme & Accent Color';
 
   @override
   String get settingsThemeSystem => 'System';

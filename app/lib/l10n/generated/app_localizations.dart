@@ -926,13 +926,13 @@ abstract class AppLocalizations {
   /// No description provided for @cmdThemeDark.
   ///
   /// In en, this message translates to:
-  /// **'Theme: Dark (\"Deep Field\")'**
+  /// **'Theme: Dark'**
   String get cmdThemeDark;
 
   /// No description provided for @cmdThemeLight.
   ///
   /// In en, this message translates to:
-  /// **'Theme: Light (\"Flight Manual\")'**
+  /// **'Theme: Light'**
   String get cmdThemeLight;
 
   /// No description provided for @cmdLanguageSystem.
@@ -998,7 +998,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsThemeAccentHeading.
   ///
   /// In en, this message translates to:
-  /// **'Theme & Aerospace Accent'**
+  /// **'Theme & Accent Color'**
   String get settingsThemeAccentHeading;
 
   /// No description provided for @settingsThemeSystem.

@@ -41,6 +41,7 @@ import '../../session/agent_state_event.dart';
 import '../../session/session_controller.dart';
 import '../../session/transcript_exporter.dart';
 import '../../session/transcript_models.dart';
+import '../design/atmosphere_backdrop.dart';
 import '../design/glow_layer.dart';
 import '../design/polyglot_theme.dart';
 import '../design/shortcut_key_bridge.dart';
@@ -2746,19 +2747,26 @@ final class _AppShellState extends State<AppShell> {
                         final effectiveKey =
                             _remoteCoordinator.activeSessionKey ??
                             effectiveSession?.state.id;
-                        final centerContent = AnimatedSwitcher(
-                          duration: PolyglotMotion.normal(context),
-                          switchInCurve: PolyglotMotion.easeOut,
-                          switchOutCurve: Curves.easeInCubic,
-                          layoutBuilder: (currentChild, previousChildren) =>
-                              Stack(
-                                fit: StackFit.expand,
-                                children: [...previousChildren, ?currentChild],
-                              ),
-                          child: effectiveSession == null
-                              ? EmptyStateView(
-                                  key: const ValueKey<String>('__empty__'),
-                                  composerController: _composerController,
+                        final centerContent = AstrodynamicsBackdropStage(
+                          active: effectiveSession == null,
+                          remoteMode: _remoteCoordinator.draftNodeId != null,
+                          enableAmbientIdle:
+                              effectiveSession == null &&
+                              _composerController.text.isEmpty,
+                          child: AnimatedSwitcher(
+                            duration: PolyglotMotion.normal(context),
+                            switchInCurve: PolyglotMotion.easeOut,
+                            switchOutCurve: Curves.easeInCubic,
+                            layoutBuilder: (currentChild, previousChildren) =>
+                                Stack(
+                                  fit: StackFit.expand,
+                                  children: [...previousChildren, ?currentChild],
+                                ),
+                            child: effectiveSession == null
+                                ? EmptyStateView(
+                                    key: const ValueKey<String>('__empty__'),
+                                    hoistedAtmosphere: true,
+                                    composerController: _composerController,
                                   composerFocusNode: _emptyComposerFocusNode,
                                   agentRegistry: widget.agentRegistry,
                                   selectedAgentId: _effectiveDraftAgentId,
@@ -3013,12 +3021,13 @@ final class _AppShellState extends State<AppShell> {
                                       effectiveSession.isRemoteMirror
                                       ? null
                                       : (actionId, args) =>
-                                            _handleUniversalSlashCommand(
-                                              actionId,
-                                              args,
-                                              effectiveSession,
-                                            ),
-                                ),
+                                              _handleUniversalSlashCommand(
+                                                actionId,
+                                                args,
+                                                effectiveSession,
+                                              ),
+                                  ),
+                          ),
                         );
 
                         final sidebar = SidebarPanel(

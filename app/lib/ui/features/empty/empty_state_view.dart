@@ -13,7 +13,6 @@ import '../../../services/skills_registry.dart';
 import '../../../services/workspace_service.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/atmosphere_backdrop.dart';
-import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
 import '../../design/provider_icon.dart';
@@ -56,6 +55,7 @@ final class EmptyStateView extends StatelessWidget {
     this.remoteNodes = const <HubNodeInfo>[],
     this.selectedRemoteNodeId,
     this.remoteWorkspacePath,
+    this.hoistedAtmosphere = false,
     this.onSelectRemoteTarget,
     this.remoteShellAssistant,
     this.remoteShellTargetLabel,
@@ -99,6 +99,7 @@ final class EmptyStateView extends StatelessWidget {
   final List<HubNodeInfo> remoteNodes;
   final String? selectedRemoteNodeId;
   final String? remoteWorkspacePath;
+  final bool hoistedAtmosphere;
   final void Function(String? nodeId, {String? workspacePath})?
   onSelectRemoteTarget;
 
@@ -171,15 +172,8 @@ final class EmptyStateView extends StatelessWidget {
             ? remoteWorkspacePath
             : workspacePath;
 
-        return Column(
-          children: [
-            Expanded(
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  const EmptyStateAtmosphere(),
-                  LayoutBuilder(
-                    builder: (context, constraints) {
+        final heroContent = LayoutBuilder(
+          builder: (context, constraints) {
                       final horizontalPadding = constraints.maxWidth < 520
                           ? 16.0
                           : 36.0;
@@ -194,14 +188,6 @@ final class EmptyStateView extends StatelessWidget {
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                SupernovaCompassMark(
-                                  accentColor: isRemoteMode
-                                      ? uplinkAccent
-                                      : colors.accentPrimary,
-                                  goldColor: colors.accentSecondary,
-                                  size: 36,
-                                ),
-                                const SizedBox(height: 14),
                                 Text.rich(
                                   TextSpan(
                                     children: [
@@ -314,9 +300,18 @@ final class EmptyStateView extends StatelessWidget {
                         ),
                       );
                     },
-                  ),
-                ],
-              ),
+                  );
+
+        return Column(
+          children: [
+            Expanded(
+              child: hoistedAtmosphere
+                  ? heroContent
+                  : AstrodynamicsBackdropStage(
+                      remoteMode: isRemoteMode,
+                      enableAmbientIdle: composerController.text.isEmpty,
+                      child: heroContent,
+                    ),
             ),
             _IconOnlyAgentStatusBar(
               agentRegistry: agentRegistry,

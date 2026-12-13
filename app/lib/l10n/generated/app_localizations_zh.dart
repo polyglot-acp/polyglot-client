@@ -444,10 +444,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get cmdThemeSystem => '主题：跟随系统';
 
   @override
-  String get cmdThemeDark => '主题：深色（Deep Field）';
+  String get cmdThemeDark => '主题：深色';
 
   @override
-  String get cmdThemeLight => '主题：浅色（Flight Manual）';
+  String get cmdThemeLight => '主题：浅色';
 
   @override
   String get cmdLanguageSystem => '语言：跟随系统';
@@ -480,7 +480,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsTabWorkspace => '工作区';
 
   @override
-  String get settingsThemeAccentHeading => '主题与航天强调色';
+  String get settingsThemeAccentHeading => '主题与强调色';
 
   @override
   String get settingsThemeSystem => '跟随系统';
