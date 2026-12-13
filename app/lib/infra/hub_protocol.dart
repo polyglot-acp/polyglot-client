@@ -19,6 +19,7 @@ abstract final class HubMessageType {
   static const String nodeHeartbeat = 'node.heartbeat';
   static const String nodeInventory = 'node.inventory';
   static const String nodePresence = 'node.presence';
+  static const String nodeSessionsList = 'node.sessions.list';
   static const String nodeSkillsList = 'node.skills.list';
   static const String nodeFileRead = 'node.file.read';
   static const String nodeFileWrite = 'node.file.write';
@@ -32,6 +33,7 @@ abstract final class HubMessageType {
   static const String shellComplete = 'shell.complete';
   static const String sessionSubscribe = 'session.subscribe';
   static const String sessionUnsubscribe = 'session.unsubscribe';
+  static const String sessionEntriesPage = 'session.entries.page';
   static const String sessionSnapshot = 'session.snapshot';
   static const String sessionDelta = 'session.delta';
 

@@ -46,6 +46,24 @@ final class TranscriptSearchHit {
   final int matchCount;
 }
 
+/// Indexed reverse-chronological page of persisted transcript entries returned
+/// by [PolyglotDatabase.loadSessionEntriesPage].
+final class TranscriptEntryPage {
+  const TranscriptEntryPage({
+    required this.entries,
+    required this.seqs,
+    required this.totalEntryCount,
+    required this.hasMoreBefore,
+    this.oldestSeq,
+  });
+
+  final List<TranscriptEntry> entries;
+  final List<int> seqs;
+  final int totalEntryCount;
+  final bool hasMoreBefore;
+  final int? oldestSeq;
+}
+
 /// Developer-only storage telemetry surfaced strictly when `Developer diagnostics` is ON.
 final class PolyglotStorageStats {
   const PolyglotStorageStats({
@@ -847,6 +865,74 @@ INNER JOIN (
       providerSessionsKey: _providerSessionsFingerprint(providerMap),
     );
     return unmodifiable;
+  }
+
+  /// Reads a bounded reverse-chronological page of `transcript_entries` for
+  /// [sessionId] using the `PRIMARY KEY (session_id, seq)` index without
+  /// loading the entire session history into memory.
+  TranscriptEntryPage loadSessionEntriesPage(
+    String sessionId, {
+    int limit = 50,
+    int? beforeSeq,
+  }) {
+    if (_closed) {
+      return const TranscriptEntryPage(
+        entries: <TranscriptEntry>[],
+        seqs: <int>[],
+        totalEntryCount: 0,
+        hasMoreBefore: false,
+      );
+    }
+    final safeLimit = limit.clamp(1, 500);
+    final fetchLimit = safeLimit + 1;
+
+    final totalRows = _db.select(
+      'SELECT COUNT(*) AS c FROM transcript_entries WHERE session_id = ?;',
+      [sessionId],
+    );
+    final totalCount =
+        (totalRows.isNotEmpty ? totalRows.first['c'] as int? : null) ?? 0;
+
+    final rows = beforeSeq != null
+        ? _db.select(
+            'SELECT * FROM transcript_entries '
+            'WHERE session_id = ? AND seq < ? '
+            'ORDER BY seq DESC LIMIT ?;',
+            [sessionId, beforeSeq, fetchLimit],
+          )
+        : _db.select(
+            'SELECT * FROM transcript_entries '
+            'WHERE session_id = ? '
+            'ORDER BY seq DESC LIMIT ?;',
+            [sessionId, fetchLimit],
+          );
+
+    final desc = <({int seq, TranscriptEntry entry})>[];
+    for (final er in rows) {
+      final parsed = _deserializeEntry(er);
+      if (parsed != null) {
+        desc.add((seq: (er['seq'] as int?) ?? 0, entry: parsed));
+      }
+    }
+
+    var hasMoreBefore = false;
+    if (desc.length > safeLimit) {
+      hasMoreBefore = true;
+      desc.removeRange(safeLimit, desc.length);
+    }
+
+    final reversed = desc.reversed.toList(growable: false);
+    final entries = List<TranscriptEntry>.unmodifiable(
+      reversed.map((e) => e.entry),
+    );
+    final seqs = List<int>.unmodifiable(reversed.map((e) => e.seq));
+    return TranscriptEntryPage(
+      entries: entries,
+      seqs: seqs,
+      totalEntryCount: totalCount,
+      hasMoreBefore: hasMoreBefore,
+      oldestSeq: seqs.isNotEmpty ? seqs.first : null,
+    );
   }
 
   /// Restores all saved sessions in cold state (`isColdRestored: true`, 0% CPU).

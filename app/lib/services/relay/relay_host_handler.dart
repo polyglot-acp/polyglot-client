@@ -9,8 +9,10 @@ import '../../infra/desktop_window.dart';
 import '../../infra/file_preview_loader.dart';
 import '../../infra/hub_protocol.dart';
 import '../../infra/polyglot_local_api_server.dart';
+import '../../session/hub_session_mapper.dart';
 import '../../session/session_controller.dart';
 import '../../session/slash_command_catalog.dart';
+import '../../session/transcript_models.dart';
 import '../acpd_engine_bridge.dart';
 import '../app_settings.dart';
 import '../local_api_service.dart';
@@ -51,6 +53,10 @@ final class RelayHostHandler {
   }
 
   static const int hardMaxRemoteFileReadBytes = 8 * 1024 * 1024;
+  static const int defaultInventorySessionLimit = 50;
+  static const int defaultSnapshotTailLimit = 80;
+  static const int maxSnapshotTailLimit = 200;
+  static const int maxSnapshotEntryFieldChars = 64 * 1024;
 
   final SettingsService settingsService;
   final WorkspaceService workspaceService;
@@ -71,6 +77,7 @@ final class RelayHostHandler {
   bool _disposed = false;
   Timer? _inventoryDebounce;
   final Set<String> _rustRelayedSessions = <String>{};
+  final Map<String, int> _requestedTailLimits = <String, int>{};
   final Map<String, String> _rustPendingApprovals = <String, String>{};
   final Set<String> _forwardedCorrelationIds = <String>{};
   StreamSubscription<Map<String, Object?>>? _rustEventSub;
@@ -139,6 +146,13 @@ final class RelayHostHandler {
     if (!shouldForward) return;
     final localNodeId = getLocalNodeId();
     final rewrittenPayload = Map<String, Object?>.of(payload);
+    if (typeStr == HubMessageType.sessionSnapshot) {
+      _applySnapshotWireBudget(
+        rewrittenPayload,
+        tailLimit:
+            _requestedTailLimits[sessionId] ?? defaultSnapshotTailLimit,
+      );
+    }
     if (localNodeId.isNotEmpty) {
       if (rewrittenPayload.containsKey('nodeId') ||
           typeStr == HubMessageType.sessionDelta ||
@@ -228,6 +242,10 @@ final class RelayHostHandler {
     final s = settingsService.settings;
     final localNodeId = getLocalNodeId();
     final mgr = getSessionManager();
+    final totalSessions = mgr.sessions.length;
+    final cappedSessions = _serializeLocalSessions(
+      maxCount: defaultInventorySessionLimit,
+    );
 
     sendEnvelope(
       HubEnvelope(
@@ -254,7 +272,9 @@ final class RelayHostHandler {
           if (mgr.activeSessionId != null)
             'activeSessionId': mgr.activeSessionId,
           'projects': _serializeLocalProjects(),
-          'sessions': _serializeLocalSessions(),
+          'sessions': cappedSessions,
+          'totalSessionCount': totalSessions,
+          'hasMoreSessions': cappedSessions.length < totalSessions,
         },
       ),
     );
@@ -273,6 +293,10 @@ final class RelayHostHandler {
     if (!isConnected() || !isRegisteredAsNode()) return;
     final localNodeId = getLocalNodeId();
     final mgr = getSessionManager();
+    final totalSessions = mgr.sessions.length;
+    final cappedSessions = _serializeLocalSessions(
+      maxCount: defaultInventorySessionLimit,
+    );
     sendEnvelope(
       HubEnvelope(
         type: HubMessageType.nodeInventory,
@@ -285,7 +309,9 @@ final class RelayHostHandler {
           if (mgr.activeSessionId != null)
             'activeSessionId': mgr.activeSessionId,
           'projects': _serializeLocalProjects(),
-          'sessions': _serializeLocalSessions(),
+          'sessions': cappedSessions,
+          'totalSessionCount': totalSessions,
+          'hasMoreSessions': cappedSessions.length < totalSessions,
           'agents': _serializeLocalAgents(),
         },
       ),
@@ -803,12 +829,245 @@ final class RelayHostHandler {
     }
   }
 
+  Future<void> handleNodeSessionsList(HubEnvelope env) async {
+    final corr = env.correlationId ?? env.id;
+    try {
+      final rawLimit = env.payload['limit'];
+      final rawOffset = env.payload['offset'];
+      final limit = rawLimit is num
+          ? rawLimit.toInt().clamp(1, 200)
+          : defaultInventorySessionLimit;
+      final offset = rawOffset is num ? rawOffset.toInt().clamp(0, 1000000) : 0;
+      final projectFilter = (env.payload['projectId'] as String?)?.trim();
+      final query = (env.payload['query'] as String?)?.trim() ?? '';
+
+      final mgr = getSessionManager();
+      final activeId = mgr.activeSessionId;
+      final ordered = _orderedSessionsForInventory(mgr);
+
+      Set<String>? ftsMatchedIds;
+      if (query.isNotEmpty && mgr.database != null) {
+        final hits = mgr.database!.searchTranscripts(query, limit: 100);
+        ftsMatchedIds = hits.map((h) => h.sessionId).toSet();
+      }
+      final qLower = query.toLowerCase();
+
+      final filtered = <SessionController>[];
+      for (final controller in ordered) {
+        final st = controller.state;
+        if (projectFilter != null && projectFilter.isNotEmpty) {
+          final ownerProject = st.hasWorkspace
+              ? workspaceService.resolveProjectForWorkspace(st.workspacePath)
+              : null;
+          if (ownerProject?.id != projectFilter) continue;
+        }
+        if (qLower.isNotEmpty) {
+          final matchesMeta =
+              st.displayTitle.toLowerCase().contains(qLower) ||
+              st.agentProfileId.toLowerCase().contains(qLower) ||
+              st.workspacePath.toLowerCase().contains(qLower);
+          final matchesFts =
+              ftsMatchedIds != null && ftsMatchedIds.contains(st.id);
+          if (!matchesMeta && !matchesFts) continue;
+        }
+        filtered.add(controller);
+      }
+
+      final total = filtered.length;
+      final safeStart = offset > total ? total : offset;
+      final safeEnd = (safeStart + limit) > total ? total : (safeStart + limit);
+      final page = filtered
+          .sublist(safeStart, safeEnd)
+          .map((c) => _serializeSession(c, activeSessionId: activeId))
+          .toList(growable: false);
+
+      _sendAck(corr, <String, Object?>{
+        'ok': true,
+        'sessions': page,
+        'totalCount': total,
+        'limit': limit,
+        'offset': safeStart,
+        'hasMore': safeEnd < total,
+        'nextOffset': safeEnd,
+      });
+    } catch (err) {
+      _sendError(corr, 'sessions_list_failed', err.toString());
+    }
+  }
+
+  Future<void> handleSessionEntriesPage(HubEnvelope env) async {
+    final corr = env.correlationId ?? env.id;
+    try {
+      final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
+      if (sessionId.isEmpty) {
+        _sendError(
+          corr,
+          'invalid_payload',
+          'session.entries.page requires sessionId.',
+        );
+        return;
+      }
+      final controller = getSessionManager().sessionById(sessionId);
+      if (controller == null) {
+        _sendError(corr, 'session_not_found', 'Session "$sessionId" not found.');
+        return;
+      }
+
+      final rawLimit = env.payload['limit'];
+      final limit = rawLimit is num
+          ? rawLimit.toInt().clamp(1, maxSnapshotTailLimit)
+          : 50;
+      final rawBefore = env.payload['beforeSeq'];
+      final beforeSeq = rawBefore is num ? rawBefore.toInt() : null;
+
+      final st = controller.state;
+      final db = controller.database;
+      final List<Map<String, Object?>> serialized;
+      final int totalEntryCount;
+      final bool hasMoreBefore;
+      final int? oldestSeq;
+
+      if (!st.entriesLoaded && db != null) {
+        // Indexed SQLite reverse-cursor read without loading entire session into RAM.
+        final page = db.loadSessionEntriesPage(
+          sessionId,
+          limit: limit,
+          beforeSeq: beforeSeq,
+        );
+        serialized = <Map<String, Object?>>[
+          for (var i = 0; i < page.entries.length; i++)
+            _capWireEntry(
+              <String, Object?>{
+                ...HubSessionMapper.entryToJson(page.entries[i]),
+                'index': page.seqs[i],
+              },
+            ),
+        ];
+        totalEntryCount = page.totalEntryCount;
+        hasMoreBefore = page.hasMoreBefore;
+        oldestSeq = page.oldestSeq;
+      } else {
+        if (!st.entriesLoaded) {
+          controller.ensureEntriesLoaded();
+        }
+        final all = controller.state.entries;
+        totalEntryCount = all.length;
+        final end = beforeSeq == null
+            ? totalEntryCount
+            : beforeSeq.clamp(0, totalEntryCount);
+        final start = (end - limit).clamp(0, end);
+        serialized = <Map<String, Object?>>[
+          for (var i = start; i < end; i++)
+            _capWireEntry(
+              <String, Object?>{
+                ...HubSessionMapper.entryToJson(all[i]),
+                'index': i,
+              },
+            ),
+        ];
+        hasMoreBefore = start > 0;
+        oldestSeq = start < end ? start : null;
+      }
+
+      _sendAck(corr, <String, Object?>{
+        'ok': true,
+        'sessionId': sessionId,
+        'entries': serialized,
+        'totalEntryCount': totalEntryCount,
+        'hasMoreBefore': hasMoreBefore,
+        'oldestSeq': oldestSeq,
+        'limit': limit,
+      });
+    } catch (err) {
+      _sendError(corr, 'entries_page_failed', err.toString());
+    }
+  }
+
   Future<void> handleSessionSubscribe(HubEnvelope env) async {
     final corr = env.correlationId ?? env.id;
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
-    if (sessionId.isEmpty) return;
+    if (sessionId.isEmpty) {
+      _sendError(
+        corr,
+        'invalid_payload',
+        'session.subscribe requires sessionId.',
+      );
+      return;
+    }
     final controller = getSessionManager().sessionById(sessionId);
-    if (controller == null) return;
+    if (controller == null) {
+      _sendError(corr, 'session_not_found', 'Session "$sessionId" not found.');
+      return;
+    }
+
+    final rawTailLimit = env.payload['tailLimit'];
+    final tailLimit = rawTailLimit is num
+        ? rawTailLimit.toInt().clamp(1, maxSnapshotTailLimit)
+        : defaultSnapshotTailLimit;
+    _requestedTailLimits[sessionId] = tailLimit;
+
+    final hasFromSeq = env.payload['fromSeq'] is num;
+    final st = controller.state;
+
+    // Fast SQLite tail-snapshot path for cold-restored idle sessions:
+    // avoids full-history SQLite deserialization and 20s FFI hydration simply
+    // to view an archived conversation on Web.
+    if (!controller.isConnectedLocally &&
+        !hasFromSeq &&
+        st.isColdRestored &&
+        st.status == SessionStatus.idle &&
+        controller.database != null) {
+      try {
+        _rustRelayedSessions.add(sessionId);
+        final page = controller.database!.loadSessionEntriesPage(
+          sessionId,
+          limit: tailLimit,
+        );
+        final serializedEntries = <Map<String, Object?>>[
+          for (var i = 0; i < page.entries.length; i++)
+            _capWireEntry(
+              <String, Object?>{
+                ...HubSessionMapper.entryToJson(page.entries[i]),
+                'index': page.seqs[i],
+              },
+            ),
+        ];
+        final localNodeId = getLocalNodeId();
+        final activeId = getSessionManager().activeSessionId;
+        sendEnvelope(
+          HubEnvelope(
+            type: HubMessageType.sessionSnapshot,
+            nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+            correlationId: corr,
+            payload: <String, Object?>{
+              'header': _serializeSession(controller, activeSessionId: activeId),
+              'seq': controller.lastRustSeq,
+              'entries': serializedEntries,
+              'totalEntryCount': page.totalEntryCount,
+              'hasMoreBefore': page.hasMoreBefore,
+              if (page.oldestSeq != null) 'oldestSeq': page.oldestSeq,
+              'plan': st.plan.map((p) => p.toJson()).toList(growable: false),
+              'usage': <String, Object?>{
+                'contextUsed': st.usage.contextUsed,
+                'contextSize': st.usage.contextSize,
+              },
+              'configOptions': st.configOptions
+                  .map((c) => c.toJson())
+                  .toList(growable: false),
+              'availableCommands': st.availableCommands
+                  .map((c) => c.toJson())
+                  .toList(growable: false),
+              'pendingApprovals': const <Object?>[],
+            },
+          ),
+        );
+        return;
+      } catch (err) {
+        _sendError(corr, 'subscribe_failed', err.toString());
+        return;
+      }
+    }
+
     if (!controller.isRustEngineBacked || !_hasEngine) {
       _sendError(
         corr,
@@ -817,15 +1076,20 @@ final class RelayHostHandler {
       );
       return;
     }
-    controller.ensureEntriesLoaded();
-    _rustRelayedSessions.add(sessionId);
-    await controller.ensureRustEngineHydrated();
-    _forwardRemoteToRust(env);
+    try {
+      controller.ensureEntriesLoaded();
+      _rustRelayedSessions.add(sessionId);
+      await controller.ensureRustEngineHydrated();
+      _forwardRemoteToRust(env);
+    } catch (err) {
+      _sendError(corr, 'subscribe_failed', err.toString());
+    }
   }
 
   void handleSessionUnsubscribe(HubEnvelope env) {
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     if (sessionId.isEmpty) return;
+    _requestedTailLimits.remove(sessionId);
     if (_rustRelayedSessions.remove(sessionId) && _hasEngine) {
       acpdEngineBridge!.forwardHubEnvelope(env);
     }
@@ -837,7 +1101,10 @@ final class RelayHostHandler {
     final prompt = (env.payload['prompt'] as String?) ?? '';
     if (sessionId.isEmpty || prompt.trim().isEmpty) return;
     final controller = getSessionManager().sessionById(sessionId);
-    if (controller == null) return;
+    if (controller == null) {
+      _sendError(corr, 'session_not_found', 'Session "$sessionId" not found.');
+      return;
+    }
     if (!controller.isRustEngineBacked || !_hasEngine) {
       _sendError(
         corr,
@@ -846,47 +1113,51 @@ final class RelayHostHandler {
       );
       return;
     }
-    controller.ensureEntriesLoaded();
-    _rustRelayedSessions.add(sessionId);
-    await controller.ensureRustEngineHydrated();
+    try {
+      controller.ensureEntriesLoaded();
+      _rustRelayedSessions.add(sessionId);
+      await controller.ensureRustEngineHydrated();
 
-    // Expand Desktop-local `/skill` invocations via SkillCompatibilityBridge
-    // before forwarding to Rust `acpd-core` (which stays filesystem-skill-free).
-    var effectiveEnv = env;
-    final parsedSlash = SlashCommandCatalog.parseLeadingSlash(prompt.trim());
-    if (parsedSlash != null && skillsRegistry != null) {
-      final ws = controller.state.workspacePath.trim();
-      var skill = skillsRegistry!.bySlug(parsedSlash.command);
-      if (skill == null && ws.isNotEmpty) {
-        await skillsRegistry!.scanForWorkspace(ws);
-        skill = skillsRegistry!.bySlug(parsedSlash.command);
-      }
-      if (skill != null) {
-        final plan = SkillCompatibilityBridge.buildInvocation(
-          skill: skill,
-          userArgs: parsedSlash.args,
-          providerKind: controller.profile.providerKind,
-          advertisedCommands: controller.state.availableCommands,
-        );
-        final updatedPayload = Map<String, Object?>.of(env.payload);
-        updatedPayload['prompt'] = plan.displayPrompt;
-        updatedPayload['blocks'] = <Map<String, Object?>>[
-          <String, Object?>{'type': 'text', 'text': plan.wirePrompt},
-        ];
-        updatedPayload['invokedSkillLabel'] = skill.slug;
-        if (plan.compatNotice != null) {
-          updatedPayload['compatNotice'] = plan.compatNotice;
+      // Expand Desktop-local `/skill` invocations via SkillCompatibilityBridge
+      // before forwarding to Rust `acpd-core` (which stays filesystem-skill-free).
+      var effectiveEnv = env;
+      final parsedSlash = SlashCommandCatalog.parseLeadingSlash(prompt.trim());
+      if (parsedSlash != null && skillsRegistry != null) {
+        final ws = controller.state.workspacePath.trim();
+        var skill = skillsRegistry!.bySlug(parsedSlash.command);
+        if (skill == null && ws.isNotEmpty) {
+          await skillsRegistry!.scanForWorkspace(ws);
+          skill = skillsRegistry!.bySlug(parsedSlash.command);
         }
-        effectiveEnv = HubEnvelope(
-          id: env.id,
-          type: env.type,
-          nodeId: env.nodeId,
-          correlationId: env.correlationId,
-          payload: updatedPayload,
-        );
+        if (skill != null) {
+          final plan = SkillCompatibilityBridge.buildInvocation(
+            skill: skill,
+            userArgs: parsedSlash.args,
+            providerKind: controller.profile.providerKind,
+            advertisedCommands: controller.state.availableCommands,
+          );
+          final updatedPayload = Map<String, Object?>.of(env.payload);
+          updatedPayload['prompt'] = plan.displayPrompt;
+          updatedPayload['blocks'] = <Map<String, Object?>>[
+            <String, Object?>{'type': 'text', 'text': plan.wirePrompt},
+          ];
+          updatedPayload['invokedSkillLabel'] = skill.slug;
+          if (plan.compatNotice != null) {
+            updatedPayload['compatNotice'] = plan.compatNotice;
+          }
+          effectiveEnv = HubEnvelope(
+            id: env.id,
+            type: env.type,
+            nodeId: env.nodeId,
+            correlationId: env.correlationId,
+            payload: updatedPayload,
+          );
+        }
       }
+      _forwardRemoteToRust(effectiveEnv);
+    } catch (err) {
+      _sendError(corr, 'prompt_failed', err.toString());
     }
-    _forwardRemoteToRust(effectiveEnv);
   }
 
   void handlePromptCancel(HubEnvelope env) {
@@ -952,6 +1223,7 @@ final class RelayHostHandler {
     _inventoryDebounce?.cancel();
     _inventoryDebounce = null;
     _rustRelayedSessions.clear();
+    _requestedTailLimits.clear();
     _rustPendingApprovals.clear();
     _forwardedCorrelationIds.clear();
   }
@@ -1003,12 +1275,110 @@ final class RelayHostHandler {
     }).toList(growable: false);
   }
 
-  List<Map<String, Object?>> _serializeLocalSessions() {
+  List<SessionController> _orderedSessionsForInventory(SessionManager mgr) {
+    final activeId = mgr.activeSessionId;
+    final list = List<SessionController>.of(mgr.sessions);
+    list.sort((a, b) {
+      final sa = a.state;
+      final sb = b.state;
+      int priority(SessionSnapshot s) {
+        if (s.id == activeId) return 0;
+        if (s.pendingPermission != null || s.pendingQuestion != null) return 1;
+        if (s.status == SessionStatus.running ||
+            s.status == SessionStatus.connecting) {
+          return 2;
+        }
+        if (s.pinned) return 3;
+        return 4;
+      }
+
+      final pa = priority(sa);
+      final pb = priority(sb);
+      if (pa != pb) return pa.compareTo(pb);
+      final ta =
+          sa.updatedAt?.millisecondsSinceEpoch ??
+          sa.createdAt?.millisecondsSinceEpoch ??
+          0;
+      final tb =
+          sb.updatedAt?.millisecondsSinceEpoch ??
+          sb.createdAt?.millisecondsSinceEpoch ??
+          0;
+      return tb.compareTo(ta);
+    });
+    return list;
+  }
+
+  List<Map<String, Object?>> _serializeLocalSessions({int? maxCount}) {
     final mgr = getSessionManager();
     final activeId = mgr.activeSessionId;
-    return mgr.sessions
+    final ordered = _orderedSessionsForInventory(mgr);
+    final slice = (maxCount != null && ordered.length > maxCount)
+        ? ordered.sublist(0, maxCount)
+        : ordered;
+    return slice
         .map((c) => _serializeSession(c, activeSessionId: activeId))
         .toList(growable: false);
+  }
+
+  /// Bounds relayed `session.snapshot` entries to [tailLimit] and caps giant
+  /// tool/shell text fields so a single large session never exceeds WebSocket
+  /// frame limits or stalls remote clients.
+  static void _applySnapshotWireBudget(
+    Map<String, Object?> snapshotPayload, {
+    required int tailLimit,
+  }) {
+    final rawEntries = snapshotPayload['entries'];
+    if (rawEntries is! List) return;
+    final total = rawEntries.length;
+    final safeLimit = tailLimit.clamp(1, maxSnapshotTailLimit);
+    final start = total > safeLimit ? total - safeLimit : 0;
+    final sliced = <Map<String, Object?>>[];
+    for (var i = start; i < total; i++) {
+      final item = rawEntries[i];
+      if (item is Map) {
+        final copy = item.map((k, v) => MapEntry(k.toString(), v));
+        copy.putIfAbsent('index', () => i);
+        sliced.add(_capWireEntry(copy));
+      }
+    }
+    snapshotPayload['entries'] = sliced;
+    snapshotPayload['totalEntryCount'] = total;
+    snapshotPayload['hasMoreBefore'] = start > 0;
+    if (sliced.isNotEmpty) {
+      snapshotPayload['oldestSeq'] = start;
+    }
+  }
+
+  static Map<String, Object?> _capWireEntry(Map<String, Object?> entry) {
+    Map<String, Object?>? mutated;
+    Map<String, Object?> ensureCopy() =>
+        mutated ??= Map<String, Object?>.of(entry);
+
+    void capStringField(String key, {String? truncatedFlagKey}) {
+      final val = entry[key];
+      if (val is String && val.length > maxSnapshotEntryFieldChars) {
+        final copy = ensureCopy();
+        copy[key] =
+            '${val.substring(0, maxSnapshotEntryFieldChars)}\n… [truncated ${val.length - maxSnapshotEntryFieldChars} chars for relay]';
+        if (truncatedFlagKey != null) {
+          copy[truncatedFlagKey] = true;
+        }
+      }
+    }
+
+    capStringField('output', truncatedFlagKey: 'outputTruncated');
+    capStringField('stdout', truncatedFlagKey: 'truncated');
+    capStringField('stderr', truncatedFlagKey: 'truncated');
+
+    final rawOutput = entry['rawOutput'];
+    if (rawOutput is String && rawOutput.length > maxSnapshotEntryFieldChars) {
+      final copy = ensureCopy();
+      copy['rawOutput'] =
+          '${rawOutput.substring(0, maxSnapshotEntryFieldChars)}\n… [truncated]';
+      copy['outputTruncated'] = true;
+    }
+
+    return mutated ?? entry;
   }
 
   Map<String, Object?> _serializeSession(

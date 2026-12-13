@@ -1311,6 +1311,8 @@ final class HubRelayService extends ChangeNotifier {
         unawaited(_hostHandler.handleShellComplete(env));
       case HubMessageType.nodeSkillsList:
         unawaited(_hostHandler.handleNodeSkillsList(env));
+      case HubMessageType.nodeSessionsList:
+        unawaited(_hostHandler.handleNodeSessionsList(env));
       case HubMessageType.nodeFileRead:
         unawaited(_hostHandler.handleNodeFileRead(env));
       case HubMessageType.nodeFileWrite:
@@ -1321,6 +1323,8 @@ final class HubRelayService extends ChangeNotifier {
         unawaited(_hostHandler.handleSessionSubscribe(env));
       case HubMessageType.sessionUnsubscribe:
         _hostHandler.handleSessionUnsubscribe(env);
+      case HubMessageType.sessionEntriesPage:
+        unawaited(_hostHandler.handleSessionEntriesPage(env));
       case HubMessageType.promptSend || HubMessageType.sessionPromptAlias:
         unawaited(_hostHandler.handlePromptSend(env));
       case HubMessageType.promptCancel:

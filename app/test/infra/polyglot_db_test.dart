@@ -249,5 +249,70 @@ void main() {
         expect(db.loadCustomAgentProfiles(), isEmpty);
       },
     );
+
+    test(
+      'loadSessionEntriesPage returns indexed reverse-chronological pages',
+      () {
+        final now = DateTime(2026, 12, 14, 2, 30);
+        final entries = <TranscriptEntry>[
+          for (var i = 0; i < 7; i++)
+            UserPromptEntry(
+              id: 'u-$i',
+              timestamp: now.add(Duration(seconds: i)),
+              text: 'Prompt #$i',
+            ),
+        ];
+        db.saveSession(
+          SessionSnapshot(
+            id: 'sess-paged',
+            agentProfileId: 'agy',
+            workspacePath: '/repo',
+            title: 'Paged Session',
+            status: SessionStatus.idle,
+            entries: entries,
+            createdAt: now,
+            updatedAt: now.add(const Duration(seconds: 7)),
+          ),
+        );
+
+        final tail = db.loadSessionEntriesPage('sess-paged', limit: 3);
+        expect(tail.totalEntryCount, equals(7));
+        expect(tail.hasMoreBefore, isTrue);
+        expect(tail.oldestSeq, equals(4));
+        expect(tail.seqs, equals([4, 5, 6]));
+        expect(
+          tail.entries.map((e) => (e as UserPromptEntry).text).toList(),
+          equals(['Prompt #4', 'Prompt #5', 'Prompt #6']),
+        );
+
+        final prev = db.loadSessionEntriesPage(
+          'sess-paged',
+          limit: 3,
+          beforeSeq: tail.oldestSeq,
+        );
+        expect(prev.totalEntryCount, equals(7));
+        expect(prev.hasMoreBefore, isTrue);
+        expect(prev.oldestSeq, equals(1));
+        expect(prev.seqs, equals([1, 2, 3]));
+        expect(
+          prev.entries.map((e) => (e as UserPromptEntry).text).toList(),
+          equals(['Prompt #1', 'Prompt #2', 'Prompt #3']),
+        );
+
+        final first = db.loadSessionEntriesPage(
+          'sess-paged',
+          limit: 3,
+          beforeSeq: prev.oldestSeq,
+        );
+        expect(first.totalEntryCount, equals(7));
+        expect(first.hasMoreBefore, isFalse);
+        expect(first.oldestSeq, equals(0));
+        expect(first.seqs, equals([0]));
+        expect(
+          (first.entries.single as UserPromptEntry).text,
+          equals('Prompt #0'),
+        );
+      },
+    );
   });
 }
