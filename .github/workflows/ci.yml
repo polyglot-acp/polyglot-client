@@ -11,9 +11,154 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  changes:
+    name: Detect Build Scope
+    runs-on: ubuntu-latest
+    outputs:
+      run_builds: ${{ steps.scope.outputs.run_builds }}
+      build_matrix: ${{ steps.scope.outputs.build_matrix }}
+    steps:
+      - name: Determine required native debug builds
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+
+          event_name = os.environ.get("EVENT_NAME", "")
+          pr_number = os.environ.get("PR_NUMBER", "")
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+
+          run_windows = False
+          run_macos = False
+          changed_files = []
+          reason = ""
+
+          if event_name != "pull_request":
+              run_windows = True
+              run_macos = True
+              reason = f"Full native builds enabled for `{event_name}`."
+          else:
+              try:
+                  proc = subprocess.run(
+                      [
+                          "gh",
+                          "api",
+                          "--paginate",
+                          f"repos/{repo}/pulls/{pr_number}/files",
+                          "--jq",
+                          ".[].filename",
+                      ],
+                      check=True,
+                      capture_output=True,
+                      text=True,
+                  )
+                  changed_files = [
+                      line.strip()
+                      for line in proc.stdout.splitlines()
+                      if line.strip()
+                  ]
+              except Exception as exc:
+                  print(
+                      f"::warning::Failed to inspect PR files ({exc}); falling back to full native builds.",
+                      file=sys.stderr,
+                  )
+                  run_windows = True
+                  run_macos = True
+                  reason = "Fallback to full native builds after PR file lookup error."
+              else:
+                  shared_exact = {
+                      "app/pubspec.yaml",
+                      "app/pubspec.lock",
+                      "acpd-ffi.lock.json",
+                      ".github/workflows/ci.yml",
+                  }
+                  win_exact = {"scripts/fetch_acpd_ffi.ps1"}
+                  mac_exact = {"scripts/fetch_acpd_ffi.sh"}
+
+                  for f in changed_files:
+                      if f in shared_exact or f.startswith("app/hook/"):
+                          run_windows = True
+                          run_macos = True
+                      if f.startswith("app/windows/") or f in win_exact:
+                          run_windows = True
+                      if f.startswith("app/macos/") or f in mac_exact:
+                          run_macos = True
+
+                  if run_windows or run_macos:
+                      targets = []
+                      if run_windows:
+                          targets.append("windows-latest")
+                      if run_macos:
+                          targets.append("macos-latest")
+                      reason = (
+                          f"Triggered native debug builds ({', '.join(targets)}) "
+                          f"from {len(changed_files)} changed PR file(s)."
+                      )
+                  else:
+                      reason = (
+                          f"Skipped native debug builds on pure-Dart/docs PR "
+                          f"({len(changed_files)} file(s)); full builds run on `main`."
+                      )
+
+          include = []
+          if run_windows:
+              include.append(
+                  {
+                      "os": "windows-latest",
+                      "target": "windows",
+                      "acpd_platform": "windows-x64",
+                      "acpd_dir": "app/windows/acpd",
+                  }
+              )
+          if run_macos:
+              include.append(
+                  {
+                      "os": "macos-latest",
+                      "target": "macos",
+                      "acpd_platform": "macos-universal",
+                      "acpd_dir": "app/macos/acpd",
+                  }
+              )
+
+          run_builds = "true" if include else "false"
+          matrix_json = json.dumps({"include": include}, separators=(",", ":"))
+
+          print(reason)
+          print(f"run_builds={run_builds} build_matrix={matrix_json}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"run_builds={run_builds}\n")
+              out.write(f"build_matrix={matrix_json}\n")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as summary:
+                  summary.write(f"### Native Build Scope\n\n{reason}\n")
+          PY
+
   test:
-    name: Test (ACP + Flutter)
-    runs-on: windows-latest
+    name: Test (ACP + Flutter) — ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows
+            acpd_platform: windows-x64
+            acpd_dir: app/windows/acpd
+          - os: ubuntu-latest
+            label: Linux (POSIX)
+            acpd_platform: linux-x64
+            acpd_dir: app/linux/acpd
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: app
@@ -27,14 +172,28 @@ jobs:
       - name: Cache pinned acpd-ffi binary
         uses: actions/cache@v4
         with:
-          path: app/windows/acpd
-          key: acpd-ffi-windows-x64-${{ hashFiles('acpd-ffi.lock.json') }}
+          path: ${{ matrix.acpd_dir }}
+          key: acpd-ffi-${{ matrix.acpd_platform }}-${{ hashFiles('acpd-ffi.lock.json') }}
       - name: Fetch pinned acpd-ffi (Windows x64)
+        if: matrix.os == 'windows-latest'
         working-directory: .
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./scripts/fetch_acpd_ffi.ps1 -Platform windows-x64 -AllowUnreleased
+        run: ./scripts/fetch_acpd_ffi.ps1 -Platform ${{ matrix.acpd_platform }} -AllowUnreleased
+      - name: Fetch pinned acpd-ffi (Linux x64)
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: .
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash ./scripts/fetch_acpd_ffi.sh --platform ${{ matrix.acpd_platform }} --allow-unreleased
+      - name: Install Linux native hook dependencies
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libx11-dev libxi-dev zsh
       - name: Cache Dart native assets hooks
         uses: actions/cache@v4
         with:
@@ -55,19 +214,12 @@ jobs:
         run: if [ -d test ]; then flutter test; else echo "No tests (see ADR 0004)"; fi
 
   build:
-    name: ${{ matrix.os }}
+    name: ${{ matrix.os || 'Native Debug Build' }}
+    needs: [changes]
+    if: needs.changes.outputs.run_builds == 'true'
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            target: windows
-            acpd_platform: windows-x64
-            acpd_dir: app/windows/acpd
-          - os: macos-latest
-            target: macos
-            acpd_platform: macos-universal
-            acpd_dir: app/macos/acpd
+      matrix: ${{ fromJson(needs.changes.outputs.build_matrix) }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -130,7 +282,6 @@ jobs:
           key: cef-v1-${{ runner.os }}-${{ matrix.target }}-debug-${{ hashFiles('app/pubspec.lock') }}
           restore-keys: |
             cef-v1-${{ runner.os }}-${{ matrix.target }}-debug-
-      - run: flutter analyze
       - name: Build ${{ matrix.target }} Debug
         run: flutter build ${{ matrix.target }} --debug
 
