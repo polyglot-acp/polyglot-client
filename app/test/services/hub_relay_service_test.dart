@@ -2230,6 +2230,32 @@ void main() {
           DesktopWindow.crossOsBasename(r'C:\Users\chen\win-repo\'),
           'win-repo',
         );
+
+        // Literal percent-encoded directory names on disk (e.g. Grok CLI
+        // session dirs on Windows) must NOT be decoded into nested drive paths.
+        const grokEncodedPath =
+            r'C:\Users\dev\.grok\sessions\C%3A%5CUsers%5Cdev%5CCode\01a26834\images\portrait.jpg';
+        expect(
+          DesktopWindow.resolveLocalPath(
+            grokEncodedPath,
+            workspacePath: r'C:\Users\dev\Code',
+          ),
+          grokEncodedPath,
+        );
+        expect(
+          DesktopWindow.resolveLocalPath(
+            'file:///C:/Users/dev/.grok/sessions/C%3A%5CUsers%5Cdev%5CCode/01a26834/images/portrait.jpg',
+            workspacePath: r'C:\Users\dev\Code',
+          ),
+          grokEncodedPath,
+        );
+        expect(
+          DesktopWindow.resolveLocalPath(
+            'docs/My%20Guide.md',
+            workspacePath: '/Users/alice/mac-repo',
+          ),
+          '/Users/alice/mac-repo/docs/My Guide.md',
+        );
       },
     );
 

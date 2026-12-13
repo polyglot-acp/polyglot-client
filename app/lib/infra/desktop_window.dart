@@ -487,13 +487,38 @@ abstract final class DesktopWindow {
   /// encoded local paths, Windows `/C:/...` prefixes, and resolving relative
   /// paths against [workspacePath] using the matching Windows/POSIX path
   /// semantics).
+  static final RegExp _encodedPathSeparatorRe = RegExp(
+    r'%(?:2[fF]|3[aA]|5[cC])',
+  );
+
   static String resolveLocalPath(String rawPath, {String? workspacePath}) {
     var cleaned = rawPath.trim();
     if (cleaned.toLowerCase().startsWith('file://')) {
       cleaned = _extractFileUriPath(cleaned);
-    } else {
-      cleaned = _safeDecodePercent(cleaned);
+      return _normalizeAndJoin(cleaned, workspacePath: workspacePath);
     }
+    final rawNormalized = _normalizeAndJoin(
+      cleaned,
+      workspacePath: workspacePath,
+    );
+    if (!cleaned.contains('%')) {
+      return rawNormalized;
+    }
+    // Preserve literal percent-encoded directory names on disk (such as Grok
+    // CLI's `C:\Users\...\.grok\sessions\C%3A%5CUsers%5C...\images\foo.jpg`)
+    // instead of decoding `%3A` / `%5C` / `%2F` into invalid path separators.
+    if (_encodedPathSeparatorRe.hasMatch(cleaned)) {
+      return rawNormalized;
+    }
+    try {
+      if (File(rawNormalized).existsSync() ||
+          Directory(rawNormalized).existsSync()) {
+        return rawNormalized;
+      }
+    } catch (_) {
+      // Ignore cross-OS path probes that are invalid on the current host OS.
+    }
+    cleaned = _safeDecodePercent(cleaned);
     return _normalizeAndJoin(cleaned, workspacePath: workspacePath);
   }
 
@@ -518,11 +543,33 @@ abstract final class DesktopWindow {
           'file:///${normalized.substring('file://localhost/'.length)}';
     }
     final twoSlashWin = RegExp(
-      r'^file://([A-Za-z]:[/\\].*)$',
+      r'^file://([A-Za-z](?::|%3A)[/\\].*)$',
       caseSensitive: false,
     ).firstMatch(normalized);
     if (twoSlashWin != null) {
       normalized = 'file:///${twoSlashWin.group(1)!.replaceAll('\\', '/')}';
+    }
+    var rawPathPart = normalized.substring(7);
+    if (RegExp(
+      r'^/[A-Za-z](?::|%3A)[/\\]',
+      caseSensitive: false,
+    ).hasMatch(rawPathPart)) {
+      rawPathPart = rawPathPart.substring(1);
+    }
+    if (RegExp(
+      r'^[A-Za-z]%3A[/\\]',
+      caseSensitive: false,
+    ).hasMatch(rawPathPart)) {
+      rawPathPart = '${rawPathPart[0]}:${rawPathPart.substring(4)}';
+    }
+    final bodyAfterDrive = rawPathPart.replaceFirst(
+      RegExp(r'^[A-Za-z]:[/\\]'),
+      '',
+    );
+    // Preserve literal percent-encoded path segments even when naively wrapped
+    // in a `file://` URI (e.g. Grok CLI session directories on Windows/POSIX).
+    if (_encodedPathSeparatorRe.hasMatch(bodyAfterDrive)) {
+      return rawPathPart;
     }
     final parsedUri = Uri.tryParse(normalized);
     if (parsedUri != null) {
