@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:window_manager/window_manager.dart';
@@ -90,22 +89,19 @@ final class PolyglotTitleBar extends StatelessWidget {
     final quickPromptShortcut =
         quickPromptShortcutLabel ?? DefaultShortcuts.quickPrompt.platformLabel;
 
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-        child: Container(
-          height: PolyglotTitleBar.height,
-          decoration: BoxDecoration(
-            color: colors.bgSubtle.withValues(
-              alpha: brightness == Brightness.dark ? 0.72 : 0.74,
-            ),
-            border: Border(
-              bottom: BorderSide(
-                color: colors.borderSubtle.withValues(alpha: 0.42),
-              ),
-            ),
+    return Container(
+      height: PolyglotTitleBar.height,
+      decoration: BoxDecoration(
+        color: colors.bgSubtle.withValues(
+          alpha: brightness == Brightness.dark ? 0.56 : 0.52,
+        ),
+        border: Border(
+          bottom: BorderSide(
+            color: colors.borderSubtle.withValues(alpha: 0.45),
           ),
-          child: LayoutBuilder(
+        ),
+      ),
+      child: LayoutBuilder(
         builder: (context, constraints) {
           final hasPlanPill =
               planProgress != null &&
@@ -255,8 +251,6 @@ final class PolyglotTitleBar extends StatelessWidget {
             ],
           );
         },
-      ),
-        ),
       ),
     );
   }

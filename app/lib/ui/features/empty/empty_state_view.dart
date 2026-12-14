@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:acp/acp.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -549,21 +547,18 @@ final class _IconOnlyAgentStatusBar extends StatelessWidget {
     final isDark = context.isDark;
     final adapters = agentRegistry.adapters;
 
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-        child: Container(
-          height: 36,
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          decoration: BoxDecoration(
-            color: colors.bgSubtle.withValues(alpha: isDark ? 0.72 : 0.74),
-            border: Border(
-              top: BorderSide(
-                color: colors.borderSubtle.withValues(alpha: 0.42),
-              ),
-            ),
+    return Container(
+      height: 36,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: BoxDecoration(
+        color: colors.bgSubtle.withValues(alpha: isDark ? 0.56 : 0.52),
+        border: Border(
+          top: BorderSide(
+            color: colors.borderSubtle.withValues(alpha: 0.45),
           ),
-          child: Row(
+        ),
+      ),
+      child: Row(
         children: [
           Expanded(
             child: SingleChildScrollView(
@@ -593,8 +588,6 @@ final class _IconOnlyAgentStatusBar extends StatelessWidget {
           const SizedBox(width: 10),
           _ManageAgentsLink(onTap: onManageAgents),
         ],
-      ),
-        ),
       ),
     );
   }

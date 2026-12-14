@@ -134,66 +134,31 @@ final class _SidebarPanelState extends State<SidebarPanel> {
     final query = _searchController.text.trim();
     final surfaceAlpha = widget.elevatedOverlay
         ? (isDark ? 0.90 : 0.92)
-        : (isDark ? 0.78 : 0.80);
-    return AnimatedContainer(
-      duration: widget.isResizing
-          ? Duration.zero
-          : PolyglotMotion.normal(context),
-      curve: PolyglotMotion.easeOut,
-      width: widget.isOpen ? widget.width : 0,
+        : (isDark ? 0.64 : 0.60);
+    final panelSurface = Container(
+      width: widget.width,
       decoration: BoxDecoration(
-        boxShadow: widget.elevatedOverlay && widget.isOpen
-            ? [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.28),
-                  offset: const Offset(6, 0),
-                  blurRadius: 24,
-                  spreadRadius: -4,
-                ),
-              ]
-            : null,
+        color: colors.bgSubtle.withValues(alpha: surfaceAlpha),
+        border: Border(
+          right: BorderSide(
+            color: colors.borderSubtle.withValues(alpha: 0.45),
+          ),
+        ),
       ),
-      child: ClipRect(
-        child: OverflowBox(
-          alignment: Alignment.topRight,
-          minWidth: widget.width,
-          maxWidth: widget.width,
-          child: TickerMode(
-            enabled: widget.isOpen,
-            child: ExcludeFocus(
-              excluding: !widget.isOpen,
-              child: IgnorePointer(
-                ignoring: !widget.isOpen,
-                child: AnimatedOpacity(
-                  opacity: widget.isOpen ? 1.0 : 0.0,
-                  duration: PolyglotMotion.fast(context),
-                  curve: PolyglotMotion.easeOut,
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                    child: Container(
-                      width: widget.width,
-                      decoration: BoxDecoration(
-                        color: colors.bgSubtle.withValues(alpha: surfaceAlpha),
-                        border: Border(
-                          right: BorderSide(
-                            color: colors.borderSubtle.withValues(alpha: 0.45),
-                          ),
-                        ),
-                      ),
-                      child: !_everOpened
-                        ? const SizedBox.shrink()
-                        : Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(10, 12, 10, 6),
-                        child: _NewSessionButton(
-                          shortcutLabel:
-                              widget.newSessionShortcutLabel ??
-                              DefaultShortcuts.newSession.platformLabel,
-                          onTap: widget.onNewSession,
-                        ),
-                      ),
+      child: !_everOpened
+          ? const SizedBox.shrink()
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 12, 10, 6),
+                  child: _NewSessionButton(
+                    shortcutLabel:
+                        widget.newSessionShortcutLabel ??
+                        DefaultShortcuts.newSession.platformLabel,
+                    onTap: widget.onNewSession,
+                  ),
+                ),
                       Padding(
                         padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
                         child: _SidebarSearchField(
@@ -876,8 +841,46 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                       ),
                       ],
                     ),
-                    ),
-                  ),
+    );
+    return AnimatedContainer(
+      duration: widget.isResizing
+          ? Duration.zero
+          : PolyglotMotion.normal(context),
+      curve: PolyglotMotion.easeOut,
+      width: widget.isOpen ? widget.width : 0,
+      decoration: BoxDecoration(
+        boxShadow: widget.elevatedOverlay && widget.isOpen
+            ? [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.28),
+                  offset: const Offset(6, 0),
+                  blurRadius: 24,
+                  spreadRadius: -4,
+                ),
+              ]
+            : null,
+      ),
+      child: ClipRect(
+        child: OverflowBox(
+          alignment: Alignment.topRight,
+          minWidth: widget.width,
+          maxWidth: widget.width,
+          child: TickerMode(
+            enabled: widget.isOpen,
+            child: ExcludeFocus(
+              excluding: !widget.isOpen,
+              child: IgnorePointer(
+                ignoring: !widget.isOpen,
+                child: AnimatedOpacity(
+                  opacity: widget.isOpen ? 1.0 : 0.0,
+                  duration: PolyglotMotion.fast(context),
+                  curve: PolyglotMotion.easeOut,
+                  child: widget.elevatedOverlay
+                      ? BackdropFilter(
+                          filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                          child: panelSurface,
+                        )
+                      : panelSurface,
                 ),
               ),
             ),

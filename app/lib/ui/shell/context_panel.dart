@@ -458,7 +458,7 @@ final class _ContextPanelState extends State<ContextPanel> {
     final isDark = context.isDark;
     final surfaceAlpha = widget.elevatedOverlay
         ? (isDark ? 0.90 : 0.92)
-        : (isDark ? 0.78 : 0.80);
+        : (isDark ? 0.64 : 0.60);
     return AnimatedContainer(
       duration: widget.isResizing
           ? Duration.zero
@@ -492,9 +492,8 @@ final class _ContextPanelState extends State<ContextPanel> {
                   opacity: widget.isOpen ? 1.0 : 0.0,
                   duration: PolyglotMotion.fast(context),
                   curve: PolyglotMotion.easeOut,
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                    child: Container(
+                  child: () {
+                    final panelSurface = Container(
                       width: widget.width,
                       decoration: BoxDecoration(
                         color: colors.bgSubtle.withValues(alpha: surfaceAlpha),
@@ -515,8 +514,13 @@ final class _ContextPanelState extends State<ContextPanel> {
                                 widget.activeSession?.state,
                               ),
                             ),
-                    ),
-                  ),
+                    );
+                    if (!widget.elevatedOverlay) return panelSurface;
+                    return BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                      child: panelSurface,
+                    );
+                  }(),
                 ),
               ),
             ),
