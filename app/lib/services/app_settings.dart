@@ -612,6 +612,7 @@ final class AppSettings {
     this.glowEffectsEnabled = true,
     this.fileIconThemeId = defaultFileIconThemeId,
     this.atmospherePluginId = defaultAtmospherePluginId,
+    this.atmospherePluginOptions = const {},
     this.sidebarWidth = defaultSidebarWidth,
     this.contextPanelWidth = defaultContextPanelWidth,
     this.defaultAgentId = defaultAgentIdFallback,
@@ -790,6 +791,7 @@ final class AppSettings {
     final glowEnabled = json['glowEffectsEnabled'];
     final iconTheme = json['fileIconThemeId'];
     final atmospherePlugin = json['atmospherePluginId'];
+    final atmosphereOptions = parseStringMap(json['atmospherePluginOptions']);
     final rawSidebarWidth = json['sidebarWidth'];
     final rawContextWidth = json['contextPanelWidth'];
     final defaultAgent = json['defaultAgentId'];
@@ -886,6 +888,7 @@ final class AppSettings {
           atmospherePlugin is String && atmospherePlugin.trim().isNotEmpty
           ? atmospherePlugin.trim()
           : defaultAtmospherePluginId,
+      atmospherePluginOptions: atmosphereOptions,
       sidebarWidth: rawSidebarWidth is num
           ? rawSidebarWidth.toDouble().clamp(180.0, 420.0)
           : defaultSidebarWidth,
@@ -1293,6 +1296,9 @@ final class AppSettings {
   /// Active empty-state backdrop plugin (`kepler-orbital`, `minimal-halo`, `none`).
   final String atmospherePluginId;
 
+  /// Persisted plugin-level option values for atmosphere backdrops (key -> value).
+  final Map<String, String> atmospherePluginOptions;
+
   /// User-adjusted width of the collapsible left sessions sidebar.
   final double sidebarWidth;
 
@@ -1646,6 +1652,7 @@ final class AppSettings {
     bool? glowEffectsEnabled,
     String? fileIconThemeId,
     String? atmospherePluginId,
+    Map<String, String>? atmospherePluginOptions,
     double? sidebarWidth,
     double? contextPanelWidth,
     String? defaultAgentId,
@@ -1777,6 +1784,8 @@ final class AppSettings {
     glowEffectsEnabled: glowEffectsEnabled ?? this.glowEffectsEnabled,
     fileIconThemeId: fileIconThemeId ?? this.fileIconThemeId,
     atmospherePluginId: atmospherePluginId ?? this.atmospherePluginId,
+    atmospherePluginOptions:
+        atmospherePluginOptions ?? this.atmospherePluginOptions,
     sidebarWidth: sidebarWidth ?? this.sidebarWidth,
     contextPanelWidth: contextPanelWidth ?? this.contextPanelWidth,
     defaultAgentId: defaultAgentId ?? this.defaultAgentId,
@@ -1941,6 +1950,8 @@ final class AppSettings {
     'glowEffectsEnabled': glowEffectsEnabled,
     'fileIconThemeId': fileIconThemeId,
     'atmospherePluginId': atmospherePluginId,
+    if (atmospherePluginOptions.isNotEmpty)
+      'atmospherePluginOptions': atmospherePluginOptions,
     'sidebarWidth': sidebarWidth,
     'contextPanelWidth': contextPanelWidth,
     'defaultAgentId': defaultAgentId,
@@ -2185,6 +2196,16 @@ final class SettingsService extends ChangeNotifier {
   /// `minimal-halo`, or `none`).
   Future<void> setAtmospherePluginId(String pluginId) =>
       update((current) => current.copyWith(atmospherePluginId: pluginId));
+
+  /// Updates a single plugin-level option for the atmosphere backdrop.
+  Future<void> setAtmospherePluginOption(String key, String value) => update(
+    (current) => current.copyWith(
+      atmospherePluginOptions: <String, String>{
+        ...current.atmospherePluginOptions,
+        key: value,
+      },
+    ),
+  );
 
   /// Saves the user-resized left sidebar width.
   Future<void> setSidebarWidth(double width) => update(

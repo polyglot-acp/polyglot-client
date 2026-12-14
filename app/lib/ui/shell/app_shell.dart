@@ -3232,6 +3232,7 @@ final class _AppShellState extends State<AppShell> {
                           active: effectiveSession == null,
                           remoteMode: _remoteCoordinator.draftNodeId != null,
                           pluginId: settings.atmospherePluginId,
+                          pluginOptions: settings.atmospherePluginOptions,
                           enableAmbientIdle:
                               effectiveSession == null &&
                               _composerController.text.isEmpty,

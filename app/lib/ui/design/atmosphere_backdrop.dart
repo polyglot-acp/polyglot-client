@@ -35,6 +35,7 @@ final class AstrodynamicsBackdropStage extends StatefulWidget {
     this.active = true,
     this.remoteMode = false,
     this.pluginId,
+    this.pluginOptions = const <String, String>{},
     this.enableAmbientIdle = true,
     this.ambientIdleDelay = const Duration(seconds: 90),
     this.dimChild = true,
@@ -44,6 +45,7 @@ final class AstrodynamicsBackdropStage extends StatefulWidget {
   final bool active;
   final bool remoteMode;
   final String? pluginId;
+  final Map<String, String> pluginOptions;
   final bool enableAmbientIdle;
   final Duration ambientIdleDelay;
 
@@ -233,6 +235,7 @@ final class _AstrodynamicsBackdropStageState
                   active: widget.active,
                   remoteMode: widget.remoteMode,
                   pluginId: widget.pluginId,
+                  pluginOptions: widget.pluginOptions,
                   pointer: _pointer,
                   ambientReveal: effectiveDimmed,
                 ),
@@ -266,6 +269,7 @@ final class EmptyStateAtmosphere extends StatelessWidget {
     this.active = true,
     this.remoteMode = false,
     this.pluginId,
+    this.pluginOptions = const <String, String>{},
     this.pointer,
     this.ambientReveal = false,
   });
@@ -273,6 +277,7 @@ final class EmptyStateAtmosphere extends StatelessWidget {
   final bool active;
   final bool remoteMode;
   final String? pluginId;
+  final Map<String, String> pluginOptions;
   final ValueListenable<AtmospherePointerState>? pointer;
   final bool ambientReveal;
 
@@ -290,6 +295,7 @@ final class EmptyStateAtmosphere extends StatelessWidget {
           reducedMotion: reducedMotion,
           pointer: pointer,
           ambientReveal: ambientReveal,
+          options: pluginOptions,
         ),
       ),
     );
@@ -300,7 +306,46 @@ final class EmptyStateAtmosphere extends StatelessWidget {
 // Built-in Plugins: Kepler Orbital (default), Minimal Glow, Clean Canvas
 // ============================================================================
 
-final class _KeplerOrbitalBackdropPlugin implements AtmosphereBackdropPlugin {
+const List<AtmospherePluginOption> _keplerOrbitalOptions = [
+  AtmospherePluginOption(
+    key: 'system',
+    labelZh: '轨道主题',
+    labelEn: 'Orbital System',
+    defaultValue: 'earth-mars',
+    choices: [
+      AtmospherePluginOptionChoice(
+        value: 'earth-mars',
+        labelZh: '地火霍曼转移',
+        labelEn: 'Earth -> Mars',
+      ),
+      AtmospherePluginOptionChoice(
+        value: 'cislunar',
+        labelZh: '地月阿波罗 / 阿尔忒弥斯',
+        labelEn: 'Earth -> Moon',
+      ),
+    ],
+  ),
+  AtmospherePluginOption(
+    key: 'complexity',
+    labelZh: '星图复杂度',
+    labelEn: 'Plate Density',
+    defaultValue: 'standard',
+    choices: [
+      AtmospherePluginOptionChoice(
+        value: 'standard',
+        labelZh: '精简底片',
+        labelEn: 'Standard',
+      ),
+      AtmospherePluginOptionChoice(
+        value: 'rich',
+        labelZh: '全量星历',
+        labelEn: 'Full Observatory',
+      ),
+    ],
+  ),
+];
+
+final class _KeplerOrbitalBackdropPlugin extends AtmosphereBackdropPlugin {
   const _KeplerOrbitalBackdropPlugin();
 
   @override
@@ -310,24 +355,34 @@ final class _KeplerOrbitalBackdropPlugin implements AtmosphereBackdropPlugin {
   @override
   String get labelEn => 'Kepler Orbital';
   @override
-  String get descriptionZh => '实时 3D 霍曼转移轨道、J2000 导航星图与像素参数遥测';
+  String get descriptionZh => '实时 3D 地火 / 地月轨道力学、J2000 星图与像素遥测';
   @override
   String get descriptionEn =>
-      'Live 3D Hohmann transfer orbit, J2000 star chart, and pixel telemetry';
+      'Live 3D Earth-Mars & Cislunar mechanics, J2000 star chart, and telemetry';
+  @override
+  List<AtmospherePluginOption> get options => _keplerOrbitalOptions;
 
   @override
   Widget build(BuildContext context, AtmosphereRenderContext renderContext) {
+    final system = renderContext.options['system'] == 'cislunar'
+        ? OrbitalSystemId.cislunar
+        : OrbitalSystemId.earthMars;
+    final complexity = renderContext.options['complexity'] == 'rich'
+        ? OrbitalComplexity.rich
+        : OrbitalComplexity.standard;
     return _KeplerOrbitalCanvasWidget(
       active: renderContext.active,
       remoteMode: renderContext.remoteMode,
       reducedMotion: renderContext.reducedMotion,
       pointer: renderContext.pointer,
       ambientReveal: renderContext.ambientReveal,
+      system: system,
+      complexity: complexity,
     );
   }
 }
 
-final class _MinimalHaloBackdropPlugin implements AtmosphereBackdropPlugin {
+final class _MinimalHaloBackdropPlugin extends AtmosphereBackdropPlugin {
   const _MinimalHaloBackdropPlugin();
 
   @override
@@ -373,7 +428,7 @@ final class _MinimalHaloBackdropPlugin implements AtmosphereBackdropPlugin {
   }
 }
 
-final class _NoneBackdropPlugin implements AtmosphereBackdropPlugin {
+final class _NoneBackdropPlugin extends AtmosphereBackdropPlugin {
   const _NoneBackdropPlugin();
 
   @override
@@ -447,6 +502,8 @@ final class _KeplerOrbitalCanvasWidget extends StatefulWidget {
     required this.reducedMotion,
     required this.pointer,
     required this.ambientReveal,
+    required this.system,
+    required this.complexity,
   });
 
   final bool active;
@@ -454,6 +511,8 @@ final class _KeplerOrbitalCanvasWidget extends StatefulWidget {
   final bool reducedMotion;
   final ValueListenable<AtmospherePointerState>? pointer;
   final bool ambientReveal;
+  final OrbitalSystemId system;
+  final OrbitalComplexity complexity;
 
   @override
   State<_KeplerOrbitalCanvasWidget> createState() =>
@@ -471,6 +530,9 @@ final class _KeplerOrbitalCanvasWidgetState
   void initState() {
     super.initState();
     _sim.wantActive = widget.active;
+    _sim.system = widget.system;
+    _sim.targetRich = widget.complexity == OrbitalComplexity.rich ? 1.0 : 0.0;
+    _sim.richMix = _sim.targetRich;
     _sim.assembly = (widget.reducedMotion || _isFlutterTest)
         ? (widget.active ? 1.0 : 0.0)
         : (widget.active ? 0.04 : 0.0);
@@ -484,6 +546,23 @@ final class _KeplerOrbitalCanvasWidgetState
     if (oldWidget.pointer != widget.pointer) {
       oldWidget.pointer?.removeListener(_onPointerUpdate);
       widget.pointer?.addListener(_onPointerUpdate);
+    }
+    if (oldWidget.system != widget.system) {
+      _sim.system = widget.system;
+      _sim.autoCycleIndex = 0;
+      _sim.lockedId = 'probe';
+      _sim.lockAcquiredMs = _sim.nowMs + 120.0;
+      if (!widget.reducedMotion && !_isFlutterTest && widget.active) {
+        _sim.assembly = math.min(_sim.assembly, 0.14);
+      }
+      _sim.triggerRepaint();
+    }
+    if (oldWidget.complexity != widget.complexity) {
+      _sim.targetRich = widget.complexity == OrbitalComplexity.rich ? 1.0 : 0.0;
+      if (widget.reducedMotion || _isFlutterTest) {
+        _sim.richMix = _sim.targetRich;
+      }
+      _sim.triggerRepaint();
     }
     if (oldWidget.active != widget.active) {
       if (widget.active && !oldWidget.active) {
@@ -556,8 +635,9 @@ final class _KeplerOrbitalCanvasWidgetState
         widget.remoteMode ? remoteAccent : colors.accentSecondary;
 
     _sim.targetReveal = widget.ambientReveal ? 1.0 : 0.0;
-    if (widget.reducedMotion) {
+    if (widget.reducedMotion || _isFlutterTest) {
       _sim.revealMix = _sim.targetReveal;
+      _sim.richMix = _sim.targetRich;
     }
 
     return ClipRect(
@@ -581,23 +661,65 @@ final class _KeplerOrbitalCanvasWidgetState
 }
 
 final class _KeplerSimulationState extends ChangeNotifier {
-  static const double _degToRad = math.pi / 180.0;
-  static const List<String> _autoCycleIds = [
+  static const List<String> _earthMarsCycleStd = [
     'probe',
-    'apoapsis',
+    'earth',
+    'mars',
     'l4',
+    'apoapsis',
     'periapsis',
     'star:polaris',
     'star:navi',
-    'star:alkaid',
   ];
+  static const List<String> _earthMarsCycleRich = [
+    'probe',
+    'earth',
+    'mars',
+    'l4',
+    'l5',
+    'asc_node',
+    'dso:m31',
+    'periapsis',
+    'apoapsis',
+    'star:polaris',
+    'dso:m51',
+  ];
+  static const List<String> _cislunarCycleStd = [
+    'probe',
+    'moon',
+    'perilune',
+    'tli',
+    'em_l1',
+    'star:polaris',
+    'star:navi',
+  ];
+  static const List<String> _cislunarCycleRich = [
+    'probe',
+    'gateway',
+    'moon',
+    'em_l2',
+    'em_l4',
+    'em_l5',
+    'perilune',
+    'tli',
+    'dso:m31',
+    'star:polaris',
+    'dso:m81',
+  ];
+
+  OrbitalSystemId system = OrbitalSystemId.earthMars;
+  double targetRich = 0.0;
+  double richMix = 0.0;
 
   bool pointerActive = false;
   Offset pointerLocal = Offset.zero;
   Offset targetNorm = Offset.zero;
   Offset norm = Offset.zero;
 
-  double probeNuDeg = AstrodynamicsPlate.instance.spacecraft.nuDeg;
+  // Single unified physical simulation clock (in simulated Earth days) per system
+  final double jdStartBase = AstrodynamicsPlate.computeJulianDate();
+  double earthMarsSimDays = AstrodynamicsPlate.earthMarsInitialSimDays;
+  double cislunarSimDays = AstrodynamicsPlate.cislunarInitialSimDays;
   double nowMs = 0.0;
 
   String lockedId = 'probe';
@@ -610,11 +732,22 @@ final class _KeplerSimulationState extends ChangeNotifier {
   double assembly = 1.0;
   double lastPointerMoveMs = 0.0;
 
+  void triggerRepaint() => notifyListeners();
+
+  List<String> get _activeCycle => switch (system) {
+    OrbitalSystemId.earthMars =>
+      richMix > 0.5 ? _earthMarsCycleRich : _earthMarsCycleStd,
+    OrbitalSystemId.cislunar =>
+      richMix > 0.5 ? _cislunarCycleRich : _cislunarCycleStd,
+  };
+
   bool isHighActivity(double elapsedMs) {
     final camDelta =
         (targetNorm.dx - norm.dx).abs() + (targetNorm.dy - norm.dy).abs();
     final revealDelta = ((wantActive ? targetReveal : 0.0) - revealMix).abs();
+    final richDelta = (targetRich - richMix).abs();
     return (assembly > 0.001 && assembly < 0.999) ||
+        richDelta > 0.005 ||
         camDelta > 0.004 ||
         revealDelta > 0.005 ||
         (elapsedMs - lastPointerMoveMs) < 550.0 ||
@@ -638,6 +771,12 @@ final class _KeplerSimulationState extends ChangeNotifier {
       assembly = math.max(0.0, assembly - dtSec * asmSpeed);
     }
 
+    final richT = 1.0 - math.exp(-dtSec * 4.5);
+    richMix += (targetRich - richMix) * richT;
+    if ((targetRich - richMix).abs() < 0.002) {
+      richMix = targetRich;
+    }
+
     final lerp = 1.0 - math.exp(-dtSec * 6.5);
     norm = Offset(
       norm.dx + (targetNorm.dx - norm.dx) * lerp,
@@ -649,23 +788,26 @@ final class _KeplerSimulationState extends ChangeNotifier {
     final revealT = 1.0 - math.exp(-dtSec * revealRate);
     revealMix += (effectiveReveal - revealMix) * revealT;
 
-    final plate = AstrodynamicsPlate.instance;
-    final curR =
-        plate.semiLatusRectum /
-        (1.0 + plate.eccentricity * math.cos(probeNuDeg * _degToRad));
-    final angularDegPerSec =
-        7.2 * math.pow(plate.semiLatusRectum / curR, 2).toDouble();
-    probeNuDeg = (probeNuDeg + angularDegPerSec * dtSec) % 360.0;
+    // Step ONE unified physical simulation clock per system (zero per-body fudge factors!)
+    if (system == OrbitalSystemId.earthMars) {
+      earthMarsSimDays += dtSec * AstrodynamicsPlate.earthMarsDaysPerRealSec;
+    } else {
+      cislunarSimDays += dtSec * AstrodynamicsPlate.cislunarDaysPerRealSec;
+    }
 
+    final cycle = _activeCycle;
     if (nowMs - lastAutoSwitchMs > 5600.0) {
-      autoCycleIndex = (autoCycleIndex + 1) % _autoCycleIds.length;
+      autoCycleIndex = (autoCycleIndex + 1) % cycle.length;
       lastAutoSwitchMs = nowMs;
     }
 
     notifyListeners();
   }
 
-  String get currentAutoId => _autoCycleIds[autoCycleIndex];
+  String get currentAutoId {
+    final cycle = _activeCycle;
+    return cycle[autoCycleIndex % cycle.length];
+  }
 }
 
 final class _TelemetryTarget {
@@ -810,12 +952,56 @@ final class _KeplerOrbitalPainter extends CustomPainter {
     );
 
     final targets = <_TelemetryTarget>[];
+    final richMix = sim.richMix;
+    final curSystem = sim.system;
+    final simDaysActive = curSystem == OrbitalSystemId.earthMars
+        ? sim.earthMarsSimDays - AstrodynamicsPlate.earthMarsInitialSimDays
+        : sim.cislunarSimDays - AstrodynamicsPlate.cislunarInitialSimDays;
+    final jdSim = sim.jdStartBase + simDaysActive;
+    final lunarPhase01 = AstrodynamicsPlate.computeLunarPhaseFraction(jdSim);
 
-    // 2. Plane 0: Conformal J2000 North-Polar Stereographic Starfield
+    // 2. Plane 0: Conformal J2000 North-Polar Stereographic Starfield (+ Rich Graticule, Extended Stars, Messier DSOs)
     final starShift = Offset(-sim.norm.dx * 10.0, -sim.norm.dy * 7.0);
     Offset projectStar(Offset p) =>
         Offset(offsetX + p.dx * scaleFit, offsetY + p.dy * scaleFit) +
         starShift;
+
+    if (richMix > 0.01 && starsP > 0.02) {
+      final gratAlpha =
+          (isDark ? 0.045 : 0.075) *
+          (0.75 + 0.5 * sim.revealMix) *
+          richMix *
+          starsP;
+      final polePos = projectStar(plate.graticule.pole);
+      final gratPaint = Paint()
+        ..color = textPrimary.withValues(alpha: gratAlpha.clamp(0.0, 1.0))
+        ..strokeWidth = 0.7
+        ..style = PaintingStyle.stroke;
+
+      for (final ring in plate.graticule.declinationRings) {
+        final rPx = ring.radius * scaleFit;
+        final pts = <Offset>[
+          for (var deg = 0; deg <= 360; deg += 6)
+            Offset(
+              polePos.dx + rPx * math.cos(deg * _degToRad),
+              polePos.dy + rPx * math.sin(deg * _degToRad),
+            ),
+        ];
+        _drawDashedPolyline(canvas, pts, gratPaint, dash: 2.0, gap: 6.0);
+      }
+      final maxRad = math.sqrt(w * w + h * h) * 1.1;
+      for (final mer in plate.graticule.raMeridians) {
+        final start = Offset(
+          polePos.dx + math.cos(mer.thetaRad) * 28.0,
+          polePos.dy - math.sin(mer.thetaRad) * 28.0,
+        );
+        final end = Offset(
+          polePos.dx + math.cos(mer.thetaRad) * maxRad,
+          polePos.dy - math.sin(mer.thetaRad) * maxRad,
+        );
+        _drawDashedLine(canvas, start, end, gratPaint, dash: 2.0, gap: 6.0);
+      }
+    }
 
     if (starsP > 0.02) {
       final asterismPaint = Paint()
@@ -827,244 +1013,154 @@ final class _KeplerOrbitalPainter extends CustomPainter {
       for (final seg in plate.asterisms) {
         canvas.drawLine(projectStar(seg.from), projectStar(seg.to), asterismPaint);
       }
+
+      if (richMix > 0.01) {
+        final richAstPaint = Paint()
+          ..color = textPrimary.withValues(
+            alpha: (isDark ? 0.068 : 0.13) * _stageP(asm, 0.20, 0.58) * richMix,
+          )
+          ..strokeWidth = isDark ? 0.7 : 0.85
+          ..style = PaintingStyle.stroke;
+        for (final seg in plate.richAsterisms) {
+          canvas.drawLine(
+            projectStar(seg.from),
+            projectStar(seg.to),
+            richAstPaint,
+          );
+        }
+      }
     }
 
     final starBaseScale = isDark ? 1.0 : 0.92;
     final starRadiusScale = isDark ? 1.0 : 1.28;
     final lightWarmInk =
         Color.lerp(orbitalTone, textPrimary, 0.22) ?? orbitalTone;
-    for (var si = 0; si < plate.stars.length; si++) {
-      final s = plate.stars[si];
-      final pos = projectStar(s.position);
-      if (pos.dx < 8 || pos.dx > w - 8 || pos.dy < 8 || pos.dy > h - 8) {
-        continue;
-      }
-      final staggerStart = (si / plate.stars.length) * 0.24;
-      final starLocalP = _stageP(asm, staggerStart, staggerStart + 0.22);
-      if (starLocalP <= 0.01) continue;
 
-      final calm = _heroCalmWeight(pos, size);
-      final twinkle = reducedMotion
-          ? 1.0
-          : 0.78 +
-              0.22 *
-                  math.sin(
-                    (now / 1000.0) * ((2.0 * math.pi) / s.twinkleDur) +
-                        s.twinkleDelay,
-                  );
-      final alpha = (s.opacity * starBaseScale * calm * twinkle * starLocalP)
-          .clamp(0.0, 1.0);
-      final starRadius =
-          s.radius * starRadiusScale * (0.45 + 0.55 * starLocalP);
-      final starColor = s.warm
-          ? (isDark ? orbitalTone : lightWarmInk)
-          : textPrimary;
-      if (!isDark && s.mag < 1.8) {
+    void drawStarList(
+      List<ProjectedStar> list,
+      double alphaScale,
+      bool addTargets,
+    ) {
+      for (var si = 0; si < list.length; si++) {
+        final s = list[si];
+        final pos = projectStar(s.position);
+        if (pos.dx < 8 || pos.dx > w - 8 || pos.dy < 8 || pos.dy > h - 8) {
+          continue;
+        }
+        final staggerStart = (si / list.length) * 0.24;
+        final starLocalP = _stageP(asm, staggerStart, staggerStart + 0.22);
+        if (starLocalP <= 0.01) continue;
+
+        final calm = _heroCalmWeight(pos, size);
+        final twinkle = reducedMotion
+            ? 1.0
+            : 0.78 +
+                0.22 *
+                    math.sin(
+                      (now / 1000.0) * ((2.0 * math.pi) / s.twinkleDur) +
+                          s.twinkleDelay,
+                    );
+        final alpha =
+            (s.opacity * starBaseScale * calm * twinkle * starLocalP * alphaScale)
+                .clamp(0.0, 1.0);
+        final starRadius =
+            s.radius * starRadiusScale * (0.45 + 0.55 * starLocalP);
+        final starColor = s.warm
+            ? (isDark ? orbitalTone : lightWarmInk)
+            : textPrimary;
+        if (!isDark && s.mag < 1.8) {
+          canvas.drawCircle(
+            pos,
+            starRadius * 2.25,
+            Paint()
+              ..color = starColor.withValues(
+                alpha: (alpha * 0.22).clamp(0.0, 1.0),
+              ),
+          );
+        }
         canvas.drawCircle(
           pos,
-          starRadius * 2.25,
-          Paint()..color = starColor.withValues(alpha: (alpha * 0.22).clamp(0.0, 1.0)),
+          starRadius,
+          Paint()..color = starColor.withValues(alpha: alpha),
         );
-      }
-      canvas.drawCircle(
-        pos,
-        starRadius,
-        Paint()..color = starColor.withValues(alpha: alpha),
-      );
 
-      targets.add(
-        _TelemetryTarget(
-          id: 'star:${s.id}',
-          position: pos,
-          title: '* ${s.name} / ${s.designation}',
-          subtitle:
-              '${s.catalogTag} / ${s.raText} ${s.decText} / M${s.mag.toStringAsFixed(2)}',
-        ),
-      );
+        if (addTargets) {
+          targets.add(
+            _TelemetryTarget(
+              id: 'star:${s.id}',
+              position: pos,
+              title: '* ${s.name} / ${s.designation}',
+              subtitle:
+                  '${s.catalogTag} / ${s.raText} ${s.decText} / M${s.mag.toStringAsFixed(2)}',
+            ),
+          );
+        }
+      }
     }
 
-    // 3. Plane 1: Counter-rotating sweep-draw 3D Keplerian orbits (1 deg steps)
-    if (ringsP > 0.01) {
-      final sweepDeg = math.max(2, (360.0 * ringsP).round());
-      final r1Path = Path();
-      final r2Path = Path();
-      for (var step = 0; step <= sweepDeg; step += 1) {
-        final rad1 = (plate.omegaDeg + step) * _degToRad;
-        final rad2 = (plate.omegaDeg + 180.0 - step) * _degToRad;
-        final p1 = projOrb(plate.r1 * math.cos(rad1), plate.r1 * math.sin(rad1));
-        final p2 = projOrb(plate.r2 * math.cos(rad2), plate.r2 * math.sin(rad2));
-        if (step == 0) {
-          r1Path.moveTo(p1.dx, p1.dy);
-          r2Path.moveTo(p2.dx, p2.dy);
+    drawStarList(plate.stars, 1.0, true);
+    if (richMix > 0.01) {
+      drawStarList(plate.richStars, richMix * 0.92, richMix > 0.4);
+
+      for (final dso in plate.messierObjects) {
+        final pos = projectStar(dso.position);
+        if (pos.dx < 18 || pos.dx > w - 18 || pos.dy < 18 || pos.dy > h - 18) {
+          continue;
+        }
+        final calm = _heroCalmWeight(pos, size);
+        final dsoAlpha =
+            ((isDark ? 0.34 : 0.46) * calm * richMix * starsP).clamp(0.0, 1.0);
+        if (dsoAlpha <= 0.01) continue;
+
+        final dsoColor =
+            dso.kind == DeepSkyKind.galaxy ? orbitalTone : textPrimary;
+        final dsoPaint = Paint()
+          ..color = dsoColor.withValues(alpha: dsoAlpha)
+          ..strokeWidth = 0.85
+          ..style = PaintingStyle.stroke;
+
+        canvas.save();
+        canvas.translate(pos.dx, pos.dy);
+        if (dso.kind == DeepSkyKind.galaxy) {
+          canvas.rotate(dso.angleDeg * _degToRad);
+          canvas.drawOval(
+            Rect.fromCenter(center: Offset.zero, width: 10.4, height: 4.6),
+            dsoPaint,
+          );
+        } else if (dso.kind == DeepSkyKind.cluster) {
+          final ringPts = <Offset>[
+            for (var a = 0; a <= 360; a += 30)
+              Offset(4.2 * math.cos(a * _degToRad), 4.2 * math.sin(a * _degToRad)),
+          ];
+          _drawDashedPolyline(canvas, ringPts, dsoPaint, dash: 1.5, gap: 2.2);
         } else {
-          r1Path.lineTo(p1.dx, p1.dy);
-          r2Path.lineTo(p2.dx, p2.dy);
+          canvas.drawCircle(Offset.zero, 3.3, dsoPaint);
+          canvas.drawLine(const Offset(-6, 0), const Offset(-3.3, 0), dsoPaint);
+          canvas.drawLine(const Offset(3.3, 0), const Offset(6, 0), dsoPaint);
+          canvas.drawLine(const Offset(0, -6), const Offset(0, -3.3), dsoPaint);
+          canvas.drawLine(const Offset(0, 3.3), const Offset(0, 6), dsoPaint);
         }
-      }
-      if (sweepDeg >= 360) {
-        r1Path.close();
-        r2Path.close();
-      }
+        canvas.restore();
 
-      final ringAlphaScale = math.min(1.0, ringsP * 1.4);
-      canvas.drawPath(
-        r1Path,
-        Paint()
-          ..color = orbitalTone.withValues(alpha: (isDark ? 0.16 : 0.22) * ringAlphaScale)
-          ..strokeWidth = 1.0
-          ..style = PaintingStyle.stroke,
-      );
-      canvas.drawPath(
-        r2Path,
-        Paint()
-          ..color = orbitalTone.withValues(alpha: (isDark ? 0.22 : 0.30) * ringAlphaScale)
-          ..strokeWidth = 1.1
-          ..style = PaintingStyle.stroke,
-      );
-
-      final ticksP = _stageP(asm, 0.18, 0.78);
-      if (ticksP > 0.01) {
-        for (final tick in plate.protractorTicks) {
-          final angleFromStart =
-              (((plate.omegaDeg + 180.0 - tick.angleDeg) % 360.0) + 360.0) % 360.0;
-          if (angleFromStart > sweepDeg + 6.0) continue;
-          final p0 = projOrb(
-            tick.start.dx - plate.focus.dx,
-            tick.start.dy - plate.focus.dy,
-          );
-          final p1 = projOrb(
-            tick.end.dx - plate.focus.dx,
-            tick.end.dy - plate.focus.dy,
-          );
-          final (alpha, strokeW) = switch (tick.tier) {
-            ProtractorTickTier.major => (isDark ? 0.34 : 0.44, 1.15),
-            ProtractorTickTier.medium => (isDark ? 0.23 : 0.32, 0.9),
-            ProtractorTickTier.minor => (isDark ? 0.14 : 0.21, 0.85),
-          };
-          canvas.drawLine(
-            p0,
-            p1,
-            Paint()
-              ..color = orbitalTone.withValues(alpha: alpha * ticksP)
-              ..strokeWidth = strokeW
-              ..strokeCap = StrokeCap.round,
+        if (richMix > 0.4) {
+          targets.add(
+            _TelemetryTarget(
+              id: 'dso:${dso.id}',
+              position: pos,
+              title: 'DSO ${dso.catalogId} / ${dso.name}',
+              subtitle:
+                  'J2000 / ${dso.raText} ${dso.decText} / ${dso.distanceText}',
+            ),
           );
         }
       }
     }
 
-    // Ecliptic Polar Normal Axis (+Z stem through focus F1)
     final f1Proj = projOrb(0, 0, 0);
-    if (ringsP > 0.05) {
-      final zNorth = projOrb(0, 0, 48 * ringsP);
-      final zSouth = projOrb(0, 0, -26 * ringsP);
-      _drawDashedLine(
-        canvas,
-        zSouth,
-        zNorth,
-        Paint()
-          ..color = orbitalTone.withValues(alpha: (isDark ? 0.17 : 0.24) * ringsP)
-          ..strokeWidth = 0.95
-          ..style = PaintingStyle.stroke,
-        dash: 2.0,
-        gap: 4.5,
-      );
-      canvas.drawCircle(
-        f1Proj,
-        2.0 * ringsP,
-        Paint()..color = orbitalTone.withValues(alpha: (isDark ? 0.24 : 0.32) * ringsP),
-      );
-    }
 
-    // Line of Apsides & CR3BP L4 equilateral legs & Hohmann conic progressive trace
-    final pRel = plate.periapsis.position - plate.focus;
-    final aRel = plate.apoapsis.position - plate.focus;
-    final l4Rel = plate.lagrangeL4 - plate.focus;
-    final peri3D = projOrb(pRel.dx, pRel.dy);
-    final apo3D = projOrb(aRel.dx, aRel.dy);
-    final l43D = projOrb(l4Rel.dx, l4Rel.dy);
-
-    if (conicP > 0.01) {
-      _drawDashedLine(
-        canvas,
-        projOrb(pRel.dx * conicP, pRel.dy * conicP),
-        projOrb(aRel.dx * conicP, aRel.dy * conicP),
-        Paint()
-          ..color = orbitalTone.withValues(alpha: (isDark ? 0.14 : 0.20) * conicP)
-          ..strokeWidth = 0.95,
-        dash: 2.5,
-        gap: 7.0,
-      );
-      final l4LegPaint = Paint()
-        ..color = orbitalTone.withValues(alpha: (isDark ? 0.17 : 0.25) * conicP)
-        ..strokeWidth = 0.95;
-      _drawDashedLine(
-        canvas,
-        f1Proj,
-        projOrb(l4Rel.dx * conicP, l4Rel.dy * conicP),
-        l4LegPaint,
-        dash: 3.0,
-        gap: 6.5,
-      );
-      _drawDashedLine(
-        canvas,
-        apo3D,
-        projOrb(
-          aRel.dx + (l4Rel.dx - aRel.dx) * conicP,
-          aRel.dy + (l4Rel.dy - aRel.dy) * conicP,
-        ),
-        l4LegPaint,
-        dash: 3.0,
-        gap: 6.5,
-      );
-
-      final transferCount =
-          math.max(2, (plate.transferArcPoints.length * conicP).round());
-      final returnCount =
-          math.max(2, (plate.returnArcPoints.length * conicP).round());
-      final transfer3D = <Offset>[
-        for (var i = 0; i < transferCount; i++)
-          projOrb(
-            plate.transferArcPoints[i].dx - plate.focus.dx,
-            plate.transferArcPoints[i].dy - plate.focus.dy,
-          ),
-      ];
-      final return3D = <Offset>[
-        for (var i = 0; i < returnCount; i++)
-          projOrb(
-            plate.returnArcPoints[i].dx - plate.focus.dx,
-            plate.returnArcPoints[i].dy - plate.focus.dy,
-          ),
-      ];
-
-      _drawDashedPolyline(
-        canvas,
-        return3D,
-        Paint()
-          ..color = orbitalTone.withValues(alpha: (isDark ? 0.16 : 0.23) * conicP)
-          ..strokeWidth = 1.0
-          ..strokeCap = StrokeCap.round
-          ..style = PaintingStyle.stroke,
-        dash: 2.0,
-        gap: 7.5,
-      );
-      _drawDashedPolyline(
-        canvas,
-        transfer3D,
-        Paint()
-          ..color = orbitalTone.withValues(alpha: (isDark ? 0.42 : 0.54) * conicP)
-          ..strokeWidth = 1.35
-          ..strokeCap = StrokeCap.round
-          ..style = PaintingStyle.stroke,
-        dash: 5.0,
-        gap: 6.0,
-        phase: reducedMotion ? 0.0 : ((now / 1000.0) * 6.0) % 11.0,
-      );
-    }
-
-    // Smooth radial Hero calm-scrim — scales with assembly & dissolves in idle observatory mode
-    final scrimMult = ((1.0 - sim.revealMix) * ringsP).clamp(0.0, 1.0);
-    if (scrimMult > 0.01) {
+    void drawHeroCalmScrim() {
+      final scrimMult = ((1.0 - sim.revealMix) * ringsP).clamp(0.0, 1.0);
+      if (scrimMult <= 0.01) return;
       final scrimCenter = Offset(w * 0.5, h * 0.46);
       final scrimRadius = (w * 0.34).clamp(240.0, 390.0);
       canvas.drawRect(
@@ -1077,206 +1173,1360 @@ final class _KeplerOrbitalPainter extends CustomPainter {
               bgBase.withValues(alpha: 0.0),
             ],
             stops: const [0.05, 0.58, 1.0],
-          ).createShader(Rect.fromCircle(center: scrimCenter, radius: scrimRadius)),
+          ).createShader(
+            Rect.fromCircle(center: scrimCenter, radius: scrimRadius),
+          ),
       );
     }
 
-    // Crisp L4 diamond above scrim
-    if (nodesP > 0.02) {
-      final dSize = 4.5 * nodesP;
+    void drawDiamond(Offset center, double dSize, double alpha, [Color? color]) {
       final diamond = Path()
-        ..moveTo(l43D.dx, l43D.dy - dSize)
-        ..lineTo(l43D.dx + dSize, l43D.dy)
-        ..lineTo(l43D.dx, l43D.dy + dSize)
-        ..lineTo(l43D.dx - dSize, l43D.dy)
+        ..moveTo(center.dx, center.dy - dSize)
+        ..lineTo(center.dx + dSize, center.dy)
+        ..lineTo(center.dx, center.dy + dSize)
+        ..lineTo(center.dx - dSize, center.dy)
         ..close();
       canvas.drawPath(diamond, Paint()..color = bgBase);
       canvas.drawPath(
         diamond,
         Paint()
-          ..color = orbitalTone.withValues(alpha: (isDark ? 0.68 : 0.80) * nodesP)
+          ..color = (color ?? orbitalTone).withValues(alpha: alpha.clamp(0.0, 1.0))
           ..strokeWidth = 1.15
           ..style = PaintingStyle.stroke,
       );
     }
-    targets.add(
-      _TelemetryTarget(
-        id: 'l4',
-        position: l43D,
-        title: 'CR3BP L4 / TROJAN',
-        subtitle: 'ANG +60.0 DEG / EQUILATERAL / 1.524 AU',
-      ),
-    );
 
-    // Periapsis P & Apoapsis A nodes
-    if (nodesP > 0.02) {
-      _drawApsisNode(
-        canvas,
-        peri3D,
-        projOrb(
-          pRel.dx + plate.periapsis.tangent.dx * 16.0 * nodesP,
-          pRel.dy + plate.periapsis.tangent.dy * 16.0 * nodesP,
-        ),
-        3.2 * nodesP,
-        nodesP,
-      );
-      _drawApsisNode(
-        canvas,
-        apo3D,
-        projOrb(
-          aRel.dx + plate.apoapsis.tangent.dx * 16.0 * nodesP,
-          aRel.dy + plate.apoapsis.tangent.dy * 16.0 * nodesP,
-        ),
-        3.6 * nodesP,
-        nodesP,
-      );
-    }
-    targets.addAll([
-      _TelemetryTarget(
-        id: 'periapsis',
-        position: peri3D,
-        title: 'PERIAPSIS / DV1 BURN',
-        subtitle: 'R1=1.000 AU / V=32.73 KM/S / +2.94',
-      ),
-      _TelemetryTarget(
-        id: 'apoapsis',
-        position: apo3D,
-        title: 'APOAPSIS / DV2 INSERT',
-        subtitle: 'R2=1.524 AU / V=21.48 KM/S / +2.65',
-      ),
-    ]);
+    void drawProbeWithArrow(
+      Offset pos,
+      Offset tip,
+      double alphaScale, {
+      double arrowAlphaScale = 1.0,
+    }) {
+      if (alphaScale <= 0.02) return;
+      final effArrow = alphaScale * arrowAlphaScale;
+      if (effArrow > 0.02) {
+        final sDelta = tip - pos;
+        final slen = sDelta.distance == 0 ? 1.0 : sDelta.distance;
+        final st = sDelta / slen;
+        final sn = Offset(-st.dy, st.dx);
+        final headScale = 0.5 + 0.5 * arrowAlphaScale;
 
-    // 4. Interactive Pointer Azimuthal Vernier on Outer Orbit r2
-    double? liveBearingDeg;
-    if (sim.pointerActive && sim.wantActive && telemetryP > 0.1) {
-      final hit = AstrodynamicsPlate.unprojectPointerToOrbitalPlane(
-        screenPoint: sim.pointerLocal,
-        camera: cam,
-      );
-      if (hit != null) {
-        liveBearingDeg = hit.azimuthDeg;
-        final cos = math.cos(hit.azimuthRad);
-        final sin = math.sin(hit.azimuthRad);
-        final innerTick = projOrb((plate.r2 - 7) * cos, (plate.r2 - 7) * sin);
-        final outerTick = projOrb((plate.r2 + 13) * cos, (plate.r2 + 13) * sin);
-        final ringPt = projOrb(plate.r2 * cos, plate.r2 * sin);
-
-        _drawDashedLine(
-          canvas,
-          f1Proj,
-          ringPt,
-          Paint()
-            ..color = primaryTone.withValues(alpha: isDark ? 0.16 : 0.22)
-            ..strokeWidth = 0.9,
-          dash: 2.5,
-          gap: 6.0,
-        );
-        canvas.drawLine(
-          innerTick,
-          outerTick,
-          Paint()
-            ..color = primaryTone.withValues(alpha: isDark ? 0.76 : 0.86)
-            ..strokeWidth = 1.4
-            ..strokeCap = StrokeCap.round,
-        );
-        canvas.drawCircle(
-          ringPt,
-          2.2,
-          Paint()..color = primaryTone.withValues(alpha: 0.9),
-        );
-        _paintMonoText(
-          canvas,
-          'AZ ${hit.azimuthDeg.toStringAsFixed(1).padLeft(5, '0')}',
-          Offset(
-            ringPt.dx > w * 0.74 ? outerTick.dx - 6 : outerTick.dx + 6,
-            outerTick.dy - 5,
-          ),
-          primaryTone.withValues(alpha: isDark ? 0.62 : 0.74),
-          fontSize: 8.0,
-          alignRight: ringPt.dx > w * 0.74,
+        final velPaint = Paint()
+          ..color = primaryTone.withValues(alpha: (0.84 * effArrow).clamp(0.0, 1.0))
+          ..strokeWidth = 1.2
+          ..strokeCap = StrokeCap.round
+          ..style = PaintingStyle.stroke;
+        canvas.drawLine(pos, tip, velPaint);
+        canvas.drawPath(
+          Path()
+            ..moveTo(
+              (tip - st * (5.2 * headScale) + sn * (2.6 * headScale)).dx,
+              (tip - st * (5.2 * headScale) + sn * (2.6 * headScale)).dy,
+            )
+            ..lineTo(tip.dx, tip.dy)
+            ..lineTo(
+              (tip - st * (5.2 * headScale) - sn * (2.6 * headScale)).dx,
+              (tip - st * (5.2 * headScale) - sn * (2.6 * headScale)).dy,
+            ),
+          velPaint,
         );
       }
-    }
-
-    // 5. Live Keplerian Spacecraft Probe + Dynamic Vis-Viva Velocity Vector
-    final craft = AstrodynamicsPlate.evaluateKeplerPoint(
-      focus: plate.focus,
-      semiLatusRectum: plate.semiLatusRectum,
-      eccentricity: plate.eccentricity,
-      omegaDeg: plate.omegaDeg,
-      nuDeg: sim.probeNuDeg,
-    );
-    final cRel = craft.position - plate.focus;
-    final craft3D = projOrb(cRel.dx, cRel.dy);
-    final speedNorm = (craft.speedKmS - 20.0) / 14.0;
-    final velVecLen = 18.0 + speedNorm * 16.0;
-    final velTip3D = projOrb(
-      cRel.dx + craft.tangent.dx * velVecLen,
-      cRel.dy + craft.tangent.dy * velVecLen,
-    );
-
-    final sDelta = velTip3D - craft3D;
-    final slen = sDelta.distance == 0 ? 1.0 : sDelta.distance;
-    final st = sDelta / slen;
-    final sn = Offset(-st.dy, st.dx);
-
-    final velPaint = Paint()
-      ..color = primaryTone.withValues(alpha: 0.84 * nodesP)
-      ..strokeWidth = 1.2
-      ..strokeCap = StrokeCap.round
-      ..style = PaintingStyle.stroke;
-    if (nodesP > 0.02) {
-      canvas.drawLine(craft3D, velTip3D, velPaint);
-      canvas.drawPath(
-        Path()
-          ..moveTo(
-            (velTip3D - st * 5.2 + sn * 2.6).dx,
-            (velTip3D - st * 5.2 + sn * 2.6).dy,
-          )
-          ..lineTo(velTip3D.dx, velTip3D.dy)
-          ..lineTo(
-            (velTip3D - st * 5.2 - sn * 2.6).dx,
-            (velTip3D - st * 5.2 - sn * 2.6).dy,
-          ),
-        velPaint,
-      );
 
       final pingPhase = reducedMotion ? 0.25 : ((now / 1000.0) % 3.2) / 3.2;
       canvas.drawCircle(
-        craft3D,
+        pos,
         4.0 + pingPhase * 15.0,
         Paint()
           ..color = primaryTone.withValues(
-            alpha: (1.0 - pingPhase) * (isDark ? 0.45 : 0.52) * nodesP,
+            alpha: (1.0 - pingPhase) * (isDark ? 0.45 : 0.52) * alphaScale,
           )
           ..strokeWidth = 1.0
           ..style = PaintingStyle.stroke,
       );
+      final dotScale = 0.65 + 0.35 * alphaScale;
       canvas.drawCircle(
-        craft3D,
-        7.0 * nodesP,
-        Paint()..color = primaryTone.withValues(alpha: (isDark ? 0.20 : 0.22) * nodesP),
+        pos,
+        7.0 * dotScale,
+        Paint()
+          ..color = primaryTone.withValues(
+            alpha: (isDark ? 0.20 : 0.22) * alphaScale,
+          ),
       );
       canvas.drawCircle(
-        craft3D,
-        2.8 * nodesP,
-        Paint()..color = primaryTone.withValues(alpha: 0.96 * nodesP),
+        pos,
+        2.8 * dotScale,
+        Paint()..color = primaryTone.withValues(alpha: 0.96 * alphaScale),
       );
     }
 
-    targets.add(
-      _TelemetryTarget(
-        id: 'probe',
-        position: craft3D,
-        title:
-            'KEPLER PROBE / NU ${craft.nuDeg.toStringAsFixed(1).padLeft(5, '0')} DEG',
-        subtitle:
-            'V=${craft.speedKmS.toStringAsFixed(2)} KM/S / R=${craft.rAu.toStringAsFixed(3)} AU',
-        isPrimary: true,
-      ),
-    );
+    void drawProtractorTicks(
+      List<ProtractorTick> ticks,
+      Offset focusOrigin,
+      double startDeg,
+      int sweepDeg,
+    ) {
+      final ticksP = _stageP(asm, 0.18, 0.78);
+      if (ticksP <= 0.01) return;
+      for (final tick in ticks) {
+        final angleFromStart =
+            (((startDeg - tick.angleDeg) % 360.0) + 360.0) % 360.0;
+        if (angleFromStart > sweepDeg + 6.0) continue;
+        final p0 = projOrb(
+          tick.start.dx - focusOrigin.dx,
+          tick.start.dy - focusOrigin.dy,
+        );
+        final p1 = projOrb(
+          tick.end.dx - focusOrigin.dx,
+          tick.end.dy - focusOrigin.dy,
+        );
+        final (alpha, strokeW) = switch (tick.tier) {
+          ProtractorTickTier.major => (isDark ? 0.34 : 0.44, 1.15),
+          ProtractorTickTier.medium => (isDark ? 0.23 : 0.32, 0.9),
+          ProtractorTickTier.minor => (isDark ? 0.14 : 0.21, 0.85),
+        };
+        canvas.drawLine(
+          p0,
+          p1,
+          Paint()
+            ..color = orbitalTone.withValues(alpha: alpha * ticksP)
+            ..strokeWidth = strokeW
+            ..strokeCap = StrokeCap.round,
+        );
+      }
+    }
 
-    // 6. Target Lock-On & Flickering Pixel-Mono Telemetry
+    double? liveBearingDeg;
+    void drawPointerVernier(double vernierRadius) {
+      if (!sim.pointerActive || !sim.wantActive || telemetryP <= 0.1) return;
+      final hit = AstrodynamicsPlate.unprojectPointerToOrbitalPlane(
+        screenPoint: sim.pointerLocal,
+        camera: cam,
+      );
+      if (hit == null) return;
+      liveBearingDeg = hit.azimuthDeg;
+      final cos = math.cos(hit.azimuthRad);
+      final sin = math.sin(hit.azimuthRad);
+      final innerTick = projOrb(
+        (vernierRadius - 7.0) * cos,
+        (vernierRadius - 7.0) * sin,
+      );
+      final outerTick = projOrb(
+        (vernierRadius + 13.0) * cos,
+        (vernierRadius + 13.0) * sin,
+      );
+      final ringPt = projOrb(vernierRadius * cos, vernierRadius * sin);
+
+      _drawDashedLine(
+        canvas,
+        f1Proj,
+        ringPt,
+        Paint()
+          ..color = primaryTone.withValues(alpha: isDark ? 0.16 : 0.22)
+          ..strokeWidth = 0.9,
+        dash: 2.5,
+        gap: 6.0,
+      );
+      canvas.drawLine(
+        innerTick,
+        outerTick,
+        Paint()
+          ..color = primaryTone.withValues(alpha: isDark ? 0.76 : 0.86)
+          ..strokeWidth = 1.4
+          ..strokeCap = StrokeCap.round,
+      );
+      canvas.drawCircle(
+        ringPt,
+        2.2,
+        Paint()..color = primaryTone.withValues(alpha: 0.9),
+      );
+      _paintMonoText(
+        canvas,
+        'AZ ${hit.azimuthDeg.toStringAsFixed(1).padLeft(5, '0')}',
+        Offset(
+          ringPt.dx > w * 0.74 ? outerTick.dx - 6 : outerTick.dx + 6,
+          outerTick.dy - 5,
+        ),
+        primaryTone.withValues(alpha: isDark ? 0.62 : 0.74),
+        fontSize: 8.0,
+        alignRight: ringPt.dx > w * 0.74,
+      );
+    }
+
+    // ========================================================================
+    // 3. Plane 1: Render Active Orbital System (Earth-Mars OR Cislunar)
+    // ========================================================================
+    if (curSystem == OrbitalSystemId.earthMars) {
+      if (ringsP > 0.01) {
+        final sweepDeg = math.max(2, (360.0 * ringsP).round());
+        final ringAlphaScale = math.min(1.0, ringsP * 1.4);
+
+        // Rich: Main Asteroid Belt stipples & Venus inner orbit
+        if (richMix > 0.01) {
+          final beltPaint = Paint()
+            ..color = textMuted.withValues(
+              alpha: (isDark ? 0.22 : 0.28) * richMix * ringAlphaScale,
+            );
+          for (final pt in plate.asteroidBeltPoints) {
+            final ap = projOrb(pt.dx, pt.dy);
+            if (ap.dx < 4 || ap.dx > w - 4 || ap.dy < 4 || ap.dy > h - 4) {
+              continue;
+            }
+            canvas.drawRect(Rect.fromLTWH(ap.dx - 0.6, ap.dy - 0.6, 1.2, 1.2), beltPaint);
+          }
+
+          final venusPts = <Offset>[
+            for (var step = 0; step <= sweepDeg; step += 2)
+              projOrb(
+                plate.rVenus * math.cos(step * _degToRad),
+                plate.rVenus * math.sin(step * _degToRad),
+              ),
+          ];
+          _drawDashedPolyline(
+            canvas,
+            venusPts,
+            Paint()
+              ..color = orbitalTone.withValues(
+                alpha: (isDark ? 0.10 : 0.15) * richMix * ringAlphaScale,
+              )
+              ..strokeWidth = 0.85
+              ..style = PaintingStyle.stroke,
+            dash: 2.0,
+            gap: 6.5,
+          );
+        }
+
+        final r1Path = Path();
+        final r2Path = Path();
+        for (var step = 0; step <= sweepDeg; step += 1) {
+          final rad1 = (plate.omegaDeg + step) * _degToRad;
+          final rad2 = (plate.omegaDeg + 180.0 - step) * _degToRad;
+          final p1 = projOrb(plate.r1 * math.cos(rad1), plate.r1 * math.sin(rad1));
+          final p2 = projOrb(plate.r2 * math.cos(rad2), plate.r2 * math.sin(rad2));
+          if (step == 0) {
+            r1Path.moveTo(p1.dx, p1.dy);
+            r2Path.moveTo(p2.dx, p2.dy);
+          } else {
+            r1Path.lineTo(p1.dx, p1.dy);
+            r2Path.lineTo(p2.dx, p2.dy);
+          }
+        }
+        if (sweepDeg >= 360) {
+          r1Path.close();
+          r2Path.close();
+        }
+
+        canvas.drawPath(
+          r1Path,
+          Paint()
+            ..color = orbitalTone.withValues(
+              alpha: (isDark ? 0.16 : 0.22) * ringAlphaScale,
+            )
+            ..strokeWidth = 1.0
+            ..style = PaintingStyle.stroke,
+        );
+        canvas.drawPath(
+          r2Path,
+          Paint()
+            ..color = orbitalTone.withValues(
+              alpha: (isDark ? 0.22 : 0.30) * ringAlphaScale,
+            )
+            ..strokeWidth = 1.1
+            ..style = PaintingStyle.stroke,
+        );
+
+        // Rich: 3D Inclined Reference Ring (7.5 deg) + Line of Nodes
+        if (richMix > 0.01) {
+          final incCount =
+              math.max(2, (plate.inclinedRing3D.length * ringsP).round());
+          final incPts = <Offset>[
+            for (var i = 0; i < incCount; i++)
+              projOrb(
+                plate.inclinedRing3D[i].x,
+                plate.inclinedRing3D[i].y,
+                plate.inclinedRing3D[i].z,
+              ),
+          ];
+          _drawDashedPolyline(
+            canvas,
+            incPts,
+            Paint()
+              ..color = primaryTone.withValues(
+                alpha: (isDark ? 0.16 : 0.22) * richMix * ringAlphaScale,
+              )
+              ..strokeWidth = 0.9
+              ..style = PaintingStyle.stroke,
+            dash: 3.0,
+            gap: 6.0,
+          );
+          final an3D = projOrb(
+            plate.ascendingNode.x,
+            plate.ascendingNode.y,
+            0.0,
+          );
+          final dn3D = projOrb(
+            plate.descendingNode.x,
+            plate.descendingNode.y,
+            0.0,
+          );
+          _drawDashedLine(
+            canvas,
+            an3D,
+            dn3D,
+            Paint()
+              ..color = primaryTone.withValues(
+                alpha: (isDark ? 0.11 : 0.16) * richMix * ringAlphaScale,
+              )
+              ..strokeWidth = 0.85,
+            dash: 2.0,
+            gap: 8.0,
+          );
+        }
+
+        drawProtractorTicks(
+          plate.protractorTicks,
+          plate.focus,
+          plate.omegaDeg + 180.0,
+          sweepDeg,
+        );
+      }
+
+      // Ecliptic Polar Normal Axis (+Z stem through focus F1)
+      if (ringsP > 0.05) {
+        final zNorth = projOrb(0, 0, 48 * ringsP);
+        final zSouth = projOrb(0, 0, -26 * ringsP);
+        _drawDashedLine(
+          canvas,
+          zSouth,
+          zNorth,
+          Paint()
+            ..color = orbitalTone.withValues(alpha: (isDark ? 0.17 : 0.24) * ringsP)
+            ..strokeWidth = 0.95
+            ..style = PaintingStyle.stroke,
+          dash: 2.0,
+          gap: 4.5,
+        );
+        canvas.drawCircle(
+          f1Proj,
+          2.0 * ringsP,
+          Paint()
+            ..color = orbitalTone.withValues(
+              alpha: (isDark ? 0.24 : 0.32) * ringsP,
+            ),
+        );
+      }
+
+      final emLive = AstrodynamicsPlate.evaluateEarthMarsSystemAtDays(
+        sim.earthMarsSimDays,
+      );
+      final cosOm = math.cos(emLive.deltaOmegaRad);
+      final sinOm = math.sin(emLive.deltaOmegaRad);
+      Offset projEm(double ox, double oy) =>
+          projOrb(ox * cosOm - oy * sinOm, ox * sinOm + oy * cosOm);
+
+      final peri3D = projOrb(emLive.periapsisRel.dx, emLive.periapsisRel.dy);
+      final apo3D = projOrb(emLive.apoapsisRel.dx, emLive.apoapsisRel.dy);
+      final earth3D = projOrb(emLive.earthRel.dx, emLive.earthRel.dy);
+      final mars3D = projOrb(emLive.marsRel.dx, emLive.marsRel.dy);
+      final l43D = projOrb(emLive.l4Rel.dx, emLive.l4Rel.dy);
+      final l53D = projOrb(emLive.l5Rel.dx, emLive.l5Rel.dy);
+
+      final ellipseAlpha = emLive.ellipseOpacity;
+      if (conicP > 0.01) {
+        // Rich: Equal-Area Kepler's 2nd Law Sectors (fades cleanly with transfer ellipse)
+        if (richMix > 0.01 && ellipseAlpha > 0.01) {
+          final sectorPaint = Paint()
+            ..color = orbitalTone.withValues(
+              alpha:
+                  ((isDark ? 0.045 : 0.06) *
+                          ellipseAlpha *
+                          (0.7 + 0.7 * sim.revealMix) *
+                          richMix *
+                          conicP)
+                      .clamp(0.0, 1.0),
+            );
+          for (final span in const [(-11.0, 11.0, 2.0), (175.15, 184.85, 1.2)]) {
+            final wedge = Path()..moveTo(f1Proj.dx, f1Proj.dy);
+            for (var nu = span.$1; nu <= span.$2 + 0.01; nu += span.$3) {
+              final kp = AstrodynamicsPlate.evaluateKeplerPoint(
+                focus: plate.focus,
+                semiLatusRectum: plate.semiLatusRectum,
+                eccentricity: plate.eccentricity,
+                omegaDeg: plate.omegaDeg,
+                nuDeg: (nu + 360.0) % 360.0,
+              );
+              final pp = projEm(
+                kp.position.dx - plate.focus.dx,
+                kp.position.dy - plate.focus.dy,
+              );
+              wedge.lineTo(pp.dx, pp.dy);
+            }
+            wedge.close();
+            canvas.drawPath(wedge, sectorPaint);
+          }
+        }
+
+        if (ellipseAlpha > 0.01) {
+          _drawDashedLine(
+            canvas,
+            projOrb(emLive.periapsisRel.dx * conicP, emLive.periapsisRel.dy * conicP),
+            projOrb(emLive.apoapsisRel.dx * conicP, emLive.apoapsisRel.dy * conicP),
+            Paint()
+              ..color = orbitalTone.withValues(
+                alpha: (isDark ? 0.14 : 0.20) * ellipseAlpha * conicP,
+              )
+              ..strokeWidth = 0.95,
+            dash: 2.5,
+            gap: 7.0,
+          );
+        }
+        // Sun-Mars equilateral Trojan legs co-orbiting with live Mars!
+        final l4LegPaint = Paint()
+          ..color = orbitalTone.withValues(
+            alpha: (isDark ? 0.17 : 0.25) * conicP,
+          )
+          ..strokeWidth = 0.95;
+        _drawDashedLine(
+          canvas,
+          f1Proj,
+          projOrb(emLive.l4Rel.dx * conicP, emLive.l4Rel.dy * conicP),
+          l4LegPaint,
+          dash: 3.0,
+          gap: 6.5,
+        );
+        _drawDashedLine(
+          canvas,
+          mars3D,
+          projOrb(
+            emLive.marsRel.dx + (emLive.l4Rel.dx - emLive.marsRel.dx) * conicP,
+            emLive.marsRel.dy + (emLive.l4Rel.dy - emLive.marsRel.dy) * conicP,
+          ),
+          l4LegPaint,
+          dash: 3.0,
+          gap: 6.5,
+        );
+        if (richMix > 0.01) {
+          final l5LegPaint = Paint()
+            ..color = orbitalTone.withValues(
+              alpha: (isDark ? 0.17 : 0.25) * conicP * richMix,
+            )
+            ..strokeWidth = 0.95;
+          _drawDashedLine(
+            canvas,
+            f1Proj,
+            projOrb(
+              emLive.l5Rel.dx * conicP * richMix,
+              emLive.l5Rel.dy * conicP * richMix,
+            ),
+            l5LegPaint,
+            dash: 3.0,
+            gap: 6.5,
+          );
+          _drawDashedLine(
+            canvas,
+            mars3D,
+            projOrb(
+              emLive.marsRel.dx +
+                  (emLive.l5Rel.dx - emLive.marsRel.dx) * conicP * richMix,
+              emLive.marsRel.dy +
+                  (emLive.l5Rel.dy - emLive.marsRel.dy) * conicP * richMix,
+            ),
+            l5LegPaint,
+            dash: 3.0,
+            gap: 6.5,
+          );
+        }
+
+        // Dynamic Hohmann Ellipse (fades out completed arc -> reveals upcoming window smoothly)
+        if (ellipseAlpha > 0.01) {
+          final transferCount =
+              math.max(2, (plate.transferArcPoints.length * conicP).round());
+          final returnCount =
+              math.max(2, (plate.returnArcPoints.length * conicP).round());
+          final transfer3D = <Offset>[
+            for (var i = 0; i < transferCount; i++)
+              projEm(
+                plate.transferArcPoints[i].dx - plate.focus.dx,
+                plate.transferArcPoints[i].dy - plate.focus.dy,
+              ),
+          ];
+          final return3D = <Offset>[
+            for (var i = 0; i < returnCount; i++)
+              projEm(
+                plate.returnArcPoints[i].dx - plate.focus.dx,
+                plate.returnArcPoints[i].dy - plate.focus.dy,
+              ),
+          ];
+
+          final highlightOutbound = emLive.highlightOutbound;
+
+          _drawDashedPolyline(
+            canvas,
+            highlightOutbound ? return3D : transfer3D,
+            Paint()
+              ..color = orbitalTone.withValues(
+                alpha: (isDark ? 0.14 : 0.21) * ellipseAlpha * conicP,
+              )
+              ..strokeWidth = 1.0
+              ..strokeCap = StrokeCap.round
+              ..style = PaintingStyle.stroke,
+            dash: 2.0,
+            gap: 7.5,
+          );
+          _drawDashedPolyline(
+            canvas,
+            highlightOutbound ? transfer3D : return3D,
+            Paint()
+              ..color = orbitalTone.withValues(
+                alpha: (isDark ? 0.42 : 0.54) * ellipseAlpha * conicP,
+              )
+              ..strokeWidth = 1.05 + 0.30 * ellipseAlpha
+              ..strokeCap = StrokeCap.round
+              ..style = PaintingStyle.stroke,
+            dash: 5.0,
+            gap: 6.0,
+            phase: reducedMotion ? 0.0 : ((now / 1000.0) * 5.0) % 11.0,
+          );
+        }
+      }
+
+      drawHeroCalmScrim();
+
+      if (nodesP > 0.02) {
+        drawDiamond(l43D, 4.5 * nodesP, (isDark ? 0.68 : 0.80) * nodesP);
+
+        // Live revolving Earth (365.26 d) & Mars (686.98 d) visible in BOTH standard & rich!
+        final earthStroke = Paint()
+          ..color = textPrimary.withValues(
+            alpha: (isDark ? 0.84 : 0.90) * nodesP,
+          )
+          ..strokeWidth = 1.2
+          ..style = PaintingStyle.stroke;
+        canvas.drawCircle(earth3D, 4.2 * nodesP, Paint()..color = bgBase);
+        canvas.drawCircle(earth3D, 4.2 * nodesP, earthStroke);
+        canvas.drawCircle(
+          earth3D,
+          1.5 * nodesP,
+          Paint()..color = earthStroke.color,
+        );
+
+        final marsStroke = Paint()
+          ..color = primaryTone.withValues(
+            alpha: (isDark ? 0.86 : 0.92) * nodesP,
+          )
+          ..strokeWidth = 1.2
+          ..style = PaintingStyle.stroke;
+        canvas.drawCircle(mars3D, 4.0 * nodesP, Paint()..color = bgBase);
+        canvas.drawCircle(mars3D, 4.0 * nodesP, marsStroke);
+        canvas.drawCircle(
+          mars3D,
+          1.5 * nodesP,
+          Paint()..color = marsStroke.color,
+        );
+
+        if (richMix > 0.01) {
+          final venus3D = projOrb(emLive.venusRel.dx, emLive.venusRel.dy);
+          canvas.drawCircle(venus3D, 2.8 * nodesP, Paint()..color = bgBase);
+          canvas.drawCircle(
+            venus3D,
+            2.8 * nodesP,
+            Paint()
+              ..color = orbitalTone.withValues(
+                alpha: (isDark ? 0.58 : 0.68) * richMix * nodesP,
+              )
+              ..strokeWidth = 1.0
+              ..style = PaintingStyle.stroke,
+          );
+
+          drawDiamond(
+            l53D,
+            4.5 * nodesP * richMix,
+            (isDark ? 0.68 : 0.80) * nodesP * richMix,
+          );
+          final an3D = projOrb(
+            plate.ascendingNode.x,
+            plate.ascendingNode.y,
+            0.0,
+          );
+          final dn3D = projOrb(
+            plate.descendingNode.x,
+            plate.descendingNode.y,
+            0.0,
+          );
+          drawDiamond(
+            an3D,
+            3.3 * nodesP * richMix,
+            (isDark ? 0.55 : 0.68) * nodesP * richMix,
+            primaryTone,
+          );
+          drawDiamond(
+            dn3D,
+            3.3 * nodesP * richMix,
+            (isDark ? 0.45 : 0.58) * nodesP * richMix,
+            primaryTone,
+          );
+          if (richMix > 0.4) {
+            targets.addAll([
+              _TelemetryTarget(
+                id: 'venus',
+                position: venus3D,
+                title: 'VENUS / SOL-II',
+                subtitle: '0.723 AU / T=224.7D / V=35.02 KM/S',
+              ),
+              _TelemetryTarget(
+                id: 'l5',
+                position: l53D,
+                title: 'CR3BP L5 / TROJAN',
+                subtitle: 'ANG -60.0 DEG / CO-ORBITAL MARS / 1.524 AU',
+              ),
+              _TelemetryTarget(
+                id: 'asc_node',
+                position: an3D,
+                title: 'ASCENDING NODE / OMEGA',
+                subtitle: 'INC 7.5 DEG REF / 3D ECLIPTIC CROSS',
+              ),
+              _TelemetryTarget(
+                id: 'desc_node',
+                position: dn3D,
+                title: 'DESCENDING NODE / OMEGA',
+                subtitle: 'INC 7.5 DEG REF / 3D ECLIPTIC CROSS',
+              ),
+            ]);
+          }
+        }
+
+        if (ellipseAlpha > 0.01) {
+          final pTx =
+              plate.periapsis.tangent.dx * cosOm - plate.periapsis.tangent.dy * sinOm;
+          final pTy =
+              plate.periapsis.tangent.dx * sinOm + plate.periapsis.tangent.dy * cosOm;
+          final aTx =
+              plate.apoapsis.tangent.dx * cosOm - plate.apoapsis.tangent.dy * sinOm;
+          final aTy =
+              plate.apoapsis.tangent.dx * sinOm + plate.apoapsis.tangent.dy * cosOm;
+          final burnAlpha = nodesP * ellipseAlpha * 0.88;
+
+          _drawApsisNode(
+            canvas,
+            peri3D,
+            projOrb(
+              emLive.periapsisRel.dx + pTx * 14.0 * nodesP,
+              emLive.periapsisRel.dy + pTy * 14.0 * nodesP,
+            ),
+            2.8 * nodesP,
+            burnAlpha,
+          );
+          _drawApsisNode(
+            canvas,
+            apo3D,
+            projOrb(
+              emLive.apoapsisRel.dx + aTx * 14.0 * nodesP,
+              emLive.apoapsisRel.dy + aTy * 14.0 * nodesP,
+            ),
+            3.0 * nodesP,
+            burnAlpha,
+          );
+        }
+      }
+
+      final isReturnStage = !emLive.highlightOutbound;
+      targets.addAll([
+        _TelemetryTarget(
+          id: 'earth',
+          position: earth3D,
+          title: 'EARTH / M1 SOL-III',
+          subtitle:
+              '1.000 AU / T=365.3D / PH ${emLive.phaseDiffDeg.toStringAsFixed(1)} DEG',
+        ),
+        _TelemetryTarget(
+          id: 'mars',
+          position: mars3D,
+          title: 'MARS / M2 SOL-IV',
+          subtitle: '1.524 AU / T=687.0D / V=24.13 KM/S',
+        ),
+        _TelemetryTarget(
+          id: 'l4',
+          position: l43D,
+          title: 'CR3BP L4 / TROJAN',
+          subtitle: 'ANG +60.0 DEG / CO-ORBITAL MARS / 1.524 AU',
+        ),
+        _TelemetryTarget(
+          id: 'periapsis',
+          position: peri3D,
+          title: isReturnStage
+              ? 'PERIAPSIS / EARTH ARRIVAL'
+              : 'PERIAPSIS / DV1 BURN',
+          subtitle: 'R1=1.000 AU / V=32.73 KM/S / +2.94',
+        ),
+        _TelemetryTarget(
+          id: 'apoapsis',
+          position: apo3D,
+          title: isReturnStage
+              ? 'APOAPSIS / RETURN BURN'
+              : 'APOAPSIS / DV2 INSERT',
+          subtitle: 'R2=1.524 AU / V=21.48 KM/S / +2.65',
+        ),
+      ]);
+
+      drawPointerVernier(plate.r2);
+
+      // Live Spacecraft Probe (exact NASA Conjunction-Class round-trip mission!)
+      final cRel = emLive.probeRel;
+      final craft3D = projOrb(cRel.dx, cRel.dy);
+
+      var dsnSubtitleSeg = '';
+      if (richMix > 0.01 && nodesP > 0.02) {
+        final dsnDistAu = (cRel - emLive.earthRel).distance / plate.r1;
+        if (dsnDistAu > 0.02) {
+          dsnSubtitleSeg =
+              ' / OWLT ${AstrodynamicsPlate.formatLightTime(dsnDistAu * AstrodynamicsPlate.auLightTimeSec)}';
+        }
+
+        // Phase angle arc
+        final phaseArcR = plate.r1 * 0.62;
+        final arcSpan = emLive.phaseDiffDeg <= 180.0
+            ? emLive.phaseDiffDeg
+            : emLive.phaseDiffDeg - 360.0;
+        final arcSteps = math.max(8, (arcSpan.abs() / 4.0).round());
+        final phasePts = <Offset>[
+          for (var i = 0; i <= arcSteps; i++)
+            projOrb(
+              phaseArcR *
+                  math.cos(
+                    (emLive.earthAngleDeg + (arcSpan * i) / arcSteps) * _degToRad,
+                  ),
+              phaseArcR *
+                  math.sin(
+                    (emLive.earthAngleDeg + (arcSpan * i) / arcSteps) * _degToRad,
+                  ),
+            ),
+        ];
+        _drawDashedPolyline(
+          canvas,
+          phasePts,
+          Paint()
+            ..color = orbitalTone.withValues(
+              alpha: (isDark ? 0.16 : 0.24) * richMix * nodesP,
+            )
+            ..strokeWidth = 0.85
+            ..style = PaintingStyle.stroke,
+          dash: 2.0,
+          gap: 4.0,
+        );
+
+        // Earth -> Probe DSN Optical / RF Link (fades smoothly with Earth separation distance)
+        final dsnT = ((dsnDistAu - 0.02) / 0.12).clamp(0.0, 1.0);
+        final dsnFade = dsnT * dsnT * (3.0 - 2.0 * dsnT);
+        if (dsnFade > 0.01) {
+          _drawDashedPolyline(
+            canvas,
+            [earth3D, craft3D],
+            Paint()
+              ..color = primaryTone.withValues(
+                alpha: (isDark ? 0.24 : 0.32) *
+                    (0.75 + 0.35 * sim.revealMix) *
+                    richMix *
+                    nodesP *
+                    dsnFade,
+              )
+              ..strokeWidth = 0.85
+              ..style = PaintingStyle.stroke,
+            dash: 1.5,
+            gap: 5.0,
+            phase: reducedMotion ? 0.0 : ((now / 1000.0) * 12.0) % 6.5,
+          );
+        }
+
+        // Exact Equal-Time Isochrone Trail (fades in behind departing probe & dissipates into planet on capture)
+        if (emLive.trailFadeOpacity > 0.01) {
+          for (var ti = 1; ti <= 12; ti++) {
+            final dtBack = ti * 8.0;
+            final double beadFade;
+            if (emLive.isTransferActive) {
+              final age = emLive.transferElapsedDays - dtBack;
+              if (age <= 0.0) break;
+              final bt = (age / 6.0).clamp(0.0, 1.0);
+              beadFade = bt * bt * (3.0 - 2.0 * bt);
+            } else {
+              final beforeCapture = dtBack - emLive.stayElapsedDays;
+              if (beforeCapture <= 0.0) continue;
+              final bt = (beforeCapture / 5.0).clamp(0.0, 1.0);
+              beadFade = emLive.trailFadeOpacity * bt * bt * (3.0 - 2.0 * bt);
+            }
+            final past = AstrodynamicsPlate.evaluateEarthMarsSystemAtDays(
+              sim.earthMarsSimDays - dtBack,
+            );
+            final pt3D = projOrb(past.probeRel.dx, past.probeRel.dy);
+            canvas.drawCircle(
+              pt3D,
+              1.45 * (1.0 - ti / 24.0),
+              Paint()
+                ..color = primaryTone.withValues(
+                  alpha: (1.0 - ti / 13.0) *
+                      (isDark ? 0.52 : 0.62) *
+                      richMix *
+                      nodesP *
+                      beadFade,
+                ),
+            );
+          }
+        }
+      }
+
+      // Static dashed parking-orbit ring (smoothly settles on arrival, releases on departure; still during stay)
+      if (emLive.parkingRingOpacity > 0.01 && nodesP > 0.02) {
+        final park3D = projOrb(
+          emLive.parkingCenterRel.dx,
+          emLive.parkingCenterRel.dy,
+        );
+        final parkR = 8.5 * nodesP * emLive.parkingRingRadiusScale;
+        final parkAlpha = nodesP * emLive.parkingRingOpacity;
+        canvas.drawCircle(
+          park3D,
+          parkR,
+          Paint()
+            ..color = primaryTone.withValues(
+              alpha: (isDark ? 0.12 : 0.14) * parkAlpha,
+            ),
+        );
+        final parkPts = <Offset>[
+          for (var deg = 0; deg <= 360; deg += 15)
+            Offset(
+              park3D.dx + parkR * math.cos(deg * _degToRad),
+              park3D.dy + parkR * math.sin(deg * _degToRad),
+            ),
+        ];
+        _drawDashedPolyline(
+          canvas,
+          parkPts,
+          Paint()
+            ..color = primaryTone.withValues(
+              alpha: (isDark ? 0.66 : 0.78) * parkAlpha,
+            )
+            ..strokeWidth = 1.0
+            ..style = PaintingStyle.stroke,
+          dash: 2.5,
+          gap: 3.0,
+        );
+      }
+
+      // Transfer probe & velocity vector (smoothly emerges on separation, retracts & merges on capture)
+      if (emLive.probeVisibility > 0.01 && nodesP > 0.02) {
+        final speedNorm = (emLive.probeSpeedKmS - 20.0) / 14.0;
+        final velVecLen =
+            (18.0 + speedNorm * 16.0) * nodesP * emLive.velocityVectorScale;
+        final velTip3D = projOrb(
+          cRel.dx + emLive.probeTangent.dx * velVecLen,
+          cRel.dy + emLive.probeTangent.dy * velVecLen,
+        );
+        drawProbeWithArrow(
+          craft3D,
+          velTip3D,
+          nodesP * emLive.probeVisibility,
+          arrowAlphaScale: emLive.velocityVectorScale,
+        );
+      }
+
+      final remDaysStr = '${emLive.phaseRemainingDays.ceil()}D';
+      final probeTitle = switch (emLive.missionPhase) {
+        EarthMarsMissionPhase.outbound => 'KEPLER PROBE / OUTBOUND T-$remDaysStr',
+        EarthMarsMissionPhase.marsStay => 'MARS ORBIT / RETURN T-$remDaysStr',
+        EarthMarsMissionPhase.returnLeg => 'KEPLER PROBE / RETURN T-$remDaysStr',
+        EarthMarsMissionPhase.earthPark => 'EARTH PARK / LAUNCH T-$remDaysStr',
+      };
+      final probeSubtitle = emLive.isTransferActive
+          ? 'V=${emLive.probeSpeedKmS.toStringAsFixed(2)} KM/S / R=${emLive.probeRAu.toStringAsFixed(3)} AU$dsnSubtitleSeg'
+          : 'WAITING SYNODIC WINDOW / PH ${emLive.phaseDiffDeg.toStringAsFixed(1)} DEG$dsnSubtitleSeg';
+
+      targets.add(
+        _TelemetryTarget(
+          id: 'probe',
+          position: craft3D,
+          title: probeTitle,
+          subtitle: probeSubtitle,
+          isPrimary: true,
+        ),
+      );
+    } else {
+      // --- SYSTEM B: CISLUNAR (EARTH -> MOON APOLLO / ARTEMIS, Unified Global Clock) ---
+      final cis = CislunarPlate.instance;
+      final cisLive = CislunarPlate.evaluateSystemAtDays(sim.cislunarSimDays);
+      final cosRot = math.cos(cisLive.deltaAngleRad);
+      final sinRot = math.sin(cisLive.deltaAngleRad);
+      Offset projCis(double ox, double oy, [double oz = 0.0]) =>
+          projOrb(ox * cosRot - oy * sinRot, ox * sinRot + oy * cosRot, oz);
+
+      if (ringsP > 0.01) {
+        final sweepDeg = math.max(2, (360.0 * ringsP).round());
+        final ringAlphaScale = math.min(1.0, ringsP * 1.4);
+
+        final leoPath = Path();
+        final moonRingPath = Path();
+        for (var step = 0; step <= sweepDeg; step += 1) {
+          final radLeo = (cis.moonAngleDeg + 180.0 + step) * _degToRad;
+          final radMoon = (cis.moonAngleDeg - step) * _degToRad;
+          final p1 = projOrb(
+            cis.rLeo * math.cos(radLeo),
+            cis.rLeo * math.sin(radLeo),
+          );
+          final p2 = projOrb(
+            cis.rMoon * math.cos(radMoon),
+            cis.rMoon * math.sin(radMoon),
+          );
+          if (step == 0) {
+            leoPath.moveTo(p1.dx, p1.dy);
+            moonRingPath.moveTo(p2.dx, p2.dy);
+          } else {
+            leoPath.lineTo(p1.dx, p1.dy);
+            moonRingPath.lineTo(p2.dx, p2.dy);
+          }
+        }
+        if (sweepDeg >= 360) {
+          leoPath.close();
+          moonRingPath.close();
+        }
+        canvas.drawPath(
+          leoPath,
+          Paint()
+            ..color = orbitalTone.withValues(
+              alpha: (isDark ? 0.20 : 0.28) * ringAlphaScale,
+            )
+            ..strokeWidth = 1.0
+            ..style = PaintingStyle.stroke,
+        );
+        canvas.drawPath(
+          moonRingPath,
+          Paint()
+            ..color = orbitalTone.withValues(
+              alpha: (isDark ? 0.22 : 0.30) * ringAlphaScale,
+            )
+            ..strokeWidth = 1.1
+            ..style = PaintingStyle.stroke,
+        );
+
+        drawProtractorTicks(
+          cis.protractorTicks,
+          Offset.zero,
+          cis.moonAngleDeg,
+          sweepDeg,
+        );
+      }
+
+      // Earth Focus Emblem + Polar Axis
+      if (ringsP > 0.05) {
+        final zNorth = projOrb(0, 0, 52 * ringsP);
+        final zSouth = projOrb(0, 0, -26 * ringsP);
+        _drawDashedLine(
+          canvas,
+          zSouth,
+          zNorth,
+          Paint()
+            ..color = orbitalTone.withValues(alpha: (isDark ? 0.17 : 0.24) * ringsP)
+            ..strokeWidth = 0.95,
+          dash: 2.0,
+          gap: 4.5,
+        );
+        canvas.drawCircle(f1Proj, 5.2 * ringsP, Paint()..color = bgBase);
+        canvas.drawCircle(
+          f1Proj,
+          5.2 * ringsP,
+          Paint()
+            ..color = orbitalTone.withValues(alpha: (isDark ? 0.66 : 0.78) * ringsP)
+            ..strokeWidth = 1.15
+            ..style = PaintingStyle.stroke,
+        );
+        canvas.drawCircle(
+          f1Proj,
+          2.0 * ringsP,
+          Paint()
+            ..color = orbitalTone.withValues(alpha: (isDark ? 0.66 : 0.78) * ringsP),
+        );
+      }
+
+      final moon3D = projOrb(cisLive.moonRel.dx, cisLive.moonRel.dy);
+      final l13D = projOrb(cisLive.l1.dx, cisLive.l1.dy);
+      final l23D = projOrb(cisLive.l2.dx, cisLive.l2.dy);
+      final l33D = projOrb(cisLive.l3.dx, cisLive.l3.dy);
+      final l43D = projOrb(cisLive.l4.dx, cisLive.l4.dy);
+      final l53D = projOrb(cisLive.l5.dx, cisLive.l5.dy);
+      final tli3D = projOrb(cisLive.tliPoint.dx, cisLive.tliPoint.dy);
+      final peri3D = projOrb(cisLive.perilunePoint.dx, cisLive.perilunePoint.dy);
+
+      if (conicP > 0.01) {
+        final l3Span = (richMix > 0.05 ? richMix : 0.25) * conicP;
+        _drawDashedLine(
+          canvas,
+          projOrb(cisLive.l3.dx * l3Span, cisLive.l3.dy * l3Span),
+          projOrb(cisLive.l2.dx * conicP, cisLive.l2.dy * conicP),
+          Paint()
+            ..color = orbitalTone.withValues(
+              alpha: (isDark ? 0.15 : 0.22) * conicP,
+            )
+            ..strokeWidth = 0.9,
+          dash: 2.5,
+          gap: 7.0,
+        );
+
+        // Rich: Roche lobes, L4/L5 legs, DRO, 3D NRHO, Queqiao dual-hop relay (all co-rotating with Moon!)
+        if (richMix > 0.01) {
+          final rochePaint = Paint()
+            ..color = textPrimary.withValues(
+              alpha: ((isDark ? 0.10 : 0.15) *
+                      (0.75 + 0.45 * sim.revealMix) *
+                      richMix *
+                      conicP)
+                  .clamp(0.0, 1.0),
+            )
+            ..strokeWidth = 0.75
+            ..style = PaintingStyle.stroke;
+          _drawDashedPolyline(
+            canvas,
+            [for (final p in cis.rocheEarthLobe) projCis(p.dx, p.dy)],
+            rochePaint,
+            dash: 1.5,
+            gap: 5.5,
+          );
+          _drawDashedPolyline(
+            canvas,
+            [for (final p in cis.rocheMoonLobe) projCis(p.dx, p.dy)],
+            rochePaint,
+            dash: 1.5,
+            gap: 5.5,
+          );
+
+          final triPaint = Paint()
+            ..color = orbitalTone.withValues(
+              alpha: (isDark ? 0.14 : 0.20) * richMix * conicP,
+            )
+            ..strokeWidth = 0.9;
+          _drawDashedLine(canvas, f1Proj, l43D, triPaint, dash: 3.0, gap: 6.5);
+          _drawDashedLine(canvas, l43D, moon3D, triPaint, dash: 3.0, gap: 6.5);
+          _drawDashedLine(canvas, f1Proj, l53D, triPaint, dash: 3.0, gap: 6.5);
+          _drawDashedLine(canvas, l53D, moon3D, triPaint, dash: 3.0, gap: 6.5);
+
+          _drawDashedPolyline(
+            canvas,
+            [for (final p in cis.droPoints) projCis(p.dx, p.dy)],
+            Paint()
+              ..color = orbitalTone.withValues(
+                alpha: (isDark ? 0.24 : 0.32) * richMix * conicP,
+              )
+              ..strokeWidth = 0.95
+              ..style = PaintingStyle.stroke,
+            dash: 3.5,
+            gap: 5.0,
+          );
+
+          final nrhoCount =
+              math.max(2, (cis.nrhoPoints3D.length * conicP).round());
+          _drawDashedPolyline(
+            canvas,
+            [
+              for (var i = 0; i < nrhoCount; i++)
+                projCis(
+                  cis.nrhoPoints3D[i].x,
+                  cis.nrhoPoints3D[i].y,
+                  cis.nrhoPoints3D[i].z,
+                ),
+            ],
+            Paint()
+              ..color = primaryTone.withValues(
+                alpha: (isDark ? 0.46 : 0.56) * richMix * conicP,
+              )
+              ..strokeWidth = 1.15
+              ..strokeCap = StrokeCap.round
+              ..style = PaintingStyle.stroke,
+            dash: 4.0,
+            gap: 4.5,
+            phase: reducedMotion ? 0.0 : ((now / 1000.0) * 8.0) % 8.5,
+          );
+
+          // Queqiao-style dual-hop relay arc (Earth -> high-Z arch -> EM-L2 -> Moon)
+          final relayCtrl = projOrb(
+            cisLive.moonRel.dx * 0.65,
+            cisLive.moonRel.dy * 0.65,
+            62.0,
+          );
+          final relayPts = <Offset>[
+            for (var i = 0; i <= 24; i++)
+              () {
+                final t = i / 24.0;
+                final mt = 1.0 - t;
+                return Offset(
+                  mt * mt * f1Proj.dx +
+                      2 * mt * t * relayCtrl.dx +
+                      t * t * l23D.dx,
+                  mt * mt * f1Proj.dy +
+                      2 * mt * t * relayCtrl.dy +
+                      t * t * l23D.dy,
+                );
+              }(),
+            moon3D,
+          ];
+          _drawDashedPolyline(
+            canvas,
+            relayPts,
+            Paint()
+              ..color = primaryTone.withValues(
+                alpha: ((isDark ? 0.24 : 0.32) *
+                        (0.75 + 0.35 * sim.revealMix) *
+                        richMix *
+                        conicP)
+                    .clamp(0.0, 1.0),
+              )
+              ..strokeWidth = 0.85
+              ..style = PaintingStyle.stroke,
+            dash: 1.5,
+            gap: 4.5,
+            phase: reducedMotion ? 0.0 : ((now / 1000.0) * 14.0) % 6.0,
+          );
+        }
+
+        // Apollo Figure-8 Free-Return Trajectory (co-rotating with Moon's synodic frame)
+        final outCount =
+            math.max(2, (cis.freeReturnOutbound.length * conicP).round());
+        final inCount =
+            math.max(2, (cis.freeReturnInbound.length * conicP).round());
+
+        _drawDashedPolyline(
+          canvas,
+          [
+            for (var i = 0; i < inCount; i++)
+              projCis(
+                cis.freeReturnInbound[i].dx,
+                cis.freeReturnInbound[i].dy,
+              ),
+          ],
+          Paint()
+            ..color = orbitalTone.withValues(
+              alpha: (isDark ? 0.20 : 0.28) * conicP,
+            )
+            ..strokeWidth = 1.0
+            ..strokeCap = StrokeCap.round
+            ..style = PaintingStyle.stroke,
+          dash: 2.0,
+          gap: 7.5,
+        );
+        _drawDashedPolyline(
+          canvas,
+          [
+            for (var i = 0; i < outCount; i++)
+              projCis(
+                cis.freeReturnOutbound[i].dx,
+                cis.freeReturnOutbound[i].dy,
+              ),
+          ],
+          Paint()
+            ..color = orbitalTone.withValues(
+              alpha: (isDark ? 0.46 : 0.58) * conicP,
+            )
+            ..strokeWidth = 1.4
+            ..strokeCap = StrokeCap.round
+            ..style = PaintingStyle.stroke,
+          dash: 5.0,
+          gap: 6.0,
+          phase: reducedMotion ? 0.0 : ((now / 1000.0) * 6.5) % 11.0,
+        );
+      }
+
+      drawHeroCalmScrim();
+
+      if (nodesP > 0.02) {
+        final moonR = 5.4 * nodesP;
+        canvas.drawCircle(moon3D, moonR, Paint()..color = bgBase);
+        canvas.drawCircle(
+          moon3D,
+          moonR,
+          Paint()
+            ..color = orbitalTone.withValues(
+              alpha: (isDark ? 0.84 : 0.90) * nodesP,
+            )
+            ..strokeWidth = 1.25
+            ..style = PaintingStyle.stroke,
+        );
+        final litStart = lunarPhase01 <= 0.5 ? -math.pi / 2.0 : math.pi / 2.0;
+        canvas.drawArc(
+          Rect.fromCircle(center: moon3D, radius: math.max(0.5, moonR - 1.2)),
+          litStart,
+          math.pi,
+          true,
+          Paint()
+            ..color = orbitalTone.withValues(
+              alpha: (isDark ? 0.42 : 0.52) * nodesP,
+            ),
+        );
+
+        drawDiamond(l13D, 4.0 * nodesP, (isDark ? 0.66 : 0.78) * nodesP);
+
+        final burnStroke = Paint()
+          ..color = orbitalTone.withValues(alpha: (isDark ? 0.72 : 0.84) * nodesP)
+          ..strokeWidth = 1.15
+          ..style = PaintingStyle.stroke;
+        canvas.drawCircle(tli3D, 3.2 * nodesP, Paint()..color = bgBase);
+        canvas.drawCircle(tli3D, 3.2 * nodesP, burnStroke);
+        canvas.drawCircle(peri3D, 3.2 * nodesP, Paint()..color = bgBase);
+        canvas.drawCircle(peri3D, 3.2 * nodesP, burnStroke);
+
+        if (richMix > 0.01) {
+          drawDiamond(
+            l23D,
+            4.2 * nodesP * richMix,
+            (isDark ? 0.72 : 0.84) * nodesP * richMix,
+            primaryTone,
+          );
+          drawDiamond(
+            l33D,
+            3.4 * nodesP * richMix,
+            (isDark ? 0.50 : 0.62) * nodesP * richMix,
+          );
+          drawDiamond(
+            l43D,
+            4.3 * nodesP * richMix,
+            (isDark ? 0.66 : 0.78) * nodesP * richMix,
+          );
+          drawDiamond(
+            l53D,
+            4.3 * nodesP * richMix,
+            (isDark ? 0.66 : 0.78) * nodesP * richMix,
+          );
+
+          final gwPt = cisLive.gatewayPos3D;
+          final gw3D = projOrb(gwPt.x, gwPt.y, gwPt.z);
+          canvas.drawCircle(
+            gw3D,
+            2.5 * nodesP,
+            Paint()
+              ..color = primaryTone.withValues(
+                alpha: (isDark ? 0.92 : 0.96) * richMix * nodesP,
+              ),
+          );
+          canvas.drawCircle(
+            gw3D,
+            5.5 * nodesP,
+            Paint()
+              ..color = primaryTone.withValues(
+                alpha: (isDark ? 0.42 : 0.52) * richMix * nodesP,
+              )
+              ..strokeWidth = 0.9
+              ..style = PaintingStyle.stroke,
+          );
+
+          if (richMix > 0.4) {
+            final zSign = gwPt.z >= 0 ? '+' : '';
+            targets.addAll([
+              _TelemetryTarget(
+                id: 'gateway',
+                position: gw3D,
+                title: 'GATEWAY / 9:2 NRHO',
+                subtitle: 'T=6.56D / Z=$zSign${(gwPt.z * 550.0).round()} KM',
+                isPrimary: true,
+              ),
+              _TelemetryTarget(
+                id: 'em_l2',
+                position: l23D,
+                title: 'EM-L2 / QUEQIAO RELAY',
+                subtitle: '1.156 LD / FAR-SIDE LINK / OWLT 1.48S',
+              ),
+              _TelemetryTarget(
+                id: 'em_l3',
+                position: l33D,
+                title: 'EM-L3 / ANTIPODAL',
+                subtitle: '1.005 LD / OPPOSITE MOON / CR3BP SADDLE',
+              ),
+              _TelemetryTarget(
+                id: 'em_l4',
+                position: l43D,
+                title: 'EM-L4 / TROJAN',
+                subtitle: 'ANG +60.0 DEG / 1.000 LD / 384,400 KM',
+              ),
+              _TelemetryTarget(
+                id: 'em_l5',
+                position: l53D,
+                title: 'EM-L5 / TROJAN',
+                subtitle: 'ANG -60.0 DEG / 1.000 LD / 384,400 KM',
+              ),
+            ]);
+          }
+        }
+      }
+
+      final illumPct =
+          (((1.0 - math.cos(lunarPhase01 * math.pi * 2.0)) / 2.0) * 100.0)
+              .round();
+      targets.addAll([
+        _TelemetryTarget(
+          id: 'moon',
+          position: moon3D,
+          title: 'LUNA / 1.000 LD',
+          subtitle: 'T=27.32D / ILLUM $illumPct% / OWLT 1.28S',
+        ),
+        _TelemetryTarget(
+          id: 'em_l1',
+          position: l13D,
+          title: 'EM-L1 / CISLUNAR NECK',
+          subtitle: '0.849 LD / 326,400 KM / CR3BP SADDLE',
+        ),
+        _TelemetryTarget(
+          id: 'tli',
+          position: tli3D,
+          title: 'TLI / EARTH DEPART',
+          subtitle: 'ALT 185 KM / V=10.85 KM/S / DV +3.15',
+        ),
+        _TelemetryTarget(
+          id: 'perilune',
+          position: peri3D,
+          title: 'PERILUNE / LOI BURN',
+          subtitle: 'ALT 110 KM / V=2.42 KM/S / FREE-RETURN',
+        ),
+      ]);
+
+      drawPointerVernier(cis.rMoon);
+
+      // Live Artemis/Apollo Figure-8 Probe + Exact Equal-Time (6h) Isochrone Trail
+      final cisCraft = cisLive.probe;
+      final cis3D = projOrb(cisCraft.position.dx, cisCraft.position.dy);
+
+      if (richMix > 0.01 && nodesP > 0.02) {
+        for (var ti = 1; ti <= 12; ti++) {
+          final tp = CislunarPlate.evaluateProbeAtDays(
+            sim.cislunarSimDays - ti * 0.25,
+            moonAngleDeg: cisLive.moonAngleDeg,
+          );
+          final pt3D = projOrb(tp.position.dx, tp.position.dy);
+          canvas.drawCircle(
+            pt3D,
+            1.45 * (1.0 - ti / 24.0),
+            Paint()
+              ..color = primaryTone.withValues(
+                alpha: (1.0 - ti / 13.0) *
+                    (isDark ? 0.52 : 0.62) *
+                    richMix *
+                    nodesP,
+              ),
+          );
+        }
+      }
+
+      final cisVelLen =
+          (16.0 + math.min(18.0, cisCraft.speedKmS * 1.8)) * nodesP;
+      final cisTip3D = projOrb(
+        cisCraft.position.dx + cisCraft.tangent.dx * cisVelLen,
+        cisCraft.position.dy + cisCraft.tangent.dy * cisVelLen,
+      );
+      drawProbeWithArrow(cis3D, cisTip3D, nodesP);
+
+      targets.add(
+        _TelemetryTarget(
+          id: 'probe',
+          position: cis3D,
+          title: 'ARTEMIS / ${cisCraft.phaseLabel}',
+          subtitle:
+              'T=6.00D / V=${cisCraft.speedKmS.toStringAsFixed(2)} KM/S / R=${cisCraft.distLd.toStringAsFixed(3)} LD',
+          isPrimary: true,
+        ),
+      );
+    }
+
+    // 4. Target Lock-On & Flickering Pixel-Mono Telemetry
     _TelemetryTarget? hovered;
     if (sim.pointerActive) {
       var bestDist = 78.0;
@@ -1321,7 +2571,7 @@ final class _KeplerOrbitalPainter extends CustomPainter {
       );
     }
 
-    // 7. Plane 2: Viewport-anchored Apollo Réseau corner crosses snap inward on assembly
+    // 5. Plane 2: Apollo Réseau corner crosses, Rich Sextant Verniers & Ephemeris Stamps
     if (reticleP > 0.01) {
       final crossPaint = Paint()
         ..color = textMuted.withValues(alpha: (isDark ? 0.28 : 0.38) * reticleP)
@@ -1345,18 +2595,67 @@ final class _KeplerOrbitalPainter extends CustomPainter {
         canvas.drawLine(Offset(sx, sy + 2), Offset(sx, sy + 5), crossPaint);
       }
 
+      if (richMix > 0.01 && telemetryP > 0.02 && w >= 680) {
+        final vernierPaint = Paint()
+          ..color = textMuted.withValues(
+            alpha: (isDark ? 0.22 : 0.30) * richMix * telemetryP,
+          )
+          ..strokeWidth = 0.9;
+        final topCenter = w * 0.5;
+        for (var i = -6; i <= 6; i++) {
+          final tx = (topCenter + i * 16.0).roundToDouble() + 0.5;
+          final len = i == 0 ? 6.0 : (i % 3 == 0 ? 4.5 : 2.5);
+          canvas.drawLine(Offset(tx, 8), Offset(tx, 8 + len), vernierPaint);
+        }
+        final leftCenter = h * 0.5;
+        for (var i = -5; i <= 5; i++) {
+          final ty = (leftCenter + i * 16.0).roundToDouble() + 0.5;
+          final len = i == 0 ? 6.0 : (i % 2 == 0 ? 4.0 : 2.5);
+          canvas.drawLine(Offset(8, ty), Offset(8 + len, ty), vernierPaint);
+        }
+
+        final caretPaint = Paint()
+          ..color = primaryTone.withValues(
+            alpha: (isDark ? 0.65 : 0.78) * richMix * telemetryP,
+          );
+        final yawCaretX = (topCenter + (yawDeg / 14.5) * 80.0).roundToDouble();
+        canvas.drawRect(Rect.fromLTWH(yawCaretX - 1.5, 6, 3, 5), caretPaint);
+        final pitchCaretY =
+            (leftCenter + ((pitchDeg - 25.0) / 11.5) * 64.0).roundToDouble();
+        canvas.drawRect(Rect.fromLTWH(6, pitchCaretY - 1.5, 5, 3), caretPaint);
+      }
+
       if (telemetryP > 0.02 && w >= 680) {
-        final bearingSeg = liveBearingDeg != null
-            ? 'AZ ${liveBearingDeg.toStringAsFixed(1).padLeft(5, '0')} / '
+        final bearing = liveBearingDeg;
+        final bearingSeg = bearing != null
+            ? 'AZ ${bearing.toStringAsFixed(1).padLeft(5, '0')} / '
             : '';
+        final sysSpec = curSystem == OrbitalSystemId.earthMars
+            ? '10D/S / E=0.208 / R2:R1=1.524 / J2000'
+            : '0.35D/S / EM-MU=0.0122 / 1LD=384400KM / J2000';
         _paintMonoText(
           canvas,
-          '${bearingSeg}INC ${pitchDeg.toStringAsFixed(1)} / E=0.208 / R2:R1=1.524 / J2000',
+          '${bearingSeg}INC ${pitchDeg.toStringAsFixed(1)} / $sysSpec',
           Offset(w - marginX, h - 16),
           textMuted.withValues(alpha: (isDark ? 0.38 : 0.50) * telemetryP),
           fontSize: 8.0,
           alignRight: true,
         );
+
+        if (richMix > 0.01) {
+          final extraStamp = curSystem == OrbitalSystemId.cislunar
+              ? ' / LUNAR PH ${(lunarPhase01 * 360.0).toStringAsFixed(0).padLeft(3, '0')} DEG'
+              : ' / FULL OBSERVATORY';
+          _paintMonoText(
+            canvas,
+            'JD ${jdSim.toStringAsFixed(4)}$extraStamp',
+            Offset(marginX, h - 16),
+            textMuted.withValues(
+              alpha: (isDark ? 0.34 : 0.46) * richMix * telemetryP,
+            ),
+            fontSize: 8.0,
+          );
+        }
       }
     }
   }

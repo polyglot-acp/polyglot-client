@@ -16,6 +16,36 @@ final class AtmospherePointerState {
   final Offset normalized;
 }
 
+/// Declarative choice item for a plugin-level atmosphere option.
+final class AtmospherePluginOptionChoice {
+  const AtmospherePluginOptionChoice({
+    required this.value,
+    required this.labelZh,
+    required this.labelEn,
+  });
+
+  final String value;
+  final String labelZh;
+  final String labelEn;
+}
+
+/// Declarative configurable option exposed by an [AtmosphereBackdropPlugin].
+final class AtmospherePluginOption {
+  const AtmospherePluginOption({
+    required this.key,
+    required this.labelZh,
+    required this.labelEn,
+    required this.defaultValue,
+    required this.choices,
+  });
+
+  final String key;
+  final String labelZh;
+  final String labelEn;
+  final String defaultValue;
+  final List<AtmospherePluginOptionChoice> choices;
+}
+
 /// Render context handed to each registered [AtmosphereBackdropPlugin].
 final class AtmosphereRenderContext {
   const AtmosphereRenderContext({
@@ -24,6 +54,7 @@ final class AtmosphereRenderContext {
     required this.reducedMotion,
     required this.pointer,
     this.ambientReveal = false,
+    this.options = const <String, String>{},
   });
 
   final bool active;
@@ -31,16 +62,20 @@ final class AtmosphereRenderContext {
   final bool reducedMotion;
   final ValueListenable<AtmospherePointerState>? pointer;
   final bool ambientReveal;
+  final Map<String, String> options;
 }
 
 /// Pluggable empty-state atmosphere backdrop contract mirrored 1:1 with
 /// `polyglot-web/src/core/ui/atmosphere/types.ts`.
-abstract interface class AtmosphereBackdropPlugin {
+abstract class AtmosphereBackdropPlugin {
+  const AtmosphereBackdropPlugin();
+
   String get id;
   String get labelZh;
   String get labelEn;
   String get descriptionZh;
   String get descriptionEn;
+  List<AtmospherePluginOption> get options => const <AtmospherePluginOption>[];
 
   Widget build(BuildContext context, AtmosphereRenderContext renderContext);
 }
@@ -82,7 +117,7 @@ final class AtmosphereBackdropRegistry {
       AtmosphereBackdropRegistry._();
 }
 
-final class _FallbackNonePlugin implements AtmosphereBackdropPlugin {
+final class _FallbackNonePlugin extends AtmosphereBackdropPlugin {
   @override
   String get id => 'none';
   @override

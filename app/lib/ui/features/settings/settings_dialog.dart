@@ -1390,6 +1390,53 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                   widget.settingsService.setAtmospherePluginId(id),
                 ),
               ),
+              if (activeAtmosphere.options.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Divider(height: 1, color: colors.borderSubtle),
+                const SizedBox(height: 10),
+                for (var oi = 0; oi < activeAtmosphere.options.length; oi++) ...[
+                  if (oi > 0) const SizedBox(height: 10),
+                  Builder(
+                    builder: (_) {
+                      final opt = activeAtmosphere.options[oi];
+                      final currentVal =
+                          settings.atmospherePluginOptions[opt.key] ??
+                          opt.defaultValue;
+                      return Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              isZh ? opt.labelZh : opt.labelEn,
+                              style: PolyglotTypography.uiLabel(
+                                colors.textSecondary,
+                                size: 12,
+                                weight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          SettingsSegmentedControl<String>(
+                            value: currentVal,
+                            items: [
+                              for (final choice in opt.choices)
+                                (
+                                  choice.value,
+                                  isZh ? choice.labelZh : choice.labelEn,
+                                ),
+                            ],
+                            onChanged: (val) => unawaited(
+                              widget.settingsService.setAtmospherePluginOption(
+                                opt.key,
+                                val,
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ],
+              ],
             ],
           ),
         ),
