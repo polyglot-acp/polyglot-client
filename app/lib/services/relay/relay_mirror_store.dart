@@ -318,6 +318,15 @@ final class RelayMirrorStore {
         continue;
       }
       _remoteMirrors[entry.key] = mirror.copyWith(header: incoming);
+      final mapped = _mappedSnapshots[entry.key];
+      if (mapped != null &&
+          mirror.pendingApprovals.isEmpty &&
+          (incoming.status == 'idle' || incoming.status == 'error')) {
+        _mappedSnapshots[entry.key] = HubSessionMapper.settleEntriesForStatus(
+          mapped,
+          wireStatus: incoming.status,
+        );
+      }
       _syncMirrorController(entry.key);
     }
   }

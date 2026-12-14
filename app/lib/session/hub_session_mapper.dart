@@ -351,6 +351,9 @@ abstract final class HubSessionMapper {
     final activity = header['activityState'] is String
         ? _parseActivityState(header['activityState']! as String)
         : current.activityState;
+    final snapStopReason = header['lastStopReason'] is String
+        ? StopReason.fromWire(header['lastStopReason']! as String)
+        : null;
 
     PendingPermission? pendingPermission;
     PendingQuestionPrompt? pendingQuestion;
@@ -364,6 +367,24 @@ abstract final class HubSessionMapper {
         } else if (kind == 'question' && pendingQuestion == null) {
           pendingQuestion = _parsePendingQuestion(map);
         }
+      }
+    }
+
+    if ((status == SessionStatus.idle || status == SessionStatus.error) &&
+        pendingPermission == null &&
+        pendingQuestion == null) {
+      final settled = _settleOpenEntries(
+        entries,
+        DateTime.now(),
+        toolTerminalStatus:
+            (status == SessionStatus.error ||
+                snapStopReason == StopReason.cancelled)
+            ? ToolCallStatus.failed
+            : ToolCallStatus.completed,
+      );
+      if (!identical(settled, entries)) {
+        entries = settled;
+        entriesChanged = true;
       }
     }
 
@@ -912,6 +933,21 @@ abstract final class HubSessionMapper {
           );
           if (nextStatus == SessionStatus.idle ||
               nextStatus == SessionStatus.error) {
+            final srcEntries = entries ?? current.entries;
+            final toolTerminal =
+                (nextStatus == SessionStatus.error ||
+                    stopReason == StopReason.cancelled)
+                ? ToolCallStatus.failed
+                : ToolCallStatus.completed;
+            final settled = _settleOpenEntries(
+              srcEntries,
+              clockNow,
+              toolTerminalStatus: toolTerminal,
+            );
+            if (!identical(settled, srcEntries)) {
+              entries = List<TranscriptEntry>.of(settled);
+              entriesMutated = true;
+            }
             persistNow = true;
           }
         case 'queue_replace':
@@ -1021,7 +1057,11 @@ abstract final class HubSessionMapper {
     required AgentError error,
     required DateTime now,
   }) {
-    final finalized = _finalizeStreamingEntries(current.entries, now);
+    final finalized = _settleOpenEntries(
+      current.entries,
+      now,
+      toolTerminalStatus: ToolCallStatus.failed,
+    );
     final shouldPauseQueue = current.queuedPrompts.isNotEmpty;
     return HubSessionApplyResult(
       current.copyWith(
@@ -1092,10 +1132,55 @@ abstract final class HubSessionMapper {
     );
   }
 
-  static List<TranscriptEntry> _finalizeStreamingEntries(
+  /// Defensively settles open streaming / tool entries when a `node.inventory`
+  /// broadcast reports that a remote session has already settled to `idle` or
+  /// `error` (aligns with the `polyglot-acpd` Turn & Tool Settlement SoT).
+  static SessionSnapshot settleEntriesForStatus(
+    SessionSnapshot current, {
+    required String? wireStatus,
+    DateTime? now,
+  }) {
+    if (wireStatus == null || wireStatus.isEmpty) return current;
+    final parsed = _parseSessionStatus(wireStatus);
+    if (parsed != SessionStatus.idle && parsed != SessionStatus.error) {
+      return current;
+    }
+    final settled = _settleOpenEntries(
+      current.entries,
+      now ?? DateTime.now(),
+      toolTerminalStatus: parsed == SessionStatus.error
+          ? ToolCallStatus.failed
+          : ToolCallStatus.completed,
+    );
+    final nextActivity = switch (parsed) {
+      SessionStatus.error => AgentActivityState.error,
+      SessionStatus.idle => switch (current.activityState) {
+        AgentActivityState.thinking ||
+        AgentActivityState.talking ||
+        AgentActivityState.working ||
+        AgentActivityState.needsPermission => AgentActivityState.done,
+        _ => current.activityState,
+      },
+      _ => current.activityState,
+    };
+    if (identical(settled, current.entries) &&
+        current.status == parsed &&
+        current.activityState == nextActivity) {
+      return current;
+    }
+    return current.copyWith(
+      status: parsed,
+      activityState: nextActivity,
+      entries: settled,
+      clearError: parsed == SessionStatus.idle,
+    );
+  }
+
+  static List<TranscriptEntry> _settleOpenEntries(
     List<TranscriptEntry> entries,
-    DateTime now,
-  ) {
+    DateTime now, {
+    required ToolCallStatus toolTerminalStatus,
+  }) {
     var changed = false;
     final out = <TranscriptEntry>[];
     for (final entry in entries) {
@@ -1104,6 +1189,11 @@ abstract final class HubSessionMapper {
         changed = true;
       } else if (entry is ThoughtEntry && !entry.isCompleted) {
         out.add(entry.copyWith(completedAt: now));
+        changed = true;
+      } else if (entry is ToolCallEntry &&
+          (entry.status == ToolCallStatus.pending ||
+              entry.status == ToolCallStatus.inProgress)) {
+        out.add(entry.copyWith(status: toolTerminalStatus));
         changed = true;
       } else {
         out.add(entry);
@@ -1140,12 +1230,26 @@ abstract final class HubSessionMapper {
     );
   }
 
-  static ToolCallStatus _parseToolCallStatus(String? raw) => switch (raw) {
-    'pending' => ToolCallStatus.pending,
-    'in_progress' || 'inProgress' || 'running' => ToolCallStatus.inProgress,
-    'failed' || 'error' => ToolCallStatus.failed,
-    _ => ToolCallStatus.completed,
-  };
+  static ToolCallStatus _parseToolCallStatus(String? raw) =>
+      switch (raw?.trim().toLowerCase()) {
+        'pending' || 'queued' || 'waiting' => ToolCallStatus.pending,
+        'in_progress' ||
+        'inprogress' ||
+        'running' ||
+        'active' ||
+        'executing' ||
+        'started' => ToolCallStatus.inProgress,
+        'failed' ||
+        'fail' ||
+        'error' ||
+        'errored' ||
+        'cancelled' ||
+        'canceled' ||
+        'aborted' ||
+        'denied' ||
+        'rejected' => ToolCallStatus.failed,
+        _ => ToolCallStatus.completed,
+      };
 
   static String _toolCallStatusWire(ToolCallStatus status) => switch (status) {
     ToolCallStatus.pending => 'pending',
