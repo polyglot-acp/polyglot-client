@@ -111,6 +111,7 @@ final class SessionController extends ChangeNotifier {
     String? preferredModeId,
     this.onPermissionRequested,
     this.onLiveCapabilities,
+    this.onMetadataChanged,
     this.database,
     this.planMcpServer,
     this.browserMcpServer,
@@ -143,7 +144,12 @@ final class SessionController extends ChangeNotifier {
          participatingAgentIds: [profile.id],
          bypassPermissions:
              preferredModeId == SessionSnapshot.bypassPermissionsModeId,
-         configOptions: cachedCapabilities?.configOptions ?? const [],
+         configOptions: _projectInitialConfigOptions(
+           cachedCapabilities,
+           preferredModelId: _preferredModelId,
+           preferredThoughtLevel: _preferredThoughtLevel,
+           preferredModeId: preferredModeId,
+         ),
          availableCommands: cachedCapabilities?.commands ?? const [],
          activeTierLabel: cachedCapabilities?.tierLabel,
          createdAt: (clock ?? DateTime.now)(),
@@ -164,6 +170,7 @@ final class SessionController extends ChangeNotifier {
     this.autoCancelPermissions = false,
     this.onPermissionRequested,
     this.onLiveCapabilities,
+    this.onMetadataChanged,
     this.database,
     this.planMcpServer,
     this.browserMcpServer,
@@ -220,6 +227,7 @@ final class SessionController extends ChangeNotifier {
        autoCancelPermissions = false,
        onPermissionRequested = null,
        onLiveCapabilities = null,
+       onMetadataChanged = null,
        database = null,
        planMcpServer = null,
        browserMcpServer = null,
@@ -256,6 +264,7 @@ final class SessionController extends ChangeNotifier {
   final bool autoCancelPermissions;
   final ValueChanged<PermissionRequest>? onPermissionRequested;
   final LiveCapabilitiesCallback? onLiveCapabilities;
+  final VoidCallback? onMetadataChanged;
   final PolyglotDatabase? database;
   final PolyglotPlanMcpServer? planMcpServer;
   final PolyglotBrowserMcpServer? browserMcpServer;
@@ -2049,6 +2058,51 @@ final class SessionController extends ChangeNotifier {
       }
     }
     _updateState(nextState);
+    onMetadataChanged?.call();
+  }
+
+  static List<ConfigOption> _projectInitialConfigOptions(
+    AgentCapabilityProfile? cachedCapabilities, {
+    String? preferredModelId,
+    String? preferredThoughtLevel,
+    String? preferredModeId,
+  }) {
+    if (cachedCapabilities == null || cachedCapabilities.configOptions.isEmpty) {
+      return const <ConfigOption>[];
+    }
+    var opts = cachedCapabilities.configOptionsForModel(preferredModelId);
+    final hasThoughtPref =
+        preferredThoughtLevel != null && preferredThoughtLevel.isNotEmpty;
+    final hasModePref =
+        preferredModeId != null &&
+        preferredModeId.isNotEmpty &&
+        preferredModeId != SessionSnapshot.bypassPermissionsModeId;
+    if (!hasThoughtPref && !hasModePref) {
+      return opts;
+    }
+    final thoughtOpt = AgentAdapter.findOptionForSlot(
+      opts,
+      AgentConfigSlot.thoughtLevel,
+    );
+    final modeOpt = AgentAdapter.findOptionForSlot(opts, AgentConfigSlot.mode);
+    opts = opts
+        .map((opt) {
+          if (hasThoughtPref &&
+              thoughtOpt != null &&
+              opt.id == thoughtOpt.id &&
+              opt.options.any((c) => c.value == preferredThoughtLevel)) {
+            return opt.copyWith(currentValue: preferredThoughtLevel);
+          }
+          if (hasModePref &&
+              modeOpt != null &&
+              opt.id == modeOpt.id &&
+              opt.options.any((c) => c.value == preferredModeId)) {
+            return opt.copyWith(currentValue: preferredModeId);
+          }
+          return opt;
+        })
+        .toList(growable: false);
+    return List<ConfigOption>.unmodifiable(opts);
   }
 
   /// Switches the active model, queuing the RPC automatically if called mid-turn.
@@ -2192,6 +2246,7 @@ final class SessionController extends ChangeNotifier {
     if (modeId == SessionSnapshot.bypassPermissionsModeId) {
       if (!_state.bypassPermissions) {
         _updateState(_state.copyWith(bypassPermissions: true));
+        onMetadataChanged?.call();
       }
       final pending = _state.pendingPermission;
       if (pending != null) {
@@ -2212,6 +2267,7 @@ final class SessionController extends ChangeNotifier {
 
     if (_state.bypassPermissions) {
       _updateState(_state.copyWith(bypassPermissions: false));
+      onMetadataChanged?.call();
     }
 
     final pending = _state.pendingPermission;
@@ -2253,6 +2309,7 @@ final class SessionController extends ChangeNotifier {
   void setPinned(bool pinned) {
     if (_state.pinned == pinned || _disposed) return;
     _updateState(_state.copyWith(pinned: pinned), persist: false);
+    onMetadataChanged?.call();
     database?.setSessionPinned(_state.id, pinned);
     if (isRustEngineBacked && _rustSessionRegistered) {
       unawaited(
@@ -2274,6 +2331,7 @@ final class SessionController extends ChangeNotifier {
       ),
       persist: false,
     );
+    onMetadataChanged?.call();
     database?.setSessionTitle(
       _state.id,
       trimmed,
@@ -2586,8 +2644,29 @@ final class SessionManager extends ChangeNotifier {
   Timer? _idleReapTimer;
 
   final List<SessionController> _sessions = <SessionController>[];
+  final List<VoidCallback> _metadataListeners = <VoidCallback>[];
   String? _activeSessionId;
   int _sessionCounter = 0;
+
+  /// Registers a callback invoked strictly on discrete session metadata changes
+  /// (model/effort/mode/pin/title) without firing on streaming text deltas.
+  void addMetadataListener(VoidCallback listener) {
+    if (!_metadataListeners.contains(listener)) {
+      _metadataListeners.add(listener);
+    }
+  }
+
+  /// Unregisters a previously added metadata listener.
+  void removeMetadataListener(VoidCallback listener) {
+    _metadataListeners.remove(listener);
+  }
+
+  void _notifyMetadataListeners() {
+    if (_metadataListeners.isEmpty) return;
+    for (final listener in List<VoidCallback>.of(_metadataListeners)) {
+      listener();
+    }
+  }
 
   /// All open and cold-restored sessions (pinned first, newest first).
   List<SessionController> get sessions =>
@@ -2640,6 +2719,7 @@ final class SessionManager extends ChangeNotifier {
         executableOverride: executableOverrideFor?.call(profile.id),
         onPermissionRequested: onPermissionRequested,
         onLiveCapabilities: agentRegistry?.recordLiveCapabilities,
+        onMetadataChanged: _notifyMetadataListeners,
         database: db,
         planMcpServer: planMcpServer,
         browserMcpServer: browserMcpServer,
@@ -2695,6 +2775,7 @@ final class SessionManager extends ChangeNotifier {
       cachedCapabilities: cachedCaps,
       onPermissionRequested: onPermissionRequested,
       onLiveCapabilities: agentRegistry?.recordLiveCapabilities,
+      onMetadataChanged: _notifyMetadataListeners,
       database: database,
       planMcpServer: planMcpServer,
       browserMcpServer: browserMcpServer,

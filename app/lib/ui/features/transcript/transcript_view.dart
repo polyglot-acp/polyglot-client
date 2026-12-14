@@ -13,6 +13,7 @@ import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../infra/desktop_window.dart';
 import '../../../infra/file_preview_loader.dart';
+import '../../../infra/hub_protocol.dart';
 import '../../../infra/process_runner.dart';
 import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
@@ -84,6 +85,7 @@ final class TranscriptView extends StatefulWidget {
     this.attachmentInbox,
     this.shellAssistant,
     this.remoteShellTargetLabel,
+    this.remoteAgents,
     this.remoteSkills,
     this.remoteCommands,
     this.remoteFileLoader,
@@ -130,6 +132,7 @@ final class TranscriptView extends StatefulWidget {
   final ComposerAttachmentInbox? attachmentInbox;
   final ShellAssistantProvider? shellAssistant;
   final String? remoteShellTargetLabel;
+  final List<HubRemoteAgent>? remoteAgents;
   final List<PolyglotSkill>? remoteSkills;
   final List<AvailableCommand>? remoteCommands;
   final RemoteAssetPreviewLoader? remoteFileLoader;
@@ -946,6 +949,8 @@ final class _TranscriptViewState extends State<TranscriptView> {
                         agentName: widget.controller.profile.name,
                         providerKind: widget.controller.profile.providerKind,
                         agentRegistry: widget.agentRegistry,
+                        remoteAgents:
+                            widget.remoteAgents ?? const <HubRemoteAgent>[],
                         isAgentReady: state.isConnected || state.error == null,
                         isBusy: state.isBusy,
                         workspacePath: state.workspacePath,

@@ -57,6 +57,10 @@ final class RemoteShellCoordinator extends ChangeNotifier {
   ({String nodeId, String sessionId})? _activeSession;
   String? _draftNodeId;
   String? _draftWorkspacePath;
+  String? _draftAgentId;
+  String? _draftModelId;
+  String? _draftThoughtLevel;
+  String? _draftModeId;
   bool _disposed = false;
 
   HubRelayService? get relayService => _relay;
@@ -66,6 +70,32 @@ final class RemoteShellCoordinator extends ChangeNotifier {
   ({String nodeId, String sessionId})? get activeSession => _activeSession;
   String? get draftNodeId => _draftNodeId;
   String? get draftWorkspacePath => _draftWorkspacePath;
+  String? get draftAgentId => _draftAgentId;
+  String? get draftModelId => _draftModelId;
+  String? get draftThoughtLevel => _draftThoughtLevel;
+  String? get draftModeId => _draftModeId;
+
+  HubNodeInfo? get draftNode {
+    final id = _draftNodeId;
+    if (id == null || id.isEmpty || !isConnected) return null;
+    return _relay!.nodeById(id);
+  }
+
+  /// Resolves the active remote [HubRemoteAgent] for the currently targeted Hero
+  /// draft node, preferring [_draftAgentId] when installed on that node.
+  HubRemoteAgent? get effectiveDraftAgent {
+    final node = draftNode;
+    if (node == null || node.agents.isEmpty) return null;
+    if (_draftAgentId != null && _draftAgentId!.isNotEmpty) {
+      for (final a in node.agents) {
+        if (a.id == _draftAgentId && a.installed) return a;
+      }
+    }
+    for (final a in node.agents) {
+      if (a.installed) return a;
+    }
+    return node.agents.first;
+  }
 
   List<HubNodeInfo> get remoteNodes =>
       isConnected ? _relay!.remoteNodes : const <HubNodeInfo>[];
@@ -369,24 +399,72 @@ final class RemoteShellCoordinator extends ChangeNotifier {
     required String agentId,
   }) {
     if (nodeId == null) {
-      if (_draftNodeId == null && _draftWorkspacePath == null) return;
+      if (_draftNodeId == null &&
+          _draftWorkspacePath == null &&
+          _draftAgentId == null &&
+          _draftModelId == null &&
+          _draftThoughtLevel == null &&
+          _draftModeId == null) {
+        return;
+      }
       _draftNodeId = null;
       _draftWorkspacePath = null;
+      _draftAgentId = null;
+      _draftModelId = null;
+      _draftThoughtLevel = null;
+      _draftModeId = null;
       _notifyIfAlive();
       return;
     }
-    if (_draftNodeId != nodeId && workspacePath == null) {
-      _draftWorkspacePath = null;
+    final nodeChanged = _draftNodeId != nodeId;
+    if (nodeChanged) {
+      if (workspacePath == null) {
+        _draftWorkspacePath = null;
+      }
+      _draftAgentId = null;
+      _draftModelId = null;
+      _draftThoughtLevel = null;
+      _draftModeId = null;
     }
     _draftNodeId = nodeId;
     if (workspacePath != null) {
       _draftWorkspacePath = workspacePath.isEmpty ? null : workspacePath;
     }
+    final resolvedAgentId = effectiveDraftAgent?.id ?? agentId;
     _ensureSkillsLoaded(
       nodeId: nodeId,
       workspacePath: _draftWorkspacePath,
+      agentId: resolvedAgentId,
+    );
+    _notifyIfAlive();
+  }
+
+  void selectDraftAgentModel(String agentId, String? modelId) {
+    if (_draftNodeId == null) return;
+    final sameAgent = (effectiveDraftAgent?.id ?? _draftAgentId) == agentId;
+    _draftAgentId = agentId;
+    _draftModelId = (modelId != null && modelId.isNotEmpty) ? modelId : null;
+    if (!sameAgent) {
+      _draftThoughtLevel = null;
+      _draftModeId = null;
+    }
+    _ensureSkillsLoaded(
+      nodeId: _draftNodeId!,
+      workspacePath: _draftWorkspacePath,
       agentId: agentId,
     );
+    _notifyIfAlive();
+  }
+
+  void selectDraftThoughtLevel(String level) {
+    if (_draftNodeId == null) return;
+    _draftThoughtLevel = level;
+    _notifyIfAlive();
+  }
+
+  void selectDraftMode(String modeId) {
+    if (_draftNodeId == null) return;
+    _draftModeId = modeId;
     _notifyIfAlive();
   }
 
@@ -396,7 +474,7 @@ final class RemoteShellCoordinator extends ChangeNotifier {
     _ensureSkillsLoaded(
       nodeId: nodeId,
       workspacePath: _draftWorkspacePath,
-      agentId: agentId,
+      agentId: effectiveDraftAgent?.id ?? agentId,
     );
   }
 
@@ -464,6 +542,10 @@ final class RemoteShellCoordinator extends ChangeNotifier {
       return false;
     }
     final remoteWs = _draftWorkspacePath;
+    final effectiveAgentId = effectiveDraftAgent?.id ?? _draftAgentId ?? agentId;
+    final effectiveModelId = _draftModelId;
+    final effectiveThought = _draftThoughtLevel;
+    final effectiveMode = _draftModeId;
     final wirePrompt = AgentAdapter.formatRemoteContextAttachments(
       text.trim(),
       attachments,
@@ -474,11 +556,18 @@ final class RemoteShellCoordinator extends ChangeNotifier {
     final created = await relay.createRemoteSession(
       nodeId: targetNodeId,
       workspacePath: remoteWs != null && remoteWs.isNotEmpty ? remoteWs : null,
-      agentId: agentId,
+      agentId: effectiveAgentId,
+      modelId: effectiveModelId,
+      thoughtLevel: effectiveThought,
+      modeId: effectiveMode,
     );
     if (_disposed) return true;
     _draftNodeId = null;
     _draftWorkspacePath = null;
+    _draftAgentId = null;
+    _draftModelId = null;
+    _draftThoughtLevel = null;
+    _draftModeId = null;
     selectSession(targetNodeId, created.id);
     if (wirePrompt.isNotEmpty) {
       relay.sendRemotePrompt(
@@ -502,14 +591,22 @@ final class RemoteShellCoordinator extends ChangeNotifier {
     final relay = _relay;
     if (relay == null || !relay.isConnected) return true;
     final remoteWs = _draftWorkspacePath;
+    final effectiveAgentId = effectiveDraftAgent?.id ?? _draftAgentId ?? agentId;
     final created = await relay.createRemoteSession(
       nodeId: targetNodeId,
       workspacePath: remoteWs != null && remoteWs.isNotEmpty ? remoteWs : null,
-      agentId: agentId,
+      agentId: effectiveAgentId,
+      modelId: _draftModelId,
+      thoughtLevel: _draftThoughtLevel,
+      modeId: _draftModeId,
     );
     if (_disposed) return true;
     _draftNodeId = null;
     _draftWorkspacePath = null;
+    _draftAgentId = null;
+    _draftModelId = null;
+    _draftThoughtLevel = null;
+    _draftModeId = null;
     selectSession(targetNodeId, created.id);
     await relay.runRemoteShellCommand(
       nodeId: targetNodeId,

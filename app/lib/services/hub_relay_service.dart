@@ -603,6 +603,9 @@ final class HubRelayService extends ChangeNotifier {
     String? workspacePath,
     String? agentId,
     String? title,
+    String? modelId,
+    String? thoughtLevel,
+    String? modeId,
     bool select = false,
   }) async {
     final env = HubEnvelope(
@@ -615,6 +618,10 @@ final class HubRelayService extends ChangeNotifier {
           'workspacePath': workspacePath,
         if (agentId != null && agentId.isNotEmpty) 'agentId': agentId,
         if (title != null && title.isNotEmpty) 'title': title,
+        if (modelId != null && modelId.isNotEmpty) 'modelId': modelId,
+        if (thoughtLevel != null && thoughtLevel.isNotEmpty)
+          'thoughtLevel': thoughtLevel,
+        if (modeId != null && modeId.isNotEmpty) 'modeId': modeId,
         'select': select,
       },
     );
@@ -1460,6 +1467,19 @@ final class HubRelayService extends ChangeNotifier {
               .toList(growable: false)
         : null;
 
+    final rawAgents = env.payload['agents'];
+    final agents = rawAgents is List
+        ? rawAgents
+              .whereType<Map<Object?, Object?>>()
+              .map(
+                (m) => HubRemoteAgent.fromJson(
+                  m.map((k, v) => MapEntry(k.toString(), v)),
+                ),
+              )
+              .where((a) => a.id.isNotEmpty)
+              .toList(growable: false)
+        : null;
+
     var found = false;
     final next = <HubNodeInfo>[];
     for (final node in _nodes) {
@@ -1477,6 +1497,7 @@ final class HubRelayService extends ChangeNotifier {
             .length;
         next.add(
           node.copyWith(
+            agents: agents ?? node.agents,
             projects: projects ?? node.projects,
             sessions: nextSessions,
             activeSessionCount: nextSessions.length,
@@ -1494,6 +1515,7 @@ final class HubRelayService extends ChangeNotifier {
           nodeId: nodeId,
           name: nodeId,
           kind: 'desktop',
+          agents: agents ?? const <HubRemoteAgent>[],
           projects: projects ?? const <HubRemoteProject>[],
           sessions: sessions ?? const <HubRemoteSession>[],
           activeSessionCount: sessions?.length ?? 0,

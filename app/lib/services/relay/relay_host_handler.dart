@@ -46,7 +46,7 @@ final class RelayHostHandler {
     this.acpdEngineBridge,
   }) {
     workspaceService.addListener(_onLocalInventorySourceChanged);
-    agentRegistry.addListener(_onLocalInventorySourceChanged);
+    agentRegistry.addListener(_onAgentsChanged);
     if (acpdEngineBridge != null && acpdEngineBridge!.isAvailable) {
       _rustEventSub = acpdEngineBridge!.rawEvents.listen(_handleRustEngineEvent);
     }
@@ -74,6 +74,7 @@ final class RelayHostHandler {
   final void Function(HubEnvelope envelope) sendEnvelope;
 
   bool _sessionManagerAttached = false;
+  bool _agentsDirty = false;
   bool _disposed = false;
   Timer? _inventoryDebounce;
   final Set<String> _rustRelayedSessions = <String>{};
@@ -190,7 +191,9 @@ final class RelayHostHandler {
 
   void attachSessionManager() {
     if (_sessionManagerAttached || _disposed) return;
-    getSessionManager().addListener(_onLocalInventorySourceChanged);
+    final mgr = getSessionManager();
+    mgr.addListener(_onLocalInventorySourceChanged);
+    mgr.addMetadataListener(_onLocalInventorySourceChanged);
     _sessionManagerAttached = true;
   }
 
@@ -228,14 +231,17 @@ final class RelayHostHandler {
           opName == 'status_update' ||
           opName == 'config_options_replace' ||
           opName == 'affinities_replace' ||
-          opName == 'queue_replace') {
+          opName == 'queue_replace' ||
+          opName == 'entry_finalize') {
         return true;
       }
       if (opName == 'entry_append') {
         final entry = raw['entry'];
         if (entry is Map) {
           final entryType = entry['type'] as String?;
-          if (entryType == 'user_prompt' || entryType == 'provider_handoff') {
+          if (entryType == 'user_prompt' ||
+              entryType == 'provider_handoff' ||
+              entryType == 'local_shell') {
             return true;
           }
         }
@@ -257,6 +263,7 @@ final class RelayHostHandler {
     final cappedSessions = _serializeLocalSessions(
       maxCount: defaultInventorySessionLimit,
     );
+    _agentsDirty = false;
 
     sendEnvelope(
       HubEnvelope(
@@ -314,6 +321,11 @@ final class RelayHostHandler {
     }
   }
 
+  void _onAgentsChanged() {
+    _agentsDirty = true;
+    _onLocalInventorySourceChanged();
+  }
+
   void _onLocalInventorySourceChanged() {
     if (_disposed || !isConnected() || !isRegisteredAsNode()) return;
     _inventoryDebounce?.cancel();
@@ -323,7 +335,7 @@ final class RelayHostHandler {
     });
   }
 
-  void sendNodeInventory() {
+  void sendNodeInventory({bool includeAgents = false}) {
     if (!isConnected() || !isRegisteredAsNode()) return;
     final localNodeId = getLocalNodeId();
     final mgr = getSessionManager();
@@ -331,6 +343,10 @@ final class RelayHostHandler {
     final cappedSessions = _serializeLocalSessions(
       maxCount: defaultInventorySessionLimit,
     );
+    final emitAgents = includeAgents || _agentsDirty;
+    if (emitAgents) {
+      _agentsDirty = false;
+    }
     sendEnvelope(
       HubEnvelope(
         type: HubMessageType.nodeInventory,
@@ -346,7 +362,7 @@ final class RelayHostHandler {
           'sessions': cappedSessions,
           'totalSessionCount': totalSessions,
           'hasMoreSessions': cappedSessions.length < totalSessions,
-          'agents': _serializeLocalAgents(),
+          if (emitAgents) 'agents': _serializeLocalAgents(),
         },
       ),
     );
@@ -363,6 +379,9 @@ final class RelayHostHandler {
       final workspacePath = (env.payload['workspacePath'] as String?)?.trim();
       final agentId = (env.payload['agentId'] as String?)?.trim();
       final title = (env.payload['title'] as String?)?.trim();
+      final modelId = (env.payload['modelId'] as String?)?.trim();
+      final thoughtLevel = (env.payload['thoughtLevel'] as String?)?.trim();
+      final modeId = (env.payload['modeId'] as String?)?.trim();
       final select = env.payload['select'] == true;
 
       SessionController? createdController;
@@ -376,6 +395,11 @@ final class RelayHostHandler {
               : null,
           agentId: (agentId != null && agentId.isNotEmpty) ? agentId : null,
           title: (title != null && title.isNotEmpty) ? title : null,
+          modelId: (modelId != null && modelId.isNotEmpty) ? modelId : null,
+          thoughtLevel: (thoughtLevel != null && thoughtLevel.isNotEmpty)
+              ? thoughtLevel
+              : null,
+          modeId: (modeId != null && modeId.isNotEmpty) ? modeId : null,
           select: select,
         );
         if (resp.statusCode >= 400) {
@@ -401,6 +425,18 @@ final class RelayHostHandler {
         createdController = getSessionManager().createSession(
           profile: profile,
           workspacePath: workspacePath ?? '',
+          preferredModelId: (modelId != null && modelId.isNotEmpty)
+              ? modelId
+              : settingsService.settings.preferredModelForAgent(profile.id),
+          preferredThoughtLevel:
+              (thoughtLevel != null && thoughtLevel.isNotEmpty)
+              ? thoughtLevel
+              : settingsService.settings.preferredThoughtLevelForAgent(
+                  profile.id,
+                ),
+          preferredModeId: (modeId != null && modeId.isNotEmpty)
+              ? modeId
+              : settingsService.settings.preferredModeForAgent(profile.id),
           initialTitle: (title != null && title.isNotEmpty) ? title : null,
           select: select,
         );
@@ -1499,6 +1535,18 @@ final class RelayHostHandler {
     return agentRegistry.adapters
         .map((adapter) {
           final detection = agentRegistry.detectionFor(adapter.profile.id);
+          final cached = agentRegistry.capabilitiesFor(adapter.profile.id);
+          final tierLabel = agentRegistry.tierLabelFor(adapter.profile.id);
+          final configOptions = cached?.configOptions ?? const <ConfigOption>[];
+          final commands = cached?.commands ?? const <AvailableCommand>[];
+          final thoughtByModel =
+              cached?.thoughtLevelByModel ?? const <String, ConfigOption?>{};
+          final modelConfigOptions = <String, List<Map<String, Object?>>>{
+            for (final entry in thoughtByModel.entries)
+              entry.key: entry.value != null
+                  ? <Map<String, Object?>>[entry.value!.toJson()]
+                  : const <Map<String, Object?>>[],
+          };
           return <String, Object?>{
             'id': adapter.profile.id,
             'name': adapter.profile.name,
@@ -1507,6 +1555,18 @@ final class RelayHostHandler {
             'installed': detection?.installed ?? false,
             if (detection?.version != null) 'version': detection!.version,
             'authStatus': detection?.authStatus.name ?? 'unknown',
+            if (tierLabel != null && tierLabel.isNotEmpty)
+              'tierLabel': tierLabel,
+            if (configOptions.isNotEmpty)
+              'configOptions': [
+                for (final opt in configOptions) opt.toJson(),
+              ],
+            if (commands.isNotEmpty)
+              'availableCommands': [
+                for (final cmd in commands) cmd.toJson(),
+              ],
+            if (modelConfigOptions.isNotEmpty)
+              'modelConfigOptions': modelConfigOptions,
           };
         })
         .toList(growable: false);
@@ -1539,9 +1599,11 @@ final class RelayHostHandler {
     _rustEventSub = null;
     clearTrackers();
     workspaceService.removeListener(_onLocalInventorySourceChanged);
-    agentRegistry.removeListener(_onLocalInventorySourceChanged);
+    agentRegistry.removeListener(_onAgentsChanged);
     if (_sessionManagerAttached) {
-      getSessionManager().removeListener(_onLocalInventorySourceChanged);
+      final mgr = getSessionManager();
+      mgr.removeListener(_onLocalInventorySourceChanged);
+      mgr.removeMetadataListener(_onLocalInventorySourceChanged);
     }
   }
 }

@@ -88,6 +88,9 @@ abstract interface class PolyglotLocalApiDelegate {
     String? workspacePath,
     String? agentId,
     String? title,
+    String? modelId,
+    String? thoughtLevel,
+    String? modeId,
     bool select = true,
     bool createFolderIfMissing = false,
   });
@@ -720,6 +723,11 @@ final class PolyglotLocalApiServer {
             workspacePath: rawWs is String ? rawWs : null,
             agentId: body['agentId'] is String ? body['agentId']! as String : null,
             title: body['title'] is String ? body['title']! as String : null,
+            modelId: body['modelId'] is String ? body['modelId']! as String : null,
+            thoughtLevel: body['thoughtLevel'] is String
+                ? body['thoughtLevel']! as String
+                : null,
+            modeId: body['modeId'] is String ? body['modeId']! as String : null,
             select: body['select'] is bool ? body['select']! as bool : true,
             createFolderIfMissing: body['createFolderIfMissing'] == true,
           );

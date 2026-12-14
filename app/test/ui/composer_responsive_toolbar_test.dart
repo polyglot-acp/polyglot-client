@@ -4,6 +4,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot/agents/agent_profile.dart';
+import 'package:polyglot/infra/hub_protocol.dart';
 import 'package:polyglot/l10n/l10n.dart';
 import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/ui/design/atmosphere_backdrop.dart';
@@ -265,6 +266,123 @@ void main() {
         SystemMouseCursors.click,
         reason: 'Toolbar chips should still show click cursor',
       );
+    },
+  );
+
+  testWidgets(
+    'ComposerBar model menu renders remote node agents and models when remoteAgents is supplied',
+    (tester) async {
+      final controller = TextEditingController();
+      final focusNode = FocusNode();
+      addTearDown(() {
+        controller.dispose();
+        focusNode.dispose();
+      });
+
+      (String, String?)? picked;
+      const remoteAgents = <HubRemoteAgent>[
+        HubRemoteAgent(
+          id: 'agy',
+          name: 'Antigravity',
+          providerKind: 'antigravity',
+          installed: true,
+          tierLabel: 'Google AI Ultra',
+          configOptions: [
+            HubRemoteConfigOption(
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              currentValue: 'remote-neon-1',
+              options: [
+                HubRemoteConfigChoice(
+                  value: 'remote-neon-1',
+                  name: 'Remote Neon 1',
+                ),
+                HubRemoteConfigChoice(
+                  value: 'remote-pro-2',
+                  name: 'Remote Pro 2',
+                ),
+              ],
+            ),
+          ],
+        ),
+        HubRemoteAgent(
+          id: 'codex',
+          name: 'Codex',
+          providerKind: 'codex',
+          installed: true,
+          configOptions: [
+            HubRemoteConfigOption(
+              id: 'model',
+              name: 'Model',
+              category: 'model',
+              currentValue: 'gpt-5.3-codex',
+              options: [
+                HubRemoteConfigChoice(
+                  value: 'gpt-5.3-codex',
+                  name: 'GPT-5.3 Codex',
+                ),
+              ],
+            ),
+          ],
+        ),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildPolyglotTheme(
+            brightness: Brightness.dark,
+            accentId: 'supernova',
+          ),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: PolyglotWindowScope(
+              isWindowFocused: true,
+              glowEnabled: false,
+              fileIconThemeId: 'catppuccin',
+              accentId: 'supernova',
+              child: Center(
+                child: SizedBox(
+                  width: 680,
+                  child: ComposerBar(
+                    controller: controller,
+                    focusNode: focusNode,
+                    heroMode: true,
+                    agentId: 'agy',
+                    agentName: 'Antigravity',
+                    providerKind: AgentProviderKind.antigravity,
+                    remoteAgents: remoteAgents,
+                    modelLabel: 'Remote Neon 1',
+                    isAgentReady: true,
+                    isBusy: false,
+                    workspacePath: '/remote/repo',
+                    recentWorkspaces: const [],
+                    onSwitchProviderModel: (agentId, modelId) {
+                      picked = (agentId, modelId);
+                    },
+                    onSubmit: (_, _) {},
+                    onStop: () {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Remote Neon 1'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Google AI Ultra'), findsOneWidget);
+      expect(find.text('Remote Pro 2'), findsOneWidget);
+      expect(find.text('GPT-5.3 Codex'), findsOneWidget);
+
+      await tester.tap(find.text('GPT-5.3 Codex'));
+      await tester.pumpAndSettle();
+
+      expect(picked, equals(('codex', 'gpt-5.3-codex')));
     },
   );
 }

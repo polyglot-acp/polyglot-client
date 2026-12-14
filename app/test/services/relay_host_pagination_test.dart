@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_registry.dart';
@@ -271,6 +272,188 @@ void main() {
         expect((ack.payload['sessions'] as List<Object?>).length, 12);
         expect(ack.payload['hasMore'], isFalse);
         expect(ack.payload['nextOffset'], 62);
+      },
+    );
+
+    test(
+      'advertises agent capabilities on register, omits unchanged agents on routine inventory, and re-emits when dirty',
+      () async {
+        const modelOpt = ConfigOption(
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          currentValue: 'gemini-3-pro',
+          options: [
+            ConfigOptionChoice(value: 'gemini-3-pro', name: 'Gemini 3 Pro'),
+            ConfigOptionChoice(
+              value: 'gemini-3-flash',
+              name: 'Gemini 3 Flash',
+            ),
+          ],
+        );
+        const thoughtOpt = ConfigOption(
+          id: 'thought_level',
+          name: 'Thinking',
+          category: 'thought_level',
+          type: 'select',
+          currentValue: 'high',
+          options: [
+            ConfigOptionChoice(value: 'low', name: 'Low'),
+            ConfigOptionChoice(value: 'high', name: 'High'),
+          ],
+        );
+        const modeOpt = ConfigOption(
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          currentValue: 'default',
+          options: [
+            ConfigOptionChoice(value: 'default', name: 'Default'),
+            ConfigOptionChoice(value: 'auto', name: 'Auto'),
+          ],
+        );
+
+        registry.recordLiveCapabilities(
+          agentId: 'agy',
+          configOptions: const [modelOpt, thoughtOpt, modeOpt],
+          thoughtLevelByModel: const {
+            'gemini-3-pro': thoughtOpt,
+            'gemini-3-flash': null,
+          },
+          commands: const [
+            AvailableCommand(name: 'review', description: 'Code review'),
+          ],
+        );
+
+        sent.clear();
+        handler.sendNodeRegister();
+        expect(sent, hasLength(1));
+        final regPayload = sent.single.payload;
+        final agents = (regPayload['agents'] as List<Object?>)
+            .cast<Map<String, Object?>>();
+        final agy = agents.firstWhere((a) => a['id'] == 'agy');
+        final parsed = HubRemoteAgent.fromJson(agy);
+        expect(parsed.configOptions.map((c) => c.id), contains('model'));
+        expect(parsed.modelConfigOptions.containsKey('gemini-3-pro'), isTrue);
+        expect(parsed.modelConfigOptions['gemini-3-pro'], hasLength(1));
+        expect(
+          parsed.modelConfigOptions.containsKey('gemini-3-flash'),
+          isTrue,
+        );
+        expect(parsed.modelConfigOptions['gemini-3-flash'], isEmpty);
+        expect(parsed.availableCommands.map((c) => c.name), contains('review'));
+
+        // Attach host listeners; initial routine inventory should omit agents.
+        handler.attachSessionManager();
+        sent.clear();
+        handler.sendNodeInventory();
+        expect(sent, hasLength(1));
+        expect(sent.single.payload.containsKey('agents'), isFalse);
+
+        // Mutating AgentRegistry flips _agentsDirty and emits agents once.
+        sent.clear();
+        registry.recordLiveCapabilities(
+          agentId: 'agy',
+          configOptions: const [modelOpt, thoughtOpt, modeOpt],
+          commands: const [
+            AvailableCommand(name: 'review', description: 'Code review'),
+            AvailableCommand(name: 'plan', description: 'Create a plan'),
+          ],
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 220));
+        expect(sent, isNotEmpty);
+        expect(sent.last.type, HubMessageType.nodeInventory);
+        expect(sent.last.payload.containsKey('agents'), isTrue);
+
+        // Subsequent routine inventory omits agents again (O(1) dirty reset).
+        sent.clear();
+        handler.sendNodeInventory();
+        expect(sent, hasLength(1));
+        expect(sent.single.payload.containsKey('agents'), isFalse);
+      },
+    );
+
+    test(
+      'applies modelId, thoughtLevel, and modeId on session.create and triggers inventory on discrete metadata changes',
+      () async {
+        const modelOpt = ConfigOption(
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          currentValue: 'gemini-3-pro',
+          options: [
+            ConfigOptionChoice(value: 'gemini-3-pro', name: 'Gemini 3 Pro'),
+            ConfigOptionChoice(value: 'claude-4-sonnet', name: 'Claude 4'),
+          ],
+        );
+        const thoughtOpt = ConfigOption(
+          id: 'thought_level',
+          name: 'Thinking',
+          category: 'thought_level',
+          type: 'select',
+          currentValue: 'medium',
+          options: [
+            ConfigOptionChoice(value: 'low', name: 'Low'),
+            ConfigOptionChoice(value: 'medium', name: 'Medium'),
+            ConfigOptionChoice(value: 'high', name: 'High'),
+          ],
+        );
+        const modeOpt = ConfigOption(
+          id: 'mode',
+          name: 'Mode',
+          category: 'mode',
+          type: 'select',
+          currentValue: 'default',
+          options: [
+            ConfigOptionChoice(value: 'default', name: 'Default'),
+            ConfigOptionChoice(value: 'auto', name: 'Auto'),
+          ],
+        );
+
+        registry.recordLiveCapabilities(
+          agentId: 'agy',
+          configOptions: const [modelOpt, thoughtOpt, modeOpt],
+        );
+
+        await handler.handleSessionCreate(
+          HubEnvelope(
+            id: 'create-1',
+            type: HubMessageType.sessionCreate,
+            payload: <String, Object?>{
+              'agentId': 'agy',
+              'workspacePath': tmpDir.path,
+              'modelId': 'claude-4-sonnet',
+              'thoughtLevel': 'high',
+              'modeId': SessionSnapshot.bypassPermissionsModeId,
+            },
+          ),
+        );
+
+        expect(sent, isNotEmpty);
+        final ack = sent.firstWhere((e) => e.type == HubMessageType.ack);
+        final sessionId =
+            (ack.payload['session']! as Map<Object?, Object?>)['id']! as String;
+        final created = sessionManager.sessionById(sessionId)!;
+        expect(created.state.currentModelId, 'claude-4-sonnet');
+        expect(created.state.thoughtLevelConfigOption?.currentValue, 'high');
+        expect(
+          created.state.currentModeId,
+          SessionSnapshot.bypassPermissionsModeId,
+        );
+        expect(created.state.bypassPermissions, isTrue);
+
+        // Discrete metadata updates (pin / rename) push debounced inventory.
+        handler.attachSessionManager();
+        sent.clear();
+        created.setPinned(true);
+        await Future<void>.delayed(const Duration(milliseconds: 220));
+        expect(
+          sent.any((e) => e.type == HubMessageType.nodeInventory),
+          isTrue,
+        );
       },
     );
   });

@@ -417,6 +417,9 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     String? workspacePath,
     String? agentId,
     String? title,
+    String? modelId,
+    String? thoughtLevel,
+    String? modeId,
     bool select = true,
     bool createFolderIfMissing = false,
   }) async {
@@ -462,13 +465,22 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     }
 
     final settings = settingsService.settings;
+    final cleanModelId = modelId?.trim();
+    final cleanThought = thoughtLevel?.trim();
+    final cleanModeId = modeId?.trim();
     final controller = _sessions.createSession(
       profile: profile,
       workspacePath: effectiveWorkspace,
       executableOverride: settings.executableOverrideFor(profile.id),
-      preferredModelId: settings.preferredModelForAgent(profile.id),
-      preferredThoughtLevel: settings.preferredThoughtLevelForAgent(profile.id),
-      preferredModeId: settings.preferredModeForAgent(profile.id),
+      preferredModelId: (cleanModelId != null && cleanModelId.isNotEmpty)
+          ? cleanModelId
+          : settings.preferredModelForAgent(profile.id),
+      preferredThoughtLevel: (cleanThought != null && cleanThought.isNotEmpty)
+          ? cleanThought
+          : settings.preferredThoughtLevelForAgent(profile.id),
+      preferredModeId: (cleanModeId != null && cleanModeId.isNotEmpty)
+          ? cleanModeId
+          : settings.preferredModeForAgent(profile.id),
       initialTitle: (title != null && title.trim().isNotEmpty)
           ? title.trim()
           : null,

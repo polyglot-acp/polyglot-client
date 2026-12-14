@@ -124,6 +124,7 @@ final class ComposerBar extends StatefulWidget {
     this.remoteShellTargetLabel,
     this.inputHistory,
     this.remoteNodes = const <HubNodeInfo>[],
+    this.remoteAgents = const <HubRemoteAgent>[],
     this.selectedRemoteNodeId,
     this.onSelectRemoteTarget,
   });
@@ -164,6 +165,10 @@ final class ComposerBar extends StatefulWidget {
   /// Online remote peer nodes available for launching a new remote session
   /// directly from the hero composer without visiting Settings.
   final List<HubNodeInfo> remoteNodes;
+
+  /// When non-empty (remote Hero or remote session), the provider + model menu
+  /// lists the remote node's advertised agents instead of local [agentRegistry].
+  final List<HubRemoteAgent> remoteAgents;
 
   /// Currently selected remote node ID for hero session creation (`null` = local).
   final String? selectedRemoteNodeId;
@@ -2289,7 +2294,185 @@ final class _ComposerBarState extends State<ComposerBar> {
     final registry = widget.agentRegistry;
     final rows = <Widget>[];
 
-    if (registry != null && widget.onSwitchProviderModel != null) {
+    if (widget.remoteAgents.isNotEmpty && widget.onSwitchProviderModel != null) {
+      final agents = widget.isBusy
+          ? widget.remoteAgents
+                .where((a) => a.id == widget.agentId)
+                .toList(growable: false)
+          : widget.remoteAgents;
+      for (var i = 0; i < agents.length; i++) {
+        final agent = agents[i];
+        final isActiveProvider = agent.id == widget.agentId;
+        final kind = AgentProviderKind.fromWire(
+          agent.providerKind.isNotEmpty ? agent.providerKind : agent.id,
+        );
+        final available = agent.installed || isActiveProvider;
+
+        final List<(String id, String name, String? desc, bool selected)>
+        models;
+        if (isActiveProvider && _availableModelChoices().isNotEmpty) {
+          models = _availableModelChoices();
+        } else {
+          HubRemoteConfigOption? modelOpt;
+          for (final opt in agent.configOptions) {
+            final cat = opt.category?.toLowerCase().trim() ?? '';
+            final oid = opt.id.toLowerCase().trim();
+            if (cat == 'model' || oid == 'model') {
+              modelOpt = opt;
+              break;
+            }
+          }
+          models = modelOpt != null && modelOpt.options.isNotEmpty
+              ? [
+                  for (final c in modelOpt.options)
+                    (c.value, c.name, c.description, false),
+                ]
+              : [
+                  (
+                    '',
+                    agent.name,
+                    available
+                        ? (agent.version ?? l10n.composerDefaultModelDesc)
+                        : 'Not installed on remote node',
+                    isActiveProvider,
+                  ),
+                ];
+        }
+
+        if (i > 0) {
+          rows.add(
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 10),
+              child: Divider(
+                height: 1,
+                thickness: 1,
+                color: colors.borderSubtle.withValues(alpha: 0.4),
+              ),
+            ),
+          );
+        }
+
+        rows.add(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+            child: Row(
+              children: [
+                ProviderIcon(kind: kind, size: 12, branded: available),
+                const SizedBox(width: 6),
+                Text(
+                  agent.name.toUpperCase(),
+                  style: PolyglotTypography.mono(
+                    colors.textMuted,
+                    size: 10,
+                    weight: FontWeight.w500,
+                  ),
+                ),
+                if (!available) ...[
+                  const Spacer(),
+                  Text(
+                    'UNAVAILABLE',
+                    style: PolyglotTypography.mono(
+                      colors.textMuted.withValues(alpha: 0.7),
+                      size: 9.5,
+                    ),
+                  ),
+                ] else if (widget.isBusy) ...[
+                  const Spacer(),
+                  Text(
+                    l10n.composerNextPromptTag,
+                    style: PolyglotTypography.mono(
+                      colors.accentPrimary.withValues(alpha: 0.9),
+                      size: 9.5,
+                    ),
+                  ),
+                ] else if (agent.tierLabel != null &&
+                    agent.tierLabel!.isNotEmpty) ...[
+                  const Spacer(),
+                  Text(
+                    agent.tierLabel!,
+                    style: PolyglotTypography.mono(
+                      colors.statusOk.withValues(alpha: 0.85),
+                      size: 9.5,
+                    ),
+                  ),
+                ] else if (agent.version != null &&
+                    agent.version!.isNotEmpty) ...[
+                  const Spacer(),
+                  Text(
+                    agent.version!,
+                    style: PolyglotTypography.mono(
+                      colors.textMuted,
+                      size: 9.5,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+
+        for (final (id, name, desc, isCurrent) in models) {
+          rows.add(
+            Opacity(
+              opacity: available ? 1.0 : 0.45,
+              child: _AnchoredMenuItem(
+                selected: isActiveProvider && isCurrent,
+                onTap: available
+                    ? () => Navigator.of(context).pop<(String, String?)>((
+                        agent.id,
+                        id.isEmpty ? null : id,
+                      ))
+                    : null,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: PolyglotTypography.uiLabel(
+                              colors.textPrimary,
+                              size: 12.5,
+                              weight: (isActiveProvider && isCurrent)
+                                  ? FontWeight.w600
+                                  : FontWeight.w400,
+                            ),
+                          ),
+                          if (desc != null && desc.isNotEmpty)
+                            Text(
+                              desc,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: PolyglotTypography.monoBadge(
+                                colors.textMuted,
+                                size: 10,
+                                weight: FontWeight.w400,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (isActiveProvider && isCurrent)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 8),
+                        child: Icon(
+                          PolyglotIcons.check,
+                          size: 14,
+                          color: colors.accentPrimary,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+      }
+    } else if (registry != null && widget.onSwitchProviderModel != null) {
       // While a turn is running, keep switching within the active provider so
       // the new model takes effect cleanly on the next prompt without tearing
       // down the active child process.
@@ -2473,7 +2656,9 @@ final class _ComposerBarState extends State<ComposerBar> {
           ),
         );
       }
+    }
 
+    if (rows.isNotEmpty) {
       final picked = await _showAnchoredMenu<(String, String?)>(
         context: context,
         triggerBox: renderBox,
@@ -2488,8 +2673,10 @@ final class _ComposerBarState extends State<ComposerBar> {
         widget.onAddCustomAgent?.call();
         return;
       }
-      if (pickedAgentId == widget.agentId && pickedModelId != null) {
-        widget.onSelectModel?.call(pickedModelId);
+      if (pickedAgentId == widget.agentId &&
+          pickedModelId != null &&
+          widget.onSelectModel != null) {
+        widget.onSelectModel!.call(pickedModelId);
       } else {
         widget.onSwitchProviderModel?.call(pickedAgentId, pickedModelId);
       }
@@ -4068,6 +4255,8 @@ final class _ComposerBarState extends State<ComposerBar> {
     bool compact = false,
   }) {
     final canOpen =
+        (widget.remoteAgents.isNotEmpty &&
+            widget.onSwitchProviderModel != null) ||
         (widget.agentRegistry != null &&
             widget.onSwitchProviderModel != null) ||
         (widget.onSelectModel != null && _availableModelChoices().isNotEmpty);
@@ -4975,7 +5164,7 @@ final class _AnchoredMenuItem extends StatefulWidget {
   });
 
   final Widget child;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
   final bool selected;
 
   @override
@@ -4988,19 +5177,20 @@ final class _AnchoredMenuItemState extends State<_AnchoredMenuItem> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final enabled = widget.onTap != null;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
       child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
+        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        onEnter: enabled ? (_) => setState(() => _hovered = true) : null,
+        onExit: enabled ? (_) => setState(() => _hovered = false) : null,
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
             decoration: BoxDecoration(
-              color: _hovered
+              color: enabled && _hovered
                   ? colors.bgHover
                   : (widget.selected
                         ? colors.bgAccentSubtle.withValues(alpha: 0.65)

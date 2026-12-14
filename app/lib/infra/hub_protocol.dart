@@ -515,24 +515,50 @@ final class HubRemoteConfigOption {
     required this.name,
     required this.currentValue,
     this.category,
+    this.description,
     this.options = const <HubRemoteConfigChoice>[],
   });
 
-  factory HubRemoteConfigOption.fromJson(Map<String, Object?> json) =>
-      HubRemoteConfigOption(
-        id: _asString(json['id']),
-        name: _asString(json['name'], fallback: _asString(json['id'])),
-        currentValue: _asString(json['currentValue']),
-        category: _asNullableString(json['category']),
-        options: _asJsonMapList(json['options'])
-            .map(HubRemoteConfigChoice.fromJson)
-            .toList(growable: false),
-      );
+  factory HubRemoteConfigOption.fromJson(Map<String, Object?> json) {
+    final choices = <HubRemoteConfigChoice>[];
+    for (final raw in _asJsonMapList(json['options'])) {
+      if (raw['options'] is List) {
+        final groupName =
+            _asNullableString(raw['name']) ?? _asNullableString(raw['group']);
+        for (final nested in _asJsonMapList(raw['options'])) {
+          final parsed = HubRemoteConfigChoice.fromJson(nested);
+          if (parsed.value.isEmpty) continue;
+          choices.add(
+            HubRemoteConfigChoice(
+              value: parsed.value,
+              name: parsed.name,
+              description: parsed.description,
+              group: parsed.group ?? groupName,
+            ),
+          );
+        }
+      } else {
+        final parsed = HubRemoteConfigChoice.fromJson(raw);
+        if (parsed.value.isNotEmpty) {
+          choices.add(parsed);
+        }
+      }
+    }
+    return HubRemoteConfigOption(
+      id: _asString(json['id']),
+      name: _asString(json['name'], fallback: _asString(json['id'])),
+      currentValue: _asString(json['currentValue']),
+      category: _asNullableString(json['category']),
+      description: _asNullableString(json['description']),
+      options: List<HubRemoteConfigChoice>.unmodifiable(choices),
+    );
+  }
 
   final String id;
   final String name;
   final String currentValue;
   final String? category;
+  final String? description;
   final List<HubRemoteConfigChoice> options;
 
   String get currentLabel {
@@ -541,6 +567,70 @@ final class HubRemoteConfigOption {
     }
     return currentValue;
   }
+}
+
+/// Agent capability descriptor advertised by a peer Node in `node.register` /
+/// `node.inventory` and `GET /v1/nodes`.
+@immutable
+final class HubRemoteAgent {
+  const HubRemoteAgent({
+    required this.id,
+    required this.name,
+    this.providerKind = 'custom',
+    this.isBuiltIn = false,
+    this.installed = false,
+    this.version,
+    this.authStatus = 'unknown',
+    this.tierLabel,
+    this.configOptions = const <HubRemoteConfigOption>[],
+    this.modelConfigOptions = const <String, List<HubRemoteConfigOption>>{},
+    this.availableCommands = const <HubRemoteCommandSummary>[],
+  });
+
+  factory HubRemoteAgent.fromJson(Map<String, Object?> json) {
+    final rawByModel = json['modelConfigOptions'];
+    final byModel = <String, List<HubRemoteConfigOption>>{};
+    if (rawByModel is Map) {
+      for (final entry in rawByModel.entries) {
+        final key = entry.key.toString().trim();
+        if (key.isEmpty) continue;
+        byModel[key] = _asJsonMapList(entry.value)
+            .map(HubRemoteConfigOption.fromJson)
+            .toList(growable: false);
+      }
+    }
+    return HubRemoteAgent(
+      id: _asString(json['id']),
+      name: _asString(json['name'], fallback: _asString(json['id'])),
+      providerKind: _asString(json['providerKind'], fallback: 'custom'),
+      isBuiltIn: _asBool(json['isBuiltIn']),
+      installed: _asBool(json['installed']),
+      version: _asNullableString(json['version']),
+      authStatus: _asString(json['authStatus'], fallback: 'unknown'),
+      tierLabel: _asNullableString(json['tierLabel']),
+      configOptions: _asJsonMapList(json['configOptions'])
+          .map(HubRemoteConfigOption.fromJson)
+          .toList(growable: false),
+      modelConfigOptions: Map<String, List<HubRemoteConfigOption>>.unmodifiable(
+        byModel,
+      ),
+      availableCommands: _asJsonMapList(json['availableCommands'])
+          .map(HubRemoteCommandSummary.fromJson)
+          .toList(growable: false),
+    );
+  }
+
+  final String id;
+  final String name;
+  final String providerKind;
+  final bool isBuiltIn;
+  final bool installed;
+  final String? version;
+  final String authStatus;
+  final String? tierLabel;
+  final List<HubRemoteConfigOption> configOptions;
+  final Map<String, List<HubRemoteConfigOption>> modelConfigOptions;
+  final List<HubRemoteCommandSummary> availableCommands;
 }
 
 /// Online peer Node advertised by `GET /v1/nodes`, `node.presence`, or `node.inventory`.
@@ -561,6 +651,7 @@ final class HubNodeInfo {
     this.activeSessionCount = 0,
     this.runningSessionCount = 0,
     this.pendingApprovalCount = 0,
+    this.agents = const <HubRemoteAgent>[],
     this.projects = const <HubRemoteProject>[],
     this.sessions = const <HubRemoteSession>[],
   });
@@ -572,6 +663,10 @@ final class HubNodeInfo {
         .toList(growable: false);
     final projects = _asJsonMapList(json['projects'])
         .map(HubRemoteProject.fromJson)
+        .toList(growable: false);
+    final agents = _asJsonMapList(json['agents'])
+        .map(HubRemoteAgent.fromJson)
+        .where((a) => a.id.isNotEmpty)
         .toList(growable: false);
     return HubNodeInfo(
       nodeId: nodeId,
@@ -591,6 +686,7 @@ final class HubNodeInfo {
       ),
       runningSessionCount: _asInt(json['runningSessionCount']),
       pendingApprovalCount: _asInt(json['pendingApprovalCount']),
+      agents: agents,
       projects: projects,
       sessions: sessions,
     );
@@ -610,6 +706,7 @@ final class HubNodeInfo {
   final int activeSessionCount;
   final int runningSessionCount;
   final int pendingApprovalCount;
+  final List<HubRemoteAgent> agents;
   final List<HubRemoteProject> projects;
   final List<HubRemoteSession> sessions;
 
@@ -622,6 +719,7 @@ final class HubNodeInfo {
     int? activeSessionCount,
     int? runningSessionCount,
     int? pendingApprovalCount,
+    List<HubRemoteAgent>? agents,
     List<HubRemoteProject>? projects,
     List<HubRemoteSession>? sessions,
   }) => HubNodeInfo(
@@ -639,6 +737,7 @@ final class HubNodeInfo {
     activeSessionCount: activeSessionCount ?? this.activeSessionCount,
     runningSessionCount: runningSessionCount ?? this.runningSessionCount,
     pendingApprovalCount: pendingApprovalCount ?? this.pendingApprovalCount,
+    agents: agents ?? this.agents,
     projects: projects ?? this.projects,
     sessions: sessions ?? this.sessions,
   );

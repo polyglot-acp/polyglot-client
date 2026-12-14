@@ -2775,10 +2775,25 @@ final class _AppShellState extends State<AppShell> {
                                     composerController: _composerController,
                                   composerFocusNode: _emptyComposerFocusNode,
                                   agentRegistry: widget.agentRegistry,
-                                  selectedAgentId: _effectiveDraftAgentId,
-                                  selectedModelId: _draftModelId,
-                                  selectedThoughtLevel: _draftThoughtLevel,
-                                  selectedModeId: _draftModeId,
+                                  selectedAgentId:
+                                      _remoteCoordinator.draftNodeId != null
+                                      ? (_remoteCoordinator
+                                                .effectiveDraftAgent
+                                                ?.id ??
+                                            _effectiveDraftAgentId)
+                                      : _effectiveDraftAgentId,
+                                  selectedModelId:
+                                      _remoteCoordinator.draftNodeId != null
+                                      ? _remoteCoordinator.draftModelId
+                                      : _draftModelId,
+                                  selectedThoughtLevel:
+                                      _remoteCoordinator.draftNodeId != null
+                                      ? _remoteCoordinator.draftThoughtLevel
+                                      : _draftThoughtLevel,
+                                  selectedModeId:
+                                      _remoteCoordinator.draftNodeId != null
+                                      ? _remoteCoordinator.draftModeId
+                                      : _draftModeId,
                                   workspacePath: widget
                                       .workspaceService
                                       .activeWorkspacePath,
@@ -2811,22 +2826,57 @@ final class _AppShellState extends State<AppShell> {
                                       _remoteCoordinator.draftShellTargetLabel,
                                   remoteSkills: _remoteCoordinator
                                       .cachedSkillsForDraft(
-                                        agentId: _effectiveDraftAgentId,
+                                        agentId:
+                                            _remoteCoordinator
+                                                .effectiveDraftAgent
+                                                ?.id ??
+                                            _effectiveDraftAgentId,
                                       ),
                                   remoteCommands: _remoteCoordinator
                                       .cachedCommandsForDraft(
-                                        agentId: _effectiveDraftAgentId,
+                                        agentId:
+                                            _remoteCoordinator
+                                                .effectiveDraftAgent
+                                                ?.id ??
+                                            _effectiveDraftAgentId,
                                       ),
                                   onSelectWorkspace: (path) =>
                                       unawaited(_selectWorkspace(path)),
-                                  onSelectModel: (id) =>
-                                      _selectDraftProviderModel(
-                                        _effectiveDraftAgentId,
+                                  onSelectModel: (id) {
+                                    if (_remoteCoordinator.draftNodeId !=
+                                        null) {
+                                      _remoteCoordinator.selectDraftAgentModel(
+                                        _remoteCoordinator
+                                                .effectiveDraftAgent
+                                                ?.id ??
+                                            _effectiveDraftAgentId,
                                         id,
-                                      ),
-                                  onSwitchProviderModel:
-                                      _selectDraftProviderModel,
+                                      );
+                                      return;
+                                    }
+                                    _selectDraftProviderModel(
+                                      _effectiveDraftAgentId,
+                                      id,
+                                    );
+                                  },
+                                  onSwitchProviderModel: (agentId, modelId) {
+                                    if (_remoteCoordinator.draftNodeId !=
+                                        null) {
+                                      _remoteCoordinator.selectDraftAgentModel(
+                                        agentId,
+                                        modelId,
+                                      );
+                                      return;
+                                    }
+                                    _selectDraftProviderModel(agentId, modelId);
+                                  },
                                   onSelectThoughtLevel: (lvl) {
+                                    if (_remoteCoordinator.draftNodeId !=
+                                        null) {
+                                      _remoteCoordinator
+                                          .selectDraftThoughtLevel(lvl);
+                                      return;
+                                    }
                                     setState(() => _draftThoughtLevel = lvl);
                                     unawaited(
                                       widget.settingsService
@@ -2837,6 +2887,11 @@ final class _AppShellState extends State<AppShell> {
                                     );
                                   },
                                   onSelectMode: (mode) {
+                                    if (_remoteCoordinator.draftNodeId !=
+                                        null) {
+                                      _remoteCoordinator.selectDraftMode(mode);
+                                      return;
+                                    }
                                     setState(() => _draftModeId = mode);
                                     unawaited(
                                       widget.settingsService.setPreferredModeId(
@@ -2987,6 +3042,9 @@ final class _AppShellState extends State<AppShell> {
                                       .shellTargetLabelForSession(
                                         effectiveSession,
                                       ),
+                                  remoteAgents: effectiveSession.isRemoteMirror
+                                      ? _remoteCoordinator.activeNode?.agents
+                                      : null,
                                   remoteSkills: _remoteCoordinator
                                       .cachedSkillsForSession(effectiveSession),
                                   remoteCommands: _remoteCoordinator

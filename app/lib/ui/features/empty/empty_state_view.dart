@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../agents/agent_adapter.dart';
 import '../../../agents/agent_detector.dart';
+import '../../../agents/agent_profile.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../infra/hub_protocol.dart';
@@ -112,6 +113,59 @@ final class EmptyStateView extends StatelessWidget {
     return null;
   }
 
+  static ConfigOption _toAcpConfigOption(HubRemoteConfigOption raw) =>
+      ConfigOption(
+        id: raw.id,
+        name: raw.name,
+        type: 'select',
+        currentValue: raw.currentValue,
+        category: raw.category,
+        description: raw.description,
+        options: [
+          for (final c in raw.options)
+            ConfigOptionChoice(
+              value: c.value,
+              name: c.name,
+              description: c.description,
+              group: c.group,
+            ),
+        ],
+      );
+
+  static HubRemoteAgent? _resolveRemoteAgent(
+    HubNodeInfo node,
+    String selectedAgentId,
+  ) {
+    if (node.agents.isEmpty) return null;
+    for (final a in node.agents) {
+      if (a.id == selectedAgentId && a.installed) return a;
+    }
+    for (final a in node.agents) {
+      if (a.installed) return a;
+    }
+    return node.agents.first;
+  }
+
+  static ConfigOption? _remoteThoughtOptionForModel(
+    HubRemoteAgent agent,
+    List<ConfigOption> baseOptions,
+    String? modelId,
+  ) {
+    if (modelId != null && agent.modelConfigOptions.containsKey(modelId)) {
+      final overrides = agent.modelConfigOptions[modelId]!
+          .map(_toAcpConfigOption)
+          .toList(growable: false);
+      return AgentAdapter.findOptionForSlot(
+        overrides,
+        AgentConfigSlot.thoughtLevel,
+      );
+    }
+    return AgentAdapter.findOptionForSlot(
+      baseOptions,
+      AgentConfigSlot.thoughtLevel,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
@@ -121,20 +175,63 @@ final class EmptyStateView extends StatelessWidget {
     return ListenableBuilder(
       listenable: agentRegistry,
       builder: (context, _) {
+        final activeRemote = _activeRemoteNode;
+        final isRemoteMode = activeRemote != null;
+        final remoteAgent = isRemoteMode
+            ? _resolveRemoteAgent(activeRemote, selectedAgentId)
+            : null;
+        final useRemoteCapabilities = isRemoteMode && remoteAgent != null;
+
         final adapter =
             agentRegistry.adapterById(selectedAgentId) ??
             agentRegistry.defaultAdapter;
         final cached = agentRegistry.capabilitiesFor(adapter.id);
         final detection = agentRegistry.detectionFor(adapter.id);
 
-        final rawModelOpt = cached?.optionForSlot(AgentConfigSlot.model);
-        final modelOpt = (rawModelOpt != null && selectedModelId != null &&
+        final effectiveAgentId = useRemoteCapabilities
+            ? remoteAgent.id
+            : adapter.id;
+        final effectiveAgentName = useRemoteCapabilities
+            ? remoteAgent.name
+            : adapter.name;
+        final effectiveProviderKind = useRemoteCapabilities
+            ? AgentProviderKind.fromWire(
+                remoteAgent.providerKind.isNotEmpty
+                    ? remoteAgent.providerKind
+                    : remoteAgent.id,
+              )
+            : adapter.providerKind;
+        final effectiveAgentReady = useRemoteCapabilities
+            ? remoteAgent.installed
+            : (detection?.isReady ?? true);
+
+        final remoteBaseConfigs = useRemoteCapabilities
+            ? remoteAgent.configOptions
+                  .map(_toAcpConfigOption)
+                  .toList(growable: false)
+            : const <ConfigOption>[];
+
+        final rawModelOpt = useRemoteCapabilities
+            ? AgentAdapter.findOptionForSlot(
+                remoteBaseConfigs,
+                AgentConfigSlot.model,
+              )
+            : cached?.optionForSlot(AgentConfigSlot.model);
+        final modelOpt =
+            (rawModelOpt != null &&
+                selectedModelId != null &&
                 rawModelOpt.options.any((o) => o.value == selectedModelId))
             ? rawModelOpt.copyWith(currentValue: selectedModelId)
             : rawModelOpt;
         final effectiveModelId = modelOpt?.currentValue ?? selectedModelId;
 
-        final rawThoughtOpt = cached?.thoughtLevelForModel(effectiveModelId);
+        final rawThoughtOpt = useRemoteCapabilities
+            ? _remoteThoughtOptionForModel(
+                remoteAgent,
+                remoteBaseConfigs,
+                effectiveModelId,
+              )
+            : cached?.thoughtLevelForModel(effectiveModelId);
         final resolvedThought = AgentAdapter.resolvePreferredThoughtLevel(
           rawThoughtOpt,
           selectedThoughtLevel,
@@ -145,7 +242,12 @@ final class EmptyStateView extends StatelessWidget {
 
         final isBypassSelected =
             selectedModeId == SessionSnapshot.bypassPermissionsModeId;
-        final rawModeOpt = cached?.optionForSlot(AgentConfigSlot.mode);
+        final rawModeOpt = useRemoteCapabilities
+            ? AgentAdapter.findOptionForSlot(
+                remoteBaseConfigs,
+                AgentConfigSlot.mode,
+              )
+            : cached?.optionForSlot(AgentConfigSlot.mode);
         final resolvedMode = isBypassSelected
             ? SessionSnapshot.bypassPermissionsModeId
             : AgentAdapter.resolvePreferredModeId(rawModeOpt, selectedModeId);
@@ -163,8 +265,20 @@ final class EmptyStateView extends StatelessWidget {
               ]
             : const <ModeInfo>[];
 
-        final activeRemote = _activeRemoteNode;
-        final isRemoteMode = activeRemote != null;
+        final effectiveRemoteCommands =
+            (remoteCommands != null && remoteCommands!.isNotEmpty)
+            ? remoteCommands!
+            : useRemoteCapabilities
+            ? [
+                for (final c in remoteAgent.availableCommands)
+                  AvailableCommand(
+                    name: c.name,
+                    description: c.description,
+                    inputHint: c.inputHint,
+                  ),
+              ]
+            : const <AvailableCommand>[];
+
         final uplinkAccent = context.isDark
             ? const Color(0xFF38BDF8)
             : const Color(0xFF0284C7);
@@ -235,11 +349,14 @@ final class EmptyStateView extends StatelessWidget {
                                   controller: composerController,
                                   focusNode: composerFocusNode,
                                   heroMode: true,
-                                  agentId: adapter.id,
-                                  agentName: adapter.name,
-                                  providerKind: adapter.providerKind,
+                                  agentId: effectiveAgentId,
+                                  agentName: effectiveAgentName,
+                                  providerKind: effectiveProviderKind,
                                   agentRegistry: agentRegistry,
-                                  isAgentReady: detection?.isReady ?? true,
+                                  remoteAgents: isRemoteMode
+                                      ? activeRemote.agents
+                                      : const <HubRemoteAgent>[],
+                                  isAgentReady: effectiveAgentReady,
                                   isBusy: false,
                                   workspacePath: effectiveWorkspacePath,
                                   recentWorkspaces: recentWorkspaces,
@@ -251,7 +368,9 @@ final class EmptyStateView extends StatelessWidget {
                                   modelConfigOption: modelOpt,
                                   onSelectModel: onSelectModel,
                                   onSwitchProviderModel: onSwitchProviderModel,
-                                  onAddCustomAgent: onAddCustomAgent,
+                                  onAddCustomAgent: isRemoteMode
+                                      ? null
+                                      : onAddCustomAgent,
                                   thoughtLevelConfigOption: thoughtOpt,
                                   onSelectThoughtLevel: onSelectThoughtLevel,
                                   modeLabel: isBypassSelected
@@ -264,8 +383,7 @@ final class EmptyStateView extends StatelessWidget {
                                   availableModes: availableModes,
                                   onSelectMode: onSelectMode,
                                   availableCommands: isRemoteMode
-                                      ? (remoteCommands ??
-                                            const <AvailableCommand>[])
+                                      ? effectiveRemoteCommands
                                       : (cached?.commands ??
                                             const <AvailableCommand>[]),
                                   hubSkills: isRemoteMode
