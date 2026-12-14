@@ -222,6 +222,7 @@ final class BuiltInBrowserService extends ChangeNotifier
       final s = settingsService.settings;
       return BrowserProxyConfig(
         enabled: s.proxyEnabled,
+        forceDirect: s.proxyMode == AppProxyMode.direct,
         proxyUrl: s.proxyUrl,
         applyToBuiltInBrowser: s.proxyApplyToBuiltInBrowser,
         bypassDomains: s.builtInBrowserProxyBypassDomains,
@@ -1225,7 +1226,9 @@ final class BuiltInBrowserService extends ChangeNotifier
     final s = settingsService.settings;
     final client = PolyglotHttpClient.create(
       connectionTimeout: timeout,
-      applyProxy: !s.proxyEnabled || s.proxyApplyToBuiltInBrowser,
+      applyProxy:
+          s.proxyMode != AppProxyMode.direct &&
+          (!s.proxyEnabled || s.proxyApplyToBuiltInBrowser),
       bypassDomains: s.builtInBrowserProxyBypassDomains,
     );
     try {

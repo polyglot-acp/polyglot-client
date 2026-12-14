@@ -11,6 +11,7 @@ import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/agents/agent_registry.dart';
 import 'package:polyglot/infra/app_paths.dart';
 import 'package:polyglot/infra/cdp_browser_bridge.dart';
+import 'package:polyglot/infra/cef_browser_engine.dart';
 import 'package:polyglot/infra/chromium_profile_importer.dart';
 import 'package:polyglot/infra/http_client_factory.dart';
 import 'package:polyglot/infra/json_store.dart';
@@ -790,6 +791,119 @@ env_key = "CUSTOM_GATEWAY_API_KEY"
         ),
         'PROXY 127.0.0.1:7890',
       );
+      expect(
+        PolyglotHttpClient.resolveProxy(
+          Uri.parse('http://127.0.1.1:8787/v1/health'),
+          environment: env,
+        ),
+        'DIRECT',
+      );
+    });
+
+    test('AppSettings supports 3-mode proxyMode with legacy proxyEnabled compatibility', () {
+      final legacy = AppSettings.fromJson(const <String, Object?>{
+        'proxyEnabled': true,
+        'proxyUrl': 'socks5h://127.0.0.1:17890',
+      });
+      expect(legacy.proxyMode, AppProxyMode.custom);
+      expect(legacy.proxyEnabled, isTrue);
+      expect(legacy.effectiveProxyUrl, 'socks5h://127.0.0.1:17890');
+
+      const direct = AppSettings(
+        proxyMode: AppProxyMode.direct,
+        proxyUrl: 'socks5h://127.0.0.1:17890',
+      );
+      expect(direct.proxyEnabled, isFalse);
+      expect(direct.effectiveProxyUrl, isNull);
+      final decodedDirect = AppSettings.fromJson(direct.toJson());
+      expect(decodedDirect.proxyMode, AppProxyMode.direct);
+      expect(decodedDirect.proxyEnabled, isFalse);
+      expect(decodedDirect.proxyUrl, 'socks5h://127.0.0.1:17890');
+    });
+
+    test('DesktopShellEnvironment.applyProxyOverride strips inherited proxy vars in direct mode', () {
+      final stripped = DesktopShellEnvironment.applyProxyOverride(
+        const <String, String>{
+          'PATH': '/usr/bin',
+          'HTTP_PROXY': 'socks5h://127.0.0.1:17890',
+          'HTTPS_PROXY': 'socks5h://127.0.0.1:17890',
+          'ALL_PROXY': 'socks5h://127.0.0.1:17890',
+          'http_proxy': 'socks5h://127.0.0.1:17890',
+          'https_proxy': 'socks5h://127.0.0.1:17890',
+          'all_proxy': 'socks5h://127.0.0.1:17890',
+        },
+        mode: AppProxyMode.direct,
+      );
+      expect(stripped['PATH'], '/usr/bin');
+      expect(stripped.containsKey('HTTP_PROXY'), isFalse);
+      expect(stripped.containsKey('HTTPS_PROXY'), isFalse);
+      expect(stripped.containsKey('ALL_PROXY'), isFalse);
+      expect(stripped.containsKey('http_proxy'), isFalse);
+      expect(stripped.containsKey('https_proxy'), isFalse);
+      expect(stripped.containsKey('all_proxy'), isFalse);
+    });
+
+    test('BrowserProxyConfig forceDirect disables proxy in both CDP and CEF engines', () {
+      const directCfg = BrowserProxyConfig(
+        forceDirect: true,
+        proxyUrl: 'socks5h://127.0.0.1:17890',
+        applyToBuiltInBrowser: true,
+      );
+      expect(
+        ManagedCdpBrowserEngine.buildProxyArgs(directCfg),
+        <String>['--no-proxy-server'],
+      );
+      final cleaned = ManagedCdpBrowserEngine.buildLaunchEnvironment(
+        directCfg,
+        baseEnvironment: const <String, String>{
+          'PATH': '/usr/bin',
+          'HTTPS_PROXY': 'socks5h://127.0.0.1:17890',
+        },
+      );
+      expect(cleaned, isNotNull);
+      expect(cleaned!.containsKey('HTTPS_PROXY'), isFalse);
+      final cefParams = CefBrowserEngine.resolveProxyParams(directCfg);
+      expect(cefParams.noProxyServer, isTrue);
+      expect(cefParams.proxyServer, isNull);
+    });
+
+    test('DesktopShellEnvironment.probeProxyReachability distinguishes working SOCKS5 vs broken port', () async {
+      final goodServer = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      goodServer.listen((client) {
+        client.listen((data) {
+          if (data.isNotEmpty && data[0] == 0x05) {
+            client.add(const <int>[0x05, 0x00]);
+            client.flush().whenComplete(client.destroy);
+          }
+        });
+      });
+
+      final badServer = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      badServer.listen((client) {
+        // Immediately drop connection on SOCKS5 greeting (mirrors stale port).
+        client.destroy();
+      });
+
+      try {
+        final okRes = await DesktopShellEnvironment.probeProxyReachability(
+          'socks5h://127.0.0.1:${goodServer.port}',
+        );
+        expect(okRes.ok, isTrue);
+
+        final badRes = await DesktopShellEnvironment.probeProxyReachability(
+          'socks5://127.0.0.1:${badServer.port}',
+        );
+        expect(badRes.ok, isFalse);
+        expect(badRes.reason, isNotNull);
+
+        final invalidRes = await DesktopShellEnvironment.probeProxyReachability(
+          'not-a-valid-proxy',
+        );
+        expect(invalidRes.ok, isFalse);
+      } finally {
+        await goodServer.close();
+        await badServer.close();
+      }
     });
   });
 

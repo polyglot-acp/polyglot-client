@@ -531,6 +531,13 @@ class AppLocalizationsEn extends AppLocalizations {
       'Bundled SVGs for @mentions, diffs, and changes';
 
   @override
+  String get settingsAtmosphereTitle => 'Dynamic backdrop';
+
+  @override
+  String get settingsAtmosphereSubtitle =>
+      'Ambient visual layer behind the empty-state home canvas';
+
+  @override
   String get settingsAcpProvidersHeading => 'ACP PROVIDERS';
 
   @override
@@ -1459,6 +1466,58 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get networkNoticeBrowserRestartFailed =>
       'Could not restart Built-in Browser.';
+
+  @override
+  String get networkProxyModeTitle => 'Proxy routing mode';
+
+  @override
+  String get networkProxyModeInherit => 'System / Shell';
+
+  @override
+  String get networkProxyModeCustom => 'Custom Proxy';
+
+  @override
+  String get networkProxyModeDirect => 'Force Direct';
+
+  @override
+  String get networkProxyModeInheritDesc =>
+      'Inherit HTTP_PROXY / HTTPS_PROXY / ALL_PROXY from your shell and OS environment.';
+
+  @override
+  String get networkProxyModeCustomDesc =>
+      'Override HTTP_PROXY, HTTPS_PROXY, and ALL_PROXY for spawned ACP agents, Relay Hub HTTP/WS, and optionally the Built-in Browser.';
+
+  @override
+  String get networkProxyModeDirectDesc =>
+      'Actively strip proxy environment variables from spawned ACP agents, Relay Hub, and the Built-in Browser so they connect directly.';
+
+  @override
+  String get networkNoticeDirect =>
+      'Forced direct mode enabled. Spawned ACP agents, Relay Hub, and the Built-in Browser will ignore shell proxy variables.';
+
+  @override
+  String get networkTestProxy => 'Test';
+
+  @override
+  String get networkTestingProxy => 'Testing…';
+
+  @override
+  String networkProxyReachable(String url, int ms) {
+    return 'Proxy $url is reachable ($ms ms).';
+  }
+
+  @override
+  String networkProxyUnreachable(String url, String reason) {
+    return 'Custom proxy $url failed check: $reason';
+  }
+
+  @override
+  String get networkProxyExternalBrowserNote =>
+      'External desktop browsers launched during OAuth sign-in follow your OS system proxy. If sign-in fails exchanging the callback code, verify the custom proxy above matches your working proxy or switch to System / Shell or Force Direct.';
+
+  @override
+  String get networkApplyBrowserProxyForcedDirect =>
+      'Application proxy mode is set to Force Direct — Built-in Browser connects directly (--no-proxy-server).';
 
   @override
   String get browserSettingsEyebrow => 'BUILT-IN BROWSER';
@@ -3801,6 +3860,24 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get transcriptErrOpenLog => 'Open Log';
+
+  @override
+  String get transcriptErrNetworkSettings => 'Network Settings';
+
+  @override
+  String transcriptErrProxyUnreachable(String url, String reason) {
+    return 'In-app custom proxy ($url) is unreachable: $reason External browser OAuth uses your OS system proxy while the agent process uses this override — update or disable it in Network Settings, then retry.';
+  }
+
+  @override
+  String transcriptErrProxyMismatch(String url, String shellUrl) {
+    return 'In-app custom proxy ($url) differs from your shell proxy ($shellUrl). External browser OAuth uses your OS system proxy while the agent process uses this override — verify Network Settings if sign-in or requests fail.';
+  }
+
+  @override
+  String transcriptErrProxyActiveNote(String url) {
+    return 'Agent subprocess is using in-app proxy override ($url), while external browser OAuth follows your OS system proxy.';
+  }
 
   @override
   String get settingsTabDesktopPet => 'Desktop Pet';

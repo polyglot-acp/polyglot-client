@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/ui/design/astrodynamics_plate.dart';
 import 'package:polyglot/ui/design/atmosphere_backdrop.dart';
 import 'package:polyglot/ui/design/atmosphere_registry.dart';
@@ -144,6 +145,89 @@ void main() {
         ),
       );
       expect(find.text('Remote'), findsOneWidget);
+
+      // Light mode Kepler orbital clips its canvas and supports hoisted dimChild: false
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: Size(1280, 800),
+            disableAnimations: true,
+          ),
+          child: MaterialApp(
+            theme: buildPolyglotTheme(
+              brightness: Brightness.light,
+              accentId: 'supernova',
+            ),
+            home: const Scaffold(
+              body: AstrodynamicsBackdropStage(
+                dimChild: false,
+                pluginId: 'kepler-orbital',
+                child: Column(
+                  children: [
+                    Text('TitleBar'),
+                    Expanded(
+                      child: AmbientObservatoryFade(
+                        child: Center(child: Text('HoistedHero')),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.text('TitleBar'), findsOneWidget);
+      expect(find.text('HoistedHero'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(EmptyStateAtmosphere),
+          matching: find.byType(ClipRect),
+        ),
+        findsAtLeastNWidgets(1),
+      );
+
+      // Clean canvas disables the orbital CustomPaint entirely
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(
+            size: Size(1280, 800),
+            disableAnimations: true,
+          ),
+          child: MaterialApp(
+            theme: buildPolyglotTheme(
+              brightness: Brightness.light,
+              accentId: 'supernova',
+            ),
+            home: const Scaffold(
+              body: AstrodynamicsBackdropStage(
+                pluginId: 'none',
+                child: Center(child: Text('Clean')),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Clean'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(EmptyStateAtmosphere),
+          matching: find.byType(CustomPaint),
+        ),
+        findsNothing,
+      );
+    });
+
+    test('AppSettings persists atmospherePluginId with kepler-orbital default', () {
+      const defaults = AppSettings();
+      expect(defaults.atmospherePluginId, AppSettings.defaultAtmospherePluginId);
+
+      final updated = defaults.copyWith(atmospherePluginId: 'none');
+      final roundTrip = AppSettings.fromJson(updated.toJson());
+      expect(roundTrip.atmospherePluginId, 'none');
+
+      final missing = AppSettings.fromJson(const <String, Object?>{});
+      expect(missing.atmospherePluginId, 'kepler-orbital');
     });
   });
 }

@@ -18,6 +18,8 @@ import '../../../services/pet_runtime_service.dart';
 import '../../../services/skills_registry.dart';
 import '../../../services/web_chip_yaml_plugin.dart';
 import '../../../session/transcript_models.dart';
+import '../../design/atmosphere_backdrop.dart';
+import '../../design/atmosphere_registry.dart';
 import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
@@ -1166,6 +1168,12 @@ final class _SettingsDialogState extends State<SettingsDialog> {
 
   Widget _buildAppearanceTab(PolyglotColors colors, AppSettings settings) {
     final l10n = context.l10n;
+    ensureBuiltinAtmospherePluginsRegistered();
+    final atmospherePlugins = AtmosphereBackdropRegistry.instance.list();
+    final activeAtmosphere = AtmosphereBackdropRegistry.instance.resolve(
+      settings.atmospherePluginId,
+    );
+    final isZh = Localizations.localeOf(context).languageCode == 'zh';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -1341,6 +1349,49 @@ final class _SettingsDialogState extends State<SettingsDialog> {
               ),
             ),
           ],
+        ),
+        const SizedBox(height: 16),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: colors.bgElevated,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                l10n.settingsAtmosphereTitle,
+                style: PolyglotTypography.uiLabel(
+                  colors.textPrimary,
+                  size: 13,
+                  weight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                isZh
+                    ? activeAtmosphere.descriptionZh
+                    : activeAtmosphere.descriptionEn,
+                style: PolyglotTypography.uiLabel(
+                  colors.textMuted,
+                  size: 11.5,
+                  weight: FontWeight.w400,
+                ),
+              ),
+              const SizedBox(height: 10),
+              SettingsSegmentedControl<String>(
+                value: activeAtmosphere.id,
+                items: [
+                  for (final plugin in atmospherePlugins)
+                    (plugin.id, isZh ? plugin.labelZh : plugin.labelEn),
+                ],
+                onChanged: (id) => unawaited(
+                  widget.settingsService.setAtmospherePluginId(id),
+                ),
+              ),
+            ],
+          ),
         ),
       ],
     );

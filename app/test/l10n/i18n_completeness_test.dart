@@ -206,7 +206,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('网络与代理'), findsOneWidget);
         expect(find.text('应用代理'), findsOneWidget);
-        expect(find.text('启用自定义代理'), findsOneWidget);
+        expect(find.text('代理路由模式'), findsOneWidget);
+        expect(find.text('跟随环境'), findsOneWidget);
+        expect(find.text('自定义代理'), findsOneWidget);
+        expect(find.text('强制直连'), findsOneWidget);
         expect(find.text('浏览器代理与直连白名单'), findsOneWidget);
 
         // 3. Web Chips tab

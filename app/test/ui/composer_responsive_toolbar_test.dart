@@ -1,9 +1,12 @@
 import 'package:acp/acp.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/l10n/l10n.dart';
 import 'package:polyglot/session/transcript_models.dart';
+import 'package:polyglot/ui/design/atmosphere_backdrop.dart';
 import 'package:polyglot/ui/design/glow_layer.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/composer/composer_bar.dart';
@@ -156,6 +159,111 @@ void main() {
       expect(
         find.byTooltip('/Users/dev/worktrees/ma-89460123-daily-billing'),
         findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'Hero composer shows text I-beam cursor across the entire input area inside AstrodynamicsBackdropStage',
+    (tester) async {
+      final controller = TextEditingController();
+      final focusNode = FocusNode();
+      addTearDown(() {
+        controller.dispose();
+        focusNode.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildPolyglotTheme(
+            brightness: Brightness.light,
+            accentId: 'supernova',
+          ),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: PolyglotWindowScope(
+              isWindowFocused: true,
+              glowEnabled: false,
+              fileIconThemeId: 'catppuccin',
+              accentId: 'supernova',
+              child: AstrodynamicsBackdropStage(
+                active: true,
+                child: Center(
+                  child: SizedBox(
+                    width: 680,
+                    child: ComposerBar(
+                      controller: controller,
+                      focusNode: focusNode,
+                      heroMode: true,
+                      agentId: 'agy',
+                      agentName: 'Antigravity',
+                      providerKind: AgentProviderKind.antigravity,
+                      modelLabel: 'Gemini 4 Neon',
+                      isAgentReady: true,
+                      isBusy: false,
+                      workspacePath: '/tmp/demo',
+                      onSelectWorkspace: (_) {},
+                      recentWorkspaces: const [],
+                      onSubmit: (_, _) {},
+                      onStop: () {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await gesture.addPointer(location: Offset.zero);
+      addTearDown(gesture.removePointer);
+
+      // 1. Directly on the TextField
+      final tfRect = tester.getRect(find.byType(TextField));
+      await gesture.moveTo(tfRect.center);
+      await tester.pump();
+      expect(
+        RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+        SystemMouseCursors.text,
+        reason: 'Center of TextField should show text cursor',
+      );
+
+      // 2. Inside the composer card padding / gap just below the TextField
+      final gapPoint = Offset(tfRect.center.dx, tfRect.bottom + 8);
+      await gesture.moveTo(gapPoint);
+      await tester.pump();
+      expect(
+        RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+        SystemMouseCursors.text,
+        reason: 'Blank area between TextField and toolbar should show text cursor',
+      );
+
+      // 3. Top-left white padding inside the Hero composer card
+      await gesture.moveTo(Offset(tfRect.left - 8, tfRect.top - 8));
+      await tester.pump();
+      expect(
+        RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+        SystemMouseCursors.text,
+        reason: 'Input surface padding should show text cursor',
+      );
+
+      // 4. Clicking the blank input area focuses the composer TextField
+      expect(focusNode.hasFocus, isFalse);
+      await tester.tapAt(gapPoint);
+      await tester.pump();
+      expect(focusNode.hasFocus, isTrue);
+
+      // 5. Toolbar buttons still display click cursor
+      final workspaceBtnCenter = tester.getCenter(find.text('demo'));
+      await gesture.moveTo(workspaceBtnCenter);
+      await tester.pump();
+      expect(
+        RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+        SystemMouseCursors.click,
+        reason: 'Toolbar chips should still show click cursor',
       );
     },
   );

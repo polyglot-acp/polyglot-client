@@ -666,6 +666,7 @@ class MainFlutterWindow: NSWindow {
   private var cuOverlay: ComputerUseOverlayController?
   private var macPermissions: MacOsPermissionsController?
   private var trafficLightObservers: [NSObjectProtocol] = []
+  private var screenParametersObserver: NSObjectProtocol?
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -691,11 +692,21 @@ class MainFlutterWindow: NSWindow {
     )
 
     installTrafficLightObservers()
+    installScreenParametersObserver()
     DispatchQueue.main.async { [weak self] in
+      self?.ensureOnVisibleScreen(bringToFront: false)
       self?.alignTrafficLights()
     }
 
     super.awakeFromNib()
+  }
+
+  override func restoreState(with coder: NSCoder) {
+    super.restoreState(with: coder)
+    DispatchQueue.main.async { [weak self] in
+      self?.ensureOnVisibleScreen(bringToFront: false)
+      self?.alignTrafficLights()
+    }
   }
 
   override func layoutIfNeeded() {
@@ -776,12 +787,102 @@ class MainFlutterWindow: NSWindow {
     }
   }
 
+  private func installScreenParametersObserver() {
+    screenParametersObserver = NotificationCenter.default.addObserver(
+      forName: NSApplication.didChangeScreenParametersNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      DispatchQueue.main.async { [weak self] in
+        self?.ensureOnVisibleScreen(bringToFront: false)
+        self?.alignTrafficLights()
+      }
+    }
+  }
+
+  /// Ensures this window sits visibly within a currently connected `NSScreen`
+  /// (recovering windows stranded on an unplugged external display or restored
+  /// off-screen by macOS state restoration).
+  func ensureOnVisibleScreen(bringToFront: Bool) {
+    if styleMask.contains(.fullScreen) {
+      if bringToFront {
+        NSApp.activate(ignoringOtherApps: true)
+        makeKeyAndOrderFront(nil)
+      }
+      return
+    }
+
+    if isMiniaturized {
+      guard bringToFront else { return }
+      deminiaturize(nil)
+    }
+
+    let screens = NSScreen.screens
+    if !screens.isEmpty {
+      let current = frame
+      let titleBarBand = NSRect(
+        x: current.minX,
+        y: current.maxY - Self.customTitleBarHeight,
+        width: current.width,
+        height: Self.customTitleBarHeight
+      )
+      let minVisibleWidth = min(120.0, current.width * 0.5)
+      let minVisibleHeight = min(80.0, current.height * 0.5)
+
+      let isAdequatelyVisible =
+        current.width >= 200.0
+        && current.height >= 200.0
+        && screens.contains { screen in
+          let visible = screen.visibleFrame
+          let bodyOverlap = current.intersection(visible)
+          let titleOverlap = titleBarBand.intersection(visible)
+          return !bodyOverlap.isNull
+            && bodyOverlap.width >= minVisibleWidth
+            && bodyOverlap.height >= minVisibleHeight
+            && !titleOverlap.isNull
+            && titleOverlap.width >= min(80.0, current.width * 0.25)
+            && titleOverlap.height >= 12.0
+        }
+
+      if !isAdequatelyVisible {
+        let targetScreen = NSScreen.main ?? screens[0]
+        let visible = targetScreen.visibleFrame
+        let desiredW = current.width >= 200.0 ? current.width : 1200.0
+        let desiredH = current.height >= 200.0 ? current.height : 780.0
+        let clampedW = min(max(desiredW, minSize.width), visible.width)
+        let clampedH = min(max(desiredH, minSize.height), visible.height)
+        let centeredOrigin = NSPoint(
+          x: (visible.minX + (visible.width - clampedW) / 2.0).rounded(),
+          y: (visible.minY + (visible.height - clampedH) / 2.0).rounded()
+        )
+        let recoveredFrame = NSRect(
+          origin: centeredOrigin,
+          size: NSSize(width: clampedW.rounded(), height: clampedH.rounded())
+        )
+        setFrame(recoveredFrame, display: true, animate: false)
+        alignTrafficLights()
+      }
+    }
+
+    if bringToFront {
+      if !isVisible {
+        orderFrontRegardless()
+      }
+      NSApp.activate(ignoringOtherApps: true)
+      makeKeyAndOrderFront(nil)
+    }
+  }
+
   override func close() {
     let center = NotificationCenter.default
     for token in trafficLightObservers {
       center.removeObserver(token)
     }
     trafficLightObservers.removeAll()
+    if let screenObserver = screenParametersObserver {
+      center.removeObserver(screenObserver)
+      screenParametersObserver = nil
+    }
     macPermissions?.tearDown()
     macPermissions = nil
     cuOverlay?.tearDown()

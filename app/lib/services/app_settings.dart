@@ -3,6 +3,7 @@ import 'package:path/path.dart' as p;
 
 import '../infra/cu_backend_presets.dart';
 import '../infra/json_store.dart';
+import '../infra/process_runner.dart';
 import 'command_registry.dart';
 
 /// User interface display language preference persisted in settings.
@@ -610,6 +611,7 @@ final class AppSettings {
     this.preferredModeByAgent = const {},
     this.glowEffectsEnabled = true,
     this.fileIconThemeId = defaultFileIconThemeId,
+    this.atmospherePluginId = defaultAtmospherePluginId,
     this.sidebarWidth = defaultSidebarWidth,
     this.contextPanelWidth = defaultContextPanelWidth,
     this.defaultAgentId = defaultAgentIdFallback,
@@ -655,7 +657,8 @@ final class AppSettings {
     this.chromeDevToolsAutoConnect = false,
     this.builtInBrowserCdpPort = defaultBuiltInBrowserCdpPort,
     this.browserBlockedDomains = const [],
-    this.proxyEnabled = false,
+    AppProxyMode? proxyMode,
+    bool proxyEnabled = false,
     this.proxyUrl = '',
     this.proxyApplyToBuiltInBrowser = true,
     this.builtInBrowserProxyBypassDomains = const [],
@@ -692,10 +695,13 @@ final class AppSettings {
     this.computerUsePauseOnMouseMove = true,
     this.computerUseMcpEnabled = true,
     this.computerUseBlockedApps = defaultComputerUseBlockedApps,
-  });
+  }) : proxyMode =
+           proxyMode ??
+           (proxyEnabled ? AppProxyMode.custom : AppProxyMode.inherit);
 
   static const String defaultAccentColorId = 'supernova';
   static const String defaultFileIconThemeId = 'catppuccin';
+  static const String defaultAtmospherePluginId = 'kepler-orbital';
   static const String defaultAgentIdFallback = 'agy';
   static const int defaultPetSleepMinutes = 10;
   static const double defaultSidebarWidth = 236;
@@ -783,6 +789,7 @@ final class AppSettings {
     final prefModeByAgent = parseStringMap(json['preferredModeByAgent']);
     final glowEnabled = json['glowEffectsEnabled'];
     final iconTheme = json['fileIconThemeId'];
+    final atmospherePlugin = json['atmospherePluginId'];
     final rawSidebarWidth = json['sidebarWidth'];
     final rawContextWidth = json['contextPanelWidth'];
     final defaultAgent = json['defaultAgentId'];
@@ -875,6 +882,10 @@ final class AppSettings {
       fileIconThemeId: iconTheme is String && iconTheme.trim().isNotEmpty
           ? iconTheme.trim()
           : defaultFileIconThemeId,
+      atmospherePluginId:
+          atmospherePlugin is String && atmospherePlugin.trim().isNotEmpty
+          ? atmospherePlugin.trim()
+          : defaultAtmospherePluginId,
       sidebarWidth: rawSidebarWidth is num
           ? rawSidebarWidth.toDouble().clamp(180.0, 420.0)
           : defaultSidebarWidth,
@@ -1035,9 +1046,11 @@ final class AppSettings {
                 .where((s) => s.isNotEmpty)
                 .toList(growable: false)
           : const [],
-      proxyEnabled: json['proxyEnabled'] is bool
-          ? json['proxyEnabled']! as bool
-          : false,
+      proxyMode: json['proxyMode'] is String
+          ? AppProxyMode.fromWire(json['proxyMode'] as String?)
+          : (json['proxyEnabled'] is bool && json['proxyEnabled']! as bool
+                ? AppProxyMode.custom
+                : AppProxyMode.inherit),
       proxyUrl: json['proxyUrl'] is String
           ? (json['proxyUrl']! as String).trim()
           : '',
@@ -1277,6 +1290,9 @@ final class AppSettings {
   /// Selected file icon pack identifier (`catppuccin` or `minimal`).
   final String fileIconThemeId;
 
+  /// Active empty-state backdrop plugin (`kepler-orbital`, `minimal-halo`, `none`).
+  final String atmospherePluginId;
+
   /// User-adjusted width of the collapsible left sessions sidebar.
   final double sidebarWidth;
 
@@ -1412,12 +1428,14 @@ final class AppSettings {
   /// Domains blocked from agent-driven browser navigation/reading.
   final List<String> browserBlockedDomains;
 
-  /// Master opt-in switch for custom application proxy configuration (e.g.
-  /// `socks5h://127.0.0.1:17890` or `http://127.0.0.1:7890`).
-  final bool proxyEnabled;
+  /// Application-wide proxy routing mode (`inherit`, `custom`, or `direct`).
+  final AppProxyMode proxyMode;
+
+  /// Legacy convenience getter equivalent to `proxyMode == AppProxyMode.custom`.
+  bool get proxyEnabled => proxyMode == AppProxyMode.custom;
 
   /// Proxy URL applied to ACP agent child processes and (optionally) the
-  /// Built-in Browser when [proxyEnabled] is `true`.
+  /// Built-in Browser when [proxyMode] is [AppProxyMode.custom].
   final String proxyUrl;
 
   /// Whether built-in Antigravity (`agy acp`) should authenticate via a custom
@@ -1627,6 +1645,7 @@ final class AppSettings {
     Map<String, String>? preferredModeByAgent,
     bool? glowEffectsEnabled,
     String? fileIconThemeId,
+    String? atmospherePluginId,
     double? sidebarWidth,
     double? contextPanelWidth,
     String? defaultAgentId,
@@ -1675,6 +1694,7 @@ final class AppSettings {
     bool? chromeDevToolsAutoConnect,
     int? builtInBrowserCdpPort,
     List<String>? browserBlockedDomains,
+    AppProxyMode? proxyMode,
     bool? proxyEnabled,
     String? proxyUrl,
     bool? proxyApplyToBuiltInBrowser,
@@ -1756,6 +1776,7 @@ final class AppSettings {
     preferredModeByAgent: preferredModeByAgent ?? this.preferredModeByAgent,
     glowEffectsEnabled: glowEffectsEnabled ?? this.glowEffectsEnabled,
     fileIconThemeId: fileIconThemeId ?? this.fileIconThemeId,
+    atmospherePluginId: atmospherePluginId ?? this.atmospherePluginId,
     sidebarWidth: sidebarWidth ?? this.sidebarWidth,
     contextPanelWidth: contextPanelWidth ?? this.contextPanelWidth,
     defaultAgentId: defaultAgentId ?? this.defaultAgentId,
@@ -1828,7 +1849,11 @@ final class AppSettings {
     builtInBrowserCdpPort: builtInBrowserCdpPort ?? this.builtInBrowserCdpPort,
     browserBlockedDomains:
         browserBlockedDomains ?? this.browserBlockedDomains,
-    proxyEnabled: proxyEnabled ?? this.proxyEnabled,
+    proxyMode:
+        proxyMode ??
+        (proxyEnabled != null
+            ? (proxyEnabled ? AppProxyMode.custom : AppProxyMode.inherit)
+            : this.proxyMode),
     proxyUrl: proxyUrl ?? this.proxyUrl,
     proxyApplyToBuiltInBrowser:
         proxyApplyToBuiltInBrowser ?? this.proxyApplyToBuiltInBrowser,
@@ -1915,6 +1940,7 @@ final class AppSettings {
       'preferredModeByAgent': preferredModeByAgent,
     'glowEffectsEnabled': glowEffectsEnabled,
     'fileIconThemeId': fileIconThemeId,
+    'atmospherePluginId': atmospherePluginId,
     'sidebarWidth': sidebarWidth,
     'contextPanelWidth': contextPanelWidth,
     'defaultAgentId': defaultAgentId,
@@ -1965,6 +1991,7 @@ final class AppSettings {
     'chromeDevToolsAutoConnect': chromeDevToolsAutoConnect,
     'builtInBrowserCdpPort': builtInBrowserCdpPort,
     'browserBlockedDomains': browserBlockedDomains,
+    'proxyMode': proxyMode.wireValue,
     'proxyEnabled': proxyEnabled,
     'proxyUrl': proxyUrl,
     'proxyApplyToBuiltInBrowser': proxyApplyToBuiltInBrowser,
@@ -2153,6 +2180,11 @@ final class SettingsService extends ChangeNotifier {
   /// Selects the active file icon pack (`catppuccin` or `minimal`).
   Future<void> setFileIconThemeId(String themeId) =>
       update((current) => current.copyWith(fileIconThemeId: themeId));
+
+  /// Selects the active empty-state atmosphere backdrop plugin (`kepler-orbital`,
+  /// `minimal-halo`, or `none`).
+  Future<void> setAtmospherePluginId(String pluginId) =>
+      update((current) => current.copyWith(atmospherePluginId: pluginId));
 
   /// Saves the user-resized left sidebar width.
   Future<void> setSidebarWidth(double width) => update(
@@ -2490,8 +2522,14 @@ final class SettingsService extends ChangeNotifier {
     ),
   );
 
-  Future<void> setProxyEnabled(bool enabled) =>
-      update((current) => current.copyWith(proxyEnabled: enabled));
+  Future<void> setProxyMode(AppProxyMode mode) =>
+      update((current) => current.copyWith(proxyMode: mode));
+
+  Future<void> setProxyEnabled(bool enabled) => update(
+    (current) => current.copyWith(
+      proxyMode: enabled ? AppProxyMode.custom : AppProxyMode.inherit,
+    ),
+  );
 
   Future<void> setProxyUrl(String url) =>
       update((current) => current.copyWith(proxyUrl: url.trim()));

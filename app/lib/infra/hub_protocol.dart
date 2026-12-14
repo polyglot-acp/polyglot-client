@@ -5,6 +5,8 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import 'http_client_factory.dart';
+
 /// Current wire version of Polyglot Node/Hub Protocol v1.
 /// Matches `polyglot-acpd/spec/hub-protocol-v1.schema.json` and `polyglot-server`.
 const int kHubProtocolVersion = 1;
@@ -129,14 +131,6 @@ Uri resolveHubEndpoint(Uri baseUri, String endpointPath, {bool ws = false}) {
     query: null,
     fragment: null,
   );
-}
-
-bool _isLoopbackHost(String host) {
-  final lower = host.toLowerCase();
-  return lower == 'localhost' ||
-      lower == '127.0.0.1' ||
-      lower == '::1' ||
-      lower.startsWith('127.');
 }
 
 Map<String, Object?> _asJsonMap(Object? raw) {
@@ -1171,13 +1165,8 @@ final class HubRelayClient {
   final Duration requestTimeout;
   final Duration? pingInterval;
 
-  HttpClient _createHttpClient(Uri uri) {
-    final client = HttpClient()..connectionTimeout = requestTimeout;
-    if (_isLoopbackHost(uri.host)) {
-      client.findProxy = (_) => 'DIRECT';
-    }
-    return client;
-  }
+  HttpClient _createHttpClient(Uri uri) =>
+      PolyglotHttpClient.create(connectionTimeout: requestTimeout);
 
   Future<HubHealthInfo> checkHealth(Uri baseUri) async {
     final uri = resolveHubEndpoint(baseUri, '/v1/health');

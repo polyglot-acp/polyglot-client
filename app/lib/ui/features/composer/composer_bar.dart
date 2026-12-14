@@ -3074,33 +3074,71 @@ final class _ComposerBarState extends State<ComposerBar> {
             ),
           ),
         ),
-        Padding(
-          padding: widget.heroMode
-              ? const EdgeInsets.fromLTRB(16, 15, 16, 12)
-              : const EdgeInsets.fromLTRB(14, 10, 10, 8),
-          child: Column(
+        if (widget.heroMode)
+          Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (shellMode != null) _buildShellModePill(colors, shellMode),
-              if (shellMode == null && isRemoteUplink)
-                _buildRemoteUplinkPill(colors, activeRemoteNode),
-              if (_activeWorkflowMode != null)
-                _buildWorkflowModePill(colors, _activeWorkflowMode!),
-              if (_attachments.isNotEmpty)
-                ComposerAttachmentStrip(
-                  attachments: _attachments,
-                  onTapAttachment: _openAttachmentPreview,
-                  onRemove: _removeAttachment,
-                  existingSessionIds: widget.existingSessionIds,
+              if (shellMode != null ||
+                  isRemoteUplink ||
+                  _activeWorkflowMode != null ||
+                  _attachments.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 15, 16, 0),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (shellMode != null)
+                        _buildShellModePill(colors, shellMode),
+                      if (shellMode == null && isRemoteUplink)
+                        _buildRemoteUplinkPill(colors, activeRemoteNode),
+                      if (_activeWorkflowMode != null)
+                        _buildWorkflowModePill(colors, _activeWorkflowMode!),
+                      if (_attachments.isNotEmpty)
+                        ComposerAttachmentStrip(
+                          attachments: _attachments,
+                          onTapAttachment: _openAttachmentPreview,
+                          onRemove: _removeAttachment,
+                          existingSessionIds: widget.existingSessionIds,
+                        ),
+                    ],
+                  ),
                 ),
-              if (widget.heroMode) ...[
-                if (_markdownPreviewMode)
-                  _buildMarkdownDraftPreview(colors, minHeight: 54, maxHeight: 180)
-                else
-                  _buildTextField(colors, minLines: 2, maxLines: 7),
-                const SizedBox(height: 16),
-                Row(
+              MouseRegion(
+                cursor: _markdownPreviewMode
+                    ? MouseCursor.defer
+                    : SystemMouseCursors.text,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _markdownPreviewMode
+                      ? null
+                      : () => widget.focusNode.requestFocus(),
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      (shellMode != null ||
+                              isRemoteUplink ||
+                              _activeWorkflowMode != null ||
+                              _attachments.isNotEmpty)
+                          ? 0
+                          : 15,
+                      16,
+                      16,
+                    ),
+                    child: _markdownPreviewMode
+                        ? _buildMarkdownDraftPreview(
+                            colors,
+                            minHeight: 54,
+                            maxHeight: 180,
+                          )
+                        : _buildTextField(colors, minLines: 2, maxLines: 7),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                child: Row(
                   children: [
                     Expanded(
                       child: _buildResponsiveToolbar(
@@ -3115,25 +3153,57 @@ final class _ComposerBarState extends State<ComposerBar> {
                     _buildActionButton(colors, canSend: canSend),
                   ],
                 ),
-              ] else ...[
+              ),
+            ],
+          )
+        else
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 10, 10, 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (shellMode != null) _buildShellModePill(colors, shellMode),
+                if (shellMode == null && isRemoteUplink)
+                  _buildRemoteUplinkPill(colors, activeRemoteNode),
+                if (_activeWorkflowMode != null)
+                  _buildWorkflowModePill(colors, _activeWorkflowMode!),
+                if (_attachments.isNotEmpty)
+                  ComposerAttachmentStrip(
+                    attachments: _attachments,
+                    onTapAttachment: _openAttachmentPreview,
+                    onRemove: _removeAttachment,
+                    existingSessionIds: widget.existingSessionIds,
+                  ),
                 Row(
                   key: const ValueKey<String>('composer-docked-input-row'),
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: _markdownPreviewMode
-                            ? _buildMarkdownDraftPreview(
-                                colors,
-                                minHeight: 28,
-                                maxHeight: 160,
-                              )
-                            : _buildTextField(
-                                colors,
-                                minLines: 1,
-                                maxLines: 6,
-                              ),
+                      child: MouseRegion(
+                        cursor: _markdownPreviewMode
+                            ? MouseCursor.defer
+                            : SystemMouseCursors.text,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: _markdownPreviewMode
+                              ? null
+                              : () => widget.focusNode.requestFocus(),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: _markdownPreviewMode
+                                ? _buildMarkdownDraftPreview(
+                                    colors,
+                                    minHeight: 28,
+                                    maxHeight: 160,
+                                  )
+                                : _buildTextField(
+                                    colors,
+                                    minLines: 1,
+                                    maxLines: 6,
+                                  ),
+                          ),
+                        ),
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -3149,9 +3219,8 @@ final class _ComposerBarState extends State<ComposerBar> {
                   includeContextMeter: widget.contextSize > 0,
                 ),
               ],
-            ],
+            ),
           ),
-        ),
       ],
     );
 
@@ -3351,6 +3420,7 @@ final class _ComposerBarState extends State<ComposerBar> {
       child: TextField(
         controller: widget.controller,
         focusNode: widget.focusNode,
+        mouseCursor: SystemMouseCursors.text,
         minLines: minLines,
         maxLines: maxLines,
         keyboardType: TextInputType.multiline,

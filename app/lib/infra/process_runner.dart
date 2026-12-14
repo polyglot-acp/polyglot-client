@@ -59,28 +59,80 @@ abstract interface class ProcessRunner {
   });
 }
 
+/// Application-wide proxy routing mode for spawned ACP agents, child
+/// commands, built-in HTTP/WebSocket clients, and optionally the Built-in
+/// Browser.
+enum AppProxyMode {
+  /// Inherit proxy variables from the host/login shell environment.
+  inherit('inherit'),
+
+  /// Override child environments with the user-configured proxy URL.
+  custom('custom'),
+
+  /// Explicitly strip proxy environment variables so child processes connect
+  /// directly, ignoring inherited shell proxies.
+  direct('direct');
+
+  const AppProxyMode(this.wireValue);
+  final String wireValue;
+
+  static AppProxyMode fromWire(String? value) => switch (value?.trim()) {
+    'custom' => AppProxyMode.custom,
+    'direct' => AppProxyMode.direct,
+    _ => AppProxyMode.inherit,
+  };
+}
+
+/// Diagnostic result produced by [DesktopShellEnvironment.probeProxyReachability].
+final class ProxyProbeResult {
+  const ProxyProbeResult({
+    required this.ok,
+    required this.proxyUrl,
+    this.reason,
+    this.latencyMs,
+  });
+
+  final bool ok;
+  final String proxyUrl;
+  final String? reason;
+  final int? latencyMs;
+}
+
 /// Loads and caches the user's macOS login-shell environment once at app
 /// startup so GUI launches from Finder/Dock/Spotlight inherit shell exports
 /// (`PATH`, custom provider API keys like `CUSTOM_GATEWAY_API_KEY`, proxy vars, etc.).
 abstract final class DesktopShellEnvironment {
   static Map<String, String>? _loadedShellEnv;
+  static AppProxyMode _proxyMode = AppProxyMode.inherit;
   static String? _proxyOverrideUrl;
 
   /// Non-null only after [loadMacOsLoginShellEnvironment] succeeded on macOS.
   static Map<String, String>? get loadedShellEnv => _loadedShellEnv;
 
-  /// Configures an explicit in-app proxy override (`socks5h://...`, `http://...`)
-  /// applied to spawned ACP agents and Polyglot's HTTP client environment.
+  /// Configures the in-app proxy mode and optional custom URL applied to
+  /// spawned ACP agents and Polyglot's HTTP/WebSocket client environment.
   static void configureProxyOverride({
     required bool enabled,
     required String proxyUrl,
+    AppProxyMode? mode,
   }) {
     final trimmed = proxyUrl.trim();
-    _proxyOverrideUrl = (enabled && trimmed.isNotEmpty) ? trimmed : null;
+    final resolvedMode =
+        mode ?? (enabled ? AppProxyMode.custom : AppProxyMode.inherit);
+    _proxyMode = resolvedMode;
+    _proxyOverrideUrl =
+        (resolvedMode == AppProxyMode.custom && trimmed.isNotEmpty)
+        ? trimmed
+        : null;
   }
 
-  /// Active in-app proxy URL override, or `null` when inheriting shell env.
-  static String? get activeProxyOverrideUrl => _proxyOverrideUrl;
+  /// Active in-app proxy mode (`inherit`, `custom`, or `direct`).
+  static AppProxyMode get activeProxyMode => _proxyMode;
+
+  /// Active in-app custom proxy URL, or `null` unless in [AppProxyMode.custom]
+  /// with a non-empty URL.
+  static String? get activeProxyOverrideUrl =>
+      _proxyMode == AppProxyMode.custom ? _proxyOverrideUrl : null;
 
   /// First non-empty proxy URL discovered in the underlying shell/process
   /// environment (before in-app proxy overrides).
@@ -100,13 +152,46 @@ abstract final class DesktopShellEnvironment {
     return null;
   }
 
-  /// Applies [proxyOverrideUrl] (when non-null) to [baseEnv], populating both
-  /// uppercase and lowercase proxy vars and preserving loopback bypasses.
+  /// Applies the configured proxy mode (or explicit [mode] /
+  /// [proxyOverrideUrl]) to [baseEnv]:
+  /// - [AppProxyMode.custom]: populates uppercase & lowercase proxy vars and
+  ///   preserves loopback bypasses.
+  /// - [AppProxyMode.direct]: strips inherited `HTTP_PROXY` / `HTTPS_PROXY` /
+  ///   `ALL_PROXY` variables so child processes connect directly.
+  /// - [AppProxyMode.inherit]: returns [baseEnv] unchanged.
   static Map<String, String> applyProxyOverride(
     Map<String, String> baseEnv, {
     String? proxyOverrideUrl,
+    AppProxyMode? mode,
   }) {
-    final proxy = (proxyOverrideUrl ?? _proxyOverrideUrl)?.trim();
+    final explicitProxy = proxyOverrideUrl?.trim();
+    final effectiveMode =
+        mode ??
+        ((explicitProxy != null && explicitProxy.isNotEmpty)
+            ? AppProxyMode.custom
+            : _proxyMode);
+
+    if (effectiveMode == AppProxyMode.direct) {
+      final cleaned = <String, String>{};
+      for (final MapEntry(:key, :value) in baseEnv.entries) {
+        final upper = key.toUpperCase();
+        if (upper == 'HTTP_PROXY' ||
+            upper == 'HTTPS_PROXY' ||
+            upper == 'ALL_PROXY') {
+          continue;
+        }
+        cleaned[key] = value;
+      }
+      return Map<String, String>.unmodifiable(cleaned);
+    }
+
+    if (effectiveMode != AppProxyMode.custom) {
+      return baseEnv;
+    }
+
+    final proxy = (explicitProxy != null && explicitProxy.isNotEmpty)
+        ? explicitProxy
+        : _proxyOverrideUrl?.trim();
     if (proxy == null || proxy.isEmpty) {
       return baseEnv;
     }
@@ -135,6 +220,131 @@ abstract final class DesktopShellEnvironment {
     next['NO_PROXY'] = noProxyVal;
     next['no_proxy'] = noProxyVal;
     return Map<String, String>.unmodifiable(next);
+  }
+
+  /// Performs a fast, bounded local reachability check against [proxyUrl].
+  ///
+  /// For `socks5://` and `socks5h://` endpoints, verifies not only TCP connect
+  /// but also the standard 2-byte SOCKS5 version/method handshake (`0x05 ...`)
+  /// so stale or non-SOCKS listeners on the same port are caught immediately.
+  static Future<ProxyProbeResult> probeProxyReachability(
+    String proxyUrl, {
+    Duration timeout = const Duration(milliseconds: 900),
+  }) async {
+    final trimmed = proxyUrl.trim();
+    if (trimmed.isEmpty) {
+      return const ProxyProbeResult(
+        ok: false,
+        proxyUrl: '',
+        reason: 'Proxy URL is empty.',
+      );
+    }
+    final uri = Uri.tryParse(trimmed);
+    final scheme = uri?.scheme.toLowerCase() ?? '';
+    final host = uri?.host.trim() ?? '';
+    if (uri == null || host.isEmpty || !uri.hasPort || uri.port <= 0) {
+      return ProxyProbeResult(
+        ok: false,
+        proxyUrl: trimmed,
+        reason: 'Invalid proxy URL format (expected scheme://host:port).',
+      );
+    }
+    const supportedSchemes = <String>{
+      'http',
+      'https',
+      'socks',
+      'socks4',
+      'socks4a',
+      'socks5',
+      'socks5h',
+    };
+    if (!supportedSchemes.contains(scheme)) {
+      return ProxyProbeResult(
+        ok: false,
+        proxyUrl: trimmed,
+        reason: 'Unsupported proxy scheme "$scheme".',
+      );
+    }
+
+    final sw = Stopwatch()..start();
+    Socket? socket;
+    try {
+      socket = await Socket.connect(host, uri.port, timeout: timeout);
+      if (scheme == 'socks5' || scheme == 'socks5h') {
+        final remaining = timeout - sw.elapsed;
+        final handshakeTimeout = remaining > const Duration(milliseconds: 250)
+            ? remaining
+            : const Duration(milliseconds: 250);
+        final completer = Completer<List<int>>();
+        final collected = <int>[];
+        late final StreamSubscription<List<int>> sub;
+        sub = socket.listen(
+          (chunk) {
+            collected.addAll(chunk);
+            if (collected.length >= 2 && !completer.isCompleted) {
+              completer.complete(collected.sublist(0, 2));
+            }
+          },
+          onError: (Object err) {
+            if (!completer.isCompleted) completer.completeError(err);
+          },
+          onDone: () {
+            if (!completer.isCompleted) {
+              completer.complete(collected);
+            }
+          },
+          cancelOnError: true,
+        );
+        try {
+          socket.add(const <int>[0x05, 0x01, 0x00]);
+          await socket.flush();
+          final reply = await completer.future.timeout(handshakeTimeout);
+          if (reply.length < 2 || reply[0] != 0x05) {
+            return ProxyProbeResult(
+              ok: false,
+              proxyUrl: trimmed,
+              reason:
+                  'Port $host:${uri.port} closed or rejected the SOCKS5 handshake.',
+              latencyMs: sw.elapsedMilliseconds,
+            );
+          }
+        } finally {
+          await sub.cancel();
+        }
+      }
+      return ProxyProbeResult(
+        ok: true,
+        proxyUrl: trimmed,
+        latencyMs: sw.elapsedMilliseconds,
+      );
+    } on TimeoutException {
+      return ProxyProbeResult(
+        ok: false,
+        proxyUrl: trimmed,
+        reason: 'Timed out connecting to $host:${uri.port}.',
+        latencyMs: sw.elapsedMilliseconds,
+      );
+    } on SocketException catch (err) {
+      final detail = err.osError?.message.trim();
+      return ProxyProbeResult(
+        ok: false,
+        proxyUrl: trimmed,
+        reason:
+            'Cannot reach $host:${uri.port} (${detail != null && detail.isNotEmpty ? detail : err.message}).',
+        latencyMs: sw.elapsedMilliseconds,
+      );
+    } catch (err) {
+      return ProxyProbeResult(
+        ok: false,
+        proxyUrl: trimmed,
+        reason: 'Proxy handshake failed on $host:${uri.port} ($err).',
+        latencyMs: sw.elapsedMilliseconds,
+      );
+    } finally {
+      try {
+        socket?.destroy();
+      } catch (_) {}
+    }
   }
 
   /// Effective process environment (merged login-shell env on macOS GUI launch,

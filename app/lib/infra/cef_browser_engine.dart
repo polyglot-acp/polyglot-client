@@ -295,6 +295,9 @@ final class CefBrowserEngine extends ChangeNotifier {
   /// proxy & bypass-allowlist semantics.
   static ({String? proxyServer, String? proxyBypassList, bool noProxyServer})
   resolveProxyParams(BrowserProxyConfig config) {
+    if (config.forceDirect) {
+      return (proxyServer: null, proxyBypassList: null, noProxyServer: true);
+    }
     final rawUrl = config.proxyUrl.trim();
     if (!config.enabled || rawUrl.isEmpty) {
       return (proxyServer: null, proxyBypassList: null, noProxyServer: false);

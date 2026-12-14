@@ -37,6 +37,7 @@ final class AstrodynamicsBackdropStage extends StatefulWidget {
     this.pluginId,
     this.enableAmbientIdle = true,
     this.ambientIdleDelay = const Duration(seconds: 90),
+    this.dimChild = true,
   });
 
   final Widget child;
@@ -46,9 +47,54 @@ final class AstrodynamicsBackdropStage extends StatefulWidget {
   final bool enableAmbientIdle;
   final Duration ambientIdleDelay;
 
+  /// When `true` (default), dims [child] directly in ambient observatory mode.
+  /// Set to `false` when hoisting the stage above persistent shell chrome
+  /// (title bar, sidebars) and wrap only the Hero foreground in
+  /// [AmbientObservatoryFade].
+  final bool dimChild;
+
   @override
   State<AstrodynamicsBackdropStage> createState() =>
       _AstrodynamicsBackdropStageState();
+}
+
+final class _AmbientObservatoryScope extends InheritedWidget {
+  const _AmbientObservatoryScope({
+    required this.dimmed,
+    required this.duration,
+    required super.child,
+  });
+
+  final bool dimmed;
+  final Duration duration;
+
+  static _AmbientObservatoryScope? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_AmbientObservatoryScope>();
+
+  @override
+  bool updateShouldNotify(_AmbientObservatoryScope oldWidget) =>
+      oldWidget.dimmed != dimmed || oldWidget.duration != duration;
+}
+
+/// Fades its [child] softly when the enclosing [AstrodynamicsBackdropStage]
+/// enters Ambient Observatory Mode (with `dimChild: false`), keeping outer
+/// shell chrome crisp and un-dimmed.
+final class AmbientObservatoryFade extends StatelessWidget {
+  const AmbientObservatoryFade({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final scope = _AmbientObservatoryScope.maybeOf(context);
+    if (scope == null) return child;
+    return AnimatedOpacity(
+      opacity: scope.dimmed ? 0.14 : 1.0,
+      duration: scope.duration,
+      curve: Curves.easeOutCubic,
+      child: child,
+    );
+  }
 }
 
 final class _AstrodynamicsBackdropStageState
@@ -121,6 +167,11 @@ final class _AstrodynamicsBackdropStageState
   Widget build(BuildContext context) {
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final effectiveDimmed = widget.active && _ambientIdle && !_heroHovered;
+    final dimDuration = reducedMotion
+        ? Duration.zero
+        : (effectiveDimmed
+              ? Duration(milliseconds: _peekReturning ? 850 : 2400)
+              : const Duration(milliseconds: 240));
     return LayoutBuilder(
       builder: (context, constraints) {
         final w = constraints.maxWidth > 0 ? constraints.maxWidth : 1.0;
@@ -185,16 +236,19 @@ final class _AstrodynamicsBackdropStageState
                   pointer: _pointer,
                   ambientReveal: effectiveDimmed,
                 ),
-                AnimatedOpacity(
-                  opacity: effectiveDimmed ? 0.14 : 1.0,
-                  duration: reducedMotion
-                      ? Duration.zero
-                      : (effectiveDimmed
-                            ? Duration(milliseconds: _peekReturning ? 850 : 2400)
-                            : const Duration(milliseconds: 240)),
-                  curve: Curves.easeOutCubic,
-                  child: widget.child,
-                ),
+                if (widget.dimChild)
+                  AnimatedOpacity(
+                    opacity: effectiveDimmed ? 0.14 : 1.0,
+                    duration: dimDuration,
+                    curve: Curves.easeOutCubic,
+                    child: widget.child,
+                  )
+                else
+                  _AmbientObservatoryScope(
+                    dimmed: effectiveDimmed,
+                    duration: dimDuration,
+                    child: widget.child,
+                  ),
               ],
             ),
           ),
@@ -303,14 +357,16 @@ final class _MinimalHaloBackdropPlugin implements AtmosphereBackdropPlugin {
       duration: renderContext.reducedMotion
           ? Duration.zero
           : const Duration(milliseconds: 300),
-      child: RepaintBoundary(
-        child: CustomPaint(
-          painter: _MinimalHaloPainter(
-            isDark: isDark,
-            primary: primary,
-            secondary: secondary,
+      child: ClipRect(
+        child: RepaintBoundary(
+          child: CustomPaint(
+            painter: _MinimalHaloPainter(
+              isDark: isDark,
+              primary: primary,
+              secondary: secondary,
+            ),
+            size: Size.infinite,
           ),
-          size: Size.infinite,
         ),
       ),
     );
@@ -350,6 +406,8 @@ final class _MinimalHaloPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
     final center = Offset(size.width * 0.5, size.height * 0.54);
     final radius = (size.width * 0.42).clamp(240.0, 540.0);
     final paint = Paint()
@@ -368,6 +426,7 @@ final class _MinimalHaloPainter extends CustomPainter {
         stops: const [0.0, 0.45, 1.0],
       ).createShader(Rect.fromCircle(center: center, radius: radius));
     canvas.drawCircle(center, radius, paint);
+    canvas.restore();
   }
 
   @override
@@ -501,19 +560,21 @@ final class _KeplerOrbitalCanvasWidgetState
       _sim.revealMix = _sim.targetReveal;
     }
 
-    return RepaintBoundary(
-      child: CustomPaint(
-        painter: _KeplerOrbitalPainter(
-          sim: _sim,
-          isDark: isDark,
-          reducedMotion: widget.reducedMotion,
-          primaryTone: primaryTone,
-          orbitalTone: orbitalTone,
-          textPrimary: colors.textPrimary,
-          textMuted: colors.textMuted,
-          bgBase: colors.bgCanvas,
+    return ClipRect(
+      child: RepaintBoundary(
+        child: CustomPaint(
+          painter: _KeplerOrbitalPainter(
+            sim: _sim,
+            isDark: isDark,
+            reducedMotion: widget.reducedMotion,
+            primaryTone: primaryTone,
+            orbitalTone: orbitalTone,
+            textPrimary: colors.textPrimary,
+            textMuted: colors.textMuted,
+            bgBase: colors.bgCanvas,
+          ),
+          size: Size.infinite,
         ),
-        size: Size.infinite,
       ),
     );
   }
@@ -759,16 +820,19 @@ final class _KeplerOrbitalPainter extends CustomPainter {
     if (starsP > 0.02) {
       final asterismPaint = Paint()
         ..color = textPrimary.withValues(
-          alpha: (isDark ? 0.095 : 0.075) * _stageP(asm, 0.16, 0.52),
+          alpha: (isDark ? 0.095 : 0.19) * _stageP(asm, 0.16, 0.52),
         )
-        ..strokeWidth = 0.8
+        ..strokeWidth = isDark ? 0.8 : 0.95
         ..style = PaintingStyle.stroke;
       for (final seg in plate.asterisms) {
         canvas.drawLine(projectStar(seg.from), projectStar(seg.to), asterismPaint);
       }
     }
 
-    final starBaseScale = isDark ? 1.0 : 0.38;
+    final starBaseScale = isDark ? 1.0 : 0.92;
+    final starRadiusScale = isDark ? 1.0 : 1.28;
+    final lightWarmInk =
+        Color.lerp(orbitalTone, textPrimary, 0.22) ?? orbitalTone;
     for (var si = 0; si < plate.stars.length; si++) {
       final s = plate.stars[si];
       final pos = projectStar(s.position);
@@ -790,10 +854,22 @@ final class _KeplerOrbitalPainter extends CustomPainter {
                   );
       final alpha = (s.opacity * starBaseScale * calm * twinkle * starLocalP)
           .clamp(0.0, 1.0);
+      final starRadius =
+          s.radius * starRadiusScale * (0.45 + 0.55 * starLocalP);
+      final starColor = s.warm
+          ? (isDark ? orbitalTone : lightWarmInk)
+          : textPrimary;
+      if (!isDark && s.mag < 1.8) {
+        canvas.drawCircle(
+          pos,
+          starRadius * 2.25,
+          Paint()..color = starColor.withValues(alpha: (alpha * 0.22).clamp(0.0, 1.0)),
+        );
+      }
       canvas.drawCircle(
         pos,
-        s.radius * (0.45 + 0.55 * starLocalP),
-        Paint()..color = (s.warm ? orbitalTone : textPrimary).withValues(alpha: alpha),
+        starRadius,
+        Paint()..color = starColor.withValues(alpha: alpha),
       );
 
       targets.add(

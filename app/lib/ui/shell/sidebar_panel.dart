@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -129,7 +130,11 @@ final class _SidebarPanelState extends State<SidebarPanel> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final isDark = context.isDark;
     final query = _searchController.text.trim();
+    final surfaceAlpha = widget.elevatedOverlay
+        ? (isDark ? 0.90 : 0.92)
+        : (isDark ? 0.78 : 0.80);
     return AnimatedContainer(
       duration: widget.isResizing
           ? Duration.zero
@@ -163,17 +168,19 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                   opacity: widget.isOpen ? 1.0 : 0.0,
                   duration: PolyglotMotion.fast(context),
                   curve: PolyglotMotion.easeOut,
-                  child: Container(
-                    width: widget.width,
-                    decoration: BoxDecoration(
-                      color: colors.bgSubtle,
-                      border: Border(
-                        right: BorderSide(
-                          color: colors.borderSubtle.withValues(alpha: 0.45),
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                    child: Container(
+                      width: widget.width,
+                      decoration: BoxDecoration(
+                        color: colors.bgSubtle.withValues(alpha: surfaceAlpha),
+                        border: Border(
+                          right: BorderSide(
+                            color: colors.borderSubtle.withValues(alpha: 0.45),
+                          ),
                         ),
                       ),
-                    ),
-                    child: !_everOpened
+                      child: !_everOpened
                         ? const SizedBox.shrink()
                         : Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -868,6 +875,7 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                         ),
                       ),
                       ],
+                    ),
                     ),
                   ),
                 ),

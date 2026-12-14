@@ -519,6 +519,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsFileIconsSubtitle => '用于 @引用、Diff 与变更列表的内置 SVG 图标';
 
   @override
+  String get settingsAtmosphereTitle => '动态背景';
+
+  @override
+  String get settingsAtmosphereSubtitle => '主界面空状态背后的动态视觉背景插件，可随时关闭';
+
+  @override
   String get settingsAcpProvidersHeading => 'ACP 提供商';
 
   @override
@@ -1404,6 +1410,58 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get networkNoticeBrowserRestartFailed => '无法重启内置浏览器。';
+
+  @override
+  String get networkProxyModeTitle => '代理路由模式';
+
+  @override
+  String get networkProxyModeInherit => '跟随环境';
+
+  @override
+  String get networkProxyModeCustom => '自定义代理';
+
+  @override
+  String get networkProxyModeDirect => '强制直连';
+
+  @override
+  String get networkProxyModeInheritDesc =>
+      '继承当前终端与系统环境中的 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY 变量。';
+
+  @override
+  String get networkProxyModeCustomDesc =>
+      '将下方自定义代理覆写到启动的 ACP Agent、Relay Hub 及（可选）内置浏览器。';
+
+  @override
+  String get networkProxyModeDirectDesc =>
+      '主动清空启动的 ACP Agent、Relay Hub 与内置浏览器的代理环境变量，忽略终端代理强制直连。';
+
+  @override
+  String get networkNoticeDirect =>
+      '已切换为强制直连模式，新建 ACP Agent、Relay Hub 与内置浏览器将忽略终端代理变量。';
+
+  @override
+  String get networkTestProxy => '检测连通';
+
+  @override
+  String get networkTestingProxy => '检测中…';
+
+  @override
+  String networkProxyReachable(String url, int ms) {
+    return '代理 $url 连通正常（$ms ms）。';
+  }
+
+  @override
+  String networkProxyUnreachable(String url, String reason) {
+    return '自定义代理 $url 检测失败：$reason';
+  }
+
+  @override
+  String get networkProxyExternalBrowserNote =>
+      'OAuth 登录弹出的外部系统浏览器遵循操作系统代理设置。若浏览器登录成功但回调换取 Token 失败，请确认上方自定义代理可用，或切换为“跟随环境”/“强制直连”。';
+
+  @override
+  String get networkApplyBrowserProxyForcedDirect =>
+      '当前应用代理模式为“强制直连”，内置浏览器将直连网络（--no-proxy-server）。';
 
   @override
   String get browserSettingsEyebrow => '内置浏览器';
@@ -3646,6 +3704,24 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get transcriptErrOpenLog => '打开日志';
+
+  @override
+  String get transcriptErrNetworkSettings => '网络设置';
+
+  @override
+  String transcriptErrProxyUnreachable(String url, String reason) {
+    return '当前应用内自定义代理（$url）不可用：$reason 外部浏览器走系统代理，而 Agent 子进程走此处覆写，请前往「网络设置」更新或关闭后重试。';
+  }
+
+  @override
+  String transcriptErrProxyMismatch(String url, String shellUrl) {
+    return '当前应用内自定义代理（$url）与终端代理（$shellUrl）不一致。外部浏览器走系统代理，而 Agent 子进程走此处覆写，若登录回调或连网失败请检查「网络设置」。';
+  }
+
+  @override
+  String transcriptErrProxyActiveNote(String url) {
+    return '当前 Agent 子进程使用应用内代理覆写（$url），外部浏览器 OAuth 登录遵循操作系统代理。';
+  }
 
   @override
   String get settingsTabDesktopPet => '桌面宠物';

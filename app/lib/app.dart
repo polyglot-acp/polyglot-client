@@ -367,6 +367,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     DesktopShellEnvironment.configureProxyOverride(
       enabled: s.proxyEnabled,
       proxyUrl: s.proxyUrl,
+      mode: s.proxyMode,
     );
   }
 

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -454,6 +455,10 @@ final class _ContextPanelState extends State<ContextPanel> {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final isDark = context.isDark;
+    final surfaceAlpha = widget.elevatedOverlay
+        ? (isDark ? 0.90 : 0.92)
+        : (isDark ? 0.78 : 0.80);
     return AnimatedContainer(
       duration: widget.isResizing
           ? Duration.zero
@@ -487,27 +492,30 @@ final class _ContextPanelState extends State<ContextPanel> {
                   opacity: widget.isOpen ? 1.0 : 0.0,
                   duration: PolyglotMotion.fast(context),
                   curve: PolyglotMotion.easeOut,
-                  child: Container(
-                    width: widget.width,
-                    decoration: BoxDecoration(
-                      color: colors.bgSubtle,
-                      border: Border(
-                        left: BorderSide(
-                          color: colors.borderSubtle.withValues(alpha: 0.35),
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                    child: Container(
+                      width: widget.width,
+                      decoration: BoxDecoration(
+                        color: colors.bgSubtle.withValues(alpha: surfaceAlpha),
+                        border: Border(
+                          left: BorderSide(
+                            color: colors.borderSubtle.withValues(alpha: 0.42),
+                          ),
                         ),
                       ),
-                    ),
-                    child: !_everOpened
-                        ? const SizedBox.shrink()
-                        : _GatedListenableBuilder(
-                            enabled: widget.isOpen,
-                            listenable: widget.activeSession,
-                            builder: (context) => _buildBody(
-                              context,
-                              colors,
-                              widget.activeSession?.state,
+                      child: !_everOpened
+                          ? const SizedBox.shrink()
+                          : _GatedListenableBuilder(
+                              enabled: widget.isOpen,
+                              listenable: widget.activeSession,
+                              builder: (context) => _buildBody(
+                                context,
+                                colors,
+                                widget.activeSession?.state,
+                              ),
                             ),
-                          ),
+                    ),
                   ),
                 ),
               ),

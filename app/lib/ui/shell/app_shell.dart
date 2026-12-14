@@ -2747,22 +2747,16 @@ final class _AppShellState extends State<AppShell> {
                         final effectiveKey =
                             _remoteCoordinator.activeSessionKey ??
                             effectiveSession?.state.id;
-                        final centerContent = AstrodynamicsBackdropStage(
-                          active: effectiveSession == null,
-                          remoteMode: _remoteCoordinator.draftNodeId != null,
-                          enableAmbientIdle:
-                              effectiveSession == null &&
-                              _composerController.text.isEmpty,
-                          child: AnimatedSwitcher(
-                            duration: PolyglotMotion.normal(context),
-                            switchInCurve: PolyglotMotion.easeOut,
-                            switchOutCurve: Curves.easeInCubic,
-                            layoutBuilder: (currentChild, previousChildren) =>
-                                Stack(
-                                  fit: StackFit.expand,
-                                  children: [...previousChildren, ?currentChild],
-                                ),
-                            child: effectiveSession == null
+                        final centerContent = AnimatedSwitcher(
+                          duration: PolyglotMotion.normal(context),
+                          switchInCurve: PolyglotMotion.easeOut,
+                          switchOutCurve: Curves.easeInCubic,
+                          layoutBuilder: (currentChild, previousChildren) =>
+                              Stack(
+                                fit: StackFit.expand,
+                                children: [...previousChildren, ?currentChild],
+                              ),
+                          child: effectiveSession == null
                                 ? EmptyStateView(
                                     key: const ValueKey<String>('__empty__'),
                                     hoistedAtmosphere: true,
@@ -2887,6 +2881,9 @@ final class _AppShellState extends State<AppShell> {
                                   agentRegistry: widget.agentRegistry,
                                   showLogButton: showLogTab,
                                   onOpenLog: _openLogPanel,
+                                  onOpenNetworkSettings: () => _openSettings(
+                                    initialTab: SettingsTab.network,
+                                  ),
                                   onOpenDiffInReview: _openDiffInReview,
                                   onRetryConnect: () => unawaited(
                                     effectiveSession.connect(manualRetry: true),
@@ -3019,15 +3016,14 @@ final class _AppShellState extends State<AppShell> {
                                   droppedFilesStream: _dropBridge.droppedPaths,
                                   onUniversalCommand:
                                       effectiveSession.isRemoteMirror
-                                      ? null
-                                      : (actionId, args) =>
+                                        ? null
+                                        : (actionId, args) =>
                                               _handleUniversalSlashCommand(
                                                 actionId,
                                                 args,
                                                 effectiveSession,
                                               ),
                                   ),
-                          ),
                         );
 
                         final sidebar = SidebarPanel(
@@ -3232,103 +3228,116 @@ final class _AppShellState extends State<AppShell> {
                             floatPanels &&
                             (effectiveSidebarOpen || effectiveContextOpen);
 
-                        return Column(
-                          children: [
-                            _buildTitleBar(
-                              activeSession,
-                              colors,
-                              isSidebarOpen: effectiveSidebarOpen,
-                              isContextPanelOpen: effectiveContextOpen,
-                            ),
-                            Expanded(
-                              child: Stack(
-                                fit: StackFit.expand,
-                                children: [
-                                  Positioned.fill(
-                                    key: const ValueKey<String>('shell-center'),
-                                    child: AnimatedPadding(
-                                      duration:
-                                          (_draggingSidebarWidth != null ||
-                                              _draggingContextPanelWidth !=
-                                                  null)
-                                          ? Duration.zero
-                                          : PolyglotMotion.normal(context),
-                                      curve: PolyglotMotion.easeOut,
-                                      padding: EdgeInsets.only(
-                                        left:
-                                            (!floatPanels &&
-                                                effectiveSidebarOpen)
-                                            ? sidebarWidth
-                                            : 0,
-                                        right:
-                                            (!floatPanels &&
-                                                effectiveContextOpen)
-                                            ? contextPanelWidth
-                                            : 0,
-                                      ),
-                                      child: centerContent,
-                                    ),
-                                  ),
-                                  if (anyFloatingOverlayOpen)
+                        return AstrodynamicsBackdropStage(
+                          active: effectiveSession == null,
+                          remoteMode: _remoteCoordinator.draftNodeId != null,
+                          pluginId: settings.atmospherePluginId,
+                          enableAmbientIdle:
+                              effectiveSession == null &&
+                              _composerController.text.isEmpty,
+                          dimChild: false,
+                          child: Column(
+                            children: [
+                              _buildTitleBar(
+                                activeSession,
+                                colors,
+                                isSidebarOpen: effectiveSidebarOpen,
+                                isContextPanelOpen: effectiveContextOpen,
+                              ),
+                              Expanded(
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
                                     Positioned.fill(
                                       key: const ValueKey<String>(
-                                        'shell-backdrop',
+                                        'shell-center',
                                       ),
-                                      child: GestureDetector(
-                                        behavior: HitTestBehavior.opaque,
-                                        onTap: () => setState(() {
-                                          _sidebarOpen = false;
-                                          _contextPanelOpen = false;
-                                        }),
-                                        child: ColoredBox(
-                                          color: Colors.black.withValues(
-                                            alpha: context.isDark ? 0.34 : 0.14,
+                                      child: AnimatedPadding(
+                                        duration:
+                                            (_draggingSidebarWidth != null ||
+                                                _draggingContextPanelWidth !=
+                                                    null)
+                                            ? Duration.zero
+                                            : PolyglotMotion.normal(context),
+                                        curve: PolyglotMotion.easeOut,
+                                        padding: EdgeInsets.only(
+                                          left:
+                                              (!floatPanels &&
+                                                  effectiveSidebarOpen)
+                                              ? sidebarWidth
+                                              : 0,
+                                          right:
+                                              (!floatPanels &&
+                                                  effectiveContextOpen)
+                                              ? contextPanelWidth
+                                              : 0,
+                                        ),
+                                        child: centerContent,
+                                      ),
+                                    ),
+                                    if (anyFloatingOverlayOpen)
+                                      Positioned.fill(
+                                        key: const ValueKey<String>(
+                                          'shell-backdrop',
+                                        ),
+                                        child: GestureDetector(
+                                          behavior: HitTestBehavior.opaque,
+                                          onTap: () => setState(() {
+                                            _sidebarOpen = false;
+                                            _contextPanelOpen = false;
+                                          }),
+                                          child: ColoredBox(
+                                            color: Colors.black.withValues(
+                                              alpha: context.isDark
+                                                  ? 0.34
+                                                  : 0.14,
+                                            ),
                                           ),
                                         ),
                                       ),
-                                    ),
-                                  Positioned(
-                                    key: const ValueKey<String>(
-                                      'shell-sidebar',
-                                    ),
-                                    top: 0,
-                                    bottom: 0,
-                                    left: 0,
-                                    child: sidebar,
-                                  ),
-                                  if (effectiveSidebarOpen)
                                     Positioned(
                                       key: const ValueKey<String>(
-                                        'shell-sidebar-handle',
+                                        'shell-sidebar',
                                       ),
                                       top: 0,
                                       bottom: 0,
-                                      left: sidebarWidth - 4,
-                                      child: sidebarHandle,
+                                      left: 0,
+                                      child: sidebar,
                                     ),
-                                  Positioned(
-                                    key: const ValueKey<String>(
-                                      'shell-context',
-                                    ),
-                                    top: 0,
-                                    bottom: 0,
-                                    right: 0,
-                                    child: contextPanel,
-                                  ),
-                                  if (effectiveContextOpen)
+                                    if (effectiveSidebarOpen)
+                                      Positioned(
+                                        key: const ValueKey<String>(
+                                          'shell-sidebar-handle',
+                                        ),
+                                        top: 0,
+                                        bottom: 0,
+                                        left: sidebarWidth - 4,
+                                        child: sidebarHandle,
+                                      ),
                                     Positioned(
                                       key: const ValueKey<String>(
-                                        'shell-context-handle',
+                                        'shell-context',
                                       ),
                                       top: 0,
                                       bottom: 0,
-                                      right: contextPanelWidth - 4,
-                                      child: contextHandle,
+                                      right: 0,
+                                      child: contextPanel,
                                     ),
-                                ],
+                                    if (effectiveContextOpen)
+                                      Positioned(
+                                        key: const ValueKey<String>(
+                                          'shell-context-handle',
+                                        ),
+                                        top: 0,
+                                        bottom: 0,
+                                        right: contextPanelWidth - 4,
+                                        child: contextHandle,
+                                      ),
+                                  ],
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         );
                       },
                     ),

@@ -245,6 +245,8 @@
   "settingsGlowSubtitle": "Subtle bloom on active telemetry icons",
   "settingsFileIconsTitle": "File icon pack",
   "settingsFileIconsSubtitle": "Bundled SVGs for @mentions, diffs, and changes",
+  "settingsAtmosphereTitle": "Dynamic backdrop",
+  "settingsAtmosphereSubtitle": "Ambient visual layer behind the empty-state home canvas",
   "settingsAcpProvidersHeading": "ACP PROVIDERS",
   "settingsDeveloperDiagnosticsTitle": "Developer diagnostics",
   "settingsDeveloperDiagnosticsSubtitle": "Show ACP event log tab, raw protocol frames, and storage metrics",
@@ -774,6 +776,40 @@
   },
   "networkNoticeBrowserRestarted": "Restarted Built-in Browser with the updated proxy configuration.",
   "networkNoticeBrowserRestartFailed": "Could not restart Built-in Browser.",
+  "networkProxyModeTitle": "Proxy routing mode",
+  "networkProxyModeInherit": "System / Shell",
+  "networkProxyModeCustom": "Custom Proxy",
+  "networkProxyModeDirect": "Force Direct",
+  "networkProxyModeInheritDesc": "Inherit HTTP_PROXY / HTTPS_PROXY / ALL_PROXY from your shell and OS environment.",
+  "networkProxyModeCustomDesc": "Override HTTP_PROXY, HTTPS_PROXY, and ALL_PROXY for spawned ACP agents, Relay Hub HTTP/WS, and optionally the Built-in Browser.",
+  "networkProxyModeDirectDesc": "Actively strip proxy environment variables from spawned ACP agents, Relay Hub, and the Built-in Browser so they connect directly.",
+  "networkNoticeDirect": "Forced direct mode enabled. Spawned ACP agents, Relay Hub, and the Built-in Browser will ignore shell proxy variables.",
+  "networkTestProxy": "Test",
+  "networkTestingProxy": "Testing…",
+  "networkProxyReachable": "Proxy {url} is reachable ({ms} ms).",
+  "@networkProxyReachable": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      },
+      "ms": {
+        "type": "int"
+      }
+    }
+  },
+  "networkProxyUnreachable": "Custom proxy {url} failed check: {reason}",
+  "@networkProxyUnreachable": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      },
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "networkProxyExternalBrowserNote": "External desktop browsers launched during OAuth sign-in follow your OS system proxy. If sign-in fails exchanging the callback code, verify the custom proxy above matches your working proxy or switch to System / Shell or Force Direct.",
+  "networkApplyBrowserProxyForcedDirect": "Application proxy mode is set to Force Direct — Built-in Browser connects directly (--no-proxy-server).",
   "browserSettingsEyebrow": "BUILT-IN BROWSER",
   "browserSettingsTitle": "Polyglot Desktop Browser",
   "browserSettingsDescOn": "Browse and sign in right inside Polyglot's side panel. Your logins automatically unlock private link previews and AI web tasks.",
@@ -2468,6 +2504,37 @@
   "transcriptErrConnection": "Agent connection error",
   "transcriptErrSignIn": "Sign in…",
   "transcriptErrOpenLog": "Open Log",
+  "transcriptErrNetworkSettings": "Network Settings",
+  "transcriptErrProxyUnreachable": "In-app custom proxy ({url}) is unreachable: {reason} External browser OAuth uses your OS system proxy while the agent process uses this override — update or disable it in Network Settings, then retry.",
+  "@transcriptErrProxyUnreachable": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      },
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "transcriptErrProxyMismatch": "In-app custom proxy ({url}) differs from your shell proxy ({shellUrl}). External browser OAuth uses your OS system proxy while the agent process uses this override — verify Network Settings if sign-in or requests fail.",
+  "@transcriptErrProxyMismatch": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      },
+      "shellUrl": {
+        "type": "String"
+      }
+    }
+  },
+  "transcriptErrProxyActiveNote": "Agent subprocess is using in-app proxy override ({url}), while external browser OAuth follows your OS system proxy.",
+  "@transcriptErrProxyActiveNote": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
   "settingsTabDesktopPet": "Desktop Pet",
   "settingsSubtitleDesktopPet": "3D companion runtime, custom .pet.zip packs, Status HUD anchor, and auto-sleep",
   "petCardRuntimeTitle": "Companion Runtime",

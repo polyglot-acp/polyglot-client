@@ -13,6 +13,7 @@ import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../infra/desktop_window.dart';
 import '../../../infra/file_preview_loader.dart';
+import '../../../infra/process_runner.dart';
 import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
 import '../../../services/command_registry.dart';
@@ -63,6 +64,7 @@ final class TranscriptView extends StatefulWidget {
     this.onSelectMode,
     this.onToggleCollaborationPlan,
     this.onAuthenticateAgent,
+    this.onOpenNetworkSettings,
     this.onOpenUsage,
     this.onOpenFileLink,
     this.onOpenImageLightbox,
@@ -107,6 +109,7 @@ final class TranscriptView extends StatefulWidget {
   final ValueChanged<String>? onSelectMode;
   final ValueChanged<bool>? onToggleCollaborationPlan;
   final VoidCallback? onAuthenticateAgent;
+  final VoidCallback? onOpenNetworkSettings;
   final VoidCallback? onOpenUsage;
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
   final void Function(List<LightboxImageItem> items, {int initialIndex})?
@@ -756,6 +759,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
                   widget.controller.profile.command,
               showLogButton: widget.showLogButton,
               onSignIn: widget.onAuthenticateAgent,
+              onOpenNetworkSettings: widget.onOpenNetworkSettings,
               onRetry: widget.onRetryConnect,
               onOpenLog: widget.onOpenLog,
               onCopyDiagnostics: widget.onCopyDiagnostics,
@@ -3348,6 +3352,7 @@ final class _ErrorBanner extends StatefulWidget {
     required this.onOpenLog,
     this.showLogButton = false,
     this.onSignIn,
+    this.onOpenNetworkSettings,
     this.onCopyDiagnostics,
   });
 
@@ -3355,6 +3360,7 @@ final class _ErrorBanner extends StatefulWidget {
   final String loginCommand;
   final bool showLogButton;
   final VoidCallback? onSignIn;
+  final VoidCallback? onOpenNetworkSettings;
   final VoidCallback onRetry;
   final VoidCallback onOpenLog;
   final Future<void> Function()? onCopyDiagnostics;
@@ -3366,6 +3372,33 @@ final class _ErrorBanner extends StatefulWidget {
 final class _ErrorBannerState extends State<_ErrorBanner> {
   bool _copied = false;
   bool _copiedDiagnostics = false;
+  ProxyProbeResult? _proxyProbe;
+
+  @override
+  void initState() {
+    super.initState();
+    _checkCustomProxy();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ErrorBanner oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.error != widget.error) {
+      _proxyProbe = null;
+      _checkCustomProxy();
+    }
+  }
+
+  void _checkCustomProxy() {
+    final activeProxy = DesktopShellEnvironment.activeProxyOverrideUrl;
+    if (activeProxy == null || activeProxy.isEmpty) return;
+    unawaited(
+      DesktopShellEnvironment.probeProxyReachability(activeProxy).then((res) {
+        if (!mounted) return;
+        setState(() => _proxyProbe = res);
+      }),
+    );
+  }
 
   Future<void> _copyLoginCommand() async {
     await Clipboard.setData(ClipboardData(text: widget.loginCommand));
@@ -3397,6 +3430,32 @@ final class _ErrorBannerState extends State<_ErrorBanner> {
     final retryLabel = widget.error.isUnexpectedExit
         ? l10n.commonReconnect
         : l10n.commonRetry;
+    final activeProxy = DesktopShellEnvironment.activeProxyOverrideUrl;
+    final shellProxy = DesktopShellEnvironment.shellDetectedProxyUrl;
+    final proxyProbeFailed = _proxyProbe != null && !_proxyProbe!.ok;
+    final proxyDiffersFromShell =
+        activeProxy != null &&
+        shellProxy != null &&
+        shellProxy.trim() != activeProxy.trim();
+    String? proxyDiagnostic;
+    var proxyDiagnosticIsWarning = false;
+    if (activeProxy != null) {
+      if (proxyProbeFailed) {
+        proxyDiagnostic = l10n.transcriptErrProxyUnreachable(
+          activeProxy,
+          _proxyProbe!.reason ?? 'unreachable',
+        );
+        proxyDiagnosticIsWarning = true;
+      } else if (proxyDiffersFromShell) {
+        proxyDiagnostic = l10n.transcriptErrProxyMismatch(
+          activeProxy,
+          shellProxy,
+        );
+        proxyDiagnosticIsWarning = true;
+      } else if (widget.error.isAuthError) {
+        proxyDiagnostic = l10n.transcriptErrProxyActiveNote(activeProxy);
+      }
+    }
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -3435,6 +3494,54 @@ final class _ErrorBannerState extends State<_ErrorBanner> {
             Text(
               widget.error.fixHint!,
               style: PolyglotTypography.body(colors.textMuted, size: 12),
+            ),
+          ],
+          if (proxyDiagnostic != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color:
+                    (proxyDiagnosticIsWarning
+                            ? colors.statusDanger
+                            : colors.accentPrimary)
+                        .withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color:
+                      (proxyDiagnosticIsWarning
+                              ? colors.statusDanger
+                              : colors.borderSubtle)
+                          .withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1),
+                    child: Icon(
+                      Icons.lan_outlined,
+                      size: 14,
+                      color: proxyDiagnosticIsWarning
+                          ? colors.statusDanger
+                          : colors.textMuted,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: SelectableText(
+                      proxyDiagnostic,
+                      style: PolyglotTypography.body(
+                        proxyDiagnosticIsWarning
+                            ? colors.textPrimary
+                            : colors.textSecondary,
+                        size: 11.5,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
           const SizedBox(height: 12),
@@ -3528,6 +3635,41 @@ final class _ErrorBannerState extends State<_ErrorBanner> {
                     ),
                   ),
                 ),
+                if (widget.onOpenNetworkSettings != null &&
+                    (proxyDiagnostic != null || widget.error.isAuthError))
+                  SizedBox(
+                    height: 28,
+                    child: PolyglotChip(
+                      onTap: widget.onOpenNetworkSettings,
+                      padding: const EdgeInsets.symmetric(horizontal: 11),
+                      borderRadius: 7,
+                      backgroundColor: proxyDiagnosticIsWarning
+                          ? colors.statusDanger.withValues(alpha: 0.14)
+                          : colors.bgHover,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.lan_outlined,
+                            size: 13,
+                            color: proxyDiagnosticIsWarning
+                                ? colors.statusDanger
+                                : colors.textSecondary,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            l10n.transcriptErrNetworkSettings,
+                            style: PolyglotTypography.uiLabel(
+                              proxyDiagnosticIsWarning
+                                  ? colors.statusDanger
+                                  : colors.textSecondary,
+                              size: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 if (widget.onCopyDiagnostics != null)
                   SizedBox(
                     height: 28,

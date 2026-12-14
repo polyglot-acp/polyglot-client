@@ -42,7 +42,10 @@ abstract final class PolyglotHttpClient {
   }) {
     if (!applyProxy) return 'DIRECT';
     final host = uri.host.toLowerCase();
-    if (host == '127.0.0.1' || host == 'localhost' || host == '::1') {
+    if (host == '127.0.0.1' ||
+        host == 'localhost' ||
+        host == '::1' ||
+        host.startsWith('127.')) {
       return 'DIRECT';
     }
     for (final rule in bypassDomains) {

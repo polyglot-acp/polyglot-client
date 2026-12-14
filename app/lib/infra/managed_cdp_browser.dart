@@ -15,12 +15,14 @@ import 'process_runner.dart';
 final class BrowserProxyConfig {
   const BrowserProxyConfig({
     this.enabled = false,
+    this.forceDirect = false,
     this.proxyUrl = '',
     this.applyToBuiltInBrowser = true,
     this.bypassDomains = const <String>[],
   });
 
   final bool enabled;
+  final bool forceDirect;
   final String proxyUrl;
   final bool applyToBuiltInBrowser;
   final List<String> bypassDomains;
@@ -242,6 +244,9 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
 
   /// Builds Chromium CLI proxy flags for [config].
   static List<String> buildProxyArgs(BrowserProxyConfig config) {
+    if (config.forceDirect) {
+      return const <String>['--no-proxy-server'];
+    }
     final rawUrl = config.proxyUrl.trim();
     if (!config.enabled || rawUrl.isEmpty) {
       return const <String>[];
@@ -275,11 +280,13 @@ final class ManagedCdpBrowserEngine extends ChangeNotifier {
     BrowserProxyConfig config, {
     Map<String, String>? baseEnvironment,
   }) {
-    if (!config.enabled || config.proxyUrl.trim().isEmpty) {
-      return null;
-    }
-    if (config.applyToBuiltInBrowser) {
-      return null;
+    if (!config.forceDirect) {
+      if (!config.enabled || config.proxyUrl.trim().isEmpty) {
+        return null;
+      }
+      if (config.applyToBuiltInBrowser) {
+        return null;
+      }
     }
     final source =
         baseEnvironment ?? DesktopShellEnvironment.effectiveEnvironment;

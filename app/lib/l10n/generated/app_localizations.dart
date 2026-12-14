@@ -1073,6 +1073,18 @@ abstract class AppLocalizations {
   /// **'Bundled SVGs for @mentions, diffs, and changes'**
   String get settingsFileIconsSubtitle;
 
+  /// No description provided for @settingsAtmosphereTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Dynamic backdrop'**
+  String get settingsAtmosphereTitle;
+
+  /// No description provided for @settingsAtmosphereSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Ambient visual layer behind the empty-state home canvas'**
+  String get settingsAtmosphereSubtitle;
+
   /// No description provided for @settingsAcpProvidersHeading.
   ///
   /// In en, this message translates to:
@@ -2673,6 +2685,90 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Could not restart Built-in Browser.'**
   String get networkNoticeBrowserRestartFailed;
+
+  /// No description provided for @networkProxyModeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Proxy routing mode'**
+  String get networkProxyModeTitle;
+
+  /// No description provided for @networkProxyModeInherit.
+  ///
+  /// In en, this message translates to:
+  /// **'System / Shell'**
+  String get networkProxyModeInherit;
+
+  /// No description provided for @networkProxyModeCustom.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom Proxy'**
+  String get networkProxyModeCustom;
+
+  /// No description provided for @networkProxyModeDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Force Direct'**
+  String get networkProxyModeDirect;
+
+  /// No description provided for @networkProxyModeInheritDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Inherit HTTP_PROXY / HTTPS_PROXY / ALL_PROXY from your shell and OS environment.'**
+  String get networkProxyModeInheritDesc;
+
+  /// No description provided for @networkProxyModeCustomDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Override HTTP_PROXY, HTTPS_PROXY, and ALL_PROXY for spawned ACP agents, Relay Hub HTTP/WS, and optionally the Built-in Browser.'**
+  String get networkProxyModeCustomDesc;
+
+  /// No description provided for @networkProxyModeDirectDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Actively strip proxy environment variables from spawned ACP agents, Relay Hub, and the Built-in Browser so they connect directly.'**
+  String get networkProxyModeDirectDesc;
+
+  /// No description provided for @networkNoticeDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Forced direct mode enabled. Spawned ACP agents, Relay Hub, and the Built-in Browser will ignore shell proxy variables.'**
+  String get networkNoticeDirect;
+
+  /// No description provided for @networkTestProxy.
+  ///
+  /// In en, this message translates to:
+  /// **'Test'**
+  String get networkTestProxy;
+
+  /// No description provided for @networkTestingProxy.
+  ///
+  /// In en, this message translates to:
+  /// **'Testing…'**
+  String get networkTestingProxy;
+
+  /// No description provided for @networkProxyReachable.
+  ///
+  /// In en, this message translates to:
+  /// **'Proxy {url} is reachable ({ms} ms).'**
+  String networkProxyReachable(String url, int ms);
+
+  /// No description provided for @networkProxyUnreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom proxy {url} failed check: {reason}'**
+  String networkProxyUnreachable(String url, String reason);
+
+  /// No description provided for @networkProxyExternalBrowserNote.
+  ///
+  /// In en, this message translates to:
+  /// **'External desktop browsers launched during OAuth sign-in follow your OS system proxy. If sign-in fails exchanging the callback code, verify the custom proxy above matches your working proxy or switch to System / Shell or Force Direct.'**
+  String get networkProxyExternalBrowserNote;
+
+  /// No description provided for @networkApplyBrowserProxyForcedDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Application proxy mode is set to Force Direct — Built-in Browser connects directly (--no-proxy-server).'**
+  String get networkApplyBrowserProxyForcedDirect;
 
   /// No description provided for @browserSettingsEyebrow.
   ///
@@ -6467,6 +6563,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Open Log'**
   String get transcriptErrOpenLog;
+
+  /// No description provided for @transcriptErrNetworkSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Network Settings'**
+  String get transcriptErrNetworkSettings;
+
+  /// No description provided for @transcriptErrProxyUnreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'In-app custom proxy ({url}) is unreachable: {reason} External browser OAuth uses your OS system proxy while the agent process uses this override — update or disable it in Network Settings, then retry.'**
+  String transcriptErrProxyUnreachable(String url, String reason);
+
+  /// No description provided for @transcriptErrProxyMismatch.
+  ///
+  /// In en, this message translates to:
+  /// **'In-app custom proxy ({url}) differs from your shell proxy ({shellUrl}). External browser OAuth uses your OS system proxy while the agent process uses this override — verify Network Settings if sign-in or requests fail.'**
+  String transcriptErrProxyMismatch(String url, String shellUrl);
+
+  /// No description provided for @transcriptErrProxyActiveNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Agent subprocess is using in-app proxy override ({url}), while external browser OAuth follows your OS system proxy.'**
+  String transcriptErrProxyActiveNote(String url);
 
   /// No description provided for @settingsTabDesktopPet.
   ///

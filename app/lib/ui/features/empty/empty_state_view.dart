@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:acp/acp.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -306,7 +308,7 @@ final class EmptyStateView extends StatelessWidget {
           children: [
             Expanded(
               child: hoistedAtmosphere
-                  ? heroContent
+                  ? AmbientObservatoryFade(child: heroContent)
                   : AstrodynamicsBackdropStage(
                       remoteMode: isRemoteMode,
                       enableAmbientIdle: composerController.text.isEmpty,
@@ -544,18 +546,24 @@ final class _IconOnlyAgentStatusBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final isDark = context.isDark;
     final adapters = agentRegistry.adapters;
 
-    return Container(
-      height: 36,
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      decoration: BoxDecoration(
-        color: colors.bgSubtle,
-        border: Border(
-          top: BorderSide(color: colors.borderSubtle.withValues(alpha: 0.35)),
-        ),
-      ),
-      child: Row(
+    return ClipRect(
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+        child: Container(
+          height: 36,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: colors.bgSubtle.withValues(alpha: isDark ? 0.72 : 0.74),
+            border: Border(
+              top: BorderSide(
+                color: colors.borderSubtle.withValues(alpha: 0.42),
+              ),
+            ),
+          ),
+          child: Row(
         children: [
           Expanded(
             child: SingleChildScrollView(
@@ -585,6 +593,8 @@ final class _IconOnlyAgentStatusBar extends StatelessWidget {
           const SizedBox(width: 10),
           _ManageAgentsLink(onTap: onManageAgents),
         ],
+      ),
+        ),
       ),
     );
   }

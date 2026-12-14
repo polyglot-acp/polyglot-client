@@ -36,6 +36,8 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
   SettingsTone _statusTone = SettingsTone.accent;
   bool _browserNeedsRestart = false;
   bool _restartingBrowser = false;
+  bool _probingProxy = false;
+  ProxyProbeResult? _probeResult;
 
   @override
   void initState() {
@@ -45,6 +47,11 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
       text: widget.settingsService.settings.proxyUrl,
     );
     _bypassInputController = TextEditingController();
+    final initialSettings = widget.settingsService.settings;
+    if (initialSettings.proxyMode == AppProxyMode.custom &&
+        initialSettings.proxyUrl.trim().isNotEmpty) {
+      unawaited(_probeProxy(initialSettings.proxyUrl, quietOnSuccess: true));
+    }
   }
 
   void _rebuildMergedListenable() {
@@ -82,40 +89,95 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
     }
   }
 
+  Future<void> _probeProxy(
+    String rawUrl, {
+    bool quietOnSuccess = false,
+  }) async {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _probingProxy = false;
+          _probeResult = null;
+        });
+      }
+      return;
+    }
+    if (mounted) {
+      setState(() => _probingProxy = true);
+    }
+    final result = await DesktopShellEnvironment.probeProxyReachability(
+      trimmed,
+    );
+    if (!mounted) return;
+    final l10n = context.l10n;
+    setState(() {
+      _probingProxy = false;
+      _probeResult = result;
+      if (!result.ok) {
+        _statusTone = SettingsTone.warning;
+        _statusNotice = l10n.networkProxyUnreachable(
+          trimmed,
+          result.reason ?? 'unreachable',
+        );
+      } else if (!quietOnSuccess) {
+        _statusTone = SettingsTone.success;
+        _statusNotice = l10n.networkProxyReachable(
+          trimmed,
+          result.latencyMs ?? 0,
+        );
+      }
+    });
+  }
+
   Future<void> _saveProxyUrl() async {
     final raw = _proxyUrlController.text.trim();
     await widget.settingsService.setProxyUrl(raw);
-    if (raw.isNotEmpty && !widget.settingsService.settings.proxyEnabled) {
-      await widget.settingsService.setProxyEnabled(true);
+    if (raw.isNotEmpty &&
+        widget.settingsService.settings.proxyMode != AppProxyMode.custom) {
+      await widget.settingsService.setProxyMode(AppProxyMode.custom);
     }
     if (!mounted) return;
     final l10n = context.l10n;
     setState(() {
       _markBrowserRestartIfRunning();
+      _probeResult = null;
       _statusTone = raw.isEmpty ? SettingsTone.neutral : SettingsTone.success;
       _statusNotice = raw.isEmpty
           ? l10n.networkNoticeCleared
           : l10n.networkNoticeSaved(raw);
     });
+    if (raw.isNotEmpty) {
+      unawaited(_probeProxy(raw, quietOnSuccess: true));
+    }
   }
 
-  Future<void> _toggleProxyEnabled(bool enabled) async {
+  Future<void> _selectProxyMode(AppProxyMode mode) async {
     final raw = _proxyUrlController.text.trim();
     if (raw != widget.settingsService.settings.proxyUrl) {
       await widget.settingsService.setProxyUrl(raw);
     }
-    await widget.settingsService.setProxyEnabled(enabled);
+    await widget.settingsService.setProxyMode(mode);
     if (!mounted) return;
     final l10n = context.l10n;
     setState(() {
       _markBrowserRestartIfRunning();
+      if (mode != AppProxyMode.custom) {
+        _probeResult = null;
+      }
       _statusTone = SettingsTone.accent;
-      _statusNotice = enabled
-          ? (raw.isEmpty
-                ? l10n.networkNoticeEnabledEmpty
-                : l10n.networkNoticeEnabled(raw))
-          : l10n.networkNoticeDisabled;
+      _statusNotice = switch (mode) {
+        AppProxyMode.custom =>
+          raw.isEmpty
+              ? l10n.networkNoticeEnabledEmpty
+              : l10n.networkNoticeEnabled(raw),
+        AppProxyMode.direct => l10n.networkNoticeDirect,
+        AppProxyMode.inherit => l10n.networkNoticeDisabled,
+      };
     });
+    if (mode == AppProxyMode.custom && raw.isNotEmpty) {
+      unawaited(_probeProxy(raw, quietOnSuccess: true));
+    }
   }
 
   Future<void> _toggleBrowserProxy(bool apply) async {
@@ -220,11 +282,51 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  SettingsToggleRow(
-                    title: l10n.networkEnableProxyTitle,
-                    subtitle: l10n.networkEnableProxySubtitle,
-                    value: settings.proxyEnabled,
-                    onChanged: (v) => unawaited(_toggleProxyEnabled(v)),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              l10n.networkProxyModeTitle,
+                              style: PolyglotTypography.uiLabel(
+                                colors.textPrimary,
+                                size: 12.5,
+                                weight: FontWeight.w500,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              switch (settings.proxyMode) {
+                                AppProxyMode.inherit =>
+                                  l10n.networkProxyModeInheritDesc,
+                                AppProxyMode.custom =>
+                                  l10n.networkProxyModeCustomDesc,
+                                AppProxyMode.direct =>
+                                  l10n.networkProxyModeDirectDesc,
+                              },
+                              style: PolyglotTypography.uiLabel(
+                                colors.textMuted,
+                                size: 11,
+                                weight: FontWeight.w400,
+                              ).copyWith(height: 1.4),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  SettingsSegmentedControl<AppProxyMode>(
+                    value: settings.proxyMode,
+                    expand: true,
+                    items: <(AppProxyMode, String)>[
+                      (AppProxyMode.inherit, l10n.networkProxyModeInherit),
+                      (AppProxyMode.custom, l10n.networkProxyModeCustom),
+                      (AppProxyMode.direct, l10n.networkProxyModeDirect),
+                    ],
+                    onChanged: (mode) => unawaited(_selectProxyMode(mode)),
                   ),
                   const SettingsCardDivider(),
                   Row(
@@ -241,6 +343,20 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
                       ),
                       const SizedBox(width: 8),
                       SettingsButton(
+                        label: _probingProxy
+                            ? l10n.networkTestingProxy
+                            : l10n.networkTestProxy,
+                        icon: Icons.network_check_rounded,
+                        variant: SettingsButtonVariant.secondary,
+                        loading: _probingProxy,
+                        onTap: _probingProxy
+                            ? null
+                            : () => unawaited(
+                                _probeProxy(_proxyUrlController.text),
+                              ),
+                      ),
+                      const SizedBox(width: 8),
+                      SettingsButton(
                         label: l10n.commonSave,
                         icon: Icons.check_rounded,
                         variant: SettingsButtonVariant.primary,
@@ -248,6 +364,16 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
                       ),
                     ],
                   ),
+                  if (_probeResult != null && !_probeResult!.ok) ...[
+                    const SizedBox(height: 8),
+                    SettingsNoticeBanner(
+                      tone: SettingsTone.warning,
+                      message: l10n.networkProxyUnreachable(
+                        _probeResult!.proxyUrl,
+                        _probeResult!.reason ?? 'unreachable',
+                      ),
+                    ),
+                  ],
                   if (shellProxy != null &&
                       shellProxy != _proxyUrlController.text.trim()) ...[
                     const SizedBox(height: 8),
@@ -274,6 +400,15 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
                       ],
                     ),
                   ],
+                  const SizedBox(height: 8),
+                  Text(
+                    l10n.networkProxyExternalBrowserNote,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textMuted,
+                      size: 11,
+                      weight: FontWeight.w400,
+                    ).copyWith(height: 1.4),
+                  ),
                 ],
               ),
             ),
@@ -287,21 +422,29 @@ final class _NetworkSettingsTabState extends State<NetworkSettingsTab> {
                 children: [
                   SettingsToggleRow(
                     title: l10n.networkApplyBrowserProxyTitle,
-                    subtitle: settings.proxyApplyToBuiltInBrowser
+                    subtitle: settings.proxyMode == AppProxyMode.direct
+                        ? l10n.networkApplyBrowserProxyForcedDirect
+                        : settings.proxyApplyToBuiltInBrowser
                         ? (normalizedChromiumUrl != null
                               ? l10n.networkApplyBrowserProxyUsingUrl(
                                   normalizedChromiumUrl,
                                 )
                               : l10n.networkApplyBrowserProxyWhenEnabled)
                         : l10n.networkApplyBrowserProxyDirect,
-                    value: settings.proxyApplyToBuiltInBrowser,
-                    onChanged: (v) => unawaited(_toggleBrowserProxy(v)),
+                    value:
+                        settings.proxyMode != AppProxyMode.direct &&
+                        settings.proxyApplyToBuiltInBrowser,
+                    onChanged: settings.proxyMode == AppProxyMode.direct
+                        ? null
+                        : (v) => unawaited(_toggleBrowserProxy(v)),
                   ),
                   AnimatedSize(
                     duration: PolyglotMotion.fast(context),
                     curve: PolyglotMotion.easeOut,
                     alignment: Alignment.topLeft,
-                    child: !settings.proxyApplyToBuiltInBrowser
+                    child:
+                        (settings.proxyMode == AppProxyMode.direct ||
+                            !settings.proxyApplyToBuiltInBrowser)
                         ? const SizedBox.shrink()
                         : Padding(
                             padding: const EdgeInsets.only(top: 12),
