@@ -125,17 +125,27 @@ final class RelayHostHandler {
       shouldForward =
           sessionId.isNotEmpty && _rustRelayedSessions.contains(sessionId);
     } else if (typeStr == HubMessageType.approvalRequested) {
-      if (sessionId.isNotEmpty && _rustRelayedSessions.contains(sessionId)) {
+      // Forward all pending approvals to the Hub whenever this desktop is
+      // registered as a Node — even if no remote client is subscribed yet —
+      // so Hub arbitration and `pendingApprovalCount` stay accurate for
+      // late-joining Web/Desktop clients.
+      if (sessionId.isNotEmpty && isRegisteredAsNode()) {
         if (approvalId.isNotEmpty) {
           _rustPendingApprovals[approvalId] = sessionId;
         }
         shouldForward = true;
+        _onLocalInventorySourceChanged();
       }
     } else if (typeStr == HubMessageType.approvalResolved) {
       final trackedSid = _rustPendingApprovals.remove(approvalId);
-      shouldForward =
-          trackedSid != null ||
-          (sessionId.isNotEmpty && _rustRelayedSessions.contains(sessionId));
+      if (isRegisteredAsNode() &&
+          (trackedSid != null ||
+              approvalId.isNotEmpty ||
+              (sessionId.isNotEmpty &&
+                  _rustRelayedSessions.contains(sessionId)))) {
+        shouldForward = true;
+        _onLocalInventorySourceChanged();
+      }
     } else if (typeStr == HubMessageType.ack ||
         typeStr == HubMessageType.error) {
       if (corrId != null && _forwardedCorrelationIds.remove(corrId)) {
@@ -217,7 +227,8 @@ final class RelayHostHandler {
       if (opName == 'title_update' ||
           opName == 'status_update' ||
           opName == 'config_options_replace' ||
-          opName == 'affinities_replace') {
+          opName == 'affinities_replace' ||
+          opName == 'queue_replace') {
         return true;
       }
       if (opName == 'entry_append') {
@@ -278,6 +289,29 @@ final class RelayHostHandler {
         },
       ),
     );
+
+    // Re-announce any still-pending local approvals so the Hub immediately
+    // restores arbitration entries and `pendingApprovalCount` after a reconnect
+    // or Hub restart.
+    if (_hasEngine) {
+      for (final rawAppr in acpdEngineBridge!.activeApprovalPayloads) {
+        final aid = (rawAppr['approvalId'] as String?)?.trim() ?? '';
+        final sid = (rawAppr['sessionId'] as String?)?.trim() ?? '';
+        if (aid.isEmpty || sid.isEmpty) continue;
+        _rustPendingApprovals[aid] = sid;
+        final rewritten = Map<String, Object?>.of(rawAppr);
+        if (localNodeId.isNotEmpty) {
+          rewritten['nodeId'] = localNodeId;
+        }
+        sendEnvelope(
+          HubEnvelope(
+            type: HubMessageType.approvalRequested,
+            nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+            payload: rewritten,
+          ),
+        );
+      }
+    }
   }
 
   void _onLocalInventorySourceChanged() {
@@ -1166,6 +1200,41 @@ final class RelayHostHandler {
     final controller = getSessionManager().sessionById(sessionId);
     if (controller != null && controller.isRustEngineBacked && _hasEngine) {
       _forwardRemoteToRust(env);
+    }
+  }
+
+  Future<void> handlePromptQueueControl(HubEnvelope env) async {
+    final corr = env.correlationId ?? env.id;
+    final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
+    final action = (env.payload['action'] as String?)?.trim() ?? '';
+    if (sessionId.isEmpty || action.isEmpty) {
+      _sendError(
+        corr,
+        'invalid_payload',
+        'prompt.queue.control requires sessionId and action.',
+      );
+      return;
+    }
+    final controller = getSessionManager().sessionById(sessionId);
+    if (controller == null) {
+      _sendError(corr, 'session_not_found', 'Session "$sessionId" not found.');
+      return;
+    }
+    if (!controller.isRustEngineBacked || !_hasEngine) {
+      _sendError(
+        corr,
+        'engine_unavailable',
+        'Embedded Rust ACP engine is unavailable on this host.',
+      );
+      return;
+    }
+    try {
+      controller.ensureEntriesLoaded();
+      _rustRelayedSessions.add(sessionId);
+      await controller.ensureRustEngineHydrated();
+      _forwardRemoteToRust(env);
+    } catch (err) {
+      _sendError(corr, 'queue_control_failed', err.toString());
     }
   }
 

@@ -1113,11 +1113,16 @@ final class _AppShellState extends State<AppShell> {
         title: l10n.cmdResumePromptQueue,
         category: l10n.cmdCatSession,
         isEnabled: () {
-          final s = widget.sessionManager.activeSession?.state;
+          final active =
+              _remoteCoordinator.activeMirrorController ??
+              widget.sessionManager.activeSession;
+          final s = active?.state;
           return s != null && s.hasQueuedPrompts && s.isQueuePaused;
         },
         execute: () {
-          final active = widget.sessionManager.activeSession;
+          final active =
+              _remoteCoordinator.activeMirrorController ??
+              widget.sessionManager.activeSession;
           if (active != null) {
             unawaited(active.resumeQueue(skillsRegistry: _skillsRegistry));
           }
@@ -1127,11 +1132,18 @@ final class _AppShellState extends State<AppShell> {
         id: 'queue.clear',
         title: l10n.cmdClearPromptQueue,
         category: l10n.cmdCatSession,
-        isEnabled: () =>
-            widget.sessionManager.activeSession?.state.hasQueuedPrompts ??
-            false,
-        execute: () =>
-            widget.sessionManager.activeSession?.clearQueuedPrompts(),
+        isEnabled: () {
+          final active =
+              _remoteCoordinator.activeMirrorController ??
+              widget.sessionManager.activeSession;
+          return active?.state.hasQueuedPrompts ?? false;
+        },
+        execute: () {
+          final active =
+              _remoteCoordinator.activeMirrorController ??
+              widget.sessionManager.activeSession;
+          active?.clearQueuedPrompts();
+        },
       ),
       AppCommand(
         id: 'theme.light',

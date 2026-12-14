@@ -29,6 +29,7 @@ import 'package:polyglot/services/workspace_service.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
+import 'package:polyglot/session/user_question.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/composer/composer_overlays.dart';
 import 'package:polyglot/ui/features/empty/empty_state_view.dart';
@@ -339,6 +340,8 @@ final class _InProcessRelayHub {
   int wsConnectCount = 0;
   bool suppressHeartbeatAck = false;
   final List<Map<String, Object?>> inventoryPayloads = <Map<String, Object?>>[];
+  final List<Map<String, Object?>> approvalRequestedPayloads =
+      <Map<String, Object?>>[];
 
   String get baseUrl => 'http://127.0.0.1:${_server.port}';
 
@@ -557,6 +560,9 @@ final class _InProcessRelayHub {
       case HubMessageType.sessionSnapshot ||
           HubMessageType.sessionDelta ||
           HubMessageType.approvalRequested:
+        if (type == HubMessageType.approvalRequested) {
+          approvalRequestedPayloads.add(Map<String, Object?>.of(payload));
+        }
         final nodeId =
             (env['nodeId'] as String?) ??
             (payload['nodeId'] as String?) ??
@@ -608,6 +614,7 @@ final class _InProcessRelayHub {
         final targetNodeId = (env['nodeId'] as String?) ?? '';
         _safeSend(_socketsByDeviceId[targetNodeId], raw);
       case HubMessageType.sessionSwitchProvider ||
+          HubMessageType.promptQueueControl ||
           HubMessageType.sessionShell ||
           HubMessageType.shellHighlight ||
           HubMessageType.shellComplete ||
@@ -652,13 +659,16 @@ final class _InProcessRelayHub {
 Future<void> _waitUntil(
   bool Function() predicate, {
   Duration timeout = const Duration(seconds: 5),
+  String? reason,
 }) async {
   final deadline = DateTime.now().add(timeout);
   while (DateTime.now().isBefore(deadline)) {
     if (predicate()) return;
     await Future<void>.delayed(const Duration(milliseconds: 20));
   }
-  throw TimeoutException('Condition not met within $timeout');
+  throw TimeoutException(
+    'Condition not met within $timeout${reason != null ? ': $reason' : ''}',
+  );
 }
 
 Future<Map<String, Object?>> _mcpRpc(
@@ -727,6 +737,7 @@ Future<({Process proc, String pairingCode})> _startRealPolyglotServer({
   ]);
   final codeCompleter = Completer<String>();
   final codeRe = RegExp(r'Polyglot pairing code:\s*([A-Z0-9-]+)');
+  unawaited(proc.stderr.drain<void>());
   proc.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((
     line,
   ) {
@@ -965,6 +976,12 @@ void main() {
           pairingCode: boot.pairingCode,
           deviceName: 'MacBook Pro A',
         );
+        expect(
+          desktopA.relayService.isConnected,
+          isTrue,
+          reason:
+              'desktopA not connected: state=${desktopA.relayService.connectionState} err=${desktopA.relayService.lastError}',
+        );
 
         // 2. Desktop A mints a second single-use pairing code live (zero server restart) for Desktop B.
         final minted = await desktopA.relayService.mintPairingCode(
@@ -978,8 +995,17 @@ void main() {
           pairingCode: minted.pairingCode,
           deviceName: 'Workstation B',
         );
+        expect(
+          desktopB.relayService.isConnected,
+          isTrue,
+          reason:
+              'desktopB not connected: state=${desktopB.relayService.connectionState} err=${desktopB.relayService.lastError}',
+        );
 
-        await _waitUntil(() => desktopB.relayService.remoteNodes.isNotEmpty);
+        await _waitUntil(
+          () => desktopB.relayService.remoteNodes.isNotEmpty,
+          reason: 'desktopB.remoteNodes.isNotEmpty',
+        );
         final nodeA = desktopB.relayService.remoteNodes.first;
         expect(nodeA.name, 'MacBook Pro A');
         expect(nodeA.sessions.any((s) => s.id == sessionA.state.id), isTrue);
@@ -995,7 +1021,7 @@ void main() {
             sessionA.state.id,
           );
           return m != null && m.header?.title == 'Real Server Session';
-        });
+        }, reason: 'mirror header Real Server Session');
 
         desktopB.relayService.sendRemotePrompt(
           nodeId: nodeA.nodeId,
@@ -1008,7 +1034,7 @@ void main() {
             sessionA.state.id,
           );
           return m != null && m.pendingApprovals.isNotEmpty;
-        });
+        }, reason: 'mirror pendingApprovals non-empty');
 
         final approval = desktopB.relayService
             .mirrorFor(nodeA.nodeId, sessionA.state.id)!
@@ -1033,7 +1059,7 @@ void main() {
                     e.type == 'assistant_message' &&
                     e.text.contains('Verify real Go Hub relay'),
               );
-        });
+        }, reason: 'mirror approval resolved + assistant reply');
 
         // 4. Cross-device orchestration.send_to_session routed through real Go Hub.
         final dispatchRes = await desktopB.relayService.dispatchToRemoteSession(
@@ -1100,7 +1126,7 @@ void main() {
           );
           final title = m?.header?.title ?? '';
           return title.contains('Inspect docs/report.md');
-        });
+        }, reason: 'untitledRemote title synced');
         expect(
           untitledMirrorCtrl.state.title,
           contains('Inspect docs/report.md'),
@@ -1570,7 +1596,10 @@ void main() {
                 sessA.state.id,
               );
               return m != null &&
-                  m.entries.where((e) => e.type == 'user_prompt').length >= 2;
+                  m.entries.where((e) => e.type == 'user_prompt').length >= 2 &&
+                  m.entries.where((e) => e.type == 'assistant_message').length >=
+                      2 &&
+                  m.header?.status == 'idle';
             });
           }, _RealHttpOverrides());
           return (hub: hub, desktopA: desktopA, desktopB: desktopB);
@@ -2986,6 +3015,349 @@ void main() {
                     item['title'] == 'Aerospace Telemetry Sync',
               );
             });
+          } finally {
+            await desktopClient.dispose();
+            await desktopHost.dispose();
+            await hub.close();
+          }
+        }, _RealHttpOverrides()),
+      );
+    },
+  );
+
+  test(
+    'host forwards unsubscribed approvals, re-announces on reconnect, and mirror resolves snapshot-hydrated approvals via native controller',
+    () async {
+      await Future<void>.sync(
+        () => HttpOverrides.runWithHttpOverrides(() async {
+          final hub = await _InProcessRelayHub.start();
+          final desktopHost = await _DesktopHarness.create(
+            label: 'appr_host',
+            initialReconnectDelay: const Duration(milliseconds: 50),
+            maxReconnectDelay: const Duration(milliseconds: 150),
+          );
+          final desktopClient = await _DesktopHarness.create(
+            label: 'appr_client',
+          );
+          try {
+            final session = desktopHost.sessionManager.createSession(
+              profile: AgentPresets.agy(),
+              workspacePath: desktopHost.tmpDir.path,
+              initialTitle: 'Git Push Session',
+              select: true,
+            );
+            await session.ensureRustEngineHydrated();
+
+            await desktopHost.relayService.pairWithCode(
+              serverUrl: hub.baseUrl,
+              pairingCode: 'TEST-PAIR-1234',
+              deviceName: 'MacBook Host',
+            );
+            await desktopClient.relayService.pairWithCode(
+              serverUrl: hub.baseUrl,
+              pairingCode: 'TEST-PAIR-1234',
+              deviceName: 'Windows Client',
+            );
+            await _waitUntil(
+              () =>
+                  desktopClient.relayService.remoteNodes.isNotEmpty &&
+                  desktopHost.relayService.isRegisteredAsNode,
+            );
+            final remoteNodeId =
+                desktopClient.relayService.remoteNodes.first.nodeId;
+
+            // 1. Trigger a local approval BEFORE any remote client subscribes.
+            final approvalFuture = desktopHost.fakeEngine.requestApproval(
+              sessionId: session.state.id,
+              kind: 'permission',
+              permission: const <String, Object?>{
+                'toolCallId': 'tc_push',
+                'toolName': 'run_command',
+                'title': 'git push origin main',
+                'kind': 'execute',
+                'commandPreview': 'git push origin main',
+                'options': <Map<String, Object?>>[
+                  {
+                    'optionId': 'allow_once',
+                    'name': 'Allow',
+                    'kind': 'allow_once',
+                  },
+                  {
+                    'optionId': 'reject_once',
+                    'name': 'Deny',
+                    'kind': 'reject_once',
+                  },
+                ],
+              },
+            );
+
+            // Host must forward approval.requested to Hub even without subscribers.
+            await _waitUntil(() => hub.approvalRequestedPayloads.isNotEmpty);
+            final firstApprId =
+                hub.approvalRequestedPayloads.first['approvalId'] as String;
+            expect(firstApprId, isNotEmpty);
+
+            // 2. Simulate host transport drop & auto-reconnect: active approval
+            //    must be re-announced right after node.register.
+            final countBeforeDrop = hub.approvalRequestedPayloads.length;
+            await hub.dropClientSocket(remoteNodeId);
+            await _waitUntil(
+              () => hub.approvalRequestedPayloads.length > countBeforeDrop,
+            );
+            expect(
+              hub.approvalRequestedPayloads.last['approvalId'],
+              firstApprId,
+            );
+
+            // 3. Late-joining Windows Desktop client subscribes and receives
+            //    ONLY session.snapshot (with pendingApprovals), then resolves via
+            //    native SessionController.respondToPermission (ApprovalBar path).
+            final mirrorController = desktopClient.relayService
+                .mirrorControllerFor(remoteNodeId, session.state.id);
+            desktopClient.relayService.subscribeRemoteSession(
+              remoteNodeId,
+              session.state.id,
+            );
+            await _waitUntil(() {
+              final mirror = desktopClient.relayService.mirrorFor(
+                remoteNodeId,
+                session.state.id,
+              );
+              return mirror != null &&
+                  mirror.pendingApprovals.isNotEmpty &&
+                  mirrorController.state.pendingPermission != null;
+            });
+
+            mirrorController.respondToPermission(
+              const PermissionSelected('allow_once'),
+            );
+
+            final outcome = await approvalFuture.timeout(
+              const Duration(seconds: 5),
+            );
+            expect(outcome['kind'], 'permission_selected');
+            expect(outcome['optionId'], 'allow_once');
+
+            await _waitUntil(() {
+              final mirror = desktopClient.relayService.mirrorFor(
+                remoteNodeId,
+                session.state.id,
+              );
+              return mirror != null &&
+                  mirror.pendingApprovals.isEmpty &&
+                  mirrorController.state.pendingPermission == null;
+            });
+          } finally {
+            await desktopClient.dispose();
+            await desktopHost.dispose();
+            await hub.close();
+          }
+        }, _RealHttpOverrides()),
+      );
+    },
+  );
+
+  test(
+    'remote mirror resolves snapshot-hydrated question approvals (accept/decline/cancel) and executes remote prompt.queue.control actions',
+    () async {
+      await Future<void>.sync(
+        () => HttpOverrides.runWithHttpOverrides(() async {
+          final hub = await _InProcessRelayHub.start();
+          final desktopHost = await _DesktopHarness.create(label: 'q_host');
+          final desktopClient = await _DesktopHarness.create(label: 'q_client');
+          try {
+            final session = desktopHost.sessionManager.createSession(
+              profile: AgentPresets.agy(),
+              workspacePath: desktopHost.tmpDir.path,
+              initialTitle: 'Interactive Remote Session',
+              select: true,
+            );
+            await session.ensureRustEngineHydrated();
+
+            await desktopHost.relayService.pairWithCode(
+              serverUrl: hub.baseUrl,
+              pairingCode: 'TEST-PAIR-1234',
+              deviceName: 'MacBook Host',
+            );
+            await desktopClient.relayService.pairWithCode(
+              serverUrl: hub.baseUrl,
+              pairingCode: 'TEST-PAIR-1234',
+              deviceName: 'Windows Client',
+            );
+            await _waitUntil(
+              () =>
+                  desktopClient.relayService.remoteNodes.isNotEmpty &&
+                  desktopHost.relayService.isRegisteredAsNode,
+            );
+            final remoteNodeId =
+                desktopClient.relayService.remoteNodes.first.nodeId;
+
+            // 1. Trigger a form elicitation question BEFORE client subscribes,
+            //    so client receives it purely via session.snapshot.pendingApprovals.
+            final questionPayload = <String, Object?>{
+              'mode': 'form',
+              'elicitationId': 'elicit_env_1',
+              'message': 'Select deployment target',
+              'requestedSchema': <String, Object?>{
+                'type': 'object',
+                'properties': <String, Object?>{
+                  'target': <String, Object?>{
+                    'type': 'string',
+                    'title': 'Target',
+                    'enum': <String>['staging', 'prod'],
+                  },
+                },
+                'required': <String>['target'],
+              },
+            };
+            final acceptFuture = desktopHost.fakeEngine.requestApproval(
+              sessionId: session.state.id,
+              kind: 'question',
+              question: questionPayload,
+            );
+
+            final mirrorController = desktopClient.relayService
+                .mirrorControllerFor(remoteNodeId, session.state.id);
+            desktopClient.relayService.subscribeRemoteSession(
+              remoteNodeId,
+              session.state.id,
+            );
+            await _waitUntil(
+              () => mirrorController.state.pendingQuestion != null,
+              reason: 'snapshot hydrated pendingQuestion',
+            );
+
+            await mirrorController.submitQuestionAnswers(
+              const <String, UserQuestionAnswer>{
+                'target': UserQuestionAnswer(selectedValues: <String>['prod']),
+              },
+            );
+            final acceptOutcome = await acceptFuture.timeout(
+              const Duration(seconds: 5),
+            );
+            expect(acceptOutcome['kind'], 'elicitation_accept');
+            expect(acceptOutcome['content'], <String, Object?>{
+              'target': 'prod',
+            });
+            await _waitUntil(
+              () => mirrorController.state.pendingQuestion == null,
+              reason: 'accepted question cleared',
+            );
+
+            // 2. Test decline (`elicitation_decline`) and cancel (`elicitation_cancel`).
+            final declineFuture = desktopHost.fakeEngine.requestApproval(
+              sessionId: session.state.id,
+              kind: 'question',
+              question: questionPayload,
+            );
+            await _waitUntil(
+              () => mirrorController.state.pendingQuestion != null,
+            );
+            mirrorController.dismissPendingQuestion(decline: true);
+            final declineOutcome = await declineFuture.timeout(
+              const Duration(seconds: 5),
+            );
+            expect(declineOutcome['kind'], 'elicitation_decline');
+            await _waitUntil(
+              () => mirrorController.state.pendingQuestion == null,
+              reason: 'declined question cleared',
+            );
+
+            final cancelFuture = desktopHost.fakeEngine.requestApproval(
+              sessionId: session.state.id,
+              kind: 'question',
+              question: questionPayload,
+            );
+            await _waitUntil(
+              () => mirrorController.state.pendingQuestion != null,
+            );
+            mirrorController.dismissPendingQuestion(decline: false);
+            final cancelOutcome = await cancelFuture.timeout(
+              const Duration(seconds: 5),
+            );
+            expect(cancelOutcome['kind'], 'elicitation_cancel');
+            await _waitUntil(
+              () => mirrorController.state.pendingQuestion == null,
+              reason: 'cancelled question cleared',
+            );
+
+            // 3. Test remote prompt.queue.control actions (pause, remove, resume,
+            //    promote, clear) while host session is busy.
+            final hostRustSess =
+                desktopHost.fakeEngine.sessions[session.state.id]!;
+            hostRustSess.status = 'running';
+            hostRustSess.activityState = 'working';
+            desktopHost.fakeEngine.emitDelta(session.state.id, const [
+              {
+                'op': 'status_update',
+                'status': 'running',
+                'activityState': 'working',
+              },
+            ]);
+            desktopClient.relayService.sendRemotePrompt(
+              nodeId: remoteNodeId,
+              sessionId: session.state.id,
+              prompt: 'Queued step A',
+              dispatchMode: 'enqueue',
+            );
+            desktopClient.relayService.sendRemotePrompt(
+              nodeId: remoteNodeId,
+              sessionId: session.state.id,
+              prompt: 'Queued step B',
+              dispatchMode: 'enqueue',
+            );
+            await _waitUntil(
+              () => mirrorController.state.queuedPrompts.length == 2,
+              reason: 'two queued prompts synced to mirror',
+            );
+
+            mirrorController.pauseQueue();
+            await _waitUntil(
+              () => mirrorController.state.isQueuePaused,
+              reason: 'remote queue paused',
+            );
+
+            final firstId = mirrorController.state.queuedPrompts.first.id;
+            mirrorController.removeQueuedPrompt(firstId);
+            await _waitUntil(
+              () =>
+                  mirrorController.state.queuedPrompts.length == 1 &&
+                  mirrorController.state.queuedPrompts.first.text ==
+                      'Queued step B',
+              reason: 'remote queue item removed',
+            );
+
+            await mirrorController.resumeQueue();
+            await _waitUntil(
+              () => !mirrorController.state.isQueuePaused,
+              reason: 'remote queue resumed',
+            );
+
+            mirrorController.clearQueuedPrompts();
+            await _waitUntil(
+              () => mirrorController.state.queuedPrompts.isEmpty,
+              reason: 'remote queue cleared',
+            );
+
+            // Promote a queued prompt to run immediately via prompt.queue.control.
+            desktopClient.relayService.sendRemotePrompt(
+              nodeId: remoteNodeId,
+              sessionId: session.state.id,
+              prompt: 'Promoted step C',
+              dispatchMode: 'enqueue',
+            );
+            await _waitUntil(
+              () => mirrorController.state.queuedPrompts.length == 1,
+              reason: 'queued prompt C synced',
+            );
+            final promotedId = mirrorController.state.queuedPrompts.first.id;
+            await mirrorController.promoteQueuedPromptToSendNow(promotedId);
+            await _waitUntil(
+              () =>
+                  mirrorController.state.queuedPrompts.isEmpty &&
+                  desktopHost.receivedPrompts.contains('Promoted step C'),
+              reason: 'remote queued prompt promoted and executed on host',
+            );
           } finally {
             await desktopClient.dispose();
             await desktopHost.dispose();

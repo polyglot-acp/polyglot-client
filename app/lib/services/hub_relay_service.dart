@@ -60,6 +60,7 @@ final class HubRelayService extends ChangeNotifier {
       onCancelTurn: cancelRemoteTurn,
       onDecideApproval: decideRemoteApproval,
       onSetSessionConfig: setRemoteSessionConfig,
+      onControlQueue: controlRemoteQueue,
       onRunShellCommand: runRemoteShellCommand,
       onResubscribe: subscribeRemoteSession,
       onChanged: _notifyIfAlive,
@@ -534,6 +535,41 @@ final class HubRelayService extends ChangeNotifier {
         nodeId: nodeId,
         payload: <String, Object?>{'nodeId': nodeId, 'sessionId': sessionId},
       ),
+    );
+  }
+
+  /// Sends a `prompt.queue.control` RPC (`pause`, `resume`, `clear`, `remove`,
+  /// `update`, `reorder`, `promote`) for a remote session on [nodeId].
+  Future<void> controlRemoteQueue({
+    required String nodeId,
+    required String sessionId,
+    required String action,
+    String? itemId,
+    String? text,
+    String? workflowModeName,
+    int? oldIndex,
+    int? newIndex,
+    String? pauseReason,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.promptQueueControl,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'action': action,
+        if (itemId != null && itemId.isNotEmpty) 'itemId': itemId,
+        'text': ?text,
+        'workflowModeName': ?workflowModeName,
+        'oldIndex': ?oldIndex,
+        'newIndex': ?newIndex,
+        if (pauseReason != null && pauseReason.isNotEmpty)
+          'pauseReason': pauseReason,
+      },
+    );
+    await _sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out updating remote prompt queue.',
     );
   }
 
@@ -1329,6 +1365,8 @@ final class HubRelayService extends ChangeNotifier {
         unawaited(_hostHandler.handlePromptSend(env));
       case HubMessageType.promptCancel:
         _hostHandler.handlePromptCancel(env);
+      case HubMessageType.promptQueueControl:
+        unawaited(_hostHandler.handlePromptQueueControl(env));
       case HubMessageType.approvalDecide ||
           HubMessageType.approvalDecisionAlias:
         _hostHandler.handleApprovalDecide(env);

@@ -56,6 +56,8 @@ final class AcpdEngineBridge {
   final Map<String, void Function(Map<String, Object?> envelope)>
   _sessionListeners = <String, void Function(Map<String, Object?> envelope)>{};
   final Map<String, String> _activeApprovalIdBySession = <String, String>{};
+  final Map<String, Map<String, Object?>> _activeApprovalPayloadsById =
+      <String, Map<String, Object?>>{};
   final StreamController<Map<String, Object?>> _rawEvents =
       StreamController<Map<String, Object?>>.broadcast();
   bool _disposed = false;
@@ -71,6 +73,14 @@ final class AcpdEngineBridge {
   String? activeApprovalIdFor(String sessionId) =>
       _activeApprovalIdBySession[sessionId];
 
+  /// Snapshot of all currently unresolved `approval.requested` payloads emitted
+  /// by the embedded Rust engine (used by `RelayHostHandler` to re-announce
+  /// active approvals after a Hub reconnect).
+  List<Map<String, Object?>> get activeApprovalPayloads =>
+      _activeApprovalPayloadsById.values
+          .map((p) => Map<String, Object?>.of(p))
+          .toList(growable: false);
+
   void registerSessionListener(
     String sessionId,
     void Function(Map<String, Object?> envelope) listener,
@@ -80,7 +90,10 @@ final class AcpdEngineBridge {
 
   void unregisterSessionListener(String sessionId) {
     _sessionListeners.remove(sessionId);
-    _activeApprovalIdBySession.remove(sessionId);
+    final removedAid = _activeApprovalIdBySession.remove(sessionId);
+    if (removedAid != null) {
+      _activeApprovalPayloadsById.remove(removedAid);
+    }
   }
 
   void _onRegistryChanged() {
@@ -691,17 +704,25 @@ final class AcpdEngineBridge {
         ? rawPayload.map((k, v) => MapEntry(k.toString(), v))
         : const <String, Object?>{};
 
-    // Track active approval IDs per session for local UI replies.
+    // Track active approval IDs and payloads per session for local UI replies
+    // and Hub reconnect re-announcement.
     if (type == 'approval.requested') {
       final sid = payload['sessionId'] as String?;
       final aid = payload['approvalId'] as String?;
       if (sid != null && sid.isNotEmpty && aid != null && aid.isNotEmpty) {
         _activeApprovalIdBySession[sid] = aid;
+        _activeApprovalPayloadsById[aid] = Map<String, Object?>.of(payload);
       }
     } else if (type == 'approval.resolved') {
       final sid = payload['sessionId'] as String?;
+      final aid = payload['approvalId'] as String?;
+      if (aid != null && aid.isNotEmpty) {
+        _activeApprovalPayloadsById.remove(aid);
+      }
       if (sid != null) {
-        _activeApprovalIdBySession.remove(sid);
+        if (aid == null || _activeApprovalIdBySession[sid] == aid) {
+          _activeApprovalIdBySession.remove(sid);
+        }
       }
     }
 
@@ -756,6 +777,7 @@ final class AcpdEngineBridge {
     _rpcWaiters.clear();
     _sessionListeners.clear();
     _activeApprovalIdBySession.clear();
+    _activeApprovalPayloadsById.clear();
     if (!_rawEvents.isClosed) {
       unawaited(_rawEvents.close());
     }

@@ -11,6 +11,7 @@ import '../agents/agent_profile.dart';
 import '../agents/agent_registry.dart';
 import '../agents/composer_attachment.dart';
 import '../infra/app_paths.dart';
+import '../infra/hub_protocol.dart';
 import '../infra/hub_sync.dart';
 import '../infra/log_buffer.dart';
 import '../infra/platform_browser.dart';
@@ -50,7 +51,9 @@ final class RemoteSessionDelegate {
     required this.onSendPrompt,
     required this.onCancelTurn,
     required this.onRespondToPermission,
+    this.onRespondToQuestion,
     required this.onSetConfigOption,
+    this.onControlQueue,
     this.onRunShellCommand,
     this.onReconnect,
     this.getLocalNodeId,
@@ -62,6 +65,7 @@ final class RemoteSessionDelegate {
   final Future<void> Function(String text, {String dispatchMode}) onSendPrompt;
   final VoidCallback onCancelTurn;
   final void Function(PermissionOutcome outcome) onRespondToPermission;
+  final void Function(HubApprovalOutcome outcome)? onRespondToQuestion;
   final Future<bool> Function({
     String? configId,
     String? value,
@@ -69,6 +73,16 @@ final class RemoteSessionDelegate {
     String? modeId,
   })
   onSetConfigOption;
+  final Future<void> Function({
+    required String action,
+    String? itemId,
+    String? text,
+    String? workflowModeName,
+    int? oldIndex,
+    int? newIndex,
+    String? pauseReason,
+  })?
+  onControlQueue;
   final Future<void> Function(String command, {required bool sharedWithAgent})?
   onRunShellCommand;
   final VoidCallback? onReconnect;
@@ -1340,17 +1354,48 @@ final class SessionController extends ChangeNotifier {
     return item;
   }
 
-  void _dispatchQueueControl(Future<void> Function() action) {
-    if (_disposed || !isRustEngineBacked) return;
-    if (_rustSessionRegistered) {
-      unawaited(action());
-    } else {
-      unawaited(
-        ensureRustEngineHydrated().then((_) {
-          if (!_disposed) return action();
-        }),
-      );
+  Future<void> _sendQueueControl({
+    required String action,
+    String? itemId,
+    String? text,
+    String? workflowModeName,
+    int? oldIndex,
+    int? newIndex,
+    String? pauseReason,
+  }) async {
+    if (_disposed) return;
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      try {
+        await remote.onControlQueue?.call(
+          action: action,
+          itemId: itemId,
+          text: text,
+          workflowModeName: workflowModeName,
+          oldIndex: oldIndex,
+          newIndex: newIndex,
+          pauseReason: pauseReason,
+        );
+      } catch (err) {
+        debugPrint('Remote prompt.queue.control ($action) failed: $err');
+      }
+      return;
     }
+    if (!isRustEngineBacked) return;
+    if (!_rustSessionRegistered) {
+      await ensureRustEngineHydrated();
+      if (_disposed) return;
+    }
+    await _acpdEngine!.controlQueue(
+      sessionId: _state.id,
+      action: action,
+      itemId: itemId,
+      text: text,
+      workflowModeName: workflowModeName,
+      oldIndex: oldIndex,
+      newIndex: newIndex,
+      pauseReason: pauseReason,
+    );
   }
 
   /// Updates an existing queued prompt in place.
@@ -1361,9 +1406,8 @@ final class SessionController extends ChangeNotifier {
     String? workflowModeName,
     bool clearWorkflowMode = false,
   }) {
-    _dispatchQueueControl(
-      () => _acpdEngine!.controlQueue(
-        sessionId: _state.id,
+    unawaited(
+      _sendQueueControl(
         action: 'update',
         itemId: id,
         text: text.trim(),
@@ -1374,20 +1418,13 @@ final class SessionController extends ChangeNotifier {
 
   /// Removes a single queued prompt by [id].
   void removeQueuedPrompt(String id) {
-    _dispatchQueueControl(
-      () => _acpdEngine!.controlQueue(
-        sessionId: _state.id,
-        action: 'remove',
-        itemId: id,
-      ),
-    );
+    unawaited(_sendQueueControl(action: 'remove', itemId: id));
   }
 
   /// Reorders a queued prompt from [oldIndex] to [newIndex].
   void reorderQueuedPrompt(int oldIndex, int newIndex) {
-    _dispatchQueueControl(
-      () => _acpdEngine!.controlQueue(
-        sessionId: _state.id,
+    unawaited(
+      _sendQueueControl(
         action: 'reorder',
         oldIndex: oldIndex,
         newIndex: newIndex,
@@ -1397,45 +1434,25 @@ final class SessionController extends ChangeNotifier {
 
   /// Clears all queued prompts for this session.
   void clearQueuedPrompts() {
-    _dispatchQueueControl(
-      () => _acpdEngine!.controlQueue(sessionId: _state.id, action: 'clear'),
-    );
+    unawaited(_sendQueueControl(action: 'clear'));
   }
 
   /// Manually pauses auto-draining of queued prompts.
   void pauseQueue([PromptQueuePauseReason reason = PromptQueuePauseReason.manual]) {
     if (_disposed || _state.queuedPrompts.isEmpty) return;
-    _dispatchQueueControl(
-      () => _acpdEngine!.controlQueue(
-        sessionId: _state.id,
-        action: 'pause',
-        pauseReason: reason.name,
-      ),
-    );
+    unawaited(_sendQueueControl(action: 'pause', pauseReason: reason.name));
   }
 
-  /// Resumes a paused prompt queue inside Rust `AcpdEngine`.
-  Future<void> resumeQueue({SkillsRegistry? skillsRegistry}) async {
-    if (_disposed || !isRustEngineBacked) return;
-    await ensureRustEngineHydrated();
-    if (_disposed) return;
-    await _acpdEngine!.controlQueue(sessionId: _state.id, action: 'resume');
-  }
+  /// Resumes a paused prompt queue inside Rust `AcpdEngine` (or on the owning
+  /// remote Node for mirrored sessions).
+  Future<void> resumeQueue({SkillsRegistry? skillsRegistry}) =>
+      _sendQueueControl(action: 'resume');
 
   /// Promotes a queued prompt out of the queue and dispatches it immediately.
   Future<void> promoteQueuedPromptToSendNow(
     String id, {
     SkillsRegistry? skillsRegistry,
-  }) async {
-    if (_disposed || !isRustEngineBacked) return;
-    await ensureRustEngineHydrated();
-    if (_disposed) return;
-    await _acpdEngine!.controlQueue(
-      sessionId: _state.id,
-      action: 'promote',
-      itemId: id,
-    );
-  }
+  }) => _sendQueueControl(action: 'promote', itemId: id);
 
   /// Runs a local shell command directly from the composer (`!cmd` or `!!cmd`)
   /// without triggering an immediate ACP agent turn.
@@ -2382,6 +2399,13 @@ final class SessionController extends ChangeNotifier {
         }
       case QuestionReplyMode.elicitationForm:
         final content = pending.buildElicitationContent(answers);
+        final remote = _remoteDelegate;
+        if (remote != null) {
+          remote.onRespondToQuestion?.call(
+            HubApprovalOutcome.elicitationAccept(content),
+          );
+          return;
+        }
         final aid = _acpdEngine?.activeApprovalIdFor(_state.id);
         _applyRustApplyResult(HubSessionMapper.applyApprovalResolved(_state));
         if (isRustEngineBacked && aid != null && aid.isNotEmpty) {
@@ -2398,6 +2422,13 @@ final class SessionController extends ChangeNotifier {
         final url = pending.url;
         if (url != null && url.trim().isNotEmpty) {
           await PlatformBrowser.openUrl(url);
+        }
+        final remote = _remoteDelegate;
+        if (remote != null) {
+          remote.onRespondToQuestion?.call(
+            HubApprovalOutcome.elicitationAccept(),
+          );
+          return;
         }
         final aid = _acpdEngine?.activeApprovalIdFor(_state.id);
         _applyRustApplyResult(HubSessionMapper.applyApprovalResolved(_state));
@@ -2416,9 +2447,18 @@ final class SessionController extends ChangeNotifier {
   void dismissPendingQuestion({bool decline = false}) {
     final pending = _state.pendingQuestion;
     if (pending == null) return;
-    final aid = _acpdEngine?.activeApprovalIdFor(_state.id);
-    _applyRustApplyResult(HubSessionMapper.applyApprovalResolved(_state));
+    final remote = _remoteDelegate;
     if (pending.mode != QuestionReplyMode.followUpPrompt) {
+      if (remote != null) {
+        remote.onRespondToQuestion?.call(
+          decline
+              ? HubApprovalOutcome.elicitationDecline()
+              : HubApprovalOutcome.elicitationCancel(),
+        );
+        return;
+      }
+      final aid = _acpdEngine?.activeApprovalIdFor(_state.id);
+      _applyRustApplyResult(HubSessionMapper.applyApprovalResolved(_state));
       if (isRustEngineBacked && aid != null && aid.isNotEmpty) {
         unawaited(
           _acpdEngine!.decideApproval(
@@ -2432,6 +2472,7 @@ final class SessionController extends ChangeNotifier {
       }
       return;
     }
+    _applyRustApplyResult(HubSessionMapper.applyApprovalResolved(_state));
     if (decline && !_disposed) {
       unawaited(sendPrompt('I prefer not to answer — please continue.'));
     }

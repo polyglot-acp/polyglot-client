@@ -613,6 +613,7 @@ Future<void> main(List<String> args) async {
               },
             },
           });
+          await Future<void>.delayed(const Duration(milliseconds: 25));
           send({
             'jsonrpc': '2.0',
             'id': id,

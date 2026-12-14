@@ -122,6 +122,8 @@ final class FakeAcpdEngineBridge {
   final Set<String> deletedSessionIds = <String>{};
   final Map<String, Completer<Map<String, Object?>>> _pendingApprovals =
       <String, Completer<Map<String, Object?>>>{};
+  final Map<String, Map<String, Object?>> _pendingApprovalPayloads =
+      <String, Map<String, Object?>>{};
   final Set<String> _idempotencyIds = <String>{};
   int _entryCounter = 0;
   int _approvalCounter = 0;
@@ -210,6 +212,10 @@ final class FakeAcpdEngineBridge {
         if (sess.queuePauseReason != null)
           'queuePauseReason': sess.queuePauseReason,
         if (sess.activeGoal != null) 'goal': sess.activeGoal,
+        'pendingApprovals': _pendingApprovalPayloads.values
+            .where((p) => p['sessionId'] == sess.id)
+            .map((p) => Map<String, Object?>.of(p))
+            .toList(growable: false),
       },
     });
   }
@@ -225,18 +231,20 @@ final class FakeAcpdEngineBridge {
     final aid = 'fake-apr-${++_approvalCounter}';
     final completer = Completer<Map<String, Object?>>();
     _pendingApprovals[aid] = completer;
+    final payload = <String, Object?>{
+      'approvalId': aid,
+      'sessionId': sessionId,
+      'kind': kind,
+      'receivedAt': DateTime.now().toUtc().toIso8601String(),
+      'permission': ?permission,
+      'question': ?question,
+    };
+    _pendingApprovalPayloads[aid] = payload;
     emit(<String, Object?>{
       'version': kHubProtocolVersion,
       'id': generateHubMessageId(),
       'type': HubMessageType.approvalRequested,
-      'payload': <String, Object?>{
-        'approvalId': aid,
-        'sessionId': sessionId,
-        'kind': kind,
-        'receivedAt': DateTime.now().toUtc().toIso8601String(),
-        'permission': ?permission,
-        'question': ?question,
-      },
+      'payload': payload,
     });
     return completer.future;
   }
@@ -697,6 +705,7 @@ final class FakeAcpdEngineBridge {
             ? rawOutcome.map((k, v) => MapEntry(k.toString(), v))
             : const <String, Object?>{};
         final waiter = _pendingApprovals.remove(aid);
+        _pendingApprovalPayloads.remove(aid);
         if (waiter != null && !waiter.isCompleted) {
           waiter.complete(outcome);
         }

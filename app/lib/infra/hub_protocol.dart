@@ -41,6 +41,7 @@ abstract final class HubMessageType {
 
   static const String promptSend = 'prompt.send';
   static const String promptCancel = 'prompt.cancel';
+  static const String promptQueueControl = 'prompt.queue.control';
   static const String sessionPromptAlias = 'session.prompt';
 
   static const String approvalRequested = 'approval.requested';
@@ -1021,6 +1022,7 @@ final class HubRemoteApprovalRequest {
     required this.kind,
     required this.receivedAt,
     this.permission,
+    this.question,
   });
 
   factory HubRemoteApprovalRequest.fromJson(
@@ -1035,6 +1037,7 @@ final class HubRemoteApprovalRequest {
     permission: json['permission'] is Map
         ? HubRemotePendingPermission.fromJson(_asJsonMap(json['permission']))
         : null,
+    question: json['question'] is Map ? _asJsonMap(json['question']) : null,
   );
 
   final String approvalId;
@@ -1043,6 +1046,7 @@ final class HubRemoteApprovalRequest {
   final String kind;
   final DateTime receivedAt;
   final HubRemotePendingPermission? permission;
+  final Map<String, Object?>? question;
 
   Map<String, Object?> toJson() => <String, Object?>{
     'approvalId': approvalId,
@@ -1051,13 +1055,19 @@ final class HubRemoteApprovalRequest {
     'kind': kind,
     'receivedAt': receivedAt.toUtc().toIso8601String(),
     if (permission != null) 'permission': permission!.toJson(),
+    if (question != null) 'question': question,
   };
 }
 
 /// Decision outcome for `approval.decide` and `approval.resolved`.
 @immutable
 final class HubApprovalOutcome {
-  const HubApprovalOutcome({required this.kind, this.optionId, this.decision});
+  const HubApprovalOutcome({
+    required this.kind,
+    this.optionId,
+    this.decision,
+    this.content,
+  });
 
   factory HubApprovalOutcome.permissionSelected(String optionId) =>
       HubApprovalOutcome(kind: 'permission_selected', optionId: optionId);
@@ -1065,21 +1075,34 @@ final class HubApprovalOutcome {
   factory HubApprovalOutcome.permissionCancelled() =>
       const HubApprovalOutcome(kind: 'permission_cancelled');
 
+  factory HubApprovalOutcome.elicitationAccept([
+    Map<String, Object?>? content,
+  ]) => HubApprovalOutcome(kind: 'elicitation_accept', content: content);
+
+  factory HubApprovalOutcome.elicitationDecline() =>
+      const HubApprovalOutcome(kind: 'elicitation_decline');
+
+  factory HubApprovalOutcome.elicitationCancel() =>
+      const HubApprovalOutcome(kind: 'elicitation_cancel');
+
   factory HubApprovalOutcome.fromJson(Map<String, Object?> json) =>
       HubApprovalOutcome(
         kind: _asString(json['kind']),
         optionId: _asNullableString(json['optionId']),
         decision: _asNullableString(json['decision']),
+        content: json['content'] is Map ? _asJsonMap(json['content']) : null,
       );
 
   final String kind;
   final String? optionId;
   final String? decision;
+  final Map<String, Object?>? content;
 
   Map<String, Object?> toJson() => <String, Object?>{
     'kind': kind,
     if (optionId != null && optionId!.isNotEmpty) 'optionId': optionId,
     if (decision != null && decision!.isNotEmpty) 'decision': decision,
+    if (content != null) 'content': content,
   };
 }
 

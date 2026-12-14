@@ -28,6 +28,7 @@ final class RelayMirrorStore {
     required this.onCancelTurn,
     required this.onDecideApproval,
     required this.onSetSessionConfig,
+    this.onControlQueue,
     required this.onRunShellCommand,
     required this.onResubscribe,
     required this.onChanged,
@@ -63,6 +64,18 @@ final class RelayMirrorStore {
     required String value,
   })
   onSetSessionConfig;
+  final Future<void> Function({
+    required String nodeId,
+    required String sessionId,
+    required String action,
+    String? itemId,
+    String? text,
+    String? workflowModeName,
+    int? oldIndex,
+    int? newIndex,
+    String? pauseReason,
+  })?
+  onControlQueue;
   final Future<void> Function({
     required String nodeId,
     required String sessionId,
@@ -143,7 +156,10 @@ final class RelayMirrorStore {
         onRespondToPermission: (outcome) {
           final current = _remoteMirrors[key];
           if (current == null || current.pendingApprovals.isEmpty) return;
-          final approval = current.pendingApprovals.first;
+          final approval = current.pendingApprovals.firstWhere(
+            (a) => a.kind == 'permission',
+            orElse: () => current.pendingApprovals.first,
+          );
           final hubOutcome = switch (outcome) {
             PermissionSelected(:final optionId) =>
               HubApprovalOutcome.permissionSelected(optionId),
@@ -154,6 +170,20 @@ final class RelayMirrorStore {
             nodeId: approval.nodeId,
             sessionId: approval.sessionId,
             outcome: hubOutcome,
+          );
+        },
+        onRespondToQuestion: (outcome) {
+          final current = _remoteMirrors[key];
+          if (current == null || current.pendingApprovals.isEmpty) return;
+          final approval = current.pendingApprovals.firstWhere(
+            (a) => a.kind == 'question',
+            orElse: () => current.pendingApprovals.first,
+          );
+          onDecideApproval(
+            approvalId: approval.approvalId,
+            nodeId: approval.nodeId,
+            sessionId: approval.sessionId,
+            outcome: outcome,
           );
         },
         onSetConfigOption: ({configId, value, modelId, modeId}) async {
@@ -174,6 +204,27 @@ final class RelayMirrorStore {
           );
           return true;
         },
+        onControlQueue: onControlQueue == null
+            ? null
+            : ({
+                required action,
+                itemId,
+                text,
+                workflowModeName,
+                oldIndex,
+                newIndex,
+                pauseReason,
+              }) => onControlQueue!(
+                nodeId: nodeId,
+                sessionId: sessionId,
+                action: action,
+                itemId: itemId,
+                text: text,
+                workflowModeName: workflowModeName,
+                oldIndex: oldIndex,
+                newIndex: newIndex,
+                pauseReason: pauseReason,
+              ),
         onRunShellCommand: (command, {required sharedWithAgent}) async {
           await onRunShellCommand(
             nodeId: nodeId,
@@ -315,12 +366,57 @@ final class RelayMirrorStore {
         : (existing?.lastSeq ?? 0);
     _trackerFor(key).applySnapshot(seq);
 
+    final hasPendingApprovalsKey =
+        env.payload.containsKey('pendingApprovals') ||
+        env.payload.containsKey('pendingApproval');
+    List<HubRemoteApprovalRequest>? parsedPendingApprovals;
+    if (hasPendingApprovalsKey) {
+      final collected = <HubRemoteApprovalRequest>[];
+      final seenIds = <String>{};
+      void ingestRawApproval(Object? raw) {
+        if (raw is! Map) return;
+        final map = raw.map((k, v) => MapEntry(k.toString(), v));
+        final parsed = HubRemoteApprovalRequest.fromJson(
+          map,
+          fallbackNodeId: nodeId,
+        );
+        if (parsed.approvalId.isEmpty || !seenIds.add(parsed.approvalId)) {
+          return;
+        }
+        collected.add(
+          parsed.sessionId.isNotEmpty
+              ? parsed
+              : HubRemoteApprovalRequest(
+                  approvalId: parsed.approvalId,
+                  nodeId: parsed.nodeId.isNotEmpty ? parsed.nodeId : nodeId,
+                  sessionId: sessionId,
+                  kind: parsed.kind,
+                  receivedAt: parsed.receivedAt,
+                  permission: parsed.permission,
+                  question: parsed.question,
+                ),
+        );
+      }
+
+      ingestRawApproval(env.payload['pendingApproval']);
+      final rawPendingApprovals = env.payload['pendingApprovals'];
+      if (rawPendingApprovals is List) {
+        for (final item in rawPendingApprovals) {
+          ingestRawApproval(item);
+        }
+      }
+      parsedPendingApprovals = List<HubRemoteApprovalRequest>.unmodifiable(
+        collected,
+      );
+    }
+
     _remoteMirrors[key] =
         (existing ?? RemoteSessionMirror(nodeId: nodeId, sessionId: sessionId))
             .copyWith(
               header: header,
               entries: entries,
               configOptions: configOptions,
+              pendingApprovals: parsedPendingApprovals,
               lastSeq: seq,
               isSubscribed: true,
             );
@@ -541,9 +637,14 @@ final class RelayMirrorStore {
         );
         final mapped = _mappedSnapshots[entry.key];
         if (mapped != null) {
-          _mappedSnapshots[entry.key] = HubSessionMapper.applyApprovalResolved(
-            mapped,
-          ).state;
+          var nextMapped = HubSessionMapper.applyApprovalResolved(mapped).state;
+          for (final remaining in after) {
+            nextMapped = HubSessionMapper.applyApprovalRequested(
+              nextMapped,
+              remaining.toJson(),
+            ).state;
+          }
+          _mappedSnapshots[entry.key] = nextMapped;
         }
         _syncMirrorController(entry.key);
         changed = true;
