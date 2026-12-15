@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:acp/acp.dart';
 
 import '../../agents/agent_registry.dart';
+import '../../infra/clipboard_image.dart';
 import '../../infra/desktop_window.dart';
 import '../../infra/file_preview_loader.dart';
 import '../../infra/hub_protocol.dart';
@@ -1195,9 +1196,13 @@ final class RelayHostHandler {
       _rustRelayedSessions.add(sessionId);
       await controller.ensureRustEngineHydrated();
 
+      // Persist remote inline base64 images into local `clipboard_cache` so
+      // Desktop transcript cards and Web `node.file.read` lightboxes resolve
+      // to a real host file path while keeping `PromptAttachmentSummary` small.
+      var effectiveEnv = await _persistRemoteImageAttachments(env);
+
       // Expand Desktop-local `/skill` invocations via SkillCompatibilityBridge
       // before forwarding to Rust `acpd-core` (which stays filesystem-skill-free).
-      var effectiveEnv = env;
       final parsedSlash = SlashCommandCatalog.parseLeadingSlash(prompt.trim());
       if (parsedSlash != null && skillsRegistry != null) {
         final ws = controller.state.workspacePath.trim();
@@ -1213,7 +1218,7 @@ final class RelayHostHandler {
             providerKind: controller.profile.providerKind,
             advertisedCommands: controller.state.availableCommands,
           );
-          final updatedPayload = Map<String, Object?>.of(env.payload);
+          final updatedPayload = Map<String, Object?>.of(effectiveEnv.payload);
           updatedPayload['prompt'] = plan.displayPrompt;
           updatedPayload['blocks'] = <Map<String, Object?>>[
             <String, Object?>{'type': 'text', 'text': plan.wirePrompt},
@@ -1236,6 +1241,58 @@ final class RelayHostHandler {
       _sendError(corr, 'prompt_failed', err.toString());
     }
   }
+
+  static Future<HubEnvelope> persistRemoteImageAttachments(
+    HubEnvelope env, {
+    Directory? cacheDirectory,
+  }) async {
+    final rawAttachments = env.payload['attachments'];
+    if (rawAttachments is! List || rawAttachments.isEmpty) return env;
+    var mutated = false;
+    final updatedAttachments = <Object?>[];
+    for (var i = 0; i < rawAttachments.length; i++) {
+      final item = rawAttachments[i];
+      if (item is! Map) {
+        updatedAttachments.add(item);
+        continue;
+      }
+      final kind = (item['kind'] as String?)?.trim().toLowerCase() ?? '';
+      final existingPath = (item['path'] as String?)?.trim() ?? '';
+      final rawBase64 = (item['bytesBase64'] as String?)?.trim() ?? '';
+      if (kind != 'image' || existingPath.isNotEmpty || rawBase64.isEmpty) {
+        updatedAttachments.add(item);
+        continue;
+      }
+      final mimeType = item['mimeType'] as String?;
+      final savedPath = await ClipboardImageReader.persistBase64Image(
+        rawBase64,
+        mimeType: mimeType,
+        cacheDirectory: cacheDirectory,
+        suffixIndex: i,
+      );
+      if (savedPath == null || savedPath.isEmpty) {
+        updatedAttachments.add(item);
+        continue;
+      }
+      final copy = Map<String, Object?>.from(item);
+      copy['path'] = savedPath;
+      updatedAttachments.add(copy);
+      mutated = true;
+    }
+    if (!mutated) return env;
+    final updatedPayload = Map<String, Object?>.of(env.payload);
+    updatedPayload['attachments'] = updatedAttachments;
+    return HubEnvelope(
+      id: env.id,
+      type: env.type,
+      nodeId: env.nodeId,
+      correlationId: env.correlationId,
+      payload: updatedPayload,
+    );
+  }
+
+  Future<HubEnvelope> _persistRemoteImageAttachments(HubEnvelope env) =>
+      persistRemoteImageAttachments(env);
 
   void handlePromptCancel(HubEnvelope env) {
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';

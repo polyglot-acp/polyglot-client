@@ -502,5 +502,55 @@ void main() {
         expect(sent, isEmpty);
       },
     );
+
+    test(
+      'persistRemoteImageAttachments writes inline base64 images to local cache and fills path',
+      () async {
+        // Minimal 1x1 transparent PNG payload.
+        const tinyPngBase64 =
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+        final env = HubEnvelope(
+          id: 'prompt-img-persist',
+          type: HubMessageType.promptSend,
+          payload: <String, Object?>{
+            'sessionId': 'sess-1',
+            'prompt': 'see screenshot',
+            'attachments': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'att_img_1',
+                'kind': 'image',
+                'displayName': 'image.png',
+                'mimeType': 'image/png',
+                'bytesBase64': tinyPngBase64,
+              },
+              <String, Object?>{
+                'id': 'att_file_1',
+                'kind': 'file',
+                'displayName': 'main.dart',
+                'path': '/tmp/main.dart',
+              },
+            ],
+          },
+        );
+
+        final updated = await RelayHostHandler.persistRemoteImageAttachments(
+          env,
+          cacheDirectory: tmpDir,
+        );
+        final updatedAtts = updated.payload['attachments']! as List<Object?>;
+        expect(updatedAtts, hasLength(2));
+
+        final imgAtt = updatedAtts[0]! as Map<String, Object?>;
+        final savedPath = imgAtt['path'] as String?;
+        expect(savedPath, isNotNull);
+        expect(savedPath!, startsWith(tmpDir.path));
+        expect(savedPath, endsWith('.png'));
+        expect(File(savedPath).existsSync(), isTrue);
+        expect(imgAtt['bytesBase64'], tinyPngBase64);
+
+        final fileAtt = updatedAtts[1]! as Map<String, Object?>;
+        expect(fileAtt['path'], '/tmp/main.dart');
+      },
+    );
   });
 }

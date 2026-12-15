@@ -142,6 +142,67 @@ abstract final class ClipboardImageReader {
     }
   }
 
+  /// Persists a base64-encoded image payload (e.g. uploaded from a remote Web
+  /// client over Hub Protocol v1) into the local `clipboard_cache` directory so
+  /// both Desktop thumbnails/lightbox and on-demand remote `node.file.read`
+  /// previews resolve to a real host file path without bloating SQLite.
+  static Future<String?> persistBase64Image(
+    String rawData, {
+    String? mimeType,
+    Directory? cacheDirectory,
+    int suffixIndex = 0,
+  }) async {
+    final decoded = decodeBase64Image(rawData);
+    if (decoded == null) return null;
+    final effectiveMime =
+        (mimeType != null &&
+            mimeType.trim().isNotEmpty &&
+            !rawData.trim().toLowerCase().startsWith('data:'))
+        ? mimeType.trim().toLowerCase()
+        : decoded.mimeType.toLowerCase();
+    final ext = switch (effectiveMime) {
+      'image/jpeg' || 'image/jpg' => 'jpg',
+      'image/webp' => 'webp',
+      'image/gif' => 'gif',
+      'image/bmp' => 'bmp',
+      _ => 'png',
+    };
+
+    final now = DateTime.now();
+    final stamp =
+        '${now.year.toString().padLeft(4, '0')}'
+        '${now.month.toString().padLeft(2, '0')}'
+        '${now.day.toString().padLeft(2, '0')}_'
+        '${now.hour.toString().padLeft(2, '0')}'
+        '${now.minute.toString().padLeft(2, '0')}'
+        '${now.second.toString().padLeft(2, '0')}_'
+        '${now.millisecond.toString().padLeft(3, '0')}';
+    final fileName = 'clipboard_remote_${stamp}_$suffixIndex.$ext';
+
+    Directory? targetDir = cacheDirectory;
+    if (targetDir == null) {
+      try {
+        final paths = AppPaths.resolve();
+        targetDir = Directory(p.join(paths.appDataDir, 'clipboard_cache'));
+      } catch (_) {
+        targetDir = Directory.systemTemp;
+      }
+    }
+
+    try {
+      if (!targetDir.existsSync()) {
+        targetDir.createSync(recursive: true);
+      }
+      _pruneOldCacheFiles(targetDir);
+      final candidatePath = p.join(targetDir.path, fileName);
+      final file = File(candidatePath);
+      await file.writeAsBytes(decoded.bytes, flush: true);
+      return candidatePath;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<ClipboardImagePayload?> _extractImagePayload(
     native.Image nativeImage, {
     Directory? cacheDirectory,
