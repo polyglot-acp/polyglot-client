@@ -106,13 +106,15 @@ final class ComposerBar extends StatefulWidget {
     this.queuedPrompts = const [],
     this.isQueuePaused = false,
     this.queuePauseReason = PromptQueuePauseReason.none,
+    this.steerPhase = SteerPhase.idle,
+    this.steerBuffer = const [],
+    this.backgroundTasks = const [],
     this.busySubmitBehavior = BusySubmitBehavior.enterQueuesCtrlEnterSteers,
     this.supportsNativeSteer = false,
     this.onQueuePrompt,
     this.onInstantSend,
+    this.onForceInterruptSteer,
     this.onRemoveQueuedPrompt,
-    this.onReorderQueuedPrompt,
-    this.onPromoteQueuedPrompt,
     this.onClearQueuedPrompts,
     this.onPauseQueue,
     this.onResumeQueue,
@@ -220,6 +222,9 @@ final class ComposerBar extends StatefulWidget {
   final List<QueuedPromptItem> queuedPrompts;
   final bool isQueuePaused;
   final PromptQueuePauseReason queuePauseReason;
+  final SteerPhase steerPhase;
+  final List<QueuedPromptItem> steerBuffer;
+  final List<BackgroundTaskItem> backgroundTasks;
   final BusySubmitBehavior busySubmitBehavior;
   final bool supportsNativeSteer;
   final void Function(
@@ -230,9 +235,8 @@ final class ComposerBar extends StatefulWidget {
   onQueuePrompt;
   final void Function(String text, List<ComposerAttachment> attachments)?
   onInstantSend;
+  final VoidCallback? onForceInterruptSteer;
   final ValueChanged<String>? onRemoveQueuedPrompt;
-  final void Function(int oldIndex, int newIndex)? onReorderQueuedPrompt;
-  final ValueChanged<String>? onPromoteQueuedPrompt;
   final VoidCallback? onClearQueuedPrompts;
   final VoidCallback? onPauseQueue;
   final VoidCallback? onResumeQueue;
@@ -1675,7 +1679,14 @@ final class _ComposerBarState extends State<ComposerBar> {
       return;
     }
     final consumed = _consumeCurrentDraft(allowBarePlanToggle: false);
-    if (consumed == null) return;
+    if (consumed == null) {
+      // Pressing Steer a second time while awaiting a tool boundary escalates
+      // immediately into a manual hard interrupt even with an empty composer.
+      if (widget.steerPhase == SteerPhase.awaitingToolBoundary) {
+        widget.onForceInterruptSteer?.call();
+      }
+      return;
+    }
     onInstant(consumed.wireText, consumed.attachments);
   }
 
@@ -3511,6 +3522,16 @@ final class _ComposerBarState extends State<ComposerBar> {
               widget.focusNode.requestFocus();
             },
           ),
+        if (!widget.heroMode && widget.backgroundTasks.isNotEmpty)
+          BackgroundTasksStrip(tasks: widget.backgroundTasks),
+        if (!widget.heroMode &&
+            (widget.steerPhase != SteerPhase.idle ||
+                widget.steerBuffer.isNotEmpty))
+          SteerBufferStrip(
+            phase: widget.steerPhase,
+            bufferedPrompts: widget.steerBuffer,
+            onForceInterrupt: widget.onForceInterruptSteer,
+          ),
         if (!widget.heroMode && widget.queuedPrompts.isNotEmpty)
           PromptQueueTray(
             items: widget.queuedPrompts,
@@ -3520,9 +3541,6 @@ final class _ComposerBarState extends State<ComposerBar> {
                 widget.hasPendingPermission || widget.hasPendingQuestion,
             onEditItem: _editQueuedItem,
             onRemoveItem: (id) => widget.onRemoveQueuedPrompt?.call(id),
-            onReorderItem: (oldIdx, newIdx) =>
-                widget.onReorderQueuedPrompt?.call(oldIdx, newIdx),
-            onPromoteItem: (id) => widget.onPromoteQueuedPrompt?.call(id),
             onClearAll: () => widget.onClearQueuedPrompts?.call(),
             onPauseQueue: () => widget.onPauseQueue?.call(),
             onResumeQueue: () => widget.onResumeQueue?.call(),
@@ -4801,11 +4819,12 @@ final class _ComposerBarState extends State<ComposerBar> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          FastBoltGlyph(
+                          Icon(
+                            Icons.keyboard_return_rounded,
                             color: steerOnEnter
                                 ? colors.accentOnPrimary
                                 : colors.accentPrimary,
-                            size: 11.5,
+                            size: 13,
                           ),
                           const SizedBox(width: 4),
                           Text(

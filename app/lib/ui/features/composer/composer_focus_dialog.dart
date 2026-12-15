@@ -1615,9 +1615,10 @@ final class _FooterActionButton extends StatelessWidget {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        FastBoltGlyph(
+                        Icon(
+                          Icons.keyboard_return_rounded,
                           color: colors.accentPrimary,
-                          size: 12,
+                          size: 13.5,
                         ),
                         const SizedBox(width: 4),
                         Text(

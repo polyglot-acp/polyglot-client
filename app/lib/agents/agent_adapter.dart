@@ -299,20 +299,6 @@ abstract class AgentAdapter {
   bool supportsHttpMcp(AgentCapabilities capabilities) =>
       capabilities.mcpCapabilities.http;
 
-  /// Capability probe for native mid-turn prompt steering without first
-  /// cancelling the active turn.
-  bool supportsNativeSteer(AgentCapabilities capabilities) {
-    if (capabilities.sessionCapabilities.steer) return true;
-    final meta = capabilities.meta;
-    if (meta == null) return false;
-    final raw = meta['steer'] ?? meta['supportsSteer'] ?? meta['midTurnSteer'];
-    return raw != null && raw != false;
-  }
-
-  /// Resolves the JSON-RPC method name used for native mid-turn steering.
-  String nativeSteerMethod(AgentCapabilities capabilities) =>
-      capabilities.sessionCapabilities.steerMethod ?? 'session/steer';
-
   /// Fetches the live subscription quota snapshot for this provider, or `null`
   /// if unsupported. Implementations should consume zero LLM tokens.
   Future<AgentQuotaSnapshot?> fetchUsageQuota(

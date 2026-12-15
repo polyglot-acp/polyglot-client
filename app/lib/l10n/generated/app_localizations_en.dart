@@ -3251,16 +3251,7 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get promptQueueMoveUpTooltip => 'Move up in queue';
-
-  @override
-  String get promptQueueMoveDownTooltip => 'Move down in queue';
-
-  @override
   String get promptQueueEditTooltip => 'Edit in composer';
-
-  @override
-  String get promptQueueSendNowTooltip => 'Send now (interrupt & send)';
 
   @override
   String get promptQueueRemoveTooltip => 'Remove from queue';

@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:polyglot/agents/agent_registry.dart';
+import 'package:polyglot/agents/composer_attachment.dart';
 import 'package:polyglot/infra/hub_protocol.dart';
 import 'package:polyglot/infra/hub_sync.dart';
 import 'package:polyglot/infra/json_store.dart';
@@ -143,6 +144,10 @@ void main() {
           required String sessionId,
           required String prompt,
           String dispatchMode = 'normal',
+          List<ComposerAttachment> attachments = const <ComposerAttachment>[],
+          Map<String, String>? configOverrides,
+          Map<String, String>? restoreConfigAfterTurn,
+          bool forceInterrupt = false,
         }) {},
         onCancelTurn: ({required String nodeId, required String sessionId}) {},
         onDecideApproval: ({

@@ -5588,29 +5588,11 @@ abstract class AppLocalizations {
   /// **'{count} files'**
   String promptQueueFileCountMany(int count);
 
-  /// No description provided for @promptQueueMoveUpTooltip.
-  ///
-  /// In en, this message translates to:
-  /// **'Move up in queue'**
-  String get promptQueueMoveUpTooltip;
-
-  /// No description provided for @promptQueueMoveDownTooltip.
-  ///
-  /// In en, this message translates to:
-  /// **'Move down in queue'**
-  String get promptQueueMoveDownTooltip;
-
   /// No description provided for @promptQueueEditTooltip.
   ///
   /// In en, this message translates to:
   /// **'Edit in composer'**
   String get promptQueueEditTooltip;
-
-  /// No description provided for @promptQueueSendNowTooltip.
-  ///
-  /// In en, this message translates to:
-  /// **'Send now (interrupt & send)'**
-  String get promptQueueSendNowTooltip;
 
   /// No description provided for @promptQueueRemoveTooltip.
   ///

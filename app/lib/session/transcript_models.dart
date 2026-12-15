@@ -804,8 +804,70 @@ enum PromptQueuePauseReason {
   };
 }
 
+/// Mid-turn steering phase synchronized from Rust `AcpdEngine` (ADR-0002).
+enum SteerPhase {
+  idle,
+  awaitingToolBoundary,
+  cancelling;
+
+  static SteerPhase fromWire(String? raw) => switch (raw?.trim().toLowerCase()) {
+    'awaiting_tool_boundary' || 'awaitingtoolboundary' =>
+      SteerPhase.awaitingToolBoundary,
+    'cancelling' => SteerPhase.cancelling,
+    _ => SteerPhase.idle,
+  };
+}
+
+/// Detached background / scheduled / monitoring task kind tracked outside
+/// foreground turn settlement (ADR-0002).
+enum BackgroundTaskKind {
+  timer,
+  cron,
+  daemon,
+  monitor,
+  subagent,
+  terminal,
+  toolCall,
+  other;
+
+  static BackgroundTaskKind fromWire(String? raw) =>
+      switch (raw?.trim().toLowerCase()) {
+        'timer' => BackgroundTaskKind.timer,
+        'cron' => BackgroundTaskKind.cron,
+        'daemon' => BackgroundTaskKind.daemon,
+        'monitor' => BackgroundTaskKind.monitor,
+        'subagent' => BackgroundTaskKind.subagent,
+        'terminal' => BackgroundTaskKind.terminal,
+        'tool_call' || 'toolcall' => BackgroundTaskKind.toolCall,
+        _ => BackgroundTaskKind.other,
+      };
+}
+
+/// Detached background / scheduled / monitoring task projected from `acpd-core`.
+final class BackgroundTaskItem {
+  const BackgroundTaskItem({
+    required this.id,
+    required this.title,
+    this.toolCallId,
+    this.kind = BackgroundTaskKind.other,
+    this.status = 'running',
+    this.startedAt,
+    this.detail,
+  });
+
+  final String id;
+  final String? toolCallId;
+  final String title;
+  final BackgroundTaskKind kind;
+  final String status;
+  final DateTime? startedAt;
+  final String? detail;
+
+  bool get isRunning => status == 'running';
+}
+
 /// Immutable prompt staged in a session's non-blocking FIFO queue while an
-/// active turn is running (M4-I).
+/// active turn is running (M4-I / ADR-0002).
 final class QueuedPromptItem {
   const QueuedPromptItem({
     required this.id,
@@ -816,6 +878,8 @@ final class QueuedPromptItem {
     this.sourceSessionId,
     this.sourceSessionTitle,
     this.delegationChain = const [],
+    this.configOverrides = const <String, String>{},
+    this.restoreConfigAfterTurn = const <String, String>{},
   });
 
   factory QueuedPromptItem.fromJson(Map<String, Object?> json) {
@@ -829,6 +893,11 @@ final class QueuedPromptItem {
               .toList(growable: false)
         : const <ComposerAttachment>[];
     final createdMs = json['createdAtMs'];
+    final createdIso = json['createdAt'];
+    final parsedCreated = createdMs is int
+        ? DateTime.fromMillisecondsSinceEpoch(createdMs)
+        : (createdIso is String ? DateTime.tryParse(createdIso) : null) ??
+              DateTime.now();
     final wf = (json['workflowModeName'] as String?)?.trim();
     final srcId = (json['sourceSessionId'] as String?)?.trim();
     final srcTitle = (json['sourceSessionTitle'] as String?)?.trim();
@@ -840,19 +909,34 @@ final class QueuedPromptItem {
               .where((s) => s.isNotEmpty)
               .toList(growable: false)
         : const <String>[];
+    final configOverrides = _parseStringMap(json['configOverrides']);
+    final restoreConfig = _parseStringMap(json['restoreConfigAfterTurn']);
     return QueuedPromptItem(
       id: (json['id'] as String?) ?? 'q-${DateTime.now().microsecondsSinceEpoch}',
       text: (json['text'] as String?) ?? '',
-      createdAt: createdMs is int
-          ? DateTime.fromMillisecondsSinceEpoch(createdMs)
-          : DateTime.now(),
+      createdAt: parsedCreated,
       attachments: List<ComposerAttachment>.unmodifiable(attachments),
       workflowModeName: wf != null && wf.isNotEmpty ? wf : null,
       sourceSessionId: srcId != null && srcId.isNotEmpty ? srcId : null,
       sourceSessionTitle:
           srcTitle != null && srcTitle.isNotEmpty ? srcTitle : null,
       delegationChain: List<String>.unmodifiable(chain),
+      configOverrides: Map<String, String>.unmodifiable(configOverrides),
+      restoreConfigAfterTurn: Map<String, String>.unmodifiable(restoreConfig),
     );
+  }
+
+  static Map<String, String> _parseStringMap(Object? raw) {
+    if (raw is! Map) return const <String, String>{};
+    final out = <String, String>{};
+    for (final entry in raw.entries) {
+      final k = entry.key?.toString().trim() ?? '';
+      final v = entry.value?.toString() ?? '';
+      if (k.isNotEmpty && v.isNotEmpty) {
+        out[k] = v;
+      }
+    }
+    return out;
   }
 
   final String id;
@@ -865,6 +949,13 @@ final class QueuedPromptItem {
   final String? sourceSessionId;
   final String? sourceSessionTitle;
   final List<String> delegationChain;
+
+  /// Per-prompt ACP config snapshot (`model`, `thought_level`, `mode`, etc.)
+  /// captured at submit time and applied cleanly at turn boundaries (ADR-0002).
+  final Map<String, String> configOverrides;
+
+  /// Optional config values restored after this single turn finishes (e.g. `/plan`).
+  final Map<String, String> restoreConfigAfterTurn;
 
   bool get isCrossSessionDispatched =>
       (sourceSessionId != null && sourceSessionId!.isNotEmpty) ||
@@ -891,6 +982,8 @@ final class QueuedPromptItem {
     String? sourceSessionId,
     String? sourceSessionTitle,
     List<String>? delegationChain,
+    Map<String, String>? configOverrides,
+    Map<String, String>? restoreConfigAfterTurn,
   }) => QueuedPromptItem(
     id: id,
     text: text ?? this.text,
@@ -902,6 +995,9 @@ final class QueuedPromptItem {
     sourceSessionId: sourceSessionId ?? this.sourceSessionId,
     sourceSessionTitle: sourceSessionTitle ?? this.sourceSessionTitle,
     delegationChain: delegationChain ?? this.delegationChain,
+    configOverrides: configOverrides ?? this.configOverrides,
+    restoreConfigAfterTurn:
+        restoreConfigAfterTurn ?? this.restoreConfigAfterTurn,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -912,6 +1008,10 @@ final class QueuedPromptItem {
     'sourceSessionId': ?sourceSessionId,
     'sourceSessionTitle': ?sourceSessionTitle,
     if (delegationChain.isNotEmpty) 'delegationChain': delegationChain,
+    if (configOverrides.isNotEmpty) 'configOverrides': configOverrides,
+    if (restoreConfigAfterTurn.isNotEmpty)
+      'restoreConfigAfterTurn': restoreConfigAfterTurn,
+    'createdAt': createdAt.toUtc().toIso8601String(),
     'createdAtMs': createdAt.millisecondsSinceEpoch,
   };
 }
@@ -952,6 +1052,9 @@ final class SessionSnapshot {
     this.queuedPrompts = const [],
     this.isQueuePaused = false,
     this.queuePauseReason = PromptQueuePauseReason.none,
+    this.steerPhase = SteerPhase.idle,
+    this.steerBuffer = const [],
+    this.backgroundTasks = const [],
     this.createdAt,
     this.updatedAt,
   });
@@ -1006,11 +1109,18 @@ final class SessionSnapshot {
   final List<QueuedPromptItem> queuedPrompts;
   final bool isQueuePaused;
   final PromptQueuePauseReason queuePauseReason;
+  final SteerPhase steerPhase;
+  final List<QueuedPromptItem> steerBuffer;
+  final List<BackgroundTaskItem> backgroundTasks;
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
   bool get hasQueuedPrompts => queuedPrompts.isNotEmpty;
   int get queuedPromptCount => queuedPrompts.length;
+  bool get hasPendingSteer =>
+      steerPhase != SteerPhase.idle || steerBuffer.isNotEmpty;
+  List<BackgroundTaskItem> get activeBackgroundTasks =>
+      backgroundTasks.where((t) => t.isRunning).toList(growable: false);
 
   /// Ordered unique provider IDs that have participated in this thread.
   List<String> get effectiveParticipatingAgentIds {
@@ -1785,6 +1895,9 @@ final class SessionSnapshot {
     List<QueuedPromptItem>? queuedPrompts,
     bool? isQueuePaused,
     PromptQueuePauseReason? queuePauseReason,
+    SteerPhase? steerPhase,
+    List<QueuedPromptItem>? steerBuffer,
+    List<BackgroundTaskItem>? backgroundTasks,
     DateTime? createdAt,
     DateTime? updatedAt,
     bool preserveDiffCaches = false,
@@ -1832,6 +1945,9 @@ final class SessionSnapshot {
       queuedPrompts: queuedPrompts ?? this.queuedPrompts,
       isQueuePaused: isQueuePaused ?? this.isQueuePaused,
       queuePauseReason: queuePauseReason ?? this.queuePauseReason,
+      steerPhase: steerPhase ?? this.steerPhase,
+      steerBuffer: steerBuffer ?? this.steerBuffer,
+      backgroundTasks: backgroundTasks ?? this.backgroundTasks,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );

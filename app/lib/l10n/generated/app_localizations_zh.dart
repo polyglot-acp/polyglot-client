@@ -3111,16 +3111,7 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get promptQueueMoveUpTooltip => '在队列中上移';
-
-  @override
-  String get promptQueueMoveDownTooltip => '在队列中下移';
-
-  @override
   String get promptQueueEditTooltip => '在输入框中编辑';
-
-  @override
-  String get promptQueueSendNowTooltip => '立即发送（打断当前并发送）';
 
   @override
   String get promptQueueRemoveTooltip => '从队列移除';
