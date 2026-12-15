@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -24,6 +25,7 @@ import '../markdown/markdown_html_block.dart';
 import '../markdown/markdown_mermaid_card.dart';
 import '../markdown/markdown_perf_cache.dart';
 import '../markdown/markdown_theme.dart';
+import 'transcript_selection.dart';
 import 'web_chip_interactive_card.dart';
 
 /// Unified Aerospace Markdown renderer shared across Agent Output, User
@@ -183,16 +185,16 @@ final class PolyglotMarkdownView extends StatelessWidget {
           ),
         );
 
-        if (!selectable) return content;
-        if (onQuoteSelection != null) {
-          return _QuotableSelectionArea(
-            onQuoteSelection: onQuoteSelection!,
-            onSelectionTextChanged: onSelectionTextChanged,
-            suppressFloatingPill: suppressSelectionPill,
-            child: content,
-          );
+        if (!selectable ||
+            TranscriptSelectionScope.isInsideUnifiedArea(hostContext)) {
+          return content;
         }
-        return SelectionArea(child: content);
+        return QuotableSelectionArea(
+          onQuoteSelection: onQuoteSelection,
+          onSelectionTextChanged: onSelectionTextChanged,
+          suppressFloatingPill: suppressSelectionPill,
+          child: content,
+        );
       },
     );
   }
@@ -437,6 +439,10 @@ final class PolyglotMarkdownView extends StatelessWidget {
       html: true,
       htmlTags: _buildCjkEmphasisHtmlTags(colors, isDark: isDark),
       blocksRenderDirectly: true,
+      orderedListBuilder: (ctx, no, child, cfg) =>
+          _buildOrderedListItem(ctx, colors, no, child, cfg),
+      unOrderedListBuilder: (ctx, child, cfg) =>
+          _buildUnorderedListItem(ctx, colors, child, cfg),
       codeBuilder: (ctx, name, code, closed) =>
           _buildCodeBlock(name, code, closed: closed, segmentIsStreaming: false),
       inlineCodeBuilder: (ctx, code, textStyle, codeStyle) =>
@@ -513,6 +519,10 @@ final class PolyglotMarkdownView extends StatelessWidget {
       htmlTags: _buildCjkEmphasisHtmlTags(colors, isDark: isDark),
       autolink: true,
       onLinkTap: _handleLinkTap,
+      orderedListBuilder: (ctx, no, child, cfg) =>
+          _buildOrderedListItem(ctx, colors, no, child, cfg),
+      unOrderedListBuilder: (ctx, child, cfg) =>
+          _buildUnorderedListItem(ctx, colors, child, cfg),
       codeBuilder: (ctx, name, code, closed) => _buildCodeBlock(
         name,
         code,
@@ -582,15 +592,88 @@ final class PolyglotMarkdownView extends StatelessWidget {
         }
       }
     }
-    // Surround CodeTextSpan with non-copyable 5px outer spacers so
-    // InlineCodeDecoration's horizontal padding (4px) never overlaps adjacent
-    // CJK characters, parentheses, or punctuation while keeping copy-paste exact.
-    return TextSpan(
-      children: [
-        const WidgetSpan(child: SizedBox(width: 5)),
-        CodeTextSpan(text: code, codeStyle: codeStyle, style: textStyle),
-        const WidgetSpan(child: SizedBox(width: 5)),
-      ],
+    // Return CodeTextSpan directly without surrounding WidgetSpan spacers so
+    // inline code stays part of one contiguous RenderParagraph selectable run
+    // (eliminating visual selection gaps, orphan punctuation wrapping, and
+    // Flutter's multi-line _SelectableFragment copy-order inversion).
+    return CodeTextSpan(text: code, codeStyle: codeStyle, style: textStyle);
+  }
+
+  Widget _buildOrderedListItem(
+    BuildContext context,
+    PolyglotColors colors,
+    String no,
+    Widget child,
+    GptMarkdownConfig config,
+  ) {
+    final markerStyle = PolyglotTypography.mono(
+      colors.textMuted,
+      size: 12.5,
+      weight: FontWeight.w500,
+      height: 1.72,
+    );
+    final markerWidth = math.max(22.0, (no.length + 1) * 8.0 + 4.0);
+    return Directionality(
+      textDirection: config.textDirection,
+      child: Padding(
+        padding: const EdgeInsets.only(left: 6, bottom: 4),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: markerWidth,
+              child: Text(
+                '$no. ',
+                style: markerStyle,
+                textScaler: config.blocksRenderDirectly
+                    ? null
+                    : TextScaler.noScaling,
+              ),
+            ),
+            Expanded(child: child),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildUnorderedListItem(
+    BuildContext context,
+    PolyglotColors colors,
+    Widget child,
+    GptMarkdownConfig config,
+  ) {
+    final bulletColor = colors.accentSecondary.withValues(alpha: 0.85);
+    return Directionality(
+      textDirection: config.textDirection,
+      child: Padding(
+        padding: const EdgeInsets.only(left: 6, bottom: 4),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 10, right: 8),
+              child: SelectableInlineChip(
+                selectedText: '- ',
+                borderRadius: 3,
+                highlightPadding: const EdgeInsets.symmetric(
+                  horizontal: 2,
+                  vertical: 4,
+                ),
+                child: Container(
+                  width: 5,
+                  height: 5,
+                  decoration: BoxDecoration(
+                    color: bulletColor,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ),
+            ),
+            Expanded(child: child),
+          ],
+        ),
+      ),
     );
   }
 
@@ -613,11 +696,17 @@ final class PolyglotMarkdownView extends StatelessWidget {
         workspacePath: workspacePath,
       );
       final isDirectory = FileSystemEntity.isDirectorySync(resolvedLocal);
+      final copyText =
+          (rangeLabel != null && !labelText.contains(rangeLabel))
+          ? '$labelText:$rangeLabel'
+          : labelText;
       return WidgetSpan(
         alignment: PlaceholderAlignment.middle,
-        child: SelectionContainer.disabled(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 1.5),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 1.5),
+          child: SelectableInlineChip(
+            selectedText: copyText,
+            borderRadius: 5,
             child: MouseRegion(
               cursor: SystemMouseCursors.click,
               opaque: true,
@@ -1653,9 +1742,11 @@ final class _WebUrlChipState extends State<_WebUrlChip> {
             size: visuals.fontSize,
             weight: visuals.fontWeight,
           );
-    return SelectionContainer.disabled(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 1.5),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 1.5),
+      child: SelectableInlineChip(
+        selectedText: widget.url,
+        borderRadius: visuals.borderRadius,
         child: Tooltip(
           message: tooltipText,
           waitDuration: const Duration(milliseconds: 350),
@@ -2013,40 +2104,69 @@ final class _InlineDomainBadgeState extends State<_InlineDomainBadge> {
   }
 }
 
-/// Wraps selectable markdown content with:
+/// Wraps selectable transcript or markdown content with:
 /// 1. An instant floating Aerospace tonal pill (`Quote` + `Copy`) whenever
 ///    the user drag-selects or double-clicks any span of text.
 /// 2. A native right-click context menu action (`Quote & Comment`).
-final class _QuotableSelectionArea extends StatefulWidget {
-  const _QuotableSelectionArea({
-    required this.onQuoteSelection,
+/// 3. Optional custom [selectionContainerDelegate] so [TranscriptView] can
+///    supply [TranscriptSelectionDelegate] while standalone Markdown views
+///    default to [TranscriptEntrySelectionDelegate] for accurate reading-order
+///    inline chip selection.
+final class QuotableSelectionArea extends StatefulWidget {
+  const QuotableSelectionArea({
+    super.key,
     required this.child,
+    this.onQuoteSelection,
     this.onSelectionTextChanged,
+    this.onPointerDraggingChanged,
+    this.selectionContainerDelegate,
     this.suppressFloatingPill = false,
   });
 
-  final ValueChanged<String> onQuoteSelection;
+  final ValueChanged<String>? onQuoteSelection;
   final ValueChanged<String>? onSelectionTextChanged;
+  final ValueChanged<bool>? onPointerDraggingChanged;
+  final SelectionContainerDelegate? selectionContainerDelegate;
   final bool suppressFloatingPill;
   final Widget child;
 
   @override
-  State<_QuotableSelectionArea> createState() => _QuotableSelectionAreaState();
+  State<QuotableSelectionArea> createState() => _QuotableSelectionAreaState();
 }
 
-final class _QuotableSelectionAreaState extends State<_QuotableSelectionArea> {
+final class _QuotableSelectionAreaState extends State<QuotableSelectionArea> {
   final FocusNode _selectionFocusNode = FocusNode(
     debugLabel: 'markdown-selection',
   );
+  TranscriptEntrySelectionDelegate? _ownedDelegate;
   String _selectedText = '';
   bool _pointerDown = false;
   bool _interactingWithPill = false;
+  Offset? _pointerDownGlobalPos;
   Offset? _lastPointerGlobalPos;
   OverlayEntry? _floatingPillEntry;
+
+  SelectionContainerDelegate get _effectiveDelegate =>
+      widget.selectionContainerDelegate ??
+      (_ownedDelegate ??= TranscriptEntrySelectionDelegate());
+
+  @override
+  void didUpdateWidget(covariant QuotableSelectionArea oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.suppressFloatingPill && !oldWidget.suppressFloatingPill) {
+      _removeFloatingPill();
+    } else if (!widget.suppressFloatingPill &&
+        oldWidget.suppressFloatingPill &&
+        !_pointerDown &&
+        _selectedText.trim().isNotEmpty) {
+      _scheduleFloatingPillIfSelected();
+    }
+  }
 
   @override
   void dispose() {
     _removeFloatingPill();
+    _ownedDelegate?.dispose();
     _selectionFocusNode.dispose();
     super.dispose();
   }
@@ -2057,12 +2177,17 @@ final class _QuotableSelectionAreaState extends State<_QuotableSelectionArea> {
   }
 
   void _scheduleFloatingPillIfSelected() {
-    if (widget.suppressFloatingPill) {
+    if (widget.suppressFloatingPill || widget.onQuoteSelection == null) {
       _removeFloatingPill();
       return;
     }
     scheduleMicrotask(() {
-      if (!mounted || _pointerDown || widget.suppressFloatingPill) return;
+      if (!mounted ||
+          _pointerDown ||
+          widget.suppressFloatingPill ||
+          widget.onQuoteSelection == null) {
+        return;
+      }
       final quoted = _selectedText.trim();
       if (quoted.isEmpty) {
         if (!_interactingWithPill) _removeFloatingPill();
@@ -2072,32 +2197,45 @@ final class _QuotableSelectionAreaState extends State<_QuotableSelectionArea> {
     });
   }
 
-  Offset _resolveAnchorOffset() {
-    if (_lastPointerGlobalPos != null) return _lastPointerGlobalPos!;
+  ({double x, double topY, double bottomY}) _resolveAnchorBounds() {
+    final up = _lastPointerGlobalPos;
+    final down = _pointerDownGlobalPos ?? up;
+    if (up != null && down != null) {
+      return (
+        x: (down.dx + up.dx) / 2,
+        topY: math.min(down.dy, up.dy),
+        bottomY: math.max(down.dy, up.dy),
+      );
+    }
     final box = context.findRenderObject() as RenderBox?;
     if (box != null && box.hasSize) {
-      return box.localToGlobal(Offset(box.size.width / 2, 0));
+      final topCenter = box.localToGlobal(Offset(box.size.width / 2, 0));
+      return (x: topCenter.dx, topY: topCenter.dy, bottomY: topCenter.dy + 24);
     }
-    return const Offset(160, 120);
+    return (x: 160, topY: 120, bottomY: 144);
   }
 
   void _showFloatingPill(String quoted) {
     _removeFloatingPill();
+    final onQuote = widget.onQuoteSelection;
+    if (onQuote == null) return;
     final overlay = Overlay.maybeOf(context);
     if (overlay == null) return;
 
     final screen = MediaQuery.sizeOf(context);
-    final anchor = _resolveAnchorOffset();
+    final bounds = _resolveAnchorBounds();
     const pillApproxWidth = 152.0;
     const pillApproxHeight = 34.0;
-    final left = (anchor.dx - pillApproxWidth / 2).clamp(
+    final left = (bounds.x - pillApproxWidth / 2).clamp(
       12.0,
       (screen.width - pillApproxWidth - 12.0).clamp(12.0, double.infinity),
     );
-    final aboveTop = anchor.dy - pillApproxHeight - 12.0;
+    // Keep clear of the selected line(s): prefer comfortably above the upper
+    // edge of the drag, falling back below the lower edge when near the top.
+    final aboveTop = bounds.topY - pillApproxHeight - 20.0;
     final top = aboveTop >= 12.0
         ? aboveTop
-        : (anchor.dy + 14.0).clamp(
+        : (bounds.bottomY + 20.0).clamp(
             12.0,
             (screen.height - pillApproxHeight - 12.0).clamp(
               12.0,
@@ -2153,7 +2291,7 @@ final class _QuotableSelectionAreaState extends State<_QuotableSelectionArea> {
                         _selectedText = '';
                         widget.onSelectionTextChanged?.call('');
                         _selectionFocusNode.unfocus();
-                        widget.onQuoteSelection(quoted);
+                        onQuote(quoted);
                       },
                     ),
                     Container(
@@ -2198,8 +2336,10 @@ final class _QuotableSelectionAreaState extends State<_QuotableSelectionArea> {
     onPointerDown: (event) {
       _pointerDown = true;
       _interactingWithPill = false;
+      _pointerDownGlobalPos = event.position;
       _lastPointerGlobalPos = event.position;
       _removeFloatingPill();
+      widget.onPointerDraggingChanged?.call(true);
     },
     onPointerMove: (event) {
       _lastPointerGlobalPos = event.position;
@@ -2207,7 +2347,12 @@ final class _QuotableSelectionAreaState extends State<_QuotableSelectionArea> {
     onPointerUp: (event) {
       _pointerDown = false;
       _lastPointerGlobalPos = event.position;
+      widget.onPointerDraggingChanged?.call(false);
       _scheduleFloatingPillIfSelected();
+    },
+    onPointerCancel: (_) {
+      _pointerDown = false;
+      widget.onPointerDraggingChanged?.call(false);
     },
     onPointerSignal: (event) {
       if (event is PointerScrollEvent) {
@@ -2235,7 +2380,8 @@ final class _QuotableSelectionAreaState extends State<_QuotableSelectionArea> {
           selectableRegionState.contextMenuButtonItems,
         );
         final quoted = _selectedText.trim();
-        if (quoted.isNotEmpty) {
+        final onQuote = widget.onQuoteSelection;
+        if (quoted.isNotEmpty && onQuote != null) {
           items.insert(
             0,
             ContextMenuButtonItem(
@@ -2245,7 +2391,7 @@ final class _QuotableSelectionAreaState extends State<_QuotableSelectionArea> {
                 selectableRegionState.clearSelection();
                 _selectedText = '';
                 widget.onSelectionTextChanged?.call('');
-                widget.onQuoteSelection(quoted);
+                onQuote(quoted);
               },
             ),
           );
@@ -2255,7 +2401,10 @@ final class _QuotableSelectionAreaState extends State<_QuotableSelectionArea> {
           buttonItems: items,
         );
       },
-      child: widget.child,
+      child: SelectionContainer(
+        delegate: _effectiveDelegate,
+        child: widget.child,
+      ),
     ),
   );
 }

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:polyglot/agents/composer_attachment.dart';
 import 'package:polyglot/infra/hub_protocol.dart';
 import 'package:polyglot/services/relay/relay_host_handler.dart';
 import 'package:polyglot/session/hub_session_mapper.dart';
@@ -163,6 +164,54 @@ void main() {
         expect(tool.status, ToolCallStatus.completed);
         final assistant = settled.state.entries[3] as AssistantMessageEntry;
         expect(assistant.isStreaming, isFalse);
+      },
+    );
+
+    test(
+      'HubSessionMapper preserves cross-turn quote sourceEntryIds, endTurnIndex, and comment',
+      () {
+        const initial = SessionSnapshot(
+          id: 'sess-quote-contract-1',
+          agentProfileId: 'agy',
+          workspacePath: '/repo',
+        );
+        final deltaOps = <Map<String, Object?>>[
+          {
+            'op': 'entry_append',
+            'entry': {
+              'id': 'ent-user-quote-1',
+              'timestamp': '2026-12-15T06:00:05Z',
+              'type': 'user_prompt',
+              'text': '',
+              'attachments': [
+                {
+                  'kind': 'quote',
+                  'displayName': 'Turn 1–2',
+                  'sourceSessionId': 'sess-quote-contract-1',
+                  'sourceEntryId': 'ent-1',
+                  'sourceEntryIds': ['ent-1', 'ent-2'],
+                  'turnIndex': 1,
+                  'endTurnIndex': 2,
+                  'quotedText': 'First line\n\nSecond line',
+                  'comment': 'Please check both turns.',
+                },
+              ],
+            },
+          },
+        ];
+
+        final applied = HubSessionMapper.applyDeltaOps(initial, deltaOps);
+        expect(applied.state.entries, hasLength(1));
+        final prompt = applied.state.entries.single as UserPromptEntry;
+        expect(prompt.attachments, hasLength(1));
+        final att = prompt.attachments.single;
+        expect(att.kind, ComposerAttachmentKind.quote);
+        expect(att.sourceEntryId, 'ent-1');
+        expect(att.sourceEntryIds, ['ent-1', 'ent-2']);
+        expect(att.turnIndex, 1);
+        expect(att.endTurnIndex, 2);
+        expect(att.comment, 'Please check both turns.');
+        expect(att.turnSpanLabel, 'Turn 1–2');
       },
     );
   });

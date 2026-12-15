@@ -16,6 +16,7 @@ import '../../design/web_chip_brand_icons.dart';
 import '../../design/web_chip_presets.dart';
 import '../review/diff_view.dart';
 import 'ansi_text.dart';
+import 'transcript_selection.dart';
 import 'web_chip_interactive_card.dart';
 
 /// Collapsible one-line tool summary row that expands into a calm, border-diet
@@ -26,12 +27,16 @@ final class ToolCallRow extends StatefulWidget {
     super.key,
     required this.entry,
     required this.workspacePath,
+    this.initialExpanded = false,
+    this.onExpandedChanged,
     this.onOpenDiffInReview,
     this.onPreviewFile,
   });
 
   final ToolCallEntry entry;
   final String workspacePath;
+  final bool initialExpanded;
+  final ValueChanged<bool>? onExpandedChanged;
   final ValueChanged<String>? onOpenDiffInReview;
   final ValueChanged<String>? onPreviewFile;
 
@@ -40,8 +45,29 @@ final class ToolCallRow extends StatefulWidget {
 }
 
 final class _ToolCallRowState extends State<ToolCallRow> {
-  bool _expanded = false;
+  late bool _expanded;
   bool _copiedOutput = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _expanded = widget.initialExpanded;
+  }
+
+  @override
+  void didUpdateWidget(covariant ToolCallRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.entry.id != widget.entry.id ||
+        oldWidget.initialExpanded != widget.initialExpanded) {
+      _expanded = widget.initialExpanded;
+    }
+  }
+
+  void _toggleExpanded() {
+    final next = !_expanded;
+    setState(() => _expanded = next);
+    widget.onExpandedChanged?.call(next);
+  }
 
   Future<void> _copyOutput(String text) async {
     await Clipboard.setData(ClipboardData(text: text));
@@ -92,16 +118,15 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        MouseRegion(
-          cursor: expandable
-              ? SystemMouseCursors.click
-              : SystemMouseCursors.basic,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: expandable
-                ? () => setState(() => _expanded = !_expanded)
-                : null,
-            child: Padding(
+        SelectionContainer.disabled(
+          child: MouseRegion(
+            cursor: expandable
+                ? SystemMouseCursors.click
+                : SystemMouseCursors.basic,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: expandable ? _toggleExpanded : null,
+              child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 2.5),
               child: Row(
                 children: [
@@ -300,6 +325,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
             ),
           ),
         ),
+        ),
         if (expandable)
           AnimatedSize(
             duration: PolyglotMotion.normal(context),
@@ -444,6 +470,9 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     }
 
     // 2. Unified borderless terminal surface (command + ANSI output together!)
+    final inUnifiedSelection = TranscriptSelectionScope.isInsideUnifiedArea(
+      context,
+    );
     if (command != null) {
       blocks.add(
         Container(
@@ -470,27 +499,38 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: SelectableText(
-                        '\$ $command',
-                        style: PolyglotTypography.mono(
-                          colors.textPrimary,
-                          size: 11.5,
-                          height: 1.35,
-                        ),
-                      ),
+                      child: inUnifiedSelection
+                          ? Text(
+                              '\$ $command',
+                              style: PolyglotTypography.mono(
+                                colors.textPrimary,
+                                size: 11.5,
+                                height: 1.35,
+                              ),
+                            )
+                          : SelectableText(
+                              '\$ $command',
+                              style: PolyglotTypography.mono(
+                                colors.textPrimary,
+                                size: 11.5,
+                                height: 1.35,
+                              ),
+                            ),
                     ),
                     if (hasOutput)
-                      PolyglotIconButton(
-                        icon: _copiedOutput
-                            ? PolyglotIcons.check
-                            : PolyglotIcons.copy,
-                        tooltip: _copiedOutput
-                            ? l10n.commonCopied
-                            : l10n.toolCopyOutputTooltip,
-                        size: 12,
-                        padding: const EdgeInsets.all(4),
-                        color: _copiedOutput ? colors.statusOk : null,
-                        onPressed: () => _copyOutput(output),
+                      SelectionContainer.disabled(
+                        child: PolyglotIconButton(
+                          icon: _copiedOutput
+                              ? PolyglotIcons.check
+                              : PolyglotIcons.copy,
+                          tooltip: _copiedOutput
+                              ? l10n.commonCopied
+                              : l10n.toolCopyOutputTooltip,
+                          size: 12,
+                          padding: const EdgeInsets.all(4),
+                          color: _copiedOutput ? colors.statusOk : null,
+                          onPressed: () => _copyOutput(output),
+                        ),
                       ),
                   ],
                 ),
@@ -505,7 +545,11 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                   constraints: const BoxConstraints(maxHeight: 220),
                   child: SingleChildScrollView(
                     padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
-                    child: AnsiText(data: output, fontSize: 11.5),
+                    child: AnsiText(
+                      data: output,
+                      fontSize: 11.5,
+                      selectable: !inUnifiedSelection,
+                    ),
                   ),
                 ),
               ],
@@ -589,7 +633,11 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                 constraints: const BoxConstraints(maxHeight: 220),
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.all(10),
-                  child: AnsiText(data: output, fontSize: 11.5),
+                  child: AnsiText(
+                    data: output,
+                    fontSize: 11.5,
+                    selectable: !inUnifiedSelection,
+                  ),
                 ),
               ),
             ],
@@ -608,14 +656,23 @@ final class _ToolCallRowState extends State<ToolCallRow> {
             color: colors.bgSubtle,
             borderRadius: BorderRadius.circular(9),
           ),
-          child: SelectableText(
-            formatted,
-            style: PolyglotTypography.mono(
-              colors.textSecondary,
-              size: 11,
-              height: 1.4,
-            ),
-          ),
+          child: inUnifiedSelection
+              ? Text(
+                  formatted,
+                  style: PolyglotTypography.mono(
+                    colors.textSecondary,
+                    size: 11,
+                    height: 1.4,
+                  ),
+                )
+              : SelectableText(
+                  formatted,
+                  style: PolyglotTypography.mono(
+                    colors.textSecondary,
+                    size: 11,
+                    height: 1.4,
+                  ),
+                ),
         ),
       );
     }
@@ -741,14 +798,24 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                     ),
                   ),
                   const SizedBox(height: 5),
-                  SelectableText(
-                    details.prompt!,
-                    style: PolyglotTypography.uiLabel(
-                      colors.textSecondary,
-                      size: 12,
-                      weight: FontWeight.w400,
-                    ).copyWith(height: 1.45),
-                  ),
+                  if (TranscriptSelectionScope.isInsideUnifiedArea(context))
+                    Text(
+                      details.prompt!,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textSecondary,
+                        size: 12,
+                        weight: FontWeight.w400,
+                      ).copyWith(height: 1.45),
+                    )
+                  else
+                    SelectableText(
+                      details.prompt!,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textSecondary,
+                        size: 12,
+                        weight: FontWeight.w400,
+                      ).copyWith(height: 1.45),
+                    ),
                 ],
               ),
             ),

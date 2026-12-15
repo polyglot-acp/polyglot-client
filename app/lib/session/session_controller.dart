@@ -1918,9 +1918,7 @@ final class SessionController extends ChangeNotifier {
         clearAcpSessionId: targetAffinity == null,
         isColdRestored: targetAffinity != null,
         participatingAgentIds: nextParticipants,
-        configOptions: baseOptions.isNotEmpty
-            ? List<ConfigOption>.unmodifiable(baseOptions)
-            : _state.configOptions,
+        configOptions: List<ConfigOption>.unmodifiable(baseOptions),
         availableCommands: cachedCapabilities?.commands ?? const [],
         activeTierLabel: cachedCapabilities?.tierLabel,
       ),

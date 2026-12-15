@@ -318,11 +318,13 @@ abstract final class PolyglotTypography {
   static Color inlineCodeForeground({required bool isDark}) =>
       isDark ? const Color(0xFFF4B792) : const Color(0xFF9C3A14);
 
-  static Color inlineCodeBackground({required bool isDark}) =>
-      isDark ? const Color(0xFF161D2E) : const Color(0xFFECE7DB);
+  static Color inlineCodeBackground({required bool isDark}) => isDark
+      ? const Color(0xFF1E2942).withValues(alpha: 0.56)
+      : const Color(0xFFDCD4C2).withValues(alpha: 0.42);
 
-  static Color inlineCodeBorder({required bool isDark}) =>
-      isDark ? const Color(0xFF28344E) : const Color(0xFFD5CDBC);
+  static Color inlineCodeBorder({required bool isDark}) => isDark
+      ? const Color(0xFF334366).withValues(alpha: 0.52)
+      : const Color(0xFFC5B9A4).withValues(alpha: 0.55);
 
   static Color codeBlockCanvas({required bool isDark}) =>
       isDark ? const Color(0xFF080B12) : const Color(0xFFF3EFE6);
@@ -479,7 +481,9 @@ ThemeData buildPolyglotTheme({
     hoverColor: colors.bgHover,
     textSelectionTheme: TextSelectionThemeData(
       cursorColor: colors.accentPrimary,
-      selectionColor: colors.accentPrimary.withValues(alpha: 0.24),
+      selectionColor: colors.accentPrimary.withValues(
+        alpha: brightness == Brightness.dark ? 0.30 : 0.26,
+      ),
       selectionHandleColor: colors.accentPrimary,
     ),
     scrollbarTheme: ScrollbarThemeData(

@@ -258,6 +258,7 @@ final class _ComposerBarState extends State<ComposerBar> {
   final GlobalKey _modeKey = GlobalKey();
 
   final List<ComposerAttachment> _attachments = <ComposerAttachment>[];
+  String? _latestAddedQuoteId;
   int _attCounter = 0;
   bool _focused = false;
   StreamSubscription<List<String>>? _droppedFilesSub;
@@ -370,8 +371,16 @@ final class _ComposerBarState extends State<ComposerBar> {
     if (inbox == null || !inbox.hasPending) return;
     final incoming = inbox.takePending();
     if (incoming.isEmpty || !mounted) return;
+    String? addedQuoteId;
+    for (final att in incoming) {
+      if (att.kind == ComposerAttachmentKind.quote) {
+        addedQuoteId = att.id;
+      }
+    }
     _addUniqueAttachments(incoming);
-    if (focusComposer) {
+    if (addedQuoteId != null) {
+      setState(() => _latestAddedQuoteId = addedQuoteId);
+    } else if (focusComposer) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) widget.focusNode.requestFocus();
       });
@@ -1384,7 +1393,18 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 
   void _removeAttachment(String id) {
-    setState(() => _attachments.removeWhere((a) => a.id == id));
+    setState(() {
+      _attachments.removeWhere((a) => a.id == id);
+      if (_latestAddedQuoteId == id) {
+        _latestAddedQuoteId = null;
+      }
+    });
+  }
+
+  void _updateQuoteComment(String quoteId, String comment) {
+    final idx = _attachments.indexWhere((a) => a.id == quoteId);
+    if (idx < 0) return;
+    _attachments[idx] = _attachments[idx].copyWithComment(comment);
   }
 
   Future<void> _openFocusMode() async {
@@ -1581,6 +1601,7 @@ final class _ComposerBarState extends State<ComposerBar> {
       _markdownPreviewMode = false;
       _unsupportedNotice = null;
       _attachments.clear();
+      _latestAddedQuoteId = null;
       _clearSlashState();
       _clearMentionState();
     });
@@ -3282,11 +3303,33 @@ final class _ComposerBarState extends State<ComposerBar> {
                         _buildRemoteUplinkPill(colors, activeRemoteNode),
                       if (_activeWorkflowMode != null)
                         _buildWorkflowModePill(colors, _activeWorkflowMode!),
-                      if (_attachments.isNotEmpty)
+                      if (_attachments.any(
+                        (a) => a.kind != ComposerAttachmentKind.quote,
+                      ))
                         ComposerAttachmentStrip(
-                          attachments: _attachments,
+                          attachments: _attachments
+                              .where(
+                                (a) => a.kind != ComposerAttachmentKind.quote,
+                              )
+                              .toList(growable: false),
                           onTapAttachment: _openAttachmentPreview,
                           onRemove: _removeAttachment,
+                          existingSessionIds: widget.existingSessionIds,
+                        ),
+                      if (_attachments.any(
+                        (a) => a.kind == ComposerAttachmentKind.quote,
+                      ))
+                        ComposerQuoteCommentList(
+                          quotes: _attachments
+                              .where(
+                                (a) => a.kind == ComposerAttachmentKind.quote,
+                              )
+                              .toList(growable: false),
+                          autoFocusQuoteId: _latestAddedQuoteId,
+                          onCommentChanged: _updateQuoteComment,
+                          onTapQuote: _openAttachmentPreview,
+                          onRemove: _removeAttachment,
+                          onSubmit: _submitIfReady,
                           existingSessionIds: widget.existingSessionIds,
                         ),
                     ],
@@ -3355,11 +3398,29 @@ final class _ComposerBarState extends State<ComposerBar> {
                   _buildRemoteUplinkPill(colors, activeRemoteNode),
                 if (_activeWorkflowMode != null)
                   _buildWorkflowModePill(colors, _activeWorkflowMode!),
-                if (_attachments.isNotEmpty)
+                if (_attachments.any(
+                  (a) => a.kind != ComposerAttachmentKind.quote,
+                ))
                   ComposerAttachmentStrip(
-                    attachments: _attachments,
+                    attachments: _attachments
+                        .where((a) => a.kind != ComposerAttachmentKind.quote)
+                        .toList(growable: false),
                     onTapAttachment: _openAttachmentPreview,
                     onRemove: _removeAttachment,
+                    existingSessionIds: widget.existingSessionIds,
+                  ),
+                if (_attachments.any(
+                  (a) => a.kind == ComposerAttachmentKind.quote,
+                ))
+                  ComposerQuoteCommentList(
+                    quotes: _attachments
+                        .where((a) => a.kind == ComposerAttachmentKind.quote)
+                        .toList(growable: false),
+                    autoFocusQuoteId: _latestAddedQuoteId,
+                    onCommentChanged: _updateQuoteComment,
+                    onTapQuote: _openAttachmentPreview,
+                    onRemove: _removeAttachment,
+                    onSubmit: _submitIfReady,
                     existingSessionIds: widget.existingSessionIds,
                   ),
                 Row(

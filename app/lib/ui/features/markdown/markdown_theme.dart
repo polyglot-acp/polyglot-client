@@ -63,10 +63,10 @@ abstract final class PolyglotMarkdownTheme {
       borderColor: PolyglotTypography.inlineCodeBorder(isDark: isDark),
       borderWidth: 1,
       borderRadius: const Radius.circular(5),
-      // Paired with 5px outer non-copyable WidgetSpan spacers around
-      // CodeTextSpan in PolyglotMarkdownView so horizontal pill padding never
-      // collides with adjacent CJK glyphs, commas, or parentheses.
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.2),
+      // Compact pill padding so inline code renders as one contiguous
+      // TextSpan (no surrounding WidgetSpan spacers that fragment selection)
+      // while staying cleanly separated from adjacent CJK glyphs.
+      padding: const EdgeInsets.symmetric(horizontal: 2.5, vertical: 1.0),
     ),
     styleSheet: GptMarkdownStyleSheet(
       blockSpacing: 12,

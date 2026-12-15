@@ -558,10 +558,16 @@ abstract final class HubSessionMapper {
           x.sizeLabel != y.sizeLabel ||
           x.sourceSessionId != y.sourceSessionId ||
           x.sourceEntryId != y.sourceEntryId ||
+          x.sourceEntryIds.length != y.sourceEntryIds.length ||
           x.sourceNodeId != y.sourceNodeId ||
           x.turnIndex != y.turnIndex ||
-          x.quotedText != y.quotedText) {
+          x.endTurnIndex != y.endTurnIndex ||
+          x.quotedText != y.quotedText ||
+          x.comment != y.comment) {
         return false;
+      }
+      for (var j = 0; j < x.sourceEntryIds.length; j++) {
+        if (x.sourceEntryIds[j] != y.sourceEntryIds[j]) return false;
       }
     }
     return true;

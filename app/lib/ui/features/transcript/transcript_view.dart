@@ -43,6 +43,7 @@ import 'ansi_text.dart';
 import 'markdown_view.dart';
 import 'tool_call_row.dart';
 import 'transcript_search_bar.dart';
+import 'transcript_selection.dart';
 
 /// Document-style streaming transcript paired with approval bar & docked composer.
 final class TranscriptView extends StatefulWidget {
@@ -162,11 +163,19 @@ final class _TranscriptViewState extends State<TranscriptView> {
   final FocusNode _searchFocusNode = FocusNode(debugLabel: 'transcript-search');
   final Map<String, GlobalKey> _entryKeys = <String, GlobalKey>{};
   final Map<String, String> _selectedTextByEntryId = <String, String>{};
+  final Set<String> _expandedEntryIds = <String>{};
+  final TranscriptSelectionDelegate _selectionDelegate =
+      TranscriptSelectionDelegate();
   final ComposerAttachmentInbox _localAttachmentInbox = ComposerAttachmentInbox();
+  String _activeUnifiedSelectedText = '';
+  bool _isDraggingSelection = false;
   String? _quoteHighlightEntryId;
   Timer? _quoteHighlightTimer;
   int _quoteAttachmentCounter = 0;
   int _knownUpToIndex = 0;
+
+  bool get _selectionPausesAutoScroll =>
+      _isDraggingSelection || _activeUnifiedSelectedText.isNotEmpty;
 
   ComposerAttachmentInbox get _effectiveAttachmentInbox =>
       widget.attachmentInbox ?? _localAttachmentInbox;
@@ -205,6 +214,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
     _lastEntryCount = entries.length;
     _knownUpToIndex = entries.length;
     _resetAnchorFor(entries.length);
+    _scrollController.addListener(_onScrollPositionChanged);
     widget.controller.addListener(_onSessionChanged);
     if (widget.isSearchOpen) {
       _applyIncomingSearchRequest(focusField: true);
@@ -218,11 +228,15 @@ final class _TranscriptViewState extends State<TranscriptView> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_onSessionChanged);
-      widget.controller.addListener(_onSessionChanged);
+      _scrollController.addListener(_onScrollPositionChanged);
+    widget.controller.addListener(_onSessionChanged);
       final entries = widget.controller.state.entries;
       _lastEntryCount = entries.length;
       _entryKeys.clear();
       _selectedTextByEntryId.clear();
+      _expandedEntryIds.clear();
+      _activeUnifiedSelectedText = '';
+      _isDraggingSelection = false;
       _knownUpToIndex = entries.length;
       _revealedDynamicIds.clear();
       _resetAnchorFor(entries.length);
@@ -267,13 +281,80 @@ final class _TranscriptViewState extends State<TranscriptView> {
     _quoteHighlightTimer?.cancel();
     _entryKeys.clear();
     _selectedTextByEntryId.clear();
+    _expandedEntryIds.clear();
     _revealedDynamicIds.clear();
+    _selectionDelegate.dispose();
     _localAttachmentInbox.dispose();
     widget.controller.removeListener(_onSessionChanged);
     _searchController.dispose();
     _searchFocusNode.dispose();
+    _scrollController.removeListener(_onScrollPositionChanged);
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _handleUnifiedQuoteSelection(
+    SessionSnapshot state,
+    List<TranscriptEntry> entries,
+    String quotedText,
+  ) {
+    final trimmed = quotedText.trim();
+    if (trimmed.isEmpty) return;
+    final metas = _selectionDelegate.selectedEntryMetas;
+    if (metas.isNotEmpty) {
+      final entryIds = <String>[];
+      final agentIds = <String>[];
+      int? startTurn;
+      int? endTurn;
+      for (final m in metas) {
+        if (!entryIds.contains(m.entryId)) {
+          entryIds.add(m.entryId);
+        }
+        if (m.turnIndex > 0) {
+          startTurn = startTurn == null
+              ? m.turnIndex
+              : math.min(startTurn, m.turnIndex);
+          endTurn = endTurn == null
+              ? m.turnIndex
+              : math.max(endTurn, m.turnIndex);
+        }
+        final aid = m.agentId?.trim();
+        if (aid != null && aid.isNotEmpty && !agentIds.contains(aid)) {
+          agentIds.add(aid);
+        }
+      }
+      final primary = _selectionDelegate.primarySelectedEntryMeta ?? metas.first;
+      final sourceEntryId = metas.first.entryId;
+      final effectiveEndTurn =
+          (startTurn != null && endTurn != null && endTurn > startTurn)
+          ? endTurn
+          : null;
+      final agentAttr = agentIds.isNotEmpty
+          ? agentIds.join(',')
+          : (primary.agentId ?? widget.controller.profile.id);
+      _effectiveAttachmentInbox.enqueue(
+        ComposerAttachment.quote(
+          id: 'quote-${DateTime.now().microsecondsSinceEpoch}-${++_quoteAttachmentCounter}',
+          sourceSessionId: state.id,
+          sourceEntryId: sourceEntryId,
+          sourceEntryIds: entryIds,
+          quotedText: trimmed,
+          turnIndex: startTurn,
+          endTurnIndex: effectiveEndTurn,
+          agentId: agentAttr,
+        ),
+      );
+      return;
+    }
+    _effectiveAttachmentInbox.enqueue(
+      ComposerAttachment.quote(
+        id: 'quote-${DateTime.now().microsecondsSinceEpoch}-${++_quoteAttachmentCounter}',
+        sourceSessionId: state.id,
+        sourceEntryId: entries.isNotEmpty ? entries.last.id : state.id,
+        quotedText: trimmed,
+        agentId: widget.controller.profile.id,
+      ),
+    );
   }
 
   void _enqueueTurnQuote({
@@ -454,6 +535,12 @@ final class _TranscriptViewState extends State<TranscriptView> {
     });
   }
 
+  void _onScrollPositionChanged() {
+    if (_activeUnifiedSelectedText.isNotEmpty || _isDraggingSelection) {
+      _selectionDelegate.layoutDidChange();
+    }
+  }
+
   void _onPointerSignal(PointerSignalEvent event) {
     if (event is PointerScrollEvent && event.scrollDelta.dy < -0.5) {
       _pinnedToBottom = false;
@@ -529,7 +616,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       return false;
     }
 
-    if (!_pinnedToBottom) return false;
+    if (!_pinnedToBottom || _selectionPausesAutoScroll) return false;
     // Follow only genuine bottom growth (or initial layout), not upward lazy
     // layout shifts of older off-screen messages.
     final bottomGrew =
@@ -568,7 +655,12 @@ final class _TranscriptViewState extends State<TranscriptView> {
   }
 
   void _jumpToBottomNow() {
-    if (!mounted || !_scrollController.hasClients || !_pinnedToBottom) return;
+    if (!mounted ||
+        !_scrollController.hasClients ||
+        !_pinnedToBottom ||
+        _selectionPausesAutoScroll) {
+      return;
+    }
     final max = _scrollController.position.maxScrollExtent;
     if ((max - _scrollController.offset).abs() < 1) return;
     _programmaticScrollCount++;
@@ -590,7 +682,12 @@ final class _TranscriptViewState extends State<TranscriptView> {
   }
 
   void _scrollToBottom({required bool smooth}) {
-    if (!mounted || !_scrollController.hasClients || !_pinnedToBottom) return;
+    if (!mounted ||
+        !_scrollController.hasClients ||
+        !_pinnedToBottom ||
+        _selectionPausesAutoScroll) {
+      return;
+    }
     final max = _scrollController.position.maxScrollExtent;
     final delta = (max - _scrollController.offset).abs();
     if (delta < 1) return;
@@ -647,10 +744,12 @@ final class _TranscriptViewState extends State<TranscriptView> {
     }
 
     if (appendedUserPrompt) {
+      _activeUnifiedSelectedText = '';
+      _isDraggingSelection = false;
       _pinnedToBottom = true;
     }
 
-    if (!_pinnedToBottom) return;
+    if (!_pinnedToBottom || _selectionPausesAutoScroll) return;
     if (!hasNewEntry && !widget.controller.state.isBusy) return;
     if (_scrollScheduled) return;
 
@@ -771,7 +870,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
           }
           final activeController = widget.controller;
           final entryIdToMark = revealEntryId;
-          final rowChild = shouldReveal
+          final Widget rowChild = shouldReveal
               ? _EntryReveal(
                   key: revealKey,
                   onDisposed: entryIdToMark != null
@@ -791,6 +890,33 @@ final class _TranscriptViewState extends State<TranscriptView> {
                   child: item,
                 )
               : item;
+          final Widget selectionScopedRow;
+          if (index < entries.length) {
+            final entry = entries[index];
+            var turnIndex = 0;
+            for (var i = 0; i <= index; i++) {
+              if (entries[i] is UserPromptEntry) turnIndex++;
+            }
+            selectionScopedRow = TranscriptEntrySelectionScope(
+              key: ValueKey<String>('sel-${entry.id}'),
+              rootDelegate: _selectionDelegate,
+              meta: TranscriptEntrySelectionMeta(
+                entryIndex: index,
+                entryId: entry.id,
+                turnIndex: turnIndex,
+                agentId: switch (entry) {
+                  final AssistantMessageEntry m => m.agentId,
+                  final ThoughtEntry t => t.agentId,
+                  final ToolCallEntry tc => tc.agentId,
+                  _ => null,
+                },
+                isAssistantMessage: entry is AssistantMessageEntry,
+              ),
+              child: rowChild,
+            );
+          } else {
+            selectionScopedRow = SelectionContainer.disabled(child: rowChild);
+          }
           return Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 740),
@@ -801,7 +927,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
                     top: (index > 0 && isUserPrompt) ? 10 : 0,
                     bottom: isUserPrompt ? 18 : 16,
                   ),
-                  child: rowChild,
+                  child: selectionScopedRow,
                 ),
               ),
             ),
@@ -821,56 +947,87 @@ final class _TranscriptViewState extends State<TranscriptView> {
                       onNotification: _onScrollMetricsNotification,
                       child: NotificationListener<ScrollNotification>(
                         onNotification: _onScrollNotification,
-                        // NOTE: Never wrap the outer CustomScrollView /
-                        // SliverList.builder in a single SelectionArea
-                        // (flutter/flutter#143678): rapid streaming & sliver
-                        // recycling triggers `!debugNeedsLayout` in
-                        // `_flushAdditions` and permanently corrupts the
-                        // registrar. Selection is scoped per settled message
-                        // block instead.
-                        child: CustomScrollView(
-                          controller: _scrollController,
-                          center: _bottomAnchored ? _centerKey : null,
-                          anchor: _bottomAnchored ? 1.0 : 0.0,
-                          scrollCacheExtent: const ScrollCacheExtent.pixels(
-                            600,
-                          ),
-                          slivers: [
-                            if (_bottomAnchored && effectiveAnchor > 0)
-                              SliverPadding(
-                                padding: EdgeInsets.fromLTRB(
-                                  32,
-                                  topPadding,
-                                  32,
-                                  0,
+                        child: TranscriptSelectionScope(
+                          isUnified: true,
+                          child: QuotableSelectionArea(
+                            selectionContainerDelegate: _selectionDelegate,
+                            suppressFloatingPill: state.isBusy,
+                            onPointerDraggingChanged: (dragging) {
+                              _isDraggingSelection = dragging;
+                            },
+                            onSelectionTextChanged: (selected) {
+                              _activeUnifiedSelectedText = selected;
+                              if (selected.isNotEmpty) {
+                                final primary = _selectionDelegate
+                                    .primarySelectedEntryMeta;
+                                if (primary != null) {
+                                  _selectedTextByEntryId[primary.entryId] =
+                                      selected;
+                                }
+                              } else {
+                                _selectedTextByEntryId.clear();
+                              }
+                            },
+                            onQuoteSelection: (quoted) =>
+                                _handleUnifiedQuoteSelection(
+                                  state,
+                                  entries,
+                                  quoted,
                                 ),
-                                sliver: SliverList.builder(
-                                  itemCount: effectiveAnchor,
-                                  itemBuilder: (context, revIdx) => buildRow(
-                                    context,
-                                    effectiveAnchor - 1 - revIdx,
+                            // Suppress Scrollable's internal
+                            // `_ScrollableSelectionHandler` (which sorts sliver
+                            // children via `_compareScreenOrder` and triggers
+                            // flutter/flutter#143678). Each entry row registers
+                            // explicitly into `_selectionDelegate` in logical
+                            // `entryIndex` order via `TranscriptEntrySelectionScope`.
+                            child: SelectionContainer.disabled(
+                              child: CustomScrollView(
+                                controller: _scrollController,
+                                center: _bottomAnchored ? _centerKey : null,
+                                anchor: _bottomAnchored ? 1.0 : 0.0,
+                                scrollCacheExtent:
+                                    const ScrollCacheExtent.pixels(600),
+                                slivers: [
+                                  if (_bottomAnchored && effectiveAnchor > 0)
+                                    SliverPadding(
+                                      padding: EdgeInsets.fromLTRB(
+                                        32,
+                                        topPadding,
+                                        32,
+                                        0,
+                                      ),
+                                      sliver: SliverList.builder(
+                                        itemCount: effectiveAnchor,
+                                        itemBuilder: (context, revIdx) =>
+                                            buildRow(
+                                              context,
+                                              effectiveAnchor - 1 - revIdx,
+                                            ),
+                                      ),
+                                    ),
+                                  SliverPadding(
+                                    key: _bottomAnchored ? _centerKey : null,
+                                    padding: EdgeInsets.fromLTRB(
+                                      32,
+                                      (_bottomAnchored && effectiveAnchor > 0)
+                                          ? 0
+                                          : topPadding,
+                                      32,
+                                      24,
+                                    ),
+                                    sliver: SliverList.builder(
+                                      itemCount: bottomItemCount,
+                                      itemBuilder: (context, offsetIdx) =>
+                                          buildRow(
+                                            context,
+                                            effectiveAnchor + offsetIdx,
+                                          ),
+                                    ),
                                   ),
-                                ),
-                              ),
-                            SliverPadding(
-                              key: _bottomAnchored ? _centerKey : null,
-                              padding: EdgeInsets.fromLTRB(
-                                32,
-                                (_bottomAnchored && effectiveAnchor > 0)
-                                    ? 0
-                                    : topPadding,
-                                32,
-                                24,
-                              ),
-                              sliver: SliverList.builder(
-                                itemCount: bottomItemCount,
-                                itemBuilder: (context, offsetIdx) => buildRow(
-                                  context,
-                                  effectiveAnchor + offsetIdx,
-                                ),
+                                ],
                               ),
                             ),
-                          ],
+                          ),
                         ),
                       ),
                     ),
@@ -1219,6 +1376,14 @@ final class _TranscriptViewState extends State<TranscriptView> {
     final ThoughtEntry thought => _ThoughtRow(
       key: ValueKey<String>(thought.id),
       entry: thought,
+      initialExpanded: _expandedEntryIds.contains(thought.id),
+      onExpandedChanged: (expanded) {
+        if (expanded) {
+          _expandedEntryIds.add(thought.id);
+        } else {
+          _expandedEntryIds.remove(thought.id);
+        }
+      },
     ),
     final AssistantMessageEntry message => _buildAssistantMessage(
       state,
@@ -1233,6 +1398,14 @@ final class _TranscriptViewState extends State<TranscriptView> {
       key: ValueKey<String>(tool.id),
       entry: tool,
       workspacePath: workspacePath,
+      initialExpanded: _expandedEntryIds.contains(tool.id),
+      onExpandedChanged: (expanded) {
+        if (expanded) {
+          _expandedEntryIds.add(tool.id);
+        } else {
+          _expandedEntryIds.remove(tool.id);
+        }
+      },
       onOpenDiffInReview: widget.onOpenDiffInReview,
       onPreviewFile: widget.onOpenFileLink != null
           ? (path) => widget.onOpenFileLink!(
@@ -1338,22 +1511,18 @@ final class _TranscriptViewState extends State<TranscriptView> {
         onOpenFileLink: widget.onOpenFileLink,
         onOpenImageLightbox: widget.onOpenImageLightbox,
       ),
-      onQuoteSelection: !message.isStreaming
-          ? (quoted) => _enqueueTurnQuote(
-              message: message,
-              quotedText: quoted,
-              turnIndex: turnIndex,
-            )
-          : null,
-      onSelectionTextChanged: !message.isStreaming
-          ? (selected) {
-              if (selected.isEmpty) {
-                _selectedTextByEntryId.remove(message.id);
-              } else {
-                _selectedTextByEntryId[message.id] = selected;
-              }
-            }
-          : null,
+      onQuoteSelection: (quoted) => _enqueueTurnQuote(
+        message: message,
+        quotedText: quoted,
+        turnIndex: turnIndex,
+      ),
+      onSelectionTextChanged: (selected) {
+        if (selected.isEmpty) {
+          _selectedTextByEntryId.remove(message.id);
+        } else {
+          _selectedTextByEntryId[message.id] = selected;
+        }
+      },
     );
     final footer = showTurnFooter
         ? _TurnStatsFooter(
@@ -2069,7 +2238,27 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
   }
 
   Future<void> _copyPrompt() async {
-    await Clipboard.setData(ClipboardData(text: widget.entry.text));
+    final buf = StringBuffer();
+    for (final att in widget.entry.attachments) {
+      if (att.kind != ComposerAttachmentKind.quote) continue;
+      final q = att.quotedText?.trim() ?? '';
+      if (q.isNotEmpty) {
+        if (buf.isNotEmpty) buf.write('\n\n');
+        buf.write('> ${q.replaceAll('\n', '\n> ')}');
+        final c = att.comment?.trim() ?? '';
+        if (c.isNotEmpty) {
+          buf.write('\n$c');
+        }
+      }
+    }
+    final mainText = widget.entry.text.trim();
+    if (mainText.isNotEmpty) {
+      if (buf.isNotEmpty) buf.write('\n\n');
+      buf.write(mainText);
+    }
+    await Clipboard.setData(
+      ClipboardData(text: buf.isNotEmpty ? buf.toString() : widget.entry.text),
+    );
     if (!mounted) return;
     _copiedResetTimer?.cancel();
     setState(() => _copied = true);
@@ -2187,6 +2376,168 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
         borderRadius: BorderRadius.circular(5),
         child: badge,
       ),
+    );
+  }
+
+  Widget _buildInlineQuoteCommentBlock(
+    BuildContext context,
+    PolyglotColors colors,
+    bool isDark,
+    PromptAttachmentSummary att,
+  ) {
+    final l10n = context.l10n;
+    final hasSourceSession =
+        att.sourceSessionId != null && att.sourceSessionId!.isNotEmpty;
+    final isCrossSession =
+        hasSourceSession && att.sourceSessionId != widget.currentSessionId;
+    final isDeleted =
+        isCrossSession &&
+        widget.existingSessionIds != null &&
+        !widget.existingSessionIds!.contains(att.sourceSessionId);
+    final canJump =
+        ((!hasSourceSession ||
+                att.sourceSessionId == widget.currentSessionId) &&
+            att.sourceEntryId != null &&
+            widget.onJumpToEntry != null) ||
+        (isCrossSession && !isDeleted && widget.onOpenSession != null);
+    final quoteBody = (att.quotedText?.trim().isNotEmpty ?? false)
+        ? att.quotedText!.trim()
+        : att.displayName;
+    final turnLabel = att.turnSpanLabel;
+    final comment = att.comment?.trim();
+
+    VoidCallback? onJump;
+    if (canJump) {
+      onJump = () {
+        if (isCrossSession) {
+          widget.onOpenSession?.call(att.sourceSessionId!);
+        } else if (att.sourceEntryId != null) {
+          widget.onJumpToEntry?.call(att.sourceEntryId!);
+        }
+      };
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          decoration: BoxDecoration(
+            color: (isDark ? colors.bgCanvas : colors.bgCanvas).withValues(
+              alpha: isDark ? 0.45 : 0.72,
+            ),
+            borderRadius: BorderRadius.circular(7),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  width: 3,
+                  color: isDeleted
+                      ? colors.borderStrong
+                      : colors.accentSecondary.withValues(alpha: 0.75),
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SelectionContainer.disabled(
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.format_quote_rounded,
+                                size: 12.5,
+                                color: isDeleted
+                                    ? colors.textMuted
+                                    : colors.accentSecondary,
+                              ),
+                              const SizedBox(width: 4),
+                              MouseRegion(
+                                cursor: onJump != null
+                                    ? SystemMouseCursors.click
+                                    : SystemMouseCursors.basic,
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: onJump,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        turnLabel ?? 'Quote',
+                                        style: PolyglotTypography.monoBadge(
+                                          isDeleted
+                                              ? colors.textMuted
+                                              : colors.accentSecondary,
+                                          size: 10.5,
+                                          weight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      if (isDeleted) ...[
+                                        const SizedBox(width: 5),
+                                        Text(
+                                          l10n.transcriptSourceSessionDeleted,
+                                          style: PolyglotTypography.uiLabel(
+                                            colors.textMuted,
+                                            size: 10.5,
+                                          ),
+                                        ),
+                                      ] else if (onJump != null) ...[
+                                        const SizedBox(width: 3),
+                                        Icon(
+                                          Icons.north_east_rounded,
+                                          size: 10.5,
+                                          color: colors.accentSecondary
+                                              .withValues(alpha: 0.8),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Tooltip(
+                          message: quoteBody.length > 320
+                              ? '${quoteBody.substring(0, 320)}…'
+                              : quoteBody,
+                          waitDuration: const Duration(milliseconds: 450),
+                          child: Text(
+                            quoteBody,
+                            maxLines: 4,
+                            overflow: TextOverflow.ellipsis,
+                            style: PolyglotTypography.body(
+                              colors.textSecondary,
+                              size: 12.5,
+                            ).copyWith(height: 1.5),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (comment != null && comment.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          PolyglotMarkdownView(
+            data: comment,
+            selectable: true,
+            workspacePath: widget.workspacePath,
+            onOpenFileLink: widget.onOpenFileLink,
+            onOpenImage: _handleOpenMarkdownImage,
+            remoteFileLoader: widget.remoteFileLoader,
+          ),
+        ],
+      ],
     );
   }
 
@@ -2715,25 +3066,42 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                       ),
                     ),
                     const SizedBox(height: 7),
-                    if (entry.attachments.isNotEmpty) ...[
+                    if (entry.attachments.any(
+                      (a) => a.kind != ComposerAttachmentKind.quote,
+                    )) ...[
                       SelectionContainer.disabled(
                         child: Wrap(
                           spacing: 6,
                           runSpacing: 6,
                           children: [
                             for (final att in entry.attachments)
-                              _buildAttachmentChip(
-                                context,
-                                colors,
-                                isDark,
-                                att,
-                              ),
+                              if (att.kind != ComposerAttachmentKind.quote)
+                                _buildAttachmentChip(
+                                  context,
+                                  colors,
+                                  isDark,
+                                  att,
+                                ),
                           ],
                         ),
                       ),
-                      if (goalTask != null || entry.text.trim().isNotEmpty)
+                      if (goalTask != null ||
+                          entry.text.trim().isNotEmpty ||
+                          entry.attachments.any(
+                            (a) => a.kind == ComposerAttachmentKind.quote,
+                          ))
                         const SizedBox(height: 8),
                     ],
+                    for (final att in entry.attachments)
+                      if (att.kind == ComposerAttachmentKind.quote) ...[
+                        _buildInlineQuoteCommentBlock(
+                          context,
+                          colors,
+                          isDark,
+                          att,
+                        ),
+                        const SizedBox(height: 10),
+                      ],
                     if (goalTask != null)
                       PolyglotMarkdownView(
                         data: goalTask.isNotEmpty ? goalTask : '/goal',
@@ -2743,7 +3111,10 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                         onOpenImage: _handleOpenMarkdownImage,
                         remoteFileLoader: widget.remoteFileLoader,
                       )
-                    else
+                    else if (entry.text.trim().isNotEmpty ||
+                        !entry.attachments.any(
+                          (a) => a.kind == ComposerAttachmentKind.quote,
+                        ))
                       PolyglotMarkdownView(
                         data: entry.text,
                         selectable: true,
@@ -3034,16 +3405,25 @@ final class _LocalShellCardState extends State<_LocalShellCard> {
                   ),
                 ),
               ),
-              child: SelectionArea(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
-                  child: AnsiText(
-                    data: output,
-                    fontSize: 11.5,
-                    selectable: false,
-                  ),
-                ),
-              ),
+              child: TranscriptSelectionScope.isInsideUnifiedArea(context)
+                  ? SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+                      child: AnsiText(
+                        data: output,
+                        fontSize: 11.5,
+                        selectable: false,
+                      ),
+                    )
+                  : SelectionArea(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+                        child: AnsiText(
+                          data: output,
+                          fontSize: 11.5,
+                          selectable: false,
+                        ),
+                      ),
+                    ),
             ),
         ],
       ),
@@ -3109,30 +3489,48 @@ final class _ProviderHandoffDivider extends StatelessWidget {
 }
 
 final class _ThoughtRow extends StatefulWidget {
-  const _ThoughtRow({super.key, required this.entry});
+  const _ThoughtRow({
+    super.key,
+    required this.entry,
+    this.initialExpanded = false,
+    this.onExpandedChanged,
+  });
 
   final ThoughtEntry entry;
+  final bool initialExpanded;
+  final ValueChanged<bool>? onExpandedChanged;
 
   @override
   State<_ThoughtRow> createState() => _ThoughtRowState();
 }
 
 final class _ThoughtRowState extends State<_ThoughtRow> {
-  bool _expanded = false;
+  late bool _expanded;
   Timer? _ticker;
 
   @override
   void initState() {
     super.initState();
+    _expanded = widget.initialExpanded;
     _syncTicker();
   }
 
   @override
   void didUpdateWidget(covariant _ThoughtRow oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.entry.id != widget.entry.id ||
+        oldWidget.initialExpanded != widget.initialExpanded) {
+      _expanded = widget.initialExpanded;
+    }
     if (oldWidget.entry.isCompleted != widget.entry.isCompleted) {
       _syncTicker();
     }
+  }
+
+  void _toggleExpanded() {
+    final next = !_expanded;
+    setState(() => _expanded = next);
+    widget.onExpandedChanged?.call(next);
   }
 
   void _syncTicker() {
@@ -3172,7 +3570,7 @@ final class _ThoughtRowState extends State<_ThoughtRow> {
               cursor: SystemMouseCursors.click,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: () => setState(() => _expanded = !_expanded),
+                onTap: _toggleExpanded,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 2),
                   child: Row(
@@ -3226,10 +3624,21 @@ final class _ThoughtRowState extends State<_ThoughtRow> {
                       ),
                     ),
                   ),
-                  child: SelectableText(
-                    widget.entry.text.trim(),
-                    style: PolyglotTypography.body(colors.textMuted, size: 12.5),
-                  ),
+                  child: TranscriptSelectionScope.isInsideUnifiedArea(context)
+                      ? Text(
+                          widget.entry.text.trim(),
+                          style: PolyglotTypography.body(
+                            colors.textMuted,
+                            size: 12.5,
+                          ),
+                        )
+                      : SelectableText(
+                          widget.entry.text.trim(),
+                          style: PolyglotTypography.body(
+                            colors.textMuted,
+                            size: 12.5,
+                          ),
+                        ),
                 )
               : const SizedBox(width: double.infinity),
         ),

@@ -446,7 +446,9 @@ abstract class AgentAdapter {
 
     final finalText = contextNotes.isEmpty
         ? text
-        : '${contextNotes.join('\n\n')}\n\n$text';
+        : (text.trim().isEmpty
+              ? contextNotes.join('\n\n')
+              : '${contextNotes.join('\n\n')}\n\n$text');
     blocks.insert(0, TextContent(finalText));
     return List<ContentBlock>.unmodifiable(blocks);
   }
@@ -516,6 +518,15 @@ abstract class AgentAdapter {
     }
 
     if (contextNotes.isEmpty) return trimmed;
+    final hasBoundQuoteComment = attachments.any(
+      (a) =>
+          a.kind == ComposerAttachmentKind.quote &&
+          a.comment != null &&
+          a.comment!.trim().isNotEmpty,
+    );
+    if (trimmed.isEmpty && hasBoundQuoteComment) {
+      return contextNotes.join('\n\n');
+    }
     final body = trimmed.isNotEmpty
         ? trimmed
         : 'Inspect attached context (${contextNotes.length})';
@@ -559,19 +570,34 @@ abstract class AgentAdapter {
   static String? _formatQuoteBlock(ComposerAttachment att) {
     final quoted = att.quotedText;
     if (quoted == null || quoted.trim().isEmpty) return null;
+    final startTurn = att.turnIndex;
+    final endTurn = att.endTurnIndex;
     final attrs = <String>[
       if (att.sourceSessionId != null && att.sourceSessionId!.isNotEmpty)
         'session_id="${_escapeXmlAttr(att.sourceSessionId!)}"',
       if (att.sourceEntryId != null && att.sourceEntryId!.isNotEmpty)
         'entry_id="${_escapeXmlAttr(att.sourceEntryId!)}"',
-      if (att.turnIndex != null && att.turnIndex! > 0) 'turn="${att.turnIndex}"',
+      if (att.sourceEntryIds.length > 1)
+        'entry_ids="${_escapeXmlAttr(att.sourceEntryIds.join(','))}"',
+      if (startTurn != null &&
+          startTurn > 0 &&
+          endTurn != null &&
+          endTurn > startTurn)
+        'turns="$startTurn-$endTurn"'
+      else if (startTurn != null && startTurn > 0)
+        'turn="$startTurn"',
       if (att.agentId != null && att.agentId!.isNotEmpty)
         'agent="${_escapeXmlAttr(att.agentId!)}"',
     ];
     final openTag = attrs.isEmpty
         ? '<polyglot_quote>'
         : '<polyglot_quote ${attrs.join(' ')}>';
-    return '$openTag\n${quoted.trim()}\n</polyglot_quote>';
+    final block = '$openTag\n${quoted.trim()}\n</polyglot_quote>';
+    final comment = att.comment?.trim();
+    if (comment != null && comment.isNotEmpty) {
+      return '$block\nComment: $comment';
+    }
+    return block;
   }
 
   static String _escapeXmlAttr(String raw) => raw

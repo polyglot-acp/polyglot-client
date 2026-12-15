@@ -23,11 +23,14 @@ final class ComposerAttachment {
     this.byteSize,
     this.sourceSessionId,
     this.sourceEntryId,
+    this.sourceEntryIds = const <String>[],
     this.sourceNodeId,
     this.sourceNodeName,
     this.turnIndex,
+    this.endTurnIndex,
     this.agentId,
     this.quotedText,
+    this.comment,
     this.projectName,
     this.workspacePath,
   });
@@ -105,14 +108,19 @@ final class ComposerAttachment {
         : null,
   );
 
-  /// Inline excerpt quoted from an assistant turn (or code block) for review/commenting.
+  /// Inline excerpt quoted from one or more turns (or a code block) for
+  /// review/commenting, optionally bound to an inline [comment] and spanning
+  /// multiple turns ([turnIndex]..[endTurnIndex]) and [sourceEntryIds].
   factory ComposerAttachment.quote({
     required String id,
     required String sourceSessionId,
     required String sourceEntryId,
     required String quotedText,
+    List<String> sourceEntryIds = const <String>[],
     int? turnIndex,
+    int? endTurnIndex,
     String? agentId,
+    String? comment,
     String? displayName,
   }) {
     final cleaned = quotedText.trim();
@@ -120,21 +128,78 @@ final class ComposerAttachment {
     final preview = oneLine.length <= 44
         ? oneLine
         : '${oneLine.substring(0, 44)}…';
-    final effectiveDisplay = (displayName != null && displayName.trim().isNotEmpty)
+    final effectiveEndTurn =
+        (turnIndex != null && endTurnIndex != null && endTurnIndex > turnIndex)
+        ? endTurnIndex
+        : null;
+    final turnLabel = (turnIndex != null && turnIndex > 0)
+        ? (effectiveEndTurn != null
+              ? 'Turn $turnIndex–$effectiveEndTurn'
+              : 'Turn $turnIndex')
+        : null;
+    final effectiveDisplay =
+        (displayName != null && displayName.trim().isNotEmpty)
         ? displayName.trim()
-        : (turnIndex != null && turnIndex > 0
-              ? 'Turn $turnIndex: $preview'
-              : preview);
+        : (turnLabel != null ? '$turnLabel: $preview' : preview);
+    final normalizedIds = sourceEntryIds.isNotEmpty
+        ? List<String>.unmodifiable(sourceEntryIds)
+        : (sourceEntryId.isNotEmpty
+              ? List<String>.unmodifiable(<String>[sourceEntryId])
+              : const <String>[]);
+    final trimmedComment = comment?.trim();
     return ComposerAttachment(
       id: id,
       kind: ComposerAttachmentKind.quote,
-      displayName: effectiveDisplay.isEmpty ? 'Quoted excerpt' : effectiveDisplay,
+      displayName: effectiveDisplay.isEmpty
+          ? 'Quoted excerpt'
+          : effectiveDisplay,
       sourceSessionId: sourceSessionId,
       sourceEntryId: sourceEntryId,
+      sourceEntryIds: normalizedIds,
       turnIndex: turnIndex,
+      endTurnIndex: effectiveEndTurn,
       agentId: agentId,
       quotedText: cleaned,
+      comment: (trimmedComment != null && trimmedComment.isNotEmpty)
+          ? trimmedComment
+          : null,
     );
+  }
+
+  /// Returns a copy of this quote attachment with an updated bound [comment].
+  ComposerAttachment copyWithComment(String? nextComment) {
+    final trimmed = nextComment?.trim();
+    return ComposerAttachment(
+      id: id,
+      kind: kind,
+      displayName: displayName,
+      path: path,
+      relativePath: relativePath,
+      mimeType: mimeType,
+      bytes: bytes,
+      byteSize: byteSize,
+      sourceSessionId: sourceSessionId,
+      sourceEntryId: sourceEntryId,
+      sourceEntryIds: sourceEntryIds,
+      sourceNodeId: sourceNodeId,
+      sourceNodeName: sourceNodeName,
+      turnIndex: turnIndex,
+      endTurnIndex: endTurnIndex,
+      agentId: agentId,
+      quotedText: quotedText,
+      comment: (trimmed != null && trimmed.isNotEmpty) ? trimmed : null,
+      projectName: projectName,
+      workspacePath: workspacePath,
+    );
+  }
+
+  /// Human-readable turn span label (`Turn 1` or `Turn 1–2`), or `null`.
+  String? get turnSpanLabel {
+    final start = turnIndex;
+    if (start == null || start <= 0) return null;
+    final end = endTurnIndex;
+    if (end != null && end > start) return 'Turn $start–$end';
+    return 'Turn $start';
   }
 
   final String id;
@@ -147,11 +212,14 @@ final class ComposerAttachment {
   final int? byteSize;
   final String? sourceSessionId;
   final String? sourceEntryId;
+  final List<String> sourceEntryIds;
   final String? sourceNodeId;
   final String? sourceNodeName;
   final int? turnIndex;
+  final int? endTurnIndex;
   final String? agentId;
   final String? quotedText;
+  final String? comment;
   final String? projectName;
   final String? workspacePath;
 
@@ -298,11 +366,14 @@ final class ComposerAttachment {
     'byteSize': ?byteSize,
     'sourceSessionId': ?sourceSessionId,
     'sourceEntryId': ?sourceEntryId,
+    if (sourceEntryIds.length > 1) 'sourceEntryIds': sourceEntryIds,
     'sourceNodeId': ?sourceNodeId,
     'sourceNodeName': ?sourceNodeName,
     'turnIndex': ?turnIndex,
+    'endTurnIndex': ?endTurnIndex,
     'agentId': ?agentId,
     'quotedText': ?quotedText,
+    'comment': ?comment,
     'projectName': ?projectName,
     'workspacePath': ?workspacePath,
     if (path == null && bytes != null && bytes!.length <= 512 * 1024)
@@ -329,6 +400,13 @@ final class ComposerAttachment {
     }
     final rawSize = json['byteSize'];
     final rawTurn = json['turnIndex'];
+    final rawEndTurn = json['endTurnIndex'];
+    final rawEntryIds = json['sourceEntryIds'];
+    final entryIds = rawEntryIds is List
+        ? List<String>.unmodifiable(
+            rawEntryIds.whereType<String>().where((s) => s.isNotEmpty),
+          )
+        : const <String>[];
     return ComposerAttachment(
       id: (json['id'] as String?) ?? 'att-restored',
       kind: kind,
@@ -340,11 +418,14 @@ final class ComposerAttachment {
       byteSize: rawSize is num ? rawSize.toInt() : decodedBytes?.length,
       sourceSessionId: json['sourceSessionId'] as String?,
       sourceEntryId: json['sourceEntryId'] as String?,
+      sourceEntryIds: entryIds,
       sourceNodeId: json['sourceNodeId'] as String?,
       sourceNodeName: json['sourceNodeName'] as String?,
       turnIndex: rawTurn is num ? rawTurn.toInt() : null,
+      endTurnIndex: rawEndTurn is num ? rawEndTurn.toInt() : null,
       agentId: json['agentId'] as String?,
       quotedText: json['quotedText'] as String?,
+      comment: json['comment'] as String?,
       projectName: json['projectName'] as String?,
       workspacePath: json['workspacePath'] as String?,
     );

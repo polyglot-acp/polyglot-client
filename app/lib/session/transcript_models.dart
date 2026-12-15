@@ -93,10 +93,13 @@ final class PromptAttachmentSummary {
     this.sizeLabel,
     this.sourceSessionId,
     this.sourceEntryId,
+    this.sourceEntryIds = const <String>[],
     this.sourceNodeId,
     this.sourceNodeName,
     this.turnIndex,
+    this.endTurnIndex,
     this.quotedText,
+    this.comment,
     this.projectName,
     this.workspacePath,
   });
@@ -109,16 +112,26 @@ final class PromptAttachmentSummary {
         sizeLabel: att.formattedSize,
         sourceSessionId: att.sourceSessionId,
         sourceEntryId: att.sourceEntryId,
+        sourceEntryIds: att.sourceEntryIds,
         sourceNodeId: att.sourceNodeId,
         sourceNodeName: att.sourceNodeName,
         turnIndex: att.turnIndex,
+        endTurnIndex: att.endTurnIndex,
         quotedText: att.quotedText,
+        comment: att.comment,
         projectName: att.projectName,
         workspacePath: att.workspacePath,
       );
 
   factory PromptAttachmentSummary.fromJson(Map<String, Object?> json) {
     final rawTurn = json['turnIndex'];
+    final rawEndTurn = json['endTurnIndex'];
+    final rawEntryIds = json['sourceEntryIds'];
+    final entryIds = rawEntryIds is List
+        ? List<String>.unmodifiable(
+            rawEntryIds.whereType<String>().where((s) => s.isNotEmpty),
+          )
+        : const <String>[];
     return PromptAttachmentSummary(
       kind: switch (json['kind']) {
         'folder' => ComposerAttachmentKind.folder,
@@ -132,10 +145,13 @@ final class PromptAttachmentSummary {
       sizeLabel: json['sizeLabel'] as String?,
       sourceSessionId: json['sourceSessionId'] as String?,
       sourceEntryId: json['sourceEntryId'] as String?,
+      sourceEntryIds: entryIds,
       sourceNodeId: json['sourceNodeId'] as String?,
       sourceNodeName: json['sourceNodeName'] as String?,
       turnIndex: rawTurn is num ? rawTurn.toInt() : null,
+      endTurnIndex: rawEndTurn is num ? rawEndTurn.toInt() : null,
       quotedText: json['quotedText'] as String?,
+      comment: json['comment'] as String?,
       projectName: json['projectName'] as String?,
       workspacePath: json['workspacePath'] as String?,
     );
@@ -147,12 +163,23 @@ final class PromptAttachmentSummary {
   final String? sizeLabel;
   final String? sourceSessionId;
   final String? sourceEntryId;
+  final List<String> sourceEntryIds;
   final String? sourceNodeId;
   final String? sourceNodeName;
   final int? turnIndex;
+  final int? endTurnIndex;
   final String? quotedText;
+  final String? comment;
   final String? projectName;
   final String? workspacePath;
+
+  String? get turnSpanLabel {
+    final start = turnIndex;
+    if (start == null || start <= 0) return null;
+    final end = endTurnIndex;
+    if (end != null && end > start) return 'Turn $start–$end';
+    return 'Turn $start';
+  }
 
   bool get isRemoteSession =>
       kind == ComposerAttachmentKind.session &&
@@ -166,10 +193,13 @@ final class PromptAttachmentSummary {
     'sizeLabel': ?sizeLabel,
     'sourceSessionId': ?sourceSessionId,
     'sourceEntryId': ?sourceEntryId,
+    if (sourceEntryIds.length > 1) 'sourceEntryIds': sourceEntryIds,
     'sourceNodeId': ?sourceNodeId,
     'sourceNodeName': ?sourceNodeName,
     'turnIndex': ?turnIndex,
+    'endTurnIndex': ?endTurnIndex,
     'quotedText': ?quotedText,
+    'comment': ?comment,
     'projectName': ?projectName,
     'workspacePath': ?workspacePath,
   };

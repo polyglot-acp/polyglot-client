@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:acp/acp.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../agents/agent_profile.dart';
@@ -64,6 +65,291 @@ final class ComposerAttachmentInbox extends ChangeNotifier {
     final batch = List<ComposerAttachment>.unmodifiable(_pending);
     _pending.clear();
     return batch;
+  }
+}
+
+/// Inline bound quote-comment editor list rendered above the composer input.
+///
+/// Each quoted excerpt is paired directly with its own dedicated comment input
+/// (binding quote <-> comment 1:1 instead of dumping detached quote pills into
+/// the generic attachment strip). Supports single-turn and cross-turn quotes.
+final class ComposerQuoteCommentList extends StatefulWidget {
+  const ComposerQuoteCommentList({
+    super.key,
+    required this.quotes,
+    required this.onCommentChanged,
+    required this.onRemove,
+    this.autoFocusQuoteId,
+    this.onTapQuote,
+    this.onSubmit,
+    this.existingSessionIds,
+  });
+
+  final List<ComposerAttachment> quotes;
+  final void Function(String quoteId, String comment) onCommentChanged;
+  final ValueChanged<String> onRemove;
+  final String? autoFocusQuoteId;
+  final ValueChanged<ComposerAttachment>? onTapQuote;
+  final VoidCallback? onSubmit;
+  final Set<String>? existingSessionIds;
+
+  @override
+  State<ComposerQuoteCommentList> createState() =>
+      _ComposerQuoteCommentListState();
+}
+
+final class _ComposerQuoteCommentListState
+    extends State<ComposerQuoteCommentList> {
+  final Map<String, TextEditingController> _controllers =
+      <String, TextEditingController>{};
+  final Map<String, FocusNode> _focusNodes = <String, FocusNode>{};
+  String? _lastAutoFocusedId;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncControllers();
+    _scheduleAutoFocus();
+  }
+
+  @override
+  void didUpdateWidget(covariant ComposerQuoteCommentList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncControllers();
+    if (widget.autoFocusQuoteId != null &&
+        widget.autoFocusQuoteId != _lastAutoFocusedId) {
+      _scheduleAutoFocus();
+    }
+  }
+
+  void _syncControllers() {
+    final activeIds = <String>{};
+    for (final q in widget.quotes) {
+      activeIds.add(q.id);
+      final ctrl = _controllers.putIfAbsent(
+        q.id,
+        () => TextEditingController(text: q.comment ?? ''),
+      );
+      if ((q.comment ?? '') != ctrl.text &&
+          !(_focusNodes[q.id]?.hasFocus ?? false)) {
+        ctrl.text = q.comment ?? '';
+      }
+      _focusNodes.putIfAbsent(
+        q.id,
+        () => FocusNode(
+          debugLabel: 'quote-comment-${q.id}',
+          onKeyEvent: (node, event) {
+            if (event is KeyDownEvent &&
+                (event.logicalKey == LogicalKeyboardKey.enter ||
+                    event.logicalKey == LogicalKeyboardKey.numpadEnter) &&
+                !HardwareKeyboard.instance.isShiftPressed &&
+                widget.onSubmit != null) {
+              widget.onSubmit!();
+              return KeyEventResult.handled;
+            }
+            return KeyEventResult.ignored;
+          },
+        ),
+      );
+    }
+    final staleIds = _controllers.keys
+        .where((id) => !activeIds.contains(id))
+        .toList(growable: false);
+    for (final id in staleIds) {
+      _controllers.remove(id)?.dispose();
+      _focusNodes.remove(id)?.dispose();
+    }
+  }
+
+  void _scheduleAutoFocus() {
+    final targetId = widget.autoFocusQuoteId;
+    if (targetId == null || targetId == _lastAutoFocusedId) return;
+    final node = _focusNodes[targetId];
+    if (node == null) return;
+    _lastAutoFocusedId = targetId;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _focusNodes[targetId] == node) {
+        node.requestFocus();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    for (final ctrl in _controllers.values) {
+      ctrl.dispose();
+    }
+    for (final node in _focusNodes.values) {
+      node.dispose();
+    }
+    _controllers.clear();
+    _focusNodes.clear();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.quotes.isEmpty) return const SizedBox.shrink();
+    final colors = context.colors;
+    final isDark = context.isDark;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 220),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (var i = 0; i < widget.quotes.length; i++) ...[
+                if (i > 0) const SizedBox(height: 6),
+                _buildQuoteCard(colors, isDark, widget.quotes[i]),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildQuoteCard(
+    PolyglotColors colors,
+    bool isDark,
+    ComposerAttachment att,
+  ) {
+    final ctrl = _controllers[att.id]!;
+    final focusNode = _focusNodes[att.id]!;
+    final isDeleted =
+        att.sourceSessionId != null &&
+        att.sourceSessionId!.isNotEmpty &&
+        widget.existingSessionIds != null &&
+        !widget.existingSessionIds!.contains(att.sourceSessionId);
+    final tooltipText = [
+      att.quotedText != null && att.quotedText!.isNotEmpty
+          ? (att.quotedText!.length > 300
+                ? '${att.quotedText!.substring(0, 300)}…'
+                : att.quotedText!)
+          : att.displayName,
+      if (isDeleted) '(source session deleted)',
+    ].join(' ');
+
+    return Container(
+      key: ValueKey<String>('composer-quote-card-${att.id}'),
+      decoration: BoxDecoration(
+        color: isDark ? colors.bgCanvas : colors.bgSubtle,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: colors.borderSubtle.withValues(alpha: isDark ? 0.65 : 0.8),
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              width: 3,
+              color: isDeleted
+                  ? colors.borderStrong
+                  : colors.accentSecondary.withValues(alpha: 0.78),
+            ),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(9, 6, 6, 6),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.format_quote_rounded,
+                          size: 13.5,
+                          color: isDeleted
+                              ? colors.textMuted
+                              : colors.accentSecondary,
+                        ),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Tooltip(
+                            message: tooltipText,
+                            waitDuration: const Duration(milliseconds: 400),
+                            child: MouseRegion(
+                              cursor: widget.onTapQuote != null && !isDeleted
+                                  ? SystemMouseCursors.click
+                                  : SystemMouseCursors.basic,
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: widget.onTapQuote != null && !isDeleted
+                                    ? () => widget.onTapQuote!(att)
+                                    : null,
+                                child: Text(
+                                  att.displayName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: PolyglotTypography.uiLabel(
+                                    isDeleted
+                                        ? colors.textMuted
+                                        : colors.textSecondary,
+                                    size: 11.5,
+                                    weight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () => widget.onRemove(att.id),
+                            child: Padding(
+                              padding: const EdgeInsets.all(2),
+                              child: Icon(
+                                PolyglotIcons.close,
+                                size: 12.5,
+                                color: colors.textMuted,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    TextField(
+                      key: ValueKey<String>('quote-comment-input-${att.id}'),
+                      controller: ctrl,
+                      focusNode: focusNode,
+                      minLines: 1,
+                      maxLines: 3,
+                      textInputAction: TextInputAction.newline,
+                      style: PolyglotTypography.body(
+                        colors.textPrimary,
+                        size: 12.5,
+                      ).copyWith(height: 1.4),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        border: InputBorder.none,
+                        contentPadding: const EdgeInsets.symmetric(vertical: 2),
+                        hintText: 'Add comment for this quote…',
+                        hintStyle: PolyglotTypography.body(
+                          colors.textMuted.withValues(alpha: 0.78),
+                          size: 12.5,
+                        ).copyWith(height: 1.4),
+                      ),
+                      onChanged: (value) =>
+                          widget.onCommentChanged(att.id, value),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 
