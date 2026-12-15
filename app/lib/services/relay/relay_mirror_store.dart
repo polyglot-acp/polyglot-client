@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../agents/agent_profile.dart';
 import '../../agents/agent_registry.dart';
+import '../../agents/composer_attachment.dart';
 import '../../infra/hub_protocol.dart';
 import '../../infra/hub_sync.dart';
 import '../../session/agent_state_event.dart';
@@ -46,6 +47,10 @@ final class RelayMirrorStore {
     required String sessionId,
     required String prompt,
     String dispatchMode,
+    List<ComposerAttachment> attachments,
+    Map<String, String>? configOverrides,
+    Map<String, String>? restoreConfigAfterTurn,
+    bool forceInterrupt,
   })
   onSendPrompt;
   final void Function({required String nodeId, required String sessionId})
@@ -71,8 +76,6 @@ final class RelayMirrorStore {
     String? itemId,
     String? text,
     String? workflowModeName,
-    int? oldIndex,
-    int? newIndex,
     String? pauseReason,
   })?
   onControlQueue;
@@ -142,12 +145,23 @@ final class RelayMirrorStore {
       remoteDelegate: RemoteSessionDelegate(
         nodeId: nodeId,
         remoteSessionId: sessionId,
-        onSendPrompt: (text, {String dispatchMode = 'normal'}) async {
+        onSendPrompt: (
+          text, {
+          String dispatchMode = 'normal',
+          List<ComposerAttachment> attachments = const <ComposerAttachment>[],
+          Map<String, String>? configOverrides,
+          Map<String, String>? restoreConfigAfterTurn,
+          bool forceInterrupt = false,
+        }) async {
           onSendPrompt(
             nodeId: nodeId,
             sessionId: sessionId,
             prompt: text,
             dispatchMode: dispatchMode,
+            attachments: attachments,
+            configOverrides: configOverrides,
+            restoreConfigAfterTurn: restoreConfigAfterTurn,
+            forceInterrupt: forceInterrupt,
           );
         },
         onCancelTurn: () {
@@ -211,8 +225,6 @@ final class RelayMirrorStore {
                 itemId,
                 text,
                 workflowModeName,
-                oldIndex,
-                newIndex,
                 pauseReason,
               }) => onControlQueue!(
                 nodeId: nodeId,
@@ -221,8 +233,6 @@ final class RelayMirrorStore {
                 itemId: itemId,
                 text: text,
                 workflowModeName: workflowModeName,
-                oldIndex: oldIndex,
-                newIndex: newIndex,
                 pauseReason: pauseReason,
               ),
         onRunShellCommand: (command, {required sharedWithAgent}) async {

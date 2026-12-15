@@ -62,7 +62,15 @@ final class RemoteSessionDelegate {
 
   final String nodeId;
   final String remoteSessionId;
-  final Future<void> Function(String text, {String dispatchMode}) onSendPrompt;
+  final Future<void> Function(
+    String text, {
+    String dispatchMode,
+    List<ComposerAttachment> attachments,
+    Map<String, String>? configOverrides,
+    Map<String, String>? restoreConfigAfterTurn,
+    bool forceInterrupt,
+  })
+  onSendPrompt;
   final VoidCallback onCancelTurn;
   final void Function(PermissionOutcome outcome) onRespondToPermission;
   final void Function(HubApprovalOutcome outcome)? onRespondToQuestion;
@@ -78,8 +86,6 @@ final class RemoteSessionDelegate {
     String? itemId,
     String? text,
     String? workflowModeName,
-    int? oldIndex,
-    int? newIndex,
     String? pauseReason,
   })?
   onControlQueue;
@@ -258,9 +264,6 @@ final class SessionController extends ChangeNotifier {
   String? _preferredModelId;
   String? _preferredThoughtLevel;
   String? _preferredModeId;
-  String? _pendingModelIdForNextTurn;
-  String? _pendingThoughtLevelForNextTurn;
-  String? _pendingModeIdForNextTurn;
   final bool autoCancelPermissions;
   final ValueChanged<PermissionRequest>? onPermissionRequested;
   final LiveCapabilitiesCallback? onLiveCapabilities;
@@ -348,11 +351,22 @@ final class SessionController extends ChangeNotifier {
   /// or `null` when idle.
   Future<void>? get activeTurnSettled => _activeTurnSettled?.future;
 
-  /// Whether the active connected provider supports native mid-turn steering.
+  bool? _observedSupportsNativeSteer;
+
+  /// Whether the active connected provider supports native mid-turn steering
+  /// (`_session/steering`, ADR-0002).
   bool get supportsNativeSteer =>
-      isRustEngineBacked &&
-      (_profile.providerKind == AgentProviderKind.antigravity ||
-          _profile.providerKind == AgentProviderKind.codex);
+      _observedSupportsNativeSteer ??
+      _acpdEngine?.observedNativeSteerFor(_profile.id) ??
+      (isRustEngineBacked && _profile.providerKind == AgentProviderKind.codex);
+
+  /// Updates the dynamically observed native steering capability from ACP
+  /// `initialize` / `node.inventory`.
+  void setObservedSupportsNativeSteer(bool supported) {
+    if (_observedSupportsNativeSteer == supported) return;
+    _observedSupportsNativeSteer = supported;
+    notifyListeners();
+  }
 
   /// Updates the activity timestamp (e.g., when the user switches to this tab).
   void touchActivity() {
@@ -704,7 +718,6 @@ final class SessionController extends ChangeNotifier {
           _promptRpcInFlight = false;
           _activeDelegationChain = const <String>[];
           _completeActiveTurnSettled();
-          unawaited(_flushPendingTurnConfigChanges());
         }
       case 'approval.requested':
         final res = HubSessionMapper.applyApprovalRequested(_state, payload);
@@ -832,38 +845,6 @@ final class SessionController extends ChangeNotifier {
     }
   }
 
-  /// Flushes any model, reasoning effort, or permission mode choices that were
-  /// changed by the user while a turn was running so they take effect cleanly
-  /// before the next prompt.
-  Future<void> _flushPendingTurnConfigChanges() async {
-    if (_disposed || _promptRpcInFlight || _state.isBusy) return;
-
-    final pendingModel = _pendingModelIdForNextTurn;
-    final pendingThought = _pendingThoughtLevelForNextTurn;
-    final pendingMode = _pendingModeIdForNextTurn;
-
-    if (pendingModel != null) {
-      _pendingModelIdForNextTurn = null;
-      await selectModel(pendingModel);
-    }
-    if (_disposed || _promptRpcInFlight) return;
-
-    if (pendingThought != null) {
-      _pendingThoughtLevelForNextTurn = null;
-      final thoughtOpt = _state.thoughtLevelConfigOption;
-      if (thoughtOpt != null &&
-          thoughtOpt.options.any((c) => c.value == pendingThought)) {
-        await selectThoughtLevel(pendingThought);
-      }
-    }
-    if (_disposed || _promptRpcInFlight) return;
-
-    if (pendingMode != null) {
-      _pendingModeIdForNextTurn = null;
-      await selectMode(pendingMode);
-    }
-  }
-
   /// Probes the local filesystem for every unique file path referenced by
   /// [SessionSnapshot.touchedFiles] and [SessionSnapshot.allDiffs], updating
   /// [SessionSnapshot.deletedFilePaths] with canonical keys that no longer
@@ -978,10 +959,11 @@ final class SessionController extends ChangeNotifier {
         localNodeId: remote.getLocalNodeId?.call(),
         localDeviceName: remote.getLocalDeviceName?.call(),
       );
-      if (wirePrompt.trim().isEmpty) return;
+      if (wirePrompt.trim().isEmpty && attachments.isEmpty) return;
       await remote.onSendPrompt(
         wirePrompt,
         dispatchMode: isSteered ? 'steer' : 'normal',
+        attachments: attachments,
       );
       return;
     }
@@ -1016,6 +998,9 @@ final class SessionController extends ChangeNotifier {
     String? sourceSessionTitle,
     List<String> delegationChain = const [],
     String? senderDeviceName,
+    Map<String, String>? configOverrides,
+    Map<String, String>? restoreConfigAfterTurn,
+    bool forceInterrupt = false,
   }) async {
     if (_disposed || !isRustEngineBacked) return;
     await ensureRustEngineHydrated();
@@ -1023,16 +1008,22 @@ final class SessionController extends ChangeNotifier {
 
     var displayText = trimmed.isNotEmpty
         ? trimmed
-        : 'Inspect attached context (${attachments.length})';
+        : (attachments.isNotEmpty
+              ? 'Inspect attached context (${attachments.length})'
+              : '');
     var wireText = trimmed;
     var effectiveSystemPrefix = systemPrefix;
     String? invokedSkillLabel;
     String? compatNotice;
     var restoreCollabPlanAfterTurn = false;
     String? restoreModeAfterTurn;
+    final itemConfigOverrides = <String, String>{...?configOverrides};
+    final itemRestoreConfig = <String, String>{...?restoreConfigAfterTurn};
+    final isDeferredDispatch =
+        dispatchMode == 'enqueue' || dispatchMode == 'steer';
 
     final parsedSlash = SlashCommandCatalog.parseLeadingSlash(trimmed);
-    if (parsedSlash != null && dispatchMode != 'enqueue') {
+    if (parsedSlash != null) {
       final cmdName = parsedSlash.command.toLowerCase();
       final args = parsedSlash.args;
 
@@ -1057,6 +1048,9 @@ final class SessionController extends ChangeNotifier {
               ?.value;
         }
         if (args.isEmpty) {
+          if (isDeferredDispatch) {
+            // Bare `/plan` toggles session config directly (deferred cleanly while busy).
+          }
           if (hasCollabPlan) {
             await setCollaborationPlanMode(!_state.isCollaborationPlanEnabled);
             return;
@@ -1079,8 +1073,19 @@ final class SessionController extends ChangeNotifier {
         }
         if (hasCollabPlan) {
           if (!_state.isCollaborationPlanEnabled) {
-            await setCollaborationPlanMode(true);
-            restoreCollabPlanAfterTurn = true;
+            if (isDeferredDispatch) {
+              final collabOpt = _state.collaborationModeConfigOption!;
+              final planChoice = collabOpt.options
+                  .where((o) => o.value.toLowerCase().contains('plan'))
+                  .firstOrNull;
+              if (planChoice != null) {
+                itemConfigOverrides[collabOpt.id] = planChoice.value;
+                itemRestoreConfig[collabOpt.id] = collabOpt.currentValue;
+              }
+            } else {
+              await setCollaborationPlanMode(true);
+              restoreCollabPlanAfterTurn = true;
+            }
           }
           wireText = args;
         } else if (planModeValue != null) {
@@ -1090,11 +1095,20 @@ final class SessionController extends ChangeNotifier {
               (previousModeId.toLowerCase() == planModeValue.toLowerCase() ||
                   previousModeId.toLowerCase().contains('plan'));
           if (!wasInPlan) {
-            await selectMode(planModeValue);
-            restoreModeAfterTurn =
+            final restoreVal =
                 (previousModeId != null && previousModeId.isNotEmpty)
                 ? previousModeId
                 : nonPlanFallbackMode;
+            if (isDeferredDispatch) {
+              final modeIdKey = modeOpt?.id ?? 'mode';
+              itemConfigOverrides[modeIdKey] = planModeValue;
+              if (restoreVal != null && restoreVal.isNotEmpty) {
+                itemRestoreConfig[modeIdKey] = restoreVal;
+              }
+            } else {
+              await selectMode(planModeValue);
+              restoreModeAfterTurn = restoreVal;
+            }
           }
           final nativelyAdvertisesPlan = _state.availableCommands.any(
             (c) => c.name.toLowerCase() == 'plan',
@@ -1157,7 +1171,14 @@ final class SessionController extends ChangeNotifier {
               ? 1
               : null);
 
-    final pendingShells = dispatchMode == 'enqueue'
+    final isPureForceInterrupt =
+        forceInterrupt &&
+        wireText.trim().isEmpty &&
+        attachments.isEmpty &&
+        effectiveSourceId == null &&
+        effectiveSourceTitle == null;
+
+    final pendingShells = isPureForceInterrupt
         ? const <LocalShellEntry>[]
         : List<LocalShellEntry>.of(_pendingShellContextEntries);
     if (pendingShells.isNotEmpty) {
@@ -1185,49 +1206,54 @@ final class SessionController extends ChangeNotifier {
       }
     }
 
-    final promptBody = StringBuffer();
-    if (effectiveSourceId != null || effectiveSourceTitle != null) {
-      final attrParts = <String>[
-        if (effectiveSourceId != null)
-          'from_session_id="${effectiveSourceId.replaceAll('"', "'")}"',
-        if (effectiveSourceTitle != null)
-          'from_session_title="${effectiveSourceTitle.replaceAll('"', "'")}"',
-        if (effectiveDelegationDepth != null)
-          'depth="$effectiveDelegationDepth"',
-      ].join(' ');
-      promptBody.writeln(
-        '<polyglot_cross_session_message $attrParts>\n'
-        'This message was dispatched from another Polyglot session. '
-        'You can inspect the originating session with `polyglot_read_session` if needed.\n'
-        '</polyglot_cross_session_message>',
-      );
-      promptBody.writeln();
-    }
-    if (effectiveSystemPrefix != null &&
-        effectiveSystemPrefix.trim().isNotEmpty) {
-      promptBody.writeln(effectiveSystemPrefix.trim());
-      promptBody.writeln();
-    }
-    if (pendingShells.isNotEmpty) {
-      promptBody.writeln('<polyglot_local_shell_context>');
-      for (final sh in pendingShells) {
-        promptBody.writeln(sh.formatForAgentContext());
+    final List<ContentBlock> blocks;
+    if (isPureForceInterrupt) {
+      blocks = const <ContentBlock>[];
+    } else {
+      final promptBody = StringBuffer();
+      if (effectiveSourceId != null || effectiveSourceTitle != null) {
+        final attrParts = <String>[
+          if (effectiveSourceId != null)
+            'from_session_id="${effectiveSourceId.replaceAll('"', "'")}"',
+          if (effectiveSourceTitle != null)
+            'from_session_title="${effectiveSourceTitle.replaceAll('"', "'")}"',
+          if (effectiveDelegationDepth != null)
+            'depth="$effectiveDelegationDepth"',
+        ].join(' ');
+        promptBody.writeln(
+          '<polyglot_cross_session_message $attrParts>\n'
+          'This message was dispatched from another Polyglot session. '
+          'You can inspect the originating session with `polyglot_read_session` if needed.\n'
+          '</polyglot_cross_session_message>',
+        );
+        promptBody.writeln();
       }
-      promptBody.writeln('</polyglot_local_shell_context>');
-      promptBody.writeln();
-    }
-    promptBody.write(wireText);
+      if (effectiveSystemPrefix != null &&
+          effectiveSystemPrefix.trim().isNotEmpty) {
+        promptBody.writeln(effectiveSystemPrefix.trim());
+        promptBody.writeln();
+      }
+      if (pendingShells.isNotEmpty) {
+        promptBody.writeln('<polyglot_local_shell_context>');
+        for (final sh in pendingShells) {
+          promptBody.writeln(sh.formatForAgentContext());
+        }
+        promptBody.writeln('</polyglot_local_shell_context>');
+        promptBody.writeln();
+      }
+      promptBody.write(wireText);
 
-    final adapter = AgentAdapterFactory.forProfile(_profile);
-    final blocks = await adapter.buildPromptBlocks(
-      text: promptBody.toString().trim(),
-      attachments: attachments,
-      capabilities: const PromptCapabilities(
-        image: true,
-        audio: true,
-        embeddedContext: true,
-      ),
-    );
+      final adapter = AgentAdapterFactory.forProfile(_profile);
+      blocks = await adapter.buildPromptBlocks(
+        text: promptBody.toString().trim(),
+        attachments: attachments,
+        capabilities: const PromptCapabilities(
+          image: true,
+          audio: true,
+          embeddedContext: true,
+        ),
+      );
+    }
     final runtime = await _collectRustRuntimeOverrides();
     if (_disposed) return;
 
@@ -1261,6 +1287,13 @@ final class SessionController extends ChangeNotifier {
         systemPrompt: runtime.systemPrompt,
         envOverrides: runtime.envOverrides,
         bypassPermissions: _state.bypassPermissions,
+        configOverrides: itemConfigOverrides.isNotEmpty
+            ? itemConfigOverrides
+            : null,
+        restoreConfigAfterTurn: itemRestoreConfig.isNotEmpty
+            ? itemRestoreConfig
+            : null,
+        forceInterrupt: forceInterrupt,
       );
       final detail = ack['detail'] as String?;
       if (shouldAwaitTurn && turnCompleter != null) {
@@ -1319,8 +1352,21 @@ final class SessionController extends ChangeNotifier {
 
     final remote = _remoteDelegate;
     if (remote != null) {
-      if (trimmed.isNotEmpty) {
-        unawaited(remote.onSendPrompt(trimmed, dispatchMode: 'queue'));
+      final wirePrompt = AgentAdapter.formatRemoteContextAttachments(
+        trimmed,
+        attachments,
+        targetNodeId: remote.nodeId,
+        localNodeId: remote.getLocalNodeId?.call(),
+        localDeviceName: remote.getLocalDeviceName?.call(),
+      );
+      if (wirePrompt.trim().isNotEmpty || attachments.isNotEmpty) {
+        unawaited(
+          remote.onSendPrompt(
+            wirePrompt,
+            dispatchMode: 'enqueue',
+            attachments: attachments,
+          ),
+        );
       }
       return null;
     }
@@ -1368,8 +1414,6 @@ final class SessionController extends ChangeNotifier {
     String? itemId,
     String? text,
     String? workflowModeName,
-    int? oldIndex,
-    int? newIndex,
     String? pauseReason,
   }) async {
     if (_disposed) return;
@@ -1381,8 +1425,6 @@ final class SessionController extends ChangeNotifier {
           itemId: itemId,
           text: text,
           workflowModeName: workflowModeName,
-          oldIndex: oldIndex,
-          newIndex: newIndex,
           pauseReason: pauseReason,
         );
       } catch (err) {
@@ -1401,8 +1443,6 @@ final class SessionController extends ChangeNotifier {
       itemId: itemId,
       text: text,
       workflowModeName: workflowModeName,
-      oldIndex: oldIndex,
-      newIndex: newIndex,
       pauseReason: pauseReason,
     );
   }
@@ -1430,17 +1470,6 @@ final class SessionController extends ChangeNotifier {
     unawaited(_sendQueueControl(action: 'remove', itemId: id));
   }
 
-  /// Reorders a queued prompt from [oldIndex] to [newIndex].
-  void reorderQueuedPrompt(int oldIndex, int newIndex) {
-    unawaited(
-      _sendQueueControl(
-        action: 'reorder',
-        oldIndex: oldIndex,
-        newIndex: newIndex,
-      ),
-    );
-  }
-
   /// Clears all queued prompts for this session.
   void clearQueuedPrompts() {
     unawaited(_sendQueueControl(action: 'clear'));
@@ -1456,12 +1485,6 @@ final class SessionController extends ChangeNotifier {
   /// remote Node for mirrored sessions).
   Future<void> resumeQueue({SkillsRegistry? skillsRegistry}) =>
       _sendQueueControl(action: 'resume');
-
-  /// Promotes a queued prompt out of the queue and dispatches it immediately.
-  Future<void> promoteQueuedPromptToSendNow(
-    String id, {
-    SkillsRegistry? skillsRegistry,
-  }) => _sendQueueControl(action: 'promote', itemId: id);
 
   /// Runs a local shell command directly from the composer (`!cmd` or `!!cmd`)
   /// without triggering an immediate ACP agent turn.
@@ -1732,25 +1755,49 @@ final class SessionController extends ChangeNotifier {
   }
 
   /// Dispatches a prompt immediately even while a turn is running (delegating
-  /// native mid-turn steer or universal cancel-and-send to Rust `AcpdEngine`).
+  /// Tier-1 `_session/steering` or Tier-2 tool-boundary interrupt + manual hard
+  /// interrupt escalation to Rust `AcpdEngine`, ADR-0002).
   Future<void> instantSendPrompt(
     String text, {
     List<ComposerAttachment> attachments = const [],
     SkillsRegistry? skillsRegistry,
     Duration cancelSettleTimeout = const Duration(seconds: 4),
     String? senderDeviceName,
+    bool forceInterrupt = false,
   }) async {
     final trimmed = text.trim();
-    if ((trimmed.isEmpty && attachments.isEmpty) || _disposed) return;
+    final effectiveForce =
+        forceInterrupt || _state.steerPhase == SteerPhase.awaitingToolBoundary;
+    if ((trimmed.isEmpty && attachments.isEmpty && !effectiveForce) ||
+        _disposed) {
+      return;
+    }
     final remote = _remoteDelegate;
     if (remote != null) {
-      if (trimmed.isEmpty) return;
-      await remote.onSendPrompt(trimmed, dispatchMode: 'steer');
+      final wirePrompt = AgentAdapter.formatRemoteContextAttachments(
+        trimmed,
+        attachments,
+        targetNodeId: remote.nodeId,
+        localNodeId: remote.getLocalNodeId?.call(),
+        localDeviceName: remote.getLocalDeviceName?.call(),
+      );
+      if (wirePrompt.trim().isEmpty &&
+          attachments.isEmpty &&
+          !effectiveForce) {
+        return;
+      }
+      await remote.onSendPrompt(
+        wirePrompt,
+        dispatchMode: 'steer',
+        attachments: attachments,
+        forceInterrupt: effectiveForce,
+      );
       return;
     }
     final effectiveSkills = skillsRegistry ?? defaultSkillsRegistry;
 
     if (!_state.isBusy) {
+      if (trimmed.isEmpty && attachments.isEmpty) return;
       await sendPrompt(
         trimmed,
         attachments: attachments,
@@ -1771,8 +1818,14 @@ final class SessionController extends ChangeNotifier {
       skillsRegistry: effectiveSkills,
       dispatchMode: 'steer',
       senderDeviceName: senderDeviceName,
+      forceInterrupt: effectiveForce,
     );
   }
+
+  /// Escalates a buffered Tier-2 tool-boundary steer into an immediate hard
+  /// interrupt (`forceInterrupt: true`).
+  Future<void> forceInterruptSteer() =>
+      instantSendPrompt('', forceInterrupt: true);
 
   /// Sends a live autonomous goal control command (`pause`, `resume`, `clear`,
   /// `set`) via Rust `AcpdEngine`, falling back to `/goal <action>` if needed.
@@ -2103,7 +2156,9 @@ final class SessionController extends ChangeNotifier {
     return List<ConfigOption>.unmodifiable(opts);
   }
 
-  /// Switches the active model, queuing the RPC automatically if called mid-turn.
+  /// Switches the active model. When a turn is busy, `acpd-core` stages the
+  /// update cleanly for subsequent queued/steered prompts and defers the live
+  /// ACP RPC to the next turn boundary (ADR-0002).
   Future<void> selectModel(
     String modelId, {
     AgentCapabilityProfile? cachedCapabilities,
@@ -2118,31 +2173,27 @@ final class SessionController extends ChangeNotifier {
       return;
     }
     _preferredModelId = modelId;
+    final prevThought = _preferredThoughtLevel;
     final modelOption = _state.modelConfigOption;
-    if (_promptRpcInFlight || _state.isBusy) {
-      _pendingModelIdForNextTurn = modelId;
-      if (modelOption != null) {
-        _applyLocalConfigChoice(
-          modelOption.id,
-          modelId,
-          cachedCapabilities: cachedCapabilities,
-        );
-      } else if (_state.models != null) {
-        _updateState(
-          _state.copyWith(
-            models: _state.models!.copyWith(currentModelId: modelId),
-          ),
-        );
-      }
-      _pendingThoughtLevelForNextTurn = _preferredThoughtLevel;
-      return;
+    if (modelOption == null && _state.models != null) {
+      _updateState(
+        _state.copyWith(
+          models: _state.models!.copyWith(currentModelId: modelId),
+        ),
+      );
     }
-    _pendingModelIdForNextTurn = null;
     await setConfigOption(
       modelOption?.id ?? 'model',
       modelId,
       cachedCapabilities: cachedCapabilities,
     );
+    final boundThoughtOpt = _state.thoughtLevelConfigOption;
+    final nextThought = _preferredThoughtLevel;
+    if (boundThoughtOpt != null &&
+        nextThought != null &&
+        nextThought != prevThought) {
+      await setConfigOption(boundThoughtOpt.id, nextThought);
+    }
   }
 
   /// Switches the active model's thinking effort (`low`, `medium`, `high`, ...).
@@ -2159,12 +2210,6 @@ final class SessionController extends ChangeNotifier {
     final thoughtOption = _state.thoughtLevelConfigOption;
     if (thoughtOption == null || _disposed) return;
     if (!thoughtOption.options.any((choice) => choice.value == level)) return;
-    if (_promptRpcInFlight || _state.isBusy) {
-      _pendingThoughtLevelForNextTurn = level;
-      _applyLocalConfigChoice(thoughtOption.id, level);
-      return;
-    }
-    _pendingThoughtLevelForNextTurn = null;
     await setConfigOption(thoughtOption.id, level);
   }
 
@@ -2276,15 +2321,6 @@ final class SessionController extends ChangeNotifier {
       }
     }
 
-    if (_promptRpcInFlight || _state.isBusy) {
-      _pendingModeIdForNextTurn = modeId;
-      final modeOpt = _state.modeConfigOption;
-      if (modeOpt != null) {
-        _applyLocalConfigChoice(modeOpt.id, modeId);
-      }
-      return;
-    }
-    _pendingModeIdForNextTurn = null;
     await setConfigOption(_state.modeConfigOption?.id ?? 'mode', modeId);
   }
 

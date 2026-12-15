@@ -1203,6 +1203,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
                         queuedPrompts: state.queuedPrompts,
                         isQueuePaused: state.isQueuePaused,
                         queuePauseReason: state.queuePauseReason,
+                        steerPhase: state.steerPhase,
+                        steerBuffer: state.steerBuffer,
+                        backgroundTasks: state.activeBackgroundTasks,
                         busySubmitBehavior: widget.busySubmitBehavior,
                         supportsNativeSteer:
                             widget.controller.supportsNativeSteer,
@@ -1220,16 +1223,11 @@ final class _TranscriptViewState extends State<TranscriptView> {
                             skillsRegistry: widget.skillsRegistry,
                           ),
                         ),
+                        onForceInterruptSteer: () => unawaited(
+                          widget.controller.forceInterruptSteer(),
+                        ),
                         onRemoveQueuedPrompt:
                             widget.controller.removeQueuedPrompt,
-                        onReorderQueuedPrompt:
-                            widget.controller.reorderQueuedPrompt,
-                        onPromoteQueuedPrompt: (id) => unawaited(
-                          widget.controller.promoteQueuedPromptToSendNow(
-                            id,
-                            skillsRegistry: widget.skillsRegistry,
-                          ),
-                        ),
                         onClearQueuedPrompts:
                             widget.controller.clearQueuedPrompts,
                         onPauseQueue: widget.controller.pauseQueue,
@@ -2928,9 +2926,10 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                                     child: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        FastBoltGlyph(
+                                        Icon(
+                                          Icons.keyboard_return_rounded,
                                           color: colors.accentPrimary,
-                                          size: 10.5,
+                                          size: 11.5,
                                         ),
                                         const SizedBox(width: 3.5),
                                         Text(

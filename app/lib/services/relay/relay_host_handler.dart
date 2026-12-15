@@ -1194,8 +1194,12 @@ final class RelayHostHandler {
     final hasAttachments = rawAttachments is List && rawAttachments.isNotEmpty;
     final workflowMode =
         (env.payload['workflowModeName'] as String?)?.trim() ?? '';
+    final forceInterrupt = env.payload['forceInterrupt'] == true;
     if (sessionId.isEmpty ||
-        (prompt.trim().isEmpty && !hasAttachments && workflowMode.isEmpty)) {
+        (prompt.trim().isEmpty &&
+            !hasAttachments &&
+            workflowMode.isEmpty &&
+            !forceInterrupt)) {
       return;
     }
     final controller = getSessionManager().sessionById(sessionId);

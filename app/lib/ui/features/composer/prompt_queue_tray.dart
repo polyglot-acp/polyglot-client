@@ -4,14 +4,10 @@ import '../../../l10n/l10n.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
-import '../../design/provider_icon.dart';
 
 /// Docked Aerospace tray shown above `ComposerBar` whenever the active session
-/// has staged FIFO prompts waiting for the current turn to complete (M4-I).
-///
-/// Supports editing (loading back into the composer), up/down reordering,
-/// promoting any item to immediate Instant Send, removing items, clearing,
-/// and 1-click resuming when paused by cancel/error/approval/question gates.
+/// has staged strict-FIFO prompts waiting for the current turn to complete
+/// (ADR-0002).
 final class PromptQueueTray extends StatefulWidget {
   const PromptQueueTray({
     super.key,
@@ -21,8 +17,6 @@ final class PromptQueueTray extends StatefulWidget {
     required this.isBlockedByPendingPrompt,
     required this.onEditItem,
     required this.onRemoveItem,
-    required this.onReorderItem,
-    required this.onPromoteItem,
     required this.onClearAll,
     required this.onPauseQueue,
     required this.onResumeQueue,
@@ -34,8 +28,6 @@ final class PromptQueueTray extends StatefulWidget {
   final bool isBlockedByPendingPrompt;
   final ValueChanged<QueuedPromptItem> onEditItem;
   final ValueChanged<String> onRemoveItem;
-  final void Function(int oldIndex, int newIndex) onReorderItem;
-  final ValueChanged<String> onPromoteItem;
   final VoidCallback onClearAll;
   final VoidCallback onPauseQueue;
   final VoidCallback onResumeQueue;
@@ -213,16 +205,8 @@ final class _PromptQueueTrayState extends State<PromptQueueTray> {
                     return _QueuedPromptRow(
                       key: ValueKey<String>('queued-item-${item.id}'),
                       index: index,
-                      total: widget.items.length,
                       item: item,
-                      onMoveUp: index > 0
-                          ? () => widget.onReorderItem(index, index - 1)
-                          : null,
-                      onMoveDown: index < widget.items.length - 1
-                          ? () => widget.onReorderItem(index, index + 1)
-                          : null,
                       onEdit: () => widget.onEditItem(item),
-                      onPromote: () => widget.onPromoteItem(item.id),
                       onRemove: () => widget.onRemoveItem(item.id),
                     );
                   },
@@ -236,26 +220,197 @@ final class _PromptQueueTrayState extends State<PromptQueueTray> {
   }
 }
 
+/// Docked status banner shown above `ComposerBar` when a Tier-2 graceful steer
+/// is buffered awaiting the current foreground tool boundary or cancelling
+/// (ADR-0002). Lets the user escalate to an immediate hard interrupt on demand.
+final class SteerBufferStrip extends StatelessWidget {
+  const SteerBufferStrip({
+    super.key,
+    required this.phase,
+    required this.bufferedPrompts,
+    this.onForceInterrupt,
+  });
+
+  final SteerPhase phase;
+  final List<QueuedPromptItem> bufferedPrompts;
+  final VoidCallback? onForceInterrupt;
+
+  @override
+  Widget build(BuildContext context) {
+    if (phase == SteerPhase.idle && bufferedPrompts.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final colors = context.colors;
+    final isZh = Localizations.localeOf(context).languageCode == 'zh';
+    final isAwaiting = phase == SteerPhase.awaitingToolBoundary;
+    final tint = isAwaiting
+        ? (context.isDark ? const Color(0xFFF59E0B) : const Color(0xFFD97706))
+        : colors.accentPrimary;
+    final preview = bufferedPrompts.isNotEmpty
+        ? bufferedPrompts.first.text.replaceAll(RegExp(r'\s+'), ' ').trim()
+        : '';
+    final statusLabel = isAwaiting
+        ? (isZh ? '当前步骤完成后发送' : 'Sending after current step')
+        : (isZh ? '正在发送' : 'Sending now');
+    final sendNowLabel = isZh ? '立即发送' : 'Send now';
+    final sendNowTooltip = isZh
+        ? '中断当前步骤并立即发送'
+        : 'Interrupt current step and send now';
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 7),
+      child: Container(
+        key: const ValueKey<String>('steer-buffer-strip'),
+        padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
+        decoration: BoxDecoration(
+          color: colors.bgSubtle,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: tint.withValues(alpha: 0.48)),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.keyboard_return_rounded, color: tint, size: 13.5),
+            const SizedBox(width: 7),
+            Text(
+              statusLabel,
+              style: PolyglotTypography.uiLabel(
+                tint,
+                size: 11.5,
+                weight: FontWeight.w600,
+              ),
+            ),
+            if (preview.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  preview,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: PolyglotTypography.uiLabel(
+                    colors.textSecondary,
+                    size: 11.5,
+                    weight: FontWeight.w400,
+                  ),
+                ),
+              ),
+            ] else
+              const Spacer(),
+            if (bufferedPrompts.length > 1) ...[
+              const SizedBox(width: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                decoration: BoxDecoration(
+                  color: colors.bgElevated,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  '+${bufferedPrompts.length - 1}',
+                  style: PolyglotTypography.monoBadge(
+                    colors.textMuted,
+                    size: 9.5,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+            if (isAwaiting && onForceInterrupt != null) ...[
+              const SizedBox(width: 8),
+              Tooltip(
+                message: sendNowTooltip,
+                waitDuration: const Duration(milliseconds: 350),
+                child: _TrayHeaderButton(
+                  key: const ValueKey<String>('steer-force-interrupt-button'),
+                  label: sendNowLabel,
+                  icon: Icons.keyboard_return_rounded,
+                  accent: true,
+                  onTap: onForceInterrupt!,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Non-blocking subtle strip listing detached background/scheduled/monitoring
+/// tasks running independently of the foreground turn (ADR-0002).
+final class BackgroundTasksStrip extends StatelessWidget {
+  const BackgroundTasksStrip({super.key, required this.tasks});
+
+  final List<BackgroundTaskItem> tasks;
+
+  @override
+  Widget build(BuildContext context) {
+    final running = tasks.where((t) => t.isRunning).toList(growable: false);
+    if (running.isEmpty) return const SizedBox.shrink();
+    final colors = context.colors;
+    final isZh = Localizations.localeOf(context).languageCode == 'zh';
+
+    return Padding(
+      key: const ValueKey<String>('background-tasks-strip'),
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 4,
+        children: [
+          for (final task in running)
+            Container(
+              key: ValueKey<String>('bg-task-${task.id}'),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: colors.bgSubtle,
+                borderRadius: BorderRadius.circular(7),
+                border: Border.all(
+                  color: colors.borderSubtle.withValues(alpha: 0.65),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    switch (task.kind) {
+                      BackgroundTaskKind.cron => Icons.update_rounded,
+                      BackgroundTaskKind.timer => Icons.timer_outlined,
+                      BackgroundTaskKind.monitor => Icons.monitor_heart_outlined,
+                      _ => Icons.schedule_rounded,
+                    },
+                    size: 11.5,
+                    color: colors.textMuted,
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    task.detail != null && task.detail!.isNotEmpty
+                        ? '${task.title} · ${task.detail}'
+                        : '${isZh ? '后台' : 'BG'} · ${task.title}',
+                    style: PolyglotTypography.monoBadge(
+                      colors.textSecondary,
+                      size: 10,
+                      weight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 final class _QueuedPromptRow extends StatefulWidget {
   const _QueuedPromptRow({
     super.key,
     required this.index,
-    required this.total,
     required this.item,
     required this.onEdit,
-    required this.onPromote,
     required this.onRemove,
-    this.onMoveUp,
-    this.onMoveDown,
   });
 
   final int index;
-  final int total;
   final QueuedPromptItem item;
-  final VoidCallback? onMoveUp;
-  final VoidCallback? onMoveDown;
   final VoidCallback onEdit;
-  final VoidCallback onPromote;
   final VoidCallback onRemove;
 
   @override
@@ -340,6 +495,24 @@ final class _QueuedPromptRowState extends State<_QueuedPromptRow> {
                 ),
               ),
             ),
+            if (item.configOverrides.containsKey('model')) ...[
+              const SizedBox(width: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                decoration: BoxDecoration(
+                  color: colors.bgAccentSubtle,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  item.configOverrides['model']!,
+                  style: PolyglotTypography.monoBadge(
+                    colors.accentPrimary,
+                    size: 9.5,
+                    weight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
             if (attCount > 0) ...[
               const SizedBox(width: 6),
               Container(
@@ -361,30 +534,10 @@ final class _QueuedPromptRowState extends State<_QueuedPromptRow> {
               ),
             ],
             const SizedBox(width: 6),
-            if (widget.total > 1) ...[
-              _RowIconAction(
-                icon: Icons.keyboard_arrow_up_rounded,
-                tooltip: l10n.promptQueueMoveUpTooltip,
-                onTap: widget.onMoveUp,
-              ),
-              _RowIconAction(
-                icon: Icons.keyboard_arrow_down_rounded,
-                tooltip: l10n.promptQueueMoveDownTooltip,
-                onTap: widget.onMoveDown,
-              ),
-            ],
             _RowIconAction(
               icon: PolyglotIcons.edit,
               tooltip: l10n.promptQueueEditTooltip,
               onTap: widget.onEdit,
-            ),
-            _RowIconAction(
-              tooltip: l10n.promptQueueSendNowTooltip,
-              onTap: widget.onPromote,
-              customChild: FastBoltGlyph(
-                color: colors.accentPrimary,
-                size: 11.5,
-              ),
             ),
             _RowIconAction(
               icon: PolyglotIcons.close,
@@ -472,12 +625,10 @@ final class _RowIconAction extends StatefulWidget {
   const _RowIconAction({
     required this.tooltip,
     required this.onTap,
-    this.icon,
-    this.customChild,
+    required this.icon,
   });
 
-  final IconData? icon;
-  final Widget? customChild;
+  final IconData icon;
   final String tooltip;
   final VoidCallback? onTap;
 
@@ -512,15 +663,13 @@ final class _RowIconActionState extends State<_RowIconAction> {
                     : Colors.transparent,
                 borderRadius: BorderRadius.circular(5),
               ),
-              child:
-                  widget.customChild ??
-                  Icon(
-                    widget.icon,
-                    size: 12.5,
-                    color: _hovered && enabled
-                        ? colors.textPrimary
-                        : colors.textMuted,
-                  ),
+              child: Icon(
+                widget.icon,
+                size: 12.5,
+                color: _hovered && enabled
+                    ? colors.textPrimary
+                    : colors.textMuted,
+              ),
             ),
           ),
         ),

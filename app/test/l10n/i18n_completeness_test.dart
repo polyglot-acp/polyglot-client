@@ -294,8 +294,6 @@ void main() {
                     isBlockedByPendingPrompt: false,
                     onEditItem: (_) {},
                     onRemoveItem: (_) {},
-                    onReorderItem: (_, _) {},
-                    onPromoteItem: (_) {},
                     onClearAll: () {},
                     onPauseQueue: () {},
                     onResumeQueue: () {},

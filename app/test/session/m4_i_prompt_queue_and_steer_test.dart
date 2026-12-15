@@ -12,6 +12,7 @@ import 'package:polyglot/infra/polyglot_db.dart';
 import 'package:polyglot/l10n/l10n.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/session/agent_state_event.dart';
+import 'package:polyglot/session/hub_session_mapper.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/ui/design/glow_layer.dart';
@@ -374,6 +375,8 @@ void main() {
 
       final turn1 = controller.sendPrompt('Start refactor');
       await Future<void>.delayed(const Duration(milliseconds: 25));
+      expect(controller.supportsNativeSteer, isFalse);
+      controller.setObservedSupportsNativeSteer(true);
       expect(controller.supportsNativeSteer, isTrue);
 
       await controller.instantSendPrompt('Also preserve public API');
@@ -389,6 +392,121 @@ void main() {
       await turn1;
       await controller.close();
     });
+
+    test(
+      'HubSessionMapper parses queued attachments/configOverrides, steer_state_update, and protects running background tasks on turn settlement',
+      () {
+        final now = DateTime(2026, 12, 15, 22);
+        final base = SessionSnapshot(
+          id: 'sess-adr2',
+          agentProfileId: 'agy',
+          workspacePath: '/repo',
+          status: SessionStatus.running,
+          activityState: AgentActivityState.working,
+          entries: <TranscriptEntry>[
+            ToolCallEntry(
+              id: 'entry-fg',
+              toolCallId: 'tc-fg',
+              timestamp: now,
+              title: 'Run tests',
+              status: ToolCallStatus.inProgress,
+            ),
+            ToolCallEntry(
+              id: 'entry-bg',
+              toolCallId: 'tc-bg',
+              timestamp: now,
+              title: 'schedule',
+              status: ToolCallStatus.inProgress,
+            ),
+          ],
+        );
+
+        final res1 = HubSessionMapper.applyDeltaOps(
+          base,
+          const <Map<String, Object?>>[
+            {
+              'op': 'queue_replace',
+              'isPaused': false,
+              'queuedPrompts': [
+                {
+                  'id': 'q-1',
+                  'text': 'Review diff',
+                  'createdAt': '2026-12-15T22:00:00Z',
+                  'attachments': [
+                    {
+                      'id': 'att-1',
+                      'kind': 'file',
+                      'displayName': 'main.dart',
+                      'path': '/repo/lib/main.dart',
+                      'relativePath': 'lib/main.dart',
+                    },
+                  ],
+                  'configOverrides': {'model': 'gemini-4-carbon'},
+                  'restoreConfigAfterTurn': {'mode': 'default'},
+                },
+              ],
+            },
+            {
+              'op': 'steer_state_update',
+              'phase': 'awaiting_tool_boundary',
+              'bufferedPrompts': [
+                {
+                  'id': 'st-1',
+                  'text': 'Stop and check edge case',
+                  'createdAt': '2026-12-15T22:00:01Z',
+                },
+              ],
+            },
+            {
+              'op': 'background_tasks_replace',
+              'tasks': [
+                {
+                  'id': 'bg-1',
+                  'kind': 'timer',
+                  'title': 'schedule',
+                  'status': 'running',
+                  'toolCallId': 'tc-bg',
+                  'startedAt': '2026-12-15T22:00:00Z',
+                },
+              ],
+            },
+          ],
+          now: now,
+        );
+
+        final q = res1.state.queuedPrompts.single;
+        expect(q.attachments, hasLength(1));
+        expect(q.attachments.single.displayName, 'main.dart');
+        expect(q.configOverrides, {'model': 'gemini-4-carbon'});
+        expect(q.restoreConfigAfterTurn, {'mode': 'default'});
+        expect(res1.state.steerPhase, SteerPhase.awaitingToolBoundary);
+        expect(res1.state.steerBuffer.single.text, 'Stop and check edge case');
+        expect(res1.state.activeBackgroundTasks, hasLength(1));
+
+        // Turn completes cleanly -> foreground tool settles to completed,
+        // running background tool stays inProgress!
+        final res2 = HubSessionMapper.applyDeltaOps(
+          res1.state,
+          const <Map<String, Object?>>[
+            {
+              'op': 'status_update',
+              'status': 'idle',
+              'activityState': 'done',
+              'lastStopReason': 'end_turn',
+            },
+          ],
+          now: now,
+        );
+        final fg = res2.state.entries
+            .whereType<ToolCallEntry>()
+            .firstWhere((e) => e.toolCallId == 'tc-fg');
+        final bg = res2.state.entries
+            .whereType<ToolCallEntry>()
+            .firstWhere((e) => e.toolCallId == 'tc-bg');
+        expect(fg.status, ToolCallStatus.completed);
+        expect(bg.status, ToolCallStatus.inProgress);
+      },
+    );
 
     test('PolyglotDatabase respects opt-in prompt queue persistence (restored paused)', () {
       final db = PolyglotDatabase.inMemory();
@@ -439,9 +557,9 @@ void main() {
     });
   });
 
-  group('ComposerBar & PromptQueueTray — busy editing, shortcuts & tray controls', () {
+  group('ComposerBar & PromptQueueTray — strict FIFO, steer buffer & tray controls', () {
     testWidgets(
-      'Enter queues while busy, swap setting reverses behavior, and tray supports edit/reorder/resume',
+      'Enter queues while busy, swap setting reverses behavior, tray is strict FIFO, and SteerBufferStrip escalates force interrupt',
       (tester) async {
         final textController = MarkdownTextEditingController();
         final focusNode = FocusNode();
@@ -453,11 +571,22 @@ void main() {
         final queued = <QueuedPromptItem>[];
         final instantSent = <String>[];
         var resumed = false;
-        final reordered = <(int, int)>[];
+        var forceInterruptCount = 0;
         var behavior = BusySubmitBehavior.enterQueuesCtrlEnterSteers;
 
         late StateSetter setHostState;
         var paused = true;
+        var steerPhase = SteerPhase.idle;
+        var steerBuffer = const <QueuedPromptItem>[];
+        final backgroundTasks = <BackgroundTaskItem>[
+          BackgroundTaskItem(
+            id: 'bg-1',
+            kind: BackgroundTaskKind.timer,
+            title: 'schedule',
+            status: 'running',
+            startedAt: DateTime(2026, 12, 15),
+          ),
+        ];
 
         await tester.pumpWidget(
           _wrapComposer(
@@ -483,6 +612,9 @@ void main() {
                   queuePauseReason: paused
                       ? PromptQueuePauseReason.cancelled
                       : PromptQueuePauseReason.none,
+                  steerPhase: steerPhase,
+                  steerBuffer: steerBuffer,
+                  backgroundTasks: backgroundTasks,
                   onQueuePrompt: (text, atts, wf) {
                     setState(() {
                       queued.add(
@@ -497,20 +629,9 @@ void main() {
                     });
                   },
                   onInstantSend: (text, _) => instantSent.add(text),
+                  onForceInterruptSteer: () => forceInterruptCount++,
                   onRemoveQueuedPrompt: (id) {
                     setState(() => queued.removeWhere((q) => q.id == id));
-                  },
-                  onReorderQueuedPrompt: (o, n) {
-                    reordered.add((o, n));
-                    setState(() {
-                      final moved = queued.removeAt(o);
-                      queued.insert(n, moved);
-                    });
-                  },
-                  onPromoteQueuedPrompt: (id) {
-                    final item = queued.firstWhere((q) => q.id == id);
-                    setState(() => queued.removeWhere((q) => q.id == id));
-                    instantSent.add(item.effectiveWireText);
                   },
                   onClearQueuedPrompts: () => setState(queued.clear),
                   onPauseQueue: () => setState(() => paused = true),
@@ -524,6 +645,9 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+
+        // Background task strip renders non-blocking running background task.
+        expect(find.byKey(const ValueKey('background-tasks-strip')), findsOneWidget);
 
         // Composer remains editable while busy; Enter queues by default.
         await tester.tap(find.byType(TextField));
@@ -551,19 +675,32 @@ void main() {
         ]);
         expect(find.text('Queued (2)'), findsOneWidget);
 
-        // Reorder second item up.
-        await tester.tap(find.byTooltip('Move up in queue').last);
-        await tester.pumpAndSettle();
-        expect(reordered, [(1, 0)]);
-        expect(queued.map((q) => q.text), [
-          'Second queued prompt',
-          'First queued prompt',
-        ]);
+        // Strict FIFO: no reorder or promote buttons exist.
+        expect(find.byTooltip('Move up in queue'), findsNothing);
+        expect(find.byTooltip('Move down in queue'), findsNothing);
+        expect(find.byTooltip('Send now (interrupt & send)'), findsNothing);
 
         // Click Resume queue on paused tray.
         await tester.tap(find.byKey(const ValueKey('queue-resume-button')));
         await tester.pumpAndSettle();
         expect(resumed, isTrue);
+
+        // SteerBufferStrip appears during AwaitingToolBoundary and escalates force interrupt.
+        setHostState(() {
+          steerPhase = SteerPhase.awaitingToolBoundary;
+          steerBuffer = [
+            QueuedPromptItem(
+              id: 'st-1',
+              text: 'Wait, change approach',
+              createdAt: DateTime(2026, 12, 15),
+            ),
+          ];
+        });
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('steer-buffer-strip')), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('steer-force-interrupt-button')));
+        await tester.pumpAndSettle();
+        expect(forceInterruptCount, 1);
 
         // Swap busySubmitBehavior -> Enter now triggers Instant Send directly!
         setHostState(() {
@@ -579,8 +716,8 @@ void main() {
         // Edit loads head item back into composer.
         await tester.tap(find.byTooltip('Edit in composer').first);
         await tester.pumpAndSettle();
-        expect(textController.text, 'Second queued prompt');
-        expect(queued.map((q) => q.text), ['First queued prompt']);
+        expect(textController.text, 'First queued prompt');
+        expect(queued.map((q) => q.text), ['Second queued prompt']);
       },
     );
 
@@ -728,7 +865,7 @@ void main() {
     );
 
     test(
-      'queues mid-turn model and thought-level switches and flushes them after turn completion',
+      'forwards mid-turn model and thought-level switches directly to Rust acpd-core for deferred staging and per-prompt snapshots',
       () async {
         final harness = _ManualRustHarness(
           initialConfigOptions: const <ConfigOption>[
@@ -780,11 +917,6 @@ void main() {
           'gemini-4-carbon',
         );
         expect(controller.state.thoughtLevelConfigOption?.currentValue, 'low');
-        expect(harness.configChanges, isEmpty);
-
-        harness.completeLatestPrompt();
-        await turn1;
-        await Future<void>.delayed(const Duration(milliseconds: 30));
         expect(harness.configChanges, hasLength(2));
         expect(harness.configChanges[0], (
           configId: 'model',
@@ -794,6 +926,9 @@ void main() {
           configId: 'thought_level',
           value: 'low',
         ));
+
+        harness.completeLatestPrompt();
+        await turn1;
       },
     );
 

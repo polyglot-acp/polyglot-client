@@ -646,16 +646,6 @@ final class FakeAcpdEngineBridge {
               }
             case 'remove':
               sess.queuedPrompts.removeWhere((q) => q['id'] == itemId);
-            case 'reorder':
-              final oldIdx = (payload['oldIndex'] as num?)?.toInt() ?? -1;
-              final newIdx = (payload['newIndex'] as num?)?.toInt() ?? -1;
-              if (oldIdx >= 0 &&
-                  oldIdx < sess.queuedPrompts.length &&
-                  newIdx >= 0 &&
-                  newIdx < sess.queuedPrompts.length) {
-                final item = sess.queuedPrompts.removeAt(oldIdx);
-                sess.queuedPrompts.insert(newIdx, item);
-              }
             case 'clear':
               sess.queuedPrompts.clear();
               sess.isQueuePaused = false;
@@ -675,21 +665,6 @@ final class FakeAcpdEngineBridge {
                   'sessionId': sid,
                   'prompt': next['text'] ?? '',
                   'dispatchMode': 'normal',
-                }, generateHubMessageId());
-                return;
-              }
-            case 'promote':
-              final idx = sess.queuedPrompts.indexWhere(
-                (q) => q['id'] == itemId,
-              );
-              if (idx >= 0) {
-                final item = sess.queuedPrompts.removeAt(idx);
-                _emitQueueReplace(sess);
-                emitAck(corrId, const {'detail': 'queue_updated'});
-                await _runPrompt(sess, {
-                  'sessionId': sid,
-                  'prompt': item['text'] ?? '',
-                  'dispatchMode': sess.status == 'running' ? 'steer' : 'normal',
                 }, generateHubMessageId());
                 return;
               }

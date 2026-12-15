@@ -3,6 +3,7 @@ import 'package:acp/acp.dart';
 import '../agents/agent_adapter.dart';
 import '../agents/agent_error.dart';
 import '../agents/agent_profile.dart';
+import '../agents/composer_attachment.dart';
 import 'agent_state_event.dart';
 import 'transcript_models.dart';
 import 'user_question.dart';
@@ -418,6 +419,15 @@ abstract final class HubSessionMapper {
     final nextQueuePauseReason = payload['queuePauseReason'] is String
         ? _parseQueuePauseReason(payload['queuePauseReason']! as String)
         : current.queuePauseReason;
+    final nextSteerPhase = payload.containsKey('steerPhase')
+        ? SteerPhase.fromWire(payload['steerPhase'] as String?)
+        : SteerPhase.idle;
+    final nextSteerBuffer = payload['steerBuffer'] is List
+        ? _parseQueuedPrompts(payload['steerBuffer']! as List)
+        : const <QueuedPromptItem>[];
+    final nextBackgroundTasks = payload['backgroundTasks'] is List
+        ? _parseBackgroundTasks(payload['backgroundTasks']! as List)
+        : current.backgroundTasks;
 
     final next = current.copyWith(
       agentProfileId: agentId,
@@ -449,6 +459,9 @@ abstract final class HubSessionMapper {
       queuedPrompts: List<QueuedPromptItem>.unmodifiable(queuedPrompts),
       isQueuePaused: nextIsQueuePaused,
       queuePauseReason: nextQueuePauseReason,
+      steerPhase: nextSteerPhase,
+      steerBuffer: List<QueuedPromptItem>.unmodifiable(nextSteerBuffer),
+      backgroundTasks: List<BackgroundTaskItem>.unmodifiable(nextBackgroundTasks),
       updatedAt: _parseDateTime(header['updatedAt']) ?? current.updatedAt,
     );
 
@@ -949,6 +962,7 @@ abstract final class HubSessionMapper {
               srcEntries,
               clockNow,
               toolTerminalStatus: toolTerminal,
+              excludedToolCallIds: _runningBackgroundToolIds(state.backgroundTasks),
             );
             if (!identical(settled, srcEntries)) {
               entries = List<TranscriptEntry>.of(settled);
@@ -980,6 +994,22 @@ abstract final class HubSessionMapper {
               isColdRestored: acpSid != null ? false : null,
             );
             persistNow = true;
+          }
+        case 'steer_state_update':
+          final nextPhase = SteerPhase.fromWire(op['phase'] as String?);
+          final nextBuf = op['bufferedPrompts'] is List
+              ? _parseQueuedPrompts(op['bufferedPrompts']! as List)
+              : const <QueuedPromptItem>[];
+          state = state.copyWith(
+            steerPhase: nextPhase,
+            steerBuffer: List<QueuedPromptItem>.unmodifiable(nextBuf),
+          );
+        case 'background_tasks_replace':
+          if (op['tasks'] is List) {
+            final tasks = _parseBackgroundTasks(op['tasks']! as List);
+            state = state.copyWith(
+              backgroundTasks: List<BackgroundTaskItem>.unmodifiable(tasks),
+            );
           }
       }
     }
@@ -1157,6 +1187,7 @@ abstract final class HubSessionMapper {
       toolTerminalStatus: parsed == SessionStatus.error
           ? ToolCallStatus.failed
           : ToolCallStatus.completed,
+      excludedToolCallIds: _runningBackgroundToolIds(current.backgroundTasks),
     );
     final nextActivity = switch (parsed) {
       SessionStatus.error => AgentActivityState.error,
@@ -1182,10 +1213,24 @@ abstract final class HubSessionMapper {
     );
   }
 
+  static Set<String> _runningBackgroundToolIds(
+    List<BackgroundTaskItem> tasks,
+  ) {
+    if (tasks.isEmpty) return const <String>{};
+    final out = <String>{};
+    for (final t in tasks) {
+      if (t.isRunning && t.toolCallId != null && t.toolCallId!.isNotEmpty) {
+        out.add(t.toolCallId!);
+      }
+    }
+    return out;
+  }
+
   static List<TranscriptEntry> _settleOpenEntries(
     List<TranscriptEntry> entries,
     DateTime now, {
     required ToolCallStatus toolTerminalStatus,
+    Set<String> excludedToolCallIds = const <String>{},
   }) {
     var changed = false;
     final out = <TranscriptEntry>[];
@@ -1198,7 +1243,8 @@ abstract final class HubSessionMapper {
         changed = true;
       } else if (entry is ToolCallEntry &&
           (entry.status == ToolCallStatus.pending ||
-              entry.status == ToolCallStatus.inProgress)) {
+              entry.status == ToolCallStatus.inProgress) &&
+          !excludedToolCallIds.contains(entry.toolCallId)) {
         out.add(entry.copyWith(status: toolTerminalStatus));
         changed = true;
       } else {
@@ -1432,15 +1478,107 @@ abstract final class HubSessionMapper {
       final chain = rawChain is List
           ? rawChain.whereType<String>().toList(growable: false)
           : const <String>[];
+      final rawAtts = m['attachments'];
+      final attachments = <ComposerAttachment>[];
+      if (rawAtts is List) {
+        for (var i = 0; i < rawAtts.length; i++) {
+          final rawAtt = rawAtts[i];
+          if (rawAtt is! Map<Object?, Object?>) continue;
+          final am = _toStringMap(rawAtt);
+          attachments.add(_parseQueuedAttachment(am, i));
+        }
+      }
+      final configOverrides = <String, String>{};
+      final rawCfg = m['configOverrides'];
+      if (rawCfg is Map) {
+        for (final entry in rawCfg.entries) {
+          final k = entry.key?.toString().trim() ?? '';
+          final v = entry.value?.toString() ?? '';
+          if (k.isNotEmpty && v.isNotEmpty) configOverrides[k] = v;
+        }
+      }
+      final restoreConfig = <String, String>{};
+      final rawRestore = m['restoreConfigAfterTurn'];
+      if (rawRestore is Map) {
+        for (final entry in rawRestore.entries) {
+          final k = entry.key?.toString().trim() ?? '';
+          final v = entry.value?.toString() ?? '';
+          if (k.isNotEmpty && v.isNotEmpty) restoreConfig[k] = v;
+        }
+      }
       out.add(
         QueuedPromptItem(
           id: (m['id'] as String?) ?? '',
           text: (m['text'] as String?) ?? '',
+          attachments: List<ComposerAttachment>.unmodifiable(attachments),
           workflowModeName: m['workflowModeName'] as String?,
           createdAt: _parseDateTime(m['createdAt']) ?? DateTime.now(),
           sourceSessionId: m['sourceSessionId'] as String?,
           sourceSessionTitle: m['sourceSessionTitle'] as String?,
           delegationChain: chain,
+          configOverrides: Map<String, String>.unmodifiable(configOverrides),
+          restoreConfigAfterTurn: Map<String, String>.unmodifiable(restoreConfig),
+        ),
+      );
+    }
+    return out;
+  }
+
+  static ComposerAttachment _parseQueuedAttachment(
+    Map<String, Object?> am,
+    int index,
+  ) {
+    final kindWire = (am['kind'] as String?)?.trim().toLowerCase() ?? 'file';
+    final kind = switch (kindWire) {
+      'folder' => ComposerAttachmentKind.folder,
+      'image' => ComposerAttachmentKind.image,
+      'session' => ComposerAttachmentKind.session,
+      'quote' => ComposerAttachmentKind.quote,
+      _ => ComposerAttachmentKind.file,
+    };
+    final rawEntryIds = am['sourceEntryIds'];
+    final entryIds = rawEntryIds is List
+        ? rawEntryIds
+              .whereType<String>()
+              .map((s) => s.trim())
+              .where((s) => s.isNotEmpty)
+              .toList(growable: false)
+        : const <String>[];
+    return ComposerAttachment(
+      id: (am['id'] as String?) ?? 'att-$index-${am['displayName'] ?? ''}',
+      kind: kind,
+      displayName: (am['displayName'] as String?) ?? 'Attachment',
+      path: am['path'] as String?,
+      relativePath: am['relativePath'] as String?,
+      mimeType: am['mimeType'] as String?,
+      byteSize: (am['byteSize'] as num?)?.toInt(),
+      sourceSessionId: am['sourceSessionId'] as String?,
+      sourceEntryId: am['sourceEntryId'] as String?,
+      sourceEntryIds: entryIds,
+      turnIndex: (am['turnIndex'] as num?)?.toInt(),
+      endTurnIndex: (am['endTurnIndex'] as num?)?.toInt(),
+      quotedText: am['quotedText'] as String?,
+      comment: am['comment'] as String?,
+      projectName: am['projectName'] as String?,
+      workspacePath: am['workspacePath'] as String?,
+    );
+  }
+
+  static List<BackgroundTaskItem> _parseBackgroundTasks(List<Object?> raw) {
+    final out = <BackgroundTaskItem>[];
+    for (final item in raw.whereType<Map<Object?, Object?>>()) {
+      final m = _toStringMap(item);
+      final id = (m['id'] as String?)?.trim() ?? '';
+      if (id.isEmpty) continue;
+      out.add(
+        BackgroundTaskItem(
+          id: id,
+          toolCallId: m['toolCallId'] as String?,
+          title: (m['title'] as String?) ?? id,
+          kind: BackgroundTaskKind.fromWire(m['kind'] as String?),
+          status: (m['status'] as String?) ?? 'running',
+          startedAt: _parseDateTime(m['startedAt']),
+          detail: m['detail'] as String?,
         ),
       );
     }

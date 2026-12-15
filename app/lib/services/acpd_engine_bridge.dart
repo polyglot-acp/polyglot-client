@@ -58,6 +58,7 @@ final class AcpdEngineBridge {
   final Map<String, String> _activeApprovalIdBySession = <String, String>{};
   final Map<String, Map<String, Object?>> _activeApprovalPayloadsById =
       <String, Map<String, Object?>>{};
+  final Map<String, bool> _agentNativeSteer = <String, bool>{};
   final StreamController<Map<String, Object?>> _rawEvents =
       StreamController<Map<String, Object?>>.broadcast();
   bool _disposed = false;
@@ -68,6 +69,10 @@ final class AcpdEngineBridge {
   /// Broadcast stream of all outbound Hub Protocol v1 envelopes emitted by Rust
   /// `AcpdEngine` (consumed by `RelayHostHandler` for zero-diff remote relay).
   Stream<Map<String, Object?>> get rawEvents => _rawEvents.stream;
+
+  /// Latest observed `supportsNativeSteer` capability from Rust `node.inventory`
+  /// for [agentId], or `null` if not yet observed.
+  bool? observedNativeSteerFor(String agentId) => _agentNativeSteer[agentId];
 
   /// Latest pending approval ID emitted by Rust for [sessionId], if any.
   String? activeApprovalIdFor(String sessionId) =>
@@ -213,21 +218,10 @@ final class AcpdEngineBridge {
   }
 
   /// Forwards a raw [HubEnvelope] (e.g., from `RelayHostHandler`) directly into
-  /// Rust `AcpdEngine`, normalizing legacy wire values such as `queue` -> `enqueue`.
+  /// Rust `AcpdEngine`.
   bool forwardHubEnvelope(HubEnvelope envelope) {
     if (!isAvailable) return false;
-    final raw = envelope.toJson();
-    if (envelope.type == HubMessageType.promptSend) {
-      final rawPayload = raw['payload'];
-      if (rawPayload is Map<String, Object?> &&
-          rawPayload['dispatchMode'] == 'queue') {
-        raw['payload'] = <String, Object?>{
-          ...rawPayload,
-          'dispatchMode': 'enqueue',
-        };
-      }
-    }
-    return _sendRawEnvelope(raw);
+    return _sendRawEnvelope(envelope.toJson());
   }
 
   /// Sends a correlated Hub Protocol v1 request to Rust `AcpdEngine` and awaits
@@ -354,6 +348,32 @@ final class AcpdEngineBridge {
       'systemPrompt': ?systemPrompt,
       if (envOverrides.isNotEmpty) 'envOverrides': envOverrides,
       'bypassPermissions': snapshot.bypassPermissions,
+      if (snapshot.queuedPrompts.isNotEmpty)
+        'queuedPrompts': snapshot.queuedPrompts
+            .map(
+              (q) => <String, Object?>{
+                'id': q.id,
+                'text': q.text,
+                if (q.attachments.isNotEmpty)
+                  'attachments': q.attachments
+                      .map((a) => PromptAttachmentSummary.fromAttachment(a).toJson())
+                      .toList(growable: false),
+                'workflowModeName': ?q.workflowModeName,
+                'sourceSessionId': ?q.sourceSessionId,
+                'sourceSessionTitle': ?q.sourceSessionTitle,
+                if (q.delegationChain.isNotEmpty)
+                  'delegationChain': q.delegationChain,
+                if (q.configOverrides.isNotEmpty)
+                  'configOverrides': q.configOverrides,
+                if (q.restoreConfigAfterTurn.isNotEmpty)
+                  'restoreConfigAfterTurn': q.restoreConfigAfterTurn,
+                'createdAt': q.createdAt.toUtc().toIso8601String(),
+              },
+            )
+            .toList(growable: false),
+      if (snapshot.isQueuePaused) 'isQueuePaused': true,
+      if (snapshot.queuePauseReason != PromptQueuePauseReason.none)
+        'queuePauseReason': snapshot.queuePauseReason.name,
       if (snapshot.parentSessionId != null)
         'parentSessionId': snapshot.parentSessionId,
       'participatingAgentIds': snapshot.effectiveParticipatingAgentIds,
@@ -385,6 +405,9 @@ final class AcpdEngineBridge {
     Object? systemPrompt,
     Map<String, String>? envOverrides,
     bool? bypassPermissions,
+    Map<String, String>? configOverrides,
+    Map<String, String>? restoreConfigAfterTurn,
+    bool forceInterrupt = false,
   }) => sendRpc('prompt.send', <String, Object?>{
     'sessionId': sessionId,
     'prompt': prompt,
@@ -406,6 +429,11 @@ final class AcpdEngineBridge {
     'systemPrompt': ?systemPrompt,
     'envOverrides': ?envOverrides,
     'bypassPermissions': ?bypassPermissions,
+    if (configOverrides != null && configOverrides.isNotEmpty)
+      'configOverrides': configOverrides,
+    if (restoreConfigAfterTurn != null && restoreConfigAfterTurn.isNotEmpty)
+      'restoreConfigAfterTurn': restoreConfigAfterTurn,
+    if (forceInterrupt) 'forceInterrupt': true,
   });
 
   void cancelTurn(String sessionId) {
@@ -421,8 +449,6 @@ final class AcpdEngineBridge {
     String? text,
     List<ContentBlock>? blocks,
     String? workflowModeName,
-    int? oldIndex,
-    int? newIndex,
     String? pauseReason,
   }) => sendRpc('prompt.queue.control', <String, Object?>{
     'sessionId': sessionId,
@@ -432,8 +458,6 @@ final class AcpdEngineBridge {
     if (blocks != null)
       'blocks': blocks.map((b) => b.toJson()).toList(growable: false),
     'workflowModeName': ?workflowModeName,
-    'oldIndex': ?oldIndex,
-    'newIndex': ?newIndex,
     'pauseReason': ?pauseReason,
   });
 
@@ -706,6 +730,20 @@ final class AcpdEngineBridge {
     final payload = rawPayload is Map
         ? rawPayload.map((k, v) => MapEntry(k.toString(), v))
         : const <String, Object?>{};
+
+    if (type == 'node.inventory') {
+      final rawAgents = payload['agents'];
+      if (rawAgents is List) {
+        for (final rawAgent in rawAgents) {
+          if (rawAgent is! Map) continue;
+          final aid = rawAgent['id'] as String?;
+          final nativeSteer = rawAgent['supportsNativeSteer'];
+          if (aid != null && aid.isNotEmpty && nativeSteer is bool) {
+            _agentNativeSteer[aid] = nativeSteer;
+          }
+        }
+      }
+    }
 
     // Track active approval IDs and payloads per session for local UI replies
     // and Hub reconnect re-announcement.

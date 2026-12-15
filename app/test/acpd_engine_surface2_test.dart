@@ -349,7 +349,7 @@ void main() {
     );
 
     test(
-      'Rust Surface 2 prompt queue controls (enqueue while blocked, update, reorder, pause, resume, auto-drain)',
+      'Rust Surface 2 strict-FIFO prompt queue controls (enqueue while blocked, update, pause, resume, auto-drain)',
       () async {
         if (nativeBindings == null) {
           markTestSkipped('acpd_ffi shared library not found on this machine');
@@ -428,15 +428,14 @@ void main() {
         expect(session.state.queuedPrompts.length, 2);
         final firstQueuedId = session.state.queuedPrompts.first.id;
 
-        // Update first item text, reorder [0 -> 1], pause queue.
+        // Update first item text and pause queue (strict FIFO order preserved).
         session.updateQueuedPrompt(firstQueuedId, text: 'Queued alpha edited');
-        session.reorderQueuedPrompt(0, 1);
         session.pauseQueue();
         await Future<void>.delayed(const Duration(milliseconds: 80));
 
         expect(session.state.isQueuePaused, isTrue);
-        expect(session.state.queuedPrompts.first.text, 'Queued beta');
-        expect(session.state.queuedPrompts.last.text, 'Queued alpha edited');
+        expect(session.state.queuedPrompts.first.text, 'Queued alpha edited');
+        expect(session.state.queuedPrompts.last.text, 'Queued beta');
 
         // Switch to bypass-permissions (which auto-approves Turn 1 + all future turns).
         await session.selectMode(SessionSnapshot.bypassPermissionsModeId);
@@ -446,7 +445,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 80));
         expect(session.state.queuedPrompts.length, 2);
 
-        // Resume queue -> Rust drains 'Queued beta' then 'Queued alpha edited' in FIFO order!
+        // Resume queue -> Rust drains 'Queued alpha edited' then 'Queued beta' in strict FIFO order!
         await session.resumeQueue();
         final drainDeadline = DateTime.now().add(const Duration(seconds: 15));
         while (DateTime.now().isBefore(drainDeadline)) {
@@ -454,7 +453,7 @@ void main() {
               .whereType<AssistantMessageEntry>()
               .map((e) => e.text)
               .toList();
-          if (texts.any((t) => t.contains('Queued alpha edited')) &&
+          if (texts.any((t) => t.contains('Queued beta')) &&
               session.state.queuedPrompts.isEmpty &&
               session.state.status == SessionStatus.idle) {
             break;
@@ -467,12 +466,12 @@ void main() {
             .whereType<AssistantMessageEntry>()
             .map((e) => e.text)
             .toList();
-        final betaIdx = replies.indexWhere((t) => t.contains('Queued beta'));
         final alphaIdx = replies.indexWhere(
           (t) => t.contains('Queued alpha edited'),
         );
-        expect(betaIdx, greaterThanOrEqualTo(0));
-        expect(alphaIdx, greaterThan(betaIdx));
+        final betaIdx = replies.indexWhere((t) => t.contains('Queued beta'));
+        expect(alphaIdx, greaterThanOrEqualTo(0));
+        expect(betaIdx, greaterThan(alphaIdx));
       },
       timeout: const Timeout(Duration(seconds: 45)),
     );

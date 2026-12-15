@@ -3339,24 +3339,33 @@ void main() {
               reason: 'remote queue cleared',
             );
 
-            // Promote a queued prompt to run immediately via prompt.queue.control.
+            // Update a queued prompt in place while paused, then clear cleanly.
             desktopClient.relayService.sendRemotePrompt(
               nodeId: remoteNodeId,
               sessionId: session.state.id,
-              prompt: 'Promoted step C',
+              prompt: 'Queued step C',
               dispatchMode: 'enqueue',
             );
             await _waitUntil(
               () => mirrorController.state.queuedPrompts.length == 1,
               reason: 'queued prompt C synced',
             );
-            final promotedId = mirrorController.state.queuedPrompts.first.id;
-            await mirrorController.promoteQueuedPromptToSendNow(promotedId);
+            final stepCId = mirrorController.state.queuedPrompts.first.id;
+            mirrorController.updateQueuedPrompt(
+              stepCId,
+              text: 'Queued step C edited',
+            );
             await _waitUntil(
               () =>
-                  mirrorController.state.queuedPrompts.isEmpty &&
-                  desktopHost.receivedPrompts.contains('Promoted step C'),
-              reason: 'remote queued prompt promoted and executed on host',
+                  mirrorController.state.queuedPrompts.length == 1 &&
+                  mirrorController.state.queuedPrompts.first.text ==
+                      'Queued step C edited',
+              reason: 'remote queued prompt updated in place',
+            );
+            mirrorController.clearQueuedPrompts();
+            await _waitUntil(
+              () => mirrorController.state.queuedPrompts.isEmpty,
+              reason: 'remote queue cleared after update',
             );
           } finally {
             await desktopClient.dispose();

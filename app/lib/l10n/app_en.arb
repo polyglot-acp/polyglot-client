@@ -1945,10 +1945,7 @@
       }
     }
   },
-  "promptQueueMoveUpTooltip": "Move up in queue",
-  "promptQueueMoveDownTooltip": "Move down in queue",
   "promptQueueEditTooltip": "Edit in composer",
-  "promptQueueSendNowTooltip": "Send now (interrupt & send)",
   "promptQueueRemoveTooltip": "Remove from queue",
   "promptQueueReasonCancelled": "Turn cancelled",
   "promptQueueReasonError": "Turn failed",

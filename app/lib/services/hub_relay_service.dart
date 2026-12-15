@@ -7,6 +7,7 @@ import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
 
 import '../agents/agent_registry.dart';
+import '../agents/composer_attachment.dart';
 import '../infra/diagnostics_bundle.dart';
 import '../infra/file_preview_loader.dart';
 import '../infra/hub_protocol.dart';
@@ -499,11 +500,15 @@ final class HubRelayService extends ChangeNotifier {
     required String sessionId,
     required String prompt,
     String dispatchMode = 'normal',
+    List<ComposerAttachment> attachments = const <ComposerAttachment>[],
+    Map<String, String>? configOverrides,
+    Map<String, String>? restoreConfigAfterTurn,
+    bool forceInterrupt = false,
     String? clientMessageId,
   }) {
     final conn = _requireConnection();
     final trimmed = prompt.trim();
-    if (trimmed.isEmpty) return;
+    if (trimmed.isEmpty && attachments.isEmpty && !forceInterrupt) return;
     final pending = _promptIdempotency.register(
       nodeId: nodeId,
       sessionId: sessionId,
@@ -519,9 +524,19 @@ final class HubRelayService extends ChangeNotifier {
           'nodeId': nodeId,
           'sessionId': sessionId,
           'prompt': trimmed,
+          if (attachments.isNotEmpty)
+            'attachments': attachments
+                .map((a) => a.toJson())
+                .toList(growable: false),
           'dispatchMode': dispatchMode,
           'clientMessageId': pending.clientMessageId,
           'senderDeviceName': localDeviceName,
+          if (configOverrides != null && configOverrides.isNotEmpty)
+            'configOverrides': configOverrides,
+          if (restoreConfigAfterTurn != null &&
+              restoreConfigAfterTurn.isNotEmpty)
+            'restoreConfigAfterTurn': restoreConfigAfterTurn,
+          if (forceInterrupt) 'forceInterrupt': true,
         },
       ),
     );
@@ -539,7 +554,7 @@ final class HubRelayService extends ChangeNotifier {
   }
 
   /// Sends a `prompt.queue.control` RPC (`pause`, `resume`, `clear`, `remove`,
-  /// `update`, `reorder`, `promote`) for a remote session on [nodeId].
+  /// `update`) for a remote session on [nodeId].
   Future<void> controlRemoteQueue({
     required String nodeId,
     required String sessionId,
@@ -547,8 +562,6 @@ final class HubRelayService extends ChangeNotifier {
     String? itemId,
     String? text,
     String? workflowModeName,
-    int? oldIndex,
-    int? newIndex,
     String? pauseReason,
   }) async {
     final env = HubEnvelope(
@@ -561,8 +574,6 @@ final class HubRelayService extends ChangeNotifier {
         if (itemId != null && itemId.isNotEmpty) 'itemId': itemId,
         'text': ?text,
         'workflowModeName': ?workflowModeName,
-        'oldIndex': ?oldIndex,
-        'newIndex': ?newIndex,
         if (pauseReason != null && pauseReason.isNotEmpty)
           'pauseReason': pauseReason,
       },

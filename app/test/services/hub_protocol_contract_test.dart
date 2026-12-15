@@ -48,8 +48,8 @@ void main() {
           return;
         }
         expect(
-          pinned.readAsStringSync(),
-          equals(upstream.readAsStringSync()),
+          pinned.readAsStringSync().replaceAll('\r\n', '\n'),
+          equals(upstream.readAsStringSync().replaceAll('\r\n', '\n')),
           reason:
               'Pinned app/test/fixtures/hub_protocol_v1_golden.json drifted from polyglot-acpd/spec/fixtures/hub_protocol_v1_golden.json',
         );

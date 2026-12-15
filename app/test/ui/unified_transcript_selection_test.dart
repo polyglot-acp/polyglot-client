@@ -357,7 +357,14 @@ void main() {
         remoteDelegate: RemoteSessionDelegate(
           nodeId: 'test-node',
           remoteSessionId: 'sess-stream-sel',
-          onSendPrompt: (_, {dispatchMode = 'send'}) async {},
+          onSendPrompt: (
+            _, {
+            dispatchMode = 'normal',
+            attachments = const <ComposerAttachment>[],
+            configOverrides,
+            restoreConfigAfterTurn,
+            forceInterrupt = false,
+          }) async {},
           onCancelTurn: () {},
           onRespondToPermission: (_) {},
           onSetConfigOption: ({configId, value, modelId, thoughtLevel, modeId}) async =>
