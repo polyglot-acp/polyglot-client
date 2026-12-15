@@ -87,6 +87,23 @@ void main() {
         final localPath = att['path'] as String?;
         expect(localPath, isNotNull);
         expect(File(localPath!).existsSync(), isTrue);
+
+        expect(
+          HubEnvelope.fromJson(cases['node_file_transfer_init']!).type,
+          HubMessageType.nodeFileTransferInit,
+        );
+        expect(
+          HubEnvelope.fromJson(cases['node_file_transfer_chunk']!).type,
+          HubMessageType.nodeFileTransferChunk,
+        );
+        expect(
+          HubEnvelope.fromJson(cases['node_file_transfer_commit']!).type,
+          HubMessageType.nodeFileTransferCommit,
+        );
+        expect(
+          HubEnvelope.fromJson(cases['node_file_transfer_abort']!).type,
+          HubMessageType.nodeFileTransferAbort,
+        );
       },
     );
 

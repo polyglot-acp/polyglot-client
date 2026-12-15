@@ -1360,6 +1360,11 @@ final class HubRelayService extends ChangeNotifier {
         unawaited(_hostHandler.handleNodeFileRead(env));
       case HubMessageType.nodeFileWrite:
         unawaited(_hostHandler.handleNodeFileWrite(env));
+      case HubMessageType.nodeFileTransferInit:
+      case HubMessageType.nodeFileTransferChunk:
+      case HubMessageType.nodeFileTransferCommit:
+      case HubMessageType.nodeFileTransferAbort:
+        _hostHandler.handleNodeFileTransfer(env);
       case HubMessageType.nodeMcpCall:
         unawaited(_hostHandler.handleNodeMcpCall(env));
       case HubMessageType.sessionSubscribe:

@@ -839,6 +839,26 @@ final class RelayHostHandler {
     }
   }
 
+  /// Forwards `node.file.transfer.{init,chunk,commit,abort}` directly to the
+  /// embedded Rust `acpd-core` engine so Desktop Host shares the canonical
+  /// chunked staging, SHA-256 verification, and cleanup logic with `acpd-daemon`.
+  void handleNodeFileTransfer(HubEnvelope env) {
+    final corr = env.correlationId ?? env.id;
+    if (!_hasEngine) {
+      _sendError(
+        corr,
+        'engine_unavailable',
+        'Embedded Rust ACP engine is unavailable on this host.',
+      );
+      return;
+    }
+    try {
+      _forwardRemoteToRust(env);
+    } catch (err) {
+      _sendError(corr, 'file_transfer_failed', err.toString());
+    }
+  }
+
   static const Set<String> _kInventoryMutatingMcpTools = <String>{
     'polyglot_add_project',
     'polyglot_add_folder',
