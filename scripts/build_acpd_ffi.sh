@@ -39,4 +39,7 @@ esac
 
 mkdir -p "${DST_DIR}"
 cp -f "${SRC}" "${DST_DIR}/"
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  install_name_tool -id "@rpath/libacpd_ffi.dylib" "${DST_DIR}/libacpd_ffi.dylib"
+fi
 echo "Staged ${DST_DIR}/$(basename "${SRC}")"
