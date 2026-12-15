@@ -1169,7 +1169,14 @@ final class RelayHostHandler {
     final corr = env.correlationId ?? env.id;
     final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
     final prompt = (env.payload['prompt'] as String?) ?? '';
-    if (sessionId.isEmpty || prompt.trim().isEmpty) return;
+    final rawAttachments = env.payload['attachments'];
+    final hasAttachments = rawAttachments is List && rawAttachments.isNotEmpty;
+    final workflowMode =
+        (env.payload['workflowModeName'] as String?)?.trim() ?? '';
+    if (sessionId.isEmpty ||
+        (prompt.trim().isEmpty && !hasAttachments && workflowMode.isEmpty)) {
+      return;
+    }
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) {
       _sendError(corr, 'session_not_found', 'Session "$sessionId" not found.');

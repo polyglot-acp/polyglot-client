@@ -456,5 +456,51 @@ void main() {
         );
       },
     );
+
+    test(
+      'handlePromptSend accepts empty prompt text when image attachments are present',
+      () async {
+        sent.clear();
+        // Without a backing Rust engine in this unit harness, passing the empty-prompt
+        // guard reaches the session/engine validation and emits an error envelope
+        // instead of silently returning early.
+        await handler.handlePromptSend(
+          HubEnvelope(
+            id: 'prompt-img-only',
+            type: HubMessageType.promptSend,
+            payload: <String, Object?>{
+              'sessionId': 'sess-nonexistent',
+              'prompt': '',
+              'attachments': <Map<String, Object?>>[
+                <String, Object?>{
+                  'id': 'att_img_1',
+                  'kind': 'image',
+                  'displayName': 'image.png',
+                  'mimeType': 'image/png',
+                  'bytesBase64': 'iVBORw0KGgo=',
+                },
+              ],
+            },
+          ),
+        );
+        expect(sent, hasLength(1));
+        expect(sent.single.type, HubMessageType.error);
+        expect(sent.single.payload['code'], 'session_not_found');
+
+        // Truly empty prompt without attachments or workflowModeName is still ignored.
+        sent.clear();
+        await handler.handlePromptSend(
+          HubEnvelope(
+            id: 'prompt-empty',
+            type: HubMessageType.promptSend,
+            payload: <String, Object?>{
+              'sessionId': 'sess-nonexistent',
+              'prompt': '   ',
+            },
+          ),
+        );
+        expect(sent, isEmpty);
+      },
+    );
   });
 }

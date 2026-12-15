@@ -176,7 +176,10 @@ final class AcpdEngineBridge {
         env.putIfAbsent(entry.key, () => entry.value);
       }
     }
-    final effectiveEnv = DesktopShellEnvironment.applyProxyOverride(env);
+    final effectiveEnv = DesktopShellEnvironment.applyProxyOverride(
+      env,
+      stripSocksProxy: profile.providerKind == AgentProviderKind.codex,
+    );
     return <String, Object?>{
       'id': profile.id,
       'name': profile.name,

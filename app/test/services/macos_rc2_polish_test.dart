@@ -715,6 +715,41 @@ env_key = "CUSTOM_GATEWAY_API_KEY"
       expect(env['NO_PROXY'], 'intranet.local,localhost,127.0.0.1,::1');
     });
 
+    test('DesktopShellEnvironment.applyProxyOverride normalizes *.domain NO_PROXY wildcards and strips SOCKS for unsupported providers', () {
+      final normalized = DesktopShellEnvironment.applyProxyOverride(
+        const <String, String>{
+          'PATH': '/usr/bin',
+          'NO_PROXY': '*.gateway.example,*.internal.example',
+        },
+        proxyOverrideUrl: 'http://127.0.0.1:7890',
+      );
+      expect(normalized['HTTPS_PROXY'], 'http://127.0.0.1:7890');
+      expect(
+        normalized['NO_PROXY'],
+        '*.gateway.example,.gateway.example,*.internal.example,.internal.example,localhost,127.0.0.1,::1',
+      );
+
+      final codexSocks = DesktopShellEnvironment.applyProxyOverride(
+        const <String, String>{
+          'PATH': '/usr/bin',
+          'HTTPS_PROXY': 'socks5h://127.0.0.1:17890',
+          'ALL_PROXY': 'socks5h://127.0.0.1:17890',
+        },
+        proxyOverrideUrl: 'socks5h://127.0.0.1:17890',
+        stripSocksProxy: true,
+      );
+      expect(codexSocks.containsKey('HTTPS_PROXY'), isFalse);
+      expect(codexSocks.containsKey('HTTP_PROXY'), isFalse);
+      expect(codexSocks.containsKey('ALL_PROXY'), isFalse);
+
+      final codexHttp = DesktopShellEnvironment.applyProxyOverride(
+        const <String, String>{'PATH': '/usr/bin'},
+        proxyOverrideUrl: 'http://127.0.0.1:7890',
+        stripSocksProxy: true,
+      );
+      expect(codexHttp['HTTPS_PROXY'], 'http://127.0.0.1:7890');
+    });
+
     test('ManagedCdpBrowserEngine builds Chromium proxy args & opt-out env cleanly', () {
       final enabledArgs = ManagedCdpBrowserEngine.buildProxyArgs(
         const BrowserProxyConfig(

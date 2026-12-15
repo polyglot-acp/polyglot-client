@@ -152,17 +152,81 @@ abstract final class DesktopShellEnvironment {
     return null;
   }
 
+  static bool isSocksProxyUrl(String? url) {
+    final trimmed = url?.trim().toLowerCase() ?? '';
+    return trimmed.startsWith('socks://') ||
+        trimmed.startsWith('socks4://') ||
+        trimmed.startsWith('socks4a://') ||
+        trimmed.startsWith('socks5://') ||
+        trimmed.startsWith('socks5h://');
+  }
+
+  /// Normalizes a comma-separated `NO_PROXY` value by appending dot-prefixed
+  /// equivalents (`.example.com`) for wildcard entries (`*.example.com`) so
+  /// standard parsers (`curl`, Rust `reqwest`, Go `net/http`) match subdomains,
+  /// while ensuring loopback hosts remain bypassed.
+  static String normalizeNoProxy(String raw, {bool includeLoopback = true}) {
+    final seen = <String>{};
+    final merged = <String>[];
+    void addEntry(String entry) {
+      final trimmed = entry.trim();
+      if (trimmed.isEmpty || !seen.add(trimmed.toLowerCase())) return;
+      merged.add(trimmed);
+    }
+
+    for (final item in raw.split(',')) {
+      final trimmed = item.trim();
+      if (trimmed.isEmpty) continue;
+      addEntry(trimmed);
+      if (trimmed.startsWith('*.') && trimmed.length > 2) {
+        addEntry(trimmed.substring(1));
+      }
+    }
+    if (includeLoopback) {
+      addEntry('localhost');
+      addEntry('127.0.0.1');
+      addEntry('::1');
+    }
+    return merged.join(',');
+  }
+
+  static Map<String, String> _stripProxyVars(
+    Map<String, String> env, {
+    bool onlySocks = false,
+  }) {
+    final cleaned = <String, String>{};
+    for (final MapEntry(:key, :value) in env.entries) {
+      final upper = key.toUpperCase();
+      final isProxyVar =
+          upper == 'HTTP_PROXY' ||
+          upper == 'HTTPS_PROXY' ||
+          upper == 'ALL_PROXY';
+      if (isProxyVar && (!onlySocks || isSocksProxyUrl(value))) {
+        continue;
+      }
+      cleaned[key] = value;
+    }
+    return Map<String, String>.unmodifiable(cleaned);
+  }
+
   /// Applies the configured proxy mode (or explicit [mode] /
   /// [proxyOverrideUrl]) to [baseEnv]:
   /// - [AppProxyMode.custom]: populates uppercase & lowercase proxy vars and
   ///   preserves loopback bypasses.
   /// - [AppProxyMode.direct]: strips inherited `HTTP_PROXY` / `HTTPS_PROXY` /
   ///   `ALL_PROXY` variables so child processes connect directly.
-  /// - [AppProxyMode.inherit]: returns [baseEnv] unchanged.
+  /// - [AppProxyMode.inherit]: returns [baseEnv] unchanged (or strips SOCKS
+  ///   proxy variables when [stripSocksProxy] is set).
+  ///
+  /// When [stripSocksProxy] is `true` (used for providers whose HTTP stack
+  /// sends HTTP `CONNECT` requests to `socks5h://` endpoints, such as Codex
+  /// CLI), SOCKS proxy URLs are stripped so the agent connects directly while
+  /// HTTP/HTTPS proxies continue to apply normally.
   static Map<String, String> applyProxyOverride(
     Map<String, String> baseEnv, {
     String? proxyOverrideUrl,
     AppProxyMode? mode,
+    bool stripSocksProxy = false,
   }) {
     final explicitProxy = proxyOverrideUrl?.trim();
     final effectiveMode =
@@ -172,28 +236,25 @@ abstract final class DesktopShellEnvironment {
             : _proxyMode);
 
     if (effectiveMode == AppProxyMode.direct) {
-      final cleaned = <String, String>{};
-      for (final MapEntry(:key, :value) in baseEnv.entries) {
-        final upper = key.toUpperCase();
-        if (upper == 'HTTP_PROXY' ||
-            upper == 'HTTPS_PROXY' ||
-            upper == 'ALL_PROXY') {
-          continue;
-        }
-        cleaned[key] = value;
-      }
-      return Map<String, String>.unmodifiable(cleaned);
+      return _stripProxyVars(baseEnv);
     }
 
     if (effectiveMode != AppProxyMode.custom) {
-      return baseEnv;
+      return stripSocksProxy
+          ? _stripProxyVars(baseEnv, onlySocks: true)
+          : baseEnv;
     }
 
     final proxy = (explicitProxy != null && explicitProxy.isNotEmpty)
         ? explicitProxy
         : _proxyOverrideUrl?.trim();
     if (proxy == null || proxy.isEmpty) {
-      return baseEnv;
+      return stripSocksProxy
+          ? _stripProxyVars(baseEnv, onlySocks: true)
+          : baseEnv;
+    }
+    if (stripSocksProxy && isSocksProxyUrl(proxy)) {
+      return _stripProxyVars(baseEnv, onlySocks: true);
     }
     final next = <String, String>{...baseEnv};
     next['HTTP_PROXY'] = proxy;
@@ -204,19 +265,7 @@ abstract final class DesktopShellEnvironment {
     next['all_proxy'] = proxy;
 
     final existingNoProxy = (next['NO_PROXY'] ?? next['no_proxy'] ?? '').trim();
-    final seen = <String>{};
-    final mergedNoProxy = <String>[];
-    for (final item in <String>[
-      ...existingNoProxy.split(','),
-      'localhost',
-      '127.0.0.1',
-      '::1',
-    ]) {
-      final trimmed = item.trim();
-      if (trimmed.isEmpty || !seen.add(trimmed.toLowerCase())) continue;
-      mergedNoProxy.add(trimmed);
-    }
-    final noProxyVal = mergedNoProxy.join(',');
+    final noProxyVal = normalizeNoProxy(existingNoProxy);
     next['NO_PROXY'] = noProxyVal;
     next['no_proxy'] = noProxyVal;
     return Map<String, String>.unmodifiable(next);
