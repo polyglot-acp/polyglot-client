@@ -105,6 +105,7 @@ final class SessionCapabilities {
     this.load = false,
     this.resume = false,
     this.close = false,
+    this.delete = false,
     this.fork = false,
     this.systemPrompt = false,
     this.steer = false,
@@ -131,6 +132,7 @@ final class SessionCapabilities {
       load: json['load'] != null && json['load'] != false,
       resume: json['resume'] != null && json['resume'] != false,
       close: json['close'] != null && json['close'] != false,
+      delete: json['delete'] != null && json['delete'] != false,
       fork: json['fork'] != null && json['fork'] != false,
       systemPrompt:
           (json['systemPrompt'] != null && json['systemPrompt'] != false) ||
@@ -144,6 +146,7 @@ final class SessionCapabilities {
   final bool load;
   final bool resume;
   final bool close;
+  final bool delete;
   final bool fork;
   final bool systemPrompt;
 
@@ -160,6 +163,7 @@ final class SessionCapabilities {
     if (load) 'load': <String, Object?>{},
     if (resume) 'resume': <String, Object?>{},
     if (close) 'close': <String, Object?>{},
+    if (delete) 'delete': <String, Object?>{},
     if (fork) 'fork': <String, Object?>{},
     if (systemPrompt) 'systemPrompt': <String, Object?>{},
     if (steer)

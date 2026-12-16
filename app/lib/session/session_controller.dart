@@ -31,6 +31,45 @@ import 'slash_command_catalog.dart';
 import 'transcript_models.dart';
 import 'user_question.dart';
 
+/// Summary returned by [SessionController.resetMainline] describing the
+/// cascading tombstones applied and the newly advanced `mainlineEpoch`.
+final class MainlineResetOutcome {
+  const MainlineResetOutcome({
+    required this.anchorEntryId,
+    required this.previousEpoch,
+    required this.mainlineEpoch,
+    required this.detachedEntryIds,
+    required this.detachedBranchIds,
+  });
+
+  final String anchorEntryId;
+  final int previousEpoch;
+  final int mainlineEpoch;
+  final List<String> detachedEntryIds;
+  final List<String> detachedBranchIds;
+}
+
+final class _MainlineResetUndoRecord {
+  const _MainlineResetUndoRecord({
+    required this.previousEpoch,
+    required this.resetEpoch,
+    required this.detachedEntryIds,
+    required this.previousBranchStates,
+    required this.previousAffinities,
+    required this.previousHandles,
+    required this.previousAcpSessionId,
+  });
+
+  final int previousEpoch;
+  final int resetEpoch;
+  final Set<String> detachedEntryIds;
+  final Map<String, ({SideBranchStatus status, int? detachedAtEpoch})>
+      previousBranchStates;
+  final Map<String, ProviderSessionAffinity> previousAffinities;
+  final List<BranchHandle> previousHandles;
+  final String? previousAcpSessionId;
+}
+
 /// Callback notified whenever a session receives fresh live ACP capabilities,
 /// `configOptions`, tier metadata, or slash commands (for SQLite caching).
 typedef LiveCapabilitiesCallback = void Function({
@@ -310,6 +349,10 @@ final class SessionController extends ChangeNotifier {
   bool _promptRpcInFlight = false;
   Timer? _persistDebounceTimer;
   int _fileStatusRefreshSeq = 0;
+  _MainlineResetUndoRecord? _lastMainlineResetUndo;
+
+  /// Whether a local `resetMainline` operation can currently be undone.
+  bool get canUndoMainlineReset => _lastMainlineResetUndo != null;
 
   /// Completed `!cmd` local shell entries buffered to be injected automatically
   /// on the very next outgoing prompt (`!!cmd` entries never enter this list).
@@ -920,6 +963,42 @@ final class SessionController extends ChangeNotifier {
       case 'approval.resolved':
         final res = HubSessionMapper.applyApprovalResolved(_state);
         _applyRustApplyResult(res);
+      case 'session.branch.disposed':
+        final branchId = payload['branchId'] as String?;
+        final acpSessionId = payload['acpSessionId'] as String?;
+        final agentProfileId = payload['agentProfileId'] as String?;
+        if (branchId != null && branchId.isNotEmpty) {
+          var changed = false;
+          final updatedHandles = _state.branchHandles
+              .map((h) {
+                final matchesBranch = h.branchId == branchId;
+                final matchesAgent =
+                    agentProfileId == null ||
+                    agentProfileId.isEmpty ||
+                    h.agentProfileId == agentProfileId;
+                final matchesAcp =
+                    acpSessionId == null ||
+                    acpSessionId.isEmpty ||
+                    h.acpSessionId == acpSessionId;
+                if (matchesBranch &&
+                    matchesAgent &&
+                    matchesAcp &&
+                    h.status != BranchHandleStatus.disposed) {
+                  changed = true;
+                  return h.copyWith(status: BranchHandleStatus.disposed);
+                }
+                return h;
+              })
+              .toList(growable: false);
+          if (changed) {
+            _updateState(
+              _state.copyWith(
+                branchHandles: List<BranchHandle>.unmodifiable(updatedHandles),
+                updatedAt: _clock(),
+              ),
+            );
+          }
+        }
     }
   }
 
@@ -2146,7 +2225,12 @@ final class SessionController extends ChangeNotifier {
       envOverrides: runtime.envOverrides,
     );
     if (_disposed) return;
-    final targetAffinity = _state.providerSessions[targetProfile.id];
+    final rawAffinity = _state.providerSessions[targetProfile.id];
+    final targetAffinity =
+        (rawAffinity != null &&
+            rawAffinity.isValidForEpoch(_state.mainlineEpoch))
+        ? rawAffinity
+        : null;
     final nextParticipants = _state.participatingAgentIds.contains(
       targetProfile.id,
     )
@@ -2167,6 +2251,239 @@ final class SessionController extends ChangeNotifier {
         activeTierLabel: cachedCapabilities?.tierLabel,
       ),
     );
+  }
+
+  /// Resets the session's linear mainline to [anchorEntryId] (ADR 0007).
+  ///
+  /// Every mainline entry strictly after [anchorEntryId] plus every derived
+  /// [SideBranch] rooted after [anchorEntryId] (along with its entries) is
+  /// soft-tombstoned with `detached = true` and `detachedAtEpoch = nextEpoch`.
+  /// `mainlineEpoch` increments, all prior-epoch provider affinities and
+  /// handles are invalidated so stale upstream provider sessions can never be
+  /// resumed, and an undo snapshot is recorded so [undoLastMainlineReset] can
+  /// cleanly restore the previous state.
+  Future<MainlineResetOutcome?> resetMainline(
+    String anchorEntryId, {
+    String? reason,
+  }) async {
+    if (_disposed || _remoteDelegate != null) return null;
+    ensureEntriesLoaded();
+    final anchorIdx = _state.entries.indexWhere(
+      (e) => e.id == anchorEntryId && e.branchId == null && !e.detached,
+    );
+    if (anchorIdx < 0) return null;
+
+    final previousEpoch = _state.mainlineEpoch;
+    final nextEpoch = previousEpoch + 1;
+
+    final detachedMainlineIds = <String>{};
+    for (var i = anchorIdx + 1; i < _state.entries.length; i++) {
+      final entry = _state.entries[i];
+      if (entry.branchId == null && !entry.detached) {
+        detachedMainlineIds.add(entry.id);
+      }
+    }
+
+    final previousBranchStates =
+        <String, ({SideBranchStatus status, int? detachedAtEpoch})>{};
+    final detachedBranchIds = <String>{};
+    final updatedBranches = <SideBranch>[];
+    for (final branch in _state.sideBranches) {
+      if (branch.status != SideBranchStatus.detached &&
+          detachedMainlineIds.contains(branch.anchorEntryId)) {
+        previousBranchStates[branch.branchId] = (
+          status: branch.status,
+          detachedAtEpoch: branch.detachedAtEpoch,
+        );
+        detachedBranchIds.add(branch.branchId);
+        updatedBranches.add(
+          branch.copyWith(
+            status: SideBranchStatus.detached,
+            detachedAtEpoch: nextEpoch,
+          ),
+        );
+      } else {
+        updatedBranches.add(branch);
+      }
+    }
+
+    final detachedEntryIds = <String>[];
+    final updatedEntries = <TranscriptEntry>[];
+    for (final entry in _state.entries) {
+      final shouldDetach =
+          !entry.detached &&
+          (detachedMainlineIds.contains(entry.id) ||
+              (entry.branchId != null &&
+                  detachedBranchIds.contains(entry.branchId)));
+      if (shouldDetach) {
+        detachedEntryIds.add(entry.id);
+        updatedEntries.add(entry.withDetached(true, atEpoch: nextEpoch));
+      } else {
+        updatedEntries.add(entry);
+      }
+    }
+
+    final invalidatedAffinities = <String, ProviderSessionAffinity>{
+      for (final kv in _state.providerSessions.entries)
+        kv.key: kv.value.mainlineEpoch <= previousEpoch
+            ? kv.value.copyWith(invalidated: true)
+            : kv.value,
+    };
+    final invalidatedHandles = _state.branchHandles
+        .map(
+          (h) => (h.mainlineEpoch <= previousEpoch &&
+                  h.status == BranchHandleStatus.active)
+              ? h.copyWith(status: BranchHandleStatus.invalidated)
+              : h,
+        )
+        .toList(growable: false);
+
+    _lastMainlineResetUndo = _MainlineResetUndoRecord(
+      previousEpoch: previousEpoch,
+      resetEpoch: nextEpoch,
+      detachedEntryIds: detachedEntryIds.toSet(),
+      previousBranchStates: previousBranchStates,
+      previousAffinities: Map<String, ProviderSessionAffinity>.of(
+        _state.providerSessions,
+      ),
+      previousHandles: List<BranchHandle>.of(_state.branchHandles),
+      previousAcpSessionId: _state.acpSessionId,
+    );
+
+    _updateState(
+      _state.copyWith(
+        entries: List<TranscriptEntry>.unmodifiable(updatedEntries),
+        mainlineEpoch: nextEpoch,
+        sideBranches: List<SideBranch>.unmodifiable(updatedBranches),
+        branchHandles: List<BranchHandle>.unmodifiable(invalidatedHandles),
+        providerSessions: Map<String, ProviderSessionAffinity>.unmodifiable(
+          invalidatedAffinities,
+        ),
+        clearAcpSessionId: true,
+        updatedAt: _clock(),
+      ),
+    );
+
+    if (isRustEngineBacked && _rustSessionRegistered) {
+      try {
+        await _acpdEngine!.resetMainline(
+          sessionId: _state.id,
+          anchorEntryId: anchorEntryId,
+          reason: reason,
+        );
+      } catch (error) {
+        debugPrint('SessionController(Rust).resetMainline failed: $error');
+      }
+    }
+
+    return MainlineResetOutcome(
+      anchorEntryId: anchorEntryId,
+      previousEpoch: previousEpoch,
+      mainlineEpoch: nextEpoch,
+      detachedEntryIds: List<String>.unmodifiable(detachedEntryIds),
+      detachedBranchIds: List<String>.unmodifiable(detachedBranchIds),
+    );
+  }
+
+  /// Reverts the most recent [resetMainline] tombstone cascade (ADR 0007).
+  Future<bool> undoLastMainlineReset() async {
+    if (_disposed || _remoteDelegate != null) return false;
+    final undo = _lastMainlineResetUndo;
+    if (undo == null || _state.mainlineEpoch != undo.resetEpoch) return false;
+
+    final restoredEntries = _state.entries
+        .map(
+          (e) => (undo.detachedEntryIds.contains(e.id) && e.detached)
+              ? e.withDetached(false)
+              : e,
+        )
+        .toList(growable: false);
+    final restoredBranches = _state.sideBranches
+        .map((b) {
+          final prev = undo.previousBranchStates[b.branchId];
+          if (prev == null) return b;
+          return b.copyWith(
+            status: prev.status,
+            detachedAtEpoch: prev.detachedAtEpoch,
+            clearDetachedAtEpoch: prev.detachedAtEpoch == null,
+          );
+        })
+        .toList(growable: false);
+
+    _lastMainlineResetUndo = null;
+    _updateState(
+      _state.copyWith(
+        entries: List<TranscriptEntry>.unmodifiable(restoredEntries),
+        mainlineEpoch: undo.previousEpoch,
+        sideBranches: List<SideBranch>.unmodifiable(restoredBranches),
+        branchHandles: List<BranchHandle>.unmodifiable(undo.previousHandles),
+        providerSessions: Map<String, ProviderSessionAffinity>.unmodifiable(
+          undo.previousAffinities,
+        ),
+        acpSessionId: undo.previousAcpSessionId,
+        clearAcpSessionId: undo.previousAcpSessionId == null,
+        updatedAt: _clock(),
+      ),
+    );
+
+    if (isRustEngineBacked && _rustSessionRegistered) {
+      try {
+        await _acpdEngine!.undoMainlineReset(sessionId: _state.id);
+      } catch (error) {
+        debugPrint(
+          'SessionController(Rust).undoLastMainlineReset failed: $error',
+        );
+      }
+    }
+
+    return true;
+  }
+
+  /// Triggers terminal upstream disposal (`session/close` + capability-gated
+  /// `session/delete`) for a side branch via `acpd-core` and marks matching
+  /// [BranchHandle] records as [BranchHandleStatus.disposed] (ADR 0007).
+  Future<void> disposeBranch({
+    required String branchId,
+    String? agentProfileId,
+    required BranchDisposalReason reason,
+  }) async {
+    if (_disposed || _remoteDelegate != null) return;
+    if (isRustEngineBacked && _rustSessionRegistered) {
+      try {
+        await _acpdEngine!.disposeBranch(
+          sessionId: _state.id,
+          branchId: branchId,
+          agentProfileId: agentProfileId,
+          reason: reason,
+        );
+      } catch (error) {
+        debugPrint(
+          'SessionController(Rust).disposeBranch($branchId) failed: $error',
+        );
+      }
+    }
+
+    var changed = false;
+    final updatedHandles = _state.branchHandles
+        .map((h) {
+          final matches =
+              h.branchId == branchId &&
+              (agentProfileId == null || h.agentProfileId == agentProfileId);
+          if (matches && h.status != BranchHandleStatus.disposed) {
+            changed = true;
+            return h.copyWith(status: BranchHandleStatus.disposed);
+          }
+          return h;
+        })
+        .toList(growable: false);
+    if (changed) {
+      _updateState(
+        _state.copyWith(
+          branchHandles: List<BranchHandle>.unmodifiable(updatedHandles),
+          updatedAt: _clock(),
+        ),
+      );
+    }
   }
 
   /// Cancels the currently running turn via `prompt.cancel`.

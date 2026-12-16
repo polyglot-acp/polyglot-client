@@ -30,6 +30,17 @@ void main() {
       expect(init.agentCapabilities.loadSession, isTrue);
       expect(init.agentCapabilities.promptCapabilities.image, isTrue);
       expect(init.agentCapabilities.sessionCapabilities.resume, isTrue);
+      expect(init.agentCapabilities.sessionCapabilities.close, isTrue);
+      expect(init.agentCapabilities.sessionCapabilities.fork, isTrue);
+      expect(init.agentCapabilities.sessionCapabilities.delete, isFalse);
+
+      final withDelete = SessionCapabilities.fromJson(const {
+        'close': <String, Object?>{},
+        'delete': <String, Object?>{},
+        'fork': <String, Object?>{},
+      });
+      expect(withDelete.delete, isTrue);
+      expect(withDelete.toJson(), contains('delete'));
       expect(init.authMethods.map((m) => m.id), contains('oauth-personal'));
 
       final session = SessionNewResult.fromJson(

@@ -34,6 +34,12 @@ abstract final class HubMessageType {
   static const String sessionCreate = 'session.create';
   static const String sessionConfigSet = 'session.config.set';
   static const String sessionSwitchProvider = 'session.switch_provider';
+  static const String sessionMainlineReset = 'session.mainline.reset';
+  static const String sessionMainlineResetResult =
+      'session.mainline.reset.result';
+  static const String sessionMainlineUndoReset = 'session.mainline.undo_reset';
+  static const String sessionBranchDispose = 'session.branch.dispose';
+  static const String sessionBranchDisposed = 'session.branch.disposed';
   static const String sessionShell = 'session.shell';
   static const String shellHighlight = 'shell.highlight';
   static const String shellComplete = 'shell.complete';

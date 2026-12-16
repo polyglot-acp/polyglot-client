@@ -150,6 +150,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   active_goal_json TEXT,
   queued_prompts_json TEXT,
   bypass_permissions INTEGER NOT NULL DEFAULT 0,
+  mainline_epoch INTEGER NOT NULL DEFAULT 0,
+  side_branches_json TEXT NOT NULL DEFAULT '[]',
+  branch_handles_json TEXT NOT NULL DEFAULT '[]',
   created_at_ms INTEGER NOT NULL,
   updated_at_ms INTEGER NOT NULL
 );
@@ -162,6 +165,9 @@ CREATE TABLE IF NOT EXISTS transcript_entries (
   agent_id TEXT,
   model_id TEXT,
   model_label TEXT,
+  branch_id TEXT,
+  detached INTEGER NOT NULL DEFAULT 0,
+  detached_at_epoch INTEGER,
   payload_json TEXT NOT NULL,
   timestamp_ms INTEGER NOT NULL,
   PRIMARY KEY (session_id, seq),
@@ -199,6 +205,10 @@ CREATE TABLE IF NOT EXISTS session_provider_sessions (
   agent_id TEXT NOT NULL,
   acp_session_id TEXT NOT NULL,
   synced_entry_count INTEGER NOT NULL DEFAULT 0,
+  branch_id TEXT,
+  mainline_epoch INTEGER NOT NULL DEFAULT 0,
+  synced_up_to_entry_id TEXT,
+  invalidated INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (session_id, agent_id),
   FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
@@ -219,6 +229,56 @@ CREATE TABLE IF NOT EXISTS session_provider_sessions (
       if (!cols.any((row) => row['name'] == 'bypass_permissions')) {
         _db.execute(
           'ALTER TABLE sessions ADD COLUMN bypass_permissions INTEGER NOT NULL DEFAULT 0;',
+        );
+      }
+      if (!cols.any((row) => row['name'] == 'mainline_epoch')) {
+        _db.execute(
+          'ALTER TABLE sessions ADD COLUMN mainline_epoch INTEGER NOT NULL DEFAULT 0;',
+        );
+      }
+      if (!cols.any((row) => row['name'] == 'side_branches_json')) {
+        _db.execute(
+          "ALTER TABLE sessions ADD COLUMN side_branches_json TEXT NOT NULL DEFAULT '[]';",
+        );
+      }
+      if (!cols.any((row) => row['name'] == 'branch_handles_json')) {
+        _db.execute(
+          "ALTER TABLE sessions ADD COLUMN branch_handles_json TEXT NOT NULL DEFAULT '[]';",
+        );
+      }
+      final entryCols = _db.select('PRAGMA table_info(transcript_entries);');
+      if (!entryCols.any((row) => row['name'] == 'branch_id')) {
+        _db.execute('ALTER TABLE transcript_entries ADD COLUMN branch_id TEXT;');
+      }
+      if (!entryCols.any((row) => row['name'] == 'detached')) {
+        _db.execute(
+          'ALTER TABLE transcript_entries ADD COLUMN detached INTEGER NOT NULL DEFAULT 0;',
+        );
+      }
+      if (!entryCols.any((row) => row['name'] == 'detached_at_epoch')) {
+        _db.execute(
+          'ALTER TABLE transcript_entries ADD COLUMN detached_at_epoch INTEGER;',
+        );
+      }
+      final affCols = _db.select('PRAGMA table_info(session_provider_sessions);');
+      if (!affCols.any((row) => row['name'] == 'branch_id')) {
+        _db.execute(
+          'ALTER TABLE session_provider_sessions ADD COLUMN branch_id TEXT;',
+        );
+      }
+      if (!affCols.any((row) => row['name'] == 'mainline_epoch')) {
+        _db.execute(
+          'ALTER TABLE session_provider_sessions ADD COLUMN mainline_epoch INTEGER NOT NULL DEFAULT 0;',
+        );
+      }
+      if (!affCols.any((row) => row['name'] == 'synced_up_to_entry_id')) {
+        _db.execute(
+          'ALTER TABLE session_provider_sessions ADD COLUMN synced_up_to_entry_id TEXT;',
+        );
+      }
+      if (!affCols.any((row) => row['name'] == 'invalidated')) {
+        _db.execute(
+          'ALTER TABLE session_provider_sessions ADD COLUMN invalidated INTEGER NOT NULL DEFAULT 0;',
         );
       }
     } catch (_) {
@@ -350,6 +410,13 @@ CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search_fts USING fts5(
           )
         : null;
 
+    final sideBranchesJson = jsonEncode(
+      snapshot.sideBranches.map((b) => b.toJson()).toList(growable: false),
+    );
+    final branchHandlesJson = jsonEncode(
+      snapshot.branchHandles.map((h) => h.toJson()).toList(growable: false),
+    );
+
     _db.execute('BEGIN IMMEDIATE;');
     try {
       _db.execute(
@@ -358,8 +425,9 @@ INSERT INTO sessions (
   id, workspace_path, title, active_agent_id, acp_session_id, pinned,
   parent_session_id, participating_agents_json, plan_json, config_options_json,
   commands_json, usage_json, active_tier_label, active_goal_json,
-  queued_prompts_json, bypass_permissions, created_at_ms, updated_at_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  queued_prompts_json, bypass_permissions, mainline_epoch, side_branches_json,
+  branch_handles_json, created_at_ms, updated_at_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
   workspace_path = excluded.workspace_path,
   title = excluded.title,
@@ -376,6 +444,9 @@ ON CONFLICT(id) DO UPDATE SET
   active_goal_json = excluded.active_goal_json,
   queued_prompts_json = excluded.queued_prompts_json,
   bypass_permissions = excluded.bypass_permissions,
+  mainline_epoch = excluded.mainline_epoch,
+  side_branches_json = excluded.side_branches_json,
+  branch_handles_json = excluded.branch_handles_json,
   updated_at_ms = excluded.updated_at_ms;
 ''',
         [
@@ -395,6 +466,9 @@ ON CONFLICT(id) DO UPDATE SET
           activeGoalJson,
           queuedPromptsJson,
           snapshot.bypassPermissions ? 1 : 0,
+          snapshot.mainlineEpoch,
+          sideBranchesJson,
+          branchHandlesJson,
           createdMs,
           updatedMs,
         ],
@@ -432,8 +506,9 @@ ON CONFLICT(id) DO UPDATE SET
           if (currEntries.isNotEmpty) {
             final insertEntry = _db.prepare('''
 INSERT OR REPLACE INTO transcript_entries (
-  id, session_id, seq, kind, agent_id, model_id, model_label, payload_json, timestamp_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+  id, session_id, seq, kind, agent_id, model_id, model_label,
+  branch_id, detached, detached_at_epoch, payload_json, timestamp_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 ''');
             try {
               for (var i = 0; i < currEntries.length; i++) {
@@ -447,6 +522,9 @@ INSERT OR REPLACE INTO transcript_entries (
                   serialized.agentId,
                   serialized.modelId,
                   serialized.modelLabel,
+                  entry.branchId,
+                  entry.detached ? 1 : 0,
+                  entry.detachedAtEpoch,
                   jsonEncode(serialized.payload),
                   entry.timestamp.millisecondsSinceEpoch,
                 ]);
@@ -529,8 +607,9 @@ INSERT OR REPLACE INTO transcript_entries (
           if (changedIndices.isNotEmpty) {
             final upsertEntry = _db.prepare('''
 INSERT OR REPLACE INTO transcript_entries (
-  id, session_id, seq, kind, agent_id, model_id, model_label, payload_json, timestamp_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+  id, session_id, seq, kind, agent_id, model_id, model_label,
+  branch_id, detached, detached_at_epoch, payload_json, timestamp_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 ''');
             try {
               for (final i in changedIndices) {
@@ -544,6 +623,9 @@ INSERT OR REPLACE INTO transcript_entries (
                   serialized.agentId,
                   serialized.modelId,
                   serialized.modelLabel,
+                  entry.branchId,
+                  entry.detached ? 1 : 0,
+                  entry.detachedAtEpoch,
                   jsonEncode(serialized.payload),
                   entry.timestamp.millisecondsSinceEpoch,
                 ]);
@@ -636,8 +718,9 @@ INSERT OR REPLACE INTO transcript_entries (
         if (providerMap.isNotEmpty) {
           final insertAff = _db.prepare('''
 INSERT INTO session_provider_sessions (
-  session_id, agent_id, acp_session_id, synced_entry_count
-) VALUES (?, ?, ?, ?);
+  session_id, agent_id, acp_session_id, synced_entry_count,
+  branch_id, mainline_epoch, synced_up_to_entry_id, invalidated
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 ''');
           try {
             for (final entry in providerMap.entries) {
@@ -646,6 +729,10 @@ INSERT INTO session_provider_sessions (
                 entry.key,
                 entry.value.acpSessionId,
                 entry.value.syncedEntryCount,
+                entry.value.branchId,
+                entry.value.mainlineEpoch,
+                entry.value.syncedUpToEntryId,
+                entry.value.invalidated ? 1 : 0,
               ]);
             }
           } finally {
@@ -674,6 +761,7 @@ INSERT INTO session_provider_sessions (
   }
 
   static ({String kind, String text})? _ftsRowForEntry(TranscriptEntry entry) {
+    if (entry.detached) return null;
     if (entry is UserPromptEntry) {
       final t = entry.text.trim();
       return t.isNotEmpty ? (kind: 'user', text: t) : null;
@@ -692,13 +780,22 @@ INSERT INTO session_provider_sessions (
     final keys = map.keys.toList()..sort();
     return Object.hashAll([
       for (final k in keys)
-        Object.hash(k, map[k]!.acpSessionId, map[k]!.syncedEntryCount),
+        Object.hash(
+          k,
+          map[k]!.acpSessionId,
+          map[k]!.syncedEntryCount,
+          map[k]!.branchId,
+          map[k]!.mainlineEpoch,
+          map[k]!.syncedUpToEntryId,
+          map[k]!.invalidated,
+        ),
     ]);
   }
 
   Map<String, Map<String, ProviderSessionAffinity>> _loadAllProviderSessions() {
     final affRows = _db.select(
-      'SELECT session_id, agent_id, acp_session_id, synced_entry_count '
+      'SELECT session_id, agent_id, acp_session_id, synced_entry_count, '
+      'branch_id, mainline_epoch, synced_up_to_entry_id, invalidated '
       'FROM session_provider_sessions;',
     );
     final bySession = <String, Map<String, ProviderSessionAffinity>>{};
@@ -716,6 +813,10 @@ INSERT INTO session_provider_sessions (
             ProviderSessionAffinity(
               acpSessionId: acpId,
               syncedEntryCount: ar['synced_entry_count'] as int? ?? 0,
+              branchId: ar['branch_id'] as String?,
+              mainlineEpoch: ar['mainline_epoch'] as int? ?? 0,
+              syncedUpToEntryId: ar['synced_up_to_entry_id'] as String?,
+              invalidated: (ar['invalidated'] as int? ?? 0) != 0,
             );
       }
     }
@@ -828,7 +929,8 @@ INNER JOIN (
       [sessionId],
     );
     final affRows = _db.select(
-      'SELECT agent_id, acp_session_id, synced_entry_count '
+      'SELECT agent_id, acp_session_id, synced_entry_count, '
+      'branch_id, mainline_epoch, synced_up_to_entry_id, invalidated '
       'FROM session_provider_sessions WHERE session_id = ?;',
       [sessionId],
     );
@@ -840,6 +942,10 @@ INNER JOIN (
         providerMap[aid] = ProviderSessionAffinity(
           acpSessionId: acpId,
           syncedEntryCount: ar['synced_entry_count'] as int? ?? 0,
+          branchId: ar['branch_id'] as String?,
+          mainlineEpoch: ar['mainline_epoch'] as int? ?? 0,
+          syncedUpToEntryId: ar['synced_up_to_entry_id'] as String?,
+          invalidated: (ar['invalidated'] as int? ?? 0) != 0,
         );
       }
     }
@@ -1005,6 +1111,15 @@ INNER JOIN (
       row['queued_prompts_json'] as String?,
       (m) => QueuedPromptItem.fromJson(m),
     );
+    final mainlineEpoch = row['mainline_epoch'] as int? ?? 0;
+    final sideBranches = _decodeList(
+      row['side_branches_json'] as String?,
+      (m) => SideBranch.fromJson(m),
+    );
+    final branchHandles = _decodeList(
+      row['branch_handles_json'] as String?,
+      (m) => BranchHandle.fromJson(m),
+    );
     final createdMs = row['created_at_ms'] as int? ?? 0;
     final updatedMs = row['updated_at_ms'] as int? ?? createdMs;
     final activeAgentId = row['active_agent_id'] as String;
@@ -1031,6 +1146,9 @@ INNER JOIN (
       providerSessions: Map<String, ProviderSessionAffinity>.unmodifiable(
         providerSessions,
       ),
+      mainlineEpoch: mainlineEpoch,
+      sideBranches: List<SideBranch>.unmodifiable(sideBranches),
+      branchHandles: List<BranchHandle>.unmodifiable(branchHandles),
       title: (rawTitle != null && rawTitle.trim().isNotEmpty)
           ? rawTitle
           : fallbackTitle,
@@ -1125,11 +1243,13 @@ INNER JOIN (
   List<TranscriptSearchHit> searchTranscripts(
     String rawQuery, {
     int limit = 40,
+    bool includeDetached = false,
   }) {
     if (_closed) return const [];
     final trimmed = rawQuery.trim();
     if (trimmed.isEmpty) return const [];
 
+    List<TranscriptSearchHit> primaryHits = const [];
     if (_fts5Available) {
       final ftsExpr = _buildSafeFts5Query(trimmed);
       if (ftsExpr.isEmpty) return const [];
@@ -1153,10 +1273,67 @@ LIMIT ?;
 ''',
           [ftsExpr, limit * 4],
         );
-        return _dedupeSearchHits(rows, limit: limit);
+        primaryHits = _dedupeSearchHits(rows, limit: limit);
+        if (!includeDetached) return primaryHits;
       } catch (_) {
         // Fall through to LIKE search if an exotic token fails FTS5 parsing.
       }
+    }
+
+    if (includeDetached) {
+      final likePattern =
+          '%${trimmed.replaceAll('%', r'\%').replaceAll('_', r'\_')}%';
+      final detachedRows = _db.select(
+        '''
+SELECT
+  e.session_id,
+  e.id AS entry_id,
+  e.kind AS entry_kind,
+  e.payload_json,
+  s.title,
+  s.workspace_path,
+  s.active_agent_id,
+  s.updated_at_ms
+FROM transcript_entries e
+JOIN sessions s ON s.id = e.session_id
+WHERE e.detached = 1 AND e.kind IN ('user', 'assistant')
+  AND e.payload_json LIKE ? ESCAPE '\\'
+ORDER BY s.updated_at_ms DESC
+LIMIT ?;
+''',
+        [likePattern, limit * 2],
+      );
+      if (detachedRows.isEmpty) return primaryHits;
+      final merged = <String, TranscriptSearchHit>{
+        for (final h in primaryHits) h.sessionId: h,
+      };
+      for (final row in detachedRows) {
+        final sid = row['session_id'] as String;
+        if (merged.containsKey(sid)) continue;
+        String text = '';
+        try {
+          final decoded = jsonDecode((row['payload_json'] as String?) ?? '{}');
+          if (decoded is Map<Object?, Object?>) {
+            text = (decoded['text'] as String?) ?? '';
+          }
+        } catch (_) {}
+        if (!text.toLowerCase().contains(trimmed.toLowerCase())) continue;
+        final rawTitle = (row['title'] as String?)?.trim();
+        merged[sid] = TranscriptSearchHit(
+          sessionId: sid,
+          sessionTitle: (rawTitle != null && rawTitle.isNotEmpty)
+              ? rawTitle
+              : 'Session',
+          workspacePath: (row['workspace_path'] as String?) ?? '',
+          activeAgentId: (row['active_agent_id'] as String?) ?? '',
+          entryId: row['entry_id'] as String?,
+          entryKind: (row['entry_kind'] as String?) ?? 'assistant',
+          snippet: text.length <= 160 ? text : '${text.substring(0, 160)}…',
+          updatedAtMs: (row['updated_at_ms'] as int?) ?? 0,
+        );
+        if (merged.length >= limit) break;
+      }
+      return merged.values.toList(growable: false);
     }
 
     final likePattern = '%${trimmed.replaceAll('%', r'\%').replaceAll('_', r'\_')}%';
@@ -1491,6 +1668,7 @@ ON CONFLICT(agent_id) DO UPDATE SET
           :final modelLabel,
           :final turnUsage,
           :final turnDurationMs,
+          :final summaryOfBranchId,
         ) =>
           _SerializedEntry(
             kind: 'assistant',
@@ -1502,6 +1680,7 @@ ON CONFLICT(agent_id) DO UPDATE SET
               'messageId': ?messageId,
               if (turnUsage != null) 'turnUsage': turnUsage.toJson(),
               'turnDurationMs': ?turnDurationMs,
+              'summaryOfBranchId': ?summaryOfBranchId,
             },
           ),
         ToolCallEntry(
@@ -1583,6 +1762,9 @@ ON CONFLICT(agent_id) DO UPDATE SET
     final agentId = row['agent_id'] as String?;
     final modelId = row['model_id'] as String?;
     final modelLabel = row['model_label'] as String?;
+    final branchId = row['branch_id'] as String?;
+    final detached = (row['detached'] as int? ?? 0) != 0;
+    final detachedAtEpoch = row['detached_at_epoch'] as int?;
     final rawPayload = row['payload_json'] as String? ?? '{}';
     final Map<String, Object?> payload;
     try {
@@ -1617,6 +1799,9 @@ ON CONFLICT(agent_id) DO UPDATE SET
             ? (payload['delegationDepth']! as num).toInt()
             : null,
         senderDeviceName: payload['senderDeviceName'] as String?,
+        branchId: branchId,
+        detached: detached,
+        detachedAtEpoch: detachedAtEpoch,
       ),
       'thought' => ThoughtEntry(
         id: id,
@@ -1633,6 +1818,9 @@ ON CONFLICT(agent_id) DO UPDATE SET
         agentId: agentId,
         modelId: modelId,
         modelLabel: modelLabel,
+        branchId: branchId,
+        detached: detached,
+        detachedAtEpoch: detachedAtEpoch,
       ),
       'assistant' => AssistantMessageEntry(
         id: id,
@@ -1654,6 +1842,10 @@ ON CONFLICT(agent_id) DO UPDATE SET
             : (payload['turnDurationMs'] is num
                   ? (payload['turnDurationMs']! as num).toInt()
                   : null),
+        summaryOfBranchId: payload['summaryOfBranchId'] as String?,
+        branchId: branchId,
+        detached: detached,
+        detachedAtEpoch: detachedAtEpoch,
       ),
       'tool_call' => ToolCallEntry(
         id: id,
@@ -1679,6 +1871,9 @@ ON CONFLICT(agent_id) DO UPDATE SET
         rawInput: payload['rawInput'],
         rawOutput: payload['rawOutput'],
         agentId: agentId,
+        branchId: branchId,
+        detached: detached,
+        detachedAtEpoch: detachedAtEpoch,
       ),
       'handoff' => ProviderHandoffEntry(
         id: id,
@@ -1688,6 +1883,9 @@ ON CONFLICT(agent_id) DO UPDATE SET
         toAgentName: (payload['toAgentName'] as String?) ?? 'Agent',
         toModelLabel: (payload['toModelLabel'] as String?) ?? modelLabel,
         summaryNote: payload['summaryNote'] as String?,
+        branchId: branchId,
+        detached: detached,
+        detachedAtEpoch: detachedAtEpoch,
       ),
       'local_shell' => LocalShellEntry(
         id: id,
@@ -1701,6 +1899,9 @@ ON CONFLICT(agent_id) DO UPDATE SET
         sharedWithAgent: (payload['sharedWithAgent'] as bool?) ?? true,
         contextDelivered: (payload['contextDelivered'] as bool?) ?? false,
         durationMs: (payload['durationMs'] as num?)?.toInt(),
+        branchId: branchId,
+        detached: detached,
+        detachedAtEpoch: detachedAtEpoch,
       ),
       _ => null,
     };
