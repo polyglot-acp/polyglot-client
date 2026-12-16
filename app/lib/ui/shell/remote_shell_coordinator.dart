@@ -546,13 +546,21 @@ final class RemoteShellCoordinator extends ChangeNotifier {
     final effectiveModelId = _draftModelId;
     final effectiveThought = _draftThoughtLevel;
     final effectiveMode = _draftModeId;
-    final wirePrompt = AgentAdapter.formatRemoteContextAttachments(
-      text.trim(),
-      attachments,
-      targetNodeId: targetNodeId,
-      localNodeId: relay.localNodeId,
-      localDeviceName: relay.localDeviceName,
-    );
+    final sessionAtts = attachments
+        .where((a) => a.kind == ComposerAttachmentKind.session)
+        .toList(growable: false);
+    final structuredAtts = attachments
+        .where((a) => a.kind != ComposerAttachmentKind.session)
+        .toList(growable: false);
+    final wirePrompt = sessionAtts.isEmpty
+        ? text.trim()
+        : AgentAdapter.formatRemoteContextAttachments(
+            text.trim(),
+            sessionAtts,
+            targetNodeId: targetNodeId,
+            localNodeId: relay.localNodeId,
+            localDeviceName: relay.localDeviceName,
+          );
     final created = await relay.createRemoteSession(
       nodeId: targetNodeId,
       workspacePath: remoteWs != null && remoteWs.isNotEmpty ? remoteWs : null,
@@ -569,11 +577,12 @@ final class RemoteShellCoordinator extends ChangeNotifier {
     _draftThoughtLevel = null;
     _draftModeId = null;
     selectSession(targetNodeId, created.id);
-    if (wirePrompt.isNotEmpty) {
+    if (wirePrompt.isNotEmpty || structuredAtts.isNotEmpty) {
       relay.sendRemotePrompt(
         nodeId: targetNodeId,
         sessionId: created.id,
         prompt: wirePrompt,
+        attachments: structuredAtts,
       );
     }
     return true;

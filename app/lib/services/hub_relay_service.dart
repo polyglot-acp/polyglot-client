@@ -57,10 +57,12 @@ final class HubRelayService extends ChangeNotifier {
       agentRegistry: agentRegistry,
       isConnected: () => isConnected,
       findKnownSessionHeader: _findKnownSessionHeader,
+      findKnownRemoteAgent: _findKnownRemoteAgent,
       onSendPrompt: sendRemotePrompt,
       onCancelTurn: cancelRemoteTurn,
       onDecideApproval: decideRemoteApproval,
       onSetSessionConfig: setRemoteSessionConfig,
+      onSwitchProvider: switchRemoteSessionProvider,
       onControlQueue: controlRemoteQueue,
       onRunShellCommand: runRemoteShellCommand,
       onResubscribe: subscribeRemoteSession,
@@ -1759,6 +1761,16 @@ final class HubRelayService extends ChangeNotifier {
       if (node.nodeId != nodeId) continue;
       for (final session in node.sessions) {
         if (session.id == sessionId) return session;
+      }
+    }
+    return null;
+  }
+
+  HubRemoteAgent? _findKnownRemoteAgent(String nodeId, String agentId) {
+    for (final node in _nodes) {
+      if (node.nodeId != nodeId) continue;
+      for (final agent in node.agents) {
+        if (agent.id == agentId) return agent;
       }
     }
     return null;

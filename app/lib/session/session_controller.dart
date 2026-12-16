@@ -53,6 +53,7 @@ final class RemoteSessionDelegate {
     required this.onRespondToPermission,
     this.onRespondToQuestion,
     required this.onSetConfigOption,
+    this.onSwitchProvider,
     this.onControlQueue,
     this.onRunShellCommand,
     this.onReconnect,
@@ -81,6 +82,13 @@ final class RemoteSessionDelegate {
     String? modeId,
   })
   onSetConfigOption;
+  final Future<void> Function({
+    required String targetAgentId,
+    String? targetModelId,
+    String? targetThoughtLevel,
+    String? targetModeId,
+  })?
+  onSwitchProvider;
   final Future<void> Function({
     required String action,
     String? itemId,
@@ -933,6 +941,37 @@ final class SessionController extends ChangeNotifier {
     );
   }
 
+  /// Splits attachments for a remote Hub prompt so cross-node session
+  /// references get client-side `nodeId` rewriting while structured attachments
+  /// (`quote`, `image`, `file`, `folder`) are forwarded once for host-side
+  /// expansion without duplicating `<polyglot_quote>` blocks into `prompt`.
+  ({String prompt, List<ComposerAttachment> attachments})
+  _prepareRemotePromptPayload(
+    String trimmed,
+    List<ComposerAttachment> attachments,
+    RemoteSessionDelegate remote,
+  ) {
+    if (attachments.isEmpty) {
+      return (prompt: trimmed, attachments: const <ComposerAttachment>[]);
+    }
+    final sessionAtts = attachments
+        .where((a) => a.kind == ComposerAttachmentKind.session)
+        .toList(growable: false);
+    final structuredAtts = attachments
+        .where((a) => a.kind != ComposerAttachmentKind.session)
+        .toList(growable: false);
+    final wirePrompt = sessionAtts.isEmpty
+        ? trimmed
+        : AgentAdapter.formatRemoteContextAttachments(
+            trimmed,
+            sessionAtts,
+            targetNodeId: remote.nodeId,
+            localNodeId: remote.getLocalNodeId?.call(),
+            localDeviceName: remote.getLocalDeviceName?.call(),
+          );
+    return (prompt: wirePrompt, attachments: structuredAtts);
+  }
+
   /// Sends a user prompt (plus optional image/`@` file/folder attachments) via
   /// embedded Rust `AcpdEngine` (or [RemoteSessionDelegate] when mirrored).
   Future<void> sendPrompt(
@@ -952,18 +991,18 @@ final class SessionController extends ChangeNotifier {
 
     final remote = _remoteDelegate;
     if (remote != null) {
-      final wirePrompt = AgentAdapter.formatRemoteContextAttachments(
+      final prepared = _prepareRemotePromptPayload(
         trimmed,
         attachments,
-        targetNodeId: remote.nodeId,
-        localNodeId: remote.getLocalNodeId?.call(),
-        localDeviceName: remote.getLocalDeviceName?.call(),
+        remote,
       );
-      if (wirePrompt.trim().isEmpty && attachments.isEmpty) return;
+      if (prepared.prompt.trim().isEmpty && prepared.attachments.isEmpty) {
+        return;
+      }
       await remote.onSendPrompt(
-        wirePrompt,
+        prepared.prompt,
         dispatchMode: isSteered ? 'steer' : 'normal',
-        attachments: attachments,
+        attachments: prepared.attachments,
       );
       return;
     }
@@ -1352,19 +1391,18 @@ final class SessionController extends ChangeNotifier {
 
     final remote = _remoteDelegate;
     if (remote != null) {
-      final wirePrompt = AgentAdapter.formatRemoteContextAttachments(
+      final prepared = _prepareRemotePromptPayload(
         trimmed,
         attachments,
-        targetNodeId: remote.nodeId,
-        localNodeId: remote.getLocalNodeId?.call(),
-        localDeviceName: remote.getLocalDeviceName?.call(),
+        remote,
       );
-      if (wirePrompt.trim().isNotEmpty || attachments.isNotEmpty) {
+      if (prepared.prompt.trim().isNotEmpty ||
+          prepared.attachments.isNotEmpty) {
         unawaited(
           remote.onSendPrompt(
-            wirePrompt,
+            prepared.prompt,
             dispatchMode: 'enqueue',
-            attachments: attachments,
+            attachments: prepared.attachments,
           ),
         );
       }
@@ -1774,22 +1812,20 @@ final class SessionController extends ChangeNotifier {
     }
     final remote = _remoteDelegate;
     if (remote != null) {
-      final wirePrompt = AgentAdapter.formatRemoteContextAttachments(
+      final prepared = _prepareRemotePromptPayload(
         trimmed,
         attachments,
-        targetNodeId: remote.nodeId,
-        localNodeId: remote.getLocalNodeId?.call(),
-        localDeviceName: remote.getLocalDeviceName?.call(),
+        remote,
       );
-      if (wirePrompt.trim().isEmpty &&
-          attachments.isEmpty &&
+      if (prepared.prompt.trim().isEmpty &&
+          prepared.attachments.isEmpty &&
           !effectiveForce) {
         return;
       }
       await remote.onSendPrompt(
-        wirePrompt,
+        prepared.prompt,
         dispatchMode: 'steer',
-        attachments: attachments,
+        attachments: prepared.attachments,
         forceInterrupt: effectiveForce,
       );
       return;
@@ -1910,6 +1946,18 @@ final class SessionController extends ChangeNotifier {
       if (targetModelId != null && targetModelId.isNotEmpty) {
         await selectModel(targetModelId);
       }
+      return;
+    }
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      final switcher = remote.onSwitchProvider;
+      if (switcher == null) return;
+      await switcher(
+        targetAgentId: targetProfile.id,
+        targetModelId: targetModelId,
+        targetThoughtLevel: targetThoughtLevel,
+        targetModeId: targetModeId,
+      );
       return;
     }
     if (!isRustEngineBacked) {
