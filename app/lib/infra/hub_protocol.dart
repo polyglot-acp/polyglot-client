@@ -40,6 +40,15 @@ abstract final class HubMessageType {
   static const String sessionMainlineUndoReset = 'session.mainline.undo_reset';
   static const String sessionBranchDispose = 'session.branch.dispose';
   static const String sessionBranchDisposed = 'session.branch.disposed';
+  static const String sessionBranchBroadcast = 'session.branch.broadcast';
+  static const String sessionBranchBroadcastResult =
+      'session.branch.broadcast.result';
+  static const String sessionBranchFork = 'session.branch.fork';
+  static const String sessionBranchLand = 'session.branch.land';
+  static const String sessionBranchLandResult = 'session.branch.land.result';
+  static const String sessionBranchPrune = 'session.branch.prune';
+  static const String sessionBranchPeek = 'session.branch.peek';
+  static const String sessionBranchPeekResult = 'session.branch.peek.result';
   static const String sessionShell = 'session.shell';
   static const String shellHighlight = 'shell.highlight';
   static const String shellComplete = 'shell.complete';

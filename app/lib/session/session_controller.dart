@@ -2486,6 +2486,407 @@ final class SessionController extends ChangeNotifier {
     }
   }
 
+  /// Fans out a single prompt across one or more target models in parallel as
+  /// isolated attached side branches (`session.branch.broadcast`, ADR 0007 M2).
+  ///
+  /// Enforces `max_fanout_depth = 1` and requires `bypassPermissions == true`
+  /// when any target binds a `worktreePath`.
+  Future<List<SideBranch>> broadcastPrompt({
+    required String prompt,
+    required List<BranchTargetSpec> targets,
+    String? anchorEntryId,
+    bool autoLand = false,
+    int fanoutDepth = 0,
+    int? directInsertMaxChars,
+  }) async {
+    if (_disposed || _remoteDelegate != null) return const <SideBranch>[];
+    if (fanoutDepth >= 1) {
+      throw StateError(
+        'max_fanout_depth_exceeded: nested fan-out beyond depth 1 is disallowed.',
+      );
+    }
+    if (targets.isEmpty) {
+      throw ArgumentError('broadcastPrompt requires at least one target.');
+    }
+    for (final target in targets) {
+      if (target.worktreePath != null &&
+          target.worktreePath!.trim().isNotEmpty &&
+          !target.bypassPermissions) {
+        throw StateError(
+          'bypass_permissions_required: worktree-bound side branch for "${target.agentProfileId}" requires bypassPermissions=true.',
+        );
+      }
+    }
+
+    ensureEntriesLoaded();
+    if (isRustEngineBacked) {
+      await ensureRustEngineHydrated();
+      final runtime = await _collectRustRuntimeOverrides();
+      if (_disposed) return const <SideBranch>[];
+      // Ensure every requested target provider manifest is registered in acpd.
+      final reg = _acpdEngine!;
+      final res = await reg.broadcastBranches(
+        sessionId: _state.id,
+        prompt: prompt,
+        targets: targets,
+        anchorEntryId: anchorEntryId,
+        autoLand: autoLand,
+        fanoutDepth: fanoutDepth,
+        directInsertMaxChars: directInsertMaxChars,
+        mcpServers: runtime.mcpServers,
+        systemPrompt: runtime.systemPrompt,
+        envOverrides: runtime.envOverrides,
+      );
+      final rawBranches = res['branches'];
+      if (rawBranches is List) {
+        return rawBranches
+            .whereType<Map<Object?, Object?>>()
+            .map(SideBranch.fromJson)
+            .toList(growable: false);
+      }
+      return const <SideBranch>[];
+    }
+
+    // Local / offline fallback (also exercised by contract tests without FFI):
+    final now = _clock();
+    final nextEntries = List<TranscriptEntry>.of(_state.entries);
+    String resolvedAnchor;
+    if (anchorEntryId != null && anchorEntryId.trim().isNotEmpty) {
+      final exists = nextEntries.any(
+        (e) => e.id == anchorEntryId && e.branchId == null && !e.detached,
+      );
+      if (!exists) {
+        throw StateError('Anchor entry "$anchorEntryId" not found on mainline.');
+      }
+      resolvedAnchor = anchorEntryId;
+    } else {
+      final promptEntry = UserPromptEntry(
+        id: _nextEntryId(),
+        timestamp: now,
+        text: prompt,
+      );
+      nextEntries.add(promptEntry);
+      resolvedAnchor = promptEntry.id;
+    }
+
+    final created = <SideBranch>[];
+    for (var i = 0; i < targets.length; i++) {
+      final target = targets[i];
+      final branchId =
+          'br_${target.agentProfileId}_${now.microsecondsSinceEpoch}_$i';
+      created.add(
+        SideBranch(
+          branchId: branchId,
+          anchorEntryId: resolvedAnchor,
+          agentProfileId: target.agentProfileId,
+          status: SideBranchStatus.active,
+          mainlineEpoch: _state.mainlineEpoch,
+          title: target.title,
+          worktreePath: target.worktreePath,
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+    }
+
+    _updateState(
+      _state.copyWith(
+        entries: List<TranscriptEntry>.unmodifiable(nextEntries),
+        sideBranches: List<SideBranch>.unmodifiable([
+          ..._state.sideBranches,
+          ...created,
+        ]),
+        updatedAt: now,
+      ),
+    );
+    return List<SideBranch>.unmodifiable(created);
+  }
+
+  /// Forks a single attached side branch from [anchorEntryId] (`session.branch.fork`).
+  Future<SideBranch?> forkBranch({
+    required String anchorEntryId,
+    required String agentProfileId,
+    String? prompt,
+    String? title,
+    String? worktreePath,
+    bool bypassPermissions = false,
+    int fanoutDepth = 0,
+  }) async {
+    final branches = await broadcastPrompt(
+      prompt: prompt ?? '',
+      anchorEntryId: anchorEntryId,
+      targets: <BranchTargetSpec>[
+        BranchTargetSpec(
+          agentProfileId: agentProfileId,
+          title: title,
+          worktreePath: worktreePath,
+          bypassPermissions: bypassPermissions,
+        ),
+      ],
+      fanoutDepth: fanoutDepth,
+    );
+    return branches.isNotEmpty ? branches.first : null;
+  }
+
+  /// Lands an active side branch back onto canonical `main` (`session.branch.land`).
+  ///
+  /// Uses direct insertion when a single-turn branch reply is within
+  /// [directInsertMaxChars] (or `POLYGLOT_BRANCH_DIRECT_INSERT_MAX_CHARS`,
+  /// default 1500 chars); otherwise lands the concise return summary linked via
+  /// `summaryOfBranchId`.
+  Future<BranchLandOutcome?> landBranch({
+    required String branchId,
+    String? summaryText,
+    int? directInsertMaxChars,
+    bool disposeUpstream = true,
+  }) async {
+    if (_disposed || _remoteDelegate != null) return null;
+    ensureEntriesLoaded();
+
+    if (isRustEngineBacked && _rustSessionRegistered) {
+      final res = await _acpdEngine!.landBranch(
+        sessionId: _state.id,
+        branchId: branchId,
+        summaryText: summaryText,
+        directInsertMaxChars: directInsertMaxChars,
+        disposeUpstream: disposeUpstream,
+      );
+      return BranchLandOutcome(
+        branchId: (res['branchId'] as String?) ?? branchId,
+        summaryEntryId: (res['summaryEntryId'] as String?) ?? '',
+        directInserted: res['directInserted'] == true,
+        disposedUpstream: res['disposedUpstream'] == true,
+      );
+    }
+
+    final idx = _state.sideBranches.indexWhere(
+      (b) => b.branchId == branchId && b.status != SideBranchStatus.detached,
+    );
+    if (idx < 0) return null;
+    final branch = _state.sideBranches[idx];
+
+    final branchReplies = _state.entries
+        .whereType<AssistantMessageEntry>()
+        .where((e) => e.branchId == branchId && !e.detached)
+        .toList(growable: false);
+    final envThreshold = int.tryParse(
+      Platform.environment['POLYGLOT_BRANCH_DIRECT_INSERT_MAX_CHARS'] ?? '',
+    );
+    final threshold = (directInsertMaxChars ?? envThreshold ?? 1500).clamp(
+      1,
+      100000,
+    );
+
+    final trimmedExplicit = summaryText?.trim();
+    late final String landedText;
+    late final bool directInserted;
+    if (trimmedExplicit != null && trimmedExplicit.isNotEmpty) {
+      landedText = trimmedExplicit;
+      directInserted = false;
+    } else {
+      final latest = branchReplies.isNotEmpty
+          ? branchReplies.last.text.trim()
+          : '';
+      if (branchReplies.length <= 1 && latest.length <= threshold) {
+        landedText = latest;
+        directInserted = true;
+      } else {
+        landedText = '${latest.substring(0, threshold)}…';
+        directInserted = false;
+      }
+    }
+
+    final now = _clock();
+    final summaryEntry = AssistantMessageEntry(
+      id: _nextEntryId(),
+      timestamp: now,
+      text: landedText,
+      isStreaming: false,
+      agentId: branch.agentProfileId,
+      summaryOfBranchId: branchId,
+    );
+
+    final updatedBranches = List<SideBranch>.of(_state.sideBranches);
+    updatedBranches[idx] = branch.copyWith(
+      status: SideBranchStatus.landed,
+      summaryEntryId: summaryEntry.id,
+      updatedAt: now,
+    );
+
+    _updateState(
+      _state.copyWith(
+        entries: List<TranscriptEntry>.unmodifiable([
+          ..._state.entries,
+          summaryEntry,
+        ]),
+        sideBranches: List<SideBranch>.unmodifiable(updatedBranches),
+        updatedAt: now,
+      ),
+    );
+
+    if (disposeUpstream) {
+      await disposeBranch(
+        branchId: branchId,
+        agentProfileId: branch.agentProfileId,
+        reason: BranchDisposalReason.landed,
+      );
+    }
+
+    return BranchLandOutcome(
+      branchId: branchId,
+      summaryEntryId: summaryEntry.id,
+      directInserted: directInserted,
+      disposedUpstream: disposeUpstream,
+    );
+  }
+
+  /// Soft-prunes a side branch (`status = detached` + entry tombstones) and
+  /// triggers terminal upstream disposal (`session.branch.prune`).
+  Future<bool> pruneBranch({
+    required String branchId,
+    BranchDisposalReason reason = BranchDisposalReason.pruned,
+  }) async {
+    if (_disposed || _remoteDelegate != null) return false;
+    ensureEntriesLoaded();
+
+    if (isRustEngineBacked && _rustSessionRegistered) {
+      await _acpdEngine!.pruneBranch(
+        sessionId: _state.id,
+        branchId: branchId,
+        reason: reason,
+      );
+      return true;
+    }
+
+    final idx = _state.sideBranches.indexWhere((b) => b.branchId == branchId);
+    if (idx < 0) return false;
+    final branch = _state.sideBranches[idx];
+    final now = _clock();
+    final epoch = _state.mainlineEpoch;
+
+    final updatedBranches = List<SideBranch>.of(_state.sideBranches);
+    updatedBranches[idx] = branch.copyWith(
+      status: SideBranchStatus.detached,
+      detachedAtEpoch: epoch,
+      updatedAt: now,
+    );
+    final updatedEntries = _state.entries
+        .map(
+          (e) => (e.branchId == branchId && !e.detached)
+              ? e.withDetached(true, atEpoch: epoch)
+              : e,
+        )
+        .toList(growable: false);
+
+    _updateState(
+      _state.copyWith(
+        entries: List<TranscriptEntry>.unmodifiable(updatedEntries),
+        sideBranches: List<SideBranch>.unmodifiable(updatedBranches),
+        updatedAt: now,
+      ),
+    );
+
+    await disposeBranch(
+      branchId: branchId,
+      agentProfileId: branch.agentProfileId,
+      reason: reason,
+    );
+    return true;
+  }
+
+  /// Pull-on-demand mainline delta & sibling summary index query (`session.branch.peek`).
+  Future<BranchPeekResult> peekBranch({
+    String? branchId,
+    String? sinceEntryId,
+    bool includeSiblingSummaries = true,
+  }) async {
+    ensureEntriesLoaded();
+    if (isRustEngineBacked && _rustSessionRegistered) {
+      final res = await _acpdEngine!.peekBranch(
+        sessionId: _state.id,
+        branchId: branchId,
+        sinceEntryId: sinceEntryId,
+        includeSiblingSummaries: includeSiblingSummaries,
+      );
+      final rawDelta = res['mainlineDelta'];
+      final rawSiblings = res['siblingSummaries'];
+      return BranchPeekResult(
+        mainlineEpoch:
+            (res['mainlineEpoch'] as num?)?.toInt() ?? _state.mainlineEpoch,
+        mainlineDelta: rawDelta is List
+            ? rawDelta
+                  .whereType<Map<Object?, Object?>>()
+                  .map(
+                    (m) => HubSessionMapper.entryFromJson(
+                      m.map((k, v) => MapEntry(k.toString(), v)),
+                    ),
+                  )
+                  .toList(growable: false)
+            : const <TranscriptEntry>[],
+        siblingSummaries: rawSiblings is List
+            ? rawSiblings
+                  .whereType<Map<Object?, Object?>>()
+                  .map(SideBranchSummaryIndex.fromJson)
+                  .toList(growable: false)
+            : const <SideBranchSummaryIndex>[],
+      );
+    }
+
+    final effectiveSince =
+        sinceEntryId ??
+        (branchId != null
+            ? _state.sideBranches
+                  .where((b) => b.branchId == branchId)
+                  .map((b) => b.anchorEntryId)
+                  .firstOrNull
+            : null);
+
+    final activeMain = _state.activeMainlineEntries;
+    List<TranscriptEntry> delta;
+    if (effectiveSince != null) {
+      final pos = activeMain.indexWhere((e) => e.id == effectiveSince);
+      delta = pos >= 0
+          ? activeMain.sublist(pos + 1)
+          : List<TranscriptEntry>.of(activeMain);
+    } else {
+      delta = List<TranscriptEntry>.of(activeMain);
+    }
+
+    final siblings = <SideBranchSummaryIndex>[];
+    if (includeSiblingSummaries) {
+      for (final b in _state.sideBranches) {
+        if (b.status == SideBranchStatus.detached) continue;
+        if (branchId != null && b.branchId == branchId) continue;
+        String? preview;
+        if (b.summaryEntryId != null) {
+          final summaryEntry = _state.entries
+              .where((e) => e.id == b.summaryEntryId)
+              .firstOrNull;
+          if (summaryEntry is AssistantMessageEntry) {
+            final t = summaryEntry.text.trim();
+            preview = t.length > 200 ? '${t.substring(0, 200)}…' : t;
+          }
+        }
+        siblings.add(
+          SideBranchSummaryIndex(
+            branchId: b.branchId,
+            agentProfileId: b.agentProfileId,
+            status: b.status,
+            anchorEntryId: b.anchorEntryId,
+            summaryEntryId: b.summaryEntryId,
+            summaryPreview: preview,
+          ),
+        );
+      }
+    }
+
+    return BranchPeekResult(
+      mainlineEpoch: _state.mainlineEpoch,
+      mainlineDelta: List<TranscriptEntry>.unmodifiable(delta),
+      siblingSummaries: List<SideBranchSummaryIndex>.unmodifiable(siblings),
+    );
+  }
+
   /// Cancels the currently running turn via `prompt.cancel`.
   void cancelTurn() {
     final remote = _remoteDelegate;

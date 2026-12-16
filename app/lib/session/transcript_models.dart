@@ -1116,6 +1116,94 @@ enum BranchDisposalOutcome {
       };
 }
 
+/// Target specification for spawning a side branch in `session.branch.broadcast` (ADR 0007 M2).
+final class BranchTargetSpec {
+  const BranchTargetSpec({
+    required this.agentProfileId,
+    this.title,
+    this.worktreePath,
+    this.bypassPermissions = false,
+  });
+
+  final String agentProfileId;
+  final String? title;
+  final String? worktreePath;
+  final bool bypassPermissions;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'agentProfileId': agentProfileId,
+    'title': ?title,
+    'worktreePath': ?worktreePath,
+    if (bypassPermissions) 'bypassPermissions': true,
+  };
+}
+
+/// Compact summary index entry returned by `session.branch.peek` (ADR 0007 M2).
+final class SideBranchSummaryIndex {
+  const SideBranchSummaryIndex({
+    required this.branchId,
+    required this.agentProfileId,
+    required this.status,
+    required this.anchorEntryId,
+    this.summaryEntryId,
+    this.summaryPreview,
+  });
+
+  factory SideBranchSummaryIndex.fromJson(Map<Object?, Object?> json) =>
+      SideBranchSummaryIndex(
+        branchId: (json['branchId'] as String?) ?? '',
+        agentProfileId: (json['agentProfileId'] as String?) ?? '',
+        status: SideBranchStatus.fromWire(json['status'] as String?),
+        anchorEntryId: (json['anchorEntryId'] as String?) ?? '',
+        summaryEntryId: json['summaryEntryId'] as String?,
+        summaryPreview: json['summaryPreview'] as String?,
+      );
+
+  final String branchId;
+  final String agentProfileId;
+  final SideBranchStatus status;
+  final String anchorEntryId;
+  final String? summaryEntryId;
+  final String? summaryPreview;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'branchId': branchId,
+    'agentProfileId': agentProfileId,
+    'status': status.name,
+    'anchorEntryId': anchorEntryId,
+    'summaryEntryId': ?summaryEntryId,
+    'summaryPreview': ?summaryPreview,
+  };
+}
+
+/// Result returned by `SessionController.landBranch` (ADR 0007 M2).
+final class BranchLandOutcome {
+  const BranchLandOutcome({
+    required this.branchId,
+    required this.summaryEntryId,
+    required this.directInserted,
+    required this.disposedUpstream,
+  });
+
+  final String branchId;
+  final String summaryEntryId;
+  final bool directInserted;
+  final bool disposedUpstream;
+}
+
+/// Pull-on-demand mainline delta & sibling summary index (`session.branch.peek`).
+final class BranchPeekResult {
+  const BranchPeekResult({
+    required this.mainlineEpoch,
+    required this.mainlineDelta,
+    required this.siblingSummaries,
+  });
+
+  final int mainlineEpoch;
+  final List<TranscriptEntry> mainlineDelta;
+  final List<SideBranchSummaryIndex> siblingSummaries;
+}
+
 /// Per-provider native ACP session affinity remembered within one Polyglot
 /// thread so switching back and forth between providers (e.g. Antigravity ↔
 /// Codex) natively resumes each provider's own ACP session and replays only
