@@ -153,20 +153,22 @@ abstract interface class PolyglotLocalApiDelegate {
     int fanoutDepth = 0,
   });
 
-  /// Side-branch explicit return to mainline (`polyglot_branch_return`, ADR 0007 M2).
+  /// Side-branch explicit return to mainline (`polyglot_branch_return`, ADR 0007 M2/M3).
   Future<LocalApiResponse> branchReturn({
     required String sessionId,
     required String branchId,
     String? summary,
     bool disposeUpstream = true,
+    bool switchAdopted = false,
   });
 
-  /// Pull-on-demand mainline delta & sibling summary peek (`polyglot_branch_peek`, ADR 0007 M2).
+  /// Pull-on-demand mainline delta, sibling summaries, and optional peer read (`polyglot_branch_peek`, ADR 0007 M2/M3).
   Future<LocalApiResponse> branchPeek({
     required String sessionId,
     String? branchId,
     String? sinceEntryId,
     bool includeSiblingSummaries = true,
+    String? readBranchId,
   });
 }
 
@@ -1506,6 +1508,7 @@ final class PolyglotLocalApiServer {
             disposeUpstream: args['disposeUpstream'] is bool
                 ? args['disposeUpstream']! as bool
                 : true,
+            switchAdopted: args['switchAdopted'] == true,
           );
         }
       case 'polyglot_branch_peek':
@@ -1527,6 +1530,9 @@ final class PolyglotLocalApiServer {
             includeSiblingSummaries: args['includeSiblingSummaries'] is bool
                 ? args['includeSiblingSummaries']! as bool
                 : true,
+            readBranchId: args['readBranchId'] is String
+                ? args['readBranchId']! as String
+                : null,
           );
         }
       default:
@@ -2149,13 +2155,18 @@ final class PolyglotLocalApiServer {
                 'description':
                     'When true (default), close and delete the upstream provider session if supported.',
               },
+              'switchAdopted': <String, Object?>{
+                'type': 'boolean',
+                'description':
+                    'When true, replace an already-adopted sibling reply at the same anchor in place.',
+              },
             },
           },
         },
         <String, Object?>{
           'name': 'polyglot_branch_peek',
           'description':
-              'Pull active mainline delta entries (since this branch\'s anchor or sinceEntryId) and sibling landed summary indices strictly on demand.',
+              'Pull active mainline delta entries, sibling landed summary indices, and optional full sibling peer transcript entries strictly on demand.',
           'annotations': <String, Object?>{
             'readOnlyHint': true,
             'destructiveHint': false,
@@ -2180,6 +2191,10 @@ final class PolyglotLocalApiServer {
               'includeSiblingSummaries': <String, Object?>{
                 'type': 'boolean',
                 'description': 'Whether to include sibling branch summary indices (default true).',
+              },
+              'readBranchId': <String, Object?>{
+                'type': 'string',
+                'description': 'Optional sibling branchId to read full peer transcript entries on demand.',
               },
             },
           },

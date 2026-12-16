@@ -630,19 +630,23 @@ final class AcpdEngineBridge {
     'envOverrides': ?envOverrides,
   });
 
-  /// Lands a side branch back onto canonical `main` via `session.branch.land` (ADR 0007 M2).
+  /// Lands a side branch back onto canonical `main` via `session.branch.land` (ADR 0007 M2/M3).
   Future<Map<String, Object?>> landBranch({
     required String sessionId,
     required String branchId,
     String? summaryText,
     int? directInsertMaxChars,
     bool disposeUpstream = true,
+    bool switchAdopted = false,
+    String? replaceSummaryEntryId,
   }) => sendRpc('session.branch.land', <String, Object?>{
     'sessionId': sessionId,
     'branchId': branchId,
     'summaryText': ?summaryText,
     'directInsertMaxChars': ?directInsertMaxChars,
     'disposeUpstream': disposeUpstream,
+    if (switchAdopted) 'switchAdopted': true,
+    'replaceSummaryEntryId': ?replaceSummaryEntryId,
   });
 
   /// Soft-prunes a side branch and disposes its upstream handle via `session.branch.prune`.
@@ -656,18 +660,66 @@ final class AcpdEngineBridge {
     'reason': reason.wireValue,
   });
 
-  /// Pulls active mainline delta entries and sibling summary indices on demand
-  /// via `session.branch.peek` (ADR 0007 M2).
+  /// Pulls active mainline delta entries, sibling summary indices, and optional
+  /// sibling peer entries on demand via `session.branch.peek` (ADR 0007 M2/M3).
   Future<Map<String, Object?>> peekBranch({
     required String sessionId,
     String? branchId,
     String? sinceEntryId,
     bool includeSiblingSummaries = true,
+    String? readBranchId,
   }) => sendRpc('session.branch.peek', <String, Object?>{
     'sessionId': sessionId,
     'branchId': ?branchId,
     'sinceEntryId': ?sinceEntryId,
     'includeSiblingSummaries': includeSiblingSummaries,
+    'readBranchId': ?readBranchId,
+  });
+
+  /// Sends an interactive multi-turn follow-up prompt inside an existing side
+  /// branch via `session.branch.send` (ADR 0007 M3).
+  Future<Map<String, Object?>> sendBranchPrompt({
+    required String sessionId,
+    required String branchId,
+    required String prompt,
+    bool bypassPermissions = false,
+    List<Map<String, Object?>>? mcpServers,
+    Object? systemPrompt,
+    Map<String, String>? envOverrides,
+  }) => sendRpc('session.branch.send', <String, Object?>{
+    'sessionId': sessionId,
+    'branchId': branchId,
+    'prompt': prompt,
+    if (bypassPermissions) 'bypassPermissions': true,
+    'mcpServers': ?mcpServers,
+    'systemPrompt': ?systemPrompt,
+    'envOverrides': ?envOverrides,
+  });
+
+  /// Updates curated Turn Graph metadata (title, pinned, tags) on a side branch
+  /// via `session.branch.update` (ADR 0007 M3).
+  Future<Map<String, Object?>> updateBranch({
+    required String sessionId,
+    required String branchId,
+    String? title,
+    bool? pinned,
+    List<String>? tags,
+  }) => sendRpc('session.branch.update', <String, Object?>{
+    'sessionId': sessionId,
+    'branchId': branchId,
+    'title': ?title,
+    'pinned': ?pinned,
+    'tags': ?tags,
+  });
+
+  /// Restores a previously pruned (`detached`) side branch via
+  /// `session.branch.restore` (Undo prune, ADR 0007 M3).
+  Future<Map<String, Object?>> restoreBranch({
+    required String sessionId,
+    required String branchId,
+  }) => sendRpc('session.branch.restore', <String, Object?>{
+    'sessionId': sessionId,
+    'branchId': branchId,
   });
 
   Future<Map<String, Object?>> appendHostEntry({
