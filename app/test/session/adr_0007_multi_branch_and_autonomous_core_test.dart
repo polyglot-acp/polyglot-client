@@ -1000,5 +1000,181 @@ void main() {
         );
       },
     );
+
+    test(
+      'PolyglotLocalApiService.waitForBranchesSettled waits when broadcast branches have not yet landed in controller.state.sideBranches (async delta race)',
+      () async {
+        final dir = Directory.systemTemp.createTempSync('polyglot_wait_race_');
+        addTearDown(() {
+          if (dir.existsSync()) dir.deleteSync(recursive: true);
+        });
+        final db = PolyglotDatabase.inMemory();
+        addTearDown(db.close);
+        final settings = SettingsService(
+          store: JsonStore(filePath: p.join(dir.path, 'settings.json')),
+        );
+        await settings.load();
+        final workspace = WorkspaceService(settingsService: settings);
+        final runner = _NoopProcessRunner();
+        final registry = AgentRegistry(
+          processRunner: runner,
+          settingsService: settings,
+          database: db,
+        );
+        final bus = AgentStateEventBus();
+        addTearDown(bus.dispose);
+        final manager = SessionManager(
+          processRunner: runner,
+          eventBus: bus,
+          agentRegistry: registry,
+          database: db,
+        );
+        addTearDown(manager.dispose);
+        final apiService = PolyglotLocalApiService(
+          workspaceService: workspace,
+          settingsService: settings,
+          agentRegistry: registry,
+          getSessionManager: () => manager,
+        );
+
+        final initial = SessionSnapshot(
+          id: 'sess-wait-race',
+          agentProfileId: 'codex',
+          workspacePath: '/tmp/acme/demo-app',
+          entries: <TranscriptEntry>[
+            UserPromptEntry(id: 'u1', timestamp: t0, text: 'Fan out prompt'),
+          ],
+          entriesLoaded: true,
+          createdAt: t0,
+          updatedAt: t0,
+        );
+        final ctrl = SessionController.remote(
+          snapshot: initial,
+          profile: _codexProfile(),
+          eventBus: bus,
+          remoteDelegate: RemoteSessionDelegate(
+            nodeId: 'node-test',
+            remoteSessionId: 'sess-wait-race',
+            onSendPrompt: (
+              _, {
+              dispatchMode = 'normal',
+              attachments = const <ComposerAttachment>[],
+              configOverrides,
+              restoreConfigAfterTurn,
+              forceInterrupt = false,
+            }) async {},
+            onCancelTurn: () {},
+            onRespondToPermission: (_) {},
+            onSetConfigOption: ({configId, value, modelId, modeId}) async =>
+                true,
+          ),
+        );
+        addTearDown(ctrl.dispose);
+
+        // Start waiting BEFORE br-race-1 and br-race-2 exist in ctrl.state.sideBranches.
+        var completed = false;
+        final waitFuture = apiService
+            .waitForBranchesSettled(
+              ctrl,
+              const <String>{'br-race-1', 'br-race-2'},
+              const Duration(seconds: 5),
+            )
+            .then((timedOut) {
+              completed = true;
+              return timedOut;
+            });
+
+        // Must NOT settle immediately while branches are missing from state.
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        expect(completed, isFalse);
+
+        // Delta 1: both branches arrive as running + streaming.
+        ctrl.applyRemoteState(
+          initial.copyWith(
+            sideBranches: <SideBranch>[
+              SideBranch(
+                branchId: 'br-race-1',
+                anchorEntryId: 'u1',
+                agentProfileId: 'agy',
+                status: SideBranchStatus.active,
+                turnStatus: BranchTurnStatus.running,
+                createdAt: t0,
+              ),
+              SideBranch(
+                branchId: 'br-race-2',
+                anchorEntryId: 'u1',
+                agentProfileId: 'custom-deepseek',
+                status: SideBranchStatus.active,
+                turnStatus: BranchTurnStatus.running,
+                createdAt: t0,
+              ),
+            ],
+            entries: <TranscriptEntry>[
+              ...initial.entries,
+              AssistantMessageEntry(
+                id: 'a-race-1',
+                timestamp: t0,
+                text: 'Partial...',
+                isStreaming: true,
+                agentId: 'agy',
+                branchId: 'br-race-1',
+              ),
+            ],
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        expect(completed, isFalse);
+
+        // Delta 2: br-race-1 settles, br-race-2 still running -> must keep waiting.
+        ctrl.applyRemoteState(
+          ctrl.state.copyWith(
+            sideBranches: <SideBranch>[
+              ctrl.state.sideBranches[0].copyWith(
+                turnStatus: BranchTurnStatus.idle,
+              ),
+              ctrl.state.sideBranches[1],
+            ],
+            entries: <TranscriptEntry>[
+              initial.entries.single,
+              AssistantMessageEntry(
+                id: 'a-race-1',
+                timestamp: t0,
+                text: 'Gemini final answer',
+                isStreaming: false,
+                agentId: 'agy',
+                branchId: 'br-race-1',
+              ),
+            ],
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        expect(completed, isFalse);
+
+        // Delta 3: br-race-2 finishes (landed) -> waiter resolves cleanly with timedOut == false.
+        ctrl.applyRemoteState(
+          ctrl.state.copyWith(
+            sideBranches: <SideBranch>[
+              ctrl.state.sideBranches[0],
+              ctrl.state.sideBranches[1].copyWith(
+                status: SideBranchStatus.landed,
+                turnStatus: BranchTurnStatus.idle,
+                summaryEntryId: 'land-race-2',
+              ),
+            ],
+          ),
+        );
+        final timedOut = await waitFuture;
+        expect(completed, isTrue);
+        expect(timedOut, isFalse);
+
+        // Verify unseen branch respects timeout cleanly (returns timedOut == true).
+        final neverArrived = await apiService.waitForBranchesSettled(
+          ctrl,
+          const <String>{'br-never-arrives'},
+          const Duration(milliseconds: 30),
+        );
+        expect(neverArrived, isTrue);
+      },
+    );
   });
 }

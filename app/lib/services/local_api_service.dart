@@ -1598,7 +1598,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       if (waitForCompletion && branches.isNotEmpty) {
         final targetIds = branches.map((b) => b.branchId).toSet();
         final effectiveTimeoutSec = (timeoutSec ?? 120).clamp(5, 300);
-        timedOut = await _waitForBranchesSettled(
+        timedOut = await waitForBranchesSettled(
           controller,
           targetIds,
           Duration(seconds: effectiveTimeoutSec),
@@ -1616,11 +1616,23 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
                   .whereType<AssistantMessageEntry>()
                   .where((e) => !e.detached && e.branchId == latest.branchId)
                   .toList(growable: false);
+              String? previewText;
               if (replies.isNotEmpty) {
-                final text = replies.last.text.trim();
-                map['latestReplyPreview'] = text.length > 500
-                    ? '${text.substring(0, 500)}…'
-                    : text;
+                previewText = replies.last.text.trim();
+              } else if (latest.summaryEntryId != null &&
+                  latest.summaryEntryId!.isNotEmpty) {
+                final summaryEntry = controller.state.entries
+                    .whereType<AssistantMessageEntry>()
+                    .where(
+                      (e) => !e.detached && e.id == latest.summaryEntryId,
+                    )
+                    .firstOrNull;
+                previewText = summaryEntry?.text.trim();
+              }
+              if (previewText != null && previewText.isNotEmpty) {
+                map['latestReplyPreview'] = previewText.length > 500
+                    ? '${previewText.substring(0, 500)}…'
+                    : previewText;
               }
             }
             return map;
@@ -1642,7 +1654,11 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     }
   }
 
-  Future<bool> _waitForBranchesSettled(
+  /// Waits until every branch in [branchIds] has appeared in [controller.state]
+  /// and finished streaming/running (or transitioned to `landed`/`detached`),
+  /// returning `true` only on timeout.
+  @visibleForTesting
+  Future<bool> waitForBranchesSettled(
     SessionController controller,
     Set<String> branchIds,
     Duration timeout,
@@ -1653,7 +1669,10 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
         final branch = st.sideBranches
             .where((b) => b.branchId == bid)
             .firstOrNull;
-        if (branch == null) continue;
+        // `broadcastPrompt` may return before the async `session.delta`
+        // (`side_branches_replace`) populates `controller.state.sideBranches`.
+        // Treat an unseen branch as still in flight rather than settled.
+        if (branch == null) return false;
         if (branch.status != SideBranchStatus.active) continue;
         if (branch.turnStatus == BranchTurnStatus.running) return false;
         final branchEntries = st.entries
