@@ -577,6 +577,99 @@ final class AcpdEngineBridge {
     'reason': reason.wireValue,
   });
 
+  /// Fans out a single prompt across one or more target models in parallel via
+  /// `session.branch.broadcast` (ADR 0007 M2).
+  Future<Map<String, Object?>> broadcastBranches({
+    required String sessionId,
+    required String prompt,
+    required List<BranchTargetSpec> targets,
+    String? anchorEntryId,
+    bool autoLand = false,
+    int fanoutDepth = 0,
+    int? directInsertMaxChars,
+    List<Map<String, Object?>>? mcpServers,
+    Object? systemPrompt,
+    Map<String, String>? envOverrides,
+  }) => sendRpc('session.branch.broadcast', <String, Object?>{
+    'sessionId': sessionId,
+    'prompt': prompt,
+    'targets': targets.map((t) => t.toJson()).toList(growable: false),
+    'anchorEntryId': ?anchorEntryId,
+    if (autoLand) 'autoLand': true,
+    if (fanoutDepth > 0) 'fanoutDepth': fanoutDepth,
+    'directInsertMaxChars': ?directInsertMaxChars,
+    'mcpServers': ?mcpServers,
+    'systemPrompt': ?systemPrompt,
+    'envOverrides': ?envOverrides,
+  });
+
+  /// Forks a side branch from [anchorEntryId] via `session.branch.fork` (ADR 0007 M2).
+  Future<Map<String, Object?>> forkBranch({
+    required String sessionId,
+    required String anchorEntryId,
+    required String agentProfileId,
+    String? prompt,
+    String? title,
+    String? worktreePath,
+    bool bypassPermissions = false,
+    int fanoutDepth = 0,
+    List<Map<String, Object?>>? mcpServers,
+    Object? systemPrompt,
+    Map<String, String>? envOverrides,
+  }) => sendRpc('session.branch.fork', <String, Object?>{
+    'sessionId': sessionId,
+    'anchorEntryId': anchorEntryId,
+    'agentProfileId': agentProfileId,
+    'prompt': ?prompt,
+    'title': ?title,
+    'worktreePath': ?worktreePath,
+    if (bypassPermissions) 'bypassPermissions': true,
+    if (fanoutDepth > 0) 'fanoutDepth': fanoutDepth,
+    'mcpServers': ?mcpServers,
+    'systemPrompt': ?systemPrompt,
+    'envOverrides': ?envOverrides,
+  });
+
+  /// Lands a side branch back onto canonical `main` via `session.branch.land` (ADR 0007 M2).
+  Future<Map<String, Object?>> landBranch({
+    required String sessionId,
+    required String branchId,
+    String? summaryText,
+    int? directInsertMaxChars,
+    bool disposeUpstream = true,
+  }) => sendRpc('session.branch.land', <String, Object?>{
+    'sessionId': sessionId,
+    'branchId': branchId,
+    'summaryText': ?summaryText,
+    'directInsertMaxChars': ?directInsertMaxChars,
+    'disposeUpstream': disposeUpstream,
+  });
+
+  /// Soft-prunes a side branch and disposes its upstream handle via `session.branch.prune`.
+  Future<Map<String, Object?>> pruneBranch({
+    required String sessionId,
+    required String branchId,
+    BranchDisposalReason reason = BranchDisposalReason.pruned,
+  }) => sendRpc('session.branch.prune', <String, Object?>{
+    'sessionId': sessionId,
+    'branchId': branchId,
+    'reason': reason.wireValue,
+  });
+
+  /// Pulls active mainline delta entries and sibling summary indices on demand
+  /// via `session.branch.peek` (ADR 0007 M2).
+  Future<Map<String, Object?>> peekBranch({
+    required String sessionId,
+    String? branchId,
+    String? sinceEntryId,
+    bool includeSiblingSummaries = true,
+  }) => sendRpc('session.branch.peek', <String, Object?>{
+    'sessionId': sessionId,
+    'branchId': ?branchId,
+    'sinceEntryId': ?sinceEntryId,
+    'includeSiblingSummaries': includeSiblingSummaries,
+  });
+
   Future<Map<String, Object?>> appendHostEntry({
     required String sessionId,
     required TranscriptEntry entry,

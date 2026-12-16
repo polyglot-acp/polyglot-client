@@ -1475,4 +1475,142 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       'updatedAt': st.updatedAt?.toUtc().toIso8601String(),
     };
   }
+
+  @override
+  Future<LocalApiResponse> branchFanout({
+    required String sessionId,
+    required String prompt,
+    required List<Map<String, Object?>> targets,
+    String? anchorEntryId,
+    bool autoLand = false,
+    int fanoutDepth = 0,
+  }) async {
+    final controller = getSessionManager().sessionById(sessionId);
+    if (controller == null) {
+      return LocalApiResponse.error(
+        HttpStatus.notFound,
+        'Session "$sessionId" not found.',
+      );
+    }
+    final specs = <BranchTargetSpec>[];
+    for (final raw in targets) {
+      final aid = (raw['agentProfileId'] ?? raw['agentId']) as String?;
+      if (aid == null || aid.trim().isEmpty) continue;
+      specs.add(
+        BranchTargetSpec(
+          agentProfileId: aid.trim(),
+          title: raw['title'] as String?,
+          worktreePath: raw['worktreePath'] as String?,
+          bypassPermissions: raw['bypassPermissions'] == true,
+        ),
+      );
+    }
+    if (specs.isEmpty) {
+      return LocalApiResponse.error(
+        HttpStatus.badRequest,
+        'targets must contain at least one valid agentProfileId.',
+      );
+    }
+    try {
+      final branches = await controller.broadcastPrompt(
+        prompt: prompt,
+        targets: specs,
+        anchorEntryId: anchorEntryId,
+        autoLand: autoLand,
+        fanoutDepth: fanoutDepth,
+      );
+      return LocalApiResponse.ok(<String, Object?>{
+        'ok': true,
+        'sessionId': sessionId,
+        'mainlineEpoch': controller.state.mainlineEpoch,
+        'branches': branches
+            .map((SideBranch b) => b.toJson())
+            .toList(growable: false),
+      });
+    } on StateError catch (err) {
+      return LocalApiResponse.error(HttpStatus.conflict, err.message);
+    } catch (err) {
+      return LocalApiResponse.error(HttpStatus.internalServerError, '$err');
+    }
+  }
+
+  @override
+  Future<LocalApiResponse> branchReturn({
+    required String sessionId,
+    required String branchId,
+    String? summary,
+    bool disposeUpstream = true,
+  }) async {
+    final controller = getSessionManager().sessionById(sessionId);
+    if (controller == null) {
+      return LocalApiResponse.error(
+        HttpStatus.notFound,
+        'Session "$sessionId" not found.',
+      );
+    }
+    final outcome = await controller.landBranch(
+      branchId: branchId,
+      summaryText: summary,
+      disposeUpstream: disposeUpstream,
+    );
+    if (outcome == null) {
+      return LocalApiResponse.error(
+        HttpStatus.notFound,
+        'Active side branch "$branchId" not found in session "$sessionId".',
+      );
+    }
+    return LocalApiResponse.ok(<String, Object?>{
+      'ok': true,
+      'sessionId': sessionId,
+      'branchId': outcome.branchId,
+      'summaryEntryId': outcome.summaryEntryId,
+      'directInserted': outcome.directInserted,
+      'disposedUpstream': outcome.disposedUpstream,
+    });
+  }
+
+  @override
+  Future<LocalApiResponse> branchPeek({
+    required String sessionId,
+    String? branchId,
+    String? sinceEntryId,
+    bool includeSiblingSummaries = true,
+  }) async {
+    final controller = getSessionManager().sessionById(sessionId);
+    if (controller == null) {
+      return LocalApiResponse.error(
+        HttpStatus.notFound,
+        'Session "$sessionId" not found.',
+      );
+    }
+    final result = await controller.peekBranch(
+      branchId: branchId,
+      sinceEntryId: sinceEntryId,
+      includeSiblingSummaries: includeSiblingSummaries,
+    );
+    return LocalApiResponse.ok(<String, Object?>{
+      'ok': true,
+      'sessionId': sessionId,
+      'mainlineEpoch': result.mainlineEpoch,
+      'mainlineDelta': result.mainlineDelta
+          .map(
+            (TranscriptEntry e) => <String, Object?>{
+              'id': e.id,
+              'timestamp': e.timestamp.toUtc().toIso8601String(),
+              'type': e.runtimeType.toString(),
+              if (e is UserPromptEntry) 'text': e.text,
+              if (e is AssistantMessageEntry) ...<String, Object?>{
+                'text': e.text,
+                if (e.agentId != null) 'agentId': e.agentId,
+                if (e.summaryOfBranchId != null)
+                  'summaryOfBranchId': e.summaryOfBranchId,
+              },
+            },
+          )
+          .toList(growable: false),
+      'siblingSummaries': result.siblingSummaries
+          .map((SideBranchSummaryIndex s) => s.toJson())
+          .toList(growable: false),
+    });
+  }
 }

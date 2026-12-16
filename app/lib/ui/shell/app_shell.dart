@@ -868,6 +868,13 @@ final class _AppShellState extends State<AppShell> {
         execute: () => _openContextTab(ContextPanelTab.plan),
       ),
       AppCommand(
+        id: 'view.open_turn_graph',
+        title: 'Open Turn Graph',
+        category: l10n.cmdCatView,
+        searchAliases: 'open turn graph branch broadcast fork reset',
+        execute: () => _openContextTab(ContextPanelTab.graph),
+      ),
+      AppCommand(
         id: 'view.open_changes',
         title: l10n.cmdOpenChanges,
         category: l10n.cmdCatView,
