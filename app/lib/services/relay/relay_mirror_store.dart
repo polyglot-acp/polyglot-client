@@ -33,6 +33,7 @@ final class RelayMirrorStore {
     this.onSwitchProvider,
     this.onControlQueue,
     required this.onRunShellCommand,
+    this.onFetchEntriesPage,
     required this.onResubscribe,
     required this.onChanged,
     this.onHeaderUpdated,
@@ -101,6 +102,13 @@ final class RelayMirrorStore {
     String? workspacePath,
   })
   onRunShellCommand;
+  final Future<RemoteSessionEntriesPage> Function({
+    required String nodeId,
+    required String sessionId,
+    int? beforeSeq,
+    int limit,
+  })?
+  onFetchEntriesPage;
   final void Function(String nodeId, String sessionId) onResubscribe;
   final VoidCallback onChanged;
   final void Function(String nodeId, HubRemoteSession header)? onHeaderUpdated;
@@ -295,6 +303,9 @@ final class RelayMirrorStore {
             workspacePath: _remoteMirrors[key]?.header?.workspacePath,
           );
         },
+        onLoadOlderEntries: onFetchEntriesPage == null
+            ? null
+            : () => loadOlderEntries(nodeId, sessionId),
         onReconnect: () {
           if (isConnected()) {
             onResubscribe(nodeId, sessionId);
@@ -481,6 +492,14 @@ final class RelayMirrorStore {
       );
     }
 
+    final hasMoreBefore = env.payload['hasMoreBefore'] == true;
+    final oldestSeq = env.payload['oldestSeq'] is num
+        ? (env.payload['oldestSeq']! as num).toInt()
+        : null;
+    final totalEntryCount = env.payload['totalEntryCount'] is num
+        ? (env.payload['totalEntryCount']! as num).toInt()
+        : entries.length;
+
     _remoteMirrors[key] =
         (existing ?? RemoteSessionMirror(nodeId: nodeId, sessionId: sessionId))
             .copyWith(
@@ -490,6 +509,12 @@ final class RelayMirrorStore {
               pendingApprovals: parsedPendingApprovals,
               lastSeq: seq,
               isSubscribed: true,
+              hasMoreBefore: hasMoreBefore,
+              oldestSeq: oldestSeq,
+              clearOldestSeq: oldestSeq == null,
+              totalEntryCount: totalEntryCount,
+              loadingMoreBefore: false,
+              clearLoadMoreError: true,
             );
     final profile = _resolveRemoteProfile(header);
     final baseSnapshot = _mappedSnapshots[key] ??
@@ -498,9 +523,129 @@ final class RelayMirrorStore {
       baseSnapshot,
       env.payload,
       profile: profile,
-    ).state.copyWith(acpSessionId: isConnected() ? sessionId : null);
+    ).state.copyWith(
+      acpSessionId: isConnected() ? sessionId : null,
+      hasMoreBefore: hasMoreBefore,
+      oldestLoadedSeq: oldestSeq,
+      clearOldestLoadedSeq: oldestSeq == null,
+      totalEntryCount: totalEntryCount,
+      loadingMoreBefore: false,
+      clearLoadMoreError: true,
+    );
     _syncMirrorController(key);
     onChanged();
+  }
+
+  /// Fetches the next older page of transcript entries for `(nodeId, sessionId)`
+  /// and prepends deduplicated entries without disrupting scroll position.
+  Future<void> loadOlderEntries(
+    String nodeId,
+    String sessionId, {
+    int limit = 60,
+  }) async {
+    final fetcher = onFetchEntriesPage;
+    if (fetcher == null || !isConnected()) return;
+    final key = mirrorKey(nodeId, sessionId);
+    final cur = _remoteMirrors[key];
+    if (cur == null || !cur.hasMoreBefore || cur.loadingMoreBefore) return;
+
+    _remoteMirrors[key] = cur.copyWith(
+      loadingMoreBefore: true,
+      clearLoadMoreError: true,
+    );
+    final curMapped = _mappedSnapshots[key];
+    if (curMapped != null) {
+      _mappedSnapshots[key] = curMapped.copyWith(
+        loadingMoreBefore: true,
+        clearLoadMoreError: true,
+      );
+    }
+    _syncMirrorController(key);
+    onChanged();
+
+    try {
+      final page = await fetcher(
+        nodeId: nodeId,
+        sessionId: sessionId,
+        beforeSeq: cur.oldestSeq,
+        limit: limit,
+      );
+      final latest = _remoteMirrors[key];
+      if (latest == null) return;
+
+      final existingIds = <String>{
+        for (final e in latest.entries)
+          if (e.id.isNotEmpty) e.id,
+      };
+      final prependedWire = <HubRemoteTranscriptEntry>[
+        for (final e in page.entries)
+          if (e.id.isEmpty || !existingIds.contains(e.id)) e,
+      ];
+      final mergedWire = List<HubRemoteTranscriptEntry>.unmodifiable([
+        ...prependedWire,
+        ...latest.entries,
+      ]);
+
+      final nextTotal = page.totalEntryCount ?? latest.totalEntryCount;
+      _remoteMirrors[key] = latest.copyWith(
+        entries: mergedWire,
+        hasMoreBefore: page.hasMoreBefore,
+        oldestSeq: page.oldestSeq,
+        clearOldestSeq: page.oldestSeq == null,
+        totalEntryCount: nextTotal,
+        loadingMoreBefore: false,
+        clearLoadMoreError: true,
+      );
+
+      final mapped = _mappedSnapshots[key];
+      if (mapped != null) {
+        final mappedIds = <String>{
+          for (final e in mapped.entries)
+            if (e.id.isNotEmpty) e.id,
+        };
+        final fallbackAgent = latest.header?.agentId ?? mapped.agentProfileId;
+        final prependedNative = <TranscriptEntry>[
+          for (final raw in page.rawEntries)
+            if ((raw['id'] as String?)?.isNotEmpty != true ||
+                !mappedIds.contains(raw['id']))
+              HubSessionMapper.entryFromJson(
+                raw,
+                fallbackAgentId: fallbackAgent,
+              ),
+        ];
+        _mappedSnapshots[key] = mapped.copyWith(
+          entries: List<TranscriptEntry>.unmodifiable([
+            ...prependedNative,
+            ...mapped.entries,
+          ]),
+          hasMoreBefore: page.hasMoreBefore,
+          oldestLoadedSeq: page.oldestSeq,
+          clearOldestLoadedSeq: page.oldestSeq == null,
+          totalEntryCount: nextTotal,
+          loadingMoreBefore: false,
+          clearLoadMoreError: true,
+        );
+      }
+      _syncMirrorController(key);
+      onChanged();
+    } catch (err) {
+      final latest = _remoteMirrors[key];
+      if (latest == null) return;
+      final message = err.toString();
+      _remoteMirrors[key] = latest.copyWith(
+        loadingMoreBefore: false,
+        loadMoreError: message,
+      );
+      final mapped = _mappedSnapshots[key];
+      if (mapped != null) {
+        _mappedSnapshots[key] = mapped.copyWith(
+          loadingMoreBefore: false,
+          loadMoreError: message,
+        );
+      }
+      _syncMirrorController(key);
+      onChanged();
+    }
   }
 
   void handleSessionDelta(HubEnvelope env) {

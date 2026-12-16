@@ -2284,6 +2284,7 @@ final class _AppShellState extends State<AppShell> {
     if (_paletteOpen) {
       setState(() => _paletteOpen = false);
     }
+    active.ensureAllEntriesLoaded();
     await TranscriptExportDialog.show(
       context,
       snapshot: active.state,

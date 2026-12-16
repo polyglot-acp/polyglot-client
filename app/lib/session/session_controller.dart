@@ -56,6 +56,7 @@ final class RemoteSessionDelegate {
     this.onSwitchProvider,
     this.onControlQueue,
     this.onRunShellCommand,
+    this.onLoadOlderEntries,
     this.onReconnect,
     this.getLocalNodeId,
     this.getLocalDeviceName,
@@ -99,6 +100,7 @@ final class RemoteSessionDelegate {
   onControlQueue;
   final Future<void> Function(String command, {required bool sharedWithAgent})?
   onRunShellCommand;
+  final Future<void> Function()? onLoadOlderEntries;
   final VoidCallback? onReconnect;
   final String? Function()? getLocalNodeId;
   final String? Function()? getLocalDeviceName;
@@ -414,21 +416,155 @@ final class SessionController extends ChangeNotifier {
     notifyListeners();
   }
 
+  static const int defaultLocalTailPageLimit = 80;
+  static const int olderLocalPageLimit = 60;
+
   /// Hydrates transcript entries from SQLite on demand when this controller
   /// was cold-restored as a lightweight header summary at startup (`O(1)` no-op
   /// once already loaded).
-  void ensureEntriesLoaded() {
-    if (_disposed || _state.entriesLoaded) return;
-    final loaded = database?.loadSessionEntries(_state.id) ?? const [];
+  ///
+  /// When [tailOnly] is `true` (used when opening a session for browsing),
+  /// loads only the latest [defaultLocalTailPageLimit] entries via SQLite's
+  /// indexed `seq DESC` page query so multi-thousand-entry local sessions open
+  /// instantaneously; scrolling up loads earlier pages via [loadOlderEntries].
+  void ensureEntriesLoaded({bool tailOnly = false}) {
+    if (_disposed) return;
+    if (_state.entriesLoaded) {
+      if (!tailOnly && _state.hasMoreBefore) {
+        ensureAllEntriesLoaded();
+      }
+      return;
+    }
+    final db = database;
+    if (db == null) {
+      _state = _state.copyWith(entriesLoaded: true);
+      notifyListeners();
+      return;
+    }
+    if (tailOnly) {
+      final page = db.loadSessionEntriesPage(
+        _state.id,
+        limit: defaultLocalTailPageLimit,
+      );
+      _entryCounter = page.totalEntryCount;
+      _state = _state.copyWith(
+        entries: page.entries,
+        entriesLoaded: true,
+        persistedEntryCount: page.totalEntryCount,
+        hasMoreBefore: page.hasMoreBefore,
+        oldestLoadedSeq: page.oldestSeq,
+        clearOldestLoadedSeq: page.oldestSeq == null,
+        totalEntryCount: page.totalEntryCount,
+        loadingMoreBefore: false,
+        clearLoadMoreError: true,
+      );
+    } else {
+      final loaded = db.loadSessionEntries(_state.id);
+      _entryCounter = loaded.length;
+      _state = _state.copyWith(
+        entries: loaded,
+        entriesLoaded: true,
+        persistedEntryCount: loaded.length,
+        hasMoreBefore: false,
+        clearOldestLoadedSeq: true,
+        totalEntryCount: loaded.length,
+        loadingMoreBefore: false,
+        clearLoadMoreError: true,
+      );
+    }
+    notifyListeners();
+    if (_state.touchedFiles.isNotEmpty || _state.allDiffs.isNotEmpty) {
+      unawaited(refreshTouchedFileStatuses());
+    }
+  }
+
+  /// Ensures the entire persisted transcript is hydrated in memory before a
+  /// write, Rust engine hydration, in-thread search, or export.
+  void ensureAllEntriesLoaded() {
+    if (_disposed || isRemoteMirror) return;
+    if (_state.entriesLoaded && !_state.hasMoreBefore) return;
+    final db = database;
+    if (db == null) {
+      _state = _state.copyWith(
+        entriesLoaded: true,
+        hasMoreBefore: false,
+        clearOldestLoadedSeq: true,
+      );
+      notifyListeners();
+      return;
+    }
+    final loaded = db.loadSessionEntries(_state.id);
     _entryCounter = loaded.length;
     _state = _state.copyWith(
       entries: loaded,
       entriesLoaded: true,
       persistedEntryCount: loaded.length,
+      hasMoreBefore: false,
+      clearOldestLoadedSeq: true,
+      totalEntryCount: loaded.length,
+      loadingMoreBefore: false,
+      clearLoadMoreError: true,
     );
     notifyListeners();
     if (_state.touchedFiles.isNotEmpty || _state.allDiffs.isNotEmpty) {
       unawaited(refreshTouchedFileStatuses());
+    }
+  }
+
+  /// Loads the next older page of transcript entries (from local SQLite for
+  /// local sessions, or via `session.entries.page` for remote mirrored
+  /// sessions) and prepends them to `state.entries`.
+  Future<void> loadOlderEntries({int limit = olderLocalPageLimit}) async {
+    if (_disposed || !_state.hasMoreBefore || _state.loadingMoreBefore) return;
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      await remote.onLoadOlderEntries?.call();
+      return;
+    }
+    final db = database;
+    if (db == null) return;
+    _state = _state.copyWith(
+      loadingMoreBefore: true,
+      clearLoadMoreError: true,
+    );
+    notifyListeners();
+    try {
+      final page = db.loadSessionEntriesPage(
+        _state.id,
+        beforeSeq: _state.oldestLoadedSeq,
+        limit: limit,
+      );
+      if (_disposed) return;
+      final existingIds = <String>{
+        for (final e in _state.entries)
+          if (e.id.isNotEmpty) e.id,
+      };
+      final prepended = <TranscriptEntry>[
+        for (final e in page.entries)
+          if (e.id.isEmpty || !existingIds.contains(e.id)) e,
+      ];
+      final merged = List<TranscriptEntry>.unmodifiable([
+        ...prepended,
+        ..._state.entries,
+      ]);
+      _state = _state.copyWith(
+        entries: merged,
+        hasMoreBefore: page.hasMoreBefore,
+        oldestLoadedSeq: page.oldestSeq,
+        clearOldestLoadedSeq: page.oldestSeq == null,
+        totalEntryCount: page.totalEntryCount,
+        persistedEntryCount: page.totalEntryCount,
+        loadingMoreBefore: false,
+        clearLoadMoreError: true,
+      );
+      notifyListeners();
+    } catch (err) {
+      if (_disposed) return;
+      _state = _state.copyWith(
+        loadingMoreBefore: false,
+        loadMoreError: err.toString(),
+      );
+      notifyListeners();
     }
   }
 
@@ -3085,7 +3221,7 @@ final class SessionManager extends ChangeNotifier {
     final selected = activeSession;
     if (selected != null) {
       selected.touchActivity();
-      selected.ensureEntriesLoaded();
+      selected.ensureEntriesLoaded(tailOnly: true);
       if (selected.state.touchedFiles.isNotEmpty ||
           selected.state.allDiffs.isNotEmpty) {
         unawaited(selected.refreshTouchedFileStatuses());

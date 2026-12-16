@@ -1044,6 +1044,11 @@ final class SessionSnapshot {
     this.isColdRestored = false,
     this.entriesLoaded = true,
     this.persistedEntryCount = 0,
+    this.hasMoreBefore = false,
+    this.oldestLoadedSeq,
+    this.totalEntryCount,
+    this.loadingMoreBefore = false,
+    this.loadMoreError,
     this.pinned = false,
     this.parentSessionId,
     this.participatingAgentIds = const [],
@@ -1101,6 +1106,23 @@ final class SessionSnapshot {
 
   /// Persisted entry count reported by SQLite when [entriesLoaded] is `false`.
   final int persistedEntryCount;
+
+  /// Whether older transcript entries exist before `entries.first` (either in
+  /// local SQLite or on the remote Host node) and can be loaded via pagination.
+  final bool hasMoreBefore;
+
+  /// Sequence cursor of the oldest currently loaded entry (`beforeSeq` for the
+  /// next `loadOlderEntries()` page request).
+  final int? oldestLoadedSeq;
+
+  /// Total entry count known across the entire conversation (loaded + unloaded).
+  final int? totalEntryCount;
+
+  /// Whether an older history page request is currently in flight.
+  final bool loadingMoreBefore;
+
+  /// Non-null error message if the last `loadOlderEntries()` request failed.
+  final String? loadMoreError;
   final bool pinned;
   final String? parentSessionId;
   final List<String> participatingAgentIds;
@@ -1887,6 +1909,13 @@ final class SessionSnapshot {
     bool? isColdRestored,
     bool? entriesLoaded,
     int? persistedEntryCount,
+    bool? hasMoreBefore,
+    int? oldestLoadedSeq,
+    bool clearOldestLoadedSeq = false,
+    int? totalEntryCount,
+    bool? loadingMoreBefore,
+    String? loadMoreError,
+    bool clearLoadMoreError = false,
     bool? pinned,
     String? parentSessionId,
     List<String>? participatingAgentIds,
@@ -1936,6 +1965,15 @@ final class SessionSnapshot {
       isColdRestored: isColdRestored ?? this.isColdRestored,
       entriesLoaded: entriesLoaded ?? this.entriesLoaded,
       persistedEntryCount: persistedEntryCount ?? this.persistedEntryCount,
+      hasMoreBefore: hasMoreBefore ?? this.hasMoreBefore,
+      oldestLoadedSeq: clearOldestLoadedSeq
+          ? null
+          : (oldestLoadedSeq ?? this.oldestLoadedSeq),
+      totalEntryCount: totalEntryCount ?? this.totalEntryCount,
+      loadingMoreBefore: loadingMoreBefore ?? this.loadingMoreBefore,
+      loadMoreError: clearLoadMoreError
+          ? null
+          : (loadMoreError ?? this.loadMoreError),
       pinned: pinned ?? this.pinned,
       parentSessionId: parentSessionId ?? this.parentSessionId,
       participatingAgentIds:
