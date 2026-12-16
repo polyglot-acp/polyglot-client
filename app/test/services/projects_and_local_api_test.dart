@@ -461,10 +461,13 @@ void main() {
             'polyglot_search_sessions',
             'polyglot_read_session_diffs',
             'polyglot_send_to_session',
+            'polyglot_branch_fanout',
+            'polyglot_branch_return',
+            'polyglot_branch_peek',
             'polyglot_list_nodes',
           ]),
         );
-        expect(toolNames.length, 15);
+        expect(toolNames.length, 18);
 
         // 3. tools/call -> polyglot_add_folder + polyglot_create_session.
         final mcpDir = p.join(tempRoot.path, 'mcp_project');

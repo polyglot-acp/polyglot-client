@@ -142,6 +142,32 @@ abstract interface class PolyglotLocalApiDelegate {
     bool queueIfBusy = true,
     bool select = false,
   });
+
+  /// Agent-initiated parallel side-branch fan-out (`polyglot_branch_fanout`, ADR 0007 M2).
+  Future<LocalApiResponse> branchFanout({
+    required String sessionId,
+    required String prompt,
+    required List<Map<String, Object?>> targets,
+    String? anchorEntryId,
+    bool autoLand = false,
+    int fanoutDepth = 0,
+  });
+
+  /// Side-branch explicit return to mainline (`polyglot_branch_return`, ADR 0007 M2).
+  Future<LocalApiResponse> branchReturn({
+    required String sessionId,
+    required String branchId,
+    String? summary,
+    bool disposeUpstream = true,
+  });
+
+  /// Pull-on-demand mainline delta & sibling summary peek (`polyglot_branch_peek`, ADR 0007 M2).
+  Future<LocalApiResponse> branchPeek({
+    required String sessionId,
+    String? branchId,
+    String? sinceEntryId,
+    bool includeSiblingSummaries = true,
+  });
 }
 
 /// Callback forwarding a Polyglot MCP tool call (`polyglot_*`) to a connected
@@ -1411,6 +1437,98 @@ final class PolyglotLocalApiServer {
             select: args['select'] == true,
           );
         }
+      case 'polyglot_branch_fanout':
+        final rawSid = args['sessionId'] ?? args['id'] ?? callerSessionId;
+        final prompt = args['prompt'] ?? args['message'];
+        final rawTargets = args['targets'];
+        if (rawSid is! String || rawSid.trim().isEmpty) {
+          resp = LocalApiResponse.error(
+            HttpStatus.badRequest,
+            'Missing required string argument "sessionId".',
+          );
+        } else if (prompt is! String || prompt.trim().isEmpty) {
+          resp = LocalApiResponse.error(
+            HttpStatus.badRequest,
+            'Missing required non-empty string argument "prompt".',
+          );
+        } else if (rawTargets is! List || rawTargets.isEmpty) {
+          resp = LocalApiResponse.error(
+            HttpStatus.badRequest,
+            'Missing required non-empty array argument "targets".',
+          );
+        } else {
+          final parsedTargets = <Map<String, Object?>>[];
+          for (final item in rawTargets) {
+            if (item is String && item.trim().isNotEmpty) {
+              parsedTargets.add(<String, Object?>{
+                'agentProfileId': item.trim(),
+              });
+            } else if (item is Map<Object?, Object?>) {
+              parsedTargets.add(
+                item.map((k, v) => MapEntry(k.toString(), v)),
+              );
+            }
+          }
+          final rawDepth = args['fanoutDepth'];
+          resp = await delegate.branchFanout(
+            sessionId: rawSid.trim(),
+            prompt: prompt,
+            targets: parsedTargets,
+            anchorEntryId: args['anchorEntryId'] is String
+                ? args['anchorEntryId']! as String
+                : null,
+            autoLand: args['autoLand'] == true,
+            fanoutDepth: rawDepth is num ? rawDepth.toInt() : 0,
+          );
+        }
+      case 'polyglot_branch_return':
+        final rawSid = args['sessionId'] ?? args['id'] ?? callerSessionId;
+        final rawBid = args['branchId'];
+        if (rawSid is! String || rawSid.trim().isEmpty) {
+          resp = LocalApiResponse.error(
+            HttpStatus.badRequest,
+            'Missing required string argument "sessionId".',
+          );
+        } else if (rawBid is! String || rawBid.trim().isEmpty) {
+          resp = LocalApiResponse.error(
+            HttpStatus.badRequest,
+            'Missing required string argument "branchId".',
+          );
+        } else {
+          resp = await delegate.branchReturn(
+            sessionId: rawSid.trim(),
+            branchId: rawBid.trim(),
+            summary: args['summary'] is String
+                ? args['summary']! as String
+                : (args['message'] is String
+                      ? args['message']! as String
+                      : null),
+            disposeUpstream: args['disposeUpstream'] is bool
+                ? args['disposeUpstream']! as bool
+                : true,
+          );
+        }
+      case 'polyglot_branch_peek':
+        final rawSid = args['sessionId'] ?? args['id'] ?? callerSessionId;
+        if (rawSid is! String || rawSid.trim().isEmpty) {
+          resp = LocalApiResponse.error(
+            HttpStatus.badRequest,
+            'Missing required string argument "sessionId".',
+          );
+        } else {
+          resp = await delegate.branchPeek(
+            sessionId: rawSid.trim(),
+            branchId: args['branchId'] is String
+                ? args['branchId']! as String
+                : null,
+            sinceEntryId: args['sinceEntryId'] is String
+                ? args['sinceEntryId']! as String
+                : null,
+            includeSiblingSummaries: args['includeSiblingSummaries'] is bool
+                ? args['includeSiblingSummaries']! as bool
+                : true,
+          );
+        }
       default:
         return null;
     }
@@ -1953,6 +2071,115 @@ final class PolyglotLocalApiServer {
                 'type': 'boolean',
                 'description':
                     'When true, switch Polyglot\'s active UI view to the target session (default false).',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'polyglot_branch_fanout',
+          'description':
+              'Fan out a prompt in parallel to one or more models as isolated attached side branches on the current session (max_fanout_depth = 1). Read-only by default unless a target binds an isolated Git worktree with bypassPermissions=true.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': false,
+            'destructiveHint': false,
+            'idempotentHint': false,
+            'openWorldHint': true,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'required': <String>['prompt', 'targets'],
+            'properties': <String, Object?>{
+              'sessionId': <String, Object?>{
+                'type': 'string',
+                'description':
+                    'Target Polyglot session ID (defaults to the calling session when invoked via session-scoped MCP).',
+              },
+              'prompt': <String, Object?>{
+                'type': 'string',
+                'description': 'Prompt dispatched in parallel to each target model.',
+              },
+              'targets': <String, Object?>{
+                'type': 'array',
+                'description':
+                    'List of target provider IDs (strings) or target objects {agentProfileId, title?, worktreePath?, bypassPermissions?}.',
+                'items': <String, Object?>{},
+              },
+              'anchorEntryId': <String, Object?>{
+                'type': 'string',
+                'description':
+                    'Optional mainline entry ID to anchor spawned branches to.',
+              },
+              'autoLand': <String, Object?>{
+                'type': 'boolean',
+                'description':
+                    'When true, auto-land short single-turn replies onto mainline upon completion.',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'polyglot_branch_return',
+          'description':
+              'Explicitly land a side branch back onto canonical mainline with a concise natural return message and a transcript index pointer back to the full branch history.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': false,
+            'destructiveHint': false,
+            'idempotentHint': false,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'required': <String>['branchId'],
+            'properties': <String, Object?>{
+              'sessionId': <String, Object?>{
+                'type': 'string',
+                'description': 'Owning session ID (defaults to calling session).',
+              },
+              'branchId': <String, Object?>{
+                'type': 'string',
+                'description': 'Side branch ID to land onto mainline.',
+              },
+              'summary': <String, Object?>{
+                'type': 'string',
+                'description':
+                    'Concise natural message to post onto mainline; omit to use the branch reply directly when within threshold.',
+              },
+              'disposeUpstream': <String, Object?>{
+                'type': 'boolean',
+                'description':
+                    'When true (default), close and delete the upstream provider session if supported.',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'polyglot_branch_peek',
+          'description':
+              'Pull active mainline delta entries (since this branch\'s anchor or sinceEntryId) and sibling landed summary indices strictly on demand.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': true,
+            'destructiveHint': false,
+            'idempotentHint': true,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'sessionId': <String, Object?>{
+                'type': 'string',
+                'description': 'Owning session ID (defaults to calling session).',
+              },
+              'branchId': <String, Object?>{
+                'type': 'string',
+                'description': 'Optional side branch ID to compute mainline delta from.',
+              },
+              'sinceEntryId': <String, Object?>{
+                'type': 'string',
+                'description': 'Optional mainline entry ID cursor.',
+              },
+              'includeSiblingSummaries': <String, Object?>{
+                'type': 'boolean',
+                'description': 'Whether to include sibling branch summary indices (default true).',
               },
             },
           },

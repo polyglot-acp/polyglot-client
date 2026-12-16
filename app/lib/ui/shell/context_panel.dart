@@ -21,6 +21,7 @@ import '../design/polyglot_theme.dart';
 import '../design/primitives.dart';
 import '../features/browser/docked_browser_tab.dart';
 import '../features/changes/changes_tab.dart';
+import '../features/graph/turn_graph_tab.dart';
 import '../features/log/log_tab.dart';
 import '../features/plan/plan_tab.dart';
 import '../features/preview/preview_plugin.dart';
@@ -28,7 +29,7 @@ import '../features/review/review_tab.dart';
 import '../features/usage/usage_widgets.dart';
 
 /// Views hosted inside the collapsible right Context Panel.
-enum ContextPanelTab { review, plan, changes, browser, usage, log }
+enum ContextPanelTab { review, plan, graph, changes, browser, usage, log }
 
 /// Collapsible right Context Panel frame with a **progressive-exposure**
 /// single-focus header: displays only the active view dropdown on the left
@@ -372,6 +373,21 @@ final class _ContextPanelState extends State<ContextPanel> {
                         ).pop(ContextPanelTab.plan),
                       ),
                       _SwitcherRow(
+                        tab: ContextPanelTab.graph,
+                        label: 'Turn Graph',
+                        badge:
+                            widget.activeSession != null &&
+                                widget.activeSession!.state.sideBranches
+                                    .isNotEmpty
+                            ? '${widget.activeSession!.state.sideBranches.where((SideBranch b) => b.status == SideBranchStatus.active).length}'
+                            : null,
+                        shortcut: '',
+                        selected: widget.activeTab == ContextPanelTab.graph,
+                        onTap: () => Navigator.of(
+                          dialogContext,
+                        ).pop(ContextPanelTab.graph),
+                      ),
+                      _SwitcherRow(
                         tab: ContextPanelTab.changes,
                         label: l10n.tabChanges,
                         badge: changeCount > 0 ? '$changeCount' : null,
@@ -571,6 +587,15 @@ final class _ContextPanelState extends State<ContextPanel> {
         l10n.tabPlan,
         progress.isNotEmpty ? '${progress.completed}/${progress.total}' : null,
       ),
+      ContextPanelTab.graph => (
+        'Turn Graph',
+        state != null &&
+                state.sideBranches.any(
+                  (b) => b.status == SideBranchStatus.active,
+                )
+            ? '${state.sideBranches.where((b) => b.status == SideBranchStatus.active).length}'
+            : null,
+      ),
       ContextPanelTab.changes => (
         l10n.tabChanges,
         changes.isNotEmpty ? '${changes.length}' : null,
@@ -666,6 +691,24 @@ final class _ContextPanelState extends State<ContextPanel> {
                           )
                         : null,
                     onTap: () => widget.onSelectTab(ContextPanelTab.plan),
+                  ),
+                if (effectiveTab != ContextPanelTab.graph && state != null)
+                  _QuickJumpButton(
+                    key: const ValueKey<String>('qj-graph'),
+                    tooltip: 'Turn Graph',
+                    compact: compact,
+                    icon: Icon(
+                      Icons.account_tree_rounded,
+                      size: 13.5,
+                      color: colors.textMuted,
+                    ),
+                    trailing:
+                        state.sideBranches.any(
+                          (b) => b.status == SideBranchStatus.active,
+                        )
+                        ? StatusDot(color: colors.accentPrimary, size: 5)
+                        : null,
+                    onTap: () => widget.onSelectTab(ContextPanelTab.graph),
                   ),
                 if (effectiveTab != ContextPanelTab.changes &&
                     changes.isNotEmpty)
@@ -808,6 +851,10 @@ final class _ContextPanelState extends State<ContextPanel> {
                     entries: plan,
                     progress: progress,
                   ),
+                  ContextPanelTab.graph => TurnGraphTab(
+                    session: widget.activeSession,
+                    agentRegistry: widget.agentRegistry,
+                  ),
                   ContextPanelTab.changes => ChangesTab(
                     changes: changes,
                     workspacePath: state?.workspacePath,
@@ -888,6 +935,11 @@ final class _ContextPanelState extends State<ContextPanel> {
 Widget _tabIcon(ContextPanelTab tab, Color color, double size) => switch (tab) {
   ContextPanelTab.review => Icon(PolyglotIcons.diff, size: size, color: color),
   ContextPanelTab.plan => PlanRouteIcon(color: color, size: size),
+  ContextPanelTab.graph => Icon(
+    Icons.account_tree_rounded,
+    size: size,
+    color: color,
+  ),
   ContextPanelTab.changes => Icon(
     PolyglotIcons.changes,
     size: size,

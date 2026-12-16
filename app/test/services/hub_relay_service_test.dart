@@ -2566,14 +2566,17 @@ void main() {
           await _waitUntil(() => desktopB.relayService.remoteNodes.isNotEmpty);
           final nodeA = desktopB.relayService.remoteNodes.first;
 
-          // 1. tools/list advertises polyglot_list_nodes + nodeId on all 14 existing tools
+          // 1. tools/list advertises polyglot_list_nodes + nodeId on all 17 existing tools
           final listResp = await _mcpRpc(mcpServerB, method: 'tools/list');
           final tools =
               ((listResp['result'] as Map<Object?, Object?>)['tools']
                       as List<Object?>)
                   .cast<Map<Object?, Object?>>();
-          expect(tools.length, 15);
+          expect(tools.length, 18);
           expect(tools.any((t) => t['name'] == 'polyglot_list_nodes'), isTrue);
+          expect(tools.any((t) => t['name'] == 'polyglot_branch_fanout'), isTrue);
+          expect(tools.any((t) => t['name'] == 'polyglot_branch_return'), isTrue);
+          expect(tools.any((t) => t['name'] == 'polyglot_branch_peek'), isTrue);
           for (final tool in tools) {
             if (tool['name'] == 'polyglot_list_nodes') continue;
             final props =
