@@ -379,7 +379,11 @@ final class RelayHostHandler {
       final projectId = (env.payload['projectId'] as String?)?.trim();
       final workspacePath = (env.payload['workspacePath'] as String?)?.trim();
       final agentId = (env.payload['agentId'] as String?)?.trim();
-      final title = (env.payload['title'] as String?)?.trim();
+      final rawTitle = (env.payload['title'] as String?)?.trim();
+      final title =
+          (rawTitle != null && !SessionSnapshot.isPlaceholderTitle(rawTitle))
+          ? rawTitle
+          : null;
       final modelId = (env.payload['modelId'] as String?)?.trim();
       final thoughtLevel = (env.payload['thoughtLevel'] as String?)?.trim();
       final modeId = (env.payload['modeId'] as String?)?.trim();
@@ -1590,7 +1594,7 @@ final class RelayHostHandler {
       'id': st.id,
       if (localNodeId.isNotEmpty) 'nodeId': localNodeId,
       'title': st.displayTitle,
-      if (st.title != null) 'customTitle': st.title,
+      if (st.title != null && st.isTitleCustom) 'customTitle': st.title,
       if (ownerProject != null) 'projectId': ownerProject.id,
       'workspacePath': st.workspacePath,
       if (wsInfo?.branch != null) 'worktreeBranch': wsInfo!.branch,
