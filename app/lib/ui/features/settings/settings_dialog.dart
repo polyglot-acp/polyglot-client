@@ -1545,6 +1545,8 @@ final class _SettingsDialogState extends State<SettingsDialog> {
         const SizedBox(height: 22),
         _buildCrossSessionSection(colors, settings),
         const SizedBox(height: 22),
+        _buildBranchingSection(colors, settings),
+        const SizedBox(height: 22),
         Text(
           l10n.settingsExecutableOverridesHeading,
           style: PolyglotTypography.uiLabel(
@@ -1830,6 +1832,98 @@ final class _SettingsDialogState extends State<SettingsDialog> {
               ],
             ),
           ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBranchingSection(
+    PolyglotColors colors,
+    AppSettings settings,
+  ) {
+    final l10n = context.l10n;
+    final policyHint = switch (settings.defaultBranchReturnPolicy) {
+      BranchReturnPolicy.direct => l10n.branchPolicyDirectDesc,
+      BranchReturnPolicy.manual => l10n.branchPolicyManualDesc,
+      BranchReturnPolicy.agentDecided => l10n.branchPolicyAgentDecidedDesc,
+    };
+    return SettingsSectionCard(
+      key: const ValueKey<String>('settings-branching-section'),
+      eyebrow: l10n.settingsBranchingHeading,
+      description: l10n.settingsBranchingDesc,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SettingsToggleRow(
+            key: const ValueKey<String>('settings-broadcast-single-round'),
+            title: l10n.settingsBroadcastSingleRoundTitle,
+            subtitle: l10n.settingsBroadcastSingleRoundDesc,
+            value: settings.broadcastSingleRoundDefault,
+            onChanged: (next) => unawaited(
+              widget.settingsService.setBroadcastSingleRoundDefault(next),
+            ),
+          ),
+          const SettingsCardDivider(),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                l10n.settingsDefaultBranchReturnPolicyTitle,
+                style: PolyglotTypography.uiLabel(
+                  colors.textPrimary,
+                  size: 12.5,
+                  weight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                l10n.settingsDefaultBranchReturnPolicyDesc,
+                style: PolyglotTypography.uiLabel(
+                  colors.textMuted,
+                  size: 11.5,
+                  weight: FontWeight.w400,
+                ).copyWith(height: 1.38),
+              ),
+              const SizedBox(height: 10),
+              SettingsSegmentedControl<BranchReturnPolicy>(
+                key: const ValueKey<String>(
+                  'settings-default-branch-return-policy',
+                ),
+                value: settings.defaultBranchReturnPolicy,
+                expand: true,
+                items: [
+                  (BranchReturnPolicy.direct, l10n.branchPolicyDirect),
+                  (BranchReturnPolicy.manual, l10n.branchPolicyManual),
+                  (
+                    BranchReturnPolicy.agentDecided,
+                    l10n.branchPolicyAgentDecided,
+                  ),
+                ],
+                onChanged: (next) => unawaited(
+                  widget.settingsService.setDefaultBranchReturnPolicy(next),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                policyHint,
+                style: PolyglotTypography.uiLabel(
+                  colors.textMuted,
+                  size: 11,
+                  weight: FontWeight.w400,
+                ).copyWith(height: 1.35),
+              ),
+            ],
+          ),
+          const SettingsCardDivider(),
+          SettingsToggleRow(
+            key: const ValueKey<String>('settings-agent-autonomous-branching'),
+            title: l10n.settingsAgentAutonomousBranchingTitle,
+            subtitle: l10n.settingsAgentAutonomousBranchingDesc,
+            value: settings.agentAutonomousBranchingEnabled,
+            onChanged: (next) => unawaited(
+              widget.settingsService.setAgentAutonomousBranchingEnabled(next),
+            ),
+          ),
         ],
       ),
     );

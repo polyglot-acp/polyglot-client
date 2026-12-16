@@ -159,6 +159,7 @@ abstract final class HubSessionMapper {
             : null,
         turnDurationMs: _asInt(json['turnDurationMs']),
         summaryOfBranchId: json['summaryOfBranchId'] as String?,
+        landedBy: BranchLandedBy.tryFromWire(json['landedBy'] as String?),
       ),
     };
   }
@@ -242,6 +243,7 @@ abstract final class HubSessionMapper {
           'turnDurationMs': entry.turnDurationMs,
         if (entry.summaryOfBranchId != null)
           'summaryOfBranchId': entry.summaryOfBranchId,
+        if (entry.landedBy != null) 'landedBy': entry.landedBy!.wireValue,
       },
       ToolCallEntry() => <String, Object?>{
         'type': 'tool_call',
@@ -521,8 +523,8 @@ abstract final class HubSessionMapper {
         queuedPrompts.length != current.queuedPrompts.length ||
         affinities.length != current.providerSessions.length ||
         nextMainlineEpoch != current.mainlineEpoch ||
-        nextSideBranches.length != current.sideBranches.length ||
-        nextBranchHandles.length != current.branchHandles.length ||
+        !_listEqual(nextSideBranches, current.sideBranches) ||
+        !_listEqual(nextBranchHandles, current.branchHandles) ||
         (goal?.objective != current.activeGoal?.objective) ||
         (goal?.status != current.activeGoal?.status);
 
@@ -570,6 +572,7 @@ abstract final class HubSessionMapper {
             x.modelLabel == y.modelLabel &&
             x.turnDurationMs == y.turnDurationMs &&
             x.summaryOfBranchId == y.summaryOfBranchId &&
+            x.landedBy == y.landedBy &&
             _tokenUsageEqual(x.turnUsage, y.turnUsage),
       (final ThoughtEntry x, final ThoughtEntry y) =>
         x.text == y.text &&
@@ -1097,9 +1100,19 @@ abstract final class HubSessionMapper {
                   ? kv.value.copyWith(invalidated: true)
                   : kv.value,
           };
+          final updatedHandles = state.branchHandles
+              .map(
+                (h) =>
+                    h.mainlineEpoch < nextEpoch &&
+                        h.status == BranchHandleStatus.active
+                    ? h.copyWith(status: BranchHandleStatus.invalidated)
+                    : h,
+              )
+              .toList(growable: false);
           state = state.copyWith(
             mainlineEpoch: nextEpoch,
             sideBranches: List<SideBranch>.unmodifiable(updatedBranches),
+            branchHandles: List<BranchHandle>.unmodifiable(updatedHandles),
             providerSessions: Map<String, ProviderSessionAffinity>.unmodifiable(
               updatedAffinities,
             ),
@@ -1129,7 +1142,11 @@ abstract final class HubSessionMapper {
               .map(
                 (b) => restoredBranchIds.contains(b.branchId)
                     ? b.copyWith(
-                        status: SideBranchStatus.active,
+                        status:
+                            b.summaryEntryId != null &&
+                                b.summaryEntryId!.isNotEmpty
+                            ? SideBranchStatus.landed
+                            : SideBranchStatus.active,
                         clearDetachedAtEpoch: true,
                       )
                     : b,
@@ -1371,6 +1388,15 @@ abstract final class HubSessionMapper {
     return out;
   }
 
+  static bool _listEqual<T>(List<T> a, List<T> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
   static List<TranscriptEntry> _settleOpenEntries(
     List<TranscriptEntry> entries,
     DateTime now, {
@@ -1380,6 +1406,13 @@ abstract final class HubSessionMapper {
     var changed = false;
     final out = <TranscriptEntry>[];
     for (final entry in entries) {
+      // Side-branch entries stream independently of canonical mainline status
+      // updates and must never be forcibly settled when `main` transitions to
+      // `idle` or `error` (ADR 0007).
+      if (entry.branchId != null) {
+        out.add(entry);
+        continue;
+      }
       if (entry is AssistantMessageEntry && entry.isStreaming) {
         out.add(entry.copyWith(isStreaming: false));
         changed = true;
@@ -1830,6 +1863,7 @@ abstract final class HubSessionMapper {
         options: options,
       ),
       receivedAt: _parseDateTime(payload['receivedAt']) ?? DateTime.now(),
+      branchId: payload['branchId'] as String?,
     );
   }
 

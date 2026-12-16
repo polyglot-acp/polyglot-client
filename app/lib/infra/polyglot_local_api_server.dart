@@ -115,12 +115,16 @@ abstract interface class PolyglotLocalApiDelegate {
     bool includePlan = true,
     bool includeDiffs = false,
     int? maxCharsPerEntry,
+    String scope = 'mainline',
+    String? branchId,
   });
 
   Future<LocalApiResponse> searchSessions({
     required String query,
     String? projectId,
     int? limit,
+    String scope = 'mainline',
+    String? branchId,
   });
 
   Future<LocalApiResponse> readSessionDiffs({
@@ -149,8 +153,11 @@ abstract interface class PolyglotLocalApiDelegate {
     required String prompt,
     required List<Map<String, Object?>> targets,
     String? anchorEntryId,
-    bool autoLand = false,
+    bool? autoLand,
+    String? returnPolicy,
     int fanoutDepth = 0,
+    bool waitForCompletion = false,
+    int? timeoutSec,
   });
 
   /// Side-branch explicit return to mainline (`polyglot_branch_return`, ADR 0007 M2/M3).
@@ -160,6 +167,7 @@ abstract interface class PolyglotLocalApiDelegate {
     String? summary,
     bool disposeUpstream = true,
     bool switchAdopted = false,
+    String? landedBy,
   });
 
   /// Pull-on-demand mainline delta, sibling summaries, and optional peer read (`polyglot_branch_peek`, ADR 0007 M2/M3).
@@ -261,24 +269,38 @@ final class PolyglotLocalApiServer {
     };
   }
 
-  /// Session-scoped ACP `mcpServers` entry embedding [sessionId] in the MCP
-  /// endpoint path so cross-session orchestration (`polyglot_send_to_session`)
-  /// receives a server-verified caller session ID for cycle/depth checks and
-  /// `From session` UI provenance.
-  Map<String, Object?>? mcpServerConfigForSession(String sessionId) {
+  /// Session-scoped (and optionally branch-scoped) ACP `mcpServers` entry
+  /// embedding [sessionId] (and optional [branchId]) in the MCP endpoint path so
+  /// cross-session orchestration (`polyglot_send_to_session`) and side-branch
+  /// guardrails (`polyglot_branch_fanout`/`return`/`peek`) receive server-verified
+  /// caller identity.
+  Map<String, Object?>? mcpServerConfigForSession(
+    String sessionId, {
+    String? branchId,
+  }) {
     final server = _server;
     final token = _authToken;
     if (server == null || token == null || _closed) return null;
     final trimmed = sessionId.trim();
     if (trimmed.isEmpty) return mcpServerConfig();
     final encodedId = Uri.encodeComponent(trimmed);
+    final trimmedBranch = branchId?.trim();
+    final hasBranch = trimmedBranch != null && trimmedBranch.isNotEmpty;
+    final path = hasBranch
+        ? '/mcp/$encodedId/branches/${Uri.encodeComponent(trimmedBranch)}'
+        : '/mcp/$encodedId';
     return <String, Object?>{
       'type': 'http',
       'name': mcpServerName,
-      'url': 'http://127.0.0.1:${server.port}/mcp/$encodedId',
+      'url': 'http://127.0.0.1:${server.port}$path',
       'headers': <Map<String, Object?>>[
         <String, Object?>{'name': 'Authorization', 'value': 'Bearer $token'},
         <String, Object?>{'name': 'X-Polyglot-Session-Id', 'value': trimmed},
+        if (hasBranch)
+          <String, Object?>{
+            'name': 'X-Polyglot-Branch-Id',
+            'value': trimmedBranch,
+          },
       ],
     };
   }
@@ -399,18 +421,40 @@ final class PolyglotLocalApiServer {
 
       final segments = request.uri.pathSegments;
       if (segments.isNotEmpty && segments.first == 'mcp') {
-        final rawPathSessionId = segments.length >= 2
-            ? Uri.decodeComponent(segments[1]).trim()
-            : null;
+        String? rawPathSessionId;
+        String? rawPathBranchId;
+        if (segments.length >= 3 && segments[1] == 'sessions') {
+          rawPathSessionId = Uri.decodeComponent(segments[2]).trim();
+          if (segments.length >= 5 && segments[3] == 'branches') {
+            rawPathBranchId = Uri.decodeComponent(segments[4]).trim();
+          }
+        } else if (segments.length >= 2) {
+          rawPathSessionId = Uri.decodeComponent(segments[1]).trim();
+          if (segments.length >= 4 && segments[2] == 'branches') {
+            rawPathBranchId = Uri.decodeComponent(segments[3]).trim();
+          }
+        }
         final headerSessionId =
             request.headers.value('x-polyglot-session-id')?.trim();
+        final headerBranchId =
+            request.headers.value('x-polyglot-branch-id')?.trim();
         final callerSessionId =
             (rawPathSessionId != null && rawPathSessionId.isNotEmpty)
             ? rawPathSessionId
             : (headerSessionId != null && headerSessionId.isNotEmpty
                   ? headerSessionId
                   : null);
-        await _handleMcpRequest(request, callerSessionId: callerSessionId);
+        final callerBranchId =
+            (rawPathBranchId != null && rawPathBranchId.isNotEmpty)
+            ? rawPathBranchId
+            : (headerBranchId != null && headerBranchId.isNotEmpty
+                  ? headerBranchId
+                  : null);
+        await _handleMcpRequest(
+          request,
+          callerSessionId: callerSessionId,
+          callerBranchId: callerBranchId,
+        );
         return;
       }
 
@@ -554,6 +598,8 @@ final class PolyglotLocalApiServer {
           query: query,
           projectId: qp['projectId'],
           limit: qp['limit'] != null ? int.tryParse(qp['limit']!) : null,
+          scope: qp['scope'] ?? 'mainline',
+          branchId: qp['branchId'],
         );
         await _writeJson(
           request.response,
@@ -678,6 +724,8 @@ final class PolyglotLocalApiServer {
             maxCharsPerEntry: qp['maxCharsPerEntry'] != null
                 ? int.tryParse(qp['maxCharsPerEntry']!)
                 : null,
+            scope: qp['scope'] ?? 'mainline',
+            branchId: qp['branchId'],
           );
           await _writeJson(
             request.response,
@@ -796,6 +844,8 @@ final class PolyglotLocalApiServer {
           query: query,
           projectId: qp['projectId'],
           limit: qp['limit'] != null ? int.tryParse(qp['limit']!) : null,
+          scope: qp['scope'] ?? 'mainline',
+          branchId: qp['branchId'],
         );
         await _writeJson(
           request.response,
@@ -877,6 +927,8 @@ final class PolyglotLocalApiServer {
             maxCharsPerEntry: qp['maxCharsPerEntry'] != null
                 ? int.tryParse(qp['maxCharsPerEntry']!)
                 : null,
+            scope: qp['scope'] ?? 'mainline',
+            branchId: qp['branchId'],
           );
           await _writeJson(
             request.response,
@@ -980,6 +1032,7 @@ final class PolyglotLocalApiServer {
   Future<void> _handleMcpRequest(
     HttpRequest request, {
     String? callerSessionId,
+    String? callerBranchId,
   }) async {
     if (request.method == 'DELETE') {
       request.response.statusCode = HttpStatus.noContent;
@@ -1031,6 +1084,7 @@ final class PolyglotLocalApiServer {
       method: method,
       params: params,
       callerSessionId: callerSessionId,
+      callerBranchId: callerBranchId,
     );
     await _writeJson(request.response, response);
   }
@@ -1040,6 +1094,7 @@ final class PolyglotLocalApiServer {
     required String? method,
     required Map<String, Object?> params,
     String? callerSessionId,
+    String? callerBranchId,
   }) async {
     switch (method) {
       case 'initialize':
@@ -1086,6 +1141,7 @@ final class PolyglotLocalApiServer {
           toolName: toolName,
           args: args,
           callerSessionId: callerSessionId,
+          callerBranchId: callerBranchId,
         );
 
       default:
@@ -1105,6 +1161,7 @@ final class PolyglotLocalApiServer {
     required String? toolName,
     required Map<String, Object?> args,
     String? callerSessionId,
+    String? callerBranchId,
   }) async {
     if (toolName == null || toolName.trim().isEmpty) {
       return <String, Object?>{
@@ -1159,6 +1216,7 @@ final class PolyglotLocalApiServer {
           toolName: toolName,
           args: args,
           callerSessionId: callerSessionId,
+          callerBranchId: callerBranchId,
         );
       }
     }
@@ -1199,6 +1257,7 @@ final class PolyglotLocalApiServer {
     required String toolName,
     required Map<String, Object?> args,
     String? callerSessionId,
+    String? callerBranchId,
   }) async {
     late final LocalApiResponse resp;
     switch (toolName) {
@@ -1364,6 +1423,12 @@ final class PolyglotLocalApiServer {
                 : true,
             includeDiffs: args['includeDiffs'] == true,
             maxCharsPerEntry: rawMaxChars is num ? rawMaxChars.toInt() : null,
+            scope: args['scope'] is String
+                ? args['scope']! as String
+                : 'mainline',
+            branchId: args['branchId'] is String
+                ? args['branchId']! as String
+                : null,
           );
         }
       case 'polyglot_search_sessions':
@@ -1381,6 +1446,12 @@ final class PolyglotLocalApiServer {
                 ? args['projectId']! as String
                 : null,
             limit: rawLimit is num ? rawLimit.toInt() : null,
+            scope: args['scope'] is String
+                ? args['scope']! as String
+                : 'mainline',
+            branchId: args['branchId'] is String
+                ? args['branchId']! as String
+                : null,
           );
         }
       case 'polyglot_read_session_diffs':
@@ -1440,6 +1511,13 @@ final class PolyglotLocalApiServer {
           );
         }
       case 'polyglot_branch_fanout':
+        if (callerBranchId != null && callerBranchId.trim().isNotEmpty) {
+          resp = LocalApiResponse.error(
+            HttpStatus.conflict,
+            'max_fanout_depth_exceeded: side branches cannot invoke polyglot_branch_fanout (max_fanout_depth = 1).',
+          );
+          break;
+        }
         final rawSid = args['sessionId'] ?? args['id'] ?? callerSessionId;
         final prompt = args['prompt'] ?? args['message'];
         final rawTargets = args['targets'];
@@ -1472,6 +1550,7 @@ final class PolyglotLocalApiServer {
             }
           }
           final rawDepth = args['fanoutDepth'];
+          final rawTimeout = args['timeoutSec'];
           resp = await delegate.branchFanout(
             sessionId: rawSid.trim(),
             prompt: prompt,
@@ -1479,27 +1558,39 @@ final class PolyglotLocalApiServer {
             anchorEntryId: args['anchorEntryId'] is String
                 ? args['anchorEntryId']! as String
                 : null,
-            autoLand: args['autoLand'] == true,
+            autoLand: args['autoLand'] is bool
+                ? args['autoLand']! as bool
+                : null,
+            returnPolicy: args['returnPolicy'] is String
+                ? args['returnPolicy']! as String
+                : null,
             fanoutDepth: rawDepth is num ? rawDepth.toInt() : 0,
+            waitForCompletion: args['waitForCompletion'] == true,
+            timeoutSec: rawTimeout is num ? rawTimeout.toInt() : null,
           );
         }
       case 'polyglot_branch_return':
         final rawSid = args['sessionId'] ?? args['id'] ?? callerSessionId;
-        final rawBid = args['branchId'];
+        final explicitBid = args['branchId'] is String
+            ? (args['branchId']! as String).trim()
+            : '';
+        final resolvedBid = explicitBid.isNotEmpty
+            ? explicitBid
+            : (callerBranchId?.trim() ?? '');
         if (rawSid is! String || rawSid.trim().isEmpty) {
           resp = LocalApiResponse.error(
             HttpStatus.badRequest,
             'Missing required string argument "sessionId".',
           );
-        } else if (rawBid is! String || rawBid.trim().isEmpty) {
+        } else if (resolvedBid.isEmpty) {
           resp = LocalApiResponse.error(
             HttpStatus.badRequest,
-            'Missing required string argument "branchId".',
+            'Missing required string argument "branchId" (omit only when calling from a branch-scoped MCP URL).',
           );
         } else {
           resp = await delegate.branchReturn(
             sessionId: rawSid.trim(),
-            branchId: rawBid.trim(),
+            branchId: resolvedBid,
             summary: args['summary'] is String
                 ? args['summary']! as String
                 : (args['message'] is String
@@ -1509,10 +1600,19 @@ final class PolyglotLocalApiServer {
                 ? args['disposeUpstream']! as bool
                 : true,
             switchAdopted: args['switchAdopted'] == true,
+            landedBy: 'agent',
           );
         }
       case 'polyglot_branch_peek':
         final rawSid = args['sessionId'] ?? args['id'] ?? callerSessionId;
+        final explicitPeekBid = args['branchId'] is String
+            ? (args['branchId']! as String).trim()
+            : '';
+        final resolvedPeekBid = explicitPeekBid.isNotEmpty
+            ? explicitPeekBid
+            : (callerBranchId?.trim().isNotEmpty == true
+                  ? callerBranchId!.trim()
+                  : null);
         if (rawSid is! String || rawSid.trim().isEmpty) {
           resp = LocalApiResponse.error(
             HttpStatus.badRequest,
@@ -1521,9 +1621,7 @@ final class PolyglotLocalApiServer {
         } else {
           resp = await delegate.branchPeek(
             sessionId: rawSid.trim(),
-            branchId: args['branchId'] is String
-                ? args['branchId']! as String
-                : null,
+            branchId: resolvedPeekBid,
             sinceEntryId: args['sinceEntryId'] is String
                 ? args['sinceEntryId']! as String
                 : null,
@@ -1951,6 +2049,16 @@ final class PolyglotLocalApiServer {
                 'type': 'integer',
                 'description': 'Character cap per returned entry (default 8000, max 32000).',
               },
+              'scope': <String, Object?>{
+                'type': 'string',
+                'enum': <String>['mainline', 'branch', 'all_active'],
+                'description':
+                    'Transcript visibility scope: "mainline" (default, canonical active mainline only), "branch" (specific side branch via branchId), or "all_active". Detached tombstones are always hidden.',
+              },
+              'branchId': <String, Object?>{
+                'type': 'string',
+                'description': 'Target side branch ID when scope is "branch".',
+              },
             },
           },
         },
@@ -1980,6 +2088,16 @@ final class PolyglotLocalApiServer {
               'limit': <String, Object?>{
                 'type': 'integer',
                 'description': 'Maximum matching sessions to return (default 20, max 100).',
+              },
+              'scope': <String, Object?>{
+                'type': 'string',
+                'enum': <String>['mainline', 'branch', 'all_active'],
+                'description':
+                    'Search scope: "mainline" (default), "branch", or "all_active".',
+              },
+              'branchId': <String, Object?>{
+                'type': 'string',
+                'description': 'Optional side branch ID when scope is "branch".',
               },
             },
           },
@@ -2118,7 +2236,23 @@ final class PolyglotLocalApiServer {
               'autoLand': <String, Object?>{
                 'type': 'boolean',
                 'description':
-                    'When true, auto-land short single-turn replies onto mainline upon completion.',
+                    'When true, auto-land short single-turn replies onto mainline upon completion. Defaults from user settings when both autoLand and returnPolicy are omitted.',
+              },
+              'returnPolicy': <String, Object?>{
+                'type': 'string',
+                'enum': <String>['direct', 'manual', 'agent_decided'],
+                'description':
+                    'Return policy for spawned side branches: "direct" (1-round auto-land), "manual" (keep open for comparison), or "agent_decided" (let branch agent call polyglot_branch_return when ready).',
+              },
+              'waitForCompletion': <String, Object?>{
+                'type': 'boolean',
+                'description':
+                    'When true, wait until spawned branches finish their initial turn (bounded by timeoutSec) before returning branch previews.',
+              },
+              'timeoutSec': <String, Object?>{
+                'type': 'integer',
+                'description':
+                    'Maximum seconds to wait when waitForCompletion is true (default 120, max 300).',
               },
             },
           },
@@ -2135,7 +2269,6 @@ final class PolyglotLocalApiServer {
           },
           'inputSchema': <String, Object?>{
             'type': 'object',
-            'required': <String>['branchId'],
             'properties': <String, Object?>{
               'sessionId': <String, Object?>{
                 'type': 'string',
@@ -2143,7 +2276,8 @@ final class PolyglotLocalApiServer {
               },
               'branchId': <String, Object?>{
                 'type': 'string',
-                'description': 'Side branch ID to land onto mainline.',
+                'description':
+                    'Side branch ID to land onto mainline (optional when invoked from a branch-scoped MCP URL; defaults to the calling branch).',
               },
               'summary': <String, Object?>{
                 'type': 'string',

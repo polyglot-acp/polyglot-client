@@ -4443,4 +4443,464 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsOpenSourceLicenses => 'Open Source Licenses';
+
+  @override
+  String get settingsBranchingHeading => 'MULTI-AGENT & SIDE BRANCHES';
+
+  @override
+  String get settingsBranchingDesc =>
+      'Configure default dispatch behavior, return mode, and autonomous side-branch orchestration.';
+
+  @override
+  String get settingsBroadcastSingleRoundTitle =>
+      'Default to 1-round broadcast dispatch';
+
+  @override
+  String get settingsBroadcastSingleRoundDesc =>
+      'Automatically exit Broadcast mode back to single-agent mainline chat after sending one round.';
+
+  @override
+  String get settingsDefaultBranchReturnPolicyTitle =>
+      'Default branch return mode';
+
+  @override
+  String get settingsDefaultBranchReturnPolicyDesc =>
+      'Controls how new broadcasts and agent fan-outs land back onto canonical mainline.';
+
+  @override
+  String get settingsAgentAutonomousBranchingTitle =>
+      'Allow agents to fan out & return branches';
+
+  @override
+  String get settingsAgentAutonomousBranchingDesc =>
+      'Expose polyglot_branch_fanout, polyglot_branch_peek, and polyglot_branch_return MCP tools with protocol guidance.';
+
+  @override
+  String get branchPolicyDirect => 'Auto-land';
+
+  @override
+  String get branchPolicyDirectDesc =>
+      'Single-turn direct return onto mainline';
+
+  @override
+  String get branchPolicyManual => 'Compare';
+
+  @override
+  String get branchPolicyManualDesc =>
+      'Keep open as side branches for multi-select adoption';
+
+  @override
+  String get branchPolicyAgentDecided => 'Agent decides';
+
+  @override
+  String get branchPolicyAgentDecidedDesc =>
+      'Branch agent explores and calls return when ready';
+
+  @override
+  String get composerBroadcastTitle => 'BROADCAST';
+
+  @override
+  String get composerBroadcastTooltip =>
+      'Broadcast prompt to multiple agents in parallel';
+
+  @override
+  String get composerBroadcastExitTooltip => 'Exit broadcast mode';
+
+  @override
+  String get composerBroadcastTargetsHint => 'Select 1–4 agents';
+
+  @override
+  String get composerBroadcastOneRound => '1-round';
+
+  @override
+  String get composerBroadcastOneRoundTooltip =>
+      'Exit broadcast mode automatically after this turn';
+
+  @override
+  String get composerBroadcastSticky => 'Stay on';
+
+  @override
+  String get composerBroadcastStickyTooltip =>
+      'Keep broadcast mode active for follow-up turns';
+
+  @override
+  String composerBroadcastSendToCount(int count) {
+    return 'Broadcast to $count agents';
+  }
+
+  @override
+  String branchStripHeaderCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count side branches',
+      one: '1 side branch',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get branchStripCompare => 'Compare';
+
+  @override
+  String get branchStripSingleView => 'Single';
+
+  @override
+  String get branchStripAdopt => 'Adopt';
+
+  @override
+  String get branchStripAlsoLand => 'Also land';
+
+  @override
+  String branchStripLandSelected(int count) {
+    return 'Land selected ($count)';
+  }
+
+  @override
+  String branchStripLandAll(int count) {
+    return 'Land all ($count)';
+  }
+
+  @override
+  String get branchStripReplaceAdopted => 'Replace adopted';
+
+  @override
+  String get branchStripRelandUpdated => 'Update on main';
+
+  @override
+  String get branchStripAdopted => 'Adopted';
+
+  @override
+  String get branchStripAutoLanded => 'Auto-landed';
+
+  @override
+  String get branchStripReturnedByAgent => 'Returned by agent';
+
+  @override
+  String get branchStripAgentManaged => 'Agent decides';
+
+  @override
+  String get branchStripAwaitingAgentReturn => 'Awaiting agent return';
+
+  @override
+  String get branchStripStreaming => 'Streaming…';
+
+  @override
+  String get branchStripUpdated => 'Updated';
+
+  @override
+  String get branchStripPruned => 'Pruned';
+
+  @override
+  String get branchStripPruneTooltip => 'Prune branch';
+
+  @override
+  String get branchStripRestoreTooltip => 'Restore branch';
+
+  @override
+  String get branchStripCancelTooltip => 'Stop branch turn';
+
+  @override
+  String get branchStripFollowUpHint => 'Follow up in this branch…';
+
+  @override
+  String get branchStripSendFollowUpTooltip => 'Send branch follow-up';
+
+  @override
+  String get branchStripEmptyWaiting => 'Waiting for response…';
+
+  @override
+  String get branchStripOpenGraphTooltip => 'Inspect in Turn Graph';
+
+  @override
+  String branchProvenanceLandedFrom(String branchLabel) {
+    return 'Landed from $branchLabel';
+  }
+
+  @override
+  String get branchProvenanceInspect => 'Inspect branch';
+
+  @override
+  String get turnGraphTabTitle => 'Turn Graph';
+
+  @override
+  String get turnGraphOpenTooltip => 'Open Turn Graph';
+
+  @override
+  String get turnGraphHeading => 'TURN GRAPH';
+
+  @override
+  String turnGraphEpochLabel(int epoch) {
+    return 'EPOCH $epoch';
+  }
+
+  @override
+  String turnGraphActiveCount(int count) {
+    return '$count ACTIVE';
+  }
+
+  @override
+  String get turnGraphShowDetachedTooltip => 'Show detached & pruned history';
+
+  @override
+  String get turnGraphHideDetachedTooltip => 'Hide detached & pruned history';
+
+  @override
+  String get turnGraphBroadcastToggleTooltip => 'Broadcast to multiple agents';
+
+  @override
+  String get turnGraphBroadcastPromptHint =>
+      'Broadcast prompt to selected agents…';
+
+  @override
+  String get turnGraphBroadcastButton => 'Broadcast';
+
+  @override
+  String get turnGraphSearchHint => 'Search turns, branches, or #tags…';
+
+  @override
+  String get turnGraphFilterAll => 'All';
+
+  @override
+  String get turnGraphFilterActive => 'Active';
+
+  @override
+  String get turnGraphFilterLanded => 'Landed';
+
+  @override
+  String get turnGraphFilterPinned => 'Pinned';
+
+  @override
+  String get turnGraphFilterAllAgents => 'All agents';
+
+  @override
+  String turnGraphSelectedCount(int count) {
+    return '$count selected';
+  }
+
+  @override
+  String get turnGraphClearSelection => 'Clear';
+
+  @override
+  String get turnGraphUndoReset => 'Undo reset';
+
+  @override
+  String get turnGraphActionPin => 'Pin branch';
+
+  @override
+  String get turnGraphActionUnpin => 'Unpin branch';
+
+  @override
+  String get turnGraphActionRenameTag => 'Rename & tag';
+
+  @override
+  String get turnGraphActionFork => 'Fork side branch';
+
+  @override
+  String get turnGraphActionPeerPeek => 'Peer peek';
+
+  @override
+  String get turnGraphActionResetMainline => 'Reset mainline here';
+
+  @override
+  String get turnGraphActionJumpToTurn => 'Jump to turn';
+
+  @override
+  String get turnGraphActionMore => 'More actions';
+
+  @override
+  String get turnGraphEditTitleHint => 'Branch title';
+
+  @override
+  String get turnGraphEditTagsHint => 'Tags (comma separated)';
+
+  @override
+  String get turnGraphEditSave => 'Save';
+
+  @override
+  String get turnGraphEditCancel => 'Cancel';
+
+  @override
+  String get turnGraphInspectorTitle => 'Branch Inspector';
+
+  @override
+  String get turnGraphInspectorCloseTooltip => 'Close inspector';
+
+  @override
+  String turnGraphInspectorStalePill(int count) {
+    return '+$count mainline turns since fork';
+  }
+
+  @override
+  String get turnGraphInspectorWorktreeBadge => 'Worktree';
+
+  @override
+  String turnGraphInspectorSuppressedQuestions(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count interactive prompts skipped',
+      one: '1 interactive prompt skipped',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String turnGraphInspectorPeerSummary(int deltaCount, int siblingCount) {
+    return 'Mainline +$deltaCount · $siblingCount sibling(s)';
+  }
+
+  @override
+  String get turnGraphResetConfirmTitle => 'Reset mainline to this turn?';
+
+  @override
+  String get turnGraphResetConfirmBody =>
+      'Subsequent mainline messages and derived side branches will be marked detached (soft tombstone). You can restore them with Undo reset.';
+
+  @override
+  String get turnGraphResetConfirmAction => 'Reset mainline';
+
+  @override
+  String get turnGraphEmptyTitle => 'No turns yet';
+
+  @override
+  String get turnGraphEmptySubtitle =>
+      'Send a prompt or broadcast across agents to build the Turn Graph.';
+
+  @override
+  String get turnGraphNoMatchesTitle => 'No matching nodes';
+
+  @override
+  String get turnGraphNoMatchesSubtitle =>
+      'Adjust your filter or search query to view branches.';
+
+  @override
+  String get turnGraphEarlierTurnLabel => 'Earlier turn';
+
+  @override
+  String get turnGraphLoadEarlierAction => 'Load earlier history';
+
+  @override
+  String turnGraphBranchTurnsCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count turns',
+      one: '1 turn',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get branchToolBadge => 'BRANCH';
+
+  @override
+  String get branchToolFanoutTitle => 'Parallel branch fan-out';
+
+  @override
+  String get branchToolReturnTitle => 'Returned branch to mainline';
+
+  @override
+  String get branchToolPeekTitle => 'Inspected mainline & sibling branches';
+
+  @override
+  String get branchToolTargetsLabel => 'Targets';
+
+  @override
+  String get branchToolReturnPolicyLabel => 'Return mode';
+
+  @override
+  String get branchToolBranchIdLabel => 'Branch';
+
+  @override
+  String get branchToolSummaryLabel => 'Summary';
+
+  @override
+  String get branchToolPromptLabel => 'Prompt';
+
+  @override
+  String get branchToolOpenGraphAction => 'Open in Turn Graph';
+
+  @override
+  String get branchStripSideBranch => 'Side branch';
+
+  @override
+  String get branchStripCollapseTooltip => 'Collapse branch card';
+
+  @override
+  String get branchStripSelectForLandTooltip => 'Select branch to land';
+
+  @override
+  String get turnGraphForkTargetLabel => 'Target agent';
+
+  @override
+  String get turnGraphForkPromptHint =>
+      'Optional initial prompt for this branch…';
+
+  @override
+  String get turnGraphForkSubmit => 'Fork branch';
+
+  @override
+  String get turnGraphBatchLand => 'Land onto main';
+
+  @override
+  String get turnGraphBatchPrune => 'Prune';
+
+  @override
+  String turnGraphNoticeBroadcastLaunched(int count) {
+    return 'Broadcast launched across $count branch(es).';
+  }
+
+  @override
+  String turnGraphNoticeLandedBatch(int count) {
+    return 'Landed $count branches onto mainline.';
+  }
+
+  @override
+  String get turnGraphNoticeLandedSingle => 'Landed branch onto mainline.';
+
+  @override
+  String get turnGraphNoticeSwitchedAdopted =>
+      'Replaced adopted reply on mainline.';
+
+  @override
+  String get turnGraphNoticeUpdatedMainline =>
+      'Updated landed reply on mainline.';
+
+  @override
+  String turnGraphNoticeResetMainline(int epoch) {
+    return 'Reset mainline to epoch $epoch.';
+  }
+
+  @override
+  String get turnGraphNoticeUndidReset => 'Restored previous mainline epoch.';
+
+  @override
+  String get turnGraphNoticePruned => 'Pruned side branch.';
+
+  @override
+  String get turnGraphNoticeRestored => 'Restored side branch.';
+
+  @override
+  String get turnGraphNoticeUpdatedMeta => 'Updated branch metadata.';
+
+  @override
+  String turnGraphNoticeForked(String agent) {
+    return 'Forked branch with $agent.';
+  }
+
+  @override
+  String get turnGraphNoticeNoSession =>
+      'Open a session to inspect its Turn Graph.';
+
+  @override
+  String get turnGraphExpandInspectorTooltip => 'Expand inspector';
+
+  @override
+  String get turnGraphCollapseInspectorTooltip => 'Compact inspector';
+
+  @override
+  String turnGraphNodeLandedPrefix(String agent) {
+    return 'Landed · $agent';
+  }
 }

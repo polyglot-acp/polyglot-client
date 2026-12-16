@@ -310,8 +310,22 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Pin + Rename/Tag agy branch.
-        await tester.tap(find.byTooltip('Pin branch').last);
+        // Select br-agy row to open inspector & reveal row overflow menu.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('tg-row-branch:br-agy')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('tg-branch-checkout')),
+          findsOneWidget,
+        );
+
+        // Pin + Rename/Tag agy branch via row More menu.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('tg-row-more-br-agy')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Pin branch'));
         await tester.pumpAndSettle();
         expect(
           ctrl.state.sideBranches
@@ -320,7 +334,11 @@ void main() {
           isTrue,
         );
 
-        await tester.tap(find.byTooltip('Rename & tag branch').last);
+        await tester.tap(
+          find.byKey(const ValueKey<String>('tg-row-more-br-agy')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Rename & tag'));
         await tester.pumpAndSettle();
         await tester.enterText(
           find.byKey(const ValueKey<String>('tg-edit-title')),
@@ -330,23 +348,17 @@ void main() {
           find.byKey(const ValueKey<String>('tg-edit-tags')),
           'storage, wal',
         );
-        await tester.tap(find.text('Save'));
+        await tester.tap(find.byKey(const ValueKey<String>('tg-edit-save')));
         await tester.pumpAndSettle();
-        expect(find.textContaining('WAL Proposal'), findsOneWidget);
+        expect(find.textContaining('WAL Proposal'), findsWidgets);
         expect(find.textContaining('#storage'), findsOneWidget);
 
-        // Checkout WAL Proposal branch and send multi-turn follow-up.
-        await tester.tap(find.textContaining('WAL Proposal'));
-        await tester.pumpAndSettle();
-        expect(
-          find.byKey(const ValueKey<String>('tg-branch-checkout')),
-          findsOneWidget,
-        );
+        // Send multi-turn follow-up inside the checked-out WAL Proposal inspector.
         await tester.enterText(
           find.byKey(const ValueKey<String>('tg-followup-input')),
           'Check checkpoint latency',
         );
-        await tester.tap(find.byTooltip('Send branch follow-up'));
+        await tester.tap(find.byKey(const ValueKey<String>('tg-followup-send')));
         await tester.pumpAndSettle();
         expect(
           ctrl.state.entries.any(
@@ -358,8 +370,12 @@ void main() {
           isTrue,
         );
 
-        // Switch adopted from br-codex to br-agy in place.
-        await tester.tap(find.byTooltip('Switch adopted reply'));
+        // Explicitly replace adopted sibling br-codex with br-agy via overflow menu.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('tg-row-more-br-agy')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Replace adopted'));
         await tester.pumpAndSettle();
         expect(
           ctrl.state.sideBranches
@@ -374,11 +390,11 @@ void main() {
           SideBranchStatus.active,
         );
 
-        // Filter to pinned-only hides unpinned codex branch.
-        await tester.tap(find.text('pinned'));
+        // Filter to Pinned-only hides unpinned codex branch.
+        await tester.tap(find.text('Pinned'));
         await tester.pumpAndSettle();
         expect(find.textContaining('WAL Proposal'), findsWidgets);
-        expect(find.textContaining('codex branch'), findsNothing);
+        expect(find.textContaining('Codex · Side branch'), findsNothing);
       },
     );
 

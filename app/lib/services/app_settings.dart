@@ -4,7 +4,10 @@ import 'package:path/path.dart' as p;
 import '../infra/cu_backend_presets.dart';
 import '../infra/json_store.dart';
 import '../infra/process_runner.dart';
+import '../session/transcript_models.dart' show BranchReturnPolicy;
 import 'command_registry.dart';
+
+export '../session/transcript_models.dart' show BranchReturnPolicy;
 
 /// User interface display language preference persisted in settings.
 enum LocalePreference {
@@ -595,6 +598,9 @@ final class AppSettings {
     this.crossSessionSendEnabled = true,
     this.crossSessionSendPolicy = CrossSessionSendPolicy.alwaysAsk,
     this.crossSessionMaxDepth = defaultCrossSessionMaxDepth,
+    this.broadcastSingleRoundDefault = true,
+    this.defaultBranchReturnPolicy = BranchReturnPolicy.direct,
+    this.agentAutonomousBranchingEnabled = true,
     this.hubRelayEnabled = false,
     this.hubRelayUrl = '',
     this.hubRelayToken = '',
@@ -754,6 +760,10 @@ final class AppSettings {
     final rawCrossSessionSendEnabled = json['crossSessionSendEnabled'];
     final rawCrossSessionSendPolicy = json['crossSessionSendPolicy'];
     final rawCrossSessionMaxDepth = json['crossSessionMaxDepth'];
+    final rawBroadcastSingleRoundDefault = json['broadcastSingleRoundDefault'];
+    final rawDefaultBranchReturnPolicy = json['defaultBranchReturnPolicy'];
+    final rawAgentAutonomousBranchingEnabled =
+        json['agentAutonomousBranchingEnabled'];
     final rawHubRelayEnabled = json['hubRelayEnabled'];
     final rawHubRelayUrl = json['hubRelayUrl'];
     final rawHubRelayToken = json['hubRelayToken'];
@@ -851,6 +861,19 @@ final class AppSettings {
       crossSessionMaxDepth: rawCrossSessionMaxDepth is num
           ? rawCrossSessionMaxDepth.toInt().clamp(1, maxCrossSessionMaxDepth)
           : defaultCrossSessionMaxDepth,
+      broadcastSingleRoundDefault: rawBroadcastSingleRoundDefault is bool
+          ? rawBroadcastSingleRoundDefault
+          : true,
+      defaultBranchReturnPolicy: BranchReturnPolicy.fromWire(
+        rawDefaultBranchReturnPolicy is String
+            ? rawDefaultBranchReturnPolicy
+            : null,
+        fallback: BranchReturnPolicy.direct,
+      ),
+      agentAutonomousBranchingEnabled:
+          rawAgentAutonomousBranchingEnabled is bool
+          ? rawAgentAutonomousBranchingEnabled
+          : true,
       hubRelayEnabled: rawHubRelayEnabled is bool ? rawHubRelayEnabled : false,
       hubRelayUrl: rawHubRelayUrl is String ? rawHubRelayUrl.trim() : '',
       hubRelayToken: rawHubRelayToken is String ? rawHubRelayToken.trim() : '',
@@ -1224,6 +1247,19 @@ final class AppSettings {
 
   /// Maximum delegation depth allowed for chained cross-session dispatches (`1..5`).
   final int crossSessionMaxDepth;
+
+  /// When `true` (default), Composer Broadcast dispatches a single round and
+  /// exits broadcast mode automatically back to single-agent mainline chat, and
+  /// omitted broadcast/fanout defaults align with single-round dispatch.
+  final bool broadcastSingleRoundDefault;
+
+  /// Default landing policy (`direct`, `manual`, or `agentDecided`) seeded into
+  /// Composer Broadcast, Turn Graph, and omitted `polyglot_branch_fanout` calls.
+  final BranchReturnPolicy defaultBranchReturnPolicy;
+
+  /// Master toggle allowing agents to autonomously fan out side branches and
+  /// return conclusions via `polyglot_branch_*` MCP tools (ADR 0007).
+  final bool agentAutonomousBranchingEnabled;
 
   /// Whether outbound connection to a `polyglot-server` Relay Hub is enabled (M6.1).
   final bool hubRelayEnabled;
@@ -1632,6 +1668,9 @@ final class AppSettings {
     bool? crossSessionSendEnabled,
     CrossSessionSendPolicy? crossSessionSendPolicy,
     int? crossSessionMaxDepth,
+    bool? broadcastSingleRoundDefault,
+    BranchReturnPolicy? defaultBranchReturnPolicy,
+    bool? agentAutonomousBranchingEnabled,
     bool? hubRelayEnabled,
     String? hubRelayUrl,
     String? hubRelayToken,
@@ -1759,6 +1798,12 @@ final class AppSettings {
           1,
           maxCrossSessionMaxDepth,
         ),
+    broadcastSingleRoundDefault:
+        broadcastSingleRoundDefault ?? this.broadcastSingleRoundDefault,
+    defaultBranchReturnPolicy:
+        defaultBranchReturnPolicy ?? this.defaultBranchReturnPolicy,
+    agentAutonomousBranchingEnabled:
+        agentAutonomousBranchingEnabled ?? this.agentAutonomousBranchingEnabled,
     hubRelayEnabled: hubRelayEnabled ?? this.hubRelayEnabled,
     hubRelayUrl: hubRelayUrl ?? this.hubRelayUrl,
     hubRelayToken: hubRelayToken ?? this.hubRelayToken,
@@ -1930,6 +1975,9 @@ final class AppSettings {
     'crossSessionSendEnabled': crossSessionSendEnabled,
     'crossSessionSendPolicy': crossSessionSendPolicy.wireValue,
     'crossSessionMaxDepth': crossSessionMaxDepth,
+    'broadcastSingleRoundDefault': broadcastSingleRoundDefault,
+    'defaultBranchReturnPolicy': defaultBranchReturnPolicy.wireValue,
+    'agentAutonomousBranchingEnabled': agentAutonomousBranchingEnabled,
     'hubRelayEnabled': hubRelayEnabled,
     if (hubRelayUrl.isNotEmpty) 'hubRelayUrl': hubRelayUrl,
     if (hubRelayToken.isNotEmpty) 'hubRelayToken': hubRelayToken,
@@ -2643,6 +2691,17 @@ final class SettingsService extends ChangeNotifier {
     (current) => current.copyWith(
       crossSessionMaxDepth: depth.clamp(1, AppSettings.maxCrossSessionMaxDepth),
     ),
+  );
+
+  Future<void> setBroadcastSingleRoundDefault(bool enabled) => update(
+    (current) => current.copyWith(broadcastSingleRoundDefault: enabled),
+  );
+
+  Future<void> setDefaultBranchReturnPolicy(BranchReturnPolicy policy) =>
+      update((current) => current.copyWith(defaultBranchReturnPolicy: policy));
+
+  Future<void> setAgentAutonomousBranchingEnabled(bool enabled) => update(
+    (current) => current.copyWith(agentAutonomousBranchingEnabled: enabled),
   );
 
   Future<void> setProjectFolders(List<ProjectFolder> folders) => update(

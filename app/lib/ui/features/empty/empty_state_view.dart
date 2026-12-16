@@ -41,6 +41,9 @@ final class EmptyStateView extends StatelessWidget {
     required this.onSelectThoughtLevel,
     required this.onSelectMode,
     required this.onSubmitPrompt,
+    this.onBroadcastPrompt,
+    this.defaultBroadcastSingleRound = true,
+    this.defaultBranchReturnPolicy = BranchReturnPolicy.direct,
     required this.onOpenSettings,
     required this.onOpenAgentsSettings,
     required this.onAddCustomAgent,
@@ -82,6 +85,17 @@ final class EmptyStateView extends StatelessWidget {
   final ValueChanged<String> onSelectMode;
   final void Function(String text, List<ComposerAttachment> attachments)
   onSubmitPrompt;
+  final void Function(
+    String text,
+    List<String> targetAgentIds, {
+    required bool autoLand,
+    required BranchReturnPolicy returnPolicy,
+    required bool singleRound,
+    List<ComposerAttachment> attachments,
+  })?
+  onBroadcastPrompt;
+  final bool defaultBroadcastSingleRound;
+  final BranchReturnPolicy defaultBranchReturnPolicy;
   final VoidCallback onOpenSettings;
   final VoidCallback onOpenAgentsSettings;
   final VoidCallback onAddCustomAgent;
@@ -420,6 +434,11 @@ final class EmptyStateView extends StatelessWidget {
                                       ? onAbortRemoteFileTransfer
                                       : null,
                                   onSubmit: onSubmitPrompt,
+                                  onBroadcast: onBroadcastPrompt,
+                                  defaultBroadcastSingleRound:
+                                      defaultBroadcastSingleRound,
+                                  defaultBranchReturnPolicy:
+                                      defaultBranchReturnPolicy,
                                   onStop: () {},
                                 ),
                               ],

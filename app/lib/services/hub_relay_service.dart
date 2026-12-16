@@ -14,7 +14,9 @@ import '../infra/hub_protocol.dart';
 import '../infra/hub_sync.dart';
 import '../infra/log_buffer.dart';
 import '../infra/polyglot_local_api_server.dart';
+import '../session/hub_session_mapper.dart';
 import '../session/session_controller.dart';
+import '../session/transcript_models.dart';
 import 'acpd_engine_bridge.dart';
 import 'app_settings.dart';
 import 'local_api_service.dart';
@@ -71,6 +73,19 @@ final class HubRelayService extends ChangeNotifier {
       onHeaderUpdated: _upsertKnownRemoteSession,
       getLocalNodeId: () => localNodeId,
       getLocalDeviceName: () => localDeviceName,
+      onResetMainline: resetRemoteMainline,
+      onUndoMainlineReset: undoRemoteMainlineReset,
+      onDisposeBranch: disposeRemoteBranch,
+      onBroadcastPrompt: broadcastRemoteBranches,
+      onForkBranch: forkRemoteBranch,
+      onLandBranch: landRemoteBranch,
+      onLandBranches: landRemoteBranchesBatch,
+      onPruneBranch: pruneRemoteBranch,
+      onPeekBranch: peekRemoteBranch,
+      onSendBranchPrompt: sendRemoteBranchPrompt,
+      onCancelBranch: cancelRemoteBranch,
+      onUpdateBranch: updateRemoteBranch,
+      onRestoreBranch: restoreRemoteBranch,
     );
     _hostHandler = RelayHostHandler(
       settingsService: settingsService,
@@ -1501,6 +1516,485 @@ final class HubRelayService extends ChangeNotifier {
     }
   }
 
+  /// Resets the remote session's linear mainline to [anchorEntryId] via
+  /// `session.mainline.reset`.
+  Future<MainlineResetOutcome?> resetRemoteMainline({
+    required String nodeId,
+    required String sessionId,
+    required String anchorEntryId,
+    String? reason,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionMainlineReset,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'anchorEntryId': anchorEntryId,
+        if (reason != null && reason.isNotEmpty) 'reason': reason,
+      },
+    );
+    final res = await _sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 20),
+      timeoutMessage: 'Timed out resetting remote mainline.',
+    );
+    return MainlineResetOutcome(
+      anchorEntryId: (res['anchorEntryId'] as String?) ?? anchorEntryId,
+      previousEpoch: (res['previousEpoch'] as num?)?.toInt() ?? 0,
+      mainlineEpoch: (res['mainlineEpoch'] as num?)?.toInt() ?? 0,
+      detachedEntryIds: res['detachedEntryIds'] is List
+          ? List<String>.unmodifiable(
+              (res['detachedEntryIds']! as List).whereType<String>(),
+            )
+          : const <String>[],
+      detachedBranchIds: res['detachedBranchIds'] is List
+          ? List<String>.unmodifiable(
+              (res['detachedBranchIds']! as List).whereType<String>(),
+            )
+          : const <String>[],
+    );
+  }
+
+  /// Reverts the most recent remote mainline reset via `session.mainline.undo_reset`.
+  Future<bool> undoRemoteMainlineReset({
+    required String nodeId,
+    required String sessionId,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionMainlineUndoReset,
+      nodeId: nodeId,
+      payload: <String, Object?>{'nodeId': nodeId, 'sessionId': sessionId},
+    );
+    await _sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 20),
+      timeoutMessage: 'Timed out undoing remote mainline reset.',
+    );
+    return true;
+  }
+
+  /// Disposes a remote side branch's upstream ACP session via `session.branch.dispose`.
+  Future<void> disposeRemoteBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    String? agentProfileId,
+    required BranchDisposalReason reason,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchDispose,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'branchId': branchId,
+        if (agentProfileId != null && agentProfileId.isNotEmpty)
+          'agentProfileId': agentProfileId,
+        'reason': reason.wireValue,
+      },
+    );
+    await _sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 20),
+      timeoutMessage: 'Timed out disposing remote branch.',
+    );
+  }
+
+  /// Fans out a prompt across 1–4 target models on a remote node via
+  /// `session.branch.broadcast`.
+  Future<List<SideBranch>> broadcastRemoteBranches({
+    required String nodeId,
+    required String sessionId,
+    required String prompt,
+    required List<BranchTargetSpec> targets,
+    String? anchorEntryId,
+    bool autoLand = false,
+    BranchReturnPolicy? returnPolicy,
+    int? maxRounds,
+    int fanoutDepth = 0,
+    int? directInsertMaxChars,
+    List<ComposerAttachment> attachments = const <ComposerAttachment>[],
+  }) async {
+    final attSummaries = attachments
+        .map((a) => PromptAttachmentSummary.fromAttachment(a).toJson())
+        .toList(growable: false);
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchBroadcast,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'prompt': prompt,
+        'targets': targets.map((t) => t.toJson()).toList(growable: false),
+        if (anchorEntryId != null && anchorEntryId.isNotEmpty)
+          'anchorEntryId': anchorEntryId,
+        if (autoLand) 'autoLand': true,
+        if (returnPolicy != null) 'returnPolicy': returnPolicy.wireValue,
+        'maxRounds': ?maxRounds,
+        if (fanoutDepth > 0) 'fanoutDepth': fanoutDepth,
+        'directInsertMaxChars': ?directInsertMaxChars,
+        if (attSummaries.isNotEmpty) 'attachments': attSummaries,
+      },
+    );
+    final res = await _sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 30),
+      timeoutMessage: 'Timed out broadcasting remote branches.',
+    );
+    final rawBranches = res['branches'];
+    if (rawBranches is List) {
+      return rawBranches
+          .whereType<Map<Object?, Object?>>()
+          .map(SideBranch.fromJson)
+          .toList(growable: false);
+    }
+    return const <SideBranch>[];
+  }
+
+  /// Forks a single side branch on a remote node via `session.branch.fork`.
+  Future<SideBranch?> forkRemoteBranch({
+    required String nodeId,
+    required String sessionId,
+    required String anchorEntryId,
+    required String agentProfileId,
+    String? prompt,
+    String? title,
+    String? worktreePath,
+    bool bypassPermissions = false,
+    bool autoLand = false,
+    BranchReturnPolicy? returnPolicy,
+    Map<String, String>? configOverrides,
+    int fanoutDepth = 0,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchFork,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'anchorEntryId': anchorEntryId,
+        'agentProfileId': agentProfileId,
+        if (prompt != null && prompt.isNotEmpty) 'prompt': prompt,
+        if (title != null && title.isNotEmpty) 'title': title,
+        if (worktreePath != null && worktreePath.isNotEmpty)
+          'worktreePath': worktreePath,
+        if (bypassPermissions) 'bypassPermissions': true,
+        if (autoLand) 'autoLand': true,
+        if (returnPolicy != null) 'returnPolicy': returnPolicy.wireValue,
+        if (configOverrides != null && configOverrides.isNotEmpty)
+          'configOverrides': configOverrides,
+        if (fanoutDepth > 0) 'fanoutDepth': fanoutDepth,
+      },
+    );
+    final res = await _sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 30),
+      timeoutMessage: 'Timed out forking remote branch.',
+    );
+    final rawBranch = res['branch'];
+    if (rawBranch is Map<Object?, Object?>) {
+      return SideBranch.fromJson(rawBranch);
+    }
+    final rawBranches = res['branches'];
+    if (rawBranches is List && rawBranches.isNotEmpty) {
+      final first = rawBranches.first;
+      if (first is Map<Object?, Object?>) return SideBranch.fromJson(first);
+    }
+    return null;
+  }
+
+  /// Lands a remote side branch onto `main` via `session.branch.land`.
+  Future<BranchLandOutcome?> landRemoteBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    String? summaryText,
+    int? directInsertMaxChars,
+    bool disposeUpstream = true,
+    bool switchAdopted = false,
+    String? replaceSummaryEntryId,
+    BranchLandedBy? landedBy,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchLand,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'branchId': branchId,
+        'summaryText': ?summaryText,
+        'directInsertMaxChars': ?directInsertMaxChars,
+        'disposeUpstream': disposeUpstream,
+        if (switchAdopted) 'switchAdopted': true,
+        if (replaceSummaryEntryId != null && replaceSummaryEntryId.isNotEmpty)
+          'replaceSummaryEntryId': replaceSummaryEntryId,
+        if (landedBy != null) 'landedBy': landedBy.wireValue,
+      },
+    );
+    final res = await _sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 25),
+      timeoutMessage: 'Timed out landing remote branch.',
+    );
+    return BranchLandOutcome(
+      branchId: (res['branchId'] as String?) ?? branchId,
+      summaryEntryId: (res['summaryEntryId'] as String?) ?? '',
+      directInserted: res['directInserted'] == true,
+      disposedUpstream: res['disposedUpstream'] == true,
+      disposalDeferred: res['disposalDeferred'] == true,
+      replacedExisting: res['replacedExisting'] == true,
+      mainlineEpoch: (res['mainlineEpoch'] as num?)?.toInt(),
+    );
+  }
+
+  /// Atomically lands multiple remote side branches in caller order via
+  /// `session.branch.land_batch`.
+  Future<BranchLandBatchOutcome?> landRemoteBranchesBatch({
+    required String nodeId,
+    required String sessionId,
+    required List<String> branchIds,
+    bool switchAdopted = false,
+    Map<String, String>? summaryTexts,
+    int? directInsertMaxChars,
+    bool disposeUpstream = true,
+    BranchLandedBy? landedBy,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchLandBatch,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'branchIds': branchIds,
+        if (switchAdopted) 'switchAdopted': true,
+        if (summaryTexts != null && summaryTexts.isNotEmpty)
+          'summaryTexts': summaryTexts,
+        'directInsertMaxChars': ?directInsertMaxChars,
+        'disposeUpstream': disposeUpstream,
+        if (landedBy != null) 'landedBy': landedBy.wireValue,
+      },
+    );
+    final res = await _sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 30),
+      timeoutMessage: 'Timed out batch-landing remote branches.',
+    );
+    final rawItems = res['items'];
+    final items = rawItems is List
+        ? rawItems
+              .whereType<Map<Object?, Object?>>()
+              .map(
+                (m) => BranchLandOutcome(
+                  branchId: (m['branchId'] as String?) ?? '',
+                  summaryEntryId: (m['summaryEntryId'] as String?) ?? '',
+                  directInserted: m['directInserted'] == true,
+                  disposedUpstream: m['disposedUpstream'] == true,
+                  disposalDeferred: m['disposalDeferred'] == true,
+                  replacedExisting: m['replacedExisting'] == true,
+                  mainlineEpoch: (res['mainlineEpoch'] as num?)?.toInt(),
+                ),
+              )
+              .toList(growable: false)
+        : const <BranchLandOutcome>[];
+    return BranchLandBatchOutcome(
+      mainlineEpoch: (res['mainlineEpoch'] as num?)?.toInt() ?? 0,
+      items: List<BranchLandOutcome>.unmodifiable(items),
+    );
+  }
+
+  /// Soft-prunes a remote side branch via `session.branch.prune`.
+  Future<bool> pruneRemoteBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    BranchDisposalReason reason = BranchDisposalReason.pruned,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchPrune,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'branchId': branchId,
+        'reason': reason.wireValue,
+      },
+    );
+    await _sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 20),
+      timeoutMessage: 'Timed out pruning remote branch.',
+    );
+    return true;
+  }
+
+  /// Pulls mainline delta, sibling summaries, and optional peer transcript from
+  /// a remote node via `session.branch.peek`.
+  Future<BranchPeekResult> peekRemoteBranch({
+    required String nodeId,
+    required String sessionId,
+    String? branchId,
+    String? sinceEntryId,
+    bool includeSiblingSummaries = true,
+    String? readBranchId,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchPeek,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        if (branchId != null && branchId.isNotEmpty) 'branchId': branchId,
+        if (sinceEntryId != null && sinceEntryId.isNotEmpty)
+          'sinceEntryId': sinceEntryId,
+        'includeSiblingSummaries': includeSiblingSummaries,
+        if (readBranchId != null && readBranchId.isNotEmpty)
+          'readBranchId': readBranchId,
+      },
+    );
+    final res = await _sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 20),
+      timeoutMessage: 'Timed out peeking remote branch.',
+    );
+    final rawDelta = res['mainlineDelta'];
+    final rawSiblings = res['siblingSummaries'];
+    final rawPeers = res['peerEntries'];
+    return BranchPeekResult(
+      mainlineEpoch: (res['mainlineEpoch'] as num?)?.toInt() ?? 0,
+      mainlineDelta: rawDelta is List
+          ? rawDelta
+                .whereType<Map<Object?, Object?>>()
+                .map(
+                  (m) => HubSessionMapper.entryFromJson(
+                    m.map((k, v) => MapEntry(k.toString(), v)),
+                  ),
+                )
+                .toList(growable: false)
+          : const <TranscriptEntry>[],
+      siblingSummaries: rawSiblings is List
+          ? rawSiblings
+                .whereType<Map<Object?, Object?>>()
+                .map(SideBranchSummaryIndex.fromJson)
+                .toList(growable: false)
+          : const <SideBranchSummaryIndex>[],
+      peerEntries: rawPeers is List
+          ? rawPeers
+                .whereType<Map<Object?, Object?>>()
+                .map(
+                  (m) => HubSessionMapper.entryFromJson(
+                    m.map((k, v) => MapEntry(k.toString(), v)),
+                  ),
+                )
+                .toList(growable: false)
+          : const <TranscriptEntry>[],
+    );
+  }
+
+  /// Sends a multi-turn follow-up prompt inside a remote side branch via
+  /// `session.branch.send`.
+  Future<bool> sendRemoteBranchPrompt({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    required String prompt,
+    bool bypassPermissions = false,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchSend,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'branchId': branchId,
+        'prompt': prompt,
+        if (bypassPermissions) 'bypassPermissions': true,
+      },
+    );
+    await _sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 25),
+      timeoutMessage: 'Timed out sending remote branch follow-up.',
+    );
+    return true;
+  }
+
+  /// Cancels an in-flight turn on a single remote side branch via
+  /// `session.branch.cancel`.
+  Future<bool> cancelRemoteBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchCancel,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'branchId': branchId,
+      },
+    );
+    await _sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 15),
+      timeoutMessage: 'Timed out cancelling remote branch.',
+    );
+    return true;
+  }
+
+  /// Updates Turn Graph metadata on a remote side branch via `session.branch.update`.
+  Future<bool> updateRemoteBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    String? title,
+    bool? pinned,
+    List<String>? tags,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchUpdate,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'branchId': branchId,
+        'title': ?title,
+        'pinned': ?pinned,
+        'tags': ?tags,
+      },
+    );
+    await _sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 15),
+      timeoutMessage: 'Timed out updating remote branch.',
+    );
+    return true;
+  }
+
+  /// Restores a pruned remote side branch via `session.branch.restore`.
+  Future<bool> restoreRemoteBranch({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionBranchRestore,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'branchId': branchId,
+      },
+    );
+    await _sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 15),
+      timeoutMessage: 'Timed out restoring remote branch.',
+    );
+    return true;
+  }
+
   /// Sends a cross-device `orchestration.send_to_session` request to [targetNodeId]
   /// and awaits its `orchestration.send_to_session.result`.
   Future<Map<String, Object?>> dispatchToRemoteSession({
@@ -1603,6 +2097,39 @@ final class HubRelayService extends ChangeNotifier {
         unawaited(_hostHandler.handleSessionConfigSet(env));
       case HubMessageType.sessionSwitchProvider:
         unawaited(_hostHandler.handleSessionSwitchProvider(env));
+      case HubMessageType.sessionMainlineReset:
+      case HubMessageType.sessionMainlineUndoReset:
+      case HubMessageType.sessionBranchDispose:
+      case HubMessageType.sessionBranchBroadcast:
+      case HubMessageType.sessionBranchFork:
+      case HubMessageType.sessionBranchLand:
+      case HubMessageType.sessionBranchLandBatch:
+      case HubMessageType.sessionBranchPrune:
+      case HubMessageType.sessionBranchPeek:
+      case HubMessageType.sessionBranchSend:
+      case HubMessageType.sessionBranchCancel:
+      case HubMessageType.sessionBranchUpdate:
+      case HubMessageType.sessionBranchRestore:
+        unawaited(_hostHandler.handleSessionBranchOrMainlineRpc(env));
+      case HubMessageType.sessionMainlineResetResult:
+      case HubMessageType.sessionBranchBroadcastResult:
+      case HubMessageType.sessionBranchLandResult:
+      case HubMessageType.sessionBranchLandBatchResult:
+      case HubMessageType.sessionBranchPeekResult:
+        if (env.correlationId != null) {
+          final waiter = _ackWaiters.remove(env.correlationId);
+          if (waiter != null && !waiter.isCompleted) {
+            waiter.complete(env.payload);
+          }
+        }
+      case HubMessageType.sessionBranchDisposed:
+        if (env.correlationId != null) {
+          final waiter = _ackWaiters.remove(env.correlationId);
+          if (waiter != null && !waiter.isCompleted) {
+            waiter.complete(env.payload);
+          }
+        }
+        _mirrorStore.handleBranchDisposed(env);
       case HubMessageType.sessionShell:
         unawaited(_hostHandler.handleSessionShell(env));
       case HubMessageType.shellHighlight:

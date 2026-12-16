@@ -46,6 +46,10 @@ abstract final class HubMessageType {
   static const String sessionBranchFork = 'session.branch.fork';
   static const String sessionBranchLand = 'session.branch.land';
   static const String sessionBranchLandResult = 'session.branch.land.result';
+  static const String sessionBranchLandBatch = 'session.branch.land_batch';
+  static const String sessionBranchLandBatchResult =
+      'session.branch.land_batch.result';
+  static const String sessionBranchCancel = 'session.branch.cancel';
   static const String sessionBranchPrune = 'session.branch.prune';
   static const String sessionBranchPeek = 'session.branch.peek';
   static const String sessionBranchPeekResult = 'session.branch.peek.result';
@@ -416,6 +420,8 @@ final class HubRemoteSession {
     this.currentModelLabel,
     this.currentModeId,
     this.currentThoughtLevelLabel,
+    this.mainlineEpoch = 0,
+    this.activeBranchCount = 0,
     this.updatedAt,
   });
 
@@ -444,6 +450,8 @@ final class HubRemoteSession {
     currentThoughtLevelLabel: _asNullableString(
       json['currentThoughtLevelLabel'],
     ),
+    mainlineEpoch: _asInt(json['mainlineEpoch']),
+    activeBranchCount: _asInt(json['activeBranchCount']),
     updatedAt: _parseDateTime(json['updatedAt']),
   );
 
@@ -466,6 +474,8 @@ final class HubRemoteSession {
   final String? currentModelLabel;
   final String? currentModeId;
   final String? currentThoughtLevelLabel;
+  final int mainlineEpoch;
+  final int activeBranchCount;
   final DateTime? updatedAt;
 
   HubRemoteSession copyWith({
@@ -478,6 +488,8 @@ final class HubRemoteSession {
     String? currentModelLabel,
     String? currentModeId,
     String? currentThoughtLevelLabel,
+    int? mainlineEpoch,
+    int? activeBranchCount,
     DateTime? updatedAt,
   }) => HubRemoteSession(
     id: id,
@@ -500,6 +512,8 @@ final class HubRemoteSession {
     currentModeId: currentModeId ?? this.currentModeId,
     currentThoughtLevelLabel:
         currentThoughtLevelLabel ?? this.currentThoughtLevelLabel,
+    mainlineEpoch: mainlineEpoch ?? this.mainlineEpoch,
+    activeBranchCount: activeBranchCount ?? this.activeBranchCount,
     updatedAt: updatedAt ?? this.updatedAt,
   );
 }
@@ -1142,6 +1156,7 @@ final class HubRemoteApprovalRequest {
     required this.sessionId,
     required this.kind,
     required this.receivedAt,
+    this.branchId,
     this.permission,
     this.question,
   });
@@ -1155,6 +1170,7 @@ final class HubRemoteApprovalRequest {
     sessionId: _asString(json['sessionId']),
     kind: _asString(json['kind'], fallback: 'permission'),
     receivedAt: _parseDateTime(json['receivedAt']) ?? DateTime.now().toUtc(),
+    branchId: _asNullableString(json['branchId']),
     permission: json['permission'] is Map
         ? HubRemotePendingPermission.fromJson(_asJsonMap(json['permission']))
         : null,
@@ -1166,6 +1182,7 @@ final class HubRemoteApprovalRequest {
   final String sessionId;
   final String kind;
   final DateTime receivedAt;
+  final String? branchId;
   final HubRemotePendingPermission? permission;
   final Map<String, Object?>? question;
 
@@ -1175,6 +1192,7 @@ final class HubRemoteApprovalRequest {
     'sessionId': sessionId,
     'kind': kind,
     'receivedAt': receivedAt.toUtc().toIso8601String(),
+    if (branchId != null && branchId!.isNotEmpty) 'branchId': branchId,
     if (permission != null) 'permission': permission!.toJson(),
     if (question != null) 'question': question,
   };

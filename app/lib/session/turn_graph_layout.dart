@@ -1,3 +1,7 @@
+import 'dart:math' as math;
+
+import 'package:acp/acp.dart' show ToolCallStatus;
+
 import 'transcript_models.dart';
 
 /// Filter mode for Turn Graph curation views (ADR 0007 M3).
@@ -30,6 +34,14 @@ final class TurnGraphNode {
     this.tags = const <String>[],
     this.turnCount = 0,
     this.detached = false,
+    this.isStreaming = false,
+    this.returnPolicy,
+    this.landedBy,
+    this.turnStatus,
+    this.hasUnlandedUpdates = false,
+    this.suppressedQuestionsCount = 0,
+    this.worktreePath,
+    this.isSyntheticAnchor = false,
   });
 
   final String id;
@@ -48,6 +60,14 @@ final class TurnGraphNode {
   final List<String> tags;
   final int turnCount;
   final bool detached;
+  final bool isStreaming;
+  final BranchReturnPolicy? returnPolicy;
+  final BranchLandedBy? landedBy;
+  final BranchTurnStatus? turnStatus;
+  final bool hasUnlandedUpdates;
+  final int suppressedQuestionsCount;
+  final String? worktreePath;
+  final bool isSyntheticAnchor;
 }
 
 /// Edge connecting two Turn Graph nodes (`mainline`, `fork`, or `land`).
@@ -103,7 +123,13 @@ bool _matchesBranchFilter(
   String preview,
   TurnGraphFilter filter,
   String queryLower,
+  String? agentFilter,
 ) {
+  if (agentFilter != null &&
+      agentFilter.isNotEmpty &&
+      branch.agentProfileId != agentFilter) {
+    return false;
+  }
   switch (filter) {
     case TurnGraphFilter.active:
       if (branch.status != SideBranchStatus.active) return false;
@@ -126,7 +152,10 @@ bool _matchesBranchFilter(
 
 /// Computes the deterministic Turn Graph layout for [snapshot]:
 /// - Lane 0 is always the canonical linear `main` spine.
-/// - Attached side branches occupy Lanes `1..k` directly below their anchor.
+/// - Attached side branches occupy recycled Lanes `1..k` with active-lane
+///   reservation so open `land` edges never cross later side-branch nodes.
+/// - Branches whose anchor entry is outside the loaded tail or not a user/assistant
+///   entry are preserved under a synthetic earlier-anchor group rather than dropped.
 /// - Fork edges connect `(anchorRow, 0) -> (branchRow, lane)`.
 /// - Squash-return edges connect `(branchRow, lane) -> (summaryRow, 0)`.
 TurnGraphLayout computeTurnGraphLayout(
@@ -134,8 +163,12 @@ TurnGraphLayout computeTurnGraphLayout(
   bool showDetached = false,
   TurnGraphFilter filter = TurnGraphFilter.all,
   String query = '',
+  String? agentFilter,
 }) {
   final queryLower = query.trim().toLowerCase();
+  final cleanAgentFilter = agentFilter?.trim();
+  final hasAgentFilter = cleanAgentFilter != null && cleanAgentFilter.isNotEmpty;
+  final hasBranchStatusFilter = filter != TurnGraphFilter.all;
   final nodes = <TurnGraphNode>[];
   final edges = <TurnGraphEdge>[];
 
@@ -147,47 +180,220 @@ TurnGraphLayout computeTurnGraphLayout(
             (e is UserPromptEntry || e is AssistantMessageEntry),
       )
       .toList(growable: false);
+  final visibleMainlineIds = <String>{
+    for (final e in mainlineEntries) e.id,
+  };
+  final entryById = <String, TranscriptEntry>{
+    for (final e in snapshot.entries) e.id: e,
+  };
 
   final branchPreviewById = <String, String>{};
-  final branchTurnCountById = <String, int>{};
+  final branchAssistantTurnsById = <String, int>{};
+  final branchUserTurnsById = <String, int>{};
+  final branchStreamingById = <String, bool>{};
   for (final entry in snapshot.entries) {
     final bid = entry.branchId;
     if (bid == null) continue;
     if (!showDetached && entry.detached) continue;
-    if (entry is AssistantMessageEntry) {
-      branchTurnCountById[bid] = (branchTurnCountById[bid] ?? 0) + 1;
-      if (entry.text.trim().isNotEmpty) {
-        branchPreviewById[bid] = _summarizeEntry(entry);
-      }
+    switch (entry) {
+      case final AssistantMessageEntry msg:
+        branchAssistantTurnsById[bid] =
+            (branchAssistantTurnsById[bid] ?? 0) + 1;
+        if (msg.text.trim().isNotEmpty) {
+          branchPreviewById[bid] = _summarizeEntry(msg);
+        }
+        if (msg.isStreaming) {
+          branchStreamingById[bid] = true;
+        }
+      case final UserPromptEntry _:
+        branchUserTurnsById[bid] = (branchUserTurnsById[bid] ?? 0) + 1;
+      case final ThoughtEntry thought:
+        if (!thought.isCompleted) {
+          branchStreamingById[bid] = true;
+        }
+      case final ToolCallEntry tool:
+        if (tool.status == ToolCallStatus.pending ||
+            tool.status == ToolCallStatus.inProgress) {
+          branchStreamingById[bid] = true;
+        }
+      case LocalShellEntry() || ProviderHandoffEntry():
+        break;
     }
   }
 
   final branchesByAnchor = <String, List<SideBranch>>{};
+  final matchedBranchIds = <String>{};
+  final unanchoredOrder = <String>[];
+  final unanchoredSet = <String>{};
   for (final branch in snapshot.sideBranches) {
     if (!showDetached && branch.status == SideBranchStatus.detached) continue;
     final preview = branchPreviewById[branch.branchId] ?? '';
-    if (!_matchesBranchFilter(branch, preview, filter, queryLower)) continue;
+    if (!_matchesBranchFilter(
+      branch,
+      preview,
+      filter,
+      queryLower,
+      cleanAgentFilter,
+    )) {
+      continue;
+    }
+    matchedBranchIds.add(branch.branchId);
     branchesByAnchor
         .putIfAbsent(branch.anchorEntryId, () => <SideBranch>[])
         .add(branch);
+    if (!visibleMainlineIds.contains(branch.anchorEntryId) &&
+        unanchoredSet.add(branch.anchorEntryId)) {
+      unanchoredOrder.add(branch.anchorEntryId);
+    }
   }
 
+  // Track which branches will have a visible land target later in the graph so
+  // their lane remains reserved across intermediate anchors (preventing crossings).
+  final visibleLandSummaryIds = <String>{
+    for (final e in mainlineEntries)
+      if (e is AssistantMessageEntry &&
+          e.summaryOfBranchId != null &&
+          matchedBranchIds.contains(e.summaryOfBranchId))
+        e.id,
+  };
+
   final branchNodeById = <String, TurnGraphNode>{};
+  final reservedLaneByBranchId = <String, int>{};
+  final reservedLanes = <int>{};
   var maxLane = 0;
   int? prevMainRow;
+
+  void appendBranchesForAnchor(int anchorRow, List<SideBranch> attached) {
+    final usedAtThisAnchor = <int>{};
+    for (final branch in attached) {
+      var lane = 1;
+      while (reservedLanes.contains(lane) || usedAtThisAnchor.contains(lane)) {
+        lane++;
+      }
+      usedAtThisAnchor.add(lane);
+      if (lane > maxLane) maxLane = lane;
+
+      final isStreaming =
+          branch.turnStatus == BranchTurnStatus.running ||
+          (branchStreamingById[branch.branchId] ?? false);
+      final turns = math.max(
+        branchUserTurnsById[branch.branchId] ?? 0,
+        branchAssistantTurnsById[branch.branchId] ?? 0,
+      );
+      final bRow = nodes.length;
+      final bNode = TurnGraphNode(
+        id: 'branch:${branch.branchId}',
+        row: bRow,
+        lane: lane,
+        kind: TurnGraphNodeKind.sideBranch,
+        label: (branch.title != null && branch.title!.trim().isNotEmpty)
+            ? branch.title!.trim()
+            : '${branch.agentProfileId} branch',
+        preview:
+            branchPreviewById[branch.branchId] ??
+            (isStreaming
+                ? 'Streaming…'
+                : branch.status == SideBranchStatus.active
+                ? 'Active'
+                : branch.status.name),
+        agentId: branch.agentProfileId,
+        branchId: branch.branchId,
+        branchStatus: branch.status,
+        anchorEntryId: branch.anchorEntryId,
+        summaryEntryId: branch.summaryEntryId,
+        pinned: branch.pinned,
+        tags: branch.tags,
+        turnCount: turns,
+        detached: branch.status == SideBranchStatus.detached,
+        isStreaming: isStreaming,
+        returnPolicy: branch.returnPolicy,
+        landedBy: branch.landedBy,
+        turnStatus: branch.turnStatus,
+        hasUnlandedUpdates: branch.hasUnlandedUpdates,
+        suppressedQuestionsCount: branch.suppressedQuestionsCount,
+        worktreePath: branch.worktreePath,
+      );
+      nodes.add(bNode);
+      branchNodeById[branch.branchId] = bNode;
+      if (branch.summaryEntryId != null &&
+          visibleLandSummaryIds.contains(branch.summaryEntryId)) {
+        reservedLaneByBranchId[branch.branchId] = lane;
+        reservedLanes.add(lane);
+      }
+      edges.add(
+        TurnGraphEdge(
+          id: 'fork-$anchorRow-$bRow-${branch.branchId}',
+          fromRow: anchorRow,
+          fromLane: 0,
+          toRow: bRow,
+          toLane: lane,
+          kind: TurnGraphEdgeKind.fork,
+        ),
+      );
+    }
+  }
+
+  // Emit synthetic earlier-anchor nodes first for branches anchored outside the
+  // currently loaded mainline tail or on non-User/Assistant entries.
+  for (final anchorId in unanchoredOrder) {
+    final attached = branchesByAnchor[anchorId] ?? const <SideBranch>[];
+    if (attached.isEmpty) continue;
+    final rawEntry = entryById[anchorId];
+    final row = nodes.length;
+    nodes.add(
+      TurnGraphNode(
+        id: 'synthetic-anchor:$anchorId',
+        row: row,
+        lane: 0,
+        kind: TurnGraphNodeKind.mainlineUser,
+        label: rawEntry != null ? 'Anchor turn' : 'Earlier turn',
+        preview: rawEntry != null
+            ? _summarizeEntry(rawEntry)
+            : 'Anchored in earlier history ($anchorId)',
+        entryId: anchorId,
+        detached: rawEntry?.detached ?? false,
+        isSyntheticAnchor: true,
+      ),
+    );
+    if (prevMainRow != null) {
+      edges.add(
+        TurnGraphEdge(
+          id: 'main-$prevMainRow-$row',
+          fromRow: prevMainRow,
+          fromLane: 0,
+          toRow: row,
+          toLane: 0,
+          kind: TurnGraphEdgeKind.mainline,
+        ),
+      );
+    }
+    prevMainRow = row;
+    appendBranchesForAnchor(row, attached);
+  }
 
   for (final entry in mainlineEntries) {
     final attached = branchesByAnchor[entry.id] ?? const <SideBranch>[];
     final preview = _summarizeEntry(entry);
+    final isLanded =
+        entry is AssistantMessageEntry && entry.summaryOfBranchId != null;
+    final landedSourceMatched =
+        isLanded && matchedBranchIds.contains(entry.summaryOfBranchId);
+
+    if (hasBranchStatusFilter && attached.isEmpty && !landedSourceMatched) {
+      continue;
+    }
+    if (hasAgentFilter && attached.isEmpty && !landedSourceMatched) {
+      final entryAgent = entry is AssistantMessageEntry ? entry.agentId : null;
+      if (entryAgent != cleanAgentFilter) continue;
+    }
     if (queryLower.isNotEmpty &&
         attached.isEmpty &&
+        !landedSourceMatched &&
         !preview.toLowerCase().contains(queryLower)) {
       continue;
     }
 
     final row = nodes.length;
-    final isLanded =
-        entry is AssistantMessageEntry && entry.summaryOfBranchId != null;
     final kind = switch (entry) {
       UserPromptEntry() => TurnGraphNodeKind.mainlineUser,
       AssistantMessageEntry() when isLanded => TurnGraphNodeKind.mainlineLanded,
@@ -215,6 +421,7 @@ TurnGraphLayout computeTurnGraphLayout(
             : null,
         entryId: entry.id,
         detached: entry.detached,
+        landedBy: entry is AssistantMessageEntry ? entry.landedBy : null,
       ),
     );
 
@@ -246,50 +453,14 @@ TurnGraphLayout computeTurnGraphLayout(
             kind: TurnGraphEdgeKind.land,
           ),
         );
+        final freed = reservedLaneByBranchId.remove(srcBranchId);
+        if (freed != null) {
+          reservedLanes.remove(freed);
+        }
       }
     }
 
-    for (var i = 0; i < attached.length; i++) {
-      final branch = attached[i];
-      final lane = i + 1;
-      if (lane > maxLane) maxLane = lane;
-      final bRow = nodes.length;
-      final bNode = TurnGraphNode(
-        id: 'branch:${branch.branchId}',
-        row: bRow,
-        lane: lane,
-        kind: TurnGraphNodeKind.sideBranch,
-        label: (branch.title != null && branch.title!.trim().isNotEmpty)
-            ? branch.title!.trim()
-            : '${branch.agentProfileId} branch',
-        preview:
-            branchPreviewById[branch.branchId] ??
-            (branch.status == SideBranchStatus.active
-                ? 'Streaming…'
-                : branch.status.name),
-        agentId: branch.agentProfileId,
-        branchId: branch.branchId,
-        branchStatus: branch.status,
-        anchorEntryId: branch.anchorEntryId,
-        summaryEntryId: branch.summaryEntryId,
-        pinned: branch.pinned,
-        tags: branch.tags,
-        turnCount: branchTurnCountById[branch.branchId] ?? 0,
-        detached: branch.status == SideBranchStatus.detached,
-      );
-      nodes.add(bNode);
-      branchNodeById[branch.branchId] = bNode;
-      edges.add(
-        TurnGraphEdge(
-          id: 'fork-$row-$bRow-${branch.branchId}',
-          fromRow: row,
-          fromLane: 0,
-          toRow: bRow,
-          toLane: lane,
-          kind: TurnGraphEdgeKind.fork,
-        ),
-      );
-    }
+    appendBranchesForAnchor(row, attached);
   }
 
   return TurnGraphLayout(

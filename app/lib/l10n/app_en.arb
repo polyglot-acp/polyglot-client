@@ -2882,5 +2882,256 @@
       }
     }
   },
-  "settingsOpenSourceLicenses": "Open Source Licenses"
+  "settingsOpenSourceLicenses": "Open Source Licenses",
+  "settingsBranchingHeading": "MULTI-AGENT & SIDE BRANCHES",
+  "settingsBranchingDesc": "Configure default dispatch behavior, return mode, and autonomous side-branch orchestration.",
+  "settingsBroadcastSingleRoundTitle": "Default to 1-round broadcast dispatch",
+  "settingsBroadcastSingleRoundDesc": "Automatically exit Broadcast mode back to single-agent mainline chat after sending one round.",
+  "settingsDefaultBranchReturnPolicyTitle": "Default branch return mode",
+  "settingsDefaultBranchReturnPolicyDesc": "Controls how new broadcasts and agent fan-outs land back onto canonical mainline.",
+  "settingsAgentAutonomousBranchingTitle": "Allow agents to fan out & return branches",
+  "settingsAgentAutonomousBranchingDesc": "Expose polyglot_branch_fanout, polyglot_branch_peek, and polyglot_branch_return MCP tools with protocol guidance.",
+  "branchPolicyDirect": "Auto-land",
+  "branchPolicyDirectDesc": "Single-turn direct return onto mainline",
+  "branchPolicyManual": "Compare",
+  "branchPolicyManualDesc": "Keep open as side branches for multi-select adoption",
+  "branchPolicyAgentDecided": "Agent decides",
+  "branchPolicyAgentDecidedDesc": "Branch agent explores and calls return when ready",
+  "composerBroadcastTitle": "BROADCAST",
+  "composerBroadcastTooltip": "Broadcast prompt to multiple agents in parallel",
+  "composerBroadcastExitTooltip": "Exit broadcast mode",
+  "composerBroadcastTargetsHint": "Select 1–4 agents",
+  "composerBroadcastOneRound": "1-round",
+  "composerBroadcastOneRoundTooltip": "Exit broadcast mode automatically after this turn",
+  "composerBroadcastSticky": "Stay on",
+  "composerBroadcastStickyTooltip": "Keep broadcast mode active for follow-up turns",
+  "composerBroadcastSendToCount": "Broadcast to {count} agents",
+  "@composerBroadcastSendToCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "branchStripHeaderCount": "{count, plural, =1{1 side branch} other{{count} side branches}}",
+  "@branchStripHeaderCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "branchStripCompare": "Compare",
+  "branchStripSingleView": "Single",
+  "branchStripAdopt": "Adopt",
+  "branchStripAlsoLand": "Also land",
+  "branchStripLandSelected": "Land selected ({count})",
+  "@branchStripLandSelected": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "branchStripLandAll": "Land all ({count})",
+  "@branchStripLandAll": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "branchStripReplaceAdopted": "Replace adopted",
+  "branchStripRelandUpdated": "Update on main",
+  "branchStripAdopted": "Adopted",
+  "branchStripAutoLanded": "Auto-landed",
+  "branchStripReturnedByAgent": "Returned by agent",
+  "branchStripAgentManaged": "Agent decides",
+  "branchStripAwaitingAgentReturn": "Awaiting agent return",
+  "branchStripStreaming": "Streaming…",
+  "branchStripUpdated": "Updated",
+  "branchStripPruned": "Pruned",
+  "branchStripPruneTooltip": "Prune branch",
+  "branchStripRestoreTooltip": "Restore branch",
+  "branchStripCancelTooltip": "Stop branch turn",
+  "branchStripFollowUpHint": "Follow up in this branch…",
+  "branchStripSendFollowUpTooltip": "Send branch follow-up",
+  "branchStripEmptyWaiting": "Waiting for response…",
+  "branchStripOpenGraphTooltip": "Inspect in Turn Graph",
+  "branchProvenanceLandedFrom": "Landed from {branchLabel}",
+  "@branchProvenanceLandedFrom": {
+    "placeholders": {
+      "branchLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "branchProvenanceInspect": "Inspect branch",
+  "turnGraphTabTitle": "Turn Graph",
+  "turnGraphOpenTooltip": "Open Turn Graph",
+  "turnGraphHeading": "TURN GRAPH",
+  "turnGraphEpochLabel": "EPOCH {epoch}",
+  "@turnGraphEpochLabel": {
+    "placeholders": {
+      "epoch": {
+        "type": "int"
+      }
+    }
+  },
+  "turnGraphActiveCount": "{count} ACTIVE",
+  "@turnGraphActiveCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "turnGraphShowDetachedTooltip": "Show detached & pruned history",
+  "turnGraphHideDetachedTooltip": "Hide detached & pruned history",
+  "turnGraphBroadcastToggleTooltip": "Broadcast to multiple agents",
+  "turnGraphBroadcastPromptHint": "Broadcast prompt to selected agents…",
+  "turnGraphBroadcastButton": "Broadcast",
+  "turnGraphSearchHint": "Search turns, branches, or #tags…",
+  "turnGraphFilterAll": "All",
+  "turnGraphFilterActive": "Active",
+  "turnGraphFilterLanded": "Landed",
+  "turnGraphFilterPinned": "Pinned",
+  "turnGraphFilterAllAgents": "All agents",
+  "turnGraphSelectedCount": "{count} selected",
+  "@turnGraphSelectedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "turnGraphClearSelection": "Clear",
+  "turnGraphUndoReset": "Undo reset",
+  "turnGraphActionPin": "Pin branch",
+  "turnGraphActionUnpin": "Unpin branch",
+  "turnGraphActionRenameTag": "Rename & tag",
+  "turnGraphActionFork": "Fork side branch",
+  "turnGraphActionPeerPeek": "Peer peek",
+  "turnGraphActionResetMainline": "Reset mainline here",
+  "turnGraphActionJumpToTurn": "Jump to turn",
+  "turnGraphActionMore": "More actions",
+  "turnGraphEditTitleHint": "Branch title",
+  "turnGraphEditTagsHint": "Tags (comma separated)",
+  "turnGraphEditSave": "Save",
+  "turnGraphEditCancel": "Cancel",
+  "turnGraphInspectorTitle": "Branch Inspector",
+  "turnGraphInspectorCloseTooltip": "Close inspector",
+  "turnGraphInspectorStalePill": "+{count} mainline turns since fork",
+  "@turnGraphInspectorStalePill": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "turnGraphInspectorWorktreeBadge": "Worktree",
+  "turnGraphInspectorSuppressedQuestions": "{count, plural, =1{1 interactive prompt skipped} other{{count} interactive prompts skipped}}",
+  "@turnGraphInspectorSuppressedQuestions": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "turnGraphInspectorPeerSummary": "Mainline +{deltaCount} · {siblingCount} sibling(s)",
+  "@turnGraphInspectorPeerSummary": {
+    "placeholders": {
+      "deltaCount": {
+        "type": "int"
+      },
+      "siblingCount": {
+        "type": "int"
+      }
+    }
+  },
+  "turnGraphResetConfirmTitle": "Reset mainline to this turn?",
+  "turnGraphResetConfirmBody": "Subsequent mainline messages and derived side branches will be marked detached (soft tombstone). You can restore them with Undo reset.",
+  "turnGraphResetConfirmAction": "Reset mainline",
+  "turnGraphEmptyTitle": "No turns yet",
+  "turnGraphEmptySubtitle": "Send a prompt or broadcast across agents to build the Turn Graph.",
+  "turnGraphNoMatchesTitle": "No matching nodes",
+  "turnGraphNoMatchesSubtitle": "Adjust your filter or search query to view branches.",
+  "turnGraphEarlierTurnLabel": "Earlier turn",
+  "turnGraphLoadEarlierAction": "Load earlier history",
+  "turnGraphBranchTurnsCount": "{count, plural, =1{1 turn} other{{count} turns}}",
+  "@turnGraphBranchTurnsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "branchToolBadge": "BRANCH",
+  "branchToolFanoutTitle": "Parallel branch fan-out",
+  "branchToolReturnTitle": "Returned branch to mainline",
+  "branchToolPeekTitle": "Inspected mainline & sibling branches",
+  "branchToolTargetsLabel": "Targets",
+  "branchToolReturnPolicyLabel": "Return mode",
+  "branchToolBranchIdLabel": "Branch",
+  "branchToolSummaryLabel": "Summary",
+  "branchToolPromptLabel": "Prompt",
+  "branchToolOpenGraphAction": "Open in Turn Graph",
+  "branchStripSideBranch": "Side branch",
+  "branchStripCollapseTooltip": "Collapse branch card",
+  "branchStripSelectForLandTooltip": "Select branch to land",
+  "turnGraphForkTargetLabel": "Target agent",
+  "turnGraphForkPromptHint": "Optional initial prompt for this branch…",
+  "turnGraphForkSubmit": "Fork branch",
+  "turnGraphBatchLand": "Land onto main",
+  "turnGraphBatchPrune": "Prune",
+  "turnGraphNoticeBroadcastLaunched": "Broadcast launched across {count} branch(es).",
+  "@turnGraphNoticeBroadcastLaunched": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "turnGraphNoticeLandedBatch": "Landed {count} branches onto mainline.",
+  "@turnGraphNoticeLandedBatch": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "turnGraphNoticeLandedSingle": "Landed branch onto mainline.",
+  "turnGraphNoticeSwitchedAdopted": "Replaced adopted reply on mainline.",
+  "turnGraphNoticeUpdatedMainline": "Updated landed reply on mainline.",
+  "turnGraphNoticeResetMainline": "Reset mainline to epoch {epoch}.",
+  "@turnGraphNoticeResetMainline": {
+    "placeholders": {
+      "epoch": {
+        "type": "int"
+      }
+    }
+  },
+  "turnGraphNoticeUndidReset": "Restored previous mainline epoch.",
+  "turnGraphNoticePruned": "Pruned side branch.",
+  "turnGraphNoticeRestored": "Restored side branch.",
+  "turnGraphNoticeUpdatedMeta": "Updated branch metadata.",
+  "turnGraphNoticeForked": "Forked branch with {agent}.",
+  "@turnGraphNoticeForked": {
+    "placeholders": {
+      "agent": {
+        "type": "String"
+      }
+    }
+  },
+  "turnGraphNoticeNoSession": "Open a session to inspect its Turn Graph.",
+  "turnGraphExpandInspectorTooltip": "Expand inspector",
+  "turnGraphCollapseInspectorTooltip": "Compact inspector",
+  "turnGraphNodeLandedPrefix": "Landed · {agent}",
+  "@turnGraphNodeLandedPrefix": {
+    "placeholders": {
+      "agent": {
+        "type": "String"
+      }
+    }
+  }
 }

@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../agents/agent_error.dart';
+import '../../../agents/agent_profile.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../infra/desktop_window.dart';
@@ -35,13 +36,16 @@ import '../../design/web_chip_presets.dart';
 import '../approval/approval_bar.dart';
 import '../composer/composer_bar.dart';
 import '../composer/composer_overlays.dart';
+import '../graph/branch_dialogs.dart';
 import '../markdown/markdown_perf_cache.dart';
 import '../preview/image_lightbox_dialog.dart';
 import '../question/question_prompt_card.dart';
+import '../settings/settings_primitives.dart';
 import '../usage/usage_widgets.dart';
 import 'anchor_side_branches_strip.dart';
 import 'ansi_text.dart';
 import 'markdown_view.dart';
+import 'thought_row.dart';
 import 'tool_call_row.dart';
 import 'transcript_search_bar.dart';
 import 'transcript_selection.dart';
@@ -73,6 +77,11 @@ final class TranscriptView extends StatefulWidget {
     this.onOpenImageLightbox,
     this.showImageThumbnails = true,
     this.busySubmitBehavior = BusySubmitBehavior.enterQueuesCtrlEnterSteers,
+    this.defaultBroadcastSingleRound = true,
+    this.defaultBranchReturnPolicy = BranchReturnPolicy.direct,
+    this.onOpenTurnGraph,
+    this.directJumpEntryId,
+    this.directJumpRevision = 0,
     this.skillsRegistry,
     this.onUniversalCommand,
     this.isSearchOpen = false,
@@ -122,6 +131,11 @@ final class TranscriptView extends StatefulWidget {
   onOpenImageLightbox;
   final bool showImageThumbnails;
   final BusySubmitBehavior busySubmitBehavior;
+  final bool defaultBroadcastSingleRound;
+  final BranchReturnPolicy defaultBranchReturnPolicy;
+  final ValueChanged<String?>? onOpenTurnGraph;
+  final String? directJumpEntryId;
+  final int directJumpRevision;
   final SkillsRegistry? skillsRegistry;
   final void Function(String actionId, String args)? onUniversalCommand;
   final bool isSearchOpen;
@@ -238,8 +252,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_onSessionChanged);
-      _scrollController.addListener(_onScrollPositionChanged);
-    widget.controller.addListener(_onSessionChanged);
+      widget.controller.addListener(_onSessionChanged);
       final entries = widget.controller.state.activeMainlineEntries;
       _lastEntryCount = entries.length;
       _lastFirstEntryId = entries.isNotEmpty ? entries.first.id : null;
@@ -287,6 +300,18 @@ final class _TranscriptViewState extends State<TranscriptView> {
       _searchMatches = const [];
       _activeMatchIndex = 0;
       _entryKeys.clear();
+    }
+
+    if (oldWidget.directJumpRevision != widget.directJumpRevision &&
+        widget.directJumpEntryId != null &&
+        widget.directJumpEntryId!.isNotEmpty) {
+      if (!widget.controller.isRemoteMirror) {
+        widget.controller.ensureAllEntriesLoaded();
+      }
+      final targetId = widget.directJumpEntryId!;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _jumpToQuotedEntry(targetId);
+      });
     }
   }
 
@@ -1273,22 +1298,34 @@ final class _TranscriptViewState extends State<TranscriptView> {
                           ),
                         ),
                         onStop: widget.controller.cancelTurn,
-                        onBroadcast: !widget.controller.isRemoteMirror
-                            ? (text, targetIds, {required autoLand}) =>
-                                  unawaited(
-                                    widget.controller.broadcastPrompt(
-                                      prompt: text,
-                                      targets: targetIds
-                                          .map(
-                                            (id) => BranchTargetSpec(
-                                              agentProfileId: id,
-                                            ),
-                                          )
-                                          .toList(growable: false),
-                                      autoLand: autoLand,
-                                    ),
-                                  )
-                            : null,
+                        defaultBroadcastSingleRound:
+                            widget.defaultBroadcastSingleRound,
+                        defaultBranchReturnPolicy:
+                            widget.defaultBranchReturnPolicy,
+                        onBroadcast:
+                            (
+                              text,
+                              targetIds, {
+                              required autoLand,
+                              required returnPolicy,
+                              required singleRound,
+                              attachments = const <ComposerAttachment>[],
+                            }) => unawaited(
+                              widget.controller.broadcastPrompt(
+                                prompt: text,
+                                targets: targetIds
+                                    .map(
+                                      (id) => BranchTargetSpec(
+                                        agentProfileId: id,
+                                      ),
+                                    )
+                                    .toList(growable: false),
+                                autoLand: autoLand,
+                                returnPolicy: returnPolicy,
+                                maxRounds: singleRound ? 1 : null,
+                                attachments: attachments,
+                              ),
+                            ),
                         modelLabel: state.currentModelLabel,
                         modelConfigOption: state.modelConfigOption,
                         legacyModels: state.models,
@@ -1540,7 +1577,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
         );
       },
     ),
-    final ThoughtEntry thought => _ThoughtRow(
+    final ThoughtEntry thought => PolyglotThoughtRow(
       key: ValueKey<String>(thought.id),
       entry: thought,
       initialExpanded: _expandedEntryIds.contains(thought.id),
@@ -1574,6 +1611,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
         }
       },
       onOpenDiffInReview: widget.onOpenDiffInReview,
+      onOpenTurnGraph: widget.onOpenTurnGraph,
       onPreviewFile: widget.onOpenFileLink != null
           ? (path) => widget.onOpenFileLink!(
               FileLinkTarget(
@@ -1586,6 +1624,39 @@ final class _TranscriptViewState extends State<TranscriptView> {
           : null,
     ),
   };
+
+  Future<void> _forkFromPromptCard(String anchorEntryId) async {
+    final profiles =
+        widget.agentRegistry?.profiles ??
+        <AgentProfile>[widget.controller.profile];
+    if (profiles.isEmpty) return;
+    final defaultTarget = profiles
+        .map((p) => p.id)
+        .firstWhere(
+          (id) => id != widget.controller.state.agentProfileId,
+          orElse: () => profiles.first.id,
+        );
+    final req = await BranchForkDialog.show(
+      context,
+      profiles: profiles,
+      initialAgentId: defaultTarget,
+      initialReturnPolicy: widget.defaultBranchReturnPolicy,
+    );
+    if (req == null || !mounted) return;
+    await widget.controller.forkBranch(
+      anchorEntryId: anchorEntryId,
+      agentProfileId: req.agentProfileId,
+      prompt: req.prompt,
+      autoLand: req.returnPolicy == BranchReturnPolicy.direct,
+      returnPolicy: req.returnPolicy,
+    );
+  }
+
+  Future<void> _resetMainlineFromPromptCard(String anchorEntryId) async {
+    final confirmed = await ResetMainlineConfirmDialog.show(context);
+    if (!confirmed || !mounted) return;
+    await widget.controller.resetMainline(anchorEntryId);
+  }
 
   Widget _buildUserPromptWithBranches(
     SessionSnapshot state,
@@ -1605,6 +1676,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
       onJumpToEntry: _jumpToQuotedEntry,
       onOpenSession: widget.onOpenSession,
       existingSessionIds: widget.existingSessionIds,
+      onForkFromPrompt: () => unawaited(_forkFromPromptCard(prompt.id)),
+      onResetMainlineHere: () =>
+          unawaited(_resetMainlineFromPromptCard(prompt.id)),
     );
     final attachedBranches = state.sideBranches
         .where(
@@ -1622,6 +1696,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
           anchorEntryId: prompt.id,
           branches: attachedBranches,
           allEntries: state.entries,
+          workspacePath: workspacePath,
           agentRegistry: widget.agentRegistry,
           onAdopt: (branchId, {required switchAdopted}) => unawaited(
             widget.controller.landBranch(
@@ -1629,14 +1704,38 @@ final class _TranscriptViewState extends State<TranscriptView> {
               switchAdopted: switchAdopted,
             ),
           ),
+          onLandSelected: (branchIds) => unawaited(
+            widget.controller.landBranches(
+              branchIds: branchIds,
+              switchAdopted: false,
+            ),
+          ),
           onPrune: (branchId) =>
               unawaited(widget.controller.pruneBranch(branchId: branchId)),
+          onRestore: (branchId) =>
+              unawaited(widget.controller.restoreBranch(branchId: branchId)),
+          onCancel: (branchId) =>
+              unawaited(widget.controller.cancelBranch(branchId: branchId)),
+          onPeerPeek: (branchId) =>
+              widget.controller.peekBranch(branchId: branchId),
           onSendFollowup: (branchId, text) => unawaited(
             widget.controller.sendBranchPrompt(
               branchId: branchId,
               prompt: text,
             ),
           ),
+          onOpenInTurnGraph: widget.onOpenTurnGraph != null
+              ? (branchId) => widget.onOpenTurnGraph!(branchId)
+              : null,
+          onOpenFileLink: widget.onOpenFileLink,
+          onOpenImage: (urlOrPath) => _openImageTarget(
+            urlOrPath,
+            workspacePath: workspacePath,
+            onOpenFileLink: widget.onOpenFileLink,
+            onOpenImageLightbox: widget.onOpenImageLightbox,
+          ),
+          onOpenDiffInReview: widget.onOpenDiffInReview,
+          remoteFileLoader: widget.remoteFileLoader,
         ),
       ],
     );
@@ -1776,12 +1875,27 @@ final class _TranscriptViewState extends State<TranscriptView> {
                 : null,
           )
         : null;
-    final body = (goalOutcome == null && footer == null)
+    final landedBranchId = message.summaryOfBranchId;
+    final provenanceChip = landedBranchId != null
+        ? _buildLandedBranchProvenance(
+            context,
+            state,
+            message,
+            branchId: landedBranchId,
+          )
+        : null;
+
+    final body =
+        (provenanceChip == null && goalOutcome == null && footer == null)
         ? md
         : Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (provenanceChip != null) ...[
+                SelectionContainer.disabled(child: provenanceChip),
+                const SizedBox(height: 6),
+              ],
               md,
               if (goalOutcome != null) ...[
                 const SizedBox(height: 10),
@@ -1858,6 +1972,116 @@ final class _TranscriptViewState extends State<TranscriptView> {
           ),
         ),
         body,
+      ],
+    );
+  }
+
+  Widget _buildLandedBranchProvenance(
+    BuildContext context,
+    SessionSnapshot state,
+    AssistantMessageEntry message, {
+    required String branchId,
+  }) {
+    final colors = context.colors;
+    final l10n = context.l10n;
+    final branch = state.sideBranches
+        .where((b) => b.branchId == branchId)
+        .firstOrNull;
+    final agentId = branch?.agentProfileId ?? message.agentId;
+    final agentName = agentId != null
+        ? (widget.agentRegistry?.adapterById(agentId)?.name ??
+              widget.agentRegistry?.profiles
+                  .where((p) => p.id == agentId)
+                  .firstOrNull
+                  ?.name ??
+              switch (agentId) {
+                'codex' => 'Codex',
+                'grok' => 'Grok',
+                'agy' => 'Antigravity',
+                _ => agentId,
+              })
+        : null;
+    final rawTitle = branch?.title?.trim();
+    final branchLabel = (rawTitle != null && rawTitle.isNotEmpty)
+        ? (agentName != null && rawTitle != agentName
+              ? '$agentName · $rawTitle'
+              : rawTitle)
+        : (agentName ?? branchId);
+    final landedBy = message.landedBy ?? branch?.landedBy;
+
+    return Wrap(
+      key: ValueKey<String>('mainline-provenance-$branchId'),
+      spacing: 6,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+          decoration: BoxDecoration(
+            color: colors.bgSubtle,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(
+              color: colors.borderSubtle.withValues(alpha: 0.65),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ForkBranchGlyph(color: colors.accentPrimary, size: 11.5),
+              if (agentId != null) ...[
+                const SizedBox(width: 5),
+                ProviderIcon.forAgentId(agentId, size: 11.5, branded: true),
+              ],
+              const SizedBox(width: 5),
+              Text(
+                l10n.branchProvenanceLandedFrom(branchLabel),
+                style: PolyglotTypography.uiLabel(
+                  colors.textSecondary,
+                  size: 11,
+                  weight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (landedBy == BranchLandedBy.agent)
+          SettingsStatusBadge(
+            label: l10n.branchStripReturnedByAgent,
+            tone: SettingsTone.success,
+            icon: PolyglotIcons.check,
+          )
+        else if (landedBy == BranchLandedBy.auto)
+          SettingsStatusBadge(
+            label: l10n.branchStripAutoLanded,
+            tone: SettingsTone.accent,
+          ),
+        if (widget.onOpenTurnGraph != null)
+          PolyglotChip(
+            key: ValueKey<String>('mainline-provenance-inspect-$branchId'),
+            onTap: () => widget.onOpenTurnGraph!(branchId),
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+            borderRadius: 6,
+            backgroundColor: colors.bgAccentSubtle,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  l10n.branchProvenanceInspect,
+                  style: PolyglotTypography.uiLabel(
+                    colors.accentPrimary,
+                    size: 10.5,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(width: 3),
+                Icon(
+                  Icons.north_east_rounded,
+                  size: 10.5,
+                  color: colors.accentPrimary,
+                ),
+              ],
+            ),
+          ),
       ],
     );
   }
@@ -2429,6 +2653,8 @@ final class _UserPromptCard extends StatefulWidget {
     this.onJumpToEntry,
     this.onOpenSession,
     this.existingSessionIds,
+    this.onForkFromPrompt,
+    this.onResetMainlineHere,
   });
 
   final UserPromptEntry entry;
@@ -2443,6 +2669,8 @@ final class _UserPromptCard extends StatefulWidget {
   final ValueChanged<String>? onJumpToEntry;
   final ValueChanged<String>? onOpenSession;
   final Set<String>? existingSessionIds;
+  final VoidCallback? onForkFromPrompt;
+  final VoidCallback? onResetMainlineHere;
 
   @override
   State<_UserPromptCard> createState() => _UserPromptCardState();
@@ -3263,6 +3491,51 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                                   weight: FontWeight.w400,
                                 ),
                               ),
+                              if (widget.onForkFromPrompt != null) ...[
+                                const SizedBox(width: 2),
+                                AnimatedOpacity(
+                                  opacity: _hovered ? 1.0 : 0.0,
+                                  duration: PolyglotMotion.fast(context),
+                                  curve: PolyglotMotion.easeOut,
+                                  child: IgnorePointer(
+                                    ignoring: !_hovered,
+                                    child: PolyglotIconButton(
+                                      key: ValueKey<String>(
+                                        'prompt-fork-${entry.id}',
+                                      ),
+                                      icon: Icons.call_split_rounded,
+                                      size: 13,
+                                      padding: const EdgeInsets.all(4),
+                                      tooltip: l10n.turnGraphActionFork,
+                                      color: colors.textMuted,
+                                      onPressed: widget.onForkFromPrompt,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                              if (widget.onResetMainlineHere != null) ...[
+                                const SizedBox(width: 2),
+                                AnimatedOpacity(
+                                  opacity: _hovered ? 1.0 : 0.0,
+                                  duration: PolyglotMotion.fast(context),
+                                  curve: PolyglotMotion.easeOut,
+                                  child: IgnorePointer(
+                                    ignoring: !_hovered,
+                                    child: PolyglotIconButton(
+                                      key: ValueKey<String>(
+                                        'prompt-reset-${entry.id}',
+                                      ),
+                                      icon: Icons.history_rounded,
+                                      size: 13,
+                                      padding: const EdgeInsets.all(4),
+                                      tooltip:
+                                          l10n.turnGraphActionResetMainline,
+                                      color: colors.textMuted,
+                                      onPressed: widget.onResetMainlineHere,
+                                    ),
+                                  ),
+                                ),
+                              ],
                               const SizedBox(width: 4),
                               AnimatedOpacity(
                                 opacity: (_hovered || _copied) ? 1.0 : 0.42,
@@ -3707,165 +3980,6 @@ final class _ProviderHandoffDivider extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-final class _ThoughtRow extends StatefulWidget {
-  const _ThoughtRow({
-    super.key,
-    required this.entry,
-    this.initialExpanded = false,
-    this.onExpandedChanged,
-  });
-
-  final ThoughtEntry entry;
-  final bool initialExpanded;
-  final ValueChanged<bool>? onExpandedChanged;
-
-  @override
-  State<_ThoughtRow> createState() => _ThoughtRowState();
-}
-
-final class _ThoughtRowState extends State<_ThoughtRow> {
-  late bool _expanded;
-  Timer? _ticker;
-
-  @override
-  void initState() {
-    super.initState();
-    _expanded = widget.initialExpanded;
-    _syncTicker();
-  }
-
-  @override
-  void didUpdateWidget(covariant _ThoughtRow oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.entry.id != widget.entry.id ||
-        oldWidget.initialExpanded != widget.initialExpanded) {
-      _expanded = widget.initialExpanded;
-    }
-    if (oldWidget.entry.isCompleted != widget.entry.isCompleted) {
-      _syncTicker();
-    }
-  }
-
-  void _toggleExpanded() {
-    final next = !_expanded;
-    setState(() => _expanded = next);
-    widget.onExpandedChanged?.call(next);
-  }
-
-  void _syncTicker() {
-    if (!widget.entry.isCompleted) {
-      _ticker ??= Timer.periodic(const Duration(seconds: 1), (_) {
-        if (mounted) setState(() {});
-      });
-    } else {
-      _ticker?.cancel();
-      _ticker = null;
-    }
-  }
-
-  @override
-  void dispose() {
-    _ticker?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    final l10n = context.l10n;
-    final duration = widget.entry.durationAt(DateTime.now());
-    final seconds = duration.inSeconds.clamp(1, 9999);
-    final label = widget.entry.isCompleted
-        ? l10n.transcriptThoughtFor(seconds)
-        : l10n.transcriptThinkingSeconds(seconds);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SelectionContainer.disabled(
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: _toggleExpanded,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      CelestialStarMark(color: colors.accentSecondary, size: 12),
-                      const SizedBox(width: 7),
-                      Flexible(
-                        child: Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: PolyglotTypography.uiLabel(
-                            colors.accentSecondary,
-                            size: 12.5,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      AnimatedRotation(
-                        turns: _expanded ? 0.25 : 0.0,
-                        duration: PolyglotMotion.fast(context),
-                        curve: PolyglotMotion.easeOut,
-                        child: Icon(
-                          PolyglotIcons.chevronRight,
-                          size: 14,
-                          color: colors.textMuted,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-        AnimatedSize(
-          duration: PolyglotMotion.normal(context),
-          curve: PolyglotMotion.easeOut,
-          alignment: Alignment.topLeft,
-          child: _expanded
-              ? Container(
-                  width: double.infinity,
-                  margin: const EdgeInsets.only(top: 8, left: 5.25),
-                  padding: const EdgeInsets.only(left: 12.25, top: 2, bottom: 2),
-                  decoration: BoxDecoration(
-                    border: Border(
-                      left: BorderSide(
-                        color: colors.accentSecondary.withValues(alpha: 0.55),
-                        width: 1.5,
-                      ),
-                    ),
-                  ),
-                  child: TranscriptSelectionScope.isInsideUnifiedArea(context)
-                      ? Text(
-                          widget.entry.text.trim(),
-                          style: PolyglotTypography.body(
-                            colors.textMuted,
-                            size: 12.5,
-                          ),
-                        )
-                      : SelectableText(
-                          widget.entry.text.trim(),
-                          style: PolyglotTypography.body(
-                            colors.textMuted,
-                            size: 12.5,
-                          ),
-                        ),
-                )
-              : const SizedBox(width: double.infinity),
-        ),
-      ],
     );
   }
 }

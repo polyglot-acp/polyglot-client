@@ -39,6 +39,19 @@ final class RelayMirrorStore {
     this.onHeaderUpdated,
     this.getLocalNodeId,
     this.getLocalDeviceName,
+    this.onResetMainline,
+    this.onUndoMainlineReset,
+    this.onDisposeBranch,
+    this.onBroadcastPrompt,
+    this.onForkBranch,
+    this.onLandBranch,
+    this.onLandBranches,
+    this.onPruneBranch,
+    this.onPeekBranch,
+    this.onSendBranchPrompt,
+    this.onCancelBranch,
+    this.onUpdateBranch,
+    this.onRestoreBranch,
   });
 
   final AgentRegistry agentRegistry;
@@ -114,6 +127,123 @@ final class RelayMirrorStore {
   final void Function(String nodeId, HubRemoteSession header)? onHeaderUpdated;
   final String? Function()? getLocalNodeId;
   final String? Function()? getLocalDeviceName;
+  final Future<MainlineResetOutcome?> Function({
+    required String nodeId,
+    required String sessionId,
+    required String anchorEntryId,
+    String? reason,
+  })?
+  onResetMainline;
+  final Future<bool> Function({
+    required String nodeId,
+    required String sessionId,
+  })?
+  onUndoMainlineReset;
+  final Future<void> Function({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    String? agentProfileId,
+    required BranchDisposalReason reason,
+  })?
+  onDisposeBranch;
+  final Future<List<SideBranch>> Function({
+    required String nodeId,
+    required String sessionId,
+    required String prompt,
+    required List<BranchTargetSpec> targets,
+    String? anchorEntryId,
+    bool autoLand,
+    BranchReturnPolicy? returnPolicy,
+    int? maxRounds,
+    int fanoutDepth,
+    int? directInsertMaxChars,
+    List<ComposerAttachment> attachments,
+  })?
+  onBroadcastPrompt;
+  final Future<SideBranch?> Function({
+    required String nodeId,
+    required String sessionId,
+    required String anchorEntryId,
+    required String agentProfileId,
+    String? prompt,
+    String? title,
+    String? worktreePath,
+    bool bypassPermissions,
+    bool autoLand,
+    BranchReturnPolicy? returnPolicy,
+    Map<String, String>? configOverrides,
+    int fanoutDepth,
+  })?
+  onForkBranch;
+  final Future<BranchLandOutcome?> Function({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    String? summaryText,
+    int? directInsertMaxChars,
+    bool disposeUpstream,
+    bool switchAdopted,
+    String? replaceSummaryEntryId,
+    BranchLandedBy? landedBy,
+  })?
+  onLandBranch;
+  final Future<BranchLandBatchOutcome?> Function({
+    required String nodeId,
+    required String sessionId,
+    required List<String> branchIds,
+    bool switchAdopted,
+    Map<String, String>? summaryTexts,
+    int? directInsertMaxChars,
+    bool disposeUpstream,
+    BranchLandedBy? landedBy,
+  })?
+  onLandBranches;
+  final Future<bool> Function({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    BranchDisposalReason reason,
+  })?
+  onPruneBranch;
+  final Future<BranchPeekResult> Function({
+    required String nodeId,
+    required String sessionId,
+    String? branchId,
+    String? sinceEntryId,
+    bool includeSiblingSummaries,
+    String? readBranchId,
+  })?
+  onPeekBranch;
+  final Future<bool> Function({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    required String prompt,
+    bool bypassPermissions,
+  })?
+  onSendBranchPrompt;
+  final Future<bool> Function({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+  })?
+  onCancelBranch;
+  final Future<bool> Function({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+    String? title,
+    bool? pinned,
+    List<String>? tags,
+  })?
+  onUpdateBranch;
+  final Future<bool> Function({
+    required String nodeId,
+    required String sessionId,
+    required String branchId,
+  })?
+  onRestoreBranch;
 
   final Map<String, RemoteSessionMirror> _remoteMirrors =
       <String, RemoteSessionMirror>{};
@@ -313,6 +443,193 @@ final class RelayMirrorStore {
         },
         getLocalNodeId: getLocalNodeId,
         getLocalDeviceName: getLocalDeviceName,
+        onResetMainline: onResetMainline == null
+            ? null
+            : (anchorEntryId, {reason}) => onResetMainline!(
+                nodeId: nodeId,
+                sessionId: sessionId,
+                anchorEntryId: anchorEntryId,
+                reason: reason,
+              ),
+        onUndoMainlineReset: onUndoMainlineReset == null
+            ? null
+            : () => onUndoMainlineReset!(
+                nodeId: nodeId,
+                sessionId: sessionId,
+              ),
+        onDisposeBranch: onDisposeBranch == null
+            ? null
+            : ({
+                required branchId,
+                agentProfileId,
+                required reason,
+              }) => onDisposeBranch!(
+                nodeId: nodeId,
+                sessionId: sessionId,
+                branchId: branchId,
+                agentProfileId: agentProfileId,
+                reason: reason,
+              ),
+        onBroadcastPrompt: onBroadcastPrompt == null
+            ? null
+            : ({
+                required prompt,
+                required targets,
+                anchorEntryId,
+                autoLand = false,
+                returnPolicy,
+                maxRounds,
+                fanoutDepth = 0,
+                directInsertMaxChars,
+                attachments = const <ComposerAttachment>[],
+              }) => onBroadcastPrompt!(
+                nodeId: nodeId,
+                sessionId: sessionId,
+                prompt: prompt,
+                targets: targets,
+                anchorEntryId: anchorEntryId,
+                autoLand: autoLand,
+                returnPolicy: returnPolicy,
+                maxRounds: maxRounds,
+                fanoutDepth: fanoutDepth,
+                directInsertMaxChars: directInsertMaxChars,
+                attachments: attachments,
+              ),
+        onForkBranch: onForkBranch == null
+            ? null
+            : ({
+                required anchorEntryId,
+                required agentProfileId,
+                prompt,
+                title,
+                worktreePath,
+                bypassPermissions = false,
+                autoLand = false,
+                returnPolicy,
+                configOverrides,
+                fanoutDepth = 0,
+              }) => onForkBranch!(
+                nodeId: nodeId,
+                sessionId: sessionId,
+                anchorEntryId: anchorEntryId,
+                agentProfileId: agentProfileId,
+                prompt: prompt,
+                title: title,
+                worktreePath: worktreePath,
+                bypassPermissions: bypassPermissions,
+                autoLand: autoLand,
+                returnPolicy: returnPolicy,
+                configOverrides: configOverrides,
+                fanoutDepth: fanoutDepth,
+              ),
+        onLandBranch: onLandBranch == null
+            ? null
+            : ({
+                required branchId,
+                summaryText,
+                directInsertMaxChars,
+                disposeUpstream = true,
+                switchAdopted = false,
+                replaceSummaryEntryId,
+                landedBy,
+              }) => onLandBranch!(
+                nodeId: nodeId,
+                sessionId: sessionId,
+                branchId: branchId,
+                summaryText: summaryText,
+                directInsertMaxChars: directInsertMaxChars,
+                disposeUpstream: disposeUpstream,
+                switchAdopted: switchAdopted,
+                replaceSummaryEntryId: replaceSummaryEntryId,
+                landedBy: landedBy,
+              ),
+        onLandBranches: onLandBranches == null
+            ? null
+            : ({
+                required branchIds,
+                switchAdopted = false,
+                summaryTexts,
+                directInsertMaxChars,
+                disposeUpstream = true,
+                landedBy,
+              }) => onLandBranches!(
+                nodeId: nodeId,
+                sessionId: sessionId,
+                branchIds: branchIds,
+                switchAdopted: switchAdopted,
+                summaryTexts: summaryTexts,
+                directInsertMaxChars: directInsertMaxChars,
+                disposeUpstream: disposeUpstream,
+                landedBy: landedBy,
+              ),
+        onPruneBranch: onPruneBranch == null
+            ? null
+            : ({
+                required branchId,
+                reason = BranchDisposalReason.pruned,
+              }) => onPruneBranch!(
+                nodeId: nodeId,
+                sessionId: sessionId,
+                branchId: branchId,
+                reason: reason,
+              ),
+        onPeekBranch: onPeekBranch == null
+            ? null
+            : ({
+                branchId,
+                sinceEntryId,
+                includeSiblingSummaries = true,
+                readBranchId,
+              }) => onPeekBranch!(
+                nodeId: nodeId,
+                sessionId: sessionId,
+                branchId: branchId,
+                sinceEntryId: sinceEntryId,
+                includeSiblingSummaries: includeSiblingSummaries,
+                readBranchId: readBranchId,
+              ),
+        onSendBranchPrompt: onSendBranchPrompt == null
+            ? null
+            : ({
+                required branchId,
+                required prompt,
+                bypassPermissions = false,
+              }) => onSendBranchPrompt!(
+                nodeId: nodeId,
+                sessionId: sessionId,
+                branchId: branchId,
+                prompt: prompt,
+                bypassPermissions: bypassPermissions,
+              ),
+        onCancelBranch: onCancelBranch == null
+            ? null
+            : ({required branchId}) => onCancelBranch!(
+                nodeId: nodeId,
+                sessionId: sessionId,
+                branchId: branchId,
+              ),
+        onUpdateBranch: onUpdateBranch == null
+            ? null
+            : ({
+                required branchId,
+                title,
+                pinned,
+                tags,
+              }) => onUpdateBranch!(
+                nodeId: nodeId,
+                sessionId: sessionId,
+                branchId: branchId,
+                title: title,
+                pinned: pinned,
+                tags: tags,
+              ),
+        onRestoreBranch: onRestoreBranch == null
+            ? null
+            : ({required branchId}) => onRestoreBranch!(
+                nodeId: nodeId,
+                sessionId: sessionId,
+                branchId: branchId,
+              ),
       ),
     );
     _mirrorControllers[key] = controller;
@@ -1006,6 +1323,40 @@ final class RelayMirrorStore {
       header: mirror.header,
       profile: profile,
     );
+  }
+
+  /// Applies an unsolicited or correlated `session.branch.disposed` event to
+  /// mark matching [BranchHandle] records as [BranchHandleStatus.disposed].
+  void handleBranchDisposed(HubEnvelope env) {
+    final nodeId = (env.payload['nodeId'] as String?) ?? env.nodeId ?? '';
+    final sessionId = (env.payload['sessionId'] as String?) ?? '';
+    final branchId = (env.payload['branchId'] as String?) ?? '';
+    final agentProfileId = env.payload['agentProfileId'] as String?;
+    if (nodeId.isEmpty || sessionId.isEmpty || branchId.isEmpty) return;
+    final key = mirrorKey(nodeId, sessionId);
+    final mapped = _mappedSnapshots[key];
+    if (mapped == null) return;
+    var changed = false;
+    final updatedHandles = mapped.branchHandles
+        .map((h) {
+          final matches =
+              h.branchId == branchId &&
+              (agentProfileId == null ||
+                  agentProfileId.isEmpty ||
+                  h.agentProfileId == agentProfileId);
+          if (matches && h.status != BranchHandleStatus.disposed) {
+            changed = true;
+            return h.copyWith(status: BranchHandleStatus.disposed);
+          }
+          return h;
+        })
+        .toList(growable: false);
+    if (!changed) return;
+    _mappedSnapshots[key] = mapped.copyWith(
+      branchHandles: List<BranchHandle>.unmodifiable(updatedHandles),
+    );
+    _syncMirrorController(key);
+    onChanged();
   }
 
   void dispose() {

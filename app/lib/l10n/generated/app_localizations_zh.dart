@@ -4267,4 +4267,429 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsOpenSourceLicenses => '开源许可';
+
+  @override
+  String get settingsBranchingHeading => '多智能体与侧分支';
+
+  @override
+  String get settingsBranchingDesc => '配置默认派发轮次、合并返回策略以及智能体自主派生侧分支权限。';
+
+  @override
+  String get settingsBroadcastSingleRoundTitle => '默认仅派发一轮（自动退出群发）';
+
+  @override
+  String get settingsBroadcastSingleRoundDesc =>
+      '发送一轮多智能体广播后，自动退出广播模式并回到单智能体主线对话。';
+
+  @override
+  String get settingsDefaultBranchReturnPolicyTitle => '默认分支返回策略';
+
+  @override
+  String get settingsDefaultBranchReturnPolicyDesc =>
+      '决定新建广播与智能体派生分支默认如何合并回主线。';
+
+  @override
+  String get settingsAgentAutonomousBranchingTitle => '允许智能体自主派生与合并分支';
+
+  @override
+  String get settingsAgentAutonomousBranchingDesc =>
+      '向智能体开放 polyglot_branch_fanout、polyglot_branch_peek 与 polyglot_branch_return MCP 工具及协作指引。';
+
+  @override
+  String get branchPolicyDirect => '自动合并';
+
+  @override
+  String get branchPolicyDirectDesc => '单轮完成后直接返回主线';
+
+  @override
+  String get branchPolicyManual => '手动对比';
+
+  @override
+  String get branchPolicyManualDesc => '保留在侧分支卡片中，支持多选合并';
+
+  @override
+  String get branchPolicyAgentDecided => '智能体自主';
+
+  @override
+  String get branchPolicyAgentDecidedDesc => '由侧分支智能体自行决定何时调用返回工具合并';
+
+  @override
+  String get composerBroadcastTitle => '并行派发';
+
+  @override
+  String get composerBroadcastTooltip => '向多个智能体并行派发提示词';
+
+  @override
+  String get composerBroadcastExitTooltip => '退出并行派发模式';
+
+  @override
+  String get composerBroadcastTargetsHint => '选择 1–4 个智能体';
+
+  @override
+  String get composerBroadcastOneRound => '仅一轮';
+
+  @override
+  String get composerBroadcastOneRoundTooltip => '发送本轮后自动退出并行派发模式';
+
+  @override
+  String get composerBroadcastSticky => '保持开启';
+
+  @override
+  String get composerBroadcastStickyTooltip => '后续对话继续保持并行派发模式';
+
+  @override
+  String composerBroadcastSendToCount(int count) {
+    return '并行派发给 $count 个智能体';
+  }
+
+  @override
+  String branchStripHeaderCount(int count) {
+    return '$count 条侧分支';
+  }
+
+  @override
+  String get branchStripCompare => '并排对比';
+
+  @override
+  String get branchStripSingleView => '单卡视图';
+
+  @override
+  String get branchStripAdopt => '采纳合并';
+
+  @override
+  String get branchStripAlsoLand => '一并合并';
+
+  @override
+  String branchStripLandSelected(int count) {
+    return '合并已选 ($count)';
+  }
+
+  @override
+  String branchStripLandAll(int count) {
+    return '全部合并 ($count)';
+  }
+
+  @override
+  String get branchStripReplaceAdopted => '替换已采纳';
+
+  @override
+  String get branchStripRelandUpdated => '更新至主线';
+
+  @override
+  String get branchStripAdopted => '已合并';
+
+  @override
+  String get branchStripAutoLanded => '已自动合并';
+
+  @override
+  String get branchStripReturnedByAgent => '智能体已返回';
+
+  @override
+  String get branchStripAgentManaged => '智能体自主';
+
+  @override
+  String get branchStripAwaitingAgentReturn => '等待智能体返回';
+
+  @override
+  String get branchStripStreaming => '生成中…';
+
+  @override
+  String get branchStripUpdated => '有新回复';
+
+  @override
+  String get branchStripPruned => '已裁剪';
+
+  @override
+  String get branchStripPruneTooltip => '裁剪该分支';
+
+  @override
+  String get branchStripRestoreTooltip => '恢复该分支';
+
+  @override
+  String get branchStripCancelTooltip => '停止该分支当前轮次';
+
+  @override
+  String get branchStripFollowUpHint => '在此侧分支中继续追问…';
+
+  @override
+  String get branchStripSendFollowUpTooltip => '发送分支追问';
+
+  @override
+  String get branchStripEmptyWaiting => '正在等待回复…';
+
+  @override
+  String get branchStripOpenGraphTooltip => '在对话图中查看';
+
+  @override
+  String branchProvenanceLandedFrom(String branchLabel) {
+    return '合并自 $branchLabel';
+  }
+
+  @override
+  String get branchProvenanceInspect => '查看分支';
+
+  @override
+  String get turnGraphTabTitle => '对话图';
+
+  @override
+  String get turnGraphOpenTooltip => '打开对话图';
+
+  @override
+  String get turnGraphHeading => '对话图';
+
+  @override
+  String turnGraphEpochLabel(int epoch) {
+    return '纪元 $epoch';
+  }
+
+  @override
+  String turnGraphActiveCount(int count) {
+    return '$count 活跃';
+  }
+
+  @override
+  String get turnGraphShowDetachedTooltip => '显示已回退与已裁剪分支';
+
+  @override
+  String get turnGraphHideDetachedTooltip => '隐藏已回退与已裁剪分支';
+
+  @override
+  String get turnGraphBroadcastToggleTooltip => '向多个智能体并行派发';
+
+  @override
+  String get turnGraphBroadcastPromptHint => '输入要并行派发给所选智能体的提示词…';
+
+  @override
+  String get turnGraphBroadcastButton => '并行派发';
+
+  @override
+  String get turnGraphSearchHint => '搜索轮次、分支或 #标签…';
+
+  @override
+  String get turnGraphFilterAll => '全部';
+
+  @override
+  String get turnGraphFilterActive => '活跃';
+
+  @override
+  String get turnGraphFilterLanded => '已合并';
+
+  @override
+  String get turnGraphFilterPinned => '已置顶';
+
+  @override
+  String get turnGraphFilterAllAgents => '全部智能体';
+
+  @override
+  String turnGraphSelectedCount(int count) {
+    return '已选 $count 项';
+  }
+
+  @override
+  String get turnGraphClearSelection => '清空';
+
+  @override
+  String get turnGraphUndoReset => '撤销回退';
+
+  @override
+  String get turnGraphActionPin => '置顶分支';
+
+  @override
+  String get turnGraphActionUnpin => '取消置顶';
+
+  @override
+  String get turnGraphActionRenameTag => '重命名与标签';
+
+  @override
+  String get turnGraphActionFork => '派生侧分支';
+
+  @override
+  String get turnGraphActionPeerPeek => '查看主线与兄弟分支';
+
+  @override
+  String get turnGraphActionResetMainline => '回退主线至此';
+
+  @override
+  String get turnGraphActionJumpToTurn => '跳转至该轮次';
+
+  @override
+  String get turnGraphActionMore => '更多操作';
+
+  @override
+  String get turnGraphEditTitleHint => '分支标题';
+
+  @override
+  String get turnGraphEditTagsHint => '标签（用逗号分隔）';
+
+  @override
+  String get turnGraphEditSave => '保存';
+
+  @override
+  String get turnGraphEditCancel => '取消';
+
+  @override
+  String get turnGraphInspectorTitle => '分支详情';
+
+  @override
+  String get turnGraphInspectorCloseTooltip => '关闭分支详情';
+
+  @override
+  String turnGraphInspectorStalePill(int count) {
+    return '派生后主线新增 $count 轮';
+  }
+
+  @override
+  String get turnGraphInspectorWorktreeBadge => '工作树';
+
+  @override
+  String turnGraphInspectorSuppressedQuestions(int count) {
+    return '已跳过 $count 次交互提问';
+  }
+
+  @override
+  String turnGraphInspectorPeerSummary(int deltaCount, int siblingCount) {
+    return '主线新增 $deltaCount 条 · $siblingCount 个兄弟分支';
+  }
+
+  @override
+  String get turnGraphResetConfirmTitle => '确认将主线回退至此轮次？';
+
+  @override
+  String get turnGraphResetConfirmBody =>
+      '该轮次之后的主线消息及其派生分支将被软标记为已分离，随时可通过「撤销回退」恢复。';
+
+  @override
+  String get turnGraphResetConfirmAction => '确认回退';
+
+  @override
+  String get turnGraphEmptyTitle => '暂无对话节点';
+
+  @override
+  String get turnGraphEmptySubtitle => '发送提示词或向多个智能体并行派发即可生成对话图。';
+
+  @override
+  String get turnGraphNoMatchesTitle => '无匹配节点';
+
+  @override
+  String get turnGraphNoMatchesSubtitle => '调整筛选条件或搜索关键词以查看分支。';
+
+  @override
+  String get turnGraphEarlierTurnLabel => '更早轮次';
+
+  @override
+  String get turnGraphLoadEarlierAction => '加载更早历史';
+
+  @override
+  String turnGraphBranchTurnsCount(int count) {
+    return '$count 轮';
+  }
+
+  @override
+  String get branchToolBadge => '分支';
+
+  @override
+  String get branchToolFanoutTitle => '并行派生侧分支';
+
+  @override
+  String get branchToolReturnTitle => '分支已返回主线';
+
+  @override
+  String get branchToolPeekTitle => '查看主线与兄弟分支';
+
+  @override
+  String get branchToolTargetsLabel => '目标智能体';
+
+  @override
+  String get branchToolReturnPolicyLabel => '合并模式';
+
+  @override
+  String get branchToolBranchIdLabel => '分支';
+
+  @override
+  String get branchToolSummaryLabel => '摘要';
+
+  @override
+  String get branchToolPromptLabel => '提示词';
+
+  @override
+  String get branchToolOpenGraphAction => '在对话图中查看';
+
+  @override
+  String get branchStripSideBranch => '侧分支';
+
+  @override
+  String get branchStripCollapseTooltip => '收起分支卡片';
+
+  @override
+  String get branchStripSelectForLandTooltip => '选择该分支以便合并';
+
+  @override
+  String get turnGraphForkTargetLabel => '目标智能体';
+
+  @override
+  String get turnGraphForkPromptHint => '为此分支输入可选初始提示词…';
+
+  @override
+  String get turnGraphForkSubmit => '派生分支';
+
+  @override
+  String get turnGraphBatchLand => '合并到主线';
+
+  @override
+  String get turnGraphBatchPrune => '裁剪';
+
+  @override
+  String turnGraphNoticeBroadcastLaunched(int count) {
+    return '已并行派发至 $count 条侧分支。';
+  }
+
+  @override
+  String turnGraphNoticeLandedBatch(int count) {
+    return '已将 $count 条侧分支合并到主线。';
+  }
+
+  @override
+  String get turnGraphNoticeLandedSingle => '已将该分支合并到主线。';
+
+  @override
+  String get turnGraphNoticeSwitchedAdopted => '已替换主线上的采纳回复。';
+
+  @override
+  String get turnGraphNoticeUpdatedMainline => '已更新主线上的合并回复。';
+
+  @override
+  String turnGraphNoticeResetMainline(int epoch) {
+    return '已将主线回退至纪元 $epoch。';
+  }
+
+  @override
+  String get turnGraphNoticeUndidReset => '已撤销回退并恢复主线状态。';
+
+  @override
+  String get turnGraphNoticePruned => '已裁剪侧分支。';
+
+  @override
+  String get turnGraphNoticeRestored => '已恢复侧分支。';
+
+  @override
+  String get turnGraphNoticeUpdatedMeta => '已更新分支信息。';
+
+  @override
+  String turnGraphNoticeForked(String agent) {
+    return '已使用 $agent 派生侧分支。';
+  }
+
+  @override
+  String get turnGraphNoticeNoSession => '打开会话以查看对话图。';
+
+  @override
+  String get turnGraphExpandInspectorTooltip => '展开详情面板';
+
+  @override
+  String get turnGraphCollapseInspectorTooltip => '收起详情面板';
+
+  @override
+  String turnGraphNodeLandedPrefix(String agent) {
+    return '已合并 · $agent';
+  }
 }

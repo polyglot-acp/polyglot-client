@@ -19,6 +19,7 @@ import '../design/aerospace_icons.dart';
 import '../design/polyglot_icons.dart';
 import '../design/polyglot_theme.dart';
 import '../design/primitives.dart';
+import '../design/provider_icon.dart';
 import '../features/browser/docked_browser_tab.dart';
 import '../features/changes/changes_tab.dart';
 import '../features/graph/turn_graph_tab.dart';
@@ -47,6 +48,9 @@ final class ContextPanel extends StatefulWidget {
     this.activeSession,
     this.focusedReviewToolCallId,
     this.reviewFocusRevision = 0,
+    this.focusedBranchId,
+    this.branchFocusRevision = 0,
+    this.onSelectEntry,
     this.onInspectDiff,
     this.previewRequest,
     this.previewRequestRevision = 0,
@@ -81,6 +85,9 @@ final class ContextPanel extends StatefulWidget {
   final SessionController? activeSession;
   final String? focusedReviewToolCallId;
   final int reviewFocusRevision;
+  final String? focusedBranchId;
+  final int branchFocusRevision;
+  final ValueChanged<String>? onSelectEntry;
   final ValueChanged<String>? onInspectDiff;
   final FilePreviewRequest? previewRequest;
   final int previewRequestRevision;
@@ -294,6 +301,11 @@ final class _ContextPanelState extends State<ContextPanel> {
             ?.effectiveShortcut('view.open_browser')
             ?.platformLabel ??
         '${mod}5';
+    final graphShortcut =
+        widget.commandRegistry
+            ?.effectiveShortcut('view.open_turn_graph')
+            ?.platformLabel ??
+        (isMac ? '⇧⌘G' : 'Ctrl+Shift+G');
     final logShortcut =
         widget.commandRegistry?.effectiveShortcut('view.open_log')?.platformLabel ??
         (isMac ? '⌘⇧L' : 'Ctrl+Shift+L');
@@ -374,14 +386,14 @@ final class _ContextPanelState extends State<ContextPanel> {
                       ),
                       _SwitcherRow(
                         tab: ContextPanelTab.graph,
-                        label: 'Turn Graph',
+                        label: l10n.turnGraphTabTitle,
                         badge:
                             widget.activeSession != null &&
                                 widget.activeSession!.state.sideBranches
                                     .isNotEmpty
                             ? '${widget.activeSession!.state.sideBranches.where((SideBranch b) => b.status == SideBranchStatus.active).length}'
                             : null,
-                        shortcut: '',
+                        shortcut: graphShortcut,
                         selected: widget.activeTab == ContextPanelTab.graph,
                         onTap: () => Navigator.of(
                           dialogContext,
@@ -588,7 +600,7 @@ final class _ContextPanelState extends State<ContextPanel> {
         progress.isNotEmpty ? '${progress.completed}/${progress.total}' : null,
       ),
       ContextPanelTab.graph => (
-        'Turn Graph',
+        l10n.turnGraphTabTitle,
         state != null &&
                 state.sideBranches.any(
                   (b) => b.status == SideBranchStatus.active,
@@ -692,13 +704,14 @@ final class _ContextPanelState extends State<ContextPanel> {
                         : null,
                     onTap: () => widget.onSelectTab(ContextPanelTab.plan),
                   ),
-                if (effectiveTab != ContextPanelTab.graph && state != null)
+                if (effectiveTab != ContextPanelTab.graph &&
+                    state != null &&
+                    (state.sideBranches.isNotEmpty || state.mainlineEpoch > 0))
                   _QuickJumpButton(
                     key: const ValueKey<String>('qj-graph'),
-                    tooltip: 'Turn Graph',
+                    tooltip: l10n.turnGraphTabTitle,
                     compact: compact,
-                    icon: Icon(
-                      Icons.account_tree_rounded,
+                    icon: ForkBranchGlyph(
                       size: 13.5,
                       color: colors.textMuted,
                     ),
@@ -706,7 +719,13 @@ final class _ContextPanelState extends State<ContextPanel> {
                         state.sideBranches.any(
                           (b) => b.status == SideBranchStatus.active,
                         )
-                        ? StatusDot(color: colors.accentPrimary, size: 5)
+                        ? StatusDot(
+                            color: colors.accentPrimary,
+                            size: 5,
+                            pulsing: state.sideBranches.any(
+                              (b) => b.turnStatus == BranchTurnStatus.running,
+                            ),
+                          )
                         : null,
                     onTap: () => widget.onSelectTab(ContextPanelTab.graph),
                   ),
@@ -852,8 +871,20 @@ final class _ContextPanelState extends State<ContextPanel> {
                     progress: progress,
                   ),
                   ContextPanelTab.graph => TurnGraphTab(
+                    key: ValueKey<String>(
+                      'turn-graph-${widget.activeSession?.state.id ?? 'none'}',
+                    ),
                     session: widget.activeSession,
                     agentRegistry: widget.agentRegistry,
+                    settings: widget.settings,
+                    focusedBranchId: widget.focusedBranchId,
+                    focusRevision: widget.branchFocusRevision,
+                    onSelectEntry: widget.onSelectEntry,
+                    onOpenFileLink: widget.onOpenFileLink,
+                    onOpenDiffInReview: widget.onInspectDiff,
+                    onOpenImage: widget.onOpenImageLightbox != null
+                        ? (pathOrUrl) => widget.onOpenImageLightbox!(pathOrUrl)
+                        : null,
                   ),
                   ContextPanelTab.changes => ChangesTab(
                     changes: changes,
@@ -935,8 +966,7 @@ final class _ContextPanelState extends State<ContextPanel> {
 Widget _tabIcon(ContextPanelTab tab, Color color, double size) => switch (tab) {
   ContextPanelTab.review => Icon(PolyglotIcons.diff, size: size, color: color),
   ContextPanelTab.plan => PlanRouteIcon(color: color, size: size),
-  ContextPanelTab.graph => Icon(
-    Icons.account_tree_rounded,
+  ContextPanelTab.graph => ForkBranchGlyph(
     size: size,
     color: color,
   ),
