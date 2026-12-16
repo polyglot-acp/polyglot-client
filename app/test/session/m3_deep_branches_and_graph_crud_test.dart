@@ -11,6 +11,7 @@ import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/graph/turn_graph_tab.dart';
+import 'package:polyglot/ui/features/transcript/anchor_side_branches_strip.dart';
 
 final class _NoopProcessRunner implements ProcessRunner {
   @override
@@ -378,6 +379,95 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.textContaining('WAL Proposal'), findsWidgets);
         expect(find.textContaining('codex branch'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'AnchorSideBranchesStrip keeps ThoughtEntry collapsed by default and adopts cleanly',
+      (tester) async {
+        final t0 = DateTime.utc(2026, 12, 17, 2, 0);
+        String? adoptedId;
+        bool? adoptedSwitch;
+
+        final branches = <SideBranch>[
+          SideBranch(
+            branchId: 'br-ds',
+            anchorEntryId: 'u1',
+            agentProfileId: 'custom-deepseek',
+            status: SideBranchStatus.active,
+            mainlineEpoch: 0,
+            createdAt: t0,
+            updatedAt: t0,
+          ),
+        ];
+        final entries = <TranscriptEntry>[
+          UserPromptEntry(id: 'u1', timestamp: t0, text: 'hi'),
+          ThoughtEntry(
+            id: 'th-1',
+            timestamp: t0,
+            startedAt: t0,
+            text: 'SECRET_INTERNAL_REASONING_SHOULD_STAY_COLLAPSED',
+            completedAt: t0,
+            branchId: 'br-ds',
+          ),
+          AssistantMessageEntry(
+            id: 'a-1',
+            timestamp: t0,
+            text: 'Visible branch reply text',
+            isStreaming: false,
+            agentId: 'custom-deepseek',
+            branchId: 'br-ds',
+          ),
+        ];
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'supernova',
+            ),
+            home: Scaffold(
+              body: SizedBox(
+                width: 600,
+                child: AnchorSideBranchesStrip(
+                  anchorEntryId: 'u1',
+                  branches: branches,
+                  allEntries: entries,
+                  onAdopt: (id, {required switchAdopted}) {
+                    adoptedId = id;
+                    adoptedSwitch = switchAdopted;
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Reply is visible in the isolated card, while ThoughtEntry stays collapsed.
+        expect(find.text('Visible branch reply text'), findsOneWidget);
+        expect(
+          find.textContaining('SECRET_INTERNAL_REASONING_SHOULD_STAY_COLLAPSED'),
+          findsNothing,
+        );
+
+        // Expanding Thought reveals it on demand.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('branch-thought-toggle-th-1')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('SECRET_INTERNAL_REASONING_SHOULD_STAY_COLLAPSED'),
+          findsOneWidget,
+        );
+
+        // Clicking Adopt invokes onAdopt with switchAdopted=false.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('anchor-branch-adopt-br-ds')),
+        );
+        await tester.pumpAndSettle();
+        expect(adoptedId, 'br-ds');
+        expect(adoptedSwitch, isFalse);
       },
     );
   });

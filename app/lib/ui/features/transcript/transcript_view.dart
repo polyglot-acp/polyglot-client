@@ -39,6 +39,7 @@ import '../markdown/markdown_perf_cache.dart';
 import '../preview/image_lightbox_dialog.dart';
 import '../question/question_prompt_card.dart';
 import '../usage/usage_widgets.dart';
+import 'anchor_side_branches_strip.dart';
 import 'ansi_text.dart';
 import 'markdown_view.dart';
 import 'tool_call_row.dart';
@@ -218,7 +219,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
   @override
   void initState() {
     super.initState();
-    final entries = widget.controller.state.entries;
+    final entries = widget.controller.state.activeMainlineEntries;
     _lastEntryCount = entries.length;
     _lastFirstEntryId = entries.isNotEmpty ? entries.first.id : null;
     _knownUpToIndex = entries.length;
@@ -239,7 +240,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       oldWidget.controller.removeListener(_onSessionChanged);
       _scrollController.addListener(_onScrollPositionChanged);
     widget.controller.addListener(_onSessionChanged);
-      final entries = widget.controller.state.entries;
+      final entries = widget.controller.state.activeMainlineEntries;
       _lastEntryCount = entries.length;
       _lastFirstEntryId = entries.isNotEmpty ? entries.first.id : null;
       _entryKeys.clear();
@@ -390,7 +391,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
   }
 
   void _jumpToQuotedEntry(String entryId) {
-    final entries = widget.controller.state.entries;
+    final entries = widget.controller.state.activeMainlineEntries;
     final idx = entries.indexWhere((e) => e.id == entryId);
     if (idx < 0) return;
     _quoteHighlightTimer?.cancel();
@@ -433,7 +434,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
     String? preferredEntryId,
     bool scrollToActive = false,
   }) {
-    final entries = widget.controller.state.entries;
+    final entries = widget.controller.state.activeMainlineEntries;
     final matches = computeInThreadMatches(entries, _searchController.text);
     var nextIndex = 0;
     if (matches.isNotEmpty) {
@@ -499,7 +500,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       return;
     }
     if (!_scrollController.hasClients) return;
-    final entries = widget.controller.state.entries;
+    final entries = widget.controller.state.activeMainlineEntries;
     if (entries.isEmpty) return;
     if (_bottomAnchored || entries.length > _bottomAnchorThreshold) {
       // O(1) viewport re-anchor: places the matched entry at the anchor seam
@@ -816,7 +817,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
   }
 
   void _onSessionChanged() {
-    final entries = widget.controller.state.entries;
+    final entries = widget.controller.state.activeMainlineEntries;
     final count = entries.length;
     final currentFirstId = entries.isNotEmpty ? entries.first.id : null;
     if (_lastEntryCount == 0 && count > 2) {
@@ -897,7 +898,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       listenable: widget.controller,
       builder: (context, _) {
         final state = widget.controller.state;
-        final entries = state.entries;
+        final entries = state.activeMainlineEntries;
         final error = state.error;
         final pending = state.pendingPermission;
         final isMac = Platform.isMacOS;
@@ -1008,7 +1009,8 @@ final class _TranscriptViewState extends State<TranscriptView> {
                             if (_revealedDynamicIds.length > 128) {
                               _knownUpToIndex = math.max(
                                 _knownUpToIndex,
-                                widget.controller.state.entries.length,
+                                widget.controller.state.activeMainlineEntries
+                                    .length,
                               );
                               _revealedDynamicIds.clear();
                             }
@@ -1271,6 +1273,22 @@ final class _TranscriptViewState extends State<TranscriptView> {
                           ),
                         ),
                         onStop: widget.controller.cancelTurn,
+                        onBroadcast: !widget.controller.isRemoteMirror
+                            ? (text, targetIds, {required autoLand}) =>
+                                  unawaited(
+                                    widget.controller.broadcastPrompt(
+                                      prompt: text,
+                                      targets: targetIds
+                                          .map(
+                                            (id) => BranchTargetSpec(
+                                              agentProfileId: id,
+                                            ),
+                                          )
+                                          .toList(growable: false),
+                                      autoLand: autoLand,
+                                    ),
+                                  )
+                            : null,
                         modelLabel: state.currentModelLabel,
                         modelConfigOption: state.modelConfigOption,
                         legacyModels: state.models,
@@ -1494,18 +1512,11 @@ final class _TranscriptViewState extends State<TranscriptView> {
     required bool isSessionBusy,
     GoalSnapshot? activeGoal,
   }) => switch (entry) {
-    final UserPromptEntry prompt => _UserPromptCard(
-      entry: prompt,
-      workspacePath: workspacePath,
-      currentSessionId: state.id,
-      deviceOriginLabel: _resolvePromptDeviceOrigin(entries, prompt),
-      showImageThumbnails: widget.showImageThumbnails,
-      onOpenFileLink: widget.onOpenFileLink,
-      onOpenImageLightbox: widget.onOpenImageLightbox,
-      remoteFileLoader: widget.remoteFileLoader,
-      onJumpToEntry: _jumpToQuotedEntry,
-      onOpenSession: widget.onOpenSession,
-      existingSessionIds: widget.existingSessionIds,
+    final UserPromptEntry prompt => _buildUserPromptWithBranches(
+      state,
+      entries,
+      prompt,
+      workspacePath,
     ),
     final ProviderHandoffEntry handoff => _ProviderHandoffDivider(
       entry: handoff,
@@ -1575,6 +1586,61 @@ final class _TranscriptViewState extends State<TranscriptView> {
           : null,
     ),
   };
+
+  Widget _buildUserPromptWithBranches(
+    SessionSnapshot state,
+    List<TranscriptEntry> entries,
+    UserPromptEntry prompt,
+    String workspacePath,
+  ) {
+    final card = _UserPromptCard(
+      entry: prompt,
+      workspacePath: workspacePath,
+      currentSessionId: state.id,
+      deviceOriginLabel: _resolvePromptDeviceOrigin(entries, prompt),
+      showImageThumbnails: widget.showImageThumbnails,
+      onOpenFileLink: widget.onOpenFileLink,
+      onOpenImageLightbox: widget.onOpenImageLightbox,
+      remoteFileLoader: widget.remoteFileLoader,
+      onJumpToEntry: _jumpToQuotedEntry,
+      onOpenSession: widget.onOpenSession,
+      existingSessionIds: widget.existingSessionIds,
+    );
+    final attachedBranches = state.sideBranches
+        .where(
+          (b) =>
+              b.anchorEntryId == prompt.id &&
+              b.status != SideBranchStatus.detached,
+        )
+        .toList(growable: false);
+    if (attachedBranches.isEmpty) return card;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        card,
+        AnchorSideBranchesStrip(
+          anchorEntryId: prompt.id,
+          branches: attachedBranches,
+          allEntries: state.entries,
+          agentRegistry: widget.agentRegistry,
+          onAdopt: (branchId, {required switchAdopted}) => unawaited(
+            widget.controller.landBranch(
+              branchId: branchId,
+              switchAdopted: switchAdopted,
+            ),
+          ),
+          onPrune: (branchId) =>
+              unawaited(widget.controller.pruneBranch(branchId: branchId)),
+          onSendFollowup: (branchId, text) => unawaited(
+            widget.controller.sendBranchPrompt(
+              branchId: branchId,
+              prompt: text,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 
   /// Shows a quiet provider + model tag ONLY when this turn's model/provider
   /// differs from the previous assistant turn (zero noise on single-model threads).
@@ -1687,7 +1753,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
             modelLabel: showProviderHeader ? null : message.modelLabel,
             hasCopyableText: message.text.trim().isNotEmpty,
             buildCopyText: () => _collectTurnAssistantText(
-              widget.controller.state.entries,
+              widget.controller.state.activeMainlineEntries,
               index,
             ),
             onQuoteTurn: message.text.trim().isNotEmpty
@@ -1698,7 +1764,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
                         (activeSel != null && activeSel.isNotEmpty)
                         ? activeSel
                         : _collectTurnAssistantText(
-                            widget.controller.state.entries,
+                            widget.controller.state.activeMainlineEntries,
                             index,
                           );
                     _enqueueTurnQuote(
