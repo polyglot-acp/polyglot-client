@@ -25,10 +25,12 @@ final class RelayMirrorStore {
     required this.agentRegistry,
     required this.isConnected,
     required this.findKnownSessionHeader,
+    this.findKnownRemoteAgent,
     required this.onSendPrompt,
     required this.onCancelTurn,
     required this.onDecideApproval,
     required this.onSetSessionConfig,
+    this.onSwitchProvider,
     this.onControlQueue,
     required this.onRunShellCommand,
     required this.onResubscribe,
@@ -42,6 +44,8 @@ final class RelayMirrorStore {
   final bool Function() isConnected;
   final HubRemoteSession? Function(String nodeId, String sessionId)
   findKnownSessionHeader;
+  final HubRemoteAgent? Function(String nodeId, String agentId)?
+  findKnownRemoteAgent;
   final void Function({
     required String nodeId,
     required String sessionId,
@@ -69,6 +73,16 @@ final class RelayMirrorStore {
     required String value,
   })
   onSetSessionConfig;
+  final Future<HubRemoteSession?> Function({
+    required String nodeId,
+    required String sessionId,
+    required String targetAgentId,
+    String? targetModelId,
+    String? targetThoughtLevel,
+    String? targetModeId,
+    String? summaryNote,
+  })?
+  onSwitchProvider;
   final Future<void> Function({
     required String nodeId,
     required String sessionId,
@@ -218,6 +232,43 @@ final class RelayMirrorStore {
           );
           return true;
         },
+        onSwitchProvider: onSwitchProvider == null
+            ? null
+            : ({
+                required targetAgentId,
+                targetModelId,
+                targetThoughtLevel,
+                targetModeId,
+              }) async {
+                final updated = await onSwitchProvider!(
+                  nodeId: nodeId,
+                  sessionId: sessionId,
+                  targetAgentId: targetAgentId,
+                  targetModelId: targetModelId,
+                  targetThoughtLevel: targetThoughtLevel,
+                  targetModeId: targetModeId,
+                );
+                if (updated != null) {
+                  final existingMirror =
+                      _remoteMirrors[key] ??
+                      RemoteSessionMirror(
+                        nodeId: nodeId,
+                        sessionId: sessionId,
+                        header: updated,
+                      );
+                  _remoteMirrors[key] = existingMirror.copyWith(
+                    header: updated,
+                  );
+                  final mapped = _mappedSnapshots[key];
+                  if (mapped != null) {
+                    _mappedSnapshots[key] = mapped.copyWith(
+                      agentProfileId: updated.agentId,
+                    );
+                  }
+                  _syncMirrorController(key);
+                  onChanged();
+                }
+              },
         onControlQueue: onControlQueue == null
             ? null
             : ({
@@ -324,7 +375,8 @@ final class RelayMirrorStore {
       if (prev != null &&
           prev.title == incoming.title &&
           prev.status == incoming.status &&
-          prev.workspacePath == incoming.workspacePath) {
+          prev.workspacePath == incoming.workspacePath &&
+          prev.agentId == incoming.agentId) {
         continue;
       }
       _remoteMirrors[entry.key] = mirror.copyWith(header: incoming);
@@ -679,23 +731,65 @@ final class RelayMirrorStore {
     if (controller == null) return;
     final mirror = _remoteMirrors[key];
     if (mirror == null) return;
-    final profile = _resolveRemoteProfile(mirror.header);
+    final mapped = _mappedSnapshots[key];
+    final effectiveAgentId =
+        (mirror.header?.agentId.isNotEmpty == true)
+            ? mirror.header!.agentId
+            : (mapped?.agentProfileId ?? '');
+    final profile = _resolveRemoteProfile(
+      mirror.header,
+      nodeId: mirror.nodeId,
+      agentIdOverride: effectiveAgentId,
+    );
     controller.applyRemoteState(
       _buildRemoteSessionSnapshot(mirror: mirror, profile: profile),
       profile: profile,
     );
   }
 
-  AgentProfile _resolveRemoteProfile(HubRemoteSession? header) {
-    final agentId = header?.agentId ?? '';
+  AgentProfile _resolveRemoteProfile(
+    HubRemoteSession? header, {
+    String? nodeId,
+    String? agentIdOverride,
+  }) {
+    final agentId = (agentIdOverride != null && agentIdOverride.isNotEmpty)
+        ? agentIdOverride
+        : (header?.agentId ?? '');
     if (agentId.isNotEmpty) {
       for (final p in agentRegistry.profiles) {
         if (p.id == agentId) return p;
       }
-    }
-    final kind = AgentProviderKind.fromWire(agentId);
-    for (final p in agentRegistry.profiles) {
-      if (p.providerKind == kind) return p;
+      final effectiveNodeId = nodeId ?? header?.nodeId ?? '';
+      final remoteAgent = effectiveNodeId.isNotEmpty
+          ? findKnownRemoteAgent?.call(effectiveNodeId, agentId)
+          : null;
+      if (remoteAgent != null) {
+        final remoteKind = AgentProviderKind.fromWire(
+          remoteAgent.providerKind.isNotEmpty
+              ? remoteAgent.providerKind
+              : remoteAgent.id,
+        );
+        return AgentProfile(
+          id: remoteAgent.id,
+          name: remoteAgent.name.isNotEmpty ? remoteAgent.name : remoteAgent.id,
+          command: '',
+          isBuiltIn: remoteKind != AgentProviderKind.custom,
+          providerKind: remoteKind,
+        );
+      }
+      final kind = AgentProviderKind.fromWire(agentId);
+      if (kind != AgentProviderKind.custom) {
+        for (final p in agentRegistry.profiles) {
+          if (p.providerKind == kind) return p;
+        }
+      }
+      return AgentProfile(
+        id: agentId,
+        name: agentId,
+        command: '',
+        isBuiltIn: false,
+        providerKind: kind,
+      );
     }
     if (agentRegistry.profiles.isNotEmpty) {
       return agentRegistry.profiles.first;

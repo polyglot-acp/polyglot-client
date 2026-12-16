@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:window_manager/window_manager.dart';
 
 import '../../agents/agent_adapter.dart';
+import '../../agents/agent_profile.dart';
 import '../../agents/agent_registry.dart';
 import '../../agents/composer_attachment.dart';
 import '../../infra/app_paths.dart';
@@ -17,6 +18,7 @@ import '../../infra/desktop_notifier.dart';
 import '../../infra/desktop_window.dart';
 import '../../infra/diagnostics_bundle.dart';
 import '../../infra/file_preview_loader.dart';
+import '../../infra/hub_protocol.dart';
 import '../../infra/log_buffer.dart';
 import '../../infra/polyglot_db.dart';
 import '../../infra/quick_prompt_bridge.dart';
@@ -2074,6 +2076,48 @@ final class _AppShellState extends State<AppShell> {
     );
   }
 
+  void _switchRemoteSessionProviderModel(
+    SessionController session,
+    String agentId,
+    String? modelId,
+  ) {
+    if (agentId == session.profile.id) {
+      if (modelId != null && modelId.isNotEmpty) {
+        unawaited(session.selectModel(modelId));
+      }
+      return;
+    }
+    final remoteAgents =
+        _remoteCoordinator.activeNode?.agents ?? const <HubRemoteAgent>[];
+    HubRemoteAgent? matched;
+    for (final agent in remoteAgents) {
+      if (agent.id == agentId) {
+        matched = agent;
+        break;
+      }
+    }
+    final kind = AgentProviderKind.fromWire(
+      (matched != null && matched.providerKind.isNotEmpty)
+          ? matched.providerKind
+          : agentId,
+    );
+    final targetProfile = AgentProfile(
+      id: agentId,
+      name: (matched != null && matched.name.isNotEmpty)
+          ? matched.name
+          : agentId,
+      command: '',
+      isBuiltIn: kind != AgentProviderKind.custom,
+      providerKind: kind,
+    );
+    unawaited(
+      session.switchProvider(
+        targetProfile: targetProfile,
+        targetModelId: modelId,
+      ),
+    );
+  }
+
   void _selectSessionThoughtLevel(SessionController session, String level) {
     unawaited(
       widget.settingsService.setPreferredThoughtLevel(
@@ -2970,15 +3014,18 @@ final class _AppShellState extends State<AppShell> {
                                           effectiveSession,
                                           id,
                                         ),
-                                  onSwitchProviderModel:
+                                  onSwitchProviderModel: (agentId, modelId) =>
                                       effectiveSession.isRemoteMirror
-                                      ? null
-                                      : (agentId, modelId) =>
-                                            _switchSessionProviderModel(
-                                              effectiveSession,
-                                              agentId,
-                                              modelId,
-                                            ),
+                                      ? _switchRemoteSessionProviderModel(
+                                          effectiveSession,
+                                          agentId,
+                                          modelId,
+                                        )
+                                      : _switchSessionProviderModel(
+                                          effectiveSession,
+                                          agentId,
+                                          modelId,
+                                        ),
                                   onAddCustomAgent: () =>
                                       unawaited(_openAddCustomAgent()),
                                   onSelectThoughtLevel: (level) =>

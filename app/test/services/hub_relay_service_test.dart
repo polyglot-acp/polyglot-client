@@ -22,6 +22,7 @@ import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/l10n/l10n.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/hub_relay_service.dart';
+import 'package:polyglot/services/relay/relay_mirror_store.dart';
 import 'package:polyglot/services/local_api_service.dart';
 import 'package:polyglot/services/shell_assistant_service.dart';
 import 'package:polyglot/services/skills_registry.dart';
@@ -3376,4 +3377,204 @@ void main() {
       );
     },
   );
+
+  test(
+    'remote mirror controller sends quote attachments once without pre-serializing XML into prompt',
+        () async {
+          final sent = <({String prompt, String dispatchMode, List<ComposerAttachment> attachments})>[];
+          final eventBus = AgentStateEventBus();
+          addTearDown(() => unawaited(eventBus.dispose()));
+
+          final controller = SessionController.remote(
+            snapshot: SessionSnapshot(
+              id: 'sess-remote-quote-1',
+              agentProfileId: 'agy',
+              workspacePath: '/workspace/demo',
+              entriesLoaded: true,
+            ),
+            profile: AgentPresets.agy(),
+            eventBus: eventBus,
+            remoteDelegate: RemoteSessionDelegate(
+              nodeId: 'node-remote-host',
+              remoteSessionId: 'sess-remote-quote-1',
+              onSendPrompt: (
+                text, {
+                String dispatchMode = 'normal',
+                List<ComposerAttachment> attachments = const [],
+                Map<String, String>? configOverrides,
+                Map<String, String>? restoreConfigAfterTurn,
+                bool forceInterrupt = false,
+              }) async {
+                sent.add((
+                  prompt: text,
+                  dispatchMode: dispatchMode,
+                  attachments: attachments,
+                ));
+              },
+              onCancelTurn: () {},
+              onRespondToPermission: (_) {},
+              onSetConfigOption: ({configId, value, modelId, modeId}) async =>
+                  true,
+              getLocalNodeId: () => 'node-local-client',
+              getLocalDeviceName: () => 'Laptop Client',
+            ),
+          );
+          addTearDown(controller.dispose);
+
+          final quoteAtt = ComposerAttachment.quote(
+            id: 'q-1',
+            sourceSessionId: 'sess-remote-quote-1',
+            sourceEntryId: 'msg_10',
+            quotedText: 'Selected excerpt',
+            turnIndex: 3,
+            agentId: 'agy',
+            comment: 'Is this right?',
+          );
+          final sessionAtt = ComposerAttachment.session(
+            id: 's-1',
+            sessionId: 'sess-local-9',
+            title: 'Local Notes',
+          );
+
+          await controller.sendPrompt(
+            'Follow-up question',
+            attachments: [quoteAtt],
+          );
+          expect(sent, hasLength(1));
+          expect(sent.first.prompt, 'Follow-up question');
+          expect(sent.first.prompt, isNot(contains('<polyglot_quote')));
+          expect(sent.first.attachments, hasLength(1));
+          expect(sent.first.attachments.single.kind, ComposerAttachmentKind.quote);
+
+          await controller.sendPrompt(
+            'Compare with local session',
+            attachments: [sessionAtt, quoteAtt],
+          );
+          expect(sent, hasLength(2));
+          expect(sent.last.prompt, contains('id="sess-local-9"'));
+          expect(sent.last.prompt, contains('nodeId="node-local-client"'));
+          expect(sent.last.prompt, isNot(contains('<polyglot_quote')));
+          expect(sent.last.attachments, hasLength(1));
+          expect(sent.last.attachments.single.kind, ComposerAttachmentKind.quote);
+        },
+      );
+
+      test(
+        'remote mirror controller switches provider including remote-only custom agents',
+        () async {
+          final dir = await Directory.systemTemp.createTemp('polyglot_mirror_switch_');
+          addTearDown(() async {
+            if (await dir.exists()) await dir.delete(recursive: true);
+          });
+          final settings = SettingsService(
+            store: JsonStore(filePath: p.join(dir.path, 'settings.json')),
+          );
+          final registry = AgentRegistry(
+            processRunner: _LocalShellProcessRunner(),
+            settingsService: settings,
+          );
+          addTearDown(registry.dispose);
+
+          final switchCalls = <({String nodeId, String sessionId, String targetAgentId, String? targetModelId})>[];
+          final remoteCustomAgent = const HubRemoteAgent(
+            id: 'custom-example-acp',
+            name: 'Example Custom ACP',
+            providerKind: 'custom',
+            installed: true,
+          );
+
+          final store = RelayMirrorStore(
+            agentRegistry: registry,
+            isConnected: () => true,
+            findKnownSessionHeader: (nodeId, sessionId) => HubRemoteSession(
+              id: sessionId,
+              nodeId: nodeId,
+              title: 'Remote Chat',
+              workspacePath: '/workspace/demo',
+              agentId: 'agy',
+              status: 'idle',
+            ),
+            findKnownRemoteAgent: (nodeId, agentId) =>
+                agentId == remoteCustomAgent.id ? remoteCustomAgent : null,
+            onSendPrompt: ({
+              required nodeId,
+              required sessionId,
+              required prompt,
+              dispatchMode = 'normal',
+              attachments = const [],
+              configOverrides,
+              restoreConfigAfterTurn,
+              forceInterrupt = false,
+            }) {},
+            onCancelTurn: ({required nodeId, required sessionId}) {},
+            onDecideApproval: ({
+              required approvalId,
+              required outcome,
+              nodeId,
+              sessionId,
+            }) {},
+            onSetSessionConfig: ({
+              required nodeId,
+              required sessionId,
+              required configId,
+              required value,
+            }) async {},
+            onSwitchProvider: ({
+              required nodeId,
+              required sessionId,
+              required targetAgentId,
+              targetModelId,
+              targetThoughtLevel,
+              targetModeId,
+              summaryNote,
+            }) async {
+              switchCalls.add((
+                nodeId: nodeId,
+                sessionId: sessionId,
+                targetAgentId: targetAgentId,
+                targetModelId: targetModelId,
+              ));
+              return HubRemoteSession(
+                id: sessionId,
+                nodeId: nodeId,
+                title: 'Remote Chat',
+                workspacePath: '/workspace/demo',
+                agentId: targetAgentId,
+                status: 'idle',
+              );
+            },
+            onRunShellCommand: ({
+              required nodeId,
+              required sessionId,
+              required command,
+              required sharedWithAgent,
+              workspacePath,
+            }) async {},
+            onResubscribe: (_, _) {},
+            onChanged: () {},
+          );
+          addTearDown(store.dispose);
+
+          final controller = store.controllerFor('node-host-1', 'sess-r-1');
+          expect(controller.profile.id, 'agy');
+
+          await controller.switchProvider(
+            targetProfile: const AgentProfile(
+              id: 'custom-example-acp',
+              name: 'Example Custom ACP',
+              command: '',
+              isBuiltIn: false,
+              providerKind: AgentProviderKind.custom,
+            ),
+            targetModelId: 'model-pro',
+          );
+
+          expect(switchCalls, hasLength(1));
+          expect(switchCalls.single.targetAgentId, 'custom-example-acp');
+          expect(switchCalls.single.targetModelId, 'model-pro');
+          expect(controller.profile.id, 'custom-example-acp');
+          expect(controller.profile.name, 'Example Custom ACP');
+          expect(controller.state.agentProfileId, 'custom-example-acp');
+        },
+      );
 }
