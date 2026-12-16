@@ -413,14 +413,16 @@ ON CONFLICT(id) DO UPDATE SET
           !providerMap.containsKey(snapshot.agentProfileId)) {
         providerMap[snapshot.agentProfileId] = ProviderSessionAffinity(
           acpSessionId: activeAcp,
-          syncedEntryCount: snapshot.entriesLoaded
+          syncedEntryCount: (snapshot.entriesLoaded && !snapshot.hasMoreBefore)
               ? snapshot.entries.length
-              : snapshot.persistedEntryCount,
+              : (snapshot.totalEntryCount ?? snapshot.persistedEntryCount),
         );
       }
       final providerKey = _providerSessionsFingerprint(providerMap);
 
-      if (snapshot.entriesLoaded) {
+      // Guard against truncating earlier persisted entries when a session is
+      // currently viewing a paginated tail window (`hasMoreBefore == true`).
+      if (snapshot.entriesLoaded && !snapshot.hasMoreBefore) {
         final currEntries = snapshot.entries;
         if (track == null) {
           _db.execute(

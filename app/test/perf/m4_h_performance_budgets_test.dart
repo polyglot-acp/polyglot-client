@@ -361,7 +361,15 @@ void main() {
         );
         manager.selectSession('sess-0');
         expect(manager.activeSession!.state.entriesLoaded, isTrue);
+        expect(
+          manager.activeSession!.state.entries.length,
+          SessionController.defaultLocalTailPageLimit,
+        );
+        expect(manager.activeSession!.state.hasMoreBefore, isTrue);
+        expect(manager.activeSession!.state.totalEntryCount, 200);
+        manager.activeSession!.ensureAllEntriesLoaded();
         expect(manager.activeSession!.state.entries.length, 200);
+        expect(manager.activeSession!.state.hasMoreBefore, isFalse);
         final untouched = manager.sessions.firstWhere(
           (c) => c.state.id == 'sess-2',
         );

@@ -65,6 +65,7 @@ final class HubRelayService extends ChangeNotifier {
       onSwitchProvider: switchRemoteSessionProvider,
       onControlQueue: controlRemoteQueue,
       onRunShellCommand: runRemoteShellCommand,
+      onFetchEntriesPage: fetchRemoteSessionEntriesPage,
       onResubscribe: subscribeRemoteSession,
       onChanged: _notifyIfAlive,
       onHeaderUpdated: _upsertKnownRemoteSession,
@@ -677,6 +678,55 @@ final class HubRelayService extends ChangeNotifier {
     await _sendCorrelatedRpc(
       env,
       timeoutMessage: 'Timed out updating remote session config.',
+    );
+  }
+
+  /// Requests an older reverse-chronological page of transcript entries for a
+  /// remote session via `session.entries.page`.
+  Future<RemoteSessionEntriesPage> fetchRemoteSessionEntriesPage({
+    required String nodeId,
+    required String sessionId,
+    int? beforeSeq,
+    int limit = 60,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionEntriesPage,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'beforeSeq': ?beforeSeq,
+        'limit': limit.clamp(1, 200),
+      },
+    );
+    final ackPayload = await _sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out loading earlier remote messages.',
+    );
+    final rawList = ackPayload['entries'];
+    final rawEntries = <Map<String, Object?>>[];
+    final parsedEntries = <HubRemoteTranscriptEntry>[];
+    if (rawList is List) {
+      for (final item in rawList) {
+        if (item is Map) {
+          final map = item.map((k, v) => MapEntry(k.toString(), v));
+          rawEntries.add(map);
+          parsedEntries.add(HubRemoteTranscriptEntry.fromJson(map));
+        }
+      }
+    }
+    final oldestSeq = ackPayload['oldestSeq'] is num
+        ? (ackPayload['oldestSeq']! as num).toInt()
+        : null;
+    final totalEntryCount = ackPayload['totalEntryCount'] is num
+        ? (ackPayload['totalEntryCount']! as num).toInt()
+        : null;
+    return RemoteSessionEntriesPage(
+      entries: List<HubRemoteTranscriptEntry>.unmodifiable(parsedEntries),
+      rawEntries: List<Map<String, Object?>>.unmodifiable(rawEntries),
+      hasMoreBefore: ackPayload['hasMoreBefore'] == true,
+      oldestSeq: oldestSeq,
+      totalEntryCount: totalEntryCount,
     );
   }
 

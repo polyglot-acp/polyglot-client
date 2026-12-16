@@ -183,6 +183,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
   List<InThreadMatch> _searchMatches = const [];
   int _activeMatchIndex = 0;
   int _lastEntryCount = 0;
+  String? _lastFirstEntryId;
   bool _bottomAnchored = false;
   int _anchorIndex = 0;
   bool _pinnedToBottom = true;
@@ -191,9 +192,12 @@ final class _TranscriptViewState extends State<TranscriptView> {
   int _programmaticScrollCount = 0;
   double? _lastMaxScrollExtent;
 
+  static const double _autoLoadTopThresholdPx = 400.0;
+
   void _resetAnchorFor(int entryCount) {
     _lastMaxScrollExtent = null;
-    if (entryCount > _bottomAnchorThreshold) {
+    if (entryCount > _bottomAnchorThreshold ||
+        widget.controller.state.hasMoreBefore) {
       _bottomAnchored = true;
       _anchorIndex = entryCount;
     } else {
@@ -212,6 +216,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
     super.initState();
     final entries = widget.controller.state.entries;
     _lastEntryCount = entries.length;
+    _lastFirstEntryId = entries.isNotEmpty ? entries.first.id : null;
     _knownUpToIndex = entries.length;
     _resetAnchorFor(entries.length);
     _scrollController.addListener(_onScrollPositionChanged);
@@ -232,6 +237,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
     widget.controller.addListener(_onSessionChanged);
       final entries = widget.controller.state.entries;
       _lastEntryCount = entries.length;
+      _lastFirstEntryId = entries.isNotEmpty ? entries.first.id : null;
       _entryKeys.clear();
       _selectedTextByEntryId.clear();
       _expandedEntryIds.clear();
@@ -268,6 +274,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
             oldWidget.jumpToEntryId != widget.jumpToEntryId);
 
     if (openedSearch || epochChanged || targetChanged) {
+      if (!widget.controller.isRemoteMirror) {
+        widget.controller.ensureAllEntriesLoaded();
+      }
       _applyIncomingSearchRequest(focusField: true);
     } else if (closedSearch) {
       _searchMatches = const [];
@@ -539,6 +548,94 @@ final class _TranscriptViewState extends State<TranscriptView> {
     if (_activeUnifiedSelectedText.isNotEmpty || _isDraggingSelection) {
       _selectionDelegate.layoutDidChange();
     }
+    _maybeAutoLoadOlderEntries();
+  }
+
+  void _maybeAutoLoadOlderEntries() {
+    if (!mounted || !_scrollController.hasClients) return;
+    final state = widget.controller.state;
+    if (!state.hasMoreBefore ||
+        state.loadingMoreBefore ||
+        state.loadMoreError != null) {
+      return;
+    }
+    if (_pinnedToBottom && _scrollController.position.maxScrollExtent > 0) {
+      return;
+    }
+    final pos = _scrollController.position;
+    final distanceFromTop = pos.pixels - pos.minScrollExtent;
+    if (distanceFromTop <= _autoLoadTopThresholdPx) {
+      unawaited(widget.controller.loadOlderEntries());
+    }
+  }
+
+  Widget _buildHistoryPaginationPill(
+    BuildContext context,
+    SessionSnapshot state,
+  ) {
+    final colors = context.colors;
+    final remaining =
+        (state.totalEntryCount != null &&
+            state.totalEntryCount! > state.entries.length)
+        ? state.totalEntryCount! - state.entries.length
+        : null;
+    final isLoading = state.loadingMoreBefore;
+    final hasError = state.loadMoreError != null;
+    final label = isLoading
+        ? 'Loading earlier messages…'
+        : hasError
+        ? 'Failed to load earlier messages · Tap to retry'
+        : remaining != null
+        ? 'Load earlier messages ($remaining more)'
+        : 'Load earlier messages';
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(999),
+      onTap: isLoading
+          ? null
+          : () => unawaited(widget.controller.loadOlderEntries()),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+        decoration: BoxDecoration(
+          color: colors.bgElevated.withValues(alpha: 0.85),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: hasError
+                ? colors.statusDanger.withValues(alpha: 0.45)
+                : colors.borderSubtle.withValues(alpha: 0.7),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isLoading)
+              SizedBox(
+                width: 11,
+                height: 11,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.6,
+                  color: colors.textMuted,
+                ),
+              )
+            else
+              Icon(
+                hasError ? Icons.refresh_rounded : Icons.history_rounded,
+                size: 13,
+                color: hasError ? colors.statusDanger : colors.textMuted,
+              ),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+                color: hasError ? colors.statusDanger : colors.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _onPointerSignal(PointerSignalEvent event) {
@@ -717,6 +814,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
   void _onSessionChanged() {
     final entries = widget.controller.state.entries;
     final count = entries.length;
+    final currentFirstId = entries.isNotEmpty ? entries.first.id : null;
     if (_lastEntryCount == 0 && count > 2) {
       // Bulk history hydration (e.g. restored session loaded asynchronously)
       // opens directly at the latest turn without replaying reveal animations.
@@ -724,10 +822,35 @@ final class _TranscriptViewState extends State<TranscriptView> {
       _revealedDynamicIds.clear();
       _resetAnchorFor(count);
       _lastEntryCount = count;
+      _lastFirstEntryId = currentFirstId;
       _pinnedToBottom = true;
       _scheduleJumpToBottom();
       return;
     }
+
+    // Detect prepended older history pages and shift the center anchor by the
+    // exact prepended delta so the visible viewport remains sub-pixel steady.
+    if (count > _lastEntryCount &&
+        _lastFirstEntryId != null &&
+        currentFirstId != null &&
+        currentFirstId != _lastFirstEntryId) {
+      final prependedCount = entries.indexWhere(
+        (e) => e.id == _lastFirstEntryId,
+      );
+      if (prependedCount > 0) {
+        _knownUpToIndex = (_knownUpToIndex + prependedCount).clamp(0, count);
+        if (_bottomAnchored) {
+          _anchorIndex = (_anchorIndex + prependedCount).clamp(0, count);
+        }
+        _lastEntryCount = count;
+        _lastFirstEntryId = currentFirstId;
+        if (widget.isSearchOpen && _searchController.text.trim().isNotEmpty) {
+          _recomputeSearchMatches(scrollToActive: false);
+        }
+        return;
+      }
+    }
+
     if (count < _knownUpToIndex) {
       _knownUpToIndex = count;
     }
@@ -738,6 +861,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
     final hasNewEntry = count > _lastEntryCount;
     final appendedUserPrompt = hasNewEntry && entries.last is UserPromptEntry;
     _lastEntryCount = count;
+    _lastFirstEntryId = currentFirstId;
 
     if (widget.isSearchOpen && _searchController.text.trim().isNotEmpty) {
       _recomputeSearchMatches(scrollToActive: false);
@@ -988,11 +1112,34 @@ final class _TranscriptViewState extends State<TranscriptView> {
                                 scrollCacheExtent:
                                     const ScrollCacheExtent.pixels(600),
                                 slivers: [
+                                  if (state.hasMoreBefore ||
+                                      state.loadingMoreBefore ||
+                                      state.loadMoreError != null)
+                                    SliverToBoxAdapter(
+                                      child: Padding(
+                                        padding: EdgeInsets.fromLTRB(
+                                          32,
+                                          topPadding,
+                                          32,
+                                          8,
+                                        ),
+                                        child: Center(
+                                          child: _buildHistoryPaginationPill(
+                                            context,
+                                            state,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
                                   if (_bottomAnchored && effectiveAnchor > 0)
                                     SliverPadding(
                                       padding: EdgeInsets.fromLTRB(
                                         32,
-                                        topPadding,
+                                        (state.hasMoreBefore ||
+                                                state.loadingMoreBefore ||
+                                                state.loadMoreError != null)
+                                            ? 4
+                                            : topPadding,
                                         32,
                                         0,
                                       ),
