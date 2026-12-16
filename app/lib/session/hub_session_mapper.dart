@@ -45,11 +45,17 @@ abstract final class HubSessionMapper {
     final id = (json['id'] as String?) ?? '';
     final ts = _parseDateTime(json['timestamp']) ?? DateTime.now();
     final type = (json['type'] as String?) ?? 'assistant_message';
+    final branchId = json['branchId'] as String?;
+    final detached = json['detached'] == true;
+    final detachedAtEpoch = _asInt(json['detachedAtEpoch']);
 
     return switch (type) {
       'user_prompt' => UserPromptEntry(
         id: id,
         timestamp: ts,
+        branchId: branchId,
+        detached: detached,
+        detachedAtEpoch: detachedAtEpoch,
         text: (json['text'] as String?) ?? '',
         attachments: _parseAttachments(json['attachments']),
         invokedSkillLabel: json['invokedSkillLabel'] as String?,
@@ -63,6 +69,9 @@ abstract final class HubSessionMapper {
       'local_shell' => LocalShellEntry(
         id: id,
         timestamp: ts,
+        branchId: branchId,
+        detached: detached,
+        detachedAtEpoch: detachedAtEpoch,
         command: (json['command'] as String?) ?? (json['text'] as String?) ?? '',
         workingDirectory: (json['workingDirectory'] as String?) ?? '',
         stdout:
@@ -80,6 +89,9 @@ abstract final class HubSessionMapper {
       'provider_handoff' => ProviderHandoffEntry(
         id: id,
         timestamp: ts,
+        branchId: branchId,
+        detached: detached,
+        detachedAtEpoch: detachedAtEpoch,
         fromAgentId: (json['fromAgentId'] as String?) ?? '',
         toAgentId: (json['toAgentId'] as String?) ?? '',
         toAgentName:
@@ -92,6 +104,9 @@ abstract final class HubSessionMapper {
       'thought' => ThoughtEntry(
         id: id,
         timestamp: ts,
+        branchId: branchId,
+        detached: detached,
+        detachedAtEpoch: detachedAtEpoch,
         text: (json['text'] as String?) ?? '',
         startedAt: _parseDateTime(json['startedAt']) ?? ts,
         completedAt: json.containsKey('completedAt')
@@ -104,6 +119,9 @@ abstract final class HubSessionMapper {
       'tool_call' => ToolCallEntry(
         id: id,
         timestamp: ts,
+        branchId: branchId,
+        detached: detached,
+        detachedAtEpoch: detachedAtEpoch,
         toolCallId: (json['toolCallId'] as String?) ?? id,
         title:
             (json['title'] as String?) ??
@@ -124,6 +142,9 @@ abstract final class HubSessionMapper {
       _ => AssistantMessageEntry(
         id: id,
         timestamp: ts,
+        branchId: branchId,
+        detached: detached,
+        detachedAtEpoch: detachedAtEpoch,
         text: (json['text'] as String?) ??
             (json['output'] as String?) ??
             (json['title'] as String?) ??
@@ -137,6 +158,7 @@ abstract final class HubSessionMapper {
             ? TokenUsage.fromJson(_toStringMap(json['turnUsage']! as Map))
             : null,
         turnDurationMs: _asInt(json['turnDurationMs']),
+        summaryOfBranchId: json['summaryOfBranchId'] as String?,
       ),
     };
   }
@@ -146,7 +168,7 @@ abstract final class HubSessionMapper {
   /// `session.entry.append`) and `polyglot-server`.
   static Map<String, Object?> entryToJson(TranscriptEntry entry) {
     final ts = entry.timestamp.toUtc().toIso8601String();
-    return switch (entry) {
+    final map = switch (entry) {
       UserPromptEntry() => <String, Object?>{
         'type': 'user_prompt',
         'id': entry.id,
@@ -218,6 +240,8 @@ abstract final class HubSessionMapper {
         if (entry.turnUsage != null) 'turnUsage': entry.turnUsage!.toJson(),
         if (entry.turnDurationMs != null)
           'turnDurationMs': entry.turnDurationMs,
+        if (entry.summaryOfBranchId != null)
+          'summaryOfBranchId': entry.summaryOfBranchId,
       },
       ToolCallEntry() => <String, Object?>{
         'type': 'tool_call',
@@ -246,6 +270,12 @@ abstract final class HubSessionMapper {
         if (entry.agentId != null) 'agentId': entry.agentId,
       },
     };
+    if (entry.branchId != null) map['branchId'] = entry.branchId;
+    if (entry.detached) map['detached'] = true;
+    if (entry.detachedAtEpoch != null) {
+      map['detachedAtEpoch'] = entry.detachedAtEpoch;
+    }
+    return map;
   }
 
   /// Applies a full Hub Protocol v1 `session.snapshot` payload onto [current].
@@ -428,6 +458,14 @@ abstract final class HubSessionMapper {
     final nextBackgroundTasks = payload['backgroundTasks'] is List
         ? _parseBackgroundTasks(payload['backgroundTasks']! as List)
         : current.backgroundTasks;
+    final nextMainlineEpoch =
+        _asInt(header['mainlineEpoch']) ?? current.mainlineEpoch;
+    final nextSideBranches = payload['sideBranches'] is List
+        ? _parseSideBranches(payload['sideBranches']! as List)
+        : current.sideBranches;
+    final nextBranchHandles = payload['branchHandles'] is List
+        ? _parseBranchHandles(payload['branchHandles']! as List)
+        : current.branchHandles;
 
     final next = current.copyWith(
       agentProfileId: agentId,
@@ -462,6 +500,9 @@ abstract final class HubSessionMapper {
       steerPhase: nextSteerPhase,
       steerBuffer: List<QueuedPromptItem>.unmodifiable(nextSteerBuffer),
       backgroundTasks: List<BackgroundTaskItem>.unmodifiable(nextBackgroundTasks),
+      mainlineEpoch: nextMainlineEpoch,
+      sideBranches: List<SideBranch>.unmodifiable(nextSideBranches),
+      branchHandles: List<BranchHandle>.unmodifiable(nextBranchHandles),
       updatedAt: _parseDateTime(header['updatedAt']) ?? current.updatedAt,
     );
 
@@ -479,6 +520,9 @@ abstract final class HubSessionMapper {
         plan.length != current.plan.length ||
         queuedPrompts.length != current.queuedPrompts.length ||
         affinities.length != current.providerSessions.length ||
+        nextMainlineEpoch != current.mainlineEpoch ||
+        nextSideBranches.length != current.sideBranches.length ||
+        nextBranchHandles.length != current.branchHandles.length ||
         (goal?.objective != current.activeGoal?.objective) ||
         (goal?.status != current.activeGoal?.status);
 
@@ -499,7 +543,13 @@ abstract final class HubSessionMapper {
   /// and FTS5 rows.
   static bool _entryStructurallyEqual(TranscriptEntry a, TranscriptEntry b) {
     if (identical(a, b)) return true;
-    if (a.runtimeType != b.runtimeType || a.id != b.id) return false;
+    if (a.runtimeType != b.runtimeType ||
+        a.id != b.id ||
+        a.branchId != b.branchId ||
+        a.detached != b.detached ||
+        a.detachedAtEpoch != b.detachedAtEpoch) {
+      return false;
+    }
     return switch ((a, b)) {
       (final UserPromptEntry x, final UserPromptEntry y) =>
         x.text == y.text &&
@@ -519,6 +569,7 @@ abstract final class HubSessionMapper {
             x.modelId == y.modelId &&
             x.modelLabel == y.modelLabel &&
             x.turnDurationMs == y.turnDurationMs &&
+            x.summaryOfBranchId == y.summaryOfBranchId &&
             _tokenUsageEqual(x.turnUsage, y.turnUsage),
       (final ThoughtEntry x, final ThoughtEntry y) =>
         x.text == y.text &&
@@ -1011,6 +1062,100 @@ abstract final class HubSessionMapper {
               backgroundTasks: List<BackgroundTaskItem>.unmodifiable(tasks),
             );
           }
+        case 'mainline_reset':
+          final nextEpoch = _asInt(op['mainlineEpoch']) ?? state.mainlineEpoch;
+          final detachedEntryIds = op['detachedEntryIds'] is List
+              ? (op['detachedEntryIds']! as List).whereType<String>().toSet()
+              : const <String>{};
+          final detachedBranchIds = op['detachedBranchIds'] is List
+              ? (op['detachedBranchIds']! as List).whereType<String>().toSet()
+              : const <String>{};
+          if (detachedEntryIds.isNotEmpty) {
+            final list = ensureEntries();
+            for (var i = 0; i < list.length; i++) {
+              final e = list[i];
+              if (detachedEntryIds.contains(e.id) && !e.detached) {
+                list[i] = e.withDetached(true, atEpoch: nextEpoch);
+                entriesMutated = true;
+                diffRelevantMutation = true;
+              }
+            }
+          }
+          final updatedBranches = state.sideBranches
+              .map(
+                (b) => detachedBranchIds.contains(b.branchId)
+                    ? b.copyWith(
+                        status: SideBranchStatus.detached,
+                        detachedAtEpoch: nextEpoch,
+                      )
+                    : b,
+              )
+              .toList(growable: false);
+          final updatedAffinities = <String, ProviderSessionAffinity>{
+            for (final kv in state.providerSessions.entries)
+              kv.key: kv.value.mainlineEpoch < nextEpoch
+                  ? kv.value.copyWith(invalidated: true)
+                  : kv.value,
+          };
+          state = state.copyWith(
+            mainlineEpoch: nextEpoch,
+            sideBranches: List<SideBranch>.unmodifiable(updatedBranches),
+            providerSessions: Map<String, ProviderSessionAffinity>.unmodifiable(
+              updatedAffinities,
+            ),
+            clearAcpSessionId: true,
+          );
+          persistNow = true;
+        case 'mainline_undo_reset':
+          final nextEpoch = _asInt(op['mainlineEpoch']) ?? state.mainlineEpoch;
+          final restoredEntryIds = op['restoredEntryIds'] is List
+              ? (op['restoredEntryIds']! as List).whereType<String>().toSet()
+              : const <String>{};
+          final restoredBranchIds = op['restoredBranchIds'] is List
+              ? (op['restoredBranchIds']! as List).whereType<String>().toSet()
+              : const <String>{};
+          if (restoredEntryIds.isNotEmpty) {
+            final list = ensureEntries();
+            for (var i = 0; i < list.length; i++) {
+              final e = list[i];
+              if (restoredEntryIds.contains(e.id) && e.detached) {
+                list[i] = e.withDetached(false);
+                entriesMutated = true;
+                diffRelevantMutation = true;
+              }
+            }
+          }
+          final updatedBranches = state.sideBranches
+              .map(
+                (b) => restoredBranchIds.contains(b.branchId)
+                    ? b.copyWith(
+                        status: SideBranchStatus.active,
+                        clearDetachedAtEpoch: true,
+                      )
+                    : b,
+              )
+              .toList(growable: false);
+          state = state.copyWith(
+            mainlineEpoch: nextEpoch,
+            sideBranches: List<SideBranch>.unmodifiable(updatedBranches),
+          );
+          persistNow = true;
+        case 'side_branches_replace':
+          if (op['sideBranches'] is List) {
+            final branches = _parseSideBranches(op['sideBranches']! as List);
+            state = state.copyWith(
+              sideBranches: List<SideBranch>.unmodifiable(branches),
+            );
+            persistNow = true;
+          }
+        case 'branch_handles_replace':
+          if (op['branchHandles'] is List) {
+            final handles = _parseBranchHandles(op['branchHandles']! as List);
+            state = state.copyWith(
+              branchHandles: List<BranchHandle>.unmodifiable(handles),
+            );
+            persistNow = true;
+          }
       }
     }
 
@@ -1465,9 +1610,29 @@ abstract final class HubSessionMapper {
       out[entry.key] = ProviderSessionAffinity(
         acpSessionId: acpSid,
         syncedEntryCount: _asInt(m['syncedEntryCount']) ?? 0,
+        branchId: m['branchId'] as String?,
+        mainlineEpoch: _asInt(m['mainlineEpoch']) ?? 0,
+        syncedUpToEntryId: m['syncedUpToEntryId'] as String?,
+        invalidated: m['invalidated'] == true,
       );
     }
     return Map<String, ProviderSessionAffinity>.unmodifiable(out);
+  }
+
+  static List<SideBranch> _parseSideBranches(List<Object?> raw) {
+    final out = <SideBranch>[];
+    for (final item in raw.whereType<Map<Object?, Object?>>()) {
+      out.add(SideBranch.fromJson(_toStringMap(item)));
+    }
+    return out;
+  }
+
+  static List<BranchHandle> _parseBranchHandles(List<Object?> raw) {
+    final out = <BranchHandle>[];
+    for (final item in raw.whereType<Map<Object?, Object?>>()) {
+      out.add(BranchHandle.fromJson(_toStringMap(item)));
+    }
+    return out;
   }
 
   static List<QueuedPromptItem> _parseQueuedPrompts(List<Object?> raw) {

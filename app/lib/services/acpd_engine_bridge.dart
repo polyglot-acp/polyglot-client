@@ -302,6 +302,12 @@ final class AcpdEngineBridge {
         entry.key: <String, Object?>{
           'acpSessionId': entry.value.acpSessionId,
           'syncedEntryCount': entry.value.syncedEntryCount,
+          if (entry.value.branchId != null) 'branchId': entry.value.branchId,
+          if (entry.value.mainlineEpoch > 0)
+            'mainlineEpoch': entry.value.mainlineEpoch,
+          if (entry.value.syncedUpToEntryId != null)
+            'syncedUpToEntryId': entry.value.syncedUpToEntryId,
+          if (entry.value.invalidated) 'invalidated': true,
         },
     };
     if (!affinities.containsKey(snapshot.agentProfileId) &&
@@ -310,6 +316,7 @@ final class AcpdEngineBridge {
       affinities[snapshot.agentProfileId] = <String, Object?>{
         'acpSessionId': snapshot.acpSessionId!,
         'syncedEntryCount': snapshot.entries.length,
+        if (snapshot.mainlineEpoch > 0) 'mainlineEpoch': snapshot.mainlineEpoch,
       };
     }
     return sendRpc('session.hydrate', <String, Object?>{
@@ -342,6 +349,15 @@ final class AcpdEngineBridge {
           .map((c) => c.toJson())
           .toList(growable: false),
       'providerAffinities': affinities,
+      if (snapshot.mainlineEpoch > 0) 'mainlineEpoch': snapshot.mainlineEpoch,
+      if (snapshot.sideBranches.isNotEmpty)
+        'sideBranches': snapshot.sideBranches
+            .map((b) => b.toJson())
+            .toList(growable: false),
+      if (snapshot.branchHandles.isNotEmpty)
+        'branchHandles': snapshot.branchHandles
+            .map((h) => h.toJson())
+            .toList(growable: false),
       'initialSeq': initialSeq,
       if (handoffSummary != null && handoffSummary.isNotEmpty)
         'handoffSummary': handoffSummary,
@@ -522,6 +538,43 @@ final class AcpdEngineBridge {
     'mcpServers': ?mcpServers,
     'systemPrompt': ?systemPrompt,
     'envOverrides': ?envOverrides,
+  });
+
+  /// Resets the session's linear mainline to [anchorEntryId] via
+  /// `session.mainline.reset`, cascading `detached` tombstones onto subsequent
+  /// entries and derived side branches while incrementing `mainlineEpoch`
+  /// (ADR 0007).
+  Future<Map<String, Object?>> resetMainline({
+    required String sessionId,
+    required String anchorEntryId,
+    String? reason,
+  }) => sendRpc('session.mainline.reset', <String, Object?>{
+    'sessionId': sessionId,
+    'anchorEntryId': anchorEntryId,
+    'reason': ?reason,
+  });
+
+  /// Reverts the most recent `session.mainline.reset` operation via
+  /// `session.mainline.undo_reset` (ADR 0007).
+  Future<Map<String, Object?>> undoMainlineReset({
+    required String sessionId,
+  }) => sendRpc('session.mainline.undo_reset', <String, Object?>{
+    'sessionId': sessionId,
+  });
+
+  /// Invokes `session.branch.dispose` so `acpd-core` closes and (when
+  /// advertised via `sessionCapabilities.delete`) deletes the upstream
+  /// provider session for a terminal side branch (ADR 0007).
+  Future<Map<String, Object?>> disposeBranch({
+    required String sessionId,
+    required String branchId,
+    String? agentProfileId,
+    required BranchDisposalReason reason,
+  }) => sendRpc('session.branch.dispose', <String, Object?>{
+    'sessionId': sessionId,
+    'branchId': branchId,
+    'agentProfileId': ?agentProfileId,
+    'reason': reason.wireValue,
   });
 
   Future<Map<String, Object?>> appendHostEntry({

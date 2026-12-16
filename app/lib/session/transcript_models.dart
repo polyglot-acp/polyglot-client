@@ -78,10 +78,28 @@ String displayRelativePath(String rawPath, String workspacePath) {
 
 /// Immutable document-style transcript item rendered in the session view.
 sealed class TranscriptEntry {
-  const TranscriptEntry({required this.id, required this.timestamp});
+  const TranscriptEntry({
+    required this.id,
+    required this.timestamp,
+    this.branchId,
+    this.detached = false,
+    this.detachedAtEpoch,
+  });
 
   final String id;
   final DateTime timestamp;
+
+  /// Non-null when this entry belongs to an attached side branch (ADR 0007).
+  final String? branchId;
+
+  /// `true` when soft-detached by a `Reset Mainline` operation (tombstone).
+  final bool detached;
+
+  /// `mainlineEpoch` at which this entry was marked [detached].
+  final int? detachedAtEpoch;
+
+  /// Returns a copy of this entry with its detached tombstone state updated.
+  TranscriptEntry withDetached(bool isDetached, {int? atEpoch});
 }
 
 /// Lightweight persisted metadata for an attachment sent with a user prompt.
@@ -220,6 +238,9 @@ final class UserPromptEntry extends TranscriptEntry {
     this.sourceSessionTitle,
     this.delegationDepth,
     this.senderDeviceName,
+    super.branchId,
+    super.detached = false,
+    super.detachedAtEpoch,
   });
 
   final String text;
@@ -246,6 +267,25 @@ final class UserPromptEntry extends TranscriptEntry {
   bool get isCrossSessionDispatched =>
       (sourceSessionId != null && sourceSessionId!.isNotEmpty) ||
       (sourceSessionTitle != null && sourceSessionTitle!.isNotEmpty);
+
+  @override
+  UserPromptEntry withDetached(bool isDetached, {int? atEpoch}) =>
+      UserPromptEntry(
+        id: id,
+        timestamp: timestamp,
+        text: text,
+        attachments: attachments,
+        invokedSkillLabel: invokedSkillLabel,
+        compatNotice: compatNotice,
+        isSteered: isSteered,
+        sourceSessionId: sourceSessionId,
+        sourceSessionTitle: sourceSessionTitle,
+        delegationDepth: delegationDepth,
+        senderDeviceName: senderDeviceName,
+        branchId: branchId,
+        detached: isDetached,
+        detachedAtEpoch: isDetached ? atEpoch : null,
+      );
 }
 
 /// Inline local shell command executed directly from the composer via `!cmd`
@@ -264,6 +304,9 @@ final class LocalShellEntry extends TranscriptEntry {
     this.sharedWithAgent = true,
     this.contextDelivered = false,
     this.durationMs,
+    super.branchId,
+    super.detached = false,
+    super.detachedAtEpoch,
   });
 
   final String command;
@@ -311,7 +354,29 @@ final class LocalShellEntry extends TranscriptEntry {
     sharedWithAgent: sharedWithAgent ?? this.sharedWithAgent,
     contextDelivered: contextDelivered ?? this.contextDelivered,
     durationMs: durationMs ?? this.durationMs,
+    branchId: branchId,
+    detached: detached,
+    detachedAtEpoch: detachedAtEpoch,
   );
+
+  @override
+  LocalShellEntry withDetached(bool isDetached, {int? atEpoch}) =>
+      LocalShellEntry(
+        id: id,
+        timestamp: timestamp,
+        command: command,
+        workingDirectory: workingDirectory,
+        stdout: stdout,
+        stderr: stderr,
+        exitCode: exitCode,
+        isRunning: isRunning,
+        sharedWithAgent: sharedWithAgent,
+        contextDelivered: contextDelivered,
+        durationMs: durationMs,
+        branchId: branchId,
+        detached: isDetached,
+        detachedAtEpoch: isDetached ? atEpoch : null,
+      );
 
   static final RegExp _ansiOscPattern = RegExp(
     r'\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)',
@@ -370,6 +435,9 @@ final class ProviderHandoffEntry extends TranscriptEntry {
     required this.toAgentName,
     this.toModelLabel,
     this.summaryNote,
+    super.branchId,
+    super.detached = false,
+    super.detachedAtEpoch,
   });
 
   final String fromAgentId;
@@ -377,6 +445,21 @@ final class ProviderHandoffEntry extends TranscriptEntry {
   final String toAgentName;
   final String? toModelLabel;
   final String? summaryNote;
+
+  @override
+  ProviderHandoffEntry withDetached(bool isDetached, {int? atEpoch}) =>
+      ProviderHandoffEntry(
+        id: id,
+        timestamp: timestamp,
+        fromAgentId: fromAgentId,
+        toAgentId: toAgentId,
+        toAgentName: toAgentName,
+        toModelLabel: toModelLabel,
+        summaryNote: summaryNote,
+        branchId: branchId,
+        detached: isDetached,
+        detachedAtEpoch: isDetached ? atEpoch : null,
+      );
 }
 
 /// Collapsible reasoning block (`Thought for Ns`).
@@ -390,6 +473,9 @@ final class ThoughtEntry extends TranscriptEntry {
     this.agentId,
     this.modelId,
     this.modelLabel,
+    super.branchId,
+    super.detached = false,
+    super.detachedAtEpoch,
   });
 
   final String text;
@@ -417,6 +503,24 @@ final class ThoughtEntry extends TranscriptEntry {
     agentId: agentId,
     modelId: modelId,
     modelLabel: modelLabel,
+    branchId: branchId,
+    detached: detached,
+    detachedAtEpoch: detachedAtEpoch,
+  );
+
+  @override
+  ThoughtEntry withDetached(bool isDetached, {int? atEpoch}) => ThoughtEntry(
+    id: id,
+    timestamp: timestamp,
+    text: text,
+    startedAt: startedAt,
+    completedAt: completedAt,
+    agentId: agentId,
+    modelId: modelId,
+    modelLabel: modelLabel,
+    branchId: branchId,
+    detached: isDetached,
+    detachedAtEpoch: isDetached ? atEpoch : null,
   );
 }
 
@@ -433,6 +537,10 @@ final class AssistantMessageEntry extends TranscriptEntry {
     this.modelLabel,
     this.turnUsage,
     this.turnDurationMs,
+    this.summaryOfBranchId,
+    super.branchId,
+    super.detached = false,
+    super.detachedAtEpoch,
   });
 
   final String text;
@@ -444,11 +552,16 @@ final class AssistantMessageEntry extends TranscriptEntry {
   final TokenUsage? turnUsage;
   final int? turnDurationMs;
 
+  /// When non-null, this mainline message is a progressive-disclosure return
+  /// entry pointing to the full side-branch transcript identified by this ID.
+  final String? summaryOfBranchId;
+
   AssistantMessageEntry copyWith({
     String? text,
     bool? isStreaming,
     TokenUsage? turnUsage,
     int? turnDurationMs,
+    String? summaryOfBranchId,
   }) => AssistantMessageEntry(
     id: id,
     timestamp: timestamp,
@@ -460,7 +573,30 @@ final class AssistantMessageEntry extends TranscriptEntry {
     modelLabel: modelLabel,
     turnUsage: turnUsage ?? this.turnUsage,
     turnDurationMs: turnDurationMs ?? this.turnDurationMs,
+    summaryOfBranchId: summaryOfBranchId ?? this.summaryOfBranchId,
+    branchId: branchId,
+    detached: detached,
+    detachedAtEpoch: detachedAtEpoch,
   );
+
+  @override
+  AssistantMessageEntry withDetached(bool isDetached, {int? atEpoch}) =>
+      AssistantMessageEntry(
+        id: id,
+        timestamp: timestamp,
+        text: text,
+        isStreaming: isStreaming,
+        messageId: messageId,
+        agentId: agentId,
+        modelId: modelId,
+        modelLabel: modelLabel,
+        turnUsage: turnUsage,
+        turnDurationMs: turnDurationMs,
+        summaryOfBranchId: summaryOfBranchId,
+        branchId: branchId,
+        detached: isDetached,
+        detachedAtEpoch: isDetached ? atEpoch : null,
+      );
 }
 
 /// Tool invocation row tracked in the transcript (expandable in M2).
@@ -477,6 +613,9 @@ final class ToolCallEntry extends TranscriptEntry {
     this.rawInput,
     this.rawOutput,
     this.agentId,
+    super.branchId,
+    super.detached = false,
+    super.detachedAtEpoch,
   });
 
   final String toolCallId;
@@ -636,6 +775,27 @@ final class ToolCallEntry extends TranscriptEntry {
     rawInput: updateRawInput ? rawInput : this.rawInput,
     rawOutput: updateRawOutput ? rawOutput : this.rawOutput,
     agentId: agentId,
+    branchId: branchId,
+    detached: detached,
+    detachedAtEpoch: detachedAtEpoch,
+  );
+
+  @override
+  ToolCallEntry withDetached(bool isDetached, {int? atEpoch}) => ToolCallEntry(
+    id: id,
+    timestamp: timestamp,
+    toolCallId: toolCallId,
+    title: title,
+    kind: kind,
+    status: status,
+    locations: locations,
+    content: content,
+    rawInput: rawInput,
+    rawOutput: rawOutput,
+    agentId: agentId,
+    branchId: branchId,
+    detached: isDetached,
+    detachedAtEpoch: isDetached ? atEpoch : null,
   );
 }
 
@@ -758,6 +918,204 @@ final class SessionUsage {
   );
 }
 
+/// Lifecycle status of an attached side branch anchored to a mainline node (ADR 0007).
+enum SideBranchStatus {
+  active,
+  landed,
+  detached;
+
+  static SideBranchStatus fromWire(String? raw) => switch (raw?.trim().toLowerCase()) {
+    'landed' => SideBranchStatus.landed,
+    'detached' => SideBranchStatus.detached,
+    _ => SideBranchStatus.active,
+  };
+}
+
+/// Attached side branch anchored to a mainline entry (ADR 0007).
+final class SideBranch {
+  const SideBranch({
+    required this.branchId,
+    required this.anchorEntryId,
+    required this.agentProfileId,
+    this.status = SideBranchStatus.active,
+    this.mainlineEpoch = 0,
+    this.title,
+    this.worktreePath,
+    this.summaryEntryId,
+    this.detachedAtEpoch,
+    required this.createdAt,
+    this.updatedAt,
+  });
+
+  factory SideBranch.fromJson(Map<Object?, Object?> json) => SideBranch(
+    branchId: (json['branchId'] as String?) ?? '',
+    anchorEntryId: (json['anchorEntryId'] as String?) ?? '',
+    agentProfileId: (json['agentProfileId'] as String?) ?? '',
+    status: SideBranchStatus.fromWire(json['status'] as String?),
+    mainlineEpoch: (json['mainlineEpoch'] as num?)?.toInt() ?? 0,
+    title: json['title'] as String?,
+    worktreePath: json['worktreePath'] as String?,
+    summaryEntryId: json['summaryEntryId'] as String?,
+    detachedAtEpoch: (json['detachedAtEpoch'] as num?)?.toInt(),
+    createdAt:
+        DateTime.tryParse((json['createdAt'] as String?) ?? '') ??
+        DateTime.now().toUtc(),
+    updatedAt: json['updatedAt'] is String
+        ? DateTime.tryParse(json['updatedAt']! as String)
+        : null,
+  );
+
+  final String branchId;
+  final String anchorEntryId;
+  final String agentProfileId;
+  final SideBranchStatus status;
+  final int mainlineEpoch;
+  final String? title;
+  final String? worktreePath;
+  final String? summaryEntryId;
+  final int? detachedAtEpoch;
+  final DateTime createdAt;
+  final DateTime? updatedAt;
+
+  SideBranch copyWith({
+    SideBranchStatus? status,
+    int? mainlineEpoch,
+    String? title,
+    String? worktreePath,
+    String? summaryEntryId,
+    int? detachedAtEpoch,
+    bool clearDetachedAtEpoch = false,
+    DateTime? updatedAt,
+  }) => SideBranch(
+    branchId: branchId,
+    anchorEntryId: anchorEntryId,
+    agentProfileId: agentProfileId,
+    status: status ?? this.status,
+    mainlineEpoch: mainlineEpoch ?? this.mainlineEpoch,
+    title: title ?? this.title,
+    worktreePath: worktreePath ?? this.worktreePath,
+    summaryEntryId: summaryEntryId ?? this.summaryEntryId,
+    detachedAtEpoch: clearDetachedAtEpoch
+        ? null
+        : (detachedAtEpoch ?? this.detachedAtEpoch),
+    createdAt: createdAt,
+    updatedAt: updatedAt ?? this.updatedAt,
+  );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'branchId': branchId,
+    'anchorEntryId': anchorEntryId,
+    'agentProfileId': agentProfileId,
+    'status': status.name,
+    'mainlineEpoch': mainlineEpoch,
+    'title': ?title,
+    'worktreePath': ?worktreePath,
+    'summaryEntryId': ?summaryEntryId,
+    'detachedAtEpoch': ?detachedAtEpoch,
+    'createdAt': createdAt.toUtc().toIso8601String(),
+    if (updatedAt != null) 'updatedAt': updatedAt!.toUtc().toIso8601String(),
+  };
+}
+
+/// Lifecycle status of an epoch-scoped upstream ACP session handle (ADR 0007).
+enum BranchHandleStatus {
+  active,
+  invalidated,
+  disposed;
+
+  static BranchHandleStatus fromWire(String? raw) =>
+      switch (raw?.trim().toLowerCase()) {
+        'invalidated' => BranchHandleStatus.invalidated,
+        'disposed' => BranchHandleStatus.disposed,
+        _ => BranchHandleStatus.active,
+      };
+}
+
+/// Epoch-scoped upstream ACP handle bound to `(sessionId, branchId, agentProfileId, mainlineEpoch)`.
+final class BranchHandle {
+  const BranchHandle({
+    required this.branchId,
+    required this.agentProfileId,
+    required this.acpSessionId,
+    this.mainlineEpoch = 0,
+    this.syncedEntryCount = 0,
+    this.syncedUpToEntryId,
+    this.status = BranchHandleStatus.active,
+  });
+
+  factory BranchHandle.fromJson(Map<Object?, Object?> json) => BranchHandle(
+    branchId: (json['branchId'] as String?) ?? 'main',
+    agentProfileId: (json['agentProfileId'] as String?) ?? '',
+    mainlineEpoch: (json['mainlineEpoch'] as num?)?.toInt() ?? 0,
+    acpSessionId: (json['acpSessionId'] as String?) ?? '',
+    syncedEntryCount: (json['syncedEntryCount'] as num?)?.toInt() ?? 0,
+    syncedUpToEntryId: json['syncedUpToEntryId'] as String?,
+    status: BranchHandleStatus.fromWire(json['status'] as String?),
+  );
+
+  final String branchId;
+  final String agentProfileId;
+  final int mainlineEpoch;
+  final String acpSessionId;
+  final int syncedEntryCount;
+  final String? syncedUpToEntryId;
+  final BranchHandleStatus status;
+
+  BranchHandle copyWith({
+    int? syncedEntryCount,
+    String? syncedUpToEntryId,
+    BranchHandleStatus? status,
+  }) => BranchHandle(
+    branchId: branchId,
+    agentProfileId: agentProfileId,
+    mainlineEpoch: mainlineEpoch,
+    acpSessionId: acpSessionId,
+    syncedEntryCount: syncedEntryCount ?? this.syncedEntryCount,
+    syncedUpToEntryId: syncedUpToEntryId ?? this.syncedUpToEntryId,
+    status: status ?? this.status,
+  );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'branchId': branchId,
+    'agentProfileId': agentProfileId,
+    'mainlineEpoch': mainlineEpoch,
+    'acpSessionId': acpSessionId,
+    'syncedEntryCount': syncedEntryCount,
+    'syncedUpToEntryId': ?syncedUpToEntryId,
+    'status': status.name,
+  };
+}
+
+/// Reason a side branch entered terminal disposal (`session.branch.dispose`).
+enum BranchDisposalReason {
+  landed('landed'),
+  pruned('pruned'),
+  detached('detached'),
+  summaryComplete('summary_complete');
+
+  const BranchDisposalReason(this.wireValue);
+  final String wireValue;
+}
+
+/// Result of upstream terminal disposal (`session/close` + `session/delete`).
+enum BranchDisposalOutcome {
+  deleted('deleted'),
+  closedOnly('closed_only'),
+  skippedUnsupported('skipped_unsupported'),
+  failed('failed');
+
+  const BranchDisposalOutcome(this.wireValue);
+  final String wireValue;
+
+  static BranchDisposalOutcome fromWire(String? raw) =>
+      switch (raw?.trim().toLowerCase()) {
+        'deleted' => BranchDisposalOutcome.deleted,
+        'closed_only' => BranchDisposalOutcome.closedOnly,
+        'failed' => BranchDisposalOutcome.failed,
+        _ => BranchDisposalOutcome.skippedUnsupported,
+      };
+}
+
 /// Per-provider native ACP session affinity remembered within one Polyglot
 /// thread so switching back and forth between providers (e.g. Antigravity ↔
 /// Codex) natively resumes each provider's own ACP session and replays only
@@ -766,6 +1124,10 @@ final class ProviderSessionAffinity {
   const ProviderSessionAffinity({
     required this.acpSessionId,
     this.syncedEntryCount = 0,
+    this.branchId,
+    this.mainlineEpoch = 0,
+    this.syncedUpToEntryId,
+    this.invalidated = false,
   });
 
   final String acpSessionId;
@@ -773,13 +1135,29 @@ final class ProviderSessionAffinity {
   /// Number of entries in [SessionSnapshot.entries] that this provider's native
   /// ACP session has already seen.
   final int syncedEntryCount;
+  final String? branchId;
+  final int mainlineEpoch;
+  final String? syncedUpToEntryId;
+  final bool invalidated;
+
+  /// Returns `true` when this affinity can safely resume on [currentEpoch].
+  bool isValidForEpoch(int currentEpoch) =>
+      !invalidated && mainlineEpoch == currentEpoch;
 
   ProviderSessionAffinity copyWith({
     String? acpSessionId,
     int? syncedEntryCount,
+    String? branchId,
+    int? mainlineEpoch,
+    String? syncedUpToEntryId,
+    bool? invalidated,
   }) => ProviderSessionAffinity(
     acpSessionId: acpSessionId ?? this.acpSessionId,
     syncedEntryCount: syncedEntryCount ?? this.syncedEntryCount,
+    branchId: branchId ?? this.branchId,
+    mainlineEpoch: mainlineEpoch ?? this.mainlineEpoch,
+    syncedUpToEntryId: syncedUpToEntryId ?? this.syncedUpToEntryId,
+    invalidated: invalidated ?? this.invalidated,
   );
 }
 
@@ -1024,6 +1402,9 @@ final class SessionSnapshot {
     required this.workspacePath,
     this.acpSessionId,
     this.providerSessions = const <String, ProviderSessionAffinity>{},
+    this.mainlineEpoch = 0,
+    this.sideBranches = const <SideBranch>[],
+    this.branchHandles = const <BranchHandle>[],
     this.title,
     this.isTitleCustom = false,
     this.status = SessionStatus.idle,
@@ -1080,7 +1461,15 @@ final class SessionSnapshot {
   bool get hasWorkspace => workspacePath.trim().isNotEmpty;
   final String? acpSessionId;
   final Map<String, ProviderSessionAffinity> providerSessions;
+  final int mainlineEpoch;
+  final List<SideBranch> sideBranches;
+  final List<BranchHandle> branchHandles;
   final String? title;
+
+  /// Active non-detached mainline entries (excluding side-branch and reset-detached entries).
+  List<TranscriptEntry> get activeMainlineEntries => entries
+      .where((e) => !e.detached && e.branchId == null)
+      .toList(growable: false);
 
   /// `true` only when [title] was explicitly chosen by the user (manual rename
   /// or explicit non-placeholder `initialTitle`), `false` for Agent-generated
@@ -1339,6 +1728,7 @@ final class SessionSnapshot {
       // activity can never evict prior user/assistant conversation turns.
       final chronological = <({bool isDialogue, String line})>[];
       for (final entry in scopedEntries) {
+        if (entry.detached) continue;
         switch (entry) {
           case UserPromptEntry(:final text):
             chronological.add((
@@ -1921,6 +2311,9 @@ final class SessionSnapshot {
     String? acpSessionId,
     bool clearAcpSessionId = false,
     Map<String, ProviderSessionAffinity>? providerSessions,
+    int? mainlineEpoch,
+    List<SideBranch>? sideBranches,
+    List<BranchHandle>? branchHandles,
     String? title,
     bool clearTitle = false,
     bool? isTitleCustom,
@@ -1978,6 +2371,9 @@ final class SessionSnapshot {
           ? null
           : (acpSessionId ?? this.acpSessionId),
       providerSessions: providerSessions ?? this.providerSessions,
+      mainlineEpoch: mainlineEpoch ?? this.mainlineEpoch,
+      sideBranches: sideBranches ?? this.sideBranches,
+      branchHandles: branchHandles ?? this.branchHandles,
       title: clearTitle ? null : (title ?? this.title),
       isTitleCustom: clearTitle ? false : (isTitleCustom ?? this.isTitleCustom),
       status: status ?? this.status,
