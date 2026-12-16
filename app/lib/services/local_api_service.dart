@@ -1540,6 +1540,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     required String branchId,
     String? summary,
     bool disposeUpstream = true,
+    bool switchAdopted = false,
   }) async {
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) {
@@ -1552,6 +1553,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       branchId: branchId,
       summaryText: summary,
       disposeUpstream: disposeUpstream,
+      switchAdopted: switchAdopted,
     );
     if (outcome == null) {
       return LocalApiResponse.error(
@@ -1566,6 +1568,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       'summaryEntryId': outcome.summaryEntryId,
       'directInserted': outcome.directInserted,
       'disposedUpstream': outcome.disposedUpstream,
+      'replacedExisting': outcome.replacedExisting,
     });
   }
 
@@ -1575,6 +1578,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     String? branchId,
     String? sinceEntryId,
     bool includeSiblingSummaries = true,
+    String? readBranchId,
   }) async {
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) {
@@ -1587,30 +1591,35 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       branchId: branchId,
       sinceEntryId: sinceEntryId,
       includeSiblingSummaries: includeSiblingSummaries,
+      readBranchId: readBranchId,
     );
+    Map<String, Object?> projectEntry(TranscriptEntry e) => <String, Object?>{
+      'id': e.id,
+      'timestamp': e.timestamp.toUtc().toIso8601String(),
+      'type': e.runtimeType.toString(),
+      if (e.branchId != null) 'branchId': e.branchId,
+      if (e is UserPromptEntry) 'text': e.text,
+      if (e is AssistantMessageEntry) ...<String, Object?>{
+        'text': e.text,
+        if (e.agentId != null) 'agentId': e.agentId,
+        if (e.summaryOfBranchId != null)
+          'summaryOfBranchId': e.summaryOfBranchId,
+      },
+    };
     return LocalApiResponse.ok(<String, Object?>{
       'ok': true,
       'sessionId': sessionId,
       'mainlineEpoch': result.mainlineEpoch,
       'mainlineDelta': result.mainlineDelta
-          .map(
-            (TranscriptEntry e) => <String, Object?>{
-              'id': e.id,
-              'timestamp': e.timestamp.toUtc().toIso8601String(),
-              'type': e.runtimeType.toString(),
-              if (e is UserPromptEntry) 'text': e.text,
-              if (e is AssistantMessageEntry) ...<String, Object?>{
-                'text': e.text,
-                if (e.agentId != null) 'agentId': e.agentId,
-                if (e.summaryOfBranchId != null)
-                  'summaryOfBranchId': e.summaryOfBranchId,
-              },
-            },
-          )
+          .map(projectEntry)
           .toList(growable: false),
       'siblingSummaries': result.siblingSummaries
           .map((SideBranchSummaryIndex s) => s.toJson())
           .toList(growable: false),
+      if (result.peerEntries.isNotEmpty)
+        'peerEntries': result.peerEntries
+            .map(projectEntry)
+            .toList(growable: false),
     });
   }
 }

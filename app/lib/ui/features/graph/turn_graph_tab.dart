@@ -10,7 +10,7 @@ import '../../../session/transcript_models.dart';
 import '../../../session/turn_graph_layout.dart';
 import '../../design/polyglot_theme.dart';
 
-const double _kRowHeight = 52.0;
+const double _kRowHeight = 56.0;
 const double _kLaneSpacing = 18.0;
 const double _kLeftPad = 14.0;
 const List<Color> _kLanePalette = <Color>[
@@ -21,13 +21,13 @@ const List<Color> _kLanePalette = <Color>[
   Color(0xFFF472B6),
 ];
 
-/// Hybrid zero-dependency Turn Graph V1 view (ADR 0007 M2):
-/// - Top multi-model **Broadcast** launcher (multi-select available agents and
-///   fan out one prompt in parallel).
-/// - Left `CustomPainter` Git-rail rendering deterministic Lane-0 `main` spine
-///   and Lanes `1..k` cubic Bézier fork and squash-return arcs at 120 fps.
-/// - Right native scrollable row cards hosting `Fork`, `Adopt`, `Prune`, and
-///   `Reset Mainline` (+ `Undo`) controls.
+/// Hybrid zero-dependency Turn Graph (ADR 0007 M2 + M3 Full CRUD):
+/// - Multi-model **Broadcast** launcher.
+/// - Search + status/pinned filter bar + `Detached` toggle + Undo reset/restore.
+/// - Left `CustomPainter` Git-rail (120 fps Lane-0 `main` + Lanes `1..k` arcs).
+/// - Right native rows with `Fork`, `Adopt` / `Switch Adopted`, `Pin`,
+///   `Rename & Tag`, `Prune`, `Restore`, and `Reset Mainline`.
+/// - Bottom checked-out **Side Branch Inspector** for multi-turn follow-ups!
 final class TurnGraphTab extends StatefulWidget {
   const TurnGraphTab({
     super.key,
@@ -44,9 +44,18 @@ final class TurnGraphTab extends StatefulWidget {
 
 final class _TurnGraphTabState extends State<TurnGraphTab> {
   final TextEditingController _broadcastController = TextEditingController();
+  final TextEditingController _filterController = TextEditingController();
+  final TextEditingController _followupController = TextEditingController();
+  final TextEditingController _titleEditController = TextEditingController();
+  final TextEditingController _tagsEditController = TextEditingController();
   final Set<String> _selectedTargets = <String>{};
+
   bool _showDetached = false;
   bool _broadcasting = false;
+  TurnGraphFilter _filter = TurnGraphFilter.all;
+  String _searchQuery = '';
+  String? _checkedOutBranchId;
+  String? _editingBranchId;
   String? _statusBanner;
 
   @override
@@ -87,6 +96,10 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
   @override
   void dispose() {
     _broadcastController.dispose();
+    _filterController.dispose();
+    _followupController.dispose();
+    _titleEditController.dispose();
+    _tagsEditController.dispose();
     super.dispose();
   }
 
@@ -116,13 +129,9 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
       });
     } catch (err) {
       if (!mounted) return;
-      setState(() {
-        _statusBanner = 'Broadcast failed: $err';
-      });
+      setState(() => _statusBanner = 'Broadcast failed: $err');
     } finally {
-      if (mounted) {
-        setState(() => _broadcasting = false);
-      }
+      if (mounted) setState(() => _broadcasting = false);
     }
   }
 
@@ -131,7 +140,6 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
     if (controller == null) return;
     final profiles = _availableProfiles();
     if (profiles.isEmpty) return;
-
     final targetId = profiles
         .map((p) => p.id)
         .firstWhere(
@@ -144,25 +152,35 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
         agentProfileId: targetId,
       );
       if (!mounted) return;
-      setState(() {
-        _statusBanner = 'Forked $targetId branch from $anchorEntryId.';
-      });
+      setState(() => _statusBanner = 'Forked $targetId branch.');
     } catch (err) {
       if (!mounted) return;
       setState(() => _statusBanner = 'Fork failed: $err');
     }
   }
 
-  Future<void> _landBranch(String branchId) async {
+  Future<void> _landBranch(
+    String branchId, {
+    bool switchAdopted = false,
+  }) async {
     final controller = widget.session;
     if (controller == null) return;
-    final res = await controller.landBranch(branchId: branchId);
+    final res = await controller.landBranch(
+      branchId: branchId,
+      switchAdopted: switchAdopted,
+    );
     if (!mounted) return;
     if (res != null) {
       setState(() {
-        _statusBanner = res.directInserted
-            ? 'Adopted branch directly onto main.'
-            : 'Landed branch summary onto main.';
+        if (res.replacedExisting) {
+          _statusBanner = switchAdopted
+              ? 'Switched adopted reply on main.'
+              : 'Updated landed summary on main.';
+        } else {
+          _statusBanner = res.directInserted
+              ? 'Adopted branch directly onto main.'
+              : 'Landed branch summary onto main.';
+        }
       });
     }
   }
@@ -173,7 +191,70 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
     final ok = await controller.pruneBranch(branchId: branchId);
     if (!mounted) return;
     if (ok) {
-      setState(() => _statusBanner = 'Pruned side branch $branchId.');
+      setState(() {
+        if (_checkedOutBranchId == branchId) _checkedOutBranchId = null;
+        _statusBanner = 'Pruned side branch $branchId.';
+      });
+    }
+  }
+
+  Future<void> _restoreBranch(String branchId) async {
+    final controller = widget.session;
+    if (controller == null) return;
+    final ok = await controller.restoreBranch(branchId: branchId);
+    if (!mounted) return;
+    if (ok) {
+      setState(() => _statusBanner = 'Restored side branch $branchId.');
+    }
+  }
+
+  Future<void> _togglePin(TurnGraphNode node) async {
+    final controller = widget.session;
+    final bid = node.branchId;
+    if (controller == null || bid == null) return;
+    await controller.updateBranch(branchId: bid, pinned: !node.pinned);
+  }
+
+  void _beginEditBranch(TurnGraphNode node) {
+    if (node.branchId == null) return;
+    setState(() {
+      _editingBranchId = node.branchId;
+      _titleEditController.text = node.label;
+      _tagsEditController.text = node.tags.join(', ');
+    });
+  }
+
+  Future<void> _saveBranchEdit() async {
+    final controller = widget.session;
+    final bid = _editingBranchId;
+    if (controller == null || bid == null) return;
+    final parsedTags = _tagsEditController.text
+        .split(',')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList(growable: false);
+    await controller.updateBranch(
+      branchId: bid,
+      title: _titleEditController.text.trim(),
+      tags: parsedTags,
+    );
+    if (!mounted) return;
+    setState(() {
+      _editingBranchId = null;
+      _statusBanner = 'Updated branch metadata.';
+    });
+  }
+
+  Future<void> _sendBranchFollowup() async {
+    final controller = widget.session;
+    final bid = _checkedOutBranchId;
+    final text = _followupController.text.trim();
+    if (controller == null || bid == null || text.isEmpty) return;
+    final ok = await controller.sendBranchPrompt(branchId: bid, prompt: text);
+    if (!mounted) return;
+    if (ok) {
+      _followupController.clear();
+      setState(() => _statusBanner = 'Sent follow-up inside branch $bid.');
     }
   }
 
@@ -185,7 +266,7 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
     if (res != null) {
       setState(() {
         _statusBanner =
-            'Reset main to $anchorEntryId (Epoch #${res.mainlineEpoch}, ${res.detachedEntryIds.length} detached).';
+            'Reset main to $anchorEntryId (Epoch #${res.mainlineEpoch}).';
       });
     }
   }
@@ -220,10 +301,31 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
         final layout = computeTurnGraphLayout(
           snap,
           showDetached: _showDetached,
+          filter: _filter,
+          query: _searchQuery,
         );
         final profiles = _availableProfiles();
         final railWidth =
             (_kLeftPad * 2 + layout.laneCount * _kLaneSpacing).clamp(42.0, 140.0);
+
+        final landedAnchors = <String>{
+          for (final b in snap.sideBranches)
+            if (b.status == SideBranchStatus.landed) b.anchorEntryId,
+        };
+        final checkedOutBranch = _checkedOutBranchId == null
+            ? null
+            : snap.sideBranches
+                  .where((b) => b.branchId == _checkedOutBranchId)
+                  .firstOrNull;
+        final checkedOutEntries = checkedOutBranch == null
+            ? const <TranscriptEntry>[]
+            : snap.entries
+                  .where(
+                    (e) =>
+                        e.branchId == checkedOutBranch.branchId &&
+                        (_showDetached || !e.detached),
+                  )
+                  .toList(growable: false);
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -303,9 +405,9 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
             // Multi-Model Parallel Broadcast launcher
             if (profiles.isNotEmpty)
               Padding(
-                padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+                padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
                 child: Container(
-                  padding: const EdgeInsets.all(10),
+                  padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
                     color: colors.bgElevated.withValues(alpha: 0.65),
                     borderRadius: BorderRadius.circular(10),
@@ -343,7 +445,7 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
                             ),
                         ],
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 6),
                       Row(
                         children: [
                           Expanded(
@@ -357,7 +459,7 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
                               decoration: InputDecoration(
                                 isDense: true,
                                 hintText:
-                                    'Broadcast prompt to ${_selectedTargets.length} model(s)…',
+                                    'Broadcast to ${_selectedTargets.length} model(s)…',
                                 border: OutlineInputBorder(
                                   borderRadius: BorderRadius.circular(8),
                                 ),
@@ -389,9 +491,122 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
                 ),
               ),
 
-            if (_statusBanner != null)
+            // M3 Search & Filter Bar
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    key: const ValueKey<String>('tg-filter-input'),
+                    controller: _filterController,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textPrimary,
+                      size: 11.5,
+                    ),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      prefixIcon: const Icon(Icons.search_rounded, size: 14),
+                      hintText: 'Filter by text, agent, or tag…',
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 6,
+                      ),
+                    ),
+                    onChanged: (v) => setState(() => _searchQuery = v),
+                  ),
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 4,
+                    runSpacing: 4,
+                    children: [
+                      for (final mode in TurnGraphFilter.values)
+                        ChoiceChip(
+                          label: Text(mode.name),
+                          selected: _filter == mode,
+                          visualDensity: VisualDensity.compact,
+                          labelStyle: PolyglotTypography.uiLabel(
+                            _filter == mode
+                                ? colors.textPrimary
+                                : colors.textMuted,
+                            size: 10.5,
+                          ),
+                          onSelected: (_) => setState(() => _filter = mode),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+
+            // M3 Inline Rename & Tag Editor
+            if (_editingBranchId != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                child: Container(
+                  key: const ValueKey<String>('tg-branch-editor'),
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: colors.bgElevated,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: colors.accentPrimary.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      TextField(
+                        key: const ValueKey<String>('tg-edit-title'),
+                        controller: _titleEditController,
+                        style: PolyglotTypography.uiLabel(
+                          colors.textPrimary,
+                          size: 11.5,
+                        ),
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          labelText: 'Branch title',
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      TextField(
+                        key: const ValueKey<String>('tg-edit-tags'),
+                        controller: _tagsEditController,
+                        style: PolyglotTypography.uiLabel(
+                          colors.textPrimary,
+                          size: 11.5,
+                        ),
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          labelText: 'Tags (comma-separated)',
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          TextButton(
+                            onPressed: () =>
+                                setState(() => _editingBranchId = null),
+                            child: const Text('Cancel'),
+                          ),
+                          FilledButton.tonal(
+                            onPressed: _saveBranchEdit,
+                            child: const Text('Save'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+            if (_statusBanner != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
                 child: Text(
                   _statusBanner!,
                   style: PolyglotTypography.uiLabel(
@@ -413,7 +628,7 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
                       child: Padding(
                         padding: const EdgeInsets.all(24),
                         child: Text(
-                          'No turns recorded yet. Broadcast or send a prompt to build the Turn Graph.',
+                          'No matching turns or side branches.',
                           textAlign: TextAlign.center,
                           style: PolyglotTypography.uiLabel(
                             colors.textMuted,
@@ -445,31 +660,93 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
                                   for (final node in layout.nodes)
                                     _TurnGraphRow(
                                       node: node,
-                                      onFork: node.lane == 0 &&
+                                      selected:
+                                          _checkedOutBranchId != null &&
+                                          _checkedOutBranchId == node.branchId,
+                                      hasAdoptedSibling:
+                                          node.kind ==
+                                              TurnGraphNodeKind.sideBranch &&
+                                          node.anchorEntryId != null &&
+                                          landedAnchors.contains(
+                                            node.anchorEntryId,
+                                          ) &&
+                                          node.branchStatus !=
+                                              SideBranchStatus.landed,
+                                      onTap:
+                                          node.kind ==
+                                                  TurnGraphNodeKind
+                                                      .sideBranch &&
+                                              node.branchId != null
+                                          ? () => setState(() {
+                                              _checkedOutBranchId =
+                                                  _checkedOutBranchId ==
+                                                      node.branchId
+                                                  ? null
+                                                  : node.branchId;
+                                            })
+                                          : null,
+                                      onFork:
+                                          node.lane == 0 &&
                                               node.entryId != null &&
                                               !node.detached
                                           ? () => _forkFromAnchor(node.entryId!)
                                           : null,
-                                      onReset: node.lane == 0 &&
+                                      onReset:
+                                          node.lane == 0 &&
                                               node.entryId != null &&
                                               !node.detached
                                           ? () => _resetMainline(node.entryId!)
                                           : null,
+                                      onPin:
+                                          node.kind ==
+                                                  TurnGraphNodeKind
+                                                      .sideBranch &&
+                                              node.branchId != null &&
+                                              !node.detached
+                                          ? () => _togglePin(node)
+                                          : null,
+                                      onEdit:
+                                          node.kind ==
+                                                  TurnGraphNodeKind
+                                                      .sideBranch &&
+                                              node.branchId != null &&
+                                              !node.detached
+                                          ? () => _beginEditBranch(node)
+                                          : null,
                                       onLand:
                                           node.kind ==
-                                                  TurnGraphNodeKind.sideBranch &&
+                                                  TurnGraphNodeKind
+                                                      .sideBranch &&
                                               node.branchId != null &&
                                               node.branchStatus ==
                                                   SideBranchStatus.active
-                                          ? () => _landBranch(node.branchId!)
+                                          ? () => _landBranch(
+                                              node.branchId!,
+                                              switchAdopted:
+                                                  node.anchorEntryId != null &&
+                                                  landedAnchors.contains(
+                                                    node.anchorEntryId,
+                                                  ),
+                                            )
                                           : null,
                                       onPrune:
                                           node.kind ==
-                                                  TurnGraphNodeKind.sideBranch &&
+                                                  TurnGraphNodeKind
+                                                      .sideBranch &&
                                               node.branchId != null &&
                                               node.branchStatus ==
                                                   SideBranchStatus.active
                                           ? () => _pruneBranch(node.branchId!)
+                                          : null,
+                                      onRestore:
+                                          node.kind ==
+                                                  TurnGraphNodeKind
+                                                      .sideBranch &&
+                                              node.branchId != null &&
+                                              node.branchStatus ==
+                                                  SideBranchStatus.detached
+                                          ? () =>
+                                                _restoreBranch(node.branchId!)
                                           : null,
                                     ),
                                 ],
@@ -480,6 +757,119 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
                       ),
                     ),
             ),
+
+            // M3 Checked-Out Side Branch Inspector & Multi-Turn Follow-up
+            if (checkedOutBranch != null)
+              Container(
+                key: const ValueKey<String>('tg-branch-checkout'),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: colors.bgElevated,
+                  border: Border(
+                    top: BorderSide(
+                      color: colors.accentPrimary.withValues(alpha: 0.45),
+                    ),
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Branch: ${checkedOutBranch.title ?? checkedOutBranch.agentProfileId} (${checkedOutEntries.length})',
+                            overflow: TextOverflow.ellipsis,
+                            style: PolyglotTypography.uiLabel(
+                              colors.textPrimary,
+                              size: 11.5,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Close branch inspector',
+                          icon: const Icon(Icons.close_rounded, size: 15),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () =>
+                              setState(() => _checkedOutBranchId = null),
+                        ),
+                      ],
+                    ),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 110),
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: checkedOutEntries.length,
+                        itemBuilder: (ctx, idx) {
+                          final e = checkedOutEntries[idx];
+                          final prefix = e is UserPromptEntry
+                              ? 'You: '
+                              : '${checkedOutBranch.agentProfileId}: ';
+                          final body = switch (e) {
+                            UserPromptEntry() => e.text,
+                            AssistantMessageEntry() => e.text,
+                            ThoughtEntry() => e.text,
+                            ToolCallEntry() => e.title,
+                            LocalShellEntry() => e.command,
+                            ProviderHandoffEntry() => e.toAgentName,
+                          };
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: Text(
+                              '$prefix$body',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: PolyglotTypography.uiLabel(
+                                colors.textSecondary,
+                                size: 11,
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    if (checkedOutBranch.status !=
+                        SideBranchStatus.detached) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              key: const ValueKey<String>('tg-followup-input'),
+                              controller: _followupController,
+                              style: PolyglotTypography.uiLabel(
+                                colors.textPrimary,
+                                size: 11.5,
+                              ),
+                              decoration: InputDecoration(
+                                isDense: true,
+                                hintText: 'Follow up inside this side branch…',
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 6,
+                                ),
+                              ),
+                              onSubmitted: (_) =>
+                                  unawaited(_sendBranchFollowup()),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          IconButton(
+                            tooltip: 'Send branch follow-up',
+                            icon: const Icon(Icons.send_rounded, size: 16),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: _sendBranchFollowup,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
           ],
         );
       },
@@ -539,16 +929,8 @@ final class _TurnGraphRailPainter extends CustomPainter {
           : _kLanePalette[node.lane % _kLanePalette.length];
       final radius = node.lane == 0 ? 5.0 : 4.5;
 
-      canvas.drawCircle(
-        center,
-        radius + 1.5,
-        Paint()..color = surfaceColor,
-      );
-      canvas.drawCircle(
-        center,
-        radius,
-        Paint()..color = color,
-      );
+      canvas.drawCircle(center, radius + 1.5, Paint()..color = surfaceColor);
+      canvas.drawCircle(center, radius, Paint()..color = color);
     }
   }
 
@@ -577,106 +959,208 @@ final class _TurnGraphRailPainter extends CustomPainter {
 final class _TurnGraphRow extends StatelessWidget {
   const _TurnGraphRow({
     required this.node,
+    this.selected = false,
+    this.hasAdoptedSibling = false,
+    this.onTap,
     this.onFork,
     this.onReset,
+    this.onPin,
+    this.onEdit,
     this.onLand,
     this.onPrune,
+    this.onRestore,
   });
 
   final TurnGraphNode node;
+  final bool selected;
+  final bool hasAdoptedSibling;
+  final VoidCallback? onTap;
   final VoidCallback? onFork;
   final VoidCallback? onReset;
+  final VoidCallback? onPin;
+  final VoidCallback? onEdit;
   final VoidCallback? onLand;
   final VoidCallback? onPrune;
+  final VoidCallback? onRestore;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    return Opacity(
-      opacity: node.detached ? 0.5 : 1.0,
-      child: Container(
-        height: _kRowHeight,
-        padding: const EdgeInsets.only(right: 10),
-        decoration: BoxDecoration(
-          border: Border(
-            bottom: BorderSide(
-              color: colors.borderSubtle.withValues(alpha: 0.2),
+    return InkWell(
+      onTap: onTap,
+      child: Opacity(
+        opacity: node.detached ? 0.5 : 1.0,
+        child: Container(
+          height: _kRowHeight,
+          padding: const EdgeInsets.only(right: 6),
+          decoration: BoxDecoration(
+            color: selected
+                ? colors.accentPrimary.withValues(alpha: 0.12)
+                : null,
+            border: Border(
+              bottom: BorderSide(
+                color: colors.borderSubtle.withValues(alpha: 0.2),
+              ),
             ),
           ),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          node.label,
-                          overflow: TextOverflow.ellipsis,
-                          style: PolyglotTypography.uiLabel(
-                            colors.textPrimary,
-                            size: 11.5,
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        if (node.pinned)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 4),
+                            child: Icon(
+                              Icons.push_pin_rounded,
+                              size: 11,
+                              color: colors.accentPrimary,
+                            ),
                           ),
-                        ),
-                      ),
-                      if (node.branchStatus != null) ...[
-                        const SizedBox(width: 6),
-                        Text(
-                          node.branchStatus!.name,
-                          style: PolyglotTypography.uiLabel(
-                            colors.textMuted,
-                            size: 10,
+                        Expanded(
+                          child: Text.rich(
+                            TextSpan(
+                              children: <InlineSpan>[
+                                TextSpan(
+                                  text: node.label,
+                                  style: PolyglotTypography.uiLabel(
+                                    colors.textPrimary,
+                                    size: 11.5,
+                                  ),
+                                ),
+                                if (node.branchStatus != null)
+                                  TextSpan(
+                                    text: '  ${node.branchStatus!.name}',
+                                    style: PolyglotTypography.uiLabel(
+                                      colors.textMuted,
+                                      size: 10,
+                                    ),
+                                  ),
+                                for (final tag in node.tags.take(2))
+                                  TextSpan(
+                                    text: '  #$tag',
+                                    style: PolyglotTypography.uiLabel(
+                                      colors.accentPrimary,
+                                      size: 10,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
                       ],
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    node.preview.isEmpty ? '…' : node.preview,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: PolyglotTypography.uiLabel(
-                      colors.textSecondary,
-                      size: 11,
                     ),
+                    const SizedBox(height: 2),
+                    Text(
+                      node.preview.isEmpty ? '…' : node.preview,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textSecondary,
+                        size: 11,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (onFork != null)
+                IconButton(
+                  tooltip: 'Fork side branch',
+                  icon: const Icon(Icons.call_split_rounded, size: 15),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 26,
+                    height: 26,
                   ),
-                ],
-              ),
-            ),
-            if (onFork != null)
-              IconButton(
-                tooltip: 'Fork side branch',
-                icon: const Icon(Icons.call_split_rounded, size: 15),
-                visualDensity: VisualDensity.compact,
-                onPressed: onFork,
-              ),
-            if (onReset != null)
-              IconButton(
-                tooltip: 'Reset mainline here',
-                icon: const Icon(Icons.history_rounded, size: 15),
-                visualDensity: VisualDensity.compact,
-                onPressed: onReset,
-              ),
-            if (onLand != null)
-              IconButton(
-                tooltip: 'Adopt / Land onto main',
-                icon: const Icon(Icons.call_merge_rounded, size: 15),
-                visualDensity: VisualDensity.compact,
-                onPressed: onLand,
-              ),
-            if (onPrune != null)
-              IconButton(
-                tooltip: 'Prune side branch',
-                icon: const Icon(Icons.delete_outline_rounded, size: 15),
-                visualDensity: VisualDensity.compact,
-                onPressed: onPrune,
-              ),
-          ],
+                  onPressed: onFork,
+                ),
+              if (onReset != null)
+                IconButton(
+                  tooltip: 'Reset mainline here',
+                  icon: const Icon(Icons.history_rounded, size: 15),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 26,
+                    height: 26,
+                  ),
+                  onPressed: onReset,
+                ),
+              if (onPin != null)
+                IconButton(
+                  tooltip: node.pinned ? 'Unpin branch' : 'Pin branch',
+                  icon: Icon(
+                    Icons.push_pin_outlined,
+                    size: 14,
+                    color: node.pinned ? colors.accentPrimary : null,
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 24,
+                    height: 24,
+                  ),
+                  onPressed: onPin,
+                ),
+              if (onEdit != null)
+                IconButton(
+                  tooltip: 'Rename & tag branch',
+                  icon: const Icon(Icons.label_outline_rounded, size: 14),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 24,
+                    height: 24,
+                  ),
+                  onPressed: onEdit,
+                ),
+              if (onLand != null)
+                IconButton(
+                  tooltip: hasAdoptedSibling
+                      ? 'Switch adopted reply'
+                      : 'Adopt / Land onto main',
+                  icon: const Icon(Icons.call_merge_rounded, size: 15),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 26,
+                    height: 26,
+                  ),
+                  onPressed: onLand,
+                ),
+              if (onPrune != null)
+                IconButton(
+                  tooltip: 'Prune side branch',
+                  icon: const Icon(Icons.delete_outline_rounded, size: 15),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 24,
+                    height: 24,
+                  ),
+                  onPressed: onPrune,
+                ),
+              if (onRestore != null)
+                IconButton(
+                  tooltip: 'Restore pruned branch',
+                  icon: const Icon(Icons.restore_rounded, size: 15),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 26,
+                    height: 26,
+                  ),
+                  onPressed: onRestore,
+                ),
+            ],
+          ),
         ),
       ),
     );

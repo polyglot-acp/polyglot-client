@@ -1,5 +1,8 @@
 import 'transcript_models.dart';
 
+/// Filter mode for Turn Graph curation views (ADR 0007 M3).
+enum TurnGraphFilter { all, active, landed, pinned }
+
 /// Kind of node rendered inside the Turn Graph Git-rail (ADR 0007).
 enum TurnGraphNodeKind {
   mainlineUser,
@@ -23,6 +26,9 @@ final class TurnGraphNode {
     this.entryId,
     this.anchorEntryId,
     this.summaryEntryId,
+    this.pinned = false,
+    this.tags = const <String>[],
+    this.turnCount = 0,
     this.detached = false,
   });
 
@@ -38,6 +44,9 @@ final class TurnGraphNode {
   final String? entryId;
   final String? anchorEntryId;
   final String? summaryEntryId;
+  final bool pinned;
+  final List<String> tags;
+  final int turnCount;
   final bool detached;
 }
 
@@ -89,6 +98,32 @@ String _summarizeEntry(TranscriptEntry entry) {
   return compact.length <= 96 ? compact : '${compact.substring(0, 96)}…';
 }
 
+bool _matchesBranchFilter(
+  SideBranch branch,
+  String preview,
+  TurnGraphFilter filter,
+  String queryLower,
+) {
+  switch (filter) {
+    case TurnGraphFilter.active:
+      if (branch.status != SideBranchStatus.active) return false;
+    case TurnGraphFilter.landed:
+      if (branch.status != SideBranchStatus.landed) return false;
+    case TurnGraphFilter.pinned:
+      if (!branch.pinned) return false;
+    case TurnGraphFilter.all:
+      break;
+  }
+  if (queryLower.isEmpty) return true;
+  final hay = <String>[
+    branch.title ?? '',
+    branch.agentProfileId,
+    ...branch.tags,
+    preview,
+  ].join(' ').toLowerCase();
+  return hay.contains(queryLower);
+}
+
 /// Computes the deterministic Turn Graph layout for [snapshot]:
 /// - Lane 0 is always the canonical linear `main` spine.
 /// - Attached side branches occupy Lanes `1..k` directly below their anchor.
@@ -97,7 +132,10 @@ String _summarizeEntry(TranscriptEntry entry) {
 TurnGraphLayout computeTurnGraphLayout(
   SessionSnapshot snapshot, {
   bool showDetached = false,
+  TurnGraphFilter filter = TurnGraphFilter.all,
+  String query = '',
 }) {
+  final queryLower = query.trim().toLowerCase();
   final nodes = <TurnGraphNode>[];
   final edges = <TurnGraphEdge>[];
 
@@ -110,22 +148,28 @@ TurnGraphLayout computeTurnGraphLayout(
       )
       .toList(growable: false);
 
-  final branchesByAnchor = <String, List<SideBranch>>{};
-  for (final branch in snapshot.sideBranches) {
-    if (!showDetached && branch.status == SideBranchStatus.detached) continue;
-    branchesByAnchor
-        .putIfAbsent(branch.anchorEntryId, () => <SideBranch>[])
-        .add(branch);
-  }
-
   final branchPreviewById = <String, String>{};
+  final branchTurnCountById = <String, int>{};
   for (final entry in snapshot.entries) {
     final bid = entry.branchId;
     if (bid == null) continue;
     if (!showDetached && entry.detached) continue;
-    if (entry is AssistantMessageEntry && entry.text.trim().isNotEmpty) {
-      branchPreviewById[bid] = _summarizeEntry(entry);
+    if (entry is AssistantMessageEntry) {
+      branchTurnCountById[bid] = (branchTurnCountById[bid] ?? 0) + 1;
+      if (entry.text.trim().isNotEmpty) {
+        branchPreviewById[bid] = _summarizeEntry(entry);
+      }
     }
+  }
+
+  final branchesByAnchor = <String, List<SideBranch>>{};
+  for (final branch in snapshot.sideBranches) {
+    if (!showDetached && branch.status == SideBranchStatus.detached) continue;
+    final preview = branchPreviewById[branch.branchId] ?? '';
+    if (!_matchesBranchFilter(branch, preview, filter, queryLower)) continue;
+    branchesByAnchor
+        .putIfAbsent(branch.anchorEntryId, () => <SideBranch>[])
+        .add(branch);
   }
 
   final branchNodeById = <String, TurnGraphNode>{};
@@ -133,6 +177,14 @@ TurnGraphLayout computeTurnGraphLayout(
   int? prevMainRow;
 
   for (final entry in mainlineEntries) {
+    final attached = branchesByAnchor[entry.id] ?? const <SideBranch>[];
+    final preview = _summarizeEntry(entry);
+    if (queryLower.isNotEmpty &&
+        attached.isEmpty &&
+        !preview.toLowerCase().contains(queryLower)) {
+      continue;
+    }
+
     final row = nodes.length;
     final isLanded =
         entry is AssistantMessageEntry && entry.summaryOfBranchId != null;
@@ -156,7 +208,7 @@ TurnGraphLayout computeTurnGraphLayout(
         lane: 0,
         kind: kind,
         label: label,
-        preview: _summarizeEntry(entry),
+        preview: preview,
         agentId: entry is AssistantMessageEntry ? entry.agentId : null,
         branchId: entry is AssistantMessageEntry
             ? entry.summaryOfBranchId
@@ -197,7 +249,6 @@ TurnGraphLayout computeTurnGraphLayout(
       }
     }
 
-    final attached = branchesByAnchor[entry.id] ?? const <SideBranch>[];
     for (var i = 0; i < attached.length; i++) {
       final branch = attached[i];
       final lane = i + 1;
@@ -221,6 +272,9 @@ TurnGraphLayout computeTurnGraphLayout(
         branchStatus: branch.status,
         anchorEntryId: branch.anchorEntryId,
         summaryEntryId: branch.summaryEntryId,
+        pinned: branch.pinned,
+        tags: branch.tags,
+        turnCount: branchTurnCountById[branch.branchId] ?? 0,
         detached: branch.status == SideBranchStatus.detached,
       );
       nodes.add(bNode);

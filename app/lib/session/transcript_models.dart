@@ -943,6 +943,8 @@ final class SideBranch {
     this.worktreePath,
     this.summaryEntryId,
     this.detachedAtEpoch,
+    this.pinned = false,
+    this.tags = const <String>[],
     required this.createdAt,
     this.updatedAt,
   });
@@ -957,6 +959,12 @@ final class SideBranch {
     worktreePath: json['worktreePath'] as String?,
     summaryEntryId: json['summaryEntryId'] as String?,
     detachedAtEpoch: (json['detachedAtEpoch'] as num?)?.toInt(),
+    pinned: json['pinned'] == true,
+    tags: json['tags'] is List
+        ? List<String>.unmodifiable(
+            (json['tags']! as List).whereType<String>(),
+          )
+        : const <String>[],
     createdAt:
         DateTime.tryParse((json['createdAt'] as String?) ?? '') ??
         DateTime.now().toUtc(),
@@ -974,6 +982,8 @@ final class SideBranch {
   final String? worktreePath;
   final String? summaryEntryId;
   final int? detachedAtEpoch;
+  final bool pinned;
+  final List<String> tags;
   final DateTime createdAt;
   final DateTime? updatedAt;
 
@@ -981,10 +991,14 @@ final class SideBranch {
     SideBranchStatus? status,
     int? mainlineEpoch,
     String? title,
+    bool clearTitle = false,
     String? worktreePath,
     String? summaryEntryId,
+    bool clearSummaryEntryId = false,
     int? detachedAtEpoch,
     bool clearDetachedAtEpoch = false,
+    bool? pinned,
+    List<String>? tags,
     DateTime? updatedAt,
   }) => SideBranch(
     branchId: branchId,
@@ -992,12 +1006,16 @@ final class SideBranch {
     agentProfileId: agentProfileId,
     status: status ?? this.status,
     mainlineEpoch: mainlineEpoch ?? this.mainlineEpoch,
-    title: title ?? this.title,
+    title: clearTitle ? null : (title ?? this.title),
     worktreePath: worktreePath ?? this.worktreePath,
-    summaryEntryId: summaryEntryId ?? this.summaryEntryId,
+    summaryEntryId: clearSummaryEntryId
+        ? null
+        : (summaryEntryId ?? this.summaryEntryId),
     detachedAtEpoch: clearDetachedAtEpoch
         ? null
         : (detachedAtEpoch ?? this.detachedAtEpoch),
+    pinned: pinned ?? this.pinned,
+    tags: tags != null ? List<String>.unmodifiable(tags) : this.tags,
     createdAt: createdAt,
     updatedAt: updatedAt ?? this.updatedAt,
   );
@@ -1012,6 +1030,8 @@ final class SideBranch {
     'worktreePath': ?worktreePath,
     'summaryEntryId': ?summaryEntryId,
     'detachedAtEpoch': ?detachedAtEpoch,
+    if (pinned) 'pinned': true,
+    if (tags.isNotEmpty) 'tags': tags,
     'createdAt': createdAt.toUtc().toIso8601String(),
     if (updatedAt != null) 'updatedAt': updatedAt!.toUtc().toIso8601String(),
   };
@@ -1183,25 +1203,30 @@ final class BranchLandOutcome {
     required this.summaryEntryId,
     required this.directInserted,
     required this.disposedUpstream,
+    this.replacedExisting = false,
   });
 
   final String branchId;
   final String summaryEntryId;
   final bool directInserted;
   final bool disposedUpstream;
+  final bool replacedExisting;
 }
 
-/// Pull-on-demand mainline delta & sibling summary index (`session.branch.peek`).
+/// Pull-on-demand mainline delta, sibling summary index, and optional sibling
+/// peer-awareness transcript entries (`session.branch.peek`).
 final class BranchPeekResult {
   const BranchPeekResult({
     required this.mainlineEpoch,
     required this.mainlineDelta,
     required this.siblingSummaries,
+    this.peerEntries = const <TranscriptEntry>[],
   });
 
   final int mainlineEpoch;
   final List<TranscriptEntry> mainlineDelta;
   final List<SideBranchSummaryIndex> siblingSummaries;
+  final List<TranscriptEntry> peerEntries;
 }
 
 /// Per-provider native ACP session affinity remembered within one Polyglot

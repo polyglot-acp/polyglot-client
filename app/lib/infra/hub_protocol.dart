@@ -49,6 +49,9 @@ abstract final class HubMessageType {
   static const String sessionBranchPrune = 'session.branch.prune';
   static const String sessionBranchPeek = 'session.branch.peek';
   static const String sessionBranchPeekResult = 'session.branch.peek.result';
+  static const String sessionBranchSend = 'session.branch.send';
+  static const String sessionBranchUpdate = 'session.branch.update';
+  static const String sessionBranchRestore = 'session.branch.restore';
   static const String sessionShell = 'session.shell';
   static const String shellHighlight = 'shell.highlight';
   static const String shellComplete = 'shell.complete';

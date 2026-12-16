@@ -2639,6 +2639,8 @@ final class SessionController extends ChangeNotifier {
     String? summaryText,
     int? directInsertMaxChars,
     bool disposeUpstream = true,
+    bool switchAdopted = false,
+    String? replaceSummaryEntryId,
   }) async {
     if (_disposed || _remoteDelegate != null) return null;
     ensureEntriesLoaded();
@@ -2650,12 +2652,15 @@ final class SessionController extends ChangeNotifier {
         summaryText: summaryText,
         directInsertMaxChars: directInsertMaxChars,
         disposeUpstream: disposeUpstream,
+        switchAdopted: switchAdopted,
+        replaceSummaryEntryId: replaceSummaryEntryId,
       );
       return BranchLandOutcome(
         branchId: (res['branchId'] as String?) ?? branchId,
         summaryEntryId: (res['summaryEntryId'] as String?) ?? '',
         directInserted: res['directInserted'] == true,
         disposedUpstream: res['disposedUpstream'] == true,
+        replacedExisting: res['replacedExisting'] == true,
       );
     }
 
@@ -2696,17 +2701,69 @@ final class SessionController extends ChangeNotifier {
       }
     }
 
+    String? siblingReplaceId;
+    if (switchAdopted) {
+      for (final b in _state.sideBranches) {
+        if (b.branchId != branchId &&
+            b.anchorEntryId == branch.anchorEntryId &&
+            b.status == SideBranchStatus.landed &&
+            b.summaryEntryId != null) {
+          siblingReplaceId = b.summaryEntryId;
+          break;
+        }
+      }
+    }
+    final targetReplaceId =
+        replaceSummaryEntryId ?? branch.summaryEntryId ?? siblingReplaceId;
+    final existingIdx = targetReplaceId != null
+        ? _state.entries.indexWhere(
+            (e) => e.id == targetReplaceId && !e.detached,
+          )
+        : -1;
+
     final now = _clock();
-    final summaryEntry = AssistantMessageEntry(
-      id: _nextEntryId(),
-      timestamp: now,
-      text: landedText,
-      isStreaming: false,
-      agentId: branch.agentProfileId,
-      summaryOfBranchId: branchId,
-    );
+    final updatedEntries = List<TranscriptEntry>.of(_state.entries);
+    late final AssistantMessageEntry summaryEntry;
+    late final bool replacedExisting;
+    if (existingIdx >= 0) {
+      summaryEntry = AssistantMessageEntry(
+        id: updatedEntries[existingIdx].id,
+        timestamp: now,
+        text: landedText,
+        isStreaming: false,
+        agentId: branch.agentProfileId,
+        summaryOfBranchId: branchId,
+      );
+      updatedEntries[existingIdx] = summaryEntry;
+      replacedExisting = true;
+    } else {
+      summaryEntry = AssistantMessageEntry(
+        id: _nextEntryId(),
+        timestamp: now,
+        text: landedText,
+        isStreaming: false,
+        agentId: branch.agentProfileId,
+        summaryOfBranchId: branchId,
+      );
+      updatedEntries.add(summaryEntry);
+      replacedExisting = false;
+    }
 
     final updatedBranches = List<SideBranch>.of(_state.sideBranches);
+    if (switchAdopted) {
+      for (var i = 0; i < updatedBranches.length; i++) {
+        final sibling = updatedBranches[i];
+        if (sibling.branchId != branchId &&
+            sibling.anchorEntryId == branch.anchorEntryId &&
+            sibling.status == SideBranchStatus.landed) {
+          updatedBranches[i] = sibling.copyWith(
+            status: SideBranchStatus.active,
+            clearSummaryEntryId: true,
+            updatedAt: now,
+          );
+        }
+      }
+    }
     updatedBranches[idx] = branch.copyWith(
       status: SideBranchStatus.landed,
       summaryEntryId: summaryEntry.id,
@@ -2715,10 +2772,7 @@ final class SessionController extends ChangeNotifier {
 
     _updateState(
       _state.copyWith(
-        entries: List<TranscriptEntry>.unmodifiable([
-          ..._state.entries,
-          summaryEntry,
-        ]),
+        entries: List<TranscriptEntry>.unmodifiable(updatedEntries),
         sideBranches: List<SideBranch>.unmodifiable(updatedBranches),
         updatedAt: now,
       ),
@@ -2737,6 +2791,7 @@ final class SessionController extends ChangeNotifier {
       summaryEntryId: summaryEntry.id,
       directInserted: directInserted,
       disposedUpstream: disposeUpstream,
+      replacedExisting: replacedExisting,
     );
   }
 
@@ -2794,11 +2849,13 @@ final class SessionController extends ChangeNotifier {
     return true;
   }
 
-  /// Pull-on-demand mainline delta & sibling summary index query (`session.branch.peek`).
+  /// Pull-on-demand mainline delta, sibling summary index, and optional sibling
+  /// peer-awareness transcript read (`session.branch.peek`, ADR 0007 M2/M3).
   Future<BranchPeekResult> peekBranch({
     String? branchId,
     String? sinceEntryId,
     bool includeSiblingSummaries = true,
+    String? readBranchId,
   }) async {
     ensureEntriesLoaded();
     if (isRustEngineBacked && _rustSessionRegistered) {
@@ -2807,9 +2864,11 @@ final class SessionController extends ChangeNotifier {
         branchId: branchId,
         sinceEntryId: sinceEntryId,
         includeSiblingSummaries: includeSiblingSummaries,
+        readBranchId: readBranchId,
       );
       final rawDelta = res['mainlineDelta'];
       final rawSiblings = res['siblingSummaries'];
+      final rawPeers = res['peerEntries'];
       return BranchPeekResult(
         mainlineEpoch:
             (res['mainlineEpoch'] as num?)?.toInt() ?? _state.mainlineEpoch,
@@ -2829,6 +2888,16 @@ final class SessionController extends ChangeNotifier {
                   .map(SideBranchSummaryIndex.fromJson)
                   .toList(growable: false)
             : const <SideBranchSummaryIndex>[],
+        peerEntries: rawPeers is List
+            ? rawPeers
+                  .whereType<Map<Object?, Object?>>()
+                  .map(
+                    (m) => HubSessionMapper.entryFromJson(
+                      m.map((k, v) => MapEntry(k.toString(), v)),
+                    ),
+                  )
+                  .toList(growable: false)
+            : const <TranscriptEntry>[],
       );
     }
 
@@ -2880,11 +2949,174 @@ final class SessionController extends ChangeNotifier {
       }
     }
 
+    final peerEntries =
+        (readBranchId != null && readBranchId.trim().isNotEmpty)
+        ? _state.entries
+              .where((e) => !e.detached && e.branchId == readBranchId)
+              .toList(growable: false)
+        : const <TranscriptEntry>[];
+
     return BranchPeekResult(
       mainlineEpoch: _state.mainlineEpoch,
       mainlineDelta: List<TranscriptEntry>.unmodifiable(delta),
       siblingSummaries: List<SideBranchSummaryIndex>.unmodifiable(siblings),
+      peerEntries: List<TranscriptEntry>.unmodifiable(peerEntries),
     );
+  }
+
+  /// Sends an interactive multi-turn follow-up prompt inside an existing side
+  /// branch (`session.branch.send`, ADR 0007 M3).
+  Future<bool> sendBranchPrompt({
+    required String branchId,
+    required String prompt,
+    bool bypassPermissions = false,
+  }) async {
+    if (_disposed || _remoteDelegate != null) return false;
+    final trimmed = prompt.trim();
+    if (trimmed.isEmpty) return false;
+    ensureEntriesLoaded();
+
+    if (isRustEngineBacked) {
+      await ensureRustEngineHydrated();
+      final runtime = await _collectRustRuntimeOverrides();
+      if (_disposed) return false;
+      await _acpdEngine!.sendBranchPrompt(
+        sessionId: _state.id,
+        branchId: branchId,
+        prompt: trimmed,
+        bypassPermissions: bypassPermissions,
+        mcpServers: runtime.mcpServers,
+        systemPrompt: runtime.systemPrompt,
+        envOverrides: runtime.envOverrides,
+      );
+      return true;
+    }
+
+    final idx = _state.sideBranches.indexWhere(
+      (b) => b.branchId == branchId && b.status != SideBranchStatus.detached,
+    );
+    if (idx < 0) return false;
+
+    final now = _clock();
+    final followupEntry = UserPromptEntry(
+      id: _nextEntryId(),
+      timestamp: now,
+      text: trimmed,
+      branchId: branchId,
+    );
+    final updatedBranches = List<SideBranch>.of(_state.sideBranches);
+    if (updatedBranches[idx].status == SideBranchStatus.landed) {
+      updatedBranches[idx] = updatedBranches[idx].copyWith(
+        status: SideBranchStatus.active,
+        updatedAt: now,
+      );
+    }
+
+    _updateState(
+      _state.copyWith(
+        entries: List<TranscriptEntry>.unmodifiable([
+          ..._state.entries,
+          followupEntry,
+        ]),
+        sideBranches: List<SideBranch>.unmodifiable(updatedBranches),
+        updatedAt: now,
+      ),
+    );
+    return true;
+  }
+
+  /// Updates Turn Graph curation metadata (title, pinned, tags) on a side branch
+  /// (`session.branch.update`, ADR 0007 M3).
+  Future<bool> updateBranch({
+    required String branchId,
+    String? title,
+    bool? pinned,
+    List<String>? tags,
+  }) async {
+    if (_disposed || _remoteDelegate != null) return false;
+    ensureEntriesLoaded();
+
+    if (isRustEngineBacked && _rustSessionRegistered) {
+      await _acpdEngine!.updateBranch(
+        sessionId: _state.id,
+        branchId: branchId,
+        title: title,
+        pinned: pinned,
+        tags: tags,
+      );
+      return true;
+    }
+
+    final idx = _state.sideBranches.indexWhere((b) => b.branchId == branchId);
+    if (idx < 0) return false;
+    final current = _state.sideBranches[idx];
+    final cleanTags = tags
+        ?.map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+    final trimmedTitle = title?.trim();
+    final updatedBranches = List<SideBranch>.of(_state.sideBranches);
+    updatedBranches[idx] = current.copyWith(
+      title: trimmedTitle != null && trimmedTitle.isNotEmpty
+          ? trimmedTitle
+          : null,
+      clearTitle: trimmedTitle != null && trimmedTitle.isEmpty,
+      pinned: pinned,
+      tags: cleanTags,
+      updatedAt: _clock(),
+    );
+
+    _updateState(
+      _state.copyWith(
+        sideBranches: List<SideBranch>.unmodifiable(updatedBranches),
+        updatedAt: _clock(),
+      ),
+    );
+    return true;
+  }
+
+  /// Restores a previously pruned (`detached`) side branch and its entries
+  /// (`session.branch.restore`, Undo prune, ADR 0007 M3).
+  Future<bool> restoreBranch({required String branchId}) async {
+    if (_disposed || _remoteDelegate != null) return false;
+    ensureEntriesLoaded();
+
+    if (isRustEngineBacked && _rustSessionRegistered) {
+      await _acpdEngine!.restoreBranch(
+        sessionId: _state.id,
+        branchId: branchId,
+      );
+      return true;
+    }
+
+    final idx = _state.sideBranches.indexWhere(
+      (b) => b.branchId == branchId && b.status == SideBranchStatus.detached,
+    );
+    if (idx < 0) return false;
+    final now = _clock();
+    final updatedBranches = List<SideBranch>.of(_state.sideBranches);
+    updatedBranches[idx] = updatedBranches[idx].copyWith(
+      status: SideBranchStatus.active,
+      clearDetachedAtEpoch: true,
+      updatedAt: now,
+    );
+    final updatedEntries = _state.entries
+        .map(
+          (e) => (e.branchId == branchId && e.detached)
+              ? e.withDetached(false)
+              : e,
+        )
+        .toList(growable: false);
+
+    _updateState(
+      _state.copyWith(
+        entries: List<TranscriptEntry>.unmodifiable(updatedEntries),
+        sideBranches: List<SideBranch>.unmodifiable(updatedBranches),
+        updatedAt: now,
+      ),
+    );
+    return true;
   }
 
   /// Cancels the currently running turn via `prompt.cancel`.

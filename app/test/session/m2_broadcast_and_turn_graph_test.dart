@@ -248,14 +248,14 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Epoch #0'), findsOneWidget);
-        expect(find.text('agy branch'), findsOneWidget);
+        expect(find.textContaining('agy branch'), findsOneWidget);
         expect(find.byType(CustomPaint), findsWidgets);
 
         // Adopt the active branch directly onto main.
         await tester.tap(find.byTooltip('Adopt / Land onto main'));
         await tester.pumpAndSettle();
         expect(ctrl.state.sideBranches.single.status, SideBranchStatus.landed);
-        expect(find.text('Landed · agy'), findsOneWidget);
+        expect(find.textContaining('Landed · agy'), findsOneWidget);
 
         // Reset mainline back to u1, then Undo.
         await tester.tap(find.byTooltip('Reset mainline here').first);
