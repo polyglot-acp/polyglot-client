@@ -2647,7 +2647,7 @@ final class _SidebarSessionRowState extends State<_SidebarSessionRow> {
   }
 
   String _fallbackTitle(SessionSnapshot state, AppLocalizations l10n) {
-    for (final entry in state.entries) {
+    for (final entry in state.activeMainlineEntries) {
       if (entry is UserPromptEntry) {
         return entry.text.replaceAll('\n', ' ');
       }

@@ -3933,7 +3933,7 @@ QuickPromptTurnView extractQuickPromptTurnView(SessionSnapshot state) {
     return '${picked.substring(0, maxChars - 1)}…';
   }
 
-  final entries = state.entries;
+  final entries = state.activeMainlineEntries;
   var lastUserIdx = -1;
   for (var i = entries.length - 1; i >= 0; i--) {
     if (entries[i] is UserPromptEntry) {

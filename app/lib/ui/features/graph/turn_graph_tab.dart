@@ -52,11 +52,13 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
 
   bool _showDetached = false;
   bool _broadcasting = false;
+  bool _autoLand = false;
   TurnGraphFilter _filter = TurnGraphFilter.all;
   String _searchQuery = '';
   String? _checkedOutBranchId;
   String? _editingBranchId;
   String? _statusBanner;
+  final Set<String> _expandedInspectorThoughtIds = <String>{};
 
   @override
   void initState() {
@@ -120,6 +122,7 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
       final created = await controller.broadcastPrompt(
         prompt: prompt,
         targets: targets,
+        autoLand: _autoLand,
       );
       if (!mounted) return;
       _broadcastController.clear();
@@ -443,6 +446,21 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
                                 });
                               },
                             ),
+                          FilterChip(
+                            label: const Text('Auto-land'),
+                            tooltip:
+                                'Automatically land broadcast replies onto main (Group Chat mode)',
+                            selected: _autoLand,
+                            visualDensity: VisualDensity.compact,
+                            labelStyle: PolyglotTypography.uiLabel(
+                              _autoLand
+                                  ? colors.accentPrimary
+                                  : colors.textMuted,
+                              size: 11,
+                            ),
+                            onSelected: (val) =>
+                                setState(() => _autoLand = val),
+                          ),
                         ],
                       ),
                       const SizedBox(height: 6),
@@ -797,31 +815,109 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
                       ],
                     ),
                     ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 110),
+                      constraints: const BoxConstraints(maxHeight: 140),
                       child: ListView.builder(
                         shrinkWrap: true,
                         itemCount: checkedOutEntries.length,
                         itemBuilder: (ctx, idx) {
                           final e = checkedOutEntries[idx];
+                          final agentLabel =
+                              widget.agentRegistry?.profiles
+                                  .where(
+                                    (p) =>
+                                        p.id == checkedOutBranch.agentProfileId,
+                                  )
+                                  .firstOrNull
+                                  ?.name ??
+                              checkedOutBranch.agentProfileId;
+                          if (e is ThoughtEntry) {
+                            final expanded = _expandedInspectorThoughtIds
+                                .contains(e.id);
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 2),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  InkWell(
+                                    key: ValueKey<String>(
+                                      'tg-inspector-thought-${e.id}',
+                                    ),
+                                    borderRadius: BorderRadius.circular(5),
+                                    onTap: () {
+                                      setState(() {
+                                        if (expanded) {
+                                          _expandedInspectorThoughtIds.remove(
+                                            e.id,
+                                          );
+                                        } else {
+                                          _expandedInspectorThoughtIds.add(
+                                            e.id,
+                                          );
+                                        }
+                                      });
+                                    },
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          expanded
+                                              ? Icons.expand_more_rounded
+                                              : Icons.chevron_right_rounded,
+                                          size: 13,
+                                          color: colors.textMuted,
+                                        ),
+                                        const SizedBox(width: 2),
+                                        Text(
+                                          e.isCompleted
+                                              ? 'Thought'
+                                              : 'Thinking…',
+                                          style: PolyglotTypography.uiLabel(
+                                            colors.textMuted,
+                                            size: 10.5,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (expanded)
+                                    Padding(
+                                      padding: const EdgeInsets.only(
+                                        left: 14,
+                                        top: 2,
+                                      ),
+                                      child: Text(
+                                        e.text,
+                                        style: PolyglotTypography.uiLabel(
+                                          colors.textMuted,
+                                          size: 10.5,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            );
+                          }
                           final prefix = e is UserPromptEntry
                               ? 'You: '
-                              : '${checkedOutBranch.agentProfileId}: ';
+                              : '$agentLabel: ';
                           final body = switch (e) {
                             UserPromptEntry() => e.text,
                             AssistantMessageEntry() => e.text,
-                            ThoughtEntry() => e.text,
                             ToolCallEntry() => e.title,
                             LocalShellEntry() => e.command,
                             ProviderHandoffEntry() => e.toAgentName,
+                            ThoughtEntry() => '',
                           };
                           return Padding(
                             padding: const EdgeInsets.symmetric(vertical: 2),
                             child: Text(
                               '$prefix$body',
-                              maxLines: 2,
+                              maxLines: 3,
                               overflow: TextOverflow.ellipsis,
                               style: PolyglotTypography.uiLabel(
-                                colors.textSecondary,
+                                e is UserPromptEntry
+                                    ? colors.textPrimary
+                                    : colors.textSecondary,
                                 size: 11,
                               ),
                             ),

@@ -71,6 +71,7 @@ final class ComposerBar extends StatefulWidget {
     required this.recentWorkspaces,
     required this.onSubmit,
     required this.onStop,
+    this.onBroadcast,
     this.agentRegistry,
     this.onSelectWorkspace,
     this.modelLabel,
@@ -196,6 +197,16 @@ final class ComposerBar extends StatefulWidget {
   final void Function(String text, List<ComposerAttachment> attachments)
   onSubmit;
   final VoidCallback onStop;
+
+  /// Optional multi-agent parallel broadcast callback (ADR 0007).
+  /// When provided alongside 2+ local profiles in [agentRegistry], exposes a
+  /// multi-agent broadcast toggle right inside the main Composer toolbar.
+  final void Function(
+    String text,
+    List<String> targetAgentIds, {
+    required bool autoLand,
+  })?
+  onBroadcast;
   final String? modelLabel;
   final ConfigOption? modelConfigOption;
   final SessionModels? legacyModels;
@@ -345,6 +356,9 @@ final class _ComposerBarState extends State<ComposerBar> {
   Size? _lastOverlayScreenSize;
   bool _overlayRepositionScheduled = false;
   bool _pendingPostFramePopoverUpdate = false;
+  bool _broadcastMode = false;
+  bool _broadcastAutoLand = true;
+  final Set<String> _broadcastTargetIds = <String>{};
 
   bool get _hasSlashPopover => !_slashCatalog.isEmpty;
   bool get _hasMentionPopover => _activeMentionQuery != null;
@@ -1861,6 +1875,22 @@ final class _ComposerBarState extends State<ComposerBar> {
   void _submitIfReady() {
     if (_shellMode != null) {
       _submitShellCommand();
+      return;
+    }
+    if (_broadcastMode &&
+        widget.onBroadcast != null &&
+        _broadcastTargetIds.isNotEmpty) {
+      final consumed = _consumeCurrentDraft(allowBarePlanToggle: false);
+      if (consumed == null) return;
+      final promptText = consumed.rawText.trim().isNotEmpty
+          ? consumed.rawText.trim()
+          : consumed.wireText.trim();
+      if (promptText.isEmpty) return;
+      widget.onBroadcast!(
+        promptText,
+        _broadcastTargetIds.toList(growable: false),
+        autoLand: _broadcastAutoLand,
+      );
       return;
     }
     if (widget.isBusy) {
@@ -3759,6 +3789,10 @@ final class _ComposerBarState extends State<ComposerBar> {
             onPauseQueue: () => widget.onPauseQueue?.call(),
             onResumeQueue: () => widget.onResumeQueue?.call(),
           ),
+        if (!widget.heroMode &&
+            _broadcastMode &&
+            widget.onBroadcast != null)
+          _buildBroadcastStrip(colors),
         OverlayPortal(
           controller: _popoverPortalController,
           overlayChildBuilder: _buildPopoverOverlay,
@@ -3997,6 +4031,153 @@ final class _ComposerBarState extends State<ComposerBar> {
               ? colors.accentPrimary
               : (isLongDraft ? colors.textPrimary : colors.textSecondary),
         ),
+      ),
+    );
+  }
+
+  void _toggleBroadcastMode() {
+    final profiles = widget.agentRegistry?.profiles ?? const <AgentProfile>[];
+    setState(() {
+      _broadcastMode = !_broadcastMode;
+      if (_broadcastMode && _broadcastTargetIds.isEmpty) {
+        if (profiles.any((p) => p.id == widget.agentId)) {
+          _broadcastTargetIds.add(widget.agentId);
+        }
+        for (final p in profiles) {
+          if (_broadcastTargetIds.length >= 3) break;
+          _broadcastTargetIds.add(p.id);
+        }
+      }
+    });
+    widget.focusNode.requestFocus();
+  }
+
+  Widget _buildBroadcastToggleButton(PolyglotColors colors) {
+    final activeCount = _broadcastTargetIds.length;
+    return Semantics(
+      button: true,
+      label: 'Multi-agent broadcast',
+      child: _GhostInlineTrigger(
+        key: const ValueKey<String>('composer-broadcast-toggle'),
+        onTap: _toggleBroadcastMode,
+        tooltip: _broadcastMode
+            ? 'Broadcasting to $activeCount agents (click to return to single-agent chat)'
+            : 'Multi-agent broadcast (send to multiple agents in parallel)',
+        restingBackground: _broadcastMode ? colors.bgAccentSubtle : null,
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.podcasts_rounded,
+              size: 13.5,
+              color: _broadcastMode
+                  ? colors.accentPrimary
+                  : colors.textSecondary,
+            ),
+            if (_broadcastMode && activeCount > 0) ...[
+              const SizedBox(width: 4),
+              Text(
+                '$activeCount',
+                style: PolyglotTypography.uiLabel(
+                  colors.accentPrimary,
+                  size: 11,
+                  weight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBroadcastStrip(PolyglotColors colors) {
+    final profiles = widget.agentRegistry?.profiles ?? const <AgentProfile>[];
+    return Container(
+      key: const ValueKey<String>('composer-broadcast-strip'),
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: colors.bgElevated.withValues(alpha: 0.85),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: colors.accentPrimary.withValues(alpha: 0.35),
+        ),
+      ),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.podcasts_rounded,
+                size: 13,
+                color: colors.accentPrimary,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                'Broadcast',
+                style: PolyglotTypography.uiLabel(
+                  colors.textPrimary,
+                  size: 11,
+                  weight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          for (final p in profiles)
+            FilterChip(
+              key: ValueKey<String>('composer-broadcast-agent-${p.id}'),
+              label: Text(p.name),
+              selected: _broadcastTargetIds.contains(p.id),
+              visualDensity: VisualDensity.compact,
+              labelStyle: PolyglotTypography.uiLabel(
+                _broadcastTargetIds.contains(p.id)
+                    ? colors.textPrimary
+                    : colors.textSecondary,
+                size: 11,
+              ),
+              onSelected: (selected) {
+                setState(() {
+                  if (selected) {
+                    _broadcastTargetIds.add(p.id);
+                  } else if (_broadcastTargetIds.length > 1) {
+                    _broadcastTargetIds.remove(p.id);
+                  }
+                });
+              },
+            ),
+          FilterChip(
+            key: const ValueKey<String>('composer-broadcast-autoland'),
+            label: Text(_broadcastAutoLand ? 'Group (auto-land)' : 'Side branches'),
+            tooltip: _broadcastAutoLand
+                ? 'Replies automatically land onto main (Group Chat mode)'
+                : 'Replies stay in isolated side-branch cards until you click Adopt',
+            selected: _broadcastAutoLand,
+            visualDensity: VisualDensity.compact,
+            labelStyle: PolyglotTypography.uiLabel(
+              _broadcastAutoLand ? colors.accentPrimary : colors.textMuted,
+              size: 11,
+            ),
+            onSelected: (val) => setState(() => _broadcastAutoLand = val),
+          ),
+          InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: _toggleBroadcastMode,
+            child: Padding(
+              padding: const EdgeInsets.all(2),
+              child: Icon(
+                Icons.close_rounded,
+                size: 14,
+                color: colors.textMuted,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -4496,6 +4677,12 @@ final class _ComposerBarState extends State<ComposerBar> {
         ],
         SizedBox(width: gap),
         _buildFocusModeButton(colors),
+        if (!widget.heroMode &&
+            widget.onBroadcast != null &&
+            (widget.agentRegistry?.profiles.length ?? 0) >= 2) ...[
+          SizedBox(width: gap),
+          _buildBroadcastToggleButton(colors),
+        ],
         if (includeWorkspace) ...[
           SizedBox(width: gap),
           if (showWorkspaceLabel)
