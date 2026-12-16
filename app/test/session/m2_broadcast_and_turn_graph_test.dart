@@ -249,7 +249,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.textContaining('EPOCH 0'), findsOneWidget);
-        expect(find.textContaining('agy branch'), findsOneWidget);
+        expect(find.textContaining('Antigravity · Side branch'), findsOneWidget);
         expect(find.byType(CustomPaint), findsWidgets);
 
         // Select side-branch row to reveal its actions, then Adopt onto main.

@@ -224,6 +224,8 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
       'codex' => 'Codex',
       'grok' => 'Grok',
       'agy' => 'Antigravity',
+      'claude' => 'Claude',
+      'gemini' => 'Gemini',
       _ => agentId,
     };
   }
@@ -1024,6 +1026,7 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
                                             'tg-row-${node.id}',
                                           ),
                                           node: node,
+                                          branchTitle: branch?.title?.trim(),
                                           railWidth: railWidth,
                                           agentNameResolver: _agentDisplayName,
                                           selected: isCheckedOut,
@@ -2192,6 +2195,7 @@ final class _TurnGraphRow extends StatefulWidget {
   const _TurnGraphRow({
     super.key,
     required this.node,
+    this.branchTitle,
     required this.railWidth,
     required this.agentNameResolver,
     this.selected = false,
@@ -2213,6 +2217,7 @@ final class _TurnGraphRow extends StatefulWidget {
   });
 
   final TurnGraphNode node;
+  final String? branchTitle;
   final double railWidth;
   final String Function(String agentId) agentNameResolver;
   final bool selected;
@@ -2242,9 +2247,26 @@ final class _TurnGraphRowState extends State<_TurnGraphRow> {
   static String _cleanPreview(String raw) {
     final stripped = raw
         .replaceAll(RegExp(r'^[#>\-*+]+\s*'), '')
-        .replaceAll(RegExp(r'[*_`]+'), '')
+        .replaceAll(RegExp(r'[*`]+'), '')
+        .replaceAll(RegExp(r'(^|\s)_+|_+(\s|$)'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
     return stripped.isEmpty ? '…' : stripped;
+  }
+
+  String _localizedPreview(AppLocalizations l10n) {
+    final node = widget.node;
+    if (node.kind == TurnGraphNodeKind.sideBranch) {
+      if (node.preview == 'Streaming…' && node.isStreaming) {
+        return l10n.branchStripStreaming;
+      }
+      if (node.turnCount == 0) {
+        if (node.preview == 'Active') return l10n.turnGraphFilterActive;
+        if (node.preview == 'landed') return l10n.branchStripAdopted;
+        if (node.preview == 'detached') return l10n.branchStripPruned;
+      }
+    }
+    return _cleanPreview(node.preview);
   }
 
   String _localizedLabel(AppLocalizations l10n) {
@@ -2261,7 +2283,20 @@ final class _TurnGraphRowState extends State<_TurnGraphRow> {
         node.agentId != null
             ? widget.agentNameResolver(node.agentId!)
             : node.label,
-      TurnGraphNodeKind.sideBranch => node.label,
+      TurnGraphNodeKind.sideBranch => () {
+        final explicitTitle = widget.branchTitle;
+        if (explicitTitle != null && explicitTitle.isNotEmpty) {
+          return explicitTitle;
+        }
+        final agentId = node.agentId;
+        if (agentId != null &&
+            agentId.isNotEmpty &&
+            node.label == '$agentId branch') {
+          return '${widget.agentNameResolver(agentId)} · '
+              '${l10n.branchStripSideBranch}';
+        }
+        return node.label;
+      }(),
     };
   }
 
@@ -2504,91 +2539,103 @@ final class _TurnGraphRowState extends State<_TurnGraphRow> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            children: [
-                              if (node.pinned) ...[
-                                Icon(
-                                  Icons.push_pin_rounded,
-                                  size: 11,
-                                  color: colors.accentPrimary,
-                                ),
-                                const SizedBox(width: 4),
-                              ],
-                              if (node.agentId != null &&
-                                  node.agentId!.isNotEmpty) ...[
-                                ProviderIcon.forAgentId(
-                                  node.agentId!,
-                                  size: 11.5,
-                                  branded: true,
-                                ),
-                                const SizedBox(width: 5),
-                              ] else if (node.kind ==
-                                  TurnGraphNodeKind.mainlineLanded) ...[
-                                ForkBranchGlyph(
-                                  color: colors.statusOk,
-                                  size: 11.5,
-                                ),
-                                const SizedBox(width: 5),
-                              ],
-                              Expanded(
-                                child: Text.rich(
-                                  TextSpan(
-                                    children: <InlineSpan>[
+                          LayoutBuilder(
+                            builder: (context, rowConstraints) {
+                              final maxPillWidth = math.min(
+                                168.0,
+                                math.max(0.0, rowConstraints.maxWidth - 84.0),
+                              );
+                              return Row(
+                                children: [
+                                  if (node.pinned) ...[
+                                    Icon(
+                                      Icons.push_pin_rounded,
+                                      size: 11,
+                                      color: colors.accentPrimary,
+                                    ),
+                                    const SizedBox(width: 4),
+                                  ],
+                                  if (node.agentId != null &&
+                                      node.agentId!.isNotEmpty) ...[
+                                    ProviderIcon.forAgentId(
+                                      node.agentId!,
+                                      size: 11.5,
+                                      branded: true,
+                                    ),
+                                    const SizedBox(width: 5),
+                                  ] else if (node.kind ==
+                                      TurnGraphNodeKind.mainlineLanded) ...[
+                                    ForkBranchGlyph(
+                                      color: colors.statusOk,
+                                      size: 11.5,
+                                    ),
+                                    const SizedBox(width: 5),
+                                  ],
+                                  Expanded(
+                                    child: Text.rich(
                                       TextSpan(
-                                        text: _localizedLabel(l10n),
-                                        style: PolyglotTypography.uiLabel(
-                                          colors.textPrimary,
-                                          size: 11.5,
-                                          weight: FontWeight.w600,
-                                        ),
-                                      ),
-                                      for (final tag in node.tags.take(2))
-                                        TextSpan(
-                                          text: '  #$tag',
-                                          style: PolyglotTypography.monoBadge(
-                                            colors.accentPrimary,
-                                            size: 9.5,
+                                        children: <InlineSpan>[
+                                          TextSpan(
+                                            text: _localizedLabel(l10n),
+                                            style: PolyglotTypography.uiLabel(
+                                              colors.textPrimary,
+                                              size: 11.5,
+                                              weight: FontWeight.w600,
+                                            ),
                                           ),
-                                        ),
-                                    ],
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              if (statusPill != null) ...[
-                                const SizedBox(width: 5),
-                                ConstrainedBox(
-                                  constraints: const BoxConstraints(
-                                    maxWidth: 96,
-                                  ),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 5,
-                                      vertical: 1.5,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: statusPill.bg,
-                                      borderRadius: BorderRadius.circular(4),
-                                    ),
-                                    child: Text(
-                                      statusPill.label,
+                                          for (final tag in node.tags.take(2))
+                                            TextSpan(
+                                              text: '  #$tag',
+                                              style:
+                                                  PolyglotTypography.monoBadge(
+                                                    colors.accentPrimary,
+                                                    size: 9.5,
+                                                  ),
+                                            ),
+                                        ],
+                                      ),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: PolyglotTypography.monoBadge(
-                                        statusPill.fg,
-                                        size: 9,
-                                        weight: FontWeight.w600,
-                                      ),
                                     ),
                                   ),
-                                ),
-                              ],
-                            ],
+                                  if (statusPill != null &&
+                                      maxPillWidth >= 36.0) ...[
+                                    const SizedBox(width: 5),
+                                    ConstrainedBox(
+                                      constraints: BoxConstraints(
+                                        maxWidth: maxPillWidth,
+                                      ),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 5,
+                                          vertical: 1.5,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: statusPill.bg,
+                                          borderRadius: BorderRadius.circular(
+                                            4,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          statusPill.label,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: PolyglotTypography.monoBadge(
+                                            statusPill.fg,
+                                            size: 9,
+                                            weight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              );
+                            },
                           ),
                           const SizedBox(height: 2.5),
                           Text(
-                            _cleanPreview(node.preview),
+                            _localizedPreview(l10n),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: PolyglotTypography.uiLabel(

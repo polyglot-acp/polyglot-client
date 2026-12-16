@@ -394,7 +394,7 @@ void main() {
         await tester.tap(find.text('Pinned'));
         await tester.pumpAndSettle();
         expect(find.textContaining('WAL Proposal'), findsWidgets);
-        expect(find.textContaining('codex branch'), findsNothing);
+        expect(find.textContaining('Codex · Side branch'), findsNothing);
       },
     );
 

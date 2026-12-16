@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:acp/acp.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -792,6 +793,212 @@ void main() {
         expect(find.byType(TurnGraphTab), findsOneWidget);
         expect(find.textContaining('Proposal 0'), findsWidgets);
         expect(find.textContaining('###'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'ToolCallRow does not misclassify MCP schema JSON file reads as BRANCH cards',
+      (tester) async {
+        final readSchemaEntry = ToolCallEntry(
+          id: 'tc-schema-read',
+          toolCallId: 'call-read-schema',
+          title: 'File /tmp/acme/mcp/polyglot_app/polyglot_branch_fanout.json',
+          kind: 'read',
+          status: ToolCallStatus.completed,
+          locations: const <ToolCallLocation>[
+            ToolCallLocation(
+              path: '/tmp/acme/mcp/polyglot_app/polyglot_branch_fanout.json',
+            ),
+          ],
+          timestamp: t0,
+        );
+        final jsonTitleOnlyEntry = ToolCallEntry(
+          id: 'tc-schema-other',
+          toolCallId: 'call-read-return',
+          title: 'File /tmp/acme/mcp/polyglot_app/polyglot_branch_return.json',
+          kind: 'other',
+          status: ToolCallStatus.completed,
+          timestamp: t0,
+        );
+
+        await tester.pumpWidget(
+          _wrapApp(
+            SizedBox(
+              width: 600,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ToolCallRow(
+                    entry: readSchemaEntry,
+                    workspacePath: '/tmp/acme/demo-app',
+                    onPreviewFile: (_) {},
+                  ),
+                  ToolCallRow(
+                    entry: jsonTitleOnlyEntry,
+                    workspacePath: '/tmp/acme/demo-app',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('BRANCH'), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('branch-tool-card-fanout')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('branch-tool-card-returnBranch')),
+          findsNothing,
+        );
+        expect(find.text('READ'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'TurnGraphTab localizes untitled side-branch labels (EN & ZH), preserves preview underscores, and renders Returned by agent without clipping at 420px',
+      (tester) async {
+        final bus = AgentStateEventBus();
+        addTearDown(bus.dispose);
+
+        final tmp = Directory.systemTemp.createTempSync('polyglot_tg_loc_');
+        addTearDown(() {
+          if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+        });
+        final settingsService = SettingsService(
+          store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+        );
+        final db = PolyglotDatabase.inMemory();
+        db.saveCustomAgentProfile(
+          _profile('custom-deepseek', 'DeepSeek', AgentProviderKind.custom),
+        );
+        final reg = AgentRegistry(
+          settingsService: settingsService,
+          database: db,
+          processRunner: const _NoopProcessRunner(),
+        );
+        addTearDown(() {
+          reg.dispose();
+          settingsService.dispose();
+          db.close();
+        });
+
+        final ctrl = SessionController.restored(
+          snapshot: SessionSnapshot(
+            id: 'sess-loc-qa',
+            agentProfileId: 'agy',
+            workspacePath: '/tmp/acme/demo-app',
+            title: 'Loc QA',
+            entries: <TranscriptEntry>[
+              UserPromptEntry(
+                id: 'u1',
+                timestamp: t0,
+                text: 'Call `polyglot_branch_fanout` on this session',
+              ),
+              AssistantMessageEntry(
+                id: 'b-agy-1',
+                timestamp: t0.add(const Duration(seconds: 2)),
+                text: 'Rust prevents data races.',
+                isStreaming: false,
+                agentId: 'agy',
+                branchId: 'br-agy',
+              ),
+              AssistantMessageEntry(
+                id: 'b-ds-1',
+                timestamp: t0.add(const Duration(seconds: 3)),
+                text: 'Ownership enforces memory safety.',
+                isStreaming: false,
+                agentId: 'custom-deepseek',
+                branchId: 'br-ds',
+              ),
+              AssistantMessageEntry(
+                id: 'land-1',
+                timestamp: t0.add(const Duration(seconds: 4)),
+                text: 'Merged Rust summary.',
+                isStreaming: false,
+                agentId: 'agy',
+                summaryOfBranchId: 'br-agy',
+                landedBy: BranchLandedBy.agent,
+              ),
+            ],
+            entriesLoaded: true,
+            sideBranches: <SideBranch>[
+              SideBranch(
+                branchId: 'br-agy',
+                anchorEntryId: 'u1',
+                agentProfileId: 'agy',
+                status: SideBranchStatus.landed,
+                landedBy: BranchLandedBy.agent,
+                summaryEntryId: 'land-1',
+                mainlineEpoch: 0,
+                createdAt: t0,
+              ),
+              SideBranch(
+                branchId: 'br-ds',
+                anchorEntryId: 'u1',
+                agentProfileId: 'custom-deepseek',
+                status: SideBranchStatus.active,
+                mainlineEpoch: 0,
+                createdAt: t0.add(const Duration(seconds: 1)),
+              ),
+            ],
+            createdAt: t0,
+            updatedAt: t0,
+          ),
+          profile: _profile('agy', 'Antigravity', AgentProviderKind.antigravity),
+          processRunner: const _NoopProcessRunner(),
+          eventBus: bus,
+        );
+        addTearDown(ctrl.dispose);
+
+        // 1. Dark EN at 420px: friendly localized names, no raw IDs, snake_case
+        //    underscores intact, and full `Returned by agent` pill without clipping.
+        await tester.pumpWidget(
+          _wrapApp(
+            SizedBox(
+              width: 420,
+              height: 600,
+              child: TurnGraphTab(session: ctrl, agentRegistry: reg),
+            ),
+            brightness: Brightness.dark,
+            locale: const Locale('en'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining('Antigravity · Side branch'), findsOneWidget);
+        expect(find.textContaining('DeepSeek · Side branch'), findsOneWidget);
+        expect(find.textContaining('agy branch'), findsNothing);
+        expect(find.textContaining('custom-deepseek branch'), findsNothing);
+        expect(find.textContaining('polyglot_branch_fanout'), findsOneWidget);
+
+        final returnedPill = find.text('Returned by agent');
+        expect(returnedPill, findsWidgets);
+        final pillRender = tester.renderObject<RenderParagraph>(
+          returnedPill.first,
+        );
+        expect(pillRender.didExceedMaxLines, isFalse);
+
+        // 2. Light ZH at 420px: zero untranslated English `branch` strings.
+        await tester.pumpWidget(
+          _wrapApp(
+            SizedBox(
+              width: 420,
+              height: 600,
+              child: TurnGraphTab(session: ctrl, agentRegistry: reg),
+            ),
+            brightness: Brightness.light,
+            locale: const Locale('zh'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining('Antigravity · 侧分支'), findsOneWidget);
+        expect(find.textContaining('DeepSeek · 侧分支'), findsOneWidget);
+        expect(find.textContaining('agy branch'), findsNothing);
+        expect(find.textContaining('custom-deepseek branch'), findsNothing);
       },
     );
   });

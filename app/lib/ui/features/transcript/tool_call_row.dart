@@ -1810,8 +1810,33 @@ final class _BranchToolCallDetails {
     }
   }
 
+  static final RegExp _fileExtensionPattern = RegExp(
+    r'\.(json|ya?ml|toml|md|txt|dart|rs|ts|tsx|js|jsx|py|go|sh|ps1|xml|ini|cfg)\b',
+  );
+
   static _BranchToolCallDetails? extract(ToolCallEntry entry) {
+    final kindLower = entry.kind?.trim().toLowerCase();
+    // Exclude file reads/edits/deletes/moves/searches and any tool with file
+    // locations or diffs so reading an MCP tool schema file (e.g.
+    // `File /.../mcp/polyglot_app/polyglot_branch_fanout.json`) renders as a
+    // normal READ row instead of a false BRANCH card.
+    if (kindLower == 'read' ||
+        kindLower == 'edit' ||
+        kindLower == 'delete' ||
+        kindLower == 'move' ||
+        kindLower == 'search' ||
+        entry.locations.isNotEmpty ||
+        entry.diffs.isNotEmpty) {
+      return null;
+    }
+
     final lower = entry.title.trim().toLowerCase();
+    if (lower.startsWith('file ') ||
+        lower.endsWith('.json') ||
+        _fileExtensionPattern.hasMatch(lower)) {
+      return null;
+    }
+
     final _BranchToolKind? kind;
     if (lower.contains('polyglot_branch_fanout') ||
         lower.contains('branch_fanout')) {
