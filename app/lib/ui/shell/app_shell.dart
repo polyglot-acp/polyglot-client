@@ -152,6 +152,10 @@ final class _AppShellState extends State<AppShell> {
   ContextPanelTab _contextPanelTab = ContextPanelTab.plan;
   String? _focusedReviewToolCallId;
   int _reviewFocusRevision = 0;
+  String? _focusedBranchId;
+  int _branchFocusRevision = 0;
+  String? _directJumpEntryId;
+  int _directJumpRevision = 0;
   FilePreviewRequest? _activePreviewRequest;
   int _previewRequestRevision = 0;
   bool _paletteOpen = false;
@@ -869,10 +873,11 @@ final class _AppShellState extends State<AppShell> {
       ),
       AppCommand(
         id: 'view.open_turn_graph',
-        title: 'Open Turn Graph',
+        title: l10n.turnGraphOpenTooltip,
         category: l10n.cmdCatView,
         searchAliases: 'open turn graph branch broadcast fork reset',
-        execute: () => _openContextTab(ContextPanelTab.graph),
+        shortcut: DefaultShortcuts.openTurnGraph,
+        execute: () => _openTurnGraph(),
       ),
       AppCommand(
         id: 'view.open_changes',
@@ -1722,6 +1727,25 @@ final class _AppShellState extends State<AppShell> {
 
   void _openPlanPanel() => _openContextTab(ContextPanelTab.plan);
 
+  void _openTurnGraph([String? branchId]) {
+    setState(() {
+      _contextPanelTab = ContextPanelTab.graph;
+      _contextPanelOpen = true;
+      if (branchId != null && branchId.isNotEmpty) {
+        _focusedBranchId = branchId;
+        _branchFocusRevision++;
+      }
+    });
+  }
+
+  void _jumpToTranscriptEntry(String entryId) {
+    if (entryId.isEmpty) return;
+    setState(() {
+      _directJumpEntryId = entryId;
+      _directJumpRevision++;
+    });
+  }
+
   void _openDiffInReview(String toolCallId) => _openContextTab(
     ContextPanelTab.review,
     focusReviewToolCallId: toolCallId,
@@ -2472,6 +2496,63 @@ final class _AppShellState extends State<AppShell> {
     );
   }
 
+  Future<void> _broadcastFromEmptyState(
+    String text,
+    List<String> targetAgentIds, {
+    required bool autoLand,
+    required BranchReturnPolicy returnPolicy,
+    required bool singleRound,
+    List<ComposerAttachment> attachments = const <ComposerAttachment>[],
+  }) async {
+    if (await _remoteCoordinator.broadcastFromEmptyState(
+      text: text,
+      agentId: _effectiveDraftAgentId,
+      targetAgentIds: targetAgentIds,
+      autoLand: autoLand,
+      returnPolicy: returnPolicy,
+      singleRound: singleRound,
+      attachments: attachments,
+    )) {
+      return;
+    }
+
+    final ws = widget.workspaceService.activeWorkspacePath ?? '';
+    final primaryId = targetAgentIds.isNotEmpty
+        ? targetAgentIds.first
+        : _effectiveDraftAgentId;
+    final adapter =
+        widget.agentRegistry.adapterById(primaryId) ??
+        widget.agentRegistry.adapterById(_effectiveDraftAgentId) ??
+        widget.agentRegistry.defaultAdapter;
+    final settings = widget.settingsService.settings;
+    final override = settings.executableOverrideFor(adapter.id);
+    final controller = widget.sessionManager.createSession(
+      profile: adapter.profile,
+      workspacePath: ws,
+      executableOverride: override,
+      autoCancelPermissions: false,
+      preferredModelId:
+          _draftModelId ?? settings.preferredModelForAgent(adapter.id),
+      preferredThoughtLevel:
+          _draftThoughtLevel ??
+          settings.preferredThoughtLevelForAgent(adapter.id),
+      preferredModeId:
+          _draftModeId ?? settings.preferredModeForAgent(adapter.id),
+      onPermissionRequested: _handlePermissionNotification,
+    );
+    await controller.broadcastPrompt(
+      prompt: text,
+      targets: targetAgentIds
+          .take(4)
+          .map((id) => BranchTargetSpec(agentProfileId: id))
+          .toList(growable: false),
+      autoLand: autoLand,
+      returnPolicy: returnPolicy,
+      maxRounds: singleRound ? 1 : null,
+      attachments: attachments,
+    );
+  }
+
   Future<void> _runShellFromEmptyState(
     String command, {
     required bool sharedWithAgent,
@@ -2963,6 +3044,29 @@ final class _AppShellState extends State<AppShell> {
                                           attachments,
                                         ),
                                       ),
+                                  onBroadcastPrompt:
+                                      (
+                                        text,
+                                        targetIds, {
+                                        required autoLand,
+                                        required returnPolicy,
+                                        required singleRound,
+                                        attachments =
+                                            const <ComposerAttachment>[],
+                                      }) => unawaited(
+                                        _broadcastFromEmptyState(
+                                          text,
+                                          targetIds,
+                                          autoLand: autoLand,
+                                          returnPolicy: returnPolicy,
+                                          singleRound: singleRound,
+                                          attachments: attachments,
+                                        ),
+                                      ),
+                                  defaultBroadcastSingleRound:
+                                      settings.broadcastSingleRoundDefault,
+                                  defaultBranchReturnPolicy:
+                                      settings.defaultBranchReturnPolicy,
                                   onRunShellCommand:
                                       (cmd, {required sharedWithAgent}) =>
                                           unawaited(
@@ -3091,6 +3195,13 @@ final class _AppShellState extends State<AppShell> {
                                       settings.showImageThumbnails,
                                   busySubmitBehavior:
                                       settings.busySubmitBehavior,
+                                  defaultBroadcastSingleRound:
+                                      settings.broadcastSingleRoundDefault,
+                                  defaultBranchReturnPolicy:
+                                      settings.defaultBranchReturnPolicy,
+                                  onOpenTurnGraph: _openTurnGraph,
+                                  directJumpEntryId: _directJumpEntryId,
+                                  directJumpRevision: _directJumpRevision,
                                   skillsRegistry: _skillsRegistry,
                                   shellAssistant: _remoteCoordinator
                                       .shellAssistantForSession(
@@ -3269,6 +3380,9 @@ final class _AppShellState extends State<AppShell> {
                           activeSession: effectiveSession,
                           focusedReviewToolCallId: _focusedReviewToolCallId,
                           reviewFocusRevision: _reviewFocusRevision,
+                          focusedBranchId: _focusedBranchId,
+                          branchFocusRevision: _branchFocusRevision,
+                          onSelectEntry: _jumpToTranscriptEntry,
                           onInspectDiff: _openDiffInReview,
                           previewRequest: _activePreviewRequest,
                           previewRequestRevision: _previewRequestRevision,

@@ -3069,5 +3069,69 @@
   "branchToolBadge": "BRANCH",
   "branchToolFanoutTitle": "Parallel branch fan-out",
   "branchToolReturnTitle": "Returned branch to mainline",
-  "branchToolPeekTitle": "Inspected mainline & sibling branches"
+  "branchToolPeekTitle": "Inspected mainline & sibling branches",
+  "branchToolTargetsLabel": "Targets",
+  "branchToolReturnPolicyLabel": "Return mode",
+  "branchToolBranchIdLabel": "Branch",
+  "branchToolSummaryLabel": "Summary",
+  "branchToolPromptLabel": "Prompt",
+  "branchToolOpenGraphAction": "Open in Turn Graph",
+  "branchStripSideBranch": "Side branch",
+  "branchStripCollapseTooltip": "Collapse branch card",
+  "branchStripSelectForLandTooltip": "Select branch to land",
+  "turnGraphForkTargetLabel": "Target agent",
+  "turnGraphForkPromptHint": "Optional initial prompt for this branch…",
+  "turnGraphForkSubmit": "Fork branch",
+  "turnGraphBatchLand": "Land onto main",
+  "turnGraphBatchPrune": "Prune",
+  "turnGraphNoticeBroadcastLaunched": "Broadcast launched across {count} branch(es).",
+  "@turnGraphNoticeBroadcastLaunched": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "turnGraphNoticeLandedBatch": "Landed {count} branches onto mainline.",
+  "@turnGraphNoticeLandedBatch": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "turnGraphNoticeLandedSingle": "Landed branch onto mainline.",
+  "turnGraphNoticeSwitchedAdopted": "Replaced adopted reply on mainline.",
+  "turnGraphNoticeUpdatedMainline": "Updated landed reply on mainline.",
+  "turnGraphNoticeResetMainline": "Reset mainline to epoch {epoch}.",
+  "@turnGraphNoticeResetMainline": {
+    "placeholders": {
+      "epoch": {
+        "type": "int"
+      }
+    }
+  },
+  "turnGraphNoticeUndidReset": "Restored previous mainline epoch.",
+  "turnGraphNoticePruned": "Pruned side branch.",
+  "turnGraphNoticeRestored": "Restored side branch.",
+  "turnGraphNoticeUpdatedMeta": "Updated branch metadata.",
+  "turnGraphNoticeForked": "Forked branch with {agent}.",
+  "@turnGraphNoticeForked": {
+    "placeholders": {
+      "agent": {
+        "type": "String"
+      }
+    }
+  },
+  "turnGraphNoticeNoSession": "Open a session to inspect its Turn Graph.",
+  "turnGraphExpandInspectorTooltip": "Expand inspector",
+  "turnGraphCollapseInspectorTooltip": "Compact inspector",
+  "turnGraphNodeLandedPrefix": "Landed · {agent}",
+  "@turnGraphNodeLandedPrefix": {
+    "placeholders": {
+      "agent": {
+        "type": "String"
+      }
+    }
+  }
 }

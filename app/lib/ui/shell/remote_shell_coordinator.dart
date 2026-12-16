@@ -13,6 +13,7 @@ import '../../services/hub_relay_service.dart';
 import '../../services/shell_assistant_service.dart';
 import '../../services/skills_registry.dart';
 import '../../session/session_controller.dart';
+import '../../session/transcript_models.dart';
 import '../features/preview/image_lightbox_dialog.dart';
 import '../features/preview/preview_plugin.dart';
 
@@ -673,6 +674,58 @@ final class RemoteShellCoordinator extends ChangeNotifier {
         attachments: structuredAtts,
       );
     }
+    return true;
+  }
+
+  /// Handles EmptyState multi-agent broadcast when a remote peer node is
+  /// targeted. Returns `true` when handled remotely, or `false` to proceed
+  /// locally.
+  Future<bool> broadcastFromEmptyState({
+    required String text,
+    required String agentId,
+    required List<String> targetAgentIds,
+    required bool autoLand,
+    required BranchReturnPolicy returnPolicy,
+    required bool singleRound,
+    List<ComposerAttachment> attachments = const <ComposerAttachment>[],
+  }) async {
+    final targetNodeId = _draftNodeId;
+    final relay = _relay;
+    if (targetNodeId == null || relay == null || !relay.isConnected) {
+      return false;
+    }
+    final remoteWs = _draftWorkspacePath;
+    final primaryAgentId = targetAgentIds.isNotEmpty
+        ? targetAgentIds.first
+        : (effectiveDraftAgent?.id ?? _draftAgentId ?? agentId);
+    final created = await relay.createRemoteSession(
+      nodeId: targetNodeId,
+      workspacePath: remoteWs != null && remoteWs.isNotEmpty ? remoteWs : null,
+      agentId: primaryAgentId,
+      modelId: _draftModelId,
+      thoughtLevel: _draftThoughtLevel,
+      modeId: _draftModeId,
+    );
+    if (_disposed) return true;
+    _draftNodeId = null;
+    _draftWorkspacePath = null;
+    _draftAgentId = null;
+    _draftModelId = null;
+    _draftThoughtLevel = null;
+    _draftModeId = null;
+    selectSession(targetNodeId, created.id);
+    final mirrorCtrl = relay.mirrorControllerFor(targetNodeId, created.id);
+    await mirrorCtrl.broadcastPrompt(
+      prompt: text.trim(),
+      targets: targetAgentIds
+          .take(4)
+          .map((id) => BranchTargetSpec(agentProfileId: id))
+          .toList(growable: false),
+      autoLand: autoLand,
+      returnPolicy: returnPolicy,
+      maxRounds: singleRound ? 1 : null,
+      attachments: attachments,
+    );
     return true;
   }
 

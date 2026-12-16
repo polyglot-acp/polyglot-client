@@ -4595,4 +4595,101 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get branchToolPeekTitle => '查看主线与兄弟分支';
+
+  @override
+  String get branchToolTargetsLabel => '目标智能体';
+
+  @override
+  String get branchToolReturnPolicyLabel => '合并模式';
+
+  @override
+  String get branchToolBranchIdLabel => '分支';
+
+  @override
+  String get branchToolSummaryLabel => '摘要';
+
+  @override
+  String get branchToolPromptLabel => '提示词';
+
+  @override
+  String get branchToolOpenGraphAction => '在对话图中查看';
+
+  @override
+  String get branchStripSideBranch => '侧分支';
+
+  @override
+  String get branchStripCollapseTooltip => '收起分支卡片';
+
+  @override
+  String get branchStripSelectForLandTooltip => '选择该分支以便合并';
+
+  @override
+  String get turnGraphForkTargetLabel => '目标智能体';
+
+  @override
+  String get turnGraphForkPromptHint => '为此分支输入可选初始提示词…';
+
+  @override
+  String get turnGraphForkSubmit => '派生分支';
+
+  @override
+  String get turnGraphBatchLand => '合并到主线';
+
+  @override
+  String get turnGraphBatchPrune => '裁剪';
+
+  @override
+  String turnGraphNoticeBroadcastLaunched(int count) {
+    return '已并行派发至 $count 条侧分支。';
+  }
+
+  @override
+  String turnGraphNoticeLandedBatch(int count) {
+    return '已将 $count 条侧分支合并到主线。';
+  }
+
+  @override
+  String get turnGraphNoticeLandedSingle => '已将该分支合并到主线。';
+
+  @override
+  String get turnGraphNoticeSwitchedAdopted => '已替换主线上的采纳回复。';
+
+  @override
+  String get turnGraphNoticeUpdatedMainline => '已更新主线上的合并回复。';
+
+  @override
+  String turnGraphNoticeResetMainline(int epoch) {
+    return '已将主线回退至纪元 $epoch。';
+  }
+
+  @override
+  String get turnGraphNoticeUndidReset => '已撤销回退并恢复主线状态。';
+
+  @override
+  String get turnGraphNoticePruned => '已裁剪侧分支。';
+
+  @override
+  String get turnGraphNoticeRestored => '已恢复侧分支。';
+
+  @override
+  String get turnGraphNoticeUpdatedMeta => '已更新分支信息。';
+
+  @override
+  String turnGraphNoticeForked(String agent) {
+    return '已使用 $agent 派生侧分支。';
+  }
+
+  @override
+  String get turnGraphNoticeNoSession => '打开会话以查看对话图。';
+
+  @override
+  String get turnGraphExpandInspectorTooltip => '展开详情面板';
+
+  @override
+  String get turnGraphCollapseInspectorTooltip => '收起详情面板';
+
+  @override
+  String turnGraphNodeLandedPrefix(String agent) {
+    return '已合并 · $agent';
+  }
 }

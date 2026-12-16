@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -247,27 +248,45 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('Epoch #0'), findsOneWidget);
+        expect(find.textContaining('EPOCH 0'), findsOneWidget);
         expect(find.textContaining('agy branch'), findsOneWidget);
         expect(find.byType(CustomPaint), findsWidgets);
 
-        // Adopt the active branch directly onto main.
-        await tester.tap(find.byTooltip('Adopt / Land onto main'));
+        // Select side-branch row to reveal its actions, then Adopt onto main.
+        await tester.tap(find.byKey(const ValueKey<String>('tg-row-branch:br-agy')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('tg-row-adopt-br-agy')),
+        );
         await tester.pumpAndSettle();
         expect(ctrl.state.sideBranches.single.status, SideBranchStatus.landed);
-        expect(find.textContaining('Landed · agy'), findsOneWidget);
+        expect(find.textContaining('Landed ·'), findsOneWidget);
 
-        // Reset mainline back to u1, then Undo.
-        await tester.tap(find.byTooltip('Reset mainline here').first);
+        // Hover mainline row u1 to reveal Reset action, confirm dialog, then Undo.
+        final gesture = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await gesture.addPointer(location: Offset.zero);
+        addTearDown(gesture.removePointer);
+        await gesture.moveTo(
+          tester.getCenter(find.byKey(const ValueKey<String>('tg-row-u1'))),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey<String>('tg-row-reset-u1')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('reset-confirm-proceed')),
+        );
         await tester.pumpAndSettle();
         expect(ctrl.state.mainlineEpoch, 1);
-        expect(find.text('Epoch #1'), findsOneWidget);
-        expect(find.text('Undo'), findsOneWidget);
+        expect(find.textContaining('EPOCH 1'), findsOneWidget);
+        expect(find.byKey(const ValueKey<String>('tg-undo-reset')), findsOneWidget);
 
-        await tester.tap(find.text('Undo'));
+        await tester.tap(find.byKey(const ValueKey<String>('tg-undo-reset')));
         await tester.pumpAndSettle();
         expect(ctrl.state.mainlineEpoch, 0);
-        expect(find.text('Epoch #0'), findsOneWidget);
+        expect(find.textContaining('EPOCH 0'), findsOneWidget);
       },
     );
   });

@@ -8159,6 +8159,180 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Inspected mainline & sibling branches'**
   String get branchToolPeekTitle;
+
+  /// No description provided for @branchToolTargetsLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Targets'**
+  String get branchToolTargetsLabel;
+
+  /// No description provided for @branchToolReturnPolicyLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Return mode'**
+  String get branchToolReturnPolicyLabel;
+
+  /// No description provided for @branchToolBranchIdLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Branch'**
+  String get branchToolBranchIdLabel;
+
+  /// No description provided for @branchToolSummaryLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Summary'**
+  String get branchToolSummaryLabel;
+
+  /// No description provided for @branchToolPromptLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Prompt'**
+  String get branchToolPromptLabel;
+
+  /// No description provided for @branchToolOpenGraphAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Open in Turn Graph'**
+  String get branchToolOpenGraphAction;
+
+  /// No description provided for @branchStripSideBranch.
+  ///
+  /// In en, this message translates to:
+  /// **'Side branch'**
+  String get branchStripSideBranch;
+
+  /// No description provided for @branchStripCollapseTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Collapse branch card'**
+  String get branchStripCollapseTooltip;
+
+  /// No description provided for @branchStripSelectForLandTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Select branch to land'**
+  String get branchStripSelectForLandTooltip;
+
+  /// No description provided for @turnGraphForkTargetLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Target agent'**
+  String get turnGraphForkTargetLabel;
+
+  /// No description provided for @turnGraphForkPromptHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional initial prompt for this branch…'**
+  String get turnGraphForkPromptHint;
+
+  /// No description provided for @turnGraphForkSubmit.
+  ///
+  /// In en, this message translates to:
+  /// **'Fork branch'**
+  String get turnGraphForkSubmit;
+
+  /// No description provided for @turnGraphBatchLand.
+  ///
+  /// In en, this message translates to:
+  /// **'Land onto main'**
+  String get turnGraphBatchLand;
+
+  /// No description provided for @turnGraphBatchPrune.
+  ///
+  /// In en, this message translates to:
+  /// **'Prune'**
+  String get turnGraphBatchPrune;
+
+  /// No description provided for @turnGraphNoticeBroadcastLaunched.
+  ///
+  /// In en, this message translates to:
+  /// **'Broadcast launched across {count} branch(es).'**
+  String turnGraphNoticeBroadcastLaunched(int count);
+
+  /// No description provided for @turnGraphNoticeLandedBatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Landed {count} branches onto mainline.'**
+  String turnGraphNoticeLandedBatch(int count);
+
+  /// No description provided for @turnGraphNoticeLandedSingle.
+  ///
+  /// In en, this message translates to:
+  /// **'Landed branch onto mainline.'**
+  String get turnGraphNoticeLandedSingle;
+
+  /// No description provided for @turnGraphNoticeSwitchedAdopted.
+  ///
+  /// In en, this message translates to:
+  /// **'Replaced adopted reply on mainline.'**
+  String get turnGraphNoticeSwitchedAdopted;
+
+  /// No description provided for @turnGraphNoticeUpdatedMainline.
+  ///
+  /// In en, this message translates to:
+  /// **'Updated landed reply on mainline.'**
+  String get turnGraphNoticeUpdatedMainline;
+
+  /// No description provided for @turnGraphNoticeResetMainline.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset mainline to epoch {epoch}.'**
+  String turnGraphNoticeResetMainline(int epoch);
+
+  /// No description provided for @turnGraphNoticeUndidReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Restored previous mainline epoch.'**
+  String get turnGraphNoticeUndidReset;
+
+  /// No description provided for @turnGraphNoticePruned.
+  ///
+  /// In en, this message translates to:
+  /// **'Pruned side branch.'**
+  String get turnGraphNoticePruned;
+
+  /// No description provided for @turnGraphNoticeRestored.
+  ///
+  /// In en, this message translates to:
+  /// **'Restored side branch.'**
+  String get turnGraphNoticeRestored;
+
+  /// No description provided for @turnGraphNoticeUpdatedMeta.
+  ///
+  /// In en, this message translates to:
+  /// **'Updated branch metadata.'**
+  String get turnGraphNoticeUpdatedMeta;
+
+  /// No description provided for @turnGraphNoticeForked.
+  ///
+  /// In en, this message translates to:
+  /// **'Forked branch with {agent}.'**
+  String turnGraphNoticeForked(String agent);
+
+  /// No description provided for @turnGraphNoticeNoSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Open a session to inspect its Turn Graph.'**
+  String get turnGraphNoticeNoSession;
+
+  /// No description provided for @turnGraphExpandInspectorTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Expand inspector'**
+  String get turnGraphExpandInspectorTooltip;
+
+  /// No description provided for @turnGraphCollapseInspectorTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Compact inspector'**
+  String get turnGraphCollapseInspectorTooltip;
+
+  /// No description provided for @turnGraphNodeLandedPrefix.
+  ///
+  /// In en, this message translates to:
+  /// **'Landed · {agent}'**
+  String turnGraphNodeLandedPrefix(String agent);
 }
 
 class _AppLocalizationsDelegate

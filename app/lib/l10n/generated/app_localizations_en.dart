@@ -4802,4 +4802,105 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get branchToolPeekTitle => 'Inspected mainline & sibling branches';
+
+  @override
+  String get branchToolTargetsLabel => 'Targets';
+
+  @override
+  String get branchToolReturnPolicyLabel => 'Return mode';
+
+  @override
+  String get branchToolBranchIdLabel => 'Branch';
+
+  @override
+  String get branchToolSummaryLabel => 'Summary';
+
+  @override
+  String get branchToolPromptLabel => 'Prompt';
+
+  @override
+  String get branchToolOpenGraphAction => 'Open in Turn Graph';
+
+  @override
+  String get branchStripSideBranch => 'Side branch';
+
+  @override
+  String get branchStripCollapseTooltip => 'Collapse branch card';
+
+  @override
+  String get branchStripSelectForLandTooltip => 'Select branch to land';
+
+  @override
+  String get turnGraphForkTargetLabel => 'Target agent';
+
+  @override
+  String get turnGraphForkPromptHint =>
+      'Optional initial prompt for this branch…';
+
+  @override
+  String get turnGraphForkSubmit => 'Fork branch';
+
+  @override
+  String get turnGraphBatchLand => 'Land onto main';
+
+  @override
+  String get turnGraphBatchPrune => 'Prune';
+
+  @override
+  String turnGraphNoticeBroadcastLaunched(int count) {
+    return 'Broadcast launched across $count branch(es).';
+  }
+
+  @override
+  String turnGraphNoticeLandedBatch(int count) {
+    return 'Landed $count branches onto mainline.';
+  }
+
+  @override
+  String get turnGraphNoticeLandedSingle => 'Landed branch onto mainline.';
+
+  @override
+  String get turnGraphNoticeSwitchedAdopted =>
+      'Replaced adopted reply on mainline.';
+
+  @override
+  String get turnGraphNoticeUpdatedMainline =>
+      'Updated landed reply on mainline.';
+
+  @override
+  String turnGraphNoticeResetMainline(int epoch) {
+    return 'Reset mainline to epoch $epoch.';
+  }
+
+  @override
+  String get turnGraphNoticeUndidReset => 'Restored previous mainline epoch.';
+
+  @override
+  String get turnGraphNoticePruned => 'Pruned side branch.';
+
+  @override
+  String get turnGraphNoticeRestored => 'Restored side branch.';
+
+  @override
+  String get turnGraphNoticeUpdatedMeta => 'Updated branch metadata.';
+
+  @override
+  String turnGraphNoticeForked(String agent) {
+    return 'Forked branch with $agent.';
+  }
+
+  @override
+  String get turnGraphNoticeNoSession =>
+      'Open a session to inspect its Turn Graph.';
+
+  @override
+  String get turnGraphExpandInspectorTooltip => 'Expand inspector';
+
+  @override
+  String get turnGraphCollapseInspectorTooltip => 'Compact inspector';
+
+  @override
+  String turnGraphNodeLandedPrefix(String agent) {
+    return 'Landed · $agent';
+  }
 }

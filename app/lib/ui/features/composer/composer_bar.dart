@@ -33,6 +33,7 @@ import '../../design/provider_icon.dart';
 import '../../shell/remote_nodes_dialog.dart';
 import '../preview/image_lightbox_dialog.dart';
 import '../transcript/markdown_view.dart';
+import 'broadcast_config_tray.dart';
 import 'composer_focus_dialog.dart';
 import 'composer_overlays.dart';
 import 'markdown_text_controller.dart';
@@ -72,6 +73,8 @@ final class ComposerBar extends StatefulWidget {
     required this.onSubmit,
     required this.onStop,
     this.onBroadcast,
+    this.defaultBroadcastSingleRound = true,
+    this.defaultBranchReturnPolicy = BranchReturnPolicy.direct,
     this.agentRegistry,
     this.onSelectWorkspace,
     this.modelLabel,
@@ -199,14 +202,19 @@ final class ComposerBar extends StatefulWidget {
   final VoidCallback onStop;
 
   /// Optional multi-agent parallel broadcast callback (ADR 0007).
-  /// When provided alongside 2+ local profiles in [agentRegistry], exposes a
-  /// multi-agent broadcast toggle right inside the main Composer toolbar.
+  /// Works on both Hero & Docked composers as well as Local & Remote sessions
+  /// whenever 2+ target agents are available.
   final void Function(
     String text,
     List<String> targetAgentIds, {
     required bool autoLand,
+    required BranchReturnPolicy returnPolicy,
+    required bool singleRound,
+    List<ComposerAttachment> attachments,
   })?
   onBroadcast;
+  final bool defaultBroadcastSingleRound;
+  final BranchReturnPolicy defaultBranchReturnPolicy;
   final String? modelLabel;
   final ConfigOption? modelConfigOption;
   final SessionModels? legacyModels;
@@ -357,7 +365,8 @@ final class _ComposerBarState extends State<ComposerBar> {
   bool _overlayRepositionScheduled = false;
   bool _pendingPostFramePopoverUpdate = false;
   bool _broadcastMode = false;
-  bool _broadcastAutoLand = true;
+  late BranchReturnPolicy _broadcastReturnPolicy;
+  late bool _broadcastSingleRound;
   final Set<String> _broadcastTargetIds = <String>{};
 
   bool get _hasSlashPopover => !_slashCatalog.isEmpty;
@@ -388,6 +397,8 @@ final class _ComposerBarState extends State<ComposerBar> {
   @override
   void initState() {
     super.initState();
+    _broadcastReturnPolicy = widget.defaultBranchReturnPolicy;
+    _broadcastSingleRound = widget.defaultBroadcastSingleRound;
     _attachments.addAll(widget.initialAttachments);
     widget.focusNode.addListener(_onFocusChange);
     _previewFocusNode.addListener(_onFocusChange);
@@ -668,7 +679,18 @@ final class _ComposerBarState extends State<ComposerBar> {
         !_supportsWorkflowMode(_activeWorkflowMode!)) {
       _activeWorkflowMode = null;
     }
+    if (oldWidget.defaultBranchReturnPolicy !=
+            widget.defaultBranchReturnPolicy &&
+        !_broadcastMode) {
+      _broadcastReturnPolicy = widget.defaultBranchReturnPolicy;
+    }
+    if (oldWidget.defaultBroadcastSingleRound !=
+            widget.defaultBroadcastSingleRound &&
+        !_broadcastMode) {
+      _broadcastSingleRound = widget.defaultBroadcastSingleRound;
+    }
     if (oldWidget.selectedRemoteNodeId != widget.selectedRemoteNodeId) {
+      _broadcastTargetIds.clear();
       _cancelAllActiveUploads(
         notifyAbort: true,
         aborterOverride: oldWidget.onAbortRemoteFileTransfer,
@@ -1880,16 +1902,26 @@ final class _ComposerBarState extends State<ComposerBar> {
     if (_broadcastMode &&
         widget.onBroadcast != null &&
         _broadcastTargetIds.isNotEmpty) {
+      if (_hasBlockingUpload) return;
       final consumed = _consumeCurrentDraft(allowBarePlanToggle: false);
       if (consumed == null) return;
       final promptText = consumed.rawText.trim().isNotEmpty
           ? consumed.rawText.trim()
           : consumed.wireText.trim();
-      if (promptText.isEmpty) return;
+      if (promptText.isEmpty && consumed.attachments.isEmpty) return;
+      final policy = _broadcastReturnPolicy;
+      final singleRound = _broadcastSingleRound;
+      final targets = _broadcastTargetIds.take(4).toList(growable: false);
+      if (singleRound) {
+        setState(() => _broadcastMode = false);
+      }
       widget.onBroadcast!(
         promptText,
-        _broadcastTargetIds.toList(growable: false),
-        autoLand: _broadcastAutoLand,
+        targets,
+        autoLand: policy == BranchReturnPolicy.direct,
+        returnPolicy: policy,
+        singleRound: singleRound,
+        attachments: consumed.attachments,
       );
       return;
     }
@@ -3789,10 +3821,14 @@ final class _ComposerBarState extends State<ComposerBar> {
             onPauseQueue: () => widget.onPauseQueue?.call(),
             onResumeQueue: () => widget.onResumeQueue?.call(),
           ),
-        if (!widget.heroMode &&
-            _broadcastMode &&
-            widget.onBroadcast != null)
-          _buildBroadcastStrip(colors),
+        AnimatedSize(
+          duration: PolyglotMotion.normal(context),
+          curve: PolyglotMotion.easeOut,
+          alignment: Alignment.bottomCenter,
+          child: (_broadcastMode && widget.onBroadcast != null)
+              ? _buildBroadcastStrip(colors)
+              : const SizedBox.shrink(),
+        ),
         OverlayPortal(
           controller: _popoverPortalController,
           overlayChildBuilder: _buildPopoverOverlay,
@@ -4035,17 +4071,40 @@ final class _ComposerBarState extends State<ComposerBar> {
     );
   }
 
-  void _toggleBroadcastMode() {
+  List<BroadcastTargetOption> _broadcastCandidates() {
+    if (widget.remoteAgents.isNotEmpty) {
+      final installed = widget.remoteAgents
+          .where((a) => a.installed)
+          .map((a) => BroadcastTargetOption(id: a.id, name: a.name))
+          .toList(growable: false);
+      if (installed.isNotEmpty) return installed;
+      return widget.remoteAgents
+          .map((a) => BroadcastTargetOption(id: a.id, name: a.name))
+          .toList(growable: false);
+    }
     final profiles = widget.agentRegistry?.profiles ?? const <AgentProfile>[];
+    return profiles
+        .map((p) => BroadcastTargetOption(id: p.id, name: p.name))
+        .toList(growable: false);
+  }
+
+  void _toggleBroadcastMode() {
+    final candidates = _broadcastCandidates();
     setState(() {
       _broadcastMode = !_broadcastMode;
-      if (_broadcastMode && _broadcastTargetIds.isEmpty) {
-        if (profiles.any((p) => p.id == widget.agentId)) {
-          _broadcastTargetIds.add(widget.agentId);
-        }
-        for (final p in profiles) {
-          if (_broadcastTargetIds.length >= 3) break;
-          _broadcastTargetIds.add(p.id);
+      if (_broadcastMode) {
+        _broadcastReturnPolicy = widget.defaultBranchReturnPolicy;
+        _broadcastSingleRound = widget.defaultBroadcastSingleRound;
+        final validIds = <String>{for (final c in candidates) c.id};
+        _broadcastTargetIds.removeWhere((id) => !validIds.contains(id));
+        if (_broadcastTargetIds.isEmpty) {
+          if (validIds.contains(widget.agentId)) {
+            _broadcastTargetIds.add(widget.agentId);
+          }
+          for (final c in candidates) {
+            if (_broadcastTargetIds.length >= 2) break;
+            _broadcastTargetIds.add(c.id);
+          }
         }
       }
     });
@@ -4053,24 +4112,24 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 
   Widget _buildBroadcastToggleButton(PolyglotColors colors) {
+    final l10n = context.l10n;
     final activeCount = _broadcastTargetIds.length;
     return Semantics(
       button: true,
-      label: 'Multi-agent broadcast',
+      label: l10n.composerBroadcastTitle,
       child: _GhostInlineTrigger(
         key: const ValueKey<String>('composer-broadcast-toggle'),
         onTap: _toggleBroadcastMode,
         tooltip: _broadcastMode
-            ? 'Broadcasting to $activeCount agents (click to return to single-agent chat)'
-            : 'Multi-agent broadcast (send to multiple agents in parallel)',
+            ? l10n.composerBroadcastExitTooltip
+            : l10n.composerBroadcastTooltip,
         restingBackground: _broadcastMode ? colors.bgAccentSubtle : null,
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              Icons.podcasts_rounded,
-              size: 13.5,
+            ForkBranchGlyph(
+              size: 13,
               color: _broadcastMode
                   ? colors.accentPrimary
                   : colors.textSecondary,
@@ -4079,9 +4138,9 @@ final class _ComposerBarState extends State<ComposerBar> {
               const SizedBox(width: 4),
               Text(
                 '$activeCount',
-                style: PolyglotTypography.uiLabel(
+                style: PolyglotTypography.monoBadge(
                   colors.accentPrimary,
-                  size: 11,
+                  size: 10.5,
                   weight: FontWeight.w600,
                 ),
               ),
@@ -4093,92 +4152,28 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 
   Widget _buildBroadcastStrip(PolyglotColors colors) {
-    final profiles = widget.agentRegistry?.profiles ?? const <AgentProfile>[];
-    return Container(
-      key: const ValueKey<String>('composer-broadcast-strip'),
-      margin: const EdgeInsets.only(bottom: 6),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: colors.bgElevated.withValues(alpha: 0.85),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: colors.accentPrimary.withValues(alpha: 0.35),
-        ),
-      ),
-      child: Wrap(
-        spacing: 6,
-        runSpacing: 4,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.podcasts_rounded,
-                size: 13,
-                color: colors.accentPrimary,
-              ),
-              const SizedBox(width: 4),
-              Text(
-                'Broadcast',
-                style: PolyglotTypography.uiLabel(
-                  colors.textPrimary,
-                  size: 11,
-                  weight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-          for (final p in profiles)
-            FilterChip(
-              key: ValueKey<String>('composer-broadcast-agent-${p.id}'),
-              label: Text(p.name),
-              selected: _broadcastTargetIds.contains(p.id),
-              visualDensity: VisualDensity.compact,
-              labelStyle: PolyglotTypography.uiLabel(
-                _broadcastTargetIds.contains(p.id)
-                    ? colors.textPrimary
-                    : colors.textSecondary,
-                size: 11,
-              ),
-              onSelected: (selected) {
-                setState(() {
-                  if (selected) {
-                    _broadcastTargetIds.add(p.id);
-                  } else if (_broadcastTargetIds.length > 1) {
-                    _broadcastTargetIds.remove(p.id);
-                  }
-                });
-              },
-            ),
-          FilterChip(
-            key: const ValueKey<String>('composer-broadcast-autoland'),
-            label: Text(_broadcastAutoLand ? 'Group (auto-land)' : 'Side branches'),
-            tooltip: _broadcastAutoLand
-                ? 'Replies automatically land onto main (Group Chat mode)'
-                : 'Replies stay in isolated side-branch cards until you click Adopt',
-            selected: _broadcastAutoLand,
-            visualDensity: VisualDensity.compact,
-            labelStyle: PolyglotTypography.uiLabel(
-              _broadcastAutoLand ? colors.accentPrimary : colors.textMuted,
-              size: 11,
-            ),
-            onSelected: (val) => setState(() => _broadcastAutoLand = val),
-          ),
-          InkWell(
-            borderRadius: BorderRadius.circular(6),
-            onTap: _toggleBroadcastMode,
-            child: Padding(
-              padding: const EdgeInsets.all(2),
-              child: Icon(
-                Icons.close_rounded,
-                size: 14,
-                color: colors.textMuted,
-              ),
-            ),
-          ),
-        ],
-      ),
+    final candidates = _broadcastCandidates();
+    return BroadcastConfigTray(
+      candidates: candidates,
+      selectedIds: _broadcastTargetIds,
+      returnPolicy: _broadcastReturnPolicy,
+      singleRound: _broadcastSingleRound,
+      onToggleTarget: (id) {
+        setState(() {
+          if (_broadcastTargetIds.contains(id)) {
+            if (_broadcastTargetIds.length > 1) {
+              _broadcastTargetIds.remove(id);
+            }
+          } else if (_broadcastTargetIds.length < 4) {
+            _broadcastTargetIds.add(id);
+          }
+        });
+      },
+      onReturnPolicyChanged: (policy) =>
+          setState(() => _broadcastReturnPolicy = policy),
+      onToggleSingleRound: () =>
+          setState(() => _broadcastSingleRound = !_broadcastSingleRound),
+      onClose: _toggleBroadcastMode,
     );
   }
 
@@ -4677,9 +4672,8 @@ final class _ComposerBarState extends State<ComposerBar> {
         ],
         SizedBox(width: gap),
         _buildFocusModeButton(colors),
-        if (!widget.heroMode &&
-            widget.onBroadcast != null &&
-            (widget.agentRegistry?.profiles.length ?? 0) >= 2) ...[
+        if (widget.onBroadcast != null &&
+            _broadcastCandidates().length >= 2) ...[
           SizedBox(width: gap),
           _buildBroadcastToggleButton(colors),
         ],
@@ -5293,9 +5287,14 @@ final class _ComposerBarState extends State<ComposerBar> {
     final onSendAccent = isRemoteUplink
         ? (context.isDark ? colors.bgCanvas : Colors.white)
         : colors.accentOnPrimary;
-    return MouseRegion(
+    final isBroadcastSend =
+        _broadcastMode &&
+        widget.onBroadcast != null &&
+        _broadcastTargetIds.isNotEmpty;
+    final sendButton = MouseRegion(
       cursor: canSend ? SystemMouseCursors.click : SystemMouseCursors.basic,
       child: GestureDetector(
+        key: const ValueKey<String>('composer-send-button'),
         onTap: canSend ? _submitIfReady : null,
         child: Stack(
           fit: StackFit.passthrough,
@@ -5322,16 +5321,42 @@ final class _ComposerBarState extends State<ComposerBar> {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.all(7.5),
-              child: Icon(
-                PolyglotIcons.send,
-                size: 15,
-                color: canSend ? onSendAccent : colors.textMuted,
-              ),
+              padding: isBroadcastSend
+                  ? const EdgeInsets.symmetric(horizontal: 8.5, vertical: 7.5)
+                  : const EdgeInsets.all(7.5),
+              child: isBroadcastSend
+                  ? Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ForkBranchGlyph(
+                          size: 13,
+                          color: canSend ? onSendAccent : colors.textMuted,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          '${_broadcastTargetIds.length}',
+                          style: PolyglotTypography.monoBadge(
+                            canSend ? onSendAccent : colors.textMuted,
+                            size: 11,
+                            weight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    )
+                  : Icon(
+                      PolyglotIcons.send,
+                      size: 15,
+                      color: canSend ? onSendAccent : colors.textMuted,
+                    ),
             ),
           ],
         ),
       ),
+    );
+    if (!isBroadcastSend) return sendButton;
+    return Tooltip(
+      message: l10n.composerBroadcastSendToCount(_broadcastTargetIds.length),
+      child: sendButton,
     );
   }
 

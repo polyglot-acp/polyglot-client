@@ -1018,9 +1018,13 @@ final class SettingsStatusBadge extends StatelessWidget {
             Icon(icon, size: 11, color: fg),
             const SizedBox(width: 4),
           ],
-          Text(
-            label,
-            style: PolyglotTypography.monoBadge(fg, size: 9.5),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: PolyglotTypography.monoBadge(fg, size: 9.5),
+            ),
           ),
         ],
       ),

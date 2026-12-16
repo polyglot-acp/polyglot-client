@@ -502,6 +502,12 @@ abstract final class DefaultShortcuts {
     macLabel: '⌘4',
     windowsLabel: 'Ctrl+4',
   );
+  static const ShortcutDescriptor openTurnGraph = ShortcutDescriptor(
+    keyId: 'g',
+    macLabel: '⇧⌘G',
+    windowsLabel: 'Ctrl+Shift+G',
+    shift: true,
+  );
   static const ShortcutDescriptor openLog = ShortcutDescriptor(
     keyId: 'l',
     macLabel: '⇧⌘L',

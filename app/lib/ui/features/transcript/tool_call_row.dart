@@ -12,6 +12,7 @@ import '../../design/file_icon_theme.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
+import '../../design/provider_icon.dart';
 import '../../design/web_chip_brand_icons.dart';
 import '../../design/web_chip_presets.dart';
 import '../review/diff_view.dart';
@@ -31,6 +32,7 @@ final class ToolCallRow extends StatefulWidget {
     this.onExpandedChanged,
     this.onOpenDiffInReview,
     this.onPreviewFile,
+    this.onOpenTurnGraph,
   });
 
   final ToolCallEntry entry;
@@ -39,6 +41,7 @@ final class ToolCallRow extends StatefulWidget {
   final ValueChanged<bool>? onExpandedChanged;
   final ValueChanged<String>? onOpenDiffInReview;
   final ValueChanged<String>? onPreviewFile;
+  final ValueChanged<String?>? onOpenTurnGraph;
 
   @override
   State<ToolCallRow> createState() => _ToolCallRowState();
@@ -89,11 +92,17 @@ final class _ToolCallRowState extends State<ToolCallRow> {
       ToolCallStatus.pending ||
       ToolCallStatus.inProgress => colors.accentPrimary,
     };
-    final scheduleDetails = _ScheduleCallDetails.extract(entry);
+    final branchDetails = _BranchToolCallDetails.extract(entry);
+    final scheduleDetails = branchDetails == null
+        ? _ScheduleCallDetails.extract(entry)
+        : null;
     final schedulePill = scheduleDetails?.headerPill(l10n);
-    final kindTag = scheduleDetails?.badgeLabel(l10n) ?? _kindLabel(entry, l10n);
+    final kindTag =
+        branchDetails?.badgeLabel(l10n) ??
+        scheduleDetails?.badgeLabel(l10n) ??
+        _kindLabel(entry, l10n);
     final (added, removed) = entry.diffDelta;
-    final searchDetails = scheduleDetails == null
+    final searchDetails = branchDetails == null && scheduleDetails == null
         ? _SearchCallDetails.extract(entry, l10n)
         : null;
     final expandable =
@@ -101,6 +110,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
         entry.locations.isNotEmpty ||
         entry.commandPreview != null ||
         entry.outputText != null ||
+        branchDetails != null ||
         searchDetails != null ||
         scheduleDetails != null ||
         entry.rawInput != null;
@@ -111,6 +121,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
       entry,
       l10n: l10n,
       workspacePath: widget.workspacePath,
+      branchDetails: branchDetails,
       searchDetails: searchDetails,
       scheduleDetails: scheduleDetails,
     );
@@ -150,7 +161,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                         vertical: 2,
                       ),
                       decoration: BoxDecoration(
-                        color: scheduleDetails != null
+                        color: (branchDetails != null || scheduleDetails != null)
                             ? colors.accentPrimary.withValues(
                                 alpha: isDark ? 0.16 : 0.12,
                               )
@@ -164,7 +175,13 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (scheduleDetails != null) ...[
+                          if (branchDetails != null) ...[
+                            ForkBranchGlyph(
+                              color: colors.accentPrimary,
+                              size: 11,
+                            ),
+                            const SizedBox(width: 3.5),
+                          ] else if (scheduleDetails != null) ...[
                             Icon(
                               scheduleDetails.isCron
                                   ? Icons.update_rounded
@@ -177,7 +194,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                           Text(
                             kindTag,
                             style: PolyglotTypography.monoBadge(
-                              scheduleDetails != null
+                              (branchDetails != null || scheduleDetails != null)
                                   ? colors.accentPrimary
                                   : entry.isEditKind
                                   ? colors.accentSecondary
@@ -348,6 +365,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                       context,
                       colors,
                       entry,
+                      branchDetails: branchDetails,
                       searchDetails: searchDetails,
                       scheduleDetails: scheduleDetails,
                     ),
@@ -362,6 +380,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     BuildContext context,
     PolyglotColors colors,
     ToolCallEntry entry, {
+    _BranchToolCallDetails? branchDetails,
     _SearchCallDetails? searchDetails,
     _ScheduleCallDetails? scheduleDetails,
   }) {
@@ -370,6 +389,11 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     final command = entry.commandPreview;
     final output = entry.outputText;
     final hasOutput = output != null && output.trim().isNotEmpty;
+
+    // 00. Structured ADR 0007 branch MCP tool summary
+    if (branchDetails != null) {
+      blocks.add(_buildBranchDetailsCard(colors, l10n, branchDetails));
+    }
 
     // 0. Structured schedule (Antigravity timer / cron wakeup) summary
     if (scheduleDetails != null) {
@@ -685,6 +709,241 @@ final class _ToolCallRowState extends State<ToolCallRow> {
           blocks[i],
         ],
       ],
+    );
+  }
+
+  Widget _buildBranchDetailsCard(
+    PolyglotColors colors,
+    AppLocalizations l10n,
+    _BranchToolCallDetails details,
+  ) {
+    final policyLabel = switch (details.returnPolicy) {
+      BranchReturnPolicy.direct => l10n.branchPolicyDirect,
+      BranchReturnPolicy.manual => l10n.branchPolicyManual,
+      BranchReturnPolicy.agentDecided => l10n.branchPolicyAgentDecided,
+      null => null,
+    };
+    final inUnified = TranscriptSelectionScope.isInsideUnifiedArea(context);
+    final detailBody = details.summary ?? details.prompt;
+    final detailHeading = details.summary != null
+        ? l10n.branchToolSummaryLabel
+        : l10n.branchToolPromptLabel;
+
+    return Container(
+      key: ValueKey<String>('branch-tool-card-${details.kind.name}'),
+      decoration: BoxDecoration(
+        color: colors.bgSubtle,
+        borderRadius: BorderRadius.circular(9),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                ForkBranchGlyph(color: colors.accentPrimary, size: 13.5),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    details.title(l10n),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textPrimary,
+                      size: 12,
+                      weight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                if (widget.onOpenTurnGraph != null) ...[
+                  const SizedBox(width: 8),
+                  SelectionContainer.disabled(
+                    child: PolyglotChip(
+                      key: const ValueKey<String>('branch-tool-open-graph'),
+                      onTap: () => widget.onOpenTurnGraph!(details.branchId),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 3,
+                      ),
+                      borderRadius: 6,
+                      backgroundColor: colors.bgAccentSubtle,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            l10n.branchToolOpenGraphAction,
+                            style: PolyglotTypography.uiLabel(
+                              colors.accentPrimary,
+                              size: 10.5,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            Icons.north_east_rounded,
+                            size: 11,
+                            color: colors.accentPrimary,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (details.targets.isNotEmpty ||
+              policyLabel != null ||
+              details.branchId != null ||
+              details.readBranchId != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 9),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 5,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  for (final target in details.targets)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.bgElevated,
+                        borderRadius: BorderRadius.circular(5),
+                        border: Border.all(
+                          color: colors.borderSubtle.withValues(alpha: 0.7),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ProviderIcon.forAgentId(
+                            target,
+                            size: 11.5,
+                            branded: true,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            target,
+                            style: PolyglotTypography.monoBadge(
+                              colors.textPrimary,
+                              size: 10,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (policyLabel != null)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.bgAccentSubtle,
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: Text(
+                        '${l10n.branchToolReturnPolicyLabel}: $policyLabel',
+                        style: PolyglotTypography.monoBadge(
+                          colors.accentPrimary,
+                          size: 10,
+                        ),
+                      ),
+                    ),
+                  if (details.branchId != null)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.bgElevated,
+                        borderRadius: BorderRadius.circular(5),
+                        border: Border.all(
+                          color: colors.borderSubtle.withValues(alpha: 0.7),
+                        ),
+                      ),
+                      child: Text(
+                        '${l10n.branchToolBranchIdLabel}: ${details.branchId}',
+                        style: PolyglotTypography.monoBadge(
+                          colors.textSecondary,
+                          size: 10,
+                        ),
+                      ),
+                    ),
+                  if (details.readBranchId != null)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.bgElevated,
+                        borderRadius: BorderRadius.circular(5),
+                        border: Border.all(
+                          color: colors.borderSubtle.withValues(alpha: 0.7),
+                        ),
+                      ),
+                      child: Text(
+                        '→ ${details.readBranchId}',
+                        style: PolyglotTypography.monoBadge(
+                          colors.textMuted,
+                          size: 10,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          if (detailBody != null && detailBody.isNotEmpty) ...[
+            Divider(
+              height: 1,
+              thickness: 1,
+              color: colors.borderSubtle.withValues(alpha: 0.35),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    detailHeading.toUpperCase(),
+                    style: PolyglotTypography.monoBadge(
+                      colors.textMuted,
+                      size: 9.5,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  if (inUnified)
+                    Text(
+                      detailBody,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textSecondary,
+                        size: 12,
+                        weight: FontWeight.w400,
+                      ).copyWith(height: 1.45),
+                    )
+                  else
+                    SelectableText(
+                      detailBody,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textSecondary,
+                        size: 12,
+                        weight: FontWeight.w400,
+                      ).copyWith(height: 1.45),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
@@ -1106,9 +1365,13 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     ToolCallEntry entry, {
     required AppLocalizations l10n,
     required String workspacePath,
+    _BranchToolCallDetails? branchDetails,
     _SearchCallDetails? searchDetails,
     _ScheduleCallDetails? scheduleDetails,
   }) {
+    if (branchDetails != null) {
+      return branchDetails.headerSummary(l10n);
+    }
     if (scheduleDetails != null) {
       return scheduleDetails.headerSummary(l10n);
     }
@@ -1488,5 +1751,160 @@ final class _ScheduleCallDetails {
       if (v is String && v.trim().isNotEmpty) return v.trim();
     }
     return null;
+  }
+}
+
+enum _BranchToolKind { fanout, returnBranch, peek }
+
+/// Structured Aerospace metadata for Polyglot's ADR 0007 branch MCP tools:
+/// `polyglot_branch_fanout`, `polyglot_branch_return`, and `polyglot_branch_peek`.
+@immutable
+final class _BranchToolCallDetails {
+  const _BranchToolCallDetails({
+    required this.kind,
+    this.targets = const <String>[],
+    this.branchId,
+    this.readBranchId,
+    this.returnPolicy,
+    this.prompt,
+    this.summary,
+  });
+
+  final _BranchToolKind kind;
+  final List<String> targets;
+  final String? branchId;
+  final String? readBranchId;
+  final BranchReturnPolicy? returnPolicy;
+  final String? prompt;
+  final String? summary;
+
+  String badgeLabel(AppLocalizations l10n) => l10n.branchToolBadge;
+
+  String title(AppLocalizations l10n) => switch (kind) {
+    _BranchToolKind.fanout => l10n.branchToolFanoutTitle,
+    _BranchToolKind.returnBranch => l10n.branchToolReturnTitle,
+    _BranchToolKind.peek => l10n.branchToolPeekTitle,
+  };
+
+  String headerSummary(AppLocalizations l10n) {
+    switch (kind) {
+      case _BranchToolKind.fanout:
+        if (targets.isNotEmpty) {
+          return '${l10n.branchToolFanoutTitle} · ${targets.join(', ')}';
+        }
+        return l10n.branchToolFanoutTitle;
+      case _BranchToolKind.returnBranch:
+        if (summary != null && summary!.isNotEmpty) {
+          final flat = summary!.replaceAll(RegExp(r'\s+'), ' ').trim();
+          return '${l10n.branchToolReturnTitle} · $flat';
+        }
+        if (branchId != null && branchId!.isNotEmpty) {
+          return '${l10n.branchToolReturnTitle} · $branchId';
+        }
+        return l10n.branchToolReturnTitle;
+      case _BranchToolKind.peek:
+        if (readBranchId != null && readBranchId!.isNotEmpty) {
+          return '${l10n.branchToolPeekTitle} · $readBranchId';
+        }
+        return l10n.branchToolPeekTitle;
+    }
+  }
+
+  static _BranchToolCallDetails? extract(ToolCallEntry entry) {
+    final lower = entry.title.trim().toLowerCase();
+    final _BranchToolKind? kind;
+    if (lower.contains('polyglot_branch_fanout') ||
+        lower.contains('branch_fanout')) {
+      kind = _BranchToolKind.fanout;
+    } else if (lower.contains('polyglot_branch_return') ||
+        lower.contains('branch_return')) {
+      kind = _BranchToolKind.returnBranch;
+    } else if (lower.contains('polyglot_branch_peek') ||
+        lower.contains('branch_peek')) {
+      kind = _BranchToolKind.peek;
+    } else {
+      kind = null;
+    }
+    if (kind == null) return null;
+
+    final inMap = _ScheduleCallDetails._decodeJsonMap(entry.rawInput);
+    final outMap = _ScheduleCallDetails._decodeJsonMap(entry.rawOutput);
+
+    final targets = <String>[];
+    final rawTargets = inMap?['targets'];
+    if (rawTargets is List<Object?>) {
+      for (final t in rawTargets) {
+        if (t is String && t.trim().isNotEmpty) {
+          targets.add(t.trim());
+        } else if (t is Map<Object?, Object?>) {
+          final id = _ScheduleCallDetails._firstString(t, const [
+            'agentProfileId',
+            'agent_profile_id',
+            'agentId',
+            'agent',
+          ]);
+          if (id != null) targets.add(id);
+        }
+      }
+    }
+
+    String? branchId =
+        (inMap != null
+            ? _ScheduleCallDetails._firstString(inMap, const [
+                'branchId',
+                'branch_id',
+              ])
+            : null) ??
+        (outMap != null
+            ? _ScheduleCallDetails._firstString(outMap, const [
+                'branchId',
+                'branch_id',
+              ])
+            : null);
+    if (branchId == null && outMap?['branches'] is List<Object?>) {
+      final list = outMap!['branches']! as List<Object?>;
+      if (list.isNotEmpty && list.first is Map<Object?, Object?>) {
+        branchId = _ScheduleCallDetails._firstString(
+          list.first! as Map<Object?, Object?>,
+          const ['branchId', 'branch_id'],
+        );
+      }
+    }
+
+    final readBranchId = inMap != null
+        ? _ScheduleCallDetails._firstString(inMap, const [
+            'readBranchId',
+            'read_branch_id',
+          ])
+        : null;
+    final rawPolicy = inMap != null
+        ? _ScheduleCallDetails._firstString(inMap, const [
+            'returnPolicy',
+            'return_policy',
+          ])
+        : null;
+    final returnPolicy =
+        BranchReturnPolicy.tryFromWire(rawPolicy) ??
+        (inMap?['autoLand'] == true ? BranchReturnPolicy.direct : null);
+    final prompt = inMap != null
+        ? _ScheduleCallDetails._firstString(inMap, const ['prompt', 'Prompt'])
+        : null;
+    final summary = inMap != null
+        ? _ScheduleCallDetails._firstString(inMap, const [
+            'summary',
+            'summaryText',
+            'summary_text',
+          ])
+        : null;
+
+    return _BranchToolCallDetails(
+      kind: kind,
+      targets: List<String>.unmodifiable(targets),
+      branchId: branchId,
+      readBranchId: readBranchId,
+      returnPolicy: returnPolicy,
+      prompt: prompt,
+      summary: summary,
+    );
   }
 }
