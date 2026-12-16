@@ -9,6 +9,12 @@ import '../infra/clipboard_image.dart';
 /// Category of an item attached to a composer prompt turn.
 enum ComposerAttachmentKind { file, folder, image, session, quote }
 
+/// Client-only upload lifecycle state for local attachments being staged onto
+/// a remote Relay node via `node.file.transfer.*`.
+///
+/// Never serialized onto wire payloads (`toJson()`).
+enum ComposerAttachmentUploadStatus { idle, uploading, ready, error }
+
 /// Immutable attachment shown in the uniform 28px single-line composer strip
 /// and serialized into ACP prompt content blocks on submit.
 final class ComposerAttachment {
@@ -33,6 +39,11 @@ final class ComposerAttachment {
     this.comment,
     this.projectName,
     this.workspacePath,
+    this.transferId,
+    this.uploadStatus = ComposerAttachmentUploadStatus.idle,
+    this.uploadProgress,
+    this.uploadError,
+    this.localSourcePath,
   });
 
   factory ComposerAttachment.file({
@@ -190,8 +201,56 @@ final class ComposerAttachment {
       comment: (trimmed != null && trimmed.isNotEmpty) ? trimmed : null,
       projectName: projectName,
       workspacePath: workspacePath,
+      transferId: transferId,
+      uploadStatus: uploadStatus,
+      uploadProgress: uploadProgress,
+      uploadError: uploadError,
+      localSourcePath: localSourcePath,
     );
   }
+
+  /// Returns a copy of this attachment with updated client-only remote upload
+  /// state and optional staged remote file metadata.
+  ComposerAttachment copyWithUploadState({
+    ComposerAttachmentKind? kind,
+    String? displayName,
+    String? path,
+    bool clearRelativePath = false,
+    String? mimeType,
+    int? byteSize,
+    String? transferId,
+    required ComposerAttachmentUploadStatus uploadStatus,
+    int? uploadProgress,
+    String? uploadError,
+    bool clearUploadError = false,
+    String? localSourcePath,
+  }) => ComposerAttachment(
+    id: id,
+    kind: kind ?? this.kind,
+    displayName: displayName ?? this.displayName,
+    path: path ?? this.path,
+    relativePath: clearRelativePath ? null : relativePath,
+    mimeType: mimeType ?? this.mimeType,
+    bytes: bytes,
+    byteSize: byteSize ?? this.byteSize,
+    sourceSessionId: sourceSessionId,
+    sourceEntryId: sourceEntryId,
+    sourceEntryIds: sourceEntryIds,
+    sourceNodeId: sourceNodeId,
+    sourceNodeName: sourceNodeName,
+    turnIndex: turnIndex,
+    endTurnIndex: endTurnIndex,
+    agentId: agentId,
+    quotedText: quotedText,
+    comment: comment,
+    projectName: projectName,
+    workspacePath: workspacePath,
+    transferId: transferId ?? this.transferId,
+    uploadStatus: uploadStatus,
+    uploadProgress: uploadProgress ?? this.uploadProgress,
+    uploadError: clearUploadError ? null : (uploadError ?? this.uploadError),
+    localSourcePath: localSourcePath ?? this.localSourcePath,
+  );
 
   /// Human-readable turn span label (`Turn 1` or `Turn 1–2`), or `null`.
   String? get turnSpanLabel {
@@ -222,6 +281,31 @@ final class ComposerAttachment {
   final String? comment;
   final String? projectName;
   final String? workspacePath;
+
+  /// Client-only transfer ID for resumable `node.file.transfer.*` uploads.
+  final String? transferId;
+
+  /// Client-only upload lifecycle status (omitted from `toJson()`).
+  final ComposerAttachmentUploadStatus uploadStatus;
+
+  /// Client-only upload percentage `0..100` (omitted from `toJson()`).
+  final int? uploadProgress;
+
+  /// Client-only upload error message for retry UX (omitted from `toJson()`).
+  final String? uploadError;
+
+  /// Client-only original local file path retained for retry & local preview
+  /// once [path] is replaced with the staged remote `resolvedPath`.
+  final String? localSourcePath;
+
+  bool get isUploading =>
+      uploadStatus == ComposerAttachmentUploadStatus.uploading;
+
+  bool get hasUploadError =>
+      uploadStatus == ComposerAttachmentUploadStatus.error;
+
+  bool get isRemoteStaged =>
+      uploadStatus == ComposerAttachmentUploadStatus.ready;
 
   /// Whether this session attachment references a session on a remote Relay node.
   bool get isRemoteSession =>
@@ -354,8 +438,13 @@ final class ComposerAttachment {
     return const <ComposerAttachment>[];
   }
 
-  /// Serializes attachment metadata for optional SQLite prompt queue persistence.
-  /// Inline bytes are embedded only when no disk [path] exists and payload is <= 512 KB.
+  /// Serializes attachment metadata for optional SQLite prompt queue persistence
+  /// and remote `prompt.send` wire payloads.
+  ///
+  /// Client-only upload tracking fields (`transferId`, `uploadStatus`,
+  /// `uploadProgress`, `uploadError`, `localSourcePath`) are intentionally
+  /// omitted. Inline `bytesBase64` is embedded only when no disk/staged [path]
+  /// exists, the attachment is not remotely staged, and payload is <= 512 KB.
   Map<String, Object?> toJson() => <String, Object?>{
     'id': id,
     'kind': kind.name,
@@ -376,7 +465,10 @@ final class ComposerAttachment {
     'comment': ?comment,
     'projectName': ?projectName,
     'workspacePath': ?workspacePath,
-    if (path == null && bytes != null && bytes!.length <= 512 * 1024)
+    if (!isRemoteStaged &&
+        path == null &&
+        bytes != null &&
+        bytes!.length <= 512 * 1024)
       'bytesBase64': base64Encode(bytes!),
   };
 

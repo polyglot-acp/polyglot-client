@@ -2885,6 +2885,10 @@ final class _AppShellState extends State<AppShell> {
                                                 ?.id ??
                                             _effectiveDraftAgentId,
                                       ),
+                                  onUploadRemoteFile:
+                                      _remoteCoordinator.draftFileUploader,
+                                  onAbortRemoteFileTransfer: _remoteCoordinator
+                                      .draftFileTransferAborter,
                                   onSelectWorkspace: (path) =>
                                       unawaited(_selectWorkspace(path)),
                                   onSelectModel: (id) {
@@ -3101,6 +3105,12 @@ final class _AppShellState extends State<AppShell> {
                                       ),
                                   remoteFileLoader: _remoteCoordinator
                                       .assetLoaderForSession(effectiveSession),
+                                  onUploadRemoteFile: _remoteCoordinator
+                                      .fileUploaderForSession(effectiveSession),
+                                  onAbortRemoteFileTransfer: _remoteCoordinator
+                                      .fileTransferAborterForSession(
+                                        effectiveSession,
+                                      ),
                                   inputHistory: widget.inputHistory,
                                   availableSessions:
                                       _buildAvailableSessionReferences(

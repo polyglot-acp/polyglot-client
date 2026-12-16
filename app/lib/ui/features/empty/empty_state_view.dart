@@ -62,6 +62,8 @@ final class EmptyStateView extends StatelessWidget {
     this.remoteShellTargetLabel,
     this.remoteSkills,
     this.remoteCommands,
+    this.onUploadRemoteFile,
+    this.onAbortRemoteFileTransfer,
   });
 
   final TextEditingController composerController;
@@ -96,6 +98,8 @@ final class EmptyStateView extends StatelessWidget {
   final String? remoteShellTargetLabel;
   final List<PolyglotSkill>? remoteSkills;
   final List<AvailableCommand>? remoteCommands;
+  final RemoteFileUploader? onUploadRemoteFile;
+  final RemoteFileTransferAborter? onAbortRemoteFileTransfer;
   final ComposerHistoryService? inputHistory;
   final List<HubNodeInfo> remoteNodes;
   final String? selectedRemoteNodeId;
@@ -409,6 +413,12 @@ final class EmptyStateView extends StatelessWidget {
                                       ? null
                                       : onUniversalCommand,
                                   droppedFilesStream: droppedFilesStream,
+                                  onUploadRemoteFile: isRemoteMode
+                                      ? onUploadRemoteFile
+                                      : null,
+                                  onAbortRemoteFileTransfer: isRemoteMode
+                                      ? onAbortRemoteFileTransfer
+                                      : null,
                                   onSubmit: onSubmitPrompt,
                                   onStop: () {},
                                 ),

@@ -90,6 +90,8 @@ final class TranscriptView extends StatefulWidget {
     this.remoteSkills,
     this.remoteCommands,
     this.remoteFileLoader,
+    this.onUploadRemoteFile,
+    this.onAbortRemoteFileTransfer,
     this.inputHistory,
     this.onOpenSession,
     this.hostDeviceName,
@@ -137,6 +139,8 @@ final class TranscriptView extends StatefulWidget {
   final List<PolyglotSkill>? remoteSkills;
   final List<AvailableCommand>? remoteCommands;
   final RemoteAssetPreviewLoader? remoteFileLoader;
+  final RemoteFileUploader? onUploadRemoteFile;
+  final RemoteFileTransferAborter? onAbortRemoteFileTransfer;
   final ComposerHistoryService? inputHistory;
   final ValueChanged<String>? onOpenSession;
 
@@ -1338,6 +1342,13 @@ final class _TranscriptViewState extends State<TranscriptView> {
                             ),
                         onUniversalCommand: widget.onUniversalCommand,
                         droppedFilesStream: widget.droppedFilesStream,
+                        onUploadRemoteFile: widget.controller.isRemoteMirror
+                            ? widget.onUploadRemoteFile
+                            : null,
+                        onAbortRemoteFileTransfer:
+                            widget.controller.isRemoteMirror
+                            ? widget.onAbortRemoteFileTransfer
+                            : null,
                         activeGoal: state.activeGoal,
                         onControlGoal: (action) => unawaited(
                           widget.controller.controlGoal(action),

@@ -129,6 +129,8 @@ final class ComposerBar extends StatefulWidget {
     this.remoteAgents = const <HubRemoteAgent>[],
     this.selectedRemoteNodeId,
     this.onSelectRemoteTarget,
+    this.onUploadRemoteFile,
+    this.onAbortRemoteFileTransfer,
   });
 
   final TextEditingController controller;
@@ -179,6 +181,15 @@ final class ComposerBar extends StatefulWidget {
   /// or picks a remote/local project folder inside the unified workspace picker.
   final void Function(String? nodeId, {String? workspacePath})?
   onSelectRemoteTarget;
+
+  /// When non-null (remote session or remote Hero draft), local files and
+  /// images added via paste, drop, or file picker are automatically staged onto
+  /// the remote node via `node.file.transfer.*` chunked upload.
+  final RemoteFileUploader? onUploadRemoteFile;
+
+  /// Best-effort abort hook invoked when a pending remote file upload is
+  /// removed or cancelled.
+  final RemoteFileTransferAborter? onAbortRemoteFileTransfer;
 
   /// Null when in an active session whose workspace `cwd` is fixed.
   final ValueChanged<String>? onSelectWorkspace;
@@ -262,6 +273,9 @@ final class _ComposerBarState extends State<ComposerBar> {
   final GlobalKey _modeKey = GlobalKey();
 
   final List<ComposerAttachment> _attachments = <ComposerAttachment>[];
+  final Map<String, ({String transferId, HubRelayCancellationToken token})>
+  _activeUploads =
+      <String, ({String transferId, HubRelayCancellationToken token})>{};
   String? _latestAddedQuoteId;
   int _attCounter = 0;
   bool _focused = false;
@@ -406,7 +420,7 @@ final class _ComposerBarState extends State<ComposerBar> {
       workspacePath: widget.workspacePath,
     );
     if (!mounted || added.isEmpty) return;
-    _addUniqueAttachments(added);
+    _addUniqueAttachments(added, uploadIfRemote: true);
   }
 
   Future<void> _pasteClipboardAttachments() async {
@@ -419,18 +433,27 @@ final class _ComposerBarState extends State<ComposerBar> {
       workspacePath: widget.workspacePath,
     );
     if (!mounted || added.isEmpty) return;
-    _addUniqueAttachments(added);
+    _addUniqueAttachments(added, uploadIfRemote: true);
   }
 
-  void _addUniqueAttachments(List<ComposerAttachment> incoming) {
+  bool get _hasBlockingUpload =>
+      _attachments.any((a) => a.isUploading || a.hasUploadError);
+
+  void _addUniqueAttachments(
+    List<ComposerAttachment> incoming, {
+    bool uploadIfRemote = false,
+  }) {
+    final toUpload = <ComposerAttachment>[];
     setState(() {
       for (final att in incoming) {
+        final attLocalPath = att.localSourcePath ?? att.path;
         final dup =
-            (att.path != null &&
+            (attLocalPath != null &&
                 _attachments.any(
                   (existing) =>
-                      existing.path != null &&
-                      existing.path == att.path &&
+                      (existing.localSourcePath ?? existing.path) != null &&
+                      (existing.localSourcePath ?? existing.path) ==
+                          attLocalPath &&
                       existing.kind == att.kind,
                 )) ||
             (att.kind == ComposerAttachmentKind.session &&
@@ -442,10 +465,155 @@ final class _ComposerBarState extends State<ComposerBar> {
                       existing.sourceNodeId == att.sourceNodeId,
                 ));
         if (!dup) {
-          _attachments.add(att);
+          final shouldUpload =
+              uploadIfRemote &&
+              widget.onUploadRemoteFile != null &&
+              (att.kind == ComposerAttachmentKind.file ||
+                  att.kind == ComposerAttachmentKind.image);
+          if (shouldUpload) {
+            final transferId = att.transferId ?? generateHubTransferId();
+            final pending = att.copyWithUploadState(
+              transferId: transferId,
+              uploadStatus: ComposerAttachmentUploadStatus.uploading,
+              uploadProgress: 0,
+              clearUploadError: true,
+              localSourcePath: attLocalPath,
+            );
+            _attachments.add(pending);
+            toUpload.add(pending);
+          } else {
+            _attachments.add(att);
+          }
         }
       }
     });
+    for (final att in toUpload) {
+      unawaited(_runRemoteUpload(att));
+    }
+  }
+
+  Future<void> _runRemoteUpload(ComposerAttachment initial) async {
+    final uploader = widget.onUploadRemoteFile;
+    if (uploader == null || !mounted) return;
+    final transferId = initial.transferId ?? generateHubTransferId();
+    final token = HubRelayCancellationToken();
+    _activeUploads[initial.id]?.token.cancel();
+    _activeUploads[initial.id] = (transferId: transferId, token: token);
+
+    try {
+      List<int>? rawBytes = initial.bytes;
+      if (rawBytes == null) {
+        final sourcePath = initial.localSourcePath ?? initial.path;
+        if (sourcePath != null && sourcePath.isNotEmpty) {
+          final file = File(sourcePath);
+          if (await file.exists()) {
+            rawBytes = await file.readAsBytes();
+          }
+        }
+      }
+      if (rawBytes == null) {
+        throw const HubRelayException(
+          'Local file could not be read for remote upload.',
+        );
+      }
+      if (token.isCancelled || !mounted) return;
+
+      final staged = await uploader(
+        filename: initial.displayName,
+        bytes: rawBytes,
+        mimeType: initial.mimeType,
+        transferId: transferId,
+        cancelToken: token,
+        onProgress: (pct) {
+          if (!mounted || token.isCancelled) return;
+          final idx = _attachments.indexWhere(
+            (a) => a.id == initial.id && a.transferId == transferId,
+          );
+          if (idx < 0) return;
+          if (_attachments[idx].uploadProgress == pct) return;
+          setState(() {
+            _attachments[idx] = _attachments[idx].copyWithUploadState(
+              uploadStatus: ComposerAttachmentUploadStatus.uploading,
+              uploadProgress: pct,
+            );
+          });
+        },
+      );
+      if (!mounted || token.isCancelled) return;
+      final idx = _attachments.indexWhere(
+        (a) => a.id == initial.id && a.transferId == transferId,
+      );
+      if (idx < 0) return;
+      setState(() {
+        _attachments[idx] = _attachments[idx].copyWithUploadState(
+          kind: staged.isImage
+              ? ComposerAttachmentKind.image
+              : _attachments[idx].kind,
+          displayName: staged.displayName.isNotEmpty
+              ? staged.displayName
+              : _attachments[idx].displayName,
+          path: staged.resolvedPath,
+          clearRelativePath: true,
+          mimeType: staged.mimeType ?? _attachments[idx].mimeType,
+          byteSize: staged.byteSize > 0 ? staged.byteSize : rawBytes!.length,
+          uploadStatus: ComposerAttachmentUploadStatus.ready,
+          uploadProgress: 100,
+          clearUploadError: true,
+        );
+      });
+    } on HubRelayCancelledException {
+      // Cancelled by removal, target switch, or dispose.
+    } catch (err) {
+      if (!mounted || token.isCancelled) return;
+      final idx = _attachments.indexWhere(
+        (a) => a.id == initial.id && a.transferId == transferId,
+      );
+      if (idx < 0) return;
+      final message = err is HubRelayException ? err.message : err.toString();
+      setState(() {
+        _attachments[idx] = _attachments[idx].copyWithUploadState(
+          uploadStatus: ComposerAttachmentUploadStatus.error,
+          uploadError: message,
+        );
+      });
+    } finally {
+      final active = _activeUploads[initial.id];
+      if (active != null && identical(active.token, token)) {
+        _activeUploads.remove(initial.id);
+      }
+    }
+  }
+
+  void _retryAttachmentUpload(String id) {
+    final idx = _attachments.indexWhere((a) => a.id == id);
+    if (idx < 0 || widget.onUploadRemoteFile == null) return;
+    final current = _attachments[idx];
+    final transferId = current.transferId ?? generateHubTransferId();
+    final retrying = current.copyWithUploadState(
+      transferId: transferId,
+      uploadStatus: ComposerAttachmentUploadStatus.uploading,
+      uploadProgress: 0,
+      clearUploadError: true,
+    );
+    setState(() {
+      _attachments[idx] = retrying;
+    });
+    unawaited(_runRemoteUpload(retrying));
+  }
+
+  void _cancelAllActiveUploads({
+    required bool notifyAbort,
+    RemoteFileTransferAborter? aborterOverride,
+  }) {
+    final entries = _activeUploads.values.toList(growable: false);
+    _activeUploads.clear();
+    final aborter = aborterOverride ?? widget.onAbortRemoteFileTransfer;
+    for (final entry in entries) {
+      entry.token.cancel();
+      if (notifyAbort && aborter != null) {
+        unawaited(aborter(entry.transferId, reason: 'cancelled'));
+      }
+    }
   }
 
   @override
@@ -486,6 +654,34 @@ final class _ComposerBarState extends State<ComposerBar> {
         !_supportsWorkflowMode(_activeWorkflowMode!)) {
       _activeWorkflowMode = null;
     }
+    if (oldWidget.selectedRemoteNodeId != widget.selectedRemoteNodeId) {
+      _cancelAllActiveUploads(
+        notifyAbort: true,
+        aborterOverride: oldWidget.onAbortRemoteFileTransfer,
+      );
+      final stale = _attachments
+          .where(
+            (a) =>
+                a.transferId != null &&
+                (a.isUploading || a.hasUploadError || a.isRemoteStaged),
+          )
+          .toList(growable: false);
+      if (stale.isNotEmpty) {
+        final aborter = oldWidget.onAbortRemoteFileTransfer;
+        for (final att in stale) {
+          if (aborter != null &&
+              att.transferId != null &&
+              (att.isUploading || att.hasUploadError)) {
+            unawaited(aborter(att.transferId!, reason: 'target_changed'));
+          }
+        }
+        _attachments.removeWhere(
+          (a) =>
+              a.transferId != null &&
+              (a.isUploading || a.hasUploadError || a.isRemoteStaged),
+        );
+      }
+    }
     if (oldWidget.agentId != widget.agentId ||
         oldWidget.providerKind != widget.providerKind ||
         oldWidget.agentName != widget.agentName ||
@@ -503,6 +699,7 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   @override
   void dispose() {
+    _cancelAllActiveUploads(notifyAbort: true);
     _pendingShellHighlight = null;
     _fallbackInputHistory?.dispose();
     _fallbackInputHistory = null;
@@ -729,9 +926,7 @@ final class _ComposerBarState extends State<ComposerBar> {
               ? ComposerShellMode.agentAware
               : null,
         ComposerHistoryKind.shellLocalOnly =>
-          widget.onRunShellCommand != null
-              ? ComposerShellMode.localOnly
-              : null,
+          widget.onRunShellCommand != null ? ComposerShellMode.localOnly : null,
         ComposerHistoryKind.prompt => null,
       };
       final nextWorkflow = entry.workflowModeName != null
@@ -1053,9 +1248,8 @@ final class _ComposerBarState extends State<ComposerBar> {
     // when the active provider supports that workflow mode (or cross-provider
     // `/goal` & `/plan`).
     if (_activeWorkflowMode == null && text.startsWith('/')) {
-      final wfMatch = RegExp(
-        r'^/([a-zA-Z0-9_-]+)\s+([\s\S]*)$',
-      ).firstMatch(text);
+      final wfMatch = RegExp(r'^/([a-zA-Z0-9_-]+)\s+([\s\S]*)$')
+          .firstMatch(text);
       if (wfMatch != null) {
         final mode = ComposerWorkflowMode.fromCommandName(wfMatch.group(1)!);
         if (mode != null && _supportsWorkflowMode(mode)) {
@@ -1186,10 +1380,7 @@ final class _ComposerBarState extends State<ComposerBar> {
       final locals = all.where((s) => !s.isRemote).toList(growable: false);
       final remotes = all.where((s) => s.isRemote).toList(growable: false);
       if (locals.isNotEmpty && remotes.isNotEmpty) {
-        return <SessionReferenceOption>[
-          ...locals.take(4),
-          ...remotes.take(3),
-        ];
+        return <SessionReferenceOption>[...locals.take(4), ...remotes.take(3)];
       }
       return all.take(6).toList(growable: false);
     }
@@ -1346,7 +1537,9 @@ final class _ComposerBarState extends State<ComposerBar> {
       );
     }
 
-    final alreadyAttached = _attachments.any((a) => a.path == item.absolutePath);
+    final alreadyAttached = _attachments.any(
+      (a) => a.path == item.absolutePath,
+    );
     if (!alreadyAttached) {
       final id = 'att-${++_attCounter}';
       _attachments.add(
@@ -1385,7 +1578,7 @@ final class _ComposerBarState extends State<ComposerBar> {
             for (final img in images)
               LightboxImageItem(
                 displayName: img.displayName,
-                path: img.path,
+                path: img.localSourcePath ?? img.path,
                 bytes: img.bytes,
               ),
           ],
@@ -1397,6 +1590,24 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 
   void _removeAttachment(String id) {
+    final active = _activeUploads.remove(id);
+    active?.token.cancel();
+    String? transferToAbort = active?.transferId;
+    final idx = _attachments.indexWhere((a) => a.id == id);
+    if (idx >= 0) {
+      final removed = _attachments[idx];
+      if (transferToAbort == null &&
+          removed.transferId != null &&
+          (removed.isUploading || removed.hasUploadError)) {
+        transferToAbort = removed.transferId;
+      }
+    }
+    if (transferToAbort != null) {
+      final aborter = widget.onAbortRemoteFileTransfer;
+      if (aborter != null) {
+        unawaited(aborter(transferToAbort, reason: 'removed_by_user'));
+      }
+    }
     setState(() {
       _attachments.removeWhere((a) => a.id == id);
       if (_latestAddedQuoteId == id) {
@@ -1433,7 +1644,8 @@ final class _ComposerBarState extends State<ComposerBar> {
         modelLabel: widget.modelLabel ?? widget.modelConfigOption?.currentLabel,
         workspacePath: widget.workspacePath,
         attachments: _attachments,
-        onAddAttachments: _addUniqueAttachments,
+        onAddAttachments: (incoming) =>
+            _addUniqueAttachments(incoming, uploadIfRemote: true),
         onRemoveAttachment: _removeAttachment,
         onTapAttachment: _openAttachmentPreview,
         activeWorkflowMode: _activeWorkflowMode,
@@ -1502,6 +1714,9 @@ final class _ComposerBarState extends State<ComposerBar> {
     ComposerWorkflowMode? workflowMode,
   })?
   _consumeCurrentDraft({required bool allowBarePlanToggle}) {
+    if (_hasBlockingUpload) {
+      return null;
+    }
     final rawText = widget.controller.text.trim();
     if (rawText.isEmpty && _attachments.isEmpty) {
       if (allowBarePlanToggle &&
@@ -1572,9 +1787,7 @@ final class _ComposerBarState extends State<ComposerBar> {
     }
 
     final activeMode = _activeWorkflowMode;
-    if (activeMode != null &&
-        activeMode.requiresArgument &&
-        rawText.isEmpty) {
+    if (activeMode != null && activeMode.requiresArgument && rawText.isEmpty) {
       widget.focusNode.requestFocus();
       return null;
     }
@@ -1807,9 +2020,8 @@ final class _ComposerBarState extends State<ComposerBar> {
             _applyMentionSession(_mentionSessionMatches[_mentionSelectedIndex]);
           } else {
             _applyMentionItem(
-              _mentionMatches[
-                _mentionSelectedIndex - _mentionSessionMatches.length
-              ],
+              _mentionMatches[_mentionSelectedIndex -
+                  _mentionSessionMatches.length],
             );
           }
           return KeyEventResult.handled;
@@ -2128,7 +2340,11 @@ final class _ComposerBarState extends State<ComposerBar> {
           onTap: () => Navigator.of(context).pop('file'),
           child: Row(
             children: [
-              Icon(PolyglotIcons.changes, size: 15, color: colors.textSecondary),
+              Icon(
+                PolyglotIcons.changes,
+                size: 15,
+                color: colors.textSecondary,
+              ),
               const SizedBox(width: 9),
               Text(
                 l10n.composerAttachFile,
@@ -2181,17 +2397,15 @@ final class _ComposerBarState extends State<ComposerBar> {
             _ => 'image/png',
           };
           if (!mounted) return;
-          setState(() {
-            _attachments.add(
-              ComposerAttachment.image(
-                id: 'att-${++_attCounter}',
-                displayName: xf.name,
-                mimeType: mime,
-                bytes: bytes,
-                path: xf.path,
-              ),
-            );
-          });
+          _addUniqueAttachments(<ComposerAttachment>[
+            ComposerAttachment.image(
+              id: 'att-${++_attCounter}',
+              displayName: xf.name,
+              mimeType: mime,
+              bytes: bytes,
+              path: xf.path,
+            ),
+          ], uploadIfRemote: true);
         }
       case 'mention':
         final text = widget.controller.text;
@@ -2214,15 +2428,13 @@ final class _ComposerBarState extends State<ComposerBar> {
         for (final xf in files) {
           final len = await xf.length();
           if (!mounted) return;
-          setState(() {
-            _attachments.add(
-              ComposerAttachment.file(
-                id: 'att-${++_attCounter}',
-                absolutePath: xf.path,
-                byteSize: len,
-              ),
-            );
-          });
+          _addUniqueAttachments(<ComposerAttachment>[
+            ComposerAttachment.file(
+              id: 'att-${++_attCounter}',
+              absolutePath: xf.path,
+              byteSize: len,
+            ),
+          ], uploadIfRemote: true);
         }
       case 'folder':
         final initialDir =
@@ -2326,7 +2538,8 @@ final class _ComposerBarState extends State<ComposerBar> {
     final registry = widget.agentRegistry;
     final rows = <Widget>[];
 
-    if (widget.remoteAgents.isNotEmpty && widget.onSwitchProviderModel != null) {
+    if (widget.remoteAgents.isNotEmpty &&
+        widget.onSwitchProviderModel != null) {
       final agents = widget.isBusy
           ? widget.remoteAgents
                 .where((a) => a.id == widget.agentId)
@@ -2432,10 +2645,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                   const Spacer(),
                   Text(
                     agent.version!,
-                    style: PolyglotTypography.mono(
-                      colors.textMuted,
-                      size: 9.5,
-                    ),
+                    style: PolyglotTypography.mono(colors.textMuted, size: 9.5),
                   ),
                 ],
               ],
@@ -2600,9 +2810,9 @@ final class _ComposerBarState extends State<ComposerBar> {
           rows.add(
             _AnchoredMenuItem(
               selected: isActiveProvider && isCurrent,
-              onTap: () => Navigator.of(
-                context,
-              ).pop<(String, String?)>((adapter.id, id)),
+              onTap: () =>
+                  Navigator.of(context)
+                      .pop<(String, String?)>((adapter.id, id)),
               child: Row(
                 children: [
                   Expanded(
@@ -3138,7 +3348,9 @@ final class _ComposerBarState extends State<ComposerBar> {
 
     if (selected == null) return;
     if (selected == '__toggle_plan__') {
-      widget.onToggleCollaborationPlan?.call(!widget.isCollaborationPlanEnabled);
+      widget.onToggleCollaborationPlan?.call(
+        !widget.isCollaborationPlanEnabled,
+      );
     } else {
       onSelect(selected);
     }
@@ -3186,7 +3398,8 @@ final class _ComposerBarState extends State<ComposerBar> {
                         widget.controller.text.trim().isNotEmpty)
                   : (widget.controller.text.trim().isNotEmpty ||
                         _attachments.isNotEmpty)) &&
-              !widget.isBusy);
+              !widget.isBusy &&
+              !_hasBlockingUpload);
     final activeRemoteNode = widget.heroMode && shellMode == null
         ? _activeRemoteNode
         : null;
@@ -3324,6 +3537,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                               )
                               .toList(growable: false),
                           onTapAttachment: _openAttachmentPreview,
+                          onRetryUpload: _retryAttachmentUpload,
                           onRemove: _removeAttachment,
                           existingSessionIds: widget.existingSessionIds,
                         ),
@@ -3417,6 +3631,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                         .where((a) => a.kind != ComposerAttachmentKind.quote)
                         .toList(growable: false),
                     onTapAttachment: _openAttachmentPreview,
+                    onRetryUpload: _retryAttachmentUpload,
                     onRemove: _removeAttachment,
                     existingSessionIds: widget.existingSessionIds,
                   ),
@@ -3484,9 +3699,8 @@ final class _ComposerBarState extends State<ComposerBar> {
     );
 
     final trimmedInput = widget.controller.text.trimLeft();
-    final hasWhitespaceAfterSlashCmd = RegExp(
-      r'^/[a-zA-Z0-9_-]+\s',
-    ).hasMatch(trimmedInput);
+    final hasWhitespaceAfterSlashCmd = RegExp(r'^/[a-zA-Z0-9_-]+\s')
+        .hasMatch(trimmedInput);
     final showUnsupportedBanner =
         _unsupportedNotice != null &&
         widget.onSwitchProviderModel != null &&
@@ -3899,9 +4113,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                     decoration: BoxDecoration(
                       color: badgeBg,
                       borderRadius: BorderRadius.circular(7),
-                      border: Border.all(
-                        color: accent.withValues(alpha: 0.36),
-                      ),
+                      border: Border.all(color: accent.withValues(alpha: 0.36)),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -4012,9 +4224,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                     decoration: BoxDecoration(
                       color: badgeBg,
                       borderRadius: BorderRadius.circular(7),
-                      border: Border.all(
-                        color: accent.withValues(alpha: 0.35),
-                      ),
+                      border: Border.all(color: accent.withValues(alpha: 0.35)),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -4213,9 +4423,7 @@ final class _ComposerBarState extends State<ComposerBar> {
           MarkdownInputActions.containsMarkdownSyntax(widget.controller.text);
       final mdBump = showMdPreview ? 28.0 : 0.0;
 
-      final showDots = includeWorkspace
-          ? w >= 540 + mdBump
-          : w >= 440 + mdBump;
+      final showDots = includeWorkspace ? w >= 540 + mdBump : w >= 440 + mdBump;
       final showEffortLabel = includeWorkspace
           ? w >= 540 + mdBump
           : w >= 440 + mdBump;
@@ -4354,11 +4562,7 @@ final class _ComposerBarState extends State<ComposerBar> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          ProviderIcon(
-            kind: widget.providerKind,
-            size: 13,
-            branded: true,
-          ),
+          ProviderIcon(kind: widget.providerKind, size: 13, branded: true),
           if (showLabel) ...[
             const SizedBox(width: 6),
             Flexible(
@@ -4412,11 +4616,7 @@ final class _ComposerBarState extends State<ComposerBar> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          LunarPhaseIcon(
-            phase: phase,
-            size: 13.5,
-            glowActive: phase > 0.02,
-          ),
+          LunarPhaseIcon(phase: phase, size: 13.5, glowActive: phase > 0.02),
           if (showLabel) ...[
             const SizedBox(width: 5.5),
             Flexible(
@@ -4624,8 +4824,7 @@ final class _ComposerBarState extends State<ComposerBar> {
     final isRemote = remoteNode != null;
     final uplinkAccent = _deepSpaceAccent(context);
     final interactive =
-        widget.onSelectWorkspace != null ||
-        widget.onSelectRemoteTarget != null;
+        widget.onSelectWorkspace != null || widget.onSelectRemoteTarget != null;
     final label = hasFolder
         ? DesktopWindow.crossOsBasename(ws)
         : l10n.composerNoFolder;
@@ -4698,9 +4897,7 @@ final class _ComposerBarState extends State<ComposerBar> {
       return Tooltip(
         message: tip,
         child: MouseRegion(
-          cursor: canSend
-              ? SystemMouseCursors.click
-              : SystemMouseCursors.basic,
+          cursor: canSend ? SystemMouseCursors.click : SystemMouseCursors.basic,
           child: GestureDetector(
             key: const ValueKey<String>('composer-shell-run-button'),
             behavior: HitTestBehavior.opaque,
@@ -5496,8 +5693,7 @@ final class _SearchableWorkspaceMenuBodyState
                           icon: Icons.satellite_alt_rounded,
                           selected: !_browsingDevices,
                           accent: uplinkAccent,
-                          onTap: () =>
-                              setState(() => _browsingDevices = false),
+                          onTap: () => setState(() => _browsingDevices = false),
                         ),
                       _buildDeviceTabChip(
                         key: const ValueKey<String>(
@@ -5565,10 +5761,7 @@ final class _SearchableWorkspaceMenuBodyState
             )
           else
             SizedBox(
-              height: math.min(
-                240.0,
-                matchingNodes.length * _kDeviceRowHeight,
-              ),
+              height: math.min(240.0, matchingNodes.length * _kDeviceRowHeight),
               child: ListView.builder(
                 padding: EdgeInsets.zero,
                 itemExtent: _kDeviceRowHeight,

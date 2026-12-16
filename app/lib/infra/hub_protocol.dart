@@ -1281,6 +1281,148 @@ final class HubWebSocketConnection {
   }
 }
 
+/// Generates a unique `xfer_...` transfer identifier for resumable uploads.
+String generateHubTransferId() {
+  final micros = DateTime.now().microsecondsSinceEpoch.toRadixString(16);
+  final hash = Object().hashCode.toRadixString(16);
+  final raw = '$micros$hash';
+  final suffix = raw.length > 16 ? raw.substring(raw.length - 16) : raw;
+  return 'xfer_$suffix';
+}
+
+/// Callback that uploads local file/image bytes to the active remote Relay node.
+typedef RemoteFileUploader = Future<HubFileTransferResultFile> Function({
+  required String filename,
+  required List<int> bytes,
+  String? mimeType,
+  String? transferId,
+  void Function(int percent)? onProgress,
+  HubRelayCancellationToken? cancelToken,
+});
+
+/// Best-effort abort callback invoked when an in-flight remote upload is removed
+/// or cancelled by the user.
+typedef RemoteFileTransferAborter = Future<void> Function(
+  String transferId, {
+  String? reason,
+});
+
+/// Cooperative cancellation token for in-flight remote file transfers.
+final class HubRelayCancellationToken {
+  bool _cancelled = false;
+  final List<void Function()> _listeners = <void Function()>[];
+
+  bool get isCancelled => _cancelled;
+
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    final copy = List<void Function()>.of(_listeners);
+    _listeners.clear();
+    for (final fn in copy) {
+      try {
+        fn();
+      } catch (_) {}
+    }
+  }
+
+  void addListener(void Function() listener) {
+    if (_cancelled) {
+      listener();
+      return;
+    }
+    _listeners.add(listener);
+  }
+}
+
+/// Thrown when an in-flight remote file transfer is cancelled by the user.
+final class HubRelayCancelledException implements Exception {
+  const HubRelayCancelledException([this.message = 'Upload cancelled']);
+  final String message;
+
+  @override
+  String toString() => 'HubRelayCancelledException: $message';
+}
+
+/// Metadata for a file staged on a remote node via `node.file.transfer.commit`.
+final class HubFileTransferResultFile {
+  const HubFileTransferResultFile({
+    required this.resolvedPath,
+    required this.displayName,
+    required this.byteSize,
+    required this.isImage,
+    this.mimeType,
+    this.sha256,
+  });
+
+  factory HubFileTransferResultFile.fromJson(Map<String, Object?> json) =>
+      HubFileTransferResultFile(
+        resolvedPath: _asString(json['resolvedPath']),
+        displayName: _asString(json['displayName']),
+        byteSize: _asInt(json['byteSize']),
+        isImage: json['isImage'] == true,
+        mimeType: _asNullableString(json['mimeType']),
+        sha256: _asNullableString(json['sha256']),
+      );
+
+  final String resolvedPath;
+  final String displayName;
+  final int byteSize;
+  final bool isImage;
+  final String? mimeType;
+  final String? sha256;
+}
+
+/// Response returned by `node.file.transfer.init`.
+final class HubFileTransferInitResult {
+  const HubFileTransferInitResult({
+    required this.transferId,
+    required this.chunkSize,
+    required this.maxBytes,
+    required this.resumeOffset,
+    this.alreadyCommitted = false,
+    this.file,
+  });
+
+  factory HubFileTransferInitResult.fromJson(Map<String, Object?> json) {
+    final rawFile = json['file'];
+    return HubFileTransferInitResult(
+      transferId: _asString(json['transferId']),
+      chunkSize: _asInt(json['chunkSize'], fallback: 512 * 1024),
+      maxBytes: _asInt(json['maxBytes'], fallback: 50 * 1024 * 1024),
+      resumeOffset: _asInt(json['resumeOffset']),
+      alreadyCommitted: json['alreadyCommitted'] == true,
+      file: rawFile is Map<Object?, Object?>
+          ? HubFileTransferResultFile.fromJson(_asJsonMap(rawFile))
+          : null,
+    );
+  }
+
+  final String transferId;
+  final int chunkSize;
+  final int maxBytes;
+  final int resumeOffset;
+  final bool alreadyCommitted;
+  final HubFileTransferResultFile? file;
+}
+
+/// Response returned by `PUT /v1/nodes/{nodeId}/transfers/{transferId}/chunks`.
+final class HubFileTransferChunkResult {
+  const HubFileTransferChunkResult({
+    required this.transferId,
+    required this.receivedOffset,
+  });
+
+  factory HubFileTransferChunkResult.fromJson(Map<String, Object?> json) =>
+      HubFileTransferChunkResult(
+        transferId: _asString(json['transferId']),
+        receivedOffset: _asInt(json['receivedOffset']),
+      );
+
+  final String transferId;
+  final int receivedOffset;
+}
+
 /// Pure `dart:io` HTTP + WebSocket client for `polyglot-server` (Hub Protocol v1).
 final class HubRelayClient {
   const HubRelayClient({
@@ -1380,6 +1522,98 @@ final class HubRelayClient {
     } on WebSocketException catch (err) {
       httpClient.close(force: true);
       throw HubRelayException('WebSocket handshake failed: ${err.message}');
+    }
+  }
+
+  /// Uploads a single raw binary chunk for `node.file.transfer.*` via
+  /// `PUT /v1/nodes/{nodeId}/transfers/{transferId}/chunks`.
+  Future<HubFileTransferChunkResult> uploadFileTransferChunk({
+    required Uri baseUri,
+    required String token,
+    required String nodeId,
+    required String transferId,
+    required int offset,
+    required List<int> chunkBytes,
+    bool isLast = false,
+    HubRelayCancellationToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled == true) {
+      throw const HubRelayCancelledException();
+    }
+    final query = <String, String>{
+      'offset': '$offset',
+      if (isLast) 'isLast': 'true',
+    };
+    final uri = baseUri.replace(
+      path:
+          '${baseUri.path.endsWith('/') ? baseUri.path.substring(0, baseUri.path.length - 1) : baseUri.path}'
+          '/v1/nodes/${Uri.encodeComponent(nodeId)}'
+          '/transfers/${Uri.encodeComponent(transferId)}/chunks',
+      queryParameters: query,
+    );
+    final client = _createHttpClient(uri);
+    cancelToken?.addListener(() {
+      try {
+        client.close(force: true);
+      } catch (_) {}
+    });
+    try {
+      final req = await client.openUrl('PUT', uri).timeout(requestTimeout);
+      req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      req.headers.set(
+        HttpHeaders.contentTypeHeader,
+        'application/octet-stream',
+      );
+      if (token.isNotEmpty) {
+        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      }
+      req.contentLength = chunkBytes.length;
+      req.add(chunkBytes);
+      final resp = await req.close().timeout(requestTimeout);
+      final rawBody = await utf8.decoder
+          .bind(resp)
+          .join()
+          .timeout(requestTimeout);
+      if (cancelToken?.isCancelled == true) {
+        throw const HubRelayCancelledException();
+      }
+      Map<String, Object?> decoded = const <String, Object?>{};
+      if (rawBody.trim().isNotEmpty) {
+        decoded = _asJsonMap(jsonDecode(rawBody));
+      }
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        final message = _asString(
+          decoded['error'],
+          fallback: 'HTTP ${resp.statusCode} uploading chunk to ${uri.path}',
+        );
+        throw HubRelayException(message, statusCode: resp.statusCode);
+      }
+      return HubFileTransferChunkResult.fromJson(decoded);
+    } on HubRelayCancelledException {
+      rethrow;
+    } on TimeoutException {
+      if (cancelToken?.isCancelled == true) {
+        throw const HubRelayCancelledException();
+      }
+      throw HubRelayException(
+        'Uploading chunk to ${uri.path} timed out.',
+        statusCode: 408,
+      );
+    } on SocketException catch (err) {
+      if (cancelToken?.isCancelled == true) {
+        throw const HubRelayCancelledException();
+      }
+      throw HubRelayException(
+        'Cannot reach ${uri.authority}: ${err.message}',
+        statusCode: 503,
+      );
+    } catch (_) {
+      if (cancelToken?.isCancelled == true) {
+        throw const HubRelayCancelledException();
+      }
+      rethrow;
+    } finally {
+      client.close(force: true);
     }
   }
 
