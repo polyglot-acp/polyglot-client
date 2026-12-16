@@ -155,7 +155,14 @@ final class SessionController extends ChangeNotifier {
          id: id,
          agentProfileId: profile.id,
          workspacePath: workspacePath,
-         title: initialTitle,
+         title:
+             (initialTitle != null &&
+                 !SessionSnapshot.isPlaceholderTitle(initialTitle))
+             ? initialTitle.trim()
+             : null,
+         isTitleCustom:
+             initialTitle != null &&
+             !SessionSnapshot.isPlaceholderTitle(initialTitle),
          parentSessionId: parentSessionId,
          participatingAgentIds: [profile.id],
          bypassPermissions:
@@ -2545,6 +2552,7 @@ final class SessionController extends ChangeNotifier {
       _state.copyWith(
         title: trimmed.isEmpty ? null : trimmed,
         clearTitle: trimmed.isEmpty,
+        isTitleCustom: trimmed.isNotEmpty,
         updatedAt: now,
       ),
       persist: false,

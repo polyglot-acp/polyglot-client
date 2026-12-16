@@ -1025,6 +1025,7 @@ final class SessionSnapshot {
     this.acpSessionId,
     this.providerSessions = const <String, ProviderSessionAffinity>{},
     this.title,
+    this.isTitleCustom = false,
     this.status = SessionStatus.idle,
     this.activityState = AgentActivityState.idle,
     this.entries = const [],
@@ -1080,6 +1081,43 @@ final class SessionSnapshot {
   final String? acpSessionId;
   final Map<String, ProviderSessionAffinity> providerSessions;
   final String? title;
+
+  /// `true` only when [title] was explicitly chosen by the user (manual rename
+  /// or explicit non-placeholder `initialTitle`), `false` for Agent-generated
+  /// auto-titles (`title_update`) so hydration never locks out future updates.
+  final bool isTitleCustom;
+
+  /// Canonical cross-client placeholder title check matching `acpd-core` and
+  /// `polyglot-web`.
+  static bool isPlaceholderTitle(String? title) {
+    final trimmed = title?.trim() ?? '';
+    if (trimmed.isEmpty) return true;
+    final lower = trimmed.toLowerCase();
+    return lower == 'new session' ||
+        lower == 'new desktop session' ||
+        lower == 'new conversation' ||
+        lower == 'untitled' ||
+        lower == 'untitled session' ||
+        lower == 'session' ||
+        lower == '新建会话';
+  }
+
+  /// Derives a clean single-line fallback title from a user prompt body.
+  static String? deriveFallbackTitle(String text) {
+    for (final rawLine in text.split(_lineBreakRe)) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+      final lower = line.toLowerCase();
+      if (lower.contains('<polyglot_') ||
+          lower.contains('previous conversation summary') ||
+          lower.contains('updates since your last turn') ||
+          isPlaceholderTitle(line)) {
+        return null;
+      }
+      return line.length <= 72 ? line : '${line.substring(0, 72)}…';
+    }
+    return null;
+  }
   final SessionStatus status;
   final AgentActivityState activityState;
   final List<TranscriptEntry> entries;
@@ -1885,6 +1923,7 @@ final class SessionSnapshot {
     Map<String, ProviderSessionAffinity>? providerSessions,
     String? title,
     bool clearTitle = false,
+    bool? isTitleCustom,
     SessionStatus? status,
     AgentActivityState? activityState,
     List<TranscriptEntry>? entries,
@@ -1940,6 +1979,7 @@ final class SessionSnapshot {
           : (acpSessionId ?? this.acpSessionId),
       providerSessions: providerSessions ?? this.providerSessions,
       title: clearTitle ? null : (title ?? this.title),
+      isTitleCustom: clearTitle ? false : (isTitleCustom ?? this.isTitleCustom),
       status: status ?? this.status,
       activityState: activityState ?? this.activityState,
       entries: entries ?? this.entries,

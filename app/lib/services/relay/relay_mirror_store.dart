@@ -418,7 +418,7 @@ final class RelayMirrorStore {
 
     final key = mirrorKey(nodeId, sessionId);
     final existing = _remoteMirrors[key];
-    final header = headerMap.isNotEmpty
+    var header = headerMap.isNotEmpty
         ? HubRemoteSession.fromJson(headerMap, fallbackNodeId: nodeId)
         : existing?.header;
     final rawEntries = env.payload['entries'];
@@ -499,6 +499,20 @@ final class RelayMirrorStore {
     final totalEntryCount = env.payload['totalEntryCount'] is num
         ? (env.payload['totalEntryCount']! as num).toInt()
         : entries.length;
+
+    final resolvedHeader = header;
+    if (resolvedHeader != null &&
+        SessionSnapshot.isPlaceholderTitle(resolvedHeader.title)) {
+      for (final entry in entries) {
+        if (entry.type == 'user_prompt') {
+          final fallback = SessionSnapshot.deriveFallbackTitle(entry.text);
+          if (fallback != null) {
+            header = resolvedHeader.copyWith(title: fallback);
+          }
+          break;
+        }
+      }
+    }
 
     _remoteMirrors[key] =
         (existing ?? RemoteSessionMirror(nodeId: nodeId, sessionId: sessionId))
@@ -704,6 +718,18 @@ final class RelayMirrorStore {
               entries[existingIdx] = parsed;
             } else {
               entries.add(parsed);
+            }
+            if (parsed.type == 'user_prompt' &&
+                header != null &&
+                SessionSnapshot.isPlaceholderTitle(header.title)) {
+              final fallback = SessionSnapshot.deriveFallbackTitle(parsed.text);
+              if (fallback != null) {
+                header = header.copyWith(
+                  title: fallback,
+                  entryCount: entries.length,
+                  updatedAt: DateTime.now().toUtc(),
+                );
+              }
             }
           }
         case 'text_append':

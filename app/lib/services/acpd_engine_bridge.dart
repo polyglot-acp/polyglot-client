@@ -320,7 +320,8 @@ final class AcpdEngineBridge {
           ? effectiveWorkspacePath
           : snapshot.workspacePath,
       'title': snapshot.displayTitle,
-      if (snapshot.title != null) 'customTitle': snapshot.title,
+      if (snapshot.title != null && snapshot.isTitleCustom)
+        'customTitle': snapshot.title,
       'pinned': snapshot.pinned,
       'entries': snapshot.entries
           .map(HubSessionMapper.entryToJson)
