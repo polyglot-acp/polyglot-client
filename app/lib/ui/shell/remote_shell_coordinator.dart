@@ -21,11 +21,7 @@ import '../features/preview/preview_plugin.dart';
 /// open remote preview tab.
 @immutable
 final class RemotePreviewContext {
-  const RemotePreviewContext({
-    this.nodeId,
-    this.nodeName,
-    this.workspacePath,
-  });
+  const RemotePreviewContext({this.nodeId, this.nodeName, this.workspacePath});
 
   static const RemotePreviewContext local = RemotePreviewContext();
 
@@ -44,10 +40,8 @@ final class RemotePreviewContext {
 /// of scattering `HubRelayService` null-checks and remote branching across the
 /// main shell widget.
 final class RemoteShellCoordinator extends ChangeNotifier {
-  RemoteShellCoordinator({
-    HubRelayService? relayService,
-    this.logBuffer,
-  }) : _relay = relayService {
+  RemoteShellCoordinator({HubRelayService? relayService, this.logBuffer})
+    : _relay = relayService {
     _relay?.addListener(_onRelayChanged);
   }
 
@@ -320,6 +314,100 @@ final class RemoteShellCoordinator extends ChangeNotifier {
     );
   }
 
+  /// Chunked `node.file.transfer.*` uploader targeting the Hero draft's
+  /// selected remote node, or `null` when targeting the local machine.
+  RemoteFileUploader? get draftFileUploader {
+    final nodeId = _draftNodeId;
+    final relay = _relay;
+    if (nodeId == null ||
+        nodeId.isEmpty ||
+        relay == null ||
+        !relay.isConnected) {
+      return null;
+    }
+    final workspacePath = _draftWorkspacePath;
+    return ({
+      required filename,
+      required bytes,
+      mimeType,
+      transferId,
+      onProgress,
+      cancelToken,
+    }) => relay.uploadFileToRemoteNode(
+      nodeId: nodeId,
+      filename: filename,
+      bytes: bytes,
+      mimeType: mimeType,
+      workspacePath: workspacePath,
+      transferId: transferId,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
+    );
+  }
+
+  /// Best-effort transfer aborter for the Hero draft's selected remote node.
+  RemoteFileTransferAborter? get draftFileTransferAborter {
+    final nodeId = _draftNodeId;
+    final relay = _relay;
+    if (nodeId == null ||
+        nodeId.isEmpty ||
+        relay == null ||
+        !relay.isConnected) {
+      return null;
+    }
+    return (transferId, {reason}) => relay.abortRemoteFileTransfer(
+      nodeId: nodeId,
+      transferId: transferId,
+      reason: reason,
+    );
+  }
+
+  /// Chunked `node.file.transfer.*` uploader for an active mirrored remote
+  /// session, or `null` for local sessions.
+  RemoteFileUploader? fileUploaderForSession(SessionController session) {
+    final nodeId = activeNodeId;
+    final relay = _relay;
+    if (!session.isRemoteMirror || nodeId == null || relay == null) {
+      return null;
+    }
+    final sessionId = session.state.id;
+    final workspacePath = session.state.workspacePath;
+    return ({
+      required filename,
+      required bytes,
+      mimeType,
+      transferId,
+      onProgress,
+      cancelToken,
+    }) => relay.uploadFileToRemoteNode(
+      nodeId: nodeId,
+      filename: filename,
+      bytes: bytes,
+      mimeType: mimeType,
+      sessionId: sessionId,
+      workspacePath: workspacePath,
+      transferId: transferId,
+      onProgress: onProgress,
+      cancelToken: cancelToken,
+    );
+  }
+
+  /// Best-effort transfer aborter for an active mirrored remote session.
+  RemoteFileTransferAborter? fileTransferAborterForSession(
+    SessionController session,
+  ) {
+    final nodeId = activeNodeId;
+    final relay = _relay;
+    if (!session.isRemoteMirror || nodeId == null || relay == null) {
+      return null;
+    }
+    return (transferId, {reason}) => relay.abortRemoteFileTransfer(
+      nodeId: nodeId,
+      transferId: transferId,
+      reason: reason,
+    );
+  }
+
   RemotePreviewContext resolvePreviewContext(
     FilePreviewRequest? activePreview,
   ) {
@@ -379,8 +467,7 @@ final class RemoteShellCoordinator extends ChangeNotifier {
       }
       if (decoded == null && svgDataUri == null) return null;
       return LightboxImageItem(
-        displayName:
-            displayName ?? normalizedPath.split(RegExp(r'[/\\]')).last,
+        displayName: displayName ?? normalizedPath.split(RegExp(r'[/\\]')).last,
         url: svgDataUri,
         bytes: decoded,
       );
@@ -542,7 +629,8 @@ final class RemoteShellCoordinator extends ChangeNotifier {
       return false;
     }
     final remoteWs = _draftWorkspacePath;
-    final effectiveAgentId = effectiveDraftAgent?.id ?? _draftAgentId ?? agentId;
+    final effectiveAgentId =
+        effectiveDraftAgent?.id ?? _draftAgentId ?? agentId;
     final effectiveModelId = _draftModelId;
     final effectiveThought = _draftThoughtLevel;
     final effectiveMode = _draftModeId;
@@ -600,7 +688,8 @@ final class RemoteShellCoordinator extends ChangeNotifier {
     final relay = _relay;
     if (relay == null || !relay.isConnected) return true;
     final remoteWs = _draftWorkspacePath;
-    final effectiveAgentId = effectiveDraftAgent?.id ?? _draftAgentId ?? agentId;
+    final effectiveAgentId =
+        effectiveDraftAgent?.id ?? _draftAgentId ?? agentId;
     final created = await relay.createRemoteSession(
       nodeId: targetNodeId,
       workspacePath: remoteWs != null && remoteWs.isNotEmpty ? remoteWs : null,

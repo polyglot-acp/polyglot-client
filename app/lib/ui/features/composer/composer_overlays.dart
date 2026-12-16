@@ -361,6 +361,7 @@ final class ComposerAttachmentStrip extends StatelessWidget {
     required this.attachments,
     required this.onRemove,
     this.onTapAttachment,
+    this.onRetryUpload,
     this.existingSessionIds,
     this.maxVisible = 3,
   });
@@ -368,6 +369,7 @@ final class ComposerAttachmentStrip extends StatelessWidget {
   final List<ComposerAttachment> attachments;
   final ValueChanged<String> onRemove;
   final ValueChanged<ComposerAttachment>? onTapAttachment;
+  final ValueChanged<String>? onRetryUpload;
   final Set<String>? existingSessionIds;
   final int maxVisible;
 
@@ -407,6 +409,9 @@ final class ComposerAttachmentStrip extends StatelessWidget {
                         onTap: onTapAttachment != null
                             ? () => onTapAttachment!(visible[i])
                             : null,
+                        onRetryUpload: onRetryUpload != null
+                            ? () => onRetryUpload!(visible[i].id)
+                            : null,
                         onRemove: () => onRemove(visible[i].id),
                       ),
                     ],
@@ -421,6 +426,7 @@ final class ComposerAttachmentStrip extends StatelessWidget {
                 allAttachments: attachments,
                 onRemove: onRemove,
                 onTapAttachment: onTapAttachment,
+                onRetryUpload: onRetryUpload,
               ),
             ],
           ],
@@ -436,12 +442,14 @@ final class _UniformAttachmentChip extends StatefulWidget {
     required this.onRemove,
     this.isDeletedSession = false,
     this.onTap,
+    this.onRetryUpload,
   });
 
   final ComposerAttachment attachment;
   final VoidCallback onRemove;
   final bool isDeletedSession;
   final VoidCallback? onTap;
+  final VoidCallback? onRetryUpload;
 
   @override
   State<_UniformAttachmentChip> createState() => _UniformAttachmentChipState();
@@ -460,32 +468,41 @@ final class _UniformAttachmentChipState extends State<_UniformAttachmentChip> {
     final remoteAccent = context.isDark
         ? const Color(0xFF38BDF8)
         : const Color(0xFF0284C7);
-    final tooltipText = switch (att.kind) {
-      ComposerAttachmentKind.quote => [
-        att.quotedText != null && att.quotedText!.isNotEmpty
-            ? (att.quotedText!.length > 260
-                  ? '${att.quotedText!.substring(0, 260)}…'
-                  : att.quotedText!)
-            : att.displayName,
-        if (widget.isDeletedSession) '(source session deleted)',
-      ].join(' '),
-      ComposerAttachmentKind.session =>
-        widget.isDeletedSession
-            ? (att.isRemoteSession
-                  ? 'Remote session offline: ${att.displayName}'
-                  : 'Referenced session was deleted: ${att.displayName}')
-            : [
-                if (att.isRemoteSession)
-                  'Remote session (${att.sourceNodeName ?? att.sourceNodeId}): ${att.displayName}'
-                else
-                  'Session: ${att.displayName}',
-                if (att.projectName != null && att.projectName!.isNotEmpty)
-                  att.projectName!,
-                if (att.workspacePath != null && att.workspacePath!.isNotEmpty)
-                  att.workspacePath!,
-              ].join(' · '),
-      _ => att.path ?? att.displayName,
-    };
+    final isUploading = att.isUploading;
+    final hasUploadError = att.hasUploadError;
+    final progressPct = (att.uploadProgress ?? 0).clamp(0, 100);
+    final tooltipText = isUploading
+        ? 'Uploading ${att.displayName} to remote node ($progressPct%)…'
+        : hasUploadError
+        ? 'Upload failed: ${att.uploadError ?? att.displayName}'
+        : switch (att.kind) {
+            ComposerAttachmentKind.quote => [
+              att.quotedText != null && att.quotedText!.isNotEmpty
+                  ? (att.quotedText!.length > 260
+                        ? '${att.quotedText!.substring(0, 260)}…'
+                        : att.quotedText!)
+                  : att.displayName,
+              if (widget.isDeletedSession) '(source session deleted)',
+            ].join(' '),
+            ComposerAttachmentKind.session =>
+              widget.isDeletedSession
+                  ? (att.isRemoteSession
+                        ? 'Remote session offline: ${att.displayName}'
+                        : 'Referenced session was deleted: ${att.displayName}')
+                  : [
+                      if (att.isRemoteSession)
+                        'Remote session (${att.sourceNodeName ?? att.sourceNodeId}): ${att.displayName}'
+                      else
+                        'Session: ${att.displayName}',
+                      if (att.projectName != null &&
+                          att.projectName!.isNotEmpty)
+                        att.projectName!,
+                      if (att.workspacePath != null &&
+                          att.workspacePath!.isNotEmpty)
+                        att.workspacePath!,
+                    ].join(' · '),
+            _ => att.path ?? att.displayName,
+          };
 
     return Tooltip(
       message: tooltipText,
@@ -500,101 +517,160 @@ final class _UniformAttachmentChipState extends State<_UniformAttachmentChip> {
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
           child: Container(
-          height: 28,
-          padding: const EdgeInsets.fromLTRB(6, 0, 7, 0),
-          decoration: BoxDecoration(
-            color: _hovered
-                ? colors.bgHover
-                : (context.isDark ? colors.bgCanvas : colors.bgSubtle),
-            borderRadius: BorderRadius.circular(7),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _AttachmentLeadingIcon(
-                attachment: att,
-                colors: colors,
-                imageSize: 18,
-                iconSize: 14,
-              ),
-              const SizedBox(width: 6),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 165),
-                child: Text(
-                  att.displayName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: PolyglotTypography.uiLabel(
-                    widget.isDeletedSession
-                        ? colors.textMuted
-                        : colors.textPrimary,
-                    size: 11.5,
-                    weight: FontWeight.w500,
-                  ),
+            height: 28,
+            padding: const EdgeInsets.fromLTRB(6, 0, 7, 0),
+            decoration: BoxDecoration(
+              color: hasUploadError
+                  ? colors.statusDanger.withValues(alpha: 0.1)
+                  : (_hovered
+                        ? colors.bgHover
+                        : (context.isDark ? colors.bgCanvas : colors.bgSubtle)),
+              borderRadius: BorderRadius.circular(7),
+              border: hasUploadError
+                  ? Border.all(
+                      color: colors.statusDanger.withValues(alpha: 0.55),
+                    )
+                  : isUploading
+                  ? Border.all(color: remoteAccent.withValues(alpha: 0.45))
+                  : null,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _AttachmentLeadingIcon(
+                  attachment: att,
+                  colors: colors,
+                  imageSize: 18,
+                  iconSize: 14,
                 ),
-              ),
-              if (att.isRemoteSession) ...[
-                const SizedBox(width: 5),
-                Container(
-                  constraints: const BoxConstraints(maxWidth: 96),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 4.5,
-                    vertical: 1.5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: remoteAccent.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
+                const SizedBox(width: 6),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 165),
                   child: Text(
-                    att.sourceNodeName ?? att.sourceNodeId!,
+                    att.displayName,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      hasUploadError
+                          ? colors.statusDanger
+                          : (widget.isDeletedSession
+                                ? colors.textMuted
+                                : colors.textPrimary),
+                      size: 11.5,
+                      weight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                if (isUploading) ...[
+                  const SizedBox(width: 5),
+                  SizedBox(
+                    width: 10,
+                    height: 10,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.6,
+                      value: progressPct > 0 ? progressPct / 100.0 : null,
+                      color: remoteAccent,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    '$progressPct%',
                     style: PolyglotTypography.mono(
                       remoteAccent,
                       size: 9.5,
                       weight: FontWeight.w500,
                     ),
                   ),
-                ),
-              ],
-              if (widget.isDeletedSession) ...[
+                ] else if (hasUploadError) ...[
+                  const SizedBox(width: 5),
+                  Text(
+                    'Failed',
+                    style: PolyglotTypography.mono(
+                      colors.statusDanger,
+                      size: 9.5,
+                      weight: FontWeight.w500,
+                    ),
+                  ),
+                  if (widget.onRetryUpload != null) ...[
+                    const SizedBox(width: 3),
+                    MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: widget.onRetryUpload,
+                        child: Padding(
+                          padding: const EdgeInsets.all(2),
+                          child: Icon(
+                            Icons.refresh_rounded,
+                            size: 13,
+                            color: colors.statusDanger,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+                if (att.isRemoteSession) ...[
+                  const SizedBox(width: 5),
+                  Container(
+                    constraints: const BoxConstraints(maxWidth: 96),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4.5,
+                      vertical: 1.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: remoteAccent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      att.sourceNodeName ?? att.sourceNodeId!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.mono(
+                        remoteAccent,
+                        size: 9.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+                if (widget.isDeletedSession) ...[
+                  const SizedBox(width: 5),
+                  Text(
+                    att.isRemoteSession ? 'Offline' : 'Deleted',
+                    style: PolyglotTypography.mono(colors.textMuted, size: 9.5),
+                  ),
+                ],
+                if (!isUploading && !hasUploadError && sizeLabel != null) ...[
+                  const SizedBox(width: 5),
+                  Text(
+                    sizeLabel,
+                    style: PolyglotTypography.mono(colors.textMuted, size: 10),
+                  ),
+                ],
                 const SizedBox(width: 5),
-                Text(
-                  att.isRemoteSession ? 'Offline' : 'Deleted',
-                  style: PolyglotTypography.mono(colors.textMuted, size: 9.5),
-                ),
-              ],
-              if (sizeLabel != null) ...[
-                const SizedBox(width: 5),
-                Text(
-                  sizeLabel,
-                  style: PolyglotTypography.mono(colors.textMuted, size: 10),
-                ),
-              ],
-              const SizedBox(width: 5),
-              MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: widget.onRemove,
-                  child: Padding(
-                    padding: const EdgeInsets.all(2),
-                    child: Icon(
-                      PolyglotIcons.close,
-                      size: 12,
-                      color: _hovered ? colors.textPrimary : colors.textMuted,
+                MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: widget.onRemove,
+                    child: Padding(
+                      padding: const EdgeInsets.all(2),
+                      child: Icon(
+                        PolyglotIcons.close,
+                        size: 12,
+                        color: _hovered ? colors.textPrimary : colors.textMuted,
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
         ),
       ),
     );
   }
-
 }
 
 final class _AttachmentLeadingIcon extends StatelessWidget {
@@ -615,14 +691,10 @@ final class _AttachmentLeadingIcon extends StatelessWidget {
     switch (attachment.kind) {
       case ComposerAttachmentKind.image:
         final bytes = attachment.bytes;
-        final filePath = attachment.path;
+        final filePath = attachment.localSourcePath ?? attachment.path;
         Widget fallback() => Container(
           color: colors.bgHover,
-          child: Icon(
-            Icons.image_outlined,
-            size: 12,
-            color: colors.textMuted,
-          ),
+          child: Icon(Icons.image_outlined, size: 12, color: colors.textMuted),
         );
         return ClipRRect(
           borderRadius: BorderRadius.circular(4),
@@ -678,12 +750,14 @@ final class _OverflowAttachmentsPill extends StatefulWidget {
     required this.allAttachments,
     required this.onRemove,
     this.onTapAttachment,
+    this.onRetryUpload,
   });
 
   final int count;
   final List<ComposerAttachment> allAttachments;
   final ValueChanged<String> onRemove;
   final ValueChanged<ComposerAttachment>? onTapAttachment;
+  final ValueChanged<String>? onRetryUpload;
 
   @override
   State<_OverflowAttachmentsPill> createState() =>
@@ -698,7 +772,8 @@ final class _OverflowAttachmentsPillState
   Future<void> _showOverflowPopover() async {
     final box = _key.currentContext?.findRenderObject() as RenderBox?;
     if (box == null) return;
-    final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final overlay =
+        Overlay.of(context).context.findRenderObject()! as RenderBox;
     final rect = box.localToGlobal(Offset.zero, ancestor: overlay) & box.size;
     final screen = overlay.size;
     const width = 280.0;
@@ -789,6 +864,14 @@ final class _OverflowAttachmentsPillState
                                       widget.onRemove(att.id);
                                       Navigator.of(dialogContext).pop();
                                     },
+                                    onRetryUpload:
+                                        att.hasUploadError &&
+                                            widget.onRetryUpload != null
+                                        ? () {
+                                            widget.onRetryUpload!(att.id);
+                                            Navigator.of(dialogContext).pop();
+                                          }
+                                        : null,
                                   ),
                               ],
                             ),
@@ -856,11 +939,13 @@ final class _OverflowAttachmentRow extends StatefulWidget {
     required this.attachment,
     required this.onRemove,
     this.onTap,
+    this.onRetryUpload,
   });
 
   final ComposerAttachment attachment;
   final VoidCallback onRemove;
   final VoidCallback? onTap;
+  final VoidCallback? onRetryUpload;
 
   @override
   State<_OverflowAttachmentRow> createState() => _OverflowAttachmentRowState();
@@ -907,15 +992,43 @@ final class _OverflowAttachmentRowState extends State<_OverflowAttachmentRow> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: PolyglotTypography.uiLabel(
-                            colors.textPrimary,
+                            att.hasUploadError
+                                ? colors.statusDanger
+                                : colors.textPrimary,
                             size: 11.5,
                           ),
                         ),
                       ),
+                      if (att.isUploading) ...[
+                        const SizedBox(width: 6),
+                        Text(
+                          '${(att.uploadProgress ?? 0).clamp(0, 100)}%',
+                          style: PolyglotTypography.mono(
+                            colors.textMuted,
+                            size: 10,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
               ),
+              if (widget.onRetryUpload != null)
+                MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: widget.onRetryUpload,
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(
+                        Icons.refresh_rounded,
+                        size: 13,
+                        color: colors.statusDanger,
+                      ),
+                    ),
+                  ),
+                ),
               MouseRegion(
                 cursor: SystemMouseCursors.click,
                 child: GestureDetector(
@@ -978,7 +1091,9 @@ final class _SlashCommandPopoverState extends State<SlashCommandPopover> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _ensureSelectedVisible());
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _ensureSelectedVisible(),
+    );
   }
 
   @override
@@ -1202,10 +1317,7 @@ final class _SlashCommandPopoverState extends State<SlashCommandPopover> {
         colors.statusOkSubtle,
         colors.statusOk,
       ),
-      SlashCommandOrigin.providerNative => (
-        colors.bgSubtle,
-        colors.textMuted,
-      ),
+      SlashCommandOrigin.providerNative => (colors.bgSubtle, colors.textMuted),
     };
 
     return SizedBox(
@@ -1220,8 +1332,14 @@ final class _SlashCommandPopoverState extends State<SlashCommandPopover> {
                 ? constraints.maxWidth
                 : 500.0;
             final compact = maxW < 340;
-            final maxNameW = (maxW * (compact ? 0.44 : 0.36)).clamp(64.0, 185.0);
-            final maxHintW = (maxW * (compact ? 0.28 : 0.26)).clamp(48.0, 145.0);
+            final maxNameW = (maxW * (compact ? 0.44 : 0.36)).clamp(
+              64.0,
+              185.0,
+            );
+            final maxHintW = (maxW * (compact ? 0.28 : 0.26)).clamp(
+              48.0,
+              145.0,
+            );
             return Row(
               children: [
                 ConstrainedBox(
@@ -1419,7 +1537,9 @@ final class ActiveGoalControlStrip extends StatelessWidget {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final maxW = constraints.maxWidth.isFinite ? constraints.maxWidth : 600.0;
+        final maxW = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : 600.0;
         final showProgress = progress != null && maxW >= 440;
         final showBudget = budgetText != null && maxW >= 380;
 
@@ -1641,7 +1761,9 @@ final class _WorkspaceMentionPopoverState
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _ensureSelectedVisible());
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _ensureSelectedVisible(),
+    );
   }
 
   @override

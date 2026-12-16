@@ -730,6 +730,200 @@ final class HubRelayService extends ChangeNotifier {
     );
   }
 
+  static const int maxUploadFileBytes = 50 * 1024 * 1024;
+  static const int defaultUploadChunkBytes = 512 * 1024;
+  static const int maxUploadChunkBytes = 2 * 1024 * 1024;
+  static const int maxUploadChunkRetries = 2;
+
+  static bool _isRetryableTransferError(Object err) {
+    if (err is HubRelayCancelledException) return false;
+    if (err is HubRelayException) {
+      final code = err.statusCode;
+      return code == 408 ||
+          code == 429 ||
+          code == 502 ||
+          code == 503 ||
+          code == 504;
+    }
+    return false;
+  }
+
+  /// Generates a unique `xfer_...` transfer identifier for resumable uploads.
+  static String generateTransferId() => generateHubTransferId();
+
+  /// Uploads local file/image bytes to a remote peer node via the canonical
+  /// `node.file.transfer.*` chunked relay protocol (`init` → HTTP `PUT chunks`
+  /// with quadratic retry & resume → `commit`), returning the staged remote
+  /// file metadata.
+  Future<HubFileTransferResultFile> uploadFileToRemoteNode({
+    required String nodeId,
+    required String filename,
+    required List<int> bytes,
+    String? mimeType,
+    String? sessionId,
+    String? workspacePath,
+    String? transferId,
+    void Function(int percent)? onProgress,
+    HubRelayCancellationToken? cancelToken,
+  }) async {
+    if (bytes.length > maxUploadFileBytes) {
+      final mb = (maxUploadFileBytes / (1024 * 1024)).toStringAsFixed(0);
+      throw HubRelayException(
+        'File "$filename" exceeds the $mb MB upload limit.',
+      );
+    }
+    if (cancelToken?.isCancelled == true) {
+      throw const HubRelayCancelledException();
+    }
+    _requireConnection();
+    final s = settingsService.settings;
+    if (!s.hasHubRelayPairing) {
+      throw const HubRelayException('Relay Hub is not paired yet.');
+    }
+    final baseUri = parseHubBaseUri(s.hubRelayUrl);
+    final token = s.hubRelayToken;
+
+    final effectiveTransferId =
+        (transferId != null && transferId.trim().isNotEmpty)
+        ? transferId.trim()
+        : generateTransferId();
+    onProgress?.call(0);
+
+    final initPayload = await _sendCorrelatedRpc(
+      HubEnvelope(
+        type: HubMessageType.nodeFileTransferInit,
+        nodeId: nodeId,
+        payload: <String, Object?>{
+          'nodeId': nodeId,
+          'transferId': effectiveTransferId,
+          'filename': filename.trim().isEmpty ? 'attachment.bin' : filename,
+          'byteSize': bytes.length,
+          if (mimeType != null && mimeType.trim().isNotEmpty)
+            'mimeType': mimeType.trim(),
+          if (sessionId != null && sessionId.trim().isNotEmpty)
+            'sessionId': sessionId.trim(),
+          if (workspacePath != null && workspacePath.trim().isNotEmpty)
+            'workspacePath': workspacePath.trim(),
+          'targetScope': 'staging',
+          'preferredTransport': 'relay_chunked',
+        },
+      ),
+      timeoutMessage: 'Timed out initializing remote file transfer.',
+    );
+    final init = HubFileTransferInitResult.fromJson(initPayload);
+    if (init.alreadyCommitted && init.file != null) {
+      onProgress?.call(100);
+      return init.file!;
+    }
+    if (bytes.length > init.maxBytes) {
+      final mb = (init.maxBytes / (1024 * 1024)).toStringAsFixed(0);
+      throw HubRelayException(
+        'File "$filename" exceeds remote node limit ($mb MB).',
+      );
+    }
+
+    final chunkSize =
+        (init.chunkSize > 0 ? init.chunkSize : defaultUploadChunkBytes).clamp(
+          16 * 1024,
+          maxUploadChunkBytes,
+        );
+    var offset = init.resumeOffset.clamp(0, bytes.length);
+    if (bytes.isNotEmpty && offset > 0) {
+      onProgress?.call(((offset * 100) ~/ bytes.length).clamp(0, 99));
+    }
+
+    while (offset < bytes.length) {
+      if (cancelToken?.isCancelled == true) {
+        throw const HubRelayCancelledException();
+      }
+      final end = (offset + chunkSize).clamp(offset, bytes.length);
+      final slice = bytes.sublist(offset, end);
+      final isLast = end >= bytes.length;
+
+      var attempt = 0;
+      late HubFileTransferChunkResult chunkAck;
+      while (true) {
+        try {
+          chunkAck = await _client.uploadFileTransferChunk(
+            baseUri: baseUri,
+            token: token,
+            nodeId: nodeId,
+            transferId: effectiveTransferId,
+            offset: offset,
+            chunkBytes: slice,
+            isLast: isLast,
+            cancelToken: cancelToken,
+          );
+          break;
+        } catch (err) {
+          if (attempt >= maxUploadChunkRetries ||
+              !_isRetryableTransferError(err)) {
+            rethrow;
+          }
+          attempt += 1;
+          final delayMs = 300 * attempt * attempt;
+          await Future<void>.delayed(Duration(milliseconds: delayMs));
+          if (cancelToken?.isCancelled == true) {
+            throw const HubRelayCancelledException();
+          }
+        }
+      }
+      offset = chunkAck.receivedOffset > end ? chunkAck.receivedOffset : end;
+      onProgress?.call(((offset * 100) ~/ bytes.length).clamp(0, 99));
+    }
+
+    if (cancelToken?.isCancelled == true) {
+      throw const HubRelayCancelledException();
+    }
+
+    final commitPayload = await _sendCorrelatedRpc(
+      HubEnvelope(
+        type: HubMessageType.nodeFileTransferCommit,
+        nodeId: nodeId,
+        payload: <String, Object?>{
+          'nodeId': nodeId,
+          'transferId': effectiveTransferId,
+        },
+      ),
+      timeoutMessage: 'Timed out committing remote file transfer.',
+    );
+    final rawFile = commitPayload['file'];
+    if (rawFile is! Map) {
+      throw const HubRelayException(
+        'Remote node did not return staged file metadata on commit.',
+      );
+    }
+    onProgress?.call(100);
+    return HubFileTransferResultFile.fromJson(
+      rawFile.map((k, v) => MapEntry(k.toString(), v)),
+    );
+  }
+
+  /// Best-effort cancellation notification for an aborted remote file transfer.
+  Future<void> abortRemoteFileTransfer({
+    required String nodeId,
+    required String transferId,
+    String? reason,
+  }) async {
+    if (!isConnected || transferId.trim().isEmpty) return;
+    try {
+      await _sendCorrelatedRpc(
+        HubEnvelope(
+          type: HubMessageType.nodeFileTransferAbort,
+          nodeId: nodeId,
+          payload: <String, Object?>{
+            'nodeId': nodeId,
+            'transferId': transferId.trim(),
+            if (reason != null && reason.trim().isNotEmpty)
+              'reason': reason.trim(),
+          },
+        ),
+        timeoutMessage: 'Timed out aborting remote file transfer.',
+      );
+    } catch (_) {
+      // Best-effort cleanup.
+    }
+  }
   /// Requests an in-thread ACP provider handoff on a remote session on [nodeId].
   Future<HubRemoteSession?> switchRemoteSessionProvider({
     required String nodeId,
