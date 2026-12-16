@@ -285,6 +285,15 @@ CREATE TABLE IF NOT EXISTS session_provider_sessions (
       // Columns already exist.
     }
 
+    try {
+      _db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_transcript_entries_session_branch '
+        'ON transcript_entries(session_id, branch_id, detached, seq);',
+      );
+    } catch (_) {
+      // Index creation best-effort on legacy SQLite builds.
+    }
+
     // M4-D: FTS5 full-text search virtual table indexing session titles and
     // user/assistant transcript text, with one-time backfill for existing DBs.
     try {
@@ -333,7 +342,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search_fts USING fts5(
         }
         final entryRows = _db.select(
           'SELECT id, session_id, kind, payload_json FROM transcript_entries '
-          "WHERE kind IN ('user', 'assistant');",
+          "WHERE kind IN ('user', 'assistant') AND detached = 0 AND branch_id IS NULL;",
         );
         for (final row in entryRows) {
           final text = _extractSearchableText(
@@ -692,6 +701,97 @@ INSERT OR REPLACE INTO transcript_entries (
             }
           }
         }
+      } else if (snapshot.entriesLoaded &&
+          snapshot.hasMoreBefore &&
+          snapshot.entries.isNotEmpty) {
+        // Paginated tail window: upsert loaded/newly-appended entries in place
+        // without truncating earlier persisted rows (`seq < oldestLoadedSeq`).
+        final existingSeqRows = _db.select(
+          'SELECT id, seq FROM transcript_entries WHERE session_id = ?;',
+          [snapshot.id],
+        );
+        final seqById = <String, int>{};
+        var maxSeq = -1;
+        for (final r in existingSeqRows) {
+          final id = r['id'] as String?;
+          final seq = (r['seq'] as int?) ?? 0;
+          if (id != null && id.isNotEmpty) {
+            seqById[id] = seq;
+          }
+          if (seq > maxSeq) maxSeq = seq;
+        }
+        final upsertEntry = _db.prepare('''
+INSERT OR REPLACE INTO transcript_entries (
+  id, session_id, seq, kind, agent_id, model_id, model_label,
+  branch_id, detached, detached_at_epoch, payload_json, timestamp_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+''');
+        try {
+          for (final entry in snapshot.entries) {
+            final seq = seqById[entry.id] ?? (++maxSeq);
+            seqById[entry.id] = seq;
+            final serialized = _serializeEntry(entry);
+            upsertEntry.execute([
+              entry.id,
+              snapshot.id,
+              seq,
+              serialized.kind,
+              serialized.agentId,
+              serialized.modelId,
+              serialized.modelLabel,
+              entry.branchId,
+              entry.detached ? 1 : 0,
+              entry.detachedAtEpoch,
+              jsonEncode(serialized.payload),
+              entry.timestamp.millisecondsSinceEpoch,
+            ]);
+            writtenEntries++;
+          }
+        } finally {
+          upsertEntry.close();
+        }
+        if (_fts5Available) {
+          final currTitle = snapshot.displayTitle.trim();
+          if (track == null || currTitle != track.title) {
+            _db.execute(
+              "DELETE FROM transcript_search_fts WHERE session_id = ? AND entry_kind = 'title';",
+              [snapshot.id],
+            );
+            if (currTitle.isNotEmpty) {
+              _db.execute(
+                'INSERT INTO transcript_search_fts (session_id, entry_id, entry_kind, content) '
+                'VALUES (?, ?, ?, ?);',
+                [snapshot.id, '', 'title', currTitle],
+              );
+              writtenFts++;
+            }
+          }
+          final deleteFts = _db.prepare(
+            'DELETE FROM transcript_search_fts WHERE session_id = ? AND entry_id = ?;',
+          );
+          final insertFts = _db.prepare(
+            'INSERT INTO transcript_search_fts (session_id, entry_id, entry_kind, content) '
+            'VALUES (?, ?, ?, ?);',
+          );
+          try {
+            for (final entry in snapshot.entries) {
+              deleteFts.execute([snapshot.id, entry.id]);
+              final ftsRow = _ftsRowForEntry(entry);
+              if (ftsRow != null) {
+                insertFts.execute([
+                  snapshot.id,
+                  entry.id,
+                  ftsRow.kind,
+                  ftsRow.text,
+                ]);
+                writtenFts++;
+              }
+            }
+          } finally {
+            deleteFts.close();
+            insertFts.close();
+          }
+        }
       } else if (_fts5Available) {
         final currTitle = snapshot.displayTitle.trim();
         if (track == null || currTitle != track.title) {
@@ -744,7 +844,7 @@ INSERT INTO session_provider_sessions (
       _db.execute('COMMIT;');
       lastSaveWrittenEntryCount = writtenEntries;
       lastSaveWrittenFtsCount = writtenFts;
-      if (snapshot.entriesLoaded) {
+      if (snapshot.entriesLoaded && !snapshot.hasMoreBefore) {
         _persistedTracks[snapshot.id] = _PersistedSessionTrack(
           entries: List<TranscriptEntry>.of(snapshot.entries, growable: false),
           title: snapshot.displayTitle.trim(),
@@ -761,7 +861,7 @@ INSERT INTO session_provider_sessions (
   }
 
   static ({String kind, String text})? _ftsRowForEntry(TranscriptEntry entry) {
-    if (entry.detached) return null;
+    if (entry.detached || entry.branchId != null) return null;
     if (entry is UserPromptEntry) {
       final t = entry.text.trim();
       return t.isNotEmpty ? (kind: 'user', text: t) : null;
@@ -868,7 +968,7 @@ FROM transcript_entries te
 INNER JOIN (
   SELECT session_id, MIN(seq) AS min_seq
   FROM transcript_entries
-  WHERE kind = 'user' AND session_id IN ($placeholders)
+  WHERE kind = 'user' AND detached = 0 AND branch_id IS NULL AND session_id IN ($placeholders)
   GROUP BY session_id
 ) firsts ON te.session_id = firsts.session_id AND te.seq = firsts.min_seq;
 ''',
@@ -956,7 +1056,7 @@ INNER JOIN (
         trackTitle = rawTitle;
       } else {
         for (final e in unmodifiable) {
-          if (e is UserPromptEntry) {
+          if (e is UserPromptEntry && !e.detached && e.branchId == null) {
             final line = e.text.trim().split(RegExp(r'\r?\n')).first.trim();
             if (line.isNotEmpty) {
               trackTitle = line.length <= 72 ? line : '${line.substring(0, 72)}…';
@@ -1244,10 +1344,84 @@ INNER JOIN (
     String rawQuery, {
     int limit = 40,
     bool includeDetached = false,
+    String scope = 'mainline',
+    String? branchId,
   }) {
     if (_closed) return const [];
     final trimmed = rawQuery.trim();
     if (trimmed.isEmpty) return const [];
+    final normalizedScope = scope.trim().toLowerCase();
+    final cleanBranchId = branchId?.trim();
+
+    if (normalizedScope == 'branch' || normalizedScope == 'all_active') {
+      final likePattern =
+          '%${trimmed.replaceAll('%', r'\%').replaceAll('_', r'\_')}%';
+      final whereParts = <String>[
+        "e.kind IN ('user', 'assistant')",
+        if (!includeDetached) 'e.detached = 0',
+        if (normalizedScope == 'branch' &&
+            cleanBranchId != null &&
+            cleanBranchId.isNotEmpty)
+          'e.branch_id = ?'
+        else if (normalizedScope == 'branch')
+          'e.branch_id IS NOT NULL',
+        "e.payload_json LIKE ? ESCAPE '\\'",
+      ];
+      final sqlArgs = <Object?>[
+        if (normalizedScope == 'branch' &&
+            cleanBranchId != null &&
+            cleanBranchId.isNotEmpty)
+          cleanBranchId,
+        likePattern,
+        limit * 3,
+      ];
+      final scopedRows = _db.select(
+        '''
+SELECT
+  e.session_id,
+  e.id AS entry_id,
+  e.kind AS entry_kind,
+  e.payload_json,
+  s.title,
+  s.workspace_path,
+  s.active_agent_id,
+  s.updated_at_ms
+FROM transcript_entries e
+JOIN sessions s ON s.id = e.session_id
+WHERE ${whereParts.join(' AND ')}
+ORDER BY s.updated_at_ms DESC, e.seq DESC
+LIMIT ?;
+''',
+        sqlArgs,
+      );
+      final merged = <String, TranscriptSearchHit>{};
+      for (final row in scopedRows) {
+        final sid = row['session_id'] as String;
+        if (merged.containsKey(sid)) continue;
+        final text =
+            _extractSearchableText(
+              (row['entry_kind'] as String?) ?? 'assistant',
+              (row['payload_json'] as String?) ?? '{}',
+            ) ??
+            '';
+        if (!text.toLowerCase().contains(trimmed.toLowerCase())) continue;
+        final rawTitle = (row['title'] as String?)?.trim();
+        merged[sid] = TranscriptSearchHit(
+          sessionId: sid,
+          sessionTitle: (rawTitle != null && rawTitle.isNotEmpty)
+              ? rawTitle
+              : 'Session',
+          workspacePath: (row['workspace_path'] as String?) ?? '',
+          activeAgentId: (row['active_agent_id'] as String?) ?? '',
+          entryId: row['entry_id'] as String?,
+          entryKind: (row['entry_kind'] as String?) ?? 'assistant',
+          snippet: text.length <= 160 ? text : '${text.substring(0, 160)}…',
+          updatedAtMs: (row['updated_at_ms'] as int?) ?? 0,
+        );
+        if (merged.length >= limit) break;
+      }
+      return List<TranscriptSearchHit>.unmodifiable(merged.values);
+    }
 
     List<TranscriptSearchHit> primaryHits = const [];
     if (_fts5Available) {
@@ -1669,6 +1843,7 @@ ON CONFLICT(agent_id) DO UPDATE SET
           :final turnUsage,
           :final turnDurationMs,
           :final summaryOfBranchId,
+          :final landedBy,
         ) =>
           _SerializedEntry(
             kind: 'assistant',
@@ -1681,6 +1856,7 @@ ON CONFLICT(agent_id) DO UPDATE SET
               if (turnUsage != null) 'turnUsage': turnUsage.toJson(),
               'turnDurationMs': ?turnDurationMs,
               'summaryOfBranchId': ?summaryOfBranchId,
+              if (landedBy != null) 'landedBy': landedBy.wireValue,
             },
           ),
         ToolCallEntry(
@@ -1843,6 +2019,7 @@ ON CONFLICT(agent_id) DO UPDATE SET
                   ? (payload['turnDurationMs']! as num).toInt()
                   : null),
         summaryOfBranchId: payload['summaryOfBranchId'] as String?,
+        landedBy: BranchLandedBy.tryFromWire(payload['landedBy'] as String?),
         branchId: branchId,
         detached: detached,
         detachedAtEpoch: detachedAtEpoch,

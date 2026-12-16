@@ -7559,6 +7559,606 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Open Source Licenses'**
   String get settingsOpenSourceLicenses;
+
+  /// No description provided for @settingsBranchingHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'MULTI-AGENT & SIDE BRANCHES'**
+  String get settingsBranchingHeading;
+
+  /// No description provided for @settingsBranchingDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure default dispatch behavior, return mode, and autonomous side-branch orchestration.'**
+  String get settingsBranchingDesc;
+
+  /// No description provided for @settingsBroadcastSingleRoundTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Default to 1-round broadcast dispatch'**
+  String get settingsBroadcastSingleRoundTitle;
+
+  /// No description provided for @settingsBroadcastSingleRoundDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatically exit Broadcast mode back to single-agent mainline chat after sending one round.'**
+  String get settingsBroadcastSingleRoundDesc;
+
+  /// No description provided for @settingsDefaultBranchReturnPolicyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Default branch return mode'**
+  String get settingsDefaultBranchReturnPolicyTitle;
+
+  /// No description provided for @settingsDefaultBranchReturnPolicyDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Controls how new broadcasts and agent fan-outs land back onto canonical mainline.'**
+  String get settingsDefaultBranchReturnPolicyDesc;
+
+  /// No description provided for @settingsAgentAutonomousBranchingTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow agents to fan out & return branches'**
+  String get settingsAgentAutonomousBranchingTitle;
+
+  /// No description provided for @settingsAgentAutonomousBranchingDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Expose polyglot_branch_fanout, polyglot_branch_peek, and polyglot_branch_return MCP tools with protocol guidance.'**
+  String get settingsAgentAutonomousBranchingDesc;
+
+  /// No description provided for @branchPolicyDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-land'**
+  String get branchPolicyDirect;
+
+  /// No description provided for @branchPolicyDirectDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Single-turn direct return onto mainline'**
+  String get branchPolicyDirectDesc;
+
+  /// No description provided for @branchPolicyManual.
+  ///
+  /// In en, this message translates to:
+  /// **'Compare'**
+  String get branchPolicyManual;
+
+  /// No description provided for @branchPolicyManualDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep open as side branches for multi-select adoption'**
+  String get branchPolicyManualDesc;
+
+  /// No description provided for @branchPolicyAgentDecided.
+  ///
+  /// In en, this message translates to:
+  /// **'Agent decides'**
+  String get branchPolicyAgentDecided;
+
+  /// No description provided for @branchPolicyAgentDecidedDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Branch agent explores and calls return when ready'**
+  String get branchPolicyAgentDecidedDesc;
+
+  /// No description provided for @composerBroadcastTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'BROADCAST'**
+  String get composerBroadcastTitle;
+
+  /// No description provided for @composerBroadcastTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Broadcast prompt to multiple agents in parallel'**
+  String get composerBroadcastTooltip;
+
+  /// No description provided for @composerBroadcastExitTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Exit broadcast mode'**
+  String get composerBroadcastExitTooltip;
+
+  /// No description provided for @composerBroadcastTargetsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Select 1–4 agents'**
+  String get composerBroadcastTargetsHint;
+
+  /// No description provided for @composerBroadcastOneRound.
+  ///
+  /// In en, this message translates to:
+  /// **'1-round'**
+  String get composerBroadcastOneRound;
+
+  /// No description provided for @composerBroadcastOneRoundTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Exit broadcast mode automatically after this turn'**
+  String get composerBroadcastOneRoundTooltip;
+
+  /// No description provided for @composerBroadcastSticky.
+  ///
+  /// In en, this message translates to:
+  /// **'Stay on'**
+  String get composerBroadcastSticky;
+
+  /// No description provided for @composerBroadcastStickyTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep broadcast mode active for follow-up turns'**
+  String get composerBroadcastStickyTooltip;
+
+  /// No description provided for @composerBroadcastSendToCount.
+  ///
+  /// In en, this message translates to:
+  /// **'Broadcast to {count} agents'**
+  String composerBroadcastSendToCount(int count);
+
+  /// No description provided for @branchStripHeaderCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 side branch} other{{count} side branches}}'**
+  String branchStripHeaderCount(int count);
+
+  /// No description provided for @branchStripCompare.
+  ///
+  /// In en, this message translates to:
+  /// **'Compare'**
+  String get branchStripCompare;
+
+  /// No description provided for @branchStripSingleView.
+  ///
+  /// In en, this message translates to:
+  /// **'Single'**
+  String get branchStripSingleView;
+
+  /// No description provided for @branchStripAdopt.
+  ///
+  /// In en, this message translates to:
+  /// **'Adopt'**
+  String get branchStripAdopt;
+
+  /// No description provided for @branchStripAlsoLand.
+  ///
+  /// In en, this message translates to:
+  /// **'Also land'**
+  String get branchStripAlsoLand;
+
+  /// No description provided for @branchStripLandSelected.
+  ///
+  /// In en, this message translates to:
+  /// **'Land selected ({count})'**
+  String branchStripLandSelected(int count);
+
+  /// No description provided for @branchStripLandAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Land all ({count})'**
+  String branchStripLandAll(int count);
+
+  /// No description provided for @branchStripReplaceAdopted.
+  ///
+  /// In en, this message translates to:
+  /// **'Replace adopted'**
+  String get branchStripReplaceAdopted;
+
+  /// No description provided for @branchStripRelandUpdated.
+  ///
+  /// In en, this message translates to:
+  /// **'Update on main'**
+  String get branchStripRelandUpdated;
+
+  /// No description provided for @branchStripAdopted.
+  ///
+  /// In en, this message translates to:
+  /// **'Adopted'**
+  String get branchStripAdopted;
+
+  /// No description provided for @branchStripAutoLanded.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-landed'**
+  String get branchStripAutoLanded;
+
+  /// No description provided for @branchStripReturnedByAgent.
+  ///
+  /// In en, this message translates to:
+  /// **'Returned by agent'**
+  String get branchStripReturnedByAgent;
+
+  /// No description provided for @branchStripAgentManaged.
+  ///
+  /// In en, this message translates to:
+  /// **'Agent decides'**
+  String get branchStripAgentManaged;
+
+  /// No description provided for @branchStripAwaitingAgentReturn.
+  ///
+  /// In en, this message translates to:
+  /// **'Awaiting agent return'**
+  String get branchStripAwaitingAgentReturn;
+
+  /// No description provided for @branchStripStreaming.
+  ///
+  /// In en, this message translates to:
+  /// **'Streaming…'**
+  String get branchStripStreaming;
+
+  /// No description provided for @branchStripUpdated.
+  ///
+  /// In en, this message translates to:
+  /// **'Updated'**
+  String get branchStripUpdated;
+
+  /// No description provided for @branchStripPruned.
+  ///
+  /// In en, this message translates to:
+  /// **'Pruned'**
+  String get branchStripPruned;
+
+  /// No description provided for @branchStripPruneTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Prune branch'**
+  String get branchStripPruneTooltip;
+
+  /// No description provided for @branchStripRestoreTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore branch'**
+  String get branchStripRestoreTooltip;
+
+  /// No description provided for @branchStripCancelTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop branch turn'**
+  String get branchStripCancelTooltip;
+
+  /// No description provided for @branchStripFollowUpHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Follow up in this branch…'**
+  String get branchStripFollowUpHint;
+
+  /// No description provided for @branchStripSendFollowUpTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Send branch follow-up'**
+  String get branchStripSendFollowUpTooltip;
+
+  /// No description provided for @branchStripEmptyWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for response…'**
+  String get branchStripEmptyWaiting;
+
+  /// No description provided for @branchStripOpenGraphTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Inspect in Turn Graph'**
+  String get branchStripOpenGraphTooltip;
+
+  /// No description provided for @branchProvenanceLandedFrom.
+  ///
+  /// In en, this message translates to:
+  /// **'Landed from {branchLabel}'**
+  String branchProvenanceLandedFrom(String branchLabel);
+
+  /// No description provided for @branchProvenanceInspect.
+  ///
+  /// In en, this message translates to:
+  /// **'Inspect branch'**
+  String get branchProvenanceInspect;
+
+  /// No description provided for @turnGraphTabTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn Graph'**
+  String get turnGraphTabTitle;
+
+  /// No description provided for @turnGraphOpenTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Turn Graph'**
+  String get turnGraphOpenTooltip;
+
+  /// No description provided for @turnGraphHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'TURN GRAPH'**
+  String get turnGraphHeading;
+
+  /// No description provided for @turnGraphEpochLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'EPOCH {epoch}'**
+  String turnGraphEpochLabel(int epoch);
+
+  /// No description provided for @turnGraphActiveCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} ACTIVE'**
+  String turnGraphActiveCount(int count);
+
+  /// No description provided for @turnGraphShowDetachedTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Show detached & pruned history'**
+  String get turnGraphShowDetachedTooltip;
+
+  /// No description provided for @turnGraphHideDetachedTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide detached & pruned history'**
+  String get turnGraphHideDetachedTooltip;
+
+  /// No description provided for @turnGraphBroadcastToggleTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Broadcast to multiple agents'**
+  String get turnGraphBroadcastToggleTooltip;
+
+  /// No description provided for @turnGraphBroadcastPromptHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Broadcast prompt to selected agents…'**
+  String get turnGraphBroadcastPromptHint;
+
+  /// No description provided for @turnGraphBroadcastButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Broadcast'**
+  String get turnGraphBroadcastButton;
+
+  /// No description provided for @turnGraphSearchHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Search turns, branches, or #tags…'**
+  String get turnGraphSearchHint;
+
+  /// No description provided for @turnGraphFilterAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All'**
+  String get turnGraphFilterAll;
+
+  /// No description provided for @turnGraphFilterActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Active'**
+  String get turnGraphFilterActive;
+
+  /// No description provided for @turnGraphFilterLanded.
+  ///
+  /// In en, this message translates to:
+  /// **'Landed'**
+  String get turnGraphFilterLanded;
+
+  /// No description provided for @turnGraphFilterPinned.
+  ///
+  /// In en, this message translates to:
+  /// **'Pinned'**
+  String get turnGraphFilterPinned;
+
+  /// No description provided for @turnGraphFilterAllAgents.
+  ///
+  /// In en, this message translates to:
+  /// **'All agents'**
+  String get turnGraphFilterAllAgents;
+
+  /// No description provided for @turnGraphSelectedCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} selected'**
+  String turnGraphSelectedCount(int count);
+
+  /// No description provided for @turnGraphClearSelection.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get turnGraphClearSelection;
+
+  /// No description provided for @turnGraphUndoReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Undo reset'**
+  String get turnGraphUndoReset;
+
+  /// No description provided for @turnGraphActionPin.
+  ///
+  /// In en, this message translates to:
+  /// **'Pin branch'**
+  String get turnGraphActionPin;
+
+  /// No description provided for @turnGraphActionUnpin.
+  ///
+  /// In en, this message translates to:
+  /// **'Unpin branch'**
+  String get turnGraphActionUnpin;
+
+  /// No description provided for @turnGraphActionRenameTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Rename & tag'**
+  String get turnGraphActionRenameTag;
+
+  /// No description provided for @turnGraphActionFork.
+  ///
+  /// In en, this message translates to:
+  /// **'Fork side branch'**
+  String get turnGraphActionFork;
+
+  /// No description provided for @turnGraphActionPeerPeek.
+  ///
+  /// In en, this message translates to:
+  /// **'Peer peek'**
+  String get turnGraphActionPeerPeek;
+
+  /// No description provided for @turnGraphActionResetMainline.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset mainline here'**
+  String get turnGraphActionResetMainline;
+
+  /// No description provided for @turnGraphActionJumpToTurn.
+  ///
+  /// In en, this message translates to:
+  /// **'Jump to turn'**
+  String get turnGraphActionJumpToTurn;
+
+  /// No description provided for @turnGraphActionMore.
+  ///
+  /// In en, this message translates to:
+  /// **'More actions'**
+  String get turnGraphActionMore;
+
+  /// No description provided for @turnGraphEditTitleHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Branch title'**
+  String get turnGraphEditTitleHint;
+
+  /// No description provided for @turnGraphEditTagsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Tags (comma separated)'**
+  String get turnGraphEditTagsHint;
+
+  /// No description provided for @turnGraphEditSave.
+  ///
+  /// In en, this message translates to:
+  /// **'Save'**
+  String get turnGraphEditSave;
+
+  /// No description provided for @turnGraphEditCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get turnGraphEditCancel;
+
+  /// No description provided for @turnGraphInspectorTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Branch Inspector'**
+  String get turnGraphInspectorTitle;
+
+  /// No description provided for @turnGraphInspectorCloseTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Close inspector'**
+  String get turnGraphInspectorCloseTooltip;
+
+  /// No description provided for @turnGraphInspectorStalePill.
+  ///
+  /// In en, this message translates to:
+  /// **'+{count} mainline turns since fork'**
+  String turnGraphInspectorStalePill(int count);
+
+  /// No description provided for @turnGraphInspectorWorktreeBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Worktree'**
+  String get turnGraphInspectorWorktreeBadge;
+
+  /// No description provided for @turnGraphInspectorSuppressedQuestions.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 interactive prompt skipped} other{{count} interactive prompts skipped}}'**
+  String turnGraphInspectorSuppressedQuestions(int count);
+
+  /// No description provided for @turnGraphInspectorPeerSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Mainline +{deltaCount} · {siblingCount} sibling(s)'**
+  String turnGraphInspectorPeerSummary(int deltaCount, int siblingCount);
+
+  /// No description provided for @turnGraphResetConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset mainline to this turn?'**
+  String get turnGraphResetConfirmTitle;
+
+  /// No description provided for @turnGraphResetConfirmBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Subsequent mainline messages and derived side branches will be marked detached (soft tombstone). You can restore them with Undo reset.'**
+  String get turnGraphResetConfirmBody;
+
+  /// No description provided for @turnGraphResetConfirmAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset mainline'**
+  String get turnGraphResetConfirmAction;
+
+  /// No description provided for @turnGraphEmptyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'No turns yet'**
+  String get turnGraphEmptyTitle;
+
+  /// No description provided for @turnGraphEmptySubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Send a prompt or broadcast across agents to build the Turn Graph.'**
+  String get turnGraphEmptySubtitle;
+
+  /// No description provided for @turnGraphNoMatchesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching nodes'**
+  String get turnGraphNoMatchesTitle;
+
+  /// No description provided for @turnGraphNoMatchesSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Adjust your filter or search query to view branches.'**
+  String get turnGraphNoMatchesSubtitle;
+
+  /// No description provided for @turnGraphEarlierTurnLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Earlier turn'**
+  String get turnGraphEarlierTurnLabel;
+
+  /// No description provided for @turnGraphLoadEarlierAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Load earlier history'**
+  String get turnGraphLoadEarlierAction;
+
+  /// No description provided for @turnGraphBranchTurnsCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 turn} other{{count} turns}}'**
+  String turnGraphBranchTurnsCount(int count);
+
+  /// No description provided for @branchToolBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'BRANCH'**
+  String get branchToolBadge;
+
+  /// No description provided for @branchToolFanoutTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Parallel branch fan-out'**
+  String get branchToolFanoutTitle;
+
+  /// No description provided for @branchToolReturnTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Returned branch to mainline'**
+  String get branchToolReturnTitle;
+
+  /// No description provided for @branchToolPeekTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Inspected mainline & sibling branches'**
+  String get branchToolPeekTitle;
 }
 
 class _AppLocalizationsDelegate

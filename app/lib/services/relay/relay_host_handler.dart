@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:acp/acp.dart';
 
+import '../../agents/agent_profile.dart';
 import '../../agents/agent_registry.dart';
 import '../../infra/clipboard_image.dart';
 import '../../infra/desktop_window.dart';
@@ -149,8 +150,21 @@ final class RelayHostHandler {
         _onLocalInventorySourceChanged();
       }
     } else if (typeStr == HubMessageType.ack ||
-        typeStr == HubMessageType.error) {
+        typeStr == HubMessageType.error ||
+        typeStr == HubMessageType.sessionMainlineResetResult ||
+        typeStr == HubMessageType.sessionBranchBroadcastResult ||
+        typeStr == HubMessageType.sessionBranchLandResult ||
+        typeStr == HubMessageType.sessionBranchLandBatchResult ||
+        typeStr == HubMessageType.sessionBranchPeekResult) {
       if (corrId != null && _forwardedCorrelationIds.remove(corrId)) {
+        shouldForward = true;
+      }
+    } else if (typeStr == HubMessageType.sessionBranchDisposed) {
+      final matchedCorr =
+          corrId != null && _forwardedCorrelationIds.remove(corrId);
+      final isRelayed =
+          sessionId.isNotEmpty && _rustRelayedSessions.contains(sessionId);
+      if (matchedCorr || isRelayed) {
         shouldForward = true;
       }
     }
@@ -169,7 +183,13 @@ final class RelayHostHandler {
       if (rewrittenPayload.containsKey('nodeId') ||
           typeStr == HubMessageType.sessionDelta ||
           typeStr == HubMessageType.approvalRequested ||
-          typeStr == HubMessageType.approvalResolved) {
+          typeStr == HubMessageType.approvalResolved ||
+          typeStr == HubMessageType.sessionBranchDisposed ||
+          typeStr == HubMessageType.sessionMainlineResetResult ||
+          typeStr == HubMessageType.sessionBranchBroadcastResult ||
+          typeStr == HubMessageType.sessionBranchLandResult ||
+          typeStr == HubMessageType.sessionBranchLandBatchResult ||
+          typeStr == HubMessageType.sessionBranchPeekResult) {
         rewrittenPayload['nodeId'] = localNodeId;
       }
       final rawHeader = rewrittenPayload['header'];
@@ -233,7 +253,10 @@ final class RelayHostHandler {
           opName == 'config_options_replace' ||
           opName == 'affinities_replace' ||
           opName == 'queue_replace' ||
-          opName == 'entry_finalize') {
+          opName == 'entry_finalize' ||
+          opName == 'mainline_reset' ||
+          opName == 'mainline_undo_reset' ||
+          opName == 'side_branches_replace') {
         return true;
       }
       if (opName == 'entry_append') {
@@ -875,6 +898,8 @@ final class RelayHostHandler {
     'polyglot_update_session',
     'polyglot_delete_session',
     'polyglot_send_to_session',
+    'polyglot_branch_fanout',
+    'polyglot_branch_return',
   };
 
   Future<void> handleNodeMcpCall(HubEnvelope env) async {
@@ -1152,6 +1177,12 @@ final class RelayHostHandler {
               'availableCommands': st.availableCommands
                   .map((c) => c.toJson())
                   .toList(growable: false),
+              'sideBranches': st.sideBranches
+                  .map((b) => b.toJson())
+                  .toList(growable: false),
+              'branchHandles': st.branchHandles
+                  .map((h) => h.toJson())
+                  .toList(growable: false),
               'pendingApprovals': const <Object?>[],
             },
           ),
@@ -1267,6 +1298,135 @@ final class RelayHostHandler {
       _forwardRemoteToRust(effectiveEnv);
     } catch (err) {
       _sendError(corr, 'prompt_failed', err.toString());
+    }
+  }
+
+  /// Handles all 13 ADR 0007 incoming branch & mainline RPC envelopes from
+  /// remote Hub clients (`session.mainline.*`, `session.branch.*`), ensuring
+  /// host session hydration, target provider registration, and host-owned
+  /// branch-safe MCP/env overrides before forwarding to embedded `acpd-core`.
+  Future<void> handleSessionBranchOrMainlineRpc(HubEnvelope env) async {
+    final corr = env.correlationId ?? env.id;
+    final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
+    if (sessionId.isEmpty) {
+      _sendError(
+        corr,
+        'invalid_payload',
+        '${env.type} requires sessionId.',
+      );
+      return;
+    }
+    final controller = getSessionManager().sessionById(sessionId);
+    if (controller == null) {
+      _sendError(corr, 'session_not_found', 'Session "$sessionId" not found.');
+      return;
+    }
+    if (!controller.isRustEngineBacked || !_hasEngine) {
+      _sendError(
+        corr,
+        'engine_unavailable',
+        'Embedded Rust ACP engine is unavailable on this host.',
+      );
+      return;
+    }
+    try {
+      controller.ensureEntriesLoaded();
+      _rustRelayedSessions.add(sessionId);
+      await controller.ensureRustEngineHydrated();
+
+      var effectiveEnv = env;
+      if (env.type == HubMessageType.sessionBranchBroadcast) {
+        effectiveEnv = await _persistRemoteImageAttachments(effectiveEnv);
+      }
+
+      if (env.type == HubMessageType.sessionBranchBroadcast ||
+          env.type == HubMessageType.sessionBranchFork ||
+          env.type == HubMessageType.sessionBranchSend) {
+        final targetIds = <String>{};
+        var allReadOnly = true;
+        if (env.type == HubMessageType.sessionBranchBroadcast) {
+          final rawTargets = effectiveEnv.payload['targets'];
+          if (rawTargets is List) {
+            for (final raw in rawTargets) {
+              if (raw is Map) {
+                final aid = (raw['agentProfileId'] as String?)?.trim() ?? '';
+                if (aid.isNotEmpty) targetIds.add(aid);
+                final wt = (raw['worktreePath'] as String?)?.trim() ?? '';
+                if (wt.isNotEmpty && raw['bypassPermissions'] == true) {
+                  allReadOnly = false;
+                }
+              }
+            }
+          }
+        } else if (env.type == HubMessageType.sessionBranchFork) {
+          final aid =
+              (effectiveEnv.payload['agentProfileId'] as String?)?.trim() ?? '';
+          if (aid.isNotEmpty) targetIds.add(aid);
+          final wt =
+              (effectiveEnv.payload['worktreePath'] as String?)?.trim() ?? '';
+          if (wt.isNotEmpty && effectiveEnv.payload['bypassPermissions'] == true) {
+            allReadOnly = false;
+          }
+        } else if (env.type == HubMessageType.sessionBranchSend) {
+          final bid =
+              (effectiveEnv.payload['branchId'] as String?)?.trim() ?? '';
+          final existing = controller.state.sideBranches
+              .where((b) => b.branchId == bid)
+              .firstOrNull;
+          if (existing != null) {
+            targetIds.add(existing.agentProfileId);
+            final wt = existing.worktreePath?.trim() ?? '';
+            if (wt.isNotEmpty &&
+                effectiveEnv.payload['bypassPermissions'] == true) {
+              allReadOnly = false;
+            }
+          }
+        }
+
+        for (final aid in targetIds) {
+          final profile =
+              agentRegistry.adapterById(aid)?.profile ??
+              switch (aid) {
+                'agy' => AgentPresets.agy(),
+                'codex' => AgentPresets.codex(),
+                'grok' => AgentPresets.grok(),
+                _ => null,
+              };
+          if (profile != null) {
+            await acpdEngineBridge!.ensureProviderProfile(
+              profile,
+              executableOverride: settingsService.settings
+                  .executableOverrideFor(aid),
+            );
+          }
+        }
+
+        final runtime = await controller.collectBranchRuntimeOverrides(
+          readOnly: allReadOnly,
+        );
+        final updatedPayload = Map<String, Object?>.of(effectiveEnv.payload);
+        updatedPayload['mcpServers'] = runtime.mcpServers;
+        updatedPayload.remove('systemPrompt');
+        if (runtime.envOverrides.isNotEmpty) {
+          updatedPayload['envOverrides'] = runtime.envOverrides;
+        } else {
+          updatedPayload.remove('envOverrides');
+        }
+        effectiveEnv = HubEnvelope(
+          id: effectiveEnv.id,
+          type: effectiveEnv.type,
+          nodeId: effectiveEnv.nodeId,
+          correlationId: effectiveEnv.correlationId,
+          payload: updatedPayload,
+        );
+      }
+
+      _forwardRemoteToRust(effectiveEnv);
+      if (env.type != HubMessageType.sessionBranchPeek) {
+        _onLocalInventorySourceChanged();
+      }
+    } catch (err) {
+      _sendError(corr, 'branch_rpc_failed', err.toString());
     }
   }
 
@@ -1616,6 +1776,10 @@ final class RelayHostHandler {
       if (st.currentModeId != null) 'currentModeId': st.currentModeId,
       if (st.currentThoughtLevelLabel != null)
         'currentThoughtLevelLabel': st.currentThoughtLevelLabel,
+      'mainlineEpoch': st.mainlineEpoch,
+      'activeBranchCount': st.sideBranches
+          .where((b) => b.status == SideBranchStatus.active)
+          .length,
       if (st.createdAt != null)
         'createdAt': st.createdAt!.toUtc().toIso8601String(),
       if (st.updatedAt != null)

@@ -585,8 +585,12 @@ final class AcpdEngineBridge {
     required List<BranchTargetSpec> targets,
     String? anchorEntryId,
     bool autoLand = false,
+    BranchReturnPolicy? returnPolicy,
+    int? maxRounds,
     int fanoutDepth = 0,
     int? directInsertMaxChars,
+    List<Map<String, Object?>>? blocks,
+    List<Map<String, Object?>>? attachments,
     List<Map<String, Object?>>? mcpServers,
     Object? systemPrompt,
     Map<String, String>? envOverrides,
@@ -596,8 +600,13 @@ final class AcpdEngineBridge {
     'targets': targets.map((t) => t.toJson()).toList(growable: false),
     'anchorEntryId': ?anchorEntryId,
     if (autoLand) 'autoLand': true,
+    if (returnPolicy != null) 'returnPolicy': returnPolicy.wireValue,
+    'maxRounds': ?maxRounds,
     if (fanoutDepth > 0) 'fanoutDepth': fanoutDepth,
     'directInsertMaxChars': ?directInsertMaxChars,
+    if (blocks != null && blocks.isNotEmpty) 'blocks': blocks,
+    if (attachments != null && attachments.isNotEmpty)
+      'attachments': attachments,
     'mcpServers': ?mcpServers,
     'systemPrompt': ?systemPrompt,
     'envOverrides': ?envOverrides,
@@ -612,6 +621,9 @@ final class AcpdEngineBridge {
     String? title,
     String? worktreePath,
     bool bypassPermissions = false,
+    bool autoLand = false,
+    BranchReturnPolicy? returnPolicy,
+    Map<String, String>? configOverrides,
     int fanoutDepth = 0,
     List<Map<String, Object?>>? mcpServers,
     Object? systemPrompt,
@@ -624,6 +636,10 @@ final class AcpdEngineBridge {
     'title': ?title,
     'worktreePath': ?worktreePath,
     if (bypassPermissions) 'bypassPermissions': true,
+    if (autoLand) 'autoLand': true,
+    if (returnPolicy != null) 'returnPolicy': returnPolicy.wireValue,
+    if (configOverrides != null && configOverrides.isNotEmpty)
+      'configOverrides': configOverrides,
     if (fanoutDepth > 0) 'fanoutDepth': fanoutDepth,
     'mcpServers': ?mcpServers,
     'systemPrompt': ?systemPrompt,
@@ -639,6 +655,7 @@ final class AcpdEngineBridge {
     bool disposeUpstream = true,
     bool switchAdopted = false,
     String? replaceSummaryEntryId,
+    BranchLandedBy? landedBy,
   }) => sendRpc('session.branch.land', <String, Object?>{
     'sessionId': sessionId,
     'branchId': branchId,
@@ -647,6 +664,37 @@ final class AcpdEngineBridge {
     'disposeUpstream': disposeUpstream,
     if (switchAdopted) 'switchAdopted': true,
     'replaceSummaryEntryId': ?replaceSummaryEntryId,
+    if (landedBy != null) 'landedBy': landedBy.wireValue,
+  });
+
+  /// Atomically lands multiple side branches in caller order via
+  /// `session.branch.land_batch` (ADR 0007).
+  Future<Map<String, Object?>> landBranchesBatch({
+    required String sessionId,
+    required List<String> branchIds,
+    bool switchAdopted = false,
+    Map<String, String>? summaryTexts,
+    int? directInsertMaxChars,
+    bool disposeUpstream = true,
+    BranchLandedBy? landedBy,
+  }) => sendRpc('session.branch.land_batch', <String, Object?>{
+    'sessionId': sessionId,
+    'branchIds': branchIds,
+    if (switchAdopted) 'switchAdopted': true,
+    if (summaryTexts != null && summaryTexts.isNotEmpty)
+      'summaryTexts': summaryTexts,
+    'directInsertMaxChars': ?directInsertMaxChars,
+    'disposeUpstream': disposeUpstream,
+    if (landedBy != null) 'landedBy': landedBy.wireValue,
+  });
+
+  /// Cancels an in-flight turn on a single side branch via `session.branch.cancel`.
+  Future<Map<String, Object?>> cancelBranch({
+    required String sessionId,
+    required String branchId,
+  }) => sendRpc('session.branch.cancel', <String, Object?>{
+    'sessionId': sessionId,
+    'branchId': branchId,
   });
 
   /// Soft-prunes a side branch and disposes its upstream handle via `session.branch.prune`.
@@ -750,6 +798,21 @@ final class AcpdEngineBridge {
   }) => sendRpc('session.subscribe', <String, Object?>{
     'sessionId': sessionId,
     'fromSeq': ?fromSeq,
+  });
+
+  /// Searches in-memory session transcripts inside `acpd-core` (`session.search`).
+  Future<Map<String, Object?>> searchSessions({
+    required String query,
+    String? sessionId,
+    String? scope,
+    String? branchId,
+    int? limit,
+  }) => sendRpc('session.search', <String, Object?>{
+    'query': query,
+    'sessionId': ?sessionId,
+    'scope': ?scope,
+    'branchId': ?branchId,
+    'limit': ?limit,
   });
 
   void disconnectSession(String sessionId, {bool evict = false}) {

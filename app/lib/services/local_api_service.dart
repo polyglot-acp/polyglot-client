@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:acp/acp.dart' show ToolCallStatus;
 import 'package:flutter/foundation.dart';
 
 import '../agents/agent_profile.dart';
@@ -574,6 +575,8 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     bool includePlan = true,
     bool includeDiffs = false,
     int? maxCharsPerEntry,
+    String scope = 'mainline',
+    String? branchId,
   }) async {
     final controller = _sessions.sessionById(sessionId);
     if (controller == null) {
@@ -584,7 +587,22 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     }
     controller.ensureEntriesLoaded();
     final st = controller.state;
-    final allEntries = st.entries;
+    final normalizedScope = scope.trim().toLowerCase();
+    final cleanBranchId = branchId?.trim();
+    final allEntries = st.entries.where((entry) {
+      if (entry.detached) return false;
+      switch (normalizedScope) {
+        case 'all_active':
+          return true;
+        case 'branch':
+          if (cleanBranchId != null && cleanBranchId.isNotEmpty) {
+            return entry.branchId == cleanBranchId;
+          }
+          return entry.branchId != null;
+        default:
+          return entry.branchId == null;
+      }
+    }).toList(growable: false);
 
     final effectiveMaxEntries = (maxEntries ?? 80).clamp(1, 200);
     final effectiveTailTurns = (tailTurns ?? 12).clamp(1, 100);
@@ -632,6 +650,9 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
 
     final payload = <String, Object?>{
       'ok': true,
+      'scope': normalizedScope,
+      if (cleanBranchId != null && cleanBranchId.isNotEmpty)
+        'branchId': cleanBranchId,
       'session': _serializeSession(
         controller,
         activeSessionId: _sessions.activeSessionId,
@@ -677,6 +698,8 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     required String query,
     String? projectId,
     int? limit,
+    String scope = 'mainline',
+    String? branchId,
   }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) {
@@ -696,6 +719,8 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       limit: projectFilter != null
           ? (effectiveLimit * 3).clamp(effectiveLimit, 150)
           : effectiveLimit,
+      scope: scope,
+      branchId: branchId,
     );
 
     final serializedHits = <Map<String, Object?>>[];
@@ -1482,9 +1507,19 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     required String prompt,
     required List<Map<String, Object?>> targets,
     String? anchorEntryId,
-    bool autoLand = false,
+    bool? autoLand,
+    String? returnPolicy,
     int fanoutDepth = 0,
+    bool waitForCompletion = false,
+    int? timeoutSec,
   }) async {
+    final settings = settingsService.settings;
+    if (!settings.agentAutonomousBranchingEnabled) {
+      return LocalApiResponse.error(
+        HttpStatus.forbidden,
+        'autonomous_branching_disabled: autonomous side-branch fan-out is disabled in Polyglot Settings.',
+      );
+    }
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) {
       return LocalApiResponse.error(
@@ -1492,16 +1527,39 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
         'Session "$sessionId" not found.',
       );
     }
+    final configuredIds = agentRegistry.adapters
+        .map((a) => a.profile.id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet();
     final specs = <BranchTargetSpec>[];
     for (final raw in targets) {
       final aid = (raw['agentProfileId'] ?? raw['agentId']) as String?;
       if (aid == null || aid.trim().isEmpty) continue;
+      final cleanId = aid.trim();
+      if (configuredIds.isNotEmpty && !configuredIds.contains(cleanId)) {
+        return LocalApiResponse.error(
+          HttpStatus.badRequest,
+          'Unknown or unconfigured agentProfileId "$cleanId". Available agents: ${configuredIds.join(', ')}.',
+        );
+      }
+      Map<String, String>? configOverrides;
+      if (raw['configOverrides'] is Map) {
+        final rawCfg = raw['configOverrides']! as Map;
+        final parsed = <String, String>{};
+        for (final entry in rawCfg.entries) {
+          final k = entry.key?.toString().trim() ?? '';
+          final v = entry.value?.toString().trim() ?? '';
+          if (k.isNotEmpty && v.isNotEmpty) parsed[k] = v;
+        }
+        if (parsed.isNotEmpty) configOverrides = parsed;
+      }
       specs.add(
         BranchTargetSpec(
-          agentProfileId: aid.trim(),
+          agentProfileId: cleanId,
           title: raw['title'] as String?,
           worktreePath: raw['worktreePath'] as String?,
           bypassPermissions: raw['bypassPermissions'] == true,
+          configOverrides: configOverrides,
         ),
       );
     }
@@ -1511,26 +1569,132 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
         'targets must contain at least one valid agentProfileId.',
       );
     }
+    if (specs.length > 4) {
+      return LocalApiResponse.error(
+        HttpStatus.badRequest,
+        'max_fanout_targets_exceeded: at most 4 targets are permitted per polyglot_branch_fanout call.',
+      );
+    }
+    final parsedPolicy = BranchReturnPolicy.tryFromWire(returnPolicy);
+    final effectivePolicy = parsedPolicy ??
+        (autoLand != null
+            ? (autoLand
+                  ? BranchReturnPolicy.direct
+                  : BranchReturnPolicy.manual)
+            : settings.defaultBranchReturnPolicy);
+    final effectiveAutoLand =
+        autoLand ?? (effectivePolicy == BranchReturnPolicy.direct);
+
     try {
       final branches = await controller.broadcastPrompt(
         prompt: prompt,
         targets: specs,
         anchorEntryId: anchorEntryId,
-        autoLand: autoLand,
+        autoLand: effectiveAutoLand,
+        returnPolicy: effectivePolicy,
         fanoutDepth: fanoutDepth,
       );
+      var timedOut = false;
+      if (waitForCompletion && branches.isNotEmpty) {
+        final targetIds = branches.map((b) => b.branchId).toSet();
+        final effectiveTimeoutSec = (timeoutSec ?? 120).clamp(5, 300);
+        timedOut = await _waitForBranchesSettled(
+          controller,
+          targetIds,
+          Duration(seconds: effectiveTimeoutSec),
+        );
+      }
+      final latestMap = <String, SideBranch>{
+        for (final b in controller.state.sideBranches) b.branchId: b,
+      };
+      final projectedBranches = branches
+          .map((b) {
+            final latest = latestMap[b.branchId] ?? b;
+            final map = latest.toJson();
+            if (waitForCompletion) {
+              final replies = controller.state.entries
+                  .whereType<AssistantMessageEntry>()
+                  .where((e) => !e.detached && e.branchId == latest.branchId)
+                  .toList(growable: false);
+              if (replies.isNotEmpty) {
+                final text = replies.last.text.trim();
+                map['latestReplyPreview'] = text.length > 500
+                    ? '${text.substring(0, 500)}…'
+                    : text;
+              }
+            }
+            return map;
+          })
+          .toList(growable: false);
       return LocalApiResponse.ok(<String, Object?>{
         'ok': true,
         'sessionId': sessionId,
         'mainlineEpoch': controller.state.mainlineEpoch,
-        'branches': branches
-            .map((SideBranch b) => b.toJson())
-            .toList(growable: false),
+        'returnPolicy': effectivePolicy.wireValue,
+        if (waitForCompletion) 'waitedForCompletion': true,
+        if (timedOut) 'timedOut': true,
+        'branches': projectedBranches,
       });
     } on StateError catch (err) {
       return LocalApiResponse.error(HttpStatus.conflict, err.message);
     } catch (err) {
       return LocalApiResponse.error(HttpStatus.internalServerError, '$err');
+    }
+  }
+
+  Future<bool> _waitForBranchesSettled(
+    SessionController controller,
+    Set<String> branchIds,
+    Duration timeout,
+  ) async {
+    bool allSettled() {
+      final st = controller.state;
+      for (final bid in branchIds) {
+        final branch = st.sideBranches
+            .where((b) => b.branchId == bid)
+            .firstOrNull;
+        if (branch == null) continue;
+        if (branch.status != SideBranchStatus.active) continue;
+        if (branch.turnStatus == BranchTurnStatus.running) return false;
+        final branchEntries = st.entries
+            .where((e) => !e.detached && e.branchId == bid)
+            .toList(growable: false);
+        final anyStreaming = branchEntries.any(
+          (e) =>
+              (e is AssistantMessageEntry && e.isStreaming) ||
+              (e is ThoughtEntry && !e.isCompleted) ||
+              (e is ToolCallEntry &&
+                  (e.status == ToolCallStatus.pending ||
+                      e.status == ToolCallStatus.inProgress)),
+        );
+        if (anyStreaming) return false;
+        if (branch.turnStatus == null &&
+            !branchEntries.any((e) => e is AssistantMessageEntry)) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    if (allSettled()) return false;
+    final completer = Completer<bool>();
+    late final VoidCallback listener;
+    listener = () {
+      if (!completer.isCompleted && allSettled()) {
+        completer.complete(false);
+      }
+    };
+    controller.addListener(listener);
+    final timer = Timer(timeout, () {
+      if (!completer.isCompleted) {
+        completer.complete(true);
+      }
+    });
+    try {
+      return await completer.future;
+    } finally {
+      timer.cancel();
+      controller.removeListener(listener);
     }
   }
 
@@ -1541,6 +1705,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     String? summary,
     bool disposeUpstream = true,
     bool switchAdopted = false,
+    String? landedBy,
   }) async {
     final controller = getSessionManager().sessionById(sessionId);
     if (controller == null) {
@@ -1554,6 +1719,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       summaryText: summary,
       disposeUpstream: disposeUpstream,
       switchAdopted: switchAdopted,
+      landedBy: BranchLandedBy.tryFromWire(landedBy) ?? BranchLandedBy.agent,
     );
     if (outcome == null) {
       return LocalApiResponse.error(
@@ -1568,7 +1734,9 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       'summaryEntryId': outcome.summaryEntryId,
       'directInserted': outcome.directInserted,
       'disposedUpstream': outcome.disposedUpstream,
+      if (outcome.disposalDeferred) 'disposalDeferred': true,
       'replacedExisting': outcome.replacedExisting,
+      if (outcome.mainlineEpoch != null) 'mainlineEpoch': outcome.mainlineEpoch,
     });
   }
 
@@ -1601,9 +1769,19 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       if (e is UserPromptEntry) 'text': e.text,
       if (e is AssistantMessageEntry) ...<String, Object?>{
         'text': e.text,
+        'isStreaming': e.isStreaming,
         if (e.agentId != null) 'agentId': e.agentId,
         if (e.summaryOfBranchId != null)
           'summaryOfBranchId': e.summaryOfBranchId,
+        if (e.landedBy != null) 'landedBy': e.landedBy!.wireValue,
+      },
+      if (e is ToolCallEntry) ...<String, Object?>{
+        'toolCallId': e.toolCallId,
+        'title': e.title,
+        if (e.kind != null) 'kind': e.kind,
+        'status': e.status.name,
+        if (e.diffs.isNotEmpty)
+          'diffFiles': e.diffs.map((d) => d.path).toList(growable: false),
       },
     };
     return LocalApiResponse.ok(<String, Object?>{

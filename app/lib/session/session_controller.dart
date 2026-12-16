@@ -99,6 +99,19 @@ final class RemoteSessionDelegate {
     this.onReconnect,
     this.getLocalNodeId,
     this.getLocalDeviceName,
+    this.onResetMainline,
+    this.onUndoMainlineReset,
+    this.onDisposeBranch,
+    this.onBroadcastPrompt,
+    this.onForkBranch,
+    this.onLandBranch,
+    this.onLandBranches,
+    this.onPruneBranch,
+    this.onPeekBranch,
+    this.onSendBranchPrompt,
+    this.onCancelBranch,
+    this.onUpdateBranch,
+    this.onRestoreBranch,
   });
 
   final String nodeId;
@@ -143,6 +156,89 @@ final class RemoteSessionDelegate {
   final VoidCallback? onReconnect;
   final String? Function()? getLocalNodeId;
   final String? Function()? getLocalDeviceName;
+  final Future<MainlineResetOutcome?> Function(
+    String anchorEntryId, {
+    String? reason,
+  })?
+  onResetMainline;
+  final Future<bool> Function()? onUndoMainlineReset;
+  final Future<void> Function({
+    required String branchId,
+    String? agentProfileId,
+    required BranchDisposalReason reason,
+  })?
+  onDisposeBranch;
+  final Future<List<SideBranch>> Function({
+    required String prompt,
+    required List<BranchTargetSpec> targets,
+    String? anchorEntryId,
+    bool autoLand,
+    BranchReturnPolicy? returnPolicy,
+    int? maxRounds,
+    int fanoutDepth,
+    int? directInsertMaxChars,
+    List<ComposerAttachment> attachments,
+  })?
+  onBroadcastPrompt;
+  final Future<SideBranch?> Function({
+    required String anchorEntryId,
+    required String agentProfileId,
+    String? prompt,
+    String? title,
+    String? worktreePath,
+    bool bypassPermissions,
+    bool autoLand,
+    BranchReturnPolicy? returnPolicy,
+    Map<String, String>? configOverrides,
+    int fanoutDepth,
+  })?
+  onForkBranch;
+  final Future<BranchLandOutcome?> Function({
+    required String branchId,
+    String? summaryText,
+    int? directInsertMaxChars,
+    bool disposeUpstream,
+    bool switchAdopted,
+    String? replaceSummaryEntryId,
+    BranchLandedBy? landedBy,
+  })?
+  onLandBranch;
+  final Future<BranchLandBatchOutcome?> Function({
+    required List<String> branchIds,
+    bool switchAdopted,
+    Map<String, String>? summaryTexts,
+    int? directInsertMaxChars,
+    bool disposeUpstream,
+    BranchLandedBy? landedBy,
+  })?
+  onLandBranches;
+  final Future<bool> Function({
+    required String branchId,
+    BranchDisposalReason reason,
+  })?
+  onPruneBranch;
+  final Future<BranchPeekResult> Function({
+    String? branchId,
+    String? sinceEntryId,
+    bool includeSiblingSummaries,
+    String? readBranchId,
+  })?
+  onPeekBranch;
+  final Future<bool> Function({
+    required String branchId,
+    required String prompt,
+    bool bypassPermissions,
+  })?
+  onSendBranchPrompt;
+  final Future<bool> Function({required String branchId})? onCancelBranch;
+  final Future<bool> Function({
+    required String branchId,
+    String? title,
+    bool? pinned,
+    List<String>? tags,
+  })?
+  onUpdateBranch;
+  final Future<bool> Function({required String branchId})? onRestoreBranch;
 }
 
 /// Controls a single Polyglot conversation session over Polyglot Node/Hub
@@ -176,6 +272,9 @@ final class SessionController extends ChangeNotifier {
     this.shouldAttachComputerUseMcp,
     this.localApiServer,
     this.shouldAttachLocalApiMcp,
+    this.shouldEnableAutonomousBranching,
+    this.agentRegistry,
+    this.executableOverrideFor,
     this.shouldPersistQueue,
     this.defaultSkillsRegistry,
     this.shellAssistant,
@@ -242,6 +341,9 @@ final class SessionController extends ChangeNotifier {
     this.shouldAttachComputerUseMcp,
     this.localApiServer,
     this.shouldAttachLocalApiMcp,
+    this.shouldEnableAutonomousBranching,
+    this.agentRegistry,
+    this.executableOverrideFor,
     this.shouldPersistQueue,
     this.defaultSkillsRegistry,
     this.shellAssistant,
@@ -299,6 +401,9 @@ final class SessionController extends ChangeNotifier {
        shouldAttachComputerUseMcp = null,
        localApiServer = null,
        shouldAttachLocalApiMcp = null,
+       shouldEnableAutonomousBranching = null,
+       agentRegistry = null,
+       executableOverrideFor = null,
        shouldPersistQueue = null,
        defaultSkillsRegistry = null,
        shellAssistant = null,
@@ -333,6 +438,9 @@ final class SessionController extends ChangeNotifier {
   final bool Function()? shouldAttachComputerUseMcp;
   final PolyglotLocalApiServer? localApiServer;
   final bool Function()? shouldAttachLocalApiMcp;
+  final bool Function()? shouldEnableAutonomousBranching;
+  final AgentRegistry? agentRegistry;
+  final String? Function(String agentId)? executableOverrideFor;
   final bool Function()? shouldPersistQueue;
   final SkillsRegistry? defaultSkillsRegistry;
   final ShellAssistantService? shellAssistant;
@@ -350,9 +458,11 @@ final class SessionController extends ChangeNotifier {
   Timer? _persistDebounceTimer;
   int _fileStatusRefreshSeq = 0;
   _MainlineResetUndoRecord? _lastMainlineResetUndo;
+  bool _engineCanUndoMainlineReset = false;
 
-  /// Whether a local `resetMainline` operation can currently be undone.
-  bool get canUndoMainlineReset => _lastMainlineResetUndo != null;
+  /// Whether a `resetMainline` operation can currently be undone.
+  bool get canUndoMainlineReset =>
+      _lastMainlineResetUndo != null || _engineCanUndoMainlineReset;
 
   /// Completed `!cmd` local shell entries buffered to be injected automatically
   /// on the very next outgoing prompt (`!!cmd` entries never enter this list).
@@ -775,13 +885,142 @@ final class SessionController extends ChangeNotifier {
     );
   }
 
+  String _buildMainlineBranchSystemInstruction() {
+    final availableIds = <String>[];
+    final reg = agentRegistry;
+    if (reg != null) {
+      for (final adapter in reg.adapters) {
+        final id = adapter.profile.id.trim();
+        if (id.isNotEmpty && !availableIds.contains(id)) {
+          availableIds.add(id);
+        }
+      }
+    }
+    if (availableIds.isEmpty) {
+      availableIds.add(_profile.id);
+    }
+    final agentsList = availableIds.join(', ');
+    return '''<polyglot_branch_protocol>
+You can orchestrate isolated side branches on this session using the Polyglot MCP tools:
+- `polyglot_branch_fanout`: spawn 1–4 parallel read-only side branches (available agent IDs: $agentsList). Set `returnPolicy` to `"agent_decided"` to let each branch work independently and call `polyglot_branch_return` when ready, `"manual"` to keep branches open for user comparison, or `"direct"` for single-turn direct return. Nested fan-out depth is capped at `max_fanout_depth = 1`.
+- `polyglot_branch_peek`: inspect mainline updates since fork and sibling branch summary previews without polluting context.
+- `polyglot_branch_return`: land a branch conclusion onto canonical `main` (inside a side branch, `branchId` defaults to your own branch).
+</polyglot_branch_protocol>''';
+  }
+
+  /// Collects branch-safe MCP server configs and proxy env overrides for side
+  /// branches (`session.branch.broadcast`, `session.branch.fork`, `session.branch.send`).
+  ///
+  /// Side branches ALWAYS receive `polyglot_app` when local API MCP is enabled
+  /// (so `acpd-core` can rewrite its URL to `/branches/<branchId>` and filter
+  /// per target provider capabilities), NEVER receive `polyglot_plan`, and
+  /// omit browser/computer-use MCP servers whenever [readOnly] is `true`.
+  Future<
+    ({
+      List<Map<String, Object?>> mcpServers,
+      Map<String, String> envOverrides,
+    })
+  >
+  collectBranchRuntimeOverrides({bool readOnly = true}) async {
+    final servers = <Map<String, Object?>>[];
+    final appApiMcp = localApiServer;
+    if (appApiMcp != null && (shouldAttachLocalApiMcp?.call() ?? true)) {
+      try {
+        await appApiMcp.ensureStarted();
+        final cfg = appApiMcp.mcpServerConfigForSession(_state.id);
+        if (cfg != null) servers.add(cfg);
+      } catch (error) {
+        debugPrint('PolyglotLocalApiServer branch MCP setup skipped: $error');
+      }
+    }
+    if (!readOnly) {
+      final browserMcp = browserMcpServer;
+      final attachBrowser = shouldAttachBrowserMcp?.call() ?? false;
+      if (browserMcp != null && attachBrowser) {
+        try {
+          await browserMcp.ensureStarted();
+          final cfg = browserMcp.mcpServerConfig();
+          if (cfg != null) servers.add(cfg);
+        } catch (error) {
+          debugPrint('PolyglotBrowserMcpServer branch setup skipped: $error');
+        }
+      }
+      if (attachBrowser && extraBrowserMcpConfigs != null) {
+        try {
+          final extra = await extraBrowserMcpConfigs!();
+          if (extra.isNotEmpty) servers.addAll(extra);
+        } catch (error) {
+          debugPrint('Third-party Browser MCP branch setup skipped: $error');
+        }
+      }
+      final cuMcp = computerUseMcpServer;
+      if (cuMcp != null && (shouldAttachComputerUseMcp?.call() ?? false)) {
+        try {
+          await cuMcp.ensureStarted();
+          final cfg = cuMcp.mcpServerConfig();
+          if (cfg != null) servers.add(cfg);
+        } catch (error) {
+          debugPrint(
+            'PolyglotComputerUseMcpServer branch setup skipped: $error',
+          );
+        }
+      }
+    }
+    final envOverrides = <String, String>{};
+    final proxy = DesktopShellEnvironment.activeProxyOverrideUrl?.trim();
+    if (proxy != null && proxy.isNotEmpty) {
+      envOverrides['HTTP_PROXY'] = proxy;
+      envOverrides['HTTPS_PROXY'] = proxy;
+      envOverrides['ALL_PROXY'] = proxy;
+      envOverrides['http_proxy'] = proxy;
+      envOverrides['https_proxy'] = proxy;
+      envOverrides['all_proxy'] = proxy;
+    }
+    return (mcpServers: servers, envOverrides: envOverrides);
+  }
+
+  Future<void> _ensureTargetProfilesRegistered(
+    Iterable<String> agentProfileIds,
+  ) async {
+    final engine = _acpdEngine;
+    if (engine == null || !engine.isAvailable) return;
+    final seen = <String>{};
+    for (final rawId in agentProfileIds) {
+      final id = rawId.trim();
+      if (id.isEmpty || !seen.add(id)) continue;
+      final profile = id == _profile.id
+          ? _profile
+          : (agentRegistry?.adapterById(id)?.profile ??
+                switch (id) {
+                  'agy' => AgentPresets.agy(),
+                  'codex' => AgentPresets.codex(),
+                  'grok' => AgentPresets.grok(),
+                  _ => null,
+                });
+      if (profile == null) continue;
+      final execOverride = id == _profile.id
+          ? (_executableOverride ?? executableOverrideFor?.call(id))
+          : executableOverrideFor?.call(id);
+      try {
+        await engine.ensureProviderProfile(
+          profile,
+          executableOverride: execOverride,
+        );
+      } catch (error) {
+        debugPrint(
+          'SessionController._ensureTargetProfilesRegistered($id) failed: $error',
+        );
+      }
+    }
+  }
+
   Future<({List<Map<String, Object?>> servers, Object? systemPrompt})>
   _collectSessionMcpServers(AgentCapabilities caps) async {
     final canAttachHttpMcp = AgentAdapterFactory.forProfile(
       _profile,
     ).supportsHttpMcp(caps);
     final sessionMcpServers = <Map<String, Object?>>[];
-    Object? sessionSystemPrompt;
+    final systemPromptBlocks = <Map<String, Object?>>[];
     final mcp = planMcpServer;
     if (mcp != null && caps.mcpCapabilities.http) {
       try {
@@ -791,7 +1030,10 @@ final class SessionController extends ChangeNotifier {
         if (cfg != null) {
           sessionMcpServers.add(cfg);
           if (caps.sessionCapabilities.systemPrompt) {
-            sessionSystemPrompt = PolyglotPlanMcpServer.systemPromptAppend;
+            systemPromptBlocks.add(<String, Object?>{
+              'type': 'text',
+              'text': PolyglotPlanMcpServer.planProtocolInstruction,
+            });
           }
         }
       } catch (error) {
@@ -838,11 +1080,23 @@ final class SessionController extends ChangeNotifier {
       try {
         await appApiMcp.ensureStarted();
         final cfg = appApiMcp.mcpServerConfigForSession(_state.id);
-        if (cfg != null) sessionMcpServers.add(cfg);
+        if (cfg != null) {
+          sessionMcpServers.add(cfg);
+          if (caps.sessionCapabilities.systemPrompt &&
+              (shouldEnableAutonomousBranching?.call() ?? true)) {
+            systemPromptBlocks.add(<String, Object?>{
+              'type': 'text',
+              'text': _buildMainlineBranchSystemInstruction(),
+            });
+          }
+        }
       } catch (error) {
         debugPrint('PolyglotLocalApiServer MCP setup skipped: $error');
       }
     }
+    final Object? sessionSystemPrompt = systemPromptBlocks.isEmpty
+        ? null
+        : <String, Object?>{'mode': 'append', 'content': systemPromptBlocks};
     return (servers: sessionMcpServers, systemPrompt: sessionSystemPrompt);
   }
 
@@ -2266,8 +2520,52 @@ final class SessionController extends ChangeNotifier {
     String anchorEntryId, {
     String? reason,
   }) async {
-    if (_disposed || _remoteDelegate != null) return null;
+    if (_disposed) return null;
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      final outcome = await remote.onResetMainline?.call(
+        anchorEntryId,
+        reason: reason,
+      );
+      if (outcome != null) {
+        _engineCanUndoMainlineReset = true;
+        notifyListeners();
+      }
+      return outcome;
+    }
     ensureEntriesLoaded();
+
+    if (isRustEngineBacked) {
+      await ensureRustEngineHydrated();
+      if (_disposed) return null;
+      final res = await _acpdEngine!.resetMainline(
+        sessionId: _state.id,
+        anchorEntryId: anchorEntryId,
+        reason: reason,
+      );
+      if (res.isEmpty) return null;
+      _engineCanUndoMainlineReset = true;
+      notifyListeners();
+      return MainlineResetOutcome(
+        anchorEntryId: (res['anchorEntryId'] as String?) ?? anchorEntryId,
+        previousEpoch:
+            (res['previousEpoch'] as num?)?.toInt() ??
+            (_state.mainlineEpoch > 0 ? _state.mainlineEpoch - 1 : 0),
+        mainlineEpoch:
+            (res['mainlineEpoch'] as num?)?.toInt() ?? _state.mainlineEpoch,
+        detachedEntryIds: res['detachedEntryIds'] is List
+            ? List<String>.unmodifiable(
+                (res['detachedEntryIds']! as List).whereType<String>(),
+              )
+            : const <String>[],
+        detachedBranchIds: res['detachedBranchIds'] is List
+            ? List<String>.unmodifiable(
+                (res['detachedBranchIds']! as List).whereType<String>(),
+              )
+            : const <String>[],
+      );
+    }
+
     final anchorIdx = _state.entries.indexWhere(
       (e) => e.id == anchorEntryId && e.branchId == null && !e.detached,
     );
@@ -2364,18 +2662,6 @@ final class SessionController extends ChangeNotifier {
       ),
     );
 
-    if (isRustEngineBacked && _rustSessionRegistered) {
-      try {
-        await _acpdEngine!.resetMainline(
-          sessionId: _state.id,
-          anchorEntryId: anchorEntryId,
-          reason: reason,
-        );
-      } catch (error) {
-        debugPrint('SessionController(Rust).resetMainline failed: $error');
-      }
-    }
-
     return MainlineResetOutcome(
       anchorEntryId: anchorEntryId,
       previousEpoch: previousEpoch,
@@ -2387,7 +2673,27 @@ final class SessionController extends ChangeNotifier {
 
   /// Reverts the most recent [resetMainline] tombstone cascade (ADR 0007).
   Future<bool> undoLastMainlineReset() async {
-    if (_disposed || _remoteDelegate != null) return false;
+    if (_disposed) return false;
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      final ok = await remote.onUndoMainlineReset?.call() ?? false;
+      if (ok) {
+        _engineCanUndoMainlineReset = false;
+        notifyListeners();
+      }
+      return ok;
+    }
+
+    if (isRustEngineBacked) {
+      await ensureRustEngineHydrated();
+      if (_disposed) return false;
+      await _acpdEngine!.undoMainlineReset(sessionId: _state.id);
+      _engineCanUndoMainlineReset = false;
+      _lastMainlineResetUndo = null;
+      notifyListeners();
+      return true;
+    }
+
     final undo = _lastMainlineResetUndo;
     if (undo == null || _state.mainlineEpoch != undo.resetEpoch) return false;
 
@@ -2426,16 +2732,6 @@ final class SessionController extends ChangeNotifier {
       ),
     );
 
-    if (isRustEngineBacked && _rustSessionRegistered) {
-      try {
-        await _acpdEngine!.undoMainlineReset(sessionId: _state.id);
-      } catch (error) {
-        debugPrint(
-          'SessionController(Rust).undoLastMainlineReset failed: $error',
-        );
-      }
-    }
-
     return true;
   }
 
@@ -2447,9 +2743,20 @@ final class SessionController extends ChangeNotifier {
     String? agentProfileId,
     required BranchDisposalReason reason,
   }) async {
-    if (_disposed || _remoteDelegate != null) return;
-    if (isRustEngineBacked && _rustSessionRegistered) {
+    if (_disposed) return;
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      await remote.onDisposeBranch?.call(
+        branchId: branchId,
+        agentProfileId: agentProfileId,
+        reason: reason,
+      );
+      return;
+    }
+    if (isRustEngineBacked) {
       try {
+        await ensureRustEngineHydrated();
+        if (_disposed) return;
         await _acpdEngine!.disposeBranch(
           sessionId: _state.id,
           branchId: branchId,
@@ -2489,17 +2796,20 @@ final class SessionController extends ChangeNotifier {
   /// Fans out a single prompt across one or more target models in parallel as
   /// isolated attached side branches (`session.branch.broadcast`, ADR 0007 M2).
   ///
-  /// Enforces `max_fanout_depth = 1` and requires `bypassPermissions == true`
-  /// when any target binds a `worktreePath`.
+  /// Enforces `max_fanout_depth = 1`, `1 <= targets.length <= 4`, and requires
+  /// `bypassPermissions == true` when any target binds a `worktreePath`.
   Future<List<SideBranch>> broadcastPrompt({
     required String prompt,
     required List<BranchTargetSpec> targets,
     String? anchorEntryId,
     bool autoLand = false,
+    BranchReturnPolicy? returnPolicy,
+    int? maxRounds,
     int fanoutDepth = 0,
     int? directInsertMaxChars,
+    List<ComposerAttachment> attachments = const <ComposerAttachment>[],
   }) async {
-    if (_disposed || _remoteDelegate != null) return const <SideBranch>[];
+    if (_disposed) return const <SideBranch>[];
     if (fanoutDepth >= 1) {
       throw StateError(
         'max_fanout_depth_exceeded: nested fan-out beyond depth 1 is disallowed.',
@@ -2507,6 +2817,11 @@ final class SessionController extends ChangeNotifier {
     }
     if (targets.isEmpty) {
       throw ArgumentError('broadcastPrompt requires at least one target.');
+    }
+    if (targets.length > 4) {
+      throw StateError(
+        'max_fanout_targets_exceeded: at most 4 targets may be broadcast per turn.',
+      );
     }
     for (final target in targets) {
       if (target.worktreePath != null &&
@@ -2518,23 +2833,78 @@ final class SessionController extends ChangeNotifier {
       }
     }
 
+    final effectivePolicy =
+        returnPolicy ??
+        (autoLand ? BranchReturnPolicy.direct : BranchReturnPolicy.manual);
+    final effectiveAutoLand =
+        autoLand || effectivePolicy == BranchReturnPolicy.direct;
+
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      return await remote.onBroadcastPrompt?.call(
+            prompt: prompt,
+            targets: targets,
+            anchorEntryId: anchorEntryId,
+            autoLand: effectiveAutoLand,
+            returnPolicy: effectivePolicy,
+            maxRounds: maxRounds,
+            fanoutDepth: fanoutDepth,
+            directInsertMaxChars: directInsertMaxChars,
+            attachments: attachments,
+          ) ??
+          const <SideBranch>[];
+    }
+
     ensureEntriesLoaded();
+    final attSummaries = attachments
+        .map(PromptAttachmentSummary.fromAttachment)
+        .toList(growable: false);
+
     if (isRustEngineBacked) {
       await ensureRustEngineHydrated();
-      final runtime = await _collectRustRuntimeOverrides();
       if (_disposed) return const <SideBranch>[];
-      // Ensure every requested target provider manifest is registered in acpd.
-      final reg = _acpdEngine!;
-      final res = await reg.broadcastBranches(
+      await _ensureTargetProfilesRegistered(
+        targets.map((t) => t.agentProfileId),
+      );
+      final allReadOnly = targets.every(
+        (t) =>
+            !(t.worktreePath != null &&
+                t.worktreePath!.trim().isNotEmpty &&
+                t.bypassPermissions),
+      );
+      final runtime = await collectBranchRuntimeOverrides(
+        readOnly: allReadOnly,
+      );
+      if (_disposed) return const <SideBranch>[];
+      List<Map<String, Object?>>? encodedBlocks;
+      if (attachments.isNotEmpty) {
+        final adapter = AgentAdapterFactory.forProfile(_profile);
+        final built = await adapter.buildPromptBlocks(
+          text: prompt.trim(),
+          attachments: attachments,
+          capabilities: const PromptCapabilities(
+            image: true,
+            audio: true,
+            embeddedContext: true,
+          ),
+        );
+        encodedBlocks = built.map((b) => b.toJson()).toList(growable: false);
+      }
+      final res = await _acpdEngine!.broadcastBranches(
         sessionId: _state.id,
         prompt: prompt,
         targets: targets,
         anchorEntryId: anchorEntryId,
-        autoLand: autoLand,
+        autoLand: effectiveAutoLand,
+        returnPolicy: effectivePolicy,
+        maxRounds: maxRounds,
         fanoutDepth: fanoutDepth,
         directInsertMaxChars: directInsertMaxChars,
+        blocks: encodedBlocks,
+        attachments: attSummaries.isNotEmpty
+            ? attSummaries.map((a) => a.toJson()).toList(growable: false)
+            : null,
         mcpServers: runtime.mcpServers,
-        systemPrompt: runtime.systemPrompt,
         envOverrides: runtime.envOverrides,
       );
       final rawBranches = res['branches'];
@@ -2564,6 +2934,7 @@ final class SessionController extends ChangeNotifier {
         id: _nextEntryId(),
         timestamp: now,
         text: prompt,
+        attachments: attSummaries,
       );
       nextEntries.add(promptEntry);
       resolvedAnchor = promptEntry.id;
@@ -2583,6 +2954,7 @@ final class SessionController extends ChangeNotifier {
           mainlineEpoch: _state.mainlineEpoch,
           title: target.title,
           worktreePath: target.worktreePath,
+          returnPolicy: effectivePolicy,
           createdAt: now,
           updatedAt: now,
         ),
@@ -2610,30 +2982,153 @@ final class SessionController extends ChangeNotifier {
     String? title,
     String? worktreePath,
     bool bypassPermissions = false,
+    bool autoLand = false,
+    BranchReturnPolicy? returnPolicy,
+    Map<String, String>? configOverrides,
     int fanoutDepth = 0,
   }) async {
-    final branches = await broadcastPrompt(
-      prompt: prompt ?? '',
-      anchorEntryId: anchorEntryId,
-      targets: <BranchTargetSpec>[
-        BranchTargetSpec(
-          agentProfileId: agentProfileId,
-          title: title,
-          worktreePath: worktreePath,
-          bypassPermissions: bypassPermissions,
-        ),
-      ],
-      fanoutDepth: fanoutDepth,
+    if (_disposed) return null;
+    if (fanoutDepth >= 1) {
+      throw StateError(
+        'max_fanout_depth_exceeded: nested fan-out beyond depth 1 is disallowed.',
+      );
+    }
+    if (worktreePath != null &&
+        worktreePath.trim().isNotEmpty &&
+        !bypassPermissions) {
+      throw StateError(
+        'bypass_permissions_required: worktree-bound side branch for "$agentProfileId" requires bypassPermissions=true.',
+      );
+    }
+    final trimmedPrompt = prompt?.trim();
+    final effectivePrompt =
+        (trimmedPrompt != null && trimmedPrompt.isNotEmpty)
+        ? trimmedPrompt
+        : null;
+    final effectivePolicy =
+        returnPolicy ??
+        (autoLand ? BranchReturnPolicy.direct : BranchReturnPolicy.manual);
+    final effectiveAutoLand =
+        autoLand || effectivePolicy == BranchReturnPolicy.direct;
+
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      return remote.onForkBranch?.call(
+        anchorEntryId: anchorEntryId,
+        agentProfileId: agentProfileId,
+        prompt: effectivePrompt,
+        title: title,
+        worktreePath: worktreePath,
+        bypassPermissions: bypassPermissions,
+        autoLand: effectiveAutoLand,
+        returnPolicy: effectivePolicy,
+        configOverrides: configOverrides,
+        fanoutDepth: fanoutDepth,
+      );
+    }
+
+    ensureEntriesLoaded();
+    if (isRustEngineBacked) {
+      await ensureRustEngineHydrated();
+      if (_disposed) return null;
+      await _ensureTargetProfilesRegistered(<String>[agentProfileId]);
+      final isReadOnly =
+          !(worktreePath != null &&
+              worktreePath.trim().isNotEmpty &&
+              bypassPermissions);
+      final runtime = await collectBranchRuntimeOverrides(readOnly: isReadOnly);
+      if (_disposed) return null;
+      final res = await _acpdEngine!.forkBranch(
+        sessionId: _state.id,
+        anchorEntryId: anchorEntryId,
+        agentProfileId: agentProfileId,
+        prompt: effectivePrompt,
+        title: title,
+        worktreePath: worktreePath,
+        bypassPermissions: bypassPermissions,
+        autoLand: effectiveAutoLand,
+        returnPolicy: effectivePolicy,
+        configOverrides: configOverrides,
+        fanoutDepth: fanoutDepth,
+        mcpServers: runtime.mcpServers,
+        envOverrides: runtime.envOverrides,
+      );
+      final rawBranch = res['branch'];
+      if (rawBranch is Map<Object?, Object?>) {
+        return SideBranch.fromJson(rawBranch);
+      }
+      final rawBranches = res['branches'];
+      if (rawBranches is List && rawBranches.isNotEmpty) {
+        final first = rawBranches.first;
+        if (first is Map<Object?, Object?>) return SideBranch.fromJson(first);
+      }
+      return null;
+    }
+
+    // Local / offline fallback:
+    final anchorExists = _state.entries.any(
+      (e) => e.id == anchorEntryId && e.branchId == null && !e.detached,
     );
-    return branches.isNotEmpty ? branches.first : null;
+    if (!anchorExists) {
+      throw StateError('Anchor entry "$anchorEntryId" not found on mainline.');
+    }
+    final now = _clock();
+    final branchId = 'br_${agentProfileId}_${now.microsecondsSinceEpoch}_0';
+    final branch = SideBranch(
+      branchId: branchId,
+      anchorEntryId: anchorEntryId,
+      agentProfileId: agentProfileId,
+      status: SideBranchStatus.active,
+      mainlineEpoch: _state.mainlineEpoch,
+      title: title,
+      worktreePath: worktreePath,
+      returnPolicy: effectivePolicy,
+      createdAt: now,
+      updatedAt: now,
+    );
+    final nextEntries = List<TranscriptEntry>.of(_state.entries);
+    if (effectivePrompt != null) {
+      nextEntries.add(
+        UserPromptEntry(
+          id: _nextEntryId(),
+          timestamp: now,
+          text: effectivePrompt,
+          branchId: branchId,
+        ),
+      );
+    }
+    _updateState(
+      _state.copyWith(
+        entries: List<TranscriptEntry>.unmodifiable(nextEntries),
+        sideBranches: List<SideBranch>.unmodifiable([
+          ..._state.sideBranches,
+          branch,
+        ]),
+        updatedAt: now,
+      ),
+    );
+    return branch;
+  }
+
+  /// Resolves the direct-insert character threshold per ADR 0007 §3.2
+  /// (`POLYGLOT_BRANCH_INLINE_MAX_CHARS`, default 2000, compatibility fallback
+  /// `POLYGLOT_BRANCH_DIRECT_INSERT_MAX_CHARS`).
+  static int resolveDirectInsertMaxChars(int? override) {
+    final envPrimary = int.tryParse(
+      Platform.environment['POLYGLOT_BRANCH_INLINE_MAX_CHARS'] ?? '',
+    );
+    final envCompat = int.tryParse(
+      Platform.environment['POLYGLOT_BRANCH_DIRECT_INSERT_MAX_CHARS'] ?? '',
+    );
+    return (override ?? envPrimary ?? envCompat ?? 2000).clamp(1, 100000);
   }
 
   /// Lands an active side branch back onto canonical `main` (`session.branch.land`).
   ///
   /// Uses direct insertion when a single-turn branch reply is within
-  /// [directInsertMaxChars] (or `POLYGLOT_BRANCH_DIRECT_INSERT_MAX_CHARS`,
-  /// default 1500 chars); otherwise lands the concise return summary linked via
-  /// `summaryOfBranchId`.
+  /// [directInsertMaxChars] (or `POLYGLOT_BRANCH_INLINE_MAX_CHARS`, default
+  /// 2000 chars); otherwise lands the concise return summary linked via
+  /// `summaryOfBranchId`. Defaults to additive landing (`switchAdopted: false`).
   Future<BranchLandOutcome?> landBranch({
     required String branchId,
     String? summaryText,
@@ -2641,11 +3136,26 @@ final class SessionController extends ChangeNotifier {
     bool disposeUpstream = true,
     bool switchAdopted = false,
     String? replaceSummaryEntryId,
+    BranchLandedBy? landedBy,
   }) async {
-    if (_disposed || _remoteDelegate != null) return null;
+    if (_disposed) return null;
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      return remote.onLandBranch?.call(
+        branchId: branchId,
+        summaryText: summaryText,
+        directInsertMaxChars: directInsertMaxChars,
+        disposeUpstream: disposeUpstream,
+        switchAdopted: switchAdopted,
+        replaceSummaryEntryId: replaceSummaryEntryId,
+        landedBy: landedBy,
+      );
+    }
     ensureEntriesLoaded();
 
-    if (isRustEngineBacked && _rustSessionRegistered) {
+    if (isRustEngineBacked) {
+      await ensureRustEngineHydrated();
+      if (_disposed) return null;
       final res = await _acpdEngine!.landBranch(
         sessionId: _state.id,
         branchId: branchId,
@@ -2654,13 +3164,16 @@ final class SessionController extends ChangeNotifier {
         disposeUpstream: disposeUpstream,
         switchAdopted: switchAdopted,
         replaceSummaryEntryId: replaceSummaryEntryId,
+        landedBy: landedBy,
       );
       return BranchLandOutcome(
         branchId: (res['branchId'] as String?) ?? branchId,
         summaryEntryId: (res['summaryEntryId'] as String?) ?? '',
         directInserted: res['directInserted'] == true,
         disposedUpstream: res['disposedUpstream'] == true,
+        disposalDeferred: res['disposalDeferred'] == true,
         replacedExisting: res['replacedExisting'] == true,
+        mainlineEpoch: (res['mainlineEpoch'] as num?)?.toInt(),
       );
     }
 
@@ -2674,13 +3187,7 @@ final class SessionController extends ChangeNotifier {
         .whereType<AssistantMessageEntry>()
         .where((e) => e.branchId == branchId && !e.detached)
         .toList(growable: false);
-    final envThreshold = int.tryParse(
-      Platform.environment['POLYGLOT_BRANCH_DIRECT_INSERT_MAX_CHARS'] ?? '',
-    );
-    final threshold = (directInsertMaxChars ?? envThreshold ?? 1500).clamp(
-      1,
-      100000,
-    );
+    final threshold = resolveDirectInsertMaxChars(directInsertMaxChars);
 
     final trimmedExplicit = summaryText?.trim();
     late final String landedText;
@@ -2692,29 +3199,38 @@ final class SessionController extends ChangeNotifier {
       final latest = branchReplies.isNotEmpty
           ? branchReplies.last.text.trim()
           : '';
+      if (latest.isEmpty) {
+        return null;
+      }
       if (branchReplies.length <= 1 && latest.length <= threshold) {
         landedText = latest;
         directInserted = true;
       } else {
-        landedText = '${latest.substring(0, threshold)}…';
+        landedText = latest.length > threshold
+            ? '${latest.substring(0, threshold)}…'
+            : latest;
         directInserted = false;
       }
     }
 
-    String? siblingReplaceId;
+    final effectiveLandedBy = landedBy ?? BranchLandedBy.user;
+    final supersededSiblingSummaryIds = <String>[];
     if (switchAdopted) {
       for (final b in _state.sideBranches) {
         if (b.branchId != branchId &&
             b.anchorEntryId == branch.anchorEntryId &&
             b.status == SideBranchStatus.landed &&
-            b.summaryEntryId != null) {
-          siblingReplaceId = b.summaryEntryId;
-          break;
+            b.summaryEntryId != null &&
+            b.summaryEntryId!.isNotEmpty) {
+          supersededSiblingSummaryIds.add(b.summaryEntryId!);
         }
       }
     }
+    final firstSiblingReplaceId = supersededSiblingSummaryIds.isNotEmpty
+        ? supersededSiblingSummaryIds.first
+        : null;
     final targetReplaceId =
-        replaceSummaryEntryId ?? branch.summaryEntryId ?? siblingReplaceId;
+        replaceSummaryEntryId ?? branch.summaryEntryId ?? firstSiblingReplaceId;
     final existingIdx = targetReplaceId != null
         ? _state.entries.indexWhere(
             (e) => e.id == targetReplaceId && !e.detached,
@@ -2733,6 +3249,7 @@ final class SessionController extends ChangeNotifier {
         isStreaming: false,
         agentId: branch.agentProfileId,
         summaryOfBranchId: branchId,
+        landedBy: effectiveLandedBy,
       );
       updatedEntries[existingIdx] = summaryEntry;
       replacedExisting = true;
@@ -2744,9 +3261,30 @@ final class SessionController extends ChangeNotifier {
         isStreaming: false,
         agentId: branch.agentProfileId,
         summaryOfBranchId: branchId,
+        landedBy: effectiveLandedBy,
       );
       updatedEntries.add(summaryEntry);
       replacedExisting = false;
+    }
+
+    // Detach any remaining superseded sibling summary entries so multi-sibling
+    // `switchAdopted: true` never leaves orphaned ghost messages on `main`.
+    final extraDetachSummaryIds = <String>{
+      for (final sid in supersededSiblingSummaryIds)
+        if (sid != summaryEntry.id) sid,
+    };
+    final shouldBumpEpoch =
+        replacedExisting || extraDetachSummaryIds.isNotEmpty;
+    final nextEpoch = shouldBumpEpoch
+        ? _state.mainlineEpoch + 1
+        : _state.mainlineEpoch;
+    if (extraDetachSummaryIds.isNotEmpty) {
+      for (var i = 0; i < updatedEntries.length; i++) {
+        final e = updatedEntries[i];
+        if (extraDetachSummaryIds.contains(e.id) && !e.detached) {
+          updatedEntries[i] = e.withDetached(true, atEpoch: nextEpoch);
+        }
+      }
     }
 
     final updatedBranches = List<SideBranch>.of(_state.sideBranches);
@@ -2759,6 +3297,7 @@ final class SessionController extends ChangeNotifier {
           updatedBranches[i] = sibling.copyWith(
             status: SideBranchStatus.active,
             clearSummaryEntryId: true,
+            clearLandedBy: true,
             updatedAt: now,
           );
         }
@@ -2767,13 +3306,43 @@ final class SessionController extends ChangeNotifier {
     updatedBranches[idx] = branch.copyWith(
       status: SideBranchStatus.landed,
       summaryEntryId: summaryEntry.id,
+      landedBy: effectiveLandedBy,
+      hasUnlandedUpdates: false,
       updatedAt: now,
     );
+
+    final nextAffinities = shouldBumpEpoch
+        ? Map<String, ProviderSessionAffinity>.unmodifiable(<
+            String,
+            ProviderSessionAffinity
+          >{
+            for (final kv in _state.providerSessions.entries)
+              kv.key: kv.value.mainlineEpoch < nextEpoch
+                  ? kv.value.copyWith(invalidated: true)
+                  : kv.value,
+          })
+        : _state.providerSessions;
+    final nextHandles = shouldBumpEpoch
+        ? List<BranchHandle>.unmodifiable(
+            _state.branchHandles.map(
+              (h) =>
+                  h.branchId == 'main' &&
+                      h.mainlineEpoch < nextEpoch &&
+                      h.status == BranchHandleStatus.active
+                  ? h.copyWith(status: BranchHandleStatus.invalidated)
+                  : h,
+            ),
+          )
+        : _state.branchHandles;
 
     _updateState(
       _state.copyWith(
         entries: List<TranscriptEntry>.unmodifiable(updatedEntries),
+        mainlineEpoch: nextEpoch,
         sideBranches: List<SideBranch>.unmodifiable(updatedBranches),
+        providerSessions: nextAffinities,
+        branchHandles: nextHandles,
+        clearAcpSessionId: shouldBumpEpoch,
         updatedAt: now,
       ),
     );
@@ -2792,7 +3361,177 @@ final class SessionController extends ChangeNotifier {
       directInserted: directInserted,
       disposedUpstream: disposeUpstream,
       replacedExisting: replacedExisting,
+      mainlineEpoch: nextEpoch,
     );
+  }
+
+  /// Atomically lands multiple side branches onto `main` in exact caller order
+  /// via `session.branch.land_batch`, with graceful sequential fallback.
+  Future<BranchLandBatchOutcome?> landBranches({
+    required List<String> branchIds,
+    bool switchAdopted = false,
+    Map<String, String>? summaryTexts,
+    int? directInsertMaxChars,
+    bool disposeUpstream = true,
+    BranchLandedBy? landedBy,
+  }) async {
+    if (_disposed) return null;
+    final orderedIds = <String>[];
+    final seen = <String>{};
+    for (final raw in branchIds) {
+      final clean = raw.trim();
+      if (clean.isNotEmpty && seen.add(clean)) {
+        orderedIds.add(clean);
+      }
+    }
+    if (orderedIds.isEmpty) return null;
+
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      if (remote.onLandBranches != null) {
+        return remote.onLandBranches!(
+          branchIds: orderedIds,
+          switchAdopted: switchAdopted,
+          summaryTexts: summaryTexts,
+          directInsertMaxChars: directInsertMaxChars,
+          disposeUpstream: disposeUpstream,
+          landedBy: landedBy,
+        );
+      }
+      final items = <BranchLandOutcome>[];
+      for (var i = 0; i < orderedIds.length; i++) {
+        final bid = orderedIds[i];
+        final outcome = await landBranch(
+          branchId: bid,
+          summaryText: summaryTexts?[bid],
+          directInsertMaxChars: directInsertMaxChars,
+          disposeUpstream: disposeUpstream,
+          switchAdopted: switchAdopted && i == 0,
+          landedBy: landedBy,
+        );
+        if (outcome != null) items.add(outcome);
+      }
+      return BranchLandBatchOutcome(
+        mainlineEpoch: _state.mainlineEpoch,
+        items: List<BranchLandOutcome>.unmodifiable(items),
+      );
+    }
+
+    ensureEntriesLoaded();
+    if (isRustEngineBacked) {
+      await ensureRustEngineHydrated();
+      if (_disposed) return null;
+      try {
+        final res = await _acpdEngine!.landBranchesBatch(
+          sessionId: _state.id,
+          branchIds: orderedIds,
+          switchAdopted: switchAdopted,
+          summaryTexts: summaryTexts,
+          directInsertMaxChars: directInsertMaxChars,
+          disposeUpstream: disposeUpstream,
+          landedBy: landedBy,
+        );
+        final rawItems = res['items'];
+        final items = rawItems is List
+            ? rawItems
+                  .whereType<Map<Object?, Object?>>()
+                  .map(
+                    (m) => BranchLandOutcome(
+                      branchId: (m['branchId'] as String?) ?? '',
+                      summaryEntryId: (m['summaryEntryId'] as String?) ?? '',
+                      directInserted: m['directInserted'] == true,
+                      disposedUpstream: m['disposedUpstream'] == true,
+                      disposalDeferred: m['disposalDeferred'] == true,
+                      replacedExisting: m['replacedExisting'] == true,
+                      mainlineEpoch: (res['mainlineEpoch'] as num?)?.toInt(),
+                    ),
+                  )
+                  .toList(growable: false)
+            : const <BranchLandOutcome>[];
+        return BranchLandBatchOutcome(
+          mainlineEpoch:
+              (res['mainlineEpoch'] as num?)?.toInt() ?? _state.mainlineEpoch,
+          items: List<BranchLandOutcome>.unmodifiable(items),
+        );
+      } catch (err) {
+        final msg = err.toString().toLowerCase();
+        if (!msg.contains('unknown') &&
+            !msg.contains('unsupported') &&
+            !msg.contains('not found')) {
+          rethrow;
+        }
+        // Older `acpd` binary without `session.branch.land_batch`: fall back cleanly.
+      }
+    }
+
+    final items = <BranchLandOutcome>[];
+    for (var i = 0; i < orderedIds.length; i++) {
+      final bid = orderedIds[i];
+      final outcome = await landBranch(
+        branchId: bid,
+        summaryText: summaryTexts?[bid],
+        directInsertMaxChars: directInsertMaxChars,
+        disposeUpstream: disposeUpstream,
+        switchAdopted: switchAdopted && i == 0,
+        landedBy: landedBy,
+      );
+      if (outcome != null) items.add(outcome);
+    }
+    return BranchLandBatchOutcome(
+      mainlineEpoch: _state.mainlineEpoch,
+      items: List<BranchLandOutcome>.unmodifiable(items),
+    );
+  }
+
+  /// Cancels an in-flight turn on a single side branch without interrupting `main`
+  /// (`session.branch.cancel`).
+  Future<bool> cancelBranch({required String branchId}) async {
+    if (_disposed) return false;
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      return await remote.onCancelBranch?.call(branchId: branchId) ?? false;
+    }
+    ensureEntriesLoaded();
+    if (isRustEngineBacked) {
+      await ensureRustEngineHydrated();
+      if (_disposed) return false;
+      await _acpdEngine!.cancelBranch(sessionId: _state.id, branchId: branchId);
+      return true;
+    }
+
+    final idx = _state.sideBranches.indexWhere((b) => b.branchId == branchId);
+    if (idx < 0) return false;
+    final now = _clock();
+    final updatedEntries = _state.entries
+        .map((entry) {
+          if (entry.branchId != branchId) return entry;
+          if (entry is AssistantMessageEntry && entry.isStreaming) {
+            return entry.copyWith(isStreaming: false);
+          }
+          if (entry is ThoughtEntry && !entry.isCompleted) {
+            return entry.copyWith(completedAt: now);
+          }
+          if (entry is ToolCallEntry &&
+              (entry.status == ToolCallStatus.pending ||
+                  entry.status == ToolCallStatus.inProgress)) {
+            return entry.copyWith(status: ToolCallStatus.failed);
+          }
+          return entry;
+        })
+        .toList(growable: false);
+    final updatedBranches = List<SideBranch>.of(_state.sideBranches);
+    updatedBranches[idx] = updatedBranches[idx].copyWith(
+      turnStatus: BranchTurnStatus.idle,
+      updatedAt: now,
+    );
+    _updateState(
+      _state.copyWith(
+        entries: List<TranscriptEntry>.unmodifiable(updatedEntries),
+        sideBranches: List<SideBranch>.unmodifiable(updatedBranches),
+        updatedAt: now,
+      ),
+    );
+    return true;
   }
 
   /// Soft-prunes a side branch (`status = detached` + entry tombstones) and
@@ -2801,10 +3540,20 @@ final class SessionController extends ChangeNotifier {
     required String branchId,
     BranchDisposalReason reason = BranchDisposalReason.pruned,
   }) async {
-    if (_disposed || _remoteDelegate != null) return false;
+    if (_disposed) return false;
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      return await remote.onPruneBranch?.call(
+            branchId: branchId,
+            reason: reason,
+          ) ??
+          false;
+    }
     ensureEntriesLoaded();
 
-    if (isRustEngineBacked && _rustSessionRegistered) {
+    if (isRustEngineBacked) {
+      await ensureRustEngineHydrated();
+      if (_disposed) return false;
       await _acpdEngine!.pruneBranch(
         sessionId: _state.id,
         branchId: branchId,
@@ -2857,8 +3606,25 @@ final class SessionController extends ChangeNotifier {
     bool includeSiblingSummaries = true,
     String? readBranchId,
   }) async {
+    final remote = _remoteDelegate;
+    if (remote != null && remote.onPeekBranch != null) {
+      return remote.onPeekBranch!(
+        branchId: branchId,
+        sinceEntryId: sinceEntryId,
+        includeSiblingSummaries: includeSiblingSummaries,
+        readBranchId: readBranchId,
+      );
+    }
     ensureEntriesLoaded();
-    if (isRustEngineBacked && _rustSessionRegistered) {
+    if (isRustEngineBacked) {
+      await ensureRustEngineHydrated();
+      if (_disposed) {
+        return BranchPeekResult(
+          mainlineEpoch: _state.mainlineEpoch,
+          mainlineDelta: const <TranscriptEntry>[],
+          siblingSummaries: const <SideBranchSummaryIndex>[],
+        );
+      }
       final res = await _acpdEngine!.peekBranch(
         sessionId: _state.id,
         branchId: branchId,
@@ -2926,6 +3692,9 @@ final class SessionController extends ChangeNotifier {
       for (final b in _state.sideBranches) {
         if (b.status == SideBranchStatus.detached) continue;
         if (branchId != null && b.branchId == branchId) continue;
+        final branchEntries = _state.entries
+            .where((e) => !e.detached && e.branchId == b.branchId)
+            .toList(growable: false);
         String? preview;
         if (b.summaryEntryId != null) {
           final summaryEntry = _state.entries
@@ -2933,9 +3702,29 @@ final class SessionController extends ChangeNotifier {
               .firstOrNull;
           if (summaryEntry is AssistantMessageEntry) {
             final t = summaryEntry.text.trim();
-            preview = t.length > 200 ? '${t.substring(0, 200)}…' : t;
+            if (t.isNotEmpty) {
+              preview = t.length > 240 ? '${t.substring(0, 240)}…' : t;
+            }
           }
         }
+        if (preview == null) {
+          for (var i = branchEntries.length - 1; i >= 0; i--) {
+            final e = branchEntries[i];
+            if (e is AssistantMessageEntry && e.text.trim().isNotEmpty) {
+              final t = e.text.trim();
+              preview = t.length > 240 ? '${t.substring(0, 240)}…' : t;
+              break;
+            }
+          }
+        }
+        final isStreaming = branchEntries.any(
+          (e) =>
+              (e is AssistantMessageEntry && e.isStreaming) ||
+              (e is ThoughtEntry && !e.isCompleted),
+        );
+        final effectiveTurnStatus =
+            b.turnStatus ??
+            (isStreaming ? BranchTurnStatus.running : BranchTurnStatus.idle);
         siblings.add(
           SideBranchSummaryIndex(
             branchId: b.branchId,
@@ -2944,6 +3733,8 @@ final class SessionController extends ChangeNotifier {
             anchorEntryId: b.anchorEntryId,
             summaryEntryId: b.summaryEntryId,
             summaryPreview: preview,
+            turnStatus: effectiveTurnStatus,
+            messageCount: branchEntries.length,
           ),
         );
       }
@@ -2971,14 +3762,36 @@ final class SessionController extends ChangeNotifier {
     required String prompt,
     bool bypassPermissions = false,
   }) async {
-    if (_disposed || _remoteDelegate != null) return false;
+    if (_disposed) return false;
     final trimmed = prompt.trim();
     if (trimmed.isEmpty) return false;
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      return await remote.onSendBranchPrompt?.call(
+            branchId: branchId,
+            prompt: trimmed,
+            bypassPermissions: bypassPermissions,
+          ) ??
+          false;
+    }
     ensureEntriesLoaded();
 
     if (isRustEngineBacked) {
       await ensureRustEngineHydrated();
-      final runtime = await _collectRustRuntimeOverrides();
+      if (_disposed) return false;
+      final existingBranch = _state.sideBranches
+          .where((b) => b.branchId == branchId)
+          .firstOrNull;
+      if (existingBranch != null) {
+        await _ensureTargetProfilesRegistered(<String>[
+          existingBranch.agentProfileId,
+        ]);
+      }
+      final isReadOnly =
+          !(existingBranch?.worktreePath != null &&
+              existingBranch!.worktreePath!.trim().isNotEmpty &&
+              bypassPermissions);
+      final runtime = await collectBranchRuntimeOverrides(readOnly: isReadOnly);
       if (_disposed) return false;
       await _acpdEngine!.sendBranchPrompt(
         sessionId: _state.id,
@@ -2986,7 +3799,6 @@ final class SessionController extends ChangeNotifier {
         prompt: trimmed,
         bypassPermissions: bypassPermissions,
         mcpServers: runtime.mcpServers,
-        systemPrompt: runtime.systemPrompt,
         envOverrides: runtime.envOverrides,
       );
       return true;
@@ -3008,6 +3820,7 @@ final class SessionController extends ChangeNotifier {
     if (updatedBranches[idx].status == SideBranchStatus.landed) {
       updatedBranches[idx] = updatedBranches[idx].copyWith(
         status: SideBranchStatus.active,
+        hasUnlandedUpdates: true,
         updatedAt: now,
       );
     }
@@ -3033,10 +3846,22 @@ final class SessionController extends ChangeNotifier {
     bool? pinned,
     List<String>? tags,
   }) async {
-    if (_disposed || _remoteDelegate != null) return false;
+    if (_disposed) return false;
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      return await remote.onUpdateBranch?.call(
+            branchId: branchId,
+            title: title,
+            pinned: pinned,
+            tags: tags,
+          ) ??
+          false;
+    }
     ensureEntriesLoaded();
 
-    if (isRustEngineBacked && _rustSessionRegistered) {
+    if (isRustEngineBacked) {
+      await ensureRustEngineHydrated();
+      if (_disposed) return false;
       await _acpdEngine!.updateBranch(
         sessionId: _state.id,
         branchId: branchId,
@@ -3079,10 +3904,16 @@ final class SessionController extends ChangeNotifier {
   /// Restores a previously pruned (`detached`) side branch and its entries
   /// (`session.branch.restore`, Undo prune, ADR 0007 M3).
   Future<bool> restoreBranch({required String branchId}) async {
-    if (_disposed || _remoteDelegate != null) return false;
+    if (_disposed) return false;
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      return await remote.onRestoreBranch?.call(branchId: branchId) ?? false;
+    }
     ensureEntriesLoaded();
 
-    if (isRustEngineBacked && _rustSessionRegistered) {
+    if (isRustEngineBacked) {
+      await ensureRustEngineHydrated();
+      if (_disposed) return false;
       await _acpdEngine!.restoreBranch(
         sessionId: _state.id,
         branchId: branchId,
@@ -3096,8 +3927,11 @@ final class SessionController extends ChangeNotifier {
     if (idx < 0) return false;
     final now = _clock();
     final updatedBranches = List<SideBranch>.of(_state.sideBranches);
+    final wasLanded =
+        updatedBranches[idx].summaryEntryId != null &&
+        updatedBranches[idx].summaryEntryId!.isNotEmpty;
     updatedBranches[idx] = updatedBranches[idx].copyWith(
-      status: SideBranchStatus.active,
+      status: wasLanded ? SideBranchStatus.landed : SideBranchStatus.active,
       clearDetachedAtEpoch: true,
       updatedAt: now,
     );
@@ -3783,6 +4617,8 @@ final class SessionManager extends ChangeNotifier {
     this.shouldAttachComputerUseMcp,
     this.localApiServer,
     this.shouldAttachLocalApiMcp,
+    this.shouldEnableAutonomousBranching,
+    this.executableOverrideFor,
     this.shouldPersistQueue,
     this.defaultSkillsRegistry,
     this.shellAssistant,
@@ -3805,6 +4641,8 @@ final class SessionManager extends ChangeNotifier {
   final bool Function()? shouldAttachComputerUseMcp;
   final PolyglotLocalApiServer? localApiServer;
   final bool Function()? shouldAttachLocalApiMcp;
+  final bool Function()? shouldEnableAutonomousBranching;
+  final String? Function(String agentId)? executableOverrideFor;
   final bool Function()? shouldPersistQueue;
   final SkillsRegistry? defaultSkillsRegistry;
   final ShellAssistantService? shellAssistant;
@@ -3905,6 +4743,20 @@ final class SessionManager extends ChangeNotifier {
         shouldAttachComputerUseMcp: shouldAttachComputerUseMcp,
         localApiServer: localApiServer,
         shouldAttachLocalApiMcp: shouldAttachLocalApiMcp,
+        shouldEnableAutonomousBranching:
+            shouldEnableAutonomousBranching ??
+            () =>
+                agentRegistry
+                    ?.settingsService
+                    .settings
+                    .agentAutonomousBranchingEnabled ??
+                true,
+        agentRegistry: agentRegistry,
+        executableOverrideFor:
+            executableOverrideFor ??
+            this.executableOverrideFor ??
+            (String agentId) => agentRegistry?.settingsService.settings
+                .executableOverrideFor(agentId),
         shouldPersistQueue: shouldPersistQueue,
         defaultSkillsRegistry: defaultSkillsRegistry,
         shellAssistant: shellAssistant,
@@ -3961,6 +4813,19 @@ final class SessionManager extends ChangeNotifier {
       shouldAttachComputerUseMcp: shouldAttachComputerUseMcp,
       localApiServer: localApiServer,
       shouldAttachLocalApiMcp: shouldAttachLocalApiMcp,
+      shouldEnableAutonomousBranching:
+          shouldEnableAutonomousBranching ??
+          () =>
+              agentRegistry
+                  ?.settingsService
+                  .settings
+                  .agentAutonomousBranchingEnabled ??
+              true,
+      agentRegistry: agentRegistry,
+      executableOverrideFor:
+          executableOverrideFor ??
+          (String agentId) => agentRegistry?.settingsService.settings
+              .executableOverrideFor(agentId),
       shouldPersistQueue: shouldPersistQueue,
       defaultSkillsRegistry: defaultSkillsRegistry,
       shellAssistant: shellAssistant,
@@ -4035,16 +4900,28 @@ final class SessionManager extends ChangeNotifier {
 
   /// Searches across persisted and live in-memory sessions using SQLite FTS5
   /// (falling back to live in-memory substring matching when no DB is attached).
-  List<TranscriptSearchHit> searchSessions(String rawQuery, {int limit = 30}) {
+  List<TranscriptSearchHit> searchSessions(
+    String rawQuery, {
+    int limit = 30,
+    String scope = 'mainline',
+    String? branchId,
+  }) {
     final trimmed = rawQuery.trim();
     if (trimmed.isEmpty) return const [];
+    final normalizedScope = scope.trim().toLowerCase();
+    final cleanBranchId = branchId?.trim();
 
     final hits = <TranscriptSearchHit>[];
     final seenSessionIds = <String>{};
 
     final db = database;
     if (db != null) {
-      for (final hit in db.searchTranscripts(trimmed, limit: limit)) {
+      for (final hit in db.searchTranscripts(
+        trimmed,
+        limit: limit,
+        scope: normalizedScope,
+        branchId: cleanBranchId,
+      )) {
         if (seenSessionIds.add(hit.sessionId)) {
           hits.add(hit);
         }
@@ -4056,7 +4933,8 @@ final class SessionManager extends ChangeNotifier {
       final st = controller.state;
       if (seenSessionIds.contains(st.id)) continue;
       final title = st.displayTitle;
-      if (title.toLowerCase().contains(needle)) {
+      if (normalizedScope != 'branch' &&
+          title.toLowerCase().contains(needle)) {
         seenSessionIds.add(st.id);
         hits.add(
           TranscriptSearchHit(
@@ -4073,6 +4951,17 @@ final class SessionManager extends ChangeNotifier {
         continue;
       }
       for (final entry in st.entries) {
+        if (entry.detached) continue;
+        if (normalizedScope == 'mainline' && entry.branchId != null) {
+          continue;
+        }
+        if (normalizedScope == 'branch') {
+          if (cleanBranchId != null && cleanBranchId.isNotEmpty) {
+            if (entry.branchId != cleanBranchId) continue;
+          } else if (entry.branchId == null) {
+            continue;
+          }
+        }
         final (String? text, String kind) = switch (entry) {
           final UserPromptEntry u => (u.text, 'user'),
           final AssistantMessageEntry a => (a.text, 'assistant'),

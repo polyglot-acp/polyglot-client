@@ -104,7 +104,7 @@ abstract final class TranscriptExporter {
         ..writeln();
     }
 
-    for (final entry in snapshot.entries) {
+    for (final entry in snapshot.activeMainlineEntries) {
       switch (entry) {
         case final UserPromptEntry prompt:
           final goalTask = GoalPromptFormat.parseGoalTask(prompt.text);
