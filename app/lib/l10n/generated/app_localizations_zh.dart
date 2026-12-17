@@ -4272,7 +4272,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsBranchingHeading => '多智能体与侧分支';
 
   @override
-  String get settingsBranchingDesc => '配置默认派发轮次、合并返回策略以及智能体自主派生侧分支权限。';
+  String get settingsBranchingDesc => '配置并行派发回复默认去向，以及智能体自主派生与合并分支权限。';
 
   @override
   String get settingsBroadcastSingleRoundTitle => '默认仅派发一轮（自动退出群发）';
@@ -4282,11 +4282,11 @@ class AppLocalizationsZh extends AppLocalizations {
       '发送一轮多智能体广播后，自动退出广播模式并回到单智能体主线对话。';
 
   @override
-  String get settingsDefaultBranchReturnPolicyTitle => '默认分支返回策略';
+  String get settingsDefaultBranchReturnPolicyTitle => '默认派发去向';
 
   @override
   String get settingsDefaultBranchReturnPolicyDesc =>
-      '决定新建广播与智能体派生分支默认如何合并回主线。';
+      '决定并行派发或分叉回复的默认处理方式（每次派发后均自动退出并行输入）。';
 
   @override
   String get settingsAgentAutonomousBranchingTitle => '允许智能体自主派生与合并分支';
@@ -4694,16 +4694,16 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get branchModeDirect => '一轮直出';
+  String get branchModeDirect => '直接入主线';
 
   @override
-  String get branchModeDirectDesc => '单轮完成后直接以单汇聚节点合并回主线';
+  String get branchModeDirectDesc => '各答一轮，自动合并到主对话';
 
   @override
-  String get branchModeSideBranches => '侧分支';
+  String get branchModeSideBranches => '开独立分支';
 
   @override
-  String get branchModeSideBranchesDesc => '开放独立侧分支供追问对比、多选合入，智能体亦可自主返回';
+  String get branchModeSideBranchesDesc => '各自独立多轮追问，稍后手动或由智能体合并';
 
   @override
   String get broadcastAddSlot => '添加模型槽位';

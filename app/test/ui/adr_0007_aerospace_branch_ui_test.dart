@@ -320,14 +320,28 @@ void main() {
           findsOneWidget,
         );
 
-        // Only 2 modes are exposed: Direct (1-round) & Side branches (#9).
-        expect(find.text('Direct (1-round)'), findsOneWidget);
-        expect(find.text('Side branches'), findsOneWidget);
+        // Only 2 modes are exposed: Merge to mainline & Open side branches, with inline description and no sticky toggle.
+        expect(find.text('Merge to mainline'), findsOneWidget);
+        expect(find.text('Open side branches'), findsOneWidget);
         expect(find.text('Agent decides'), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('composer-broadcast-one-round')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('composer-broadcast-mode-hint')),
+          findsOneWidget,
+        );
 
-        // Select "Side branches" policy and submit with 1-round enabled -> auto-exits broadcast mode.
-        await tester.tap(find.text('Side branches'));
+        // Select "Open side branches" policy and submit -> always auto-exits broadcast mode (one-shot).
+        await tester.tap(find.text('Open side branches'));
         await tester.pumpAndSettle();
+        expect(
+          find.text(
+            'Isolated multi-turn threads; merge manually or let agents return',
+          ),
+          findsOneWidget,
+        );
         textCtrl.text = 'Investigate memory layout';
         await tester.pumpAndSettle();
         await tester.tap(
@@ -344,13 +358,9 @@ void main() {
           findsNothing,
         );
 
-        // Re-open broadcast, flip to Stay on (sticky), submit -> tray stays open.
+        // Re-open broadcast and submit a second round -> still auto-exits cleanly after sending.
         await tester.tap(
           find.byKey(const ValueKey<String>('composer-broadcast-toggle')),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(const ValueKey<String>('composer-broadcast-one-round')),
         );
         await tester.pumpAndSettle();
         textCtrl.text = 'Second round broadcast';
@@ -361,10 +371,10 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(dispatches, hasLength(2));
-        expect(dispatches.last.singleRound, isFalse);
+        expect(dispatches.last.singleRound, isTrue);
         expect(
           find.byKey(const ValueKey<String>('composer-broadcast-strip')),
-          findsOneWidget,
+          findsNothing,
         );
       },
     );
@@ -446,22 +456,16 @@ void main() {
         await tester.pumpAndSettle();
         expect(section, findsOneWidget);
 
-        // Toggle 1-round broadcast default -> false
-        await tester.tap(
-          find.descendant(
-            of: find.byKey(
-              const ValueKey<String>('settings-broadcast-single-round'),
-            ),
-            matching: find.byType(GestureDetector),
-          ),
+        // Broadcast is always one-shot (no single-round toggle clutter in Settings)
+        expect(
+          find.byKey(const ValueKey<String>('settings-broadcast-single-round')),
+          findsNothing,
         );
-        await tester.pumpAndSettle();
-        expect(settingsService.settings.broadcastSingleRoundDefault, isFalse);
 
-        // Switch default return policy -> Side branches (2-mode UI #9)
-        expect(find.text('Direct (1-round)'), findsOneWidget);
+        // Switch default return policy -> Open side branches (2-mode UI #9)
+        expect(find.text('Merge to mainline'), findsOneWidget);
         expect(find.text('Agent decides'), findsNothing);
-        await tester.tap(find.text('Side branches'));
+        await tester.tap(find.text('Open side branches'));
         await tester.pumpAndSettle();
         expect(
           settingsService.settings.defaultBranchReturnPolicy,

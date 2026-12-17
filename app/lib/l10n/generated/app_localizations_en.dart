@@ -4449,7 +4449,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsBranchingDesc =>
-      'Configure default dispatch behavior, return mode, and autonomous side-branch orchestration.';
+      'Configure default reply handling for parallel dispatch and autonomous side-branch orchestration.';
 
   @override
   String get settingsBroadcastSingleRoundTitle =>
@@ -4461,11 +4461,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsDefaultBranchReturnPolicyTitle =>
-      'Default branch return mode';
+      'Default dispatch behavior';
 
   @override
   String get settingsDefaultBranchReturnPolicyDesc =>
-      'Controls how new broadcasts and agent fan-outs land back onto canonical mainline.';
+      'Choose where parallel replies go by default. Broadcast closes automatically after each send.';
 
   @override
   String get settingsAgentAutonomousBranchingTitle =>
@@ -4905,18 +4905,18 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get branchModeDirect => 'Direct (1-round)';
+  String get branchModeDirect => 'Merge to mainline';
 
   @override
   String get branchModeDirectDesc =>
-      'Single-turn direct return onto mainline as one merged block';
+      'One reply each, auto-merged into mainline';
 
   @override
-  String get branchModeSideBranches => 'Side branches';
+  String get branchModeSideBranches => 'Open side branches';
 
   @override
   String get branchModeSideBranchesDesc =>
-      'Keep isolated side branches open for follow-ups, comparison, or autonomous agent return';
+      'Isolated multi-turn threads; merge manually or let agents return';
 
   @override
   String get broadcastAddSlot => 'Add model slot';

@@ -1853,16 +1853,6 @@ final class _SettingsDialogState extends State<SettingsDialog> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SettingsToggleRow(
-            key: const ValueKey<String>('settings-broadcast-single-round'),
-            title: l10n.settingsBroadcastSingleRoundTitle,
-            subtitle: l10n.settingsBroadcastSingleRoundDesc,
-            value: settings.broadcastSingleRoundDefault,
-            onChanged: (next) => unawaited(
-              widget.settingsService.setBroadcastSingleRoundDefault(next),
-            ),
-          ),
-          const SettingsCardDivider(),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

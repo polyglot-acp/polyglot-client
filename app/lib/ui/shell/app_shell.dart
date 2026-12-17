@@ -2594,7 +2594,7 @@ final class _AppShellState extends State<AppShell> {
           .toList(growable: false),
       autoLand: autoLand,
       returnPolicy: returnPolicy,
-      maxRounds: singleRound ? 1 : null,
+      maxRounds: returnPolicy.isDirectMode ? 1 : null,
       attachments: attachments,
     );
   }
