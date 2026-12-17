@@ -41,7 +41,8 @@ final class ToolCallRow extends StatefulWidget {
   final ValueChanged<bool>? onExpandedChanged;
   final ValueChanged<String>? onOpenDiffInReview;
   final ValueChanged<String>? onPreviewFile;
-  final ValueChanged<String?>? onOpenTurnGraph;
+  final void Function(String? targetSessionId, String? targetBranchId)?
+  onOpenTurnGraph;
 
   @override
   State<ToolCallRow> createState() => _ToolCallRowState();
@@ -717,10 +718,10 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     AppLocalizations l10n,
     _BranchToolCallDetails details,
   ) {
-    final policyLabel = switch (details.returnPolicy) {
-      BranchReturnPolicy.direct => l10n.branchPolicyDirect,
-      BranchReturnPolicy.manual => l10n.branchPolicyManual,
-      BranchReturnPolicy.agentDecided => l10n.branchPolicyAgentDecided,
+    final policyLabel = switch (details.returnPolicy?.normalizedUiMode) {
+      BranchReturnPolicy.direct => l10n.branchModeDirect,
+      BranchReturnPolicy.manual ||
+      BranchReturnPolicy.agentDecided => l10n.branchModeSideBranches,
       null => null,
     };
     final inUnified = TranscriptSelectionScope.isInsideUnifiedArea(context);
@@ -728,6 +729,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     final detailHeading = details.summary != null
         ? l10n.branchToolSummaryLabel
         : l10n.branchToolPromptLabel;
+    final jumpBranchId = details.readBranchId ?? details.branchId;
 
     return Container(
       key: ValueKey<String>('branch-tool-card-${details.kind.name}'),
@@ -763,7 +765,10 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                   SelectionContainer.disabled(
                     child: PolyglotChip(
                       key: const ValueKey<String>('branch-tool-open-graph'),
-                      onTap: () => widget.onOpenTurnGraph!(details.branchId),
+                      onTap: () => widget.onOpenTurnGraph!(
+                        details.sessionId,
+                        jumpBranchId,
+                      ),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 7,
                         vertical: 3,
@@ -797,6 +802,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
           ),
           if (details.targets.isNotEmpty ||
               policyLabel != null ||
+              details.sessionId != null ||
               details.branchId != null ||
               details.readBranchId != null)
             Padding(
@@ -856,6 +862,52 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                         ),
                       ),
                     ),
+                  if (details.readBranchId != null)
+                    Container(
+                      key: const ValueKey<String>(
+                        'branch-tool-peek-target-chip',
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.bgAccentSubtle,
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: Text(
+                        l10n.branchToolPeekTargetLabel(details.readBranchId!),
+                        style: PolyglotTypography.monoBadge(
+                          colors.accentPrimary,
+                          size: 10,
+                          weight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  if (details.sessionId != null)
+                    Container(
+                      key: const ValueKey<String>(
+                        'branch-tool-peek-session-chip',
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.bgElevated,
+                        borderRadius: BorderRadius.circular(5),
+                        border: Border.all(
+                          color: colors.borderSubtle.withValues(alpha: 0.7),
+                        ),
+                      ),
+                      child: Text(
+                        '${l10n.branchToolPeekSessionLabel}: ${details.sessionId}',
+                        style: PolyglotTypography.monoBadge(
+                          colors.textSecondary,
+                          size: 10,
+                        ),
+                      ),
+                    ),
                   if (details.branchId != null)
                     Container(
                       padding: const EdgeInsets.symmetric(
@@ -873,27 +925,6 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                         '${l10n.branchToolBranchIdLabel}: ${details.branchId}',
                         style: PolyglotTypography.monoBadge(
                           colors.textSecondary,
-                          size: 10,
-                        ),
-                      ),
-                    ),
-                  if (details.readBranchId != null)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 2.5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: colors.bgElevated,
-                        borderRadius: BorderRadius.circular(5),
-                        border: Border.all(
-                          color: colors.borderSubtle.withValues(alpha: 0.7),
-                        ),
-                      ),
-                      child: Text(
-                        '→ ${details.readBranchId}',
-                        style: PolyglotTypography.monoBadge(
-                          colors.textMuted,
                           size: 10,
                         ),
                       ),
@@ -1763,6 +1794,7 @@ final class _BranchToolCallDetails {
   const _BranchToolCallDetails({
     required this.kind,
     this.targets = const <String>[],
+    this.sessionId,
     this.branchId,
     this.readBranchId,
     this.returnPolicy,
@@ -1772,6 +1804,7 @@ final class _BranchToolCallDetails {
 
   final _BranchToolKind kind;
   final List<String> targets;
+  final String? sessionId;
   final String? branchId;
   final String? readBranchId;
   final BranchReturnPolicy? returnPolicy;
@@ -1783,7 +1816,10 @@ final class _BranchToolCallDetails {
   String title(AppLocalizations l10n) => switch (kind) {
     _BranchToolKind.fanout => l10n.branchToolFanoutTitle,
     _BranchToolKind.returnBranch => l10n.branchToolReturnTitle,
-    _BranchToolKind.peek => l10n.branchToolPeekTitle,
+    _BranchToolKind.peek =>
+      readBranchId != null && readBranchId!.isNotEmpty
+          ? l10n.branchToolPeekTargetLabel(readBranchId!)
+          : l10n.branchToolPeekTitle,
   };
 
   String headerSummary(AppLocalizations l10n) {
@@ -1804,7 +1840,7 @@ final class _BranchToolCallDetails {
         return l10n.branchToolReturnTitle;
       case _BranchToolKind.peek:
         if (readBranchId != null && readBranchId!.isNotEmpty) {
-          return '${l10n.branchToolPeekTitle} · $readBranchId';
+          return l10n.branchToolPeekTargetLabel(readBranchId!);
         }
         return l10n.branchToolPeekTitle;
     }
@@ -1813,6 +1849,114 @@ final class _BranchToolCallDetails {
   static final RegExp _fileExtensionPattern = RegExp(
     r'\.(json|ya?ml|toml|md|txt|dart|rs|ts|tsx|js|jsx|py|go|sh|ps1|xml|ini|cfg)\b',
   );
+
+  /// Looks up [key] in [map], trying an exact match first and falling back to
+  /// case-insensitive string key matching (e.g., `agy acp` sends PascalCase
+  /// `"Arguments"` instead of `"arguments"`).
+  static Object? _lookupIgnoreCase(Map<Object?, Object?> map, String key) {
+    if (map.containsKey(key)) return map[key];
+    final target = key.toLowerCase();
+    for (final entry in map.entries) {
+      final k = entry.key;
+      if (k is String && k.toLowerCase() == target) {
+        return entry.value;
+      }
+    }
+    return null;
+  }
+
+  /// Deep-unwraps MCP / ACP tool payloads (`arguments`, `input`, `params`,
+  /// `payload`, `args`, `data`, `result`, and MCP `content[].text` JSON blocks,
+  /// matched case-insensitively to support PascalCase wrappers such as
+  /// `agy acp`'s `"Arguments"`), returning inner maps before outer wrapper maps
+  /// (ADR 0007 v2 `#11`).
+  static List<Map<Object?, Object?>> _unwrapMaps(Object? raw, {int depth = 0}) {
+    if (raw == null || depth > 4) return const <Map<Object?, Object?>>[];
+    final root = _ScheduleCallDetails._decodeJsonMap(raw);
+    if (root == null) return const <Map<Object?, Object?>>[];
+
+    final ordered = <Map<Object?, Object?>>[];
+    const nestedKeys = <String>[
+      'arguments',
+      'input',
+      'params',
+      'payload',
+      'args',
+      'data',
+      'result',
+    ];
+    for (final k in nestedKeys) {
+      final nested = _lookupIgnoreCase(root, k);
+      if (nested != null) {
+        ordered.addAll(_unwrapMaps(nested, depth: depth + 1));
+      }
+    }
+    final content = _lookupIgnoreCase(root, 'content');
+    if (content is List<Object?>) {
+      for (final item in content) {
+        if (item is Map<Object?, Object?>) {
+          final text = _lookupIgnoreCase(item, 'text');
+          if (text is String && text.trim().startsWith('{')) {
+            ordered.addAll(_unwrapMaps(text, depth: depth + 1));
+          }
+        }
+      }
+    }
+    ordered.add(root);
+    return ordered;
+  }
+
+  static String? _firstStringIgnoreCase(
+    Map<Object?, Object?> map,
+    List<String> keys,
+  ) {
+    for (final k in keys) {
+      final v = _lookupIgnoreCase(map, k);
+      if (v is String && v.trim().isNotEmpty) return v.trim();
+    }
+    return null;
+  }
+
+  static String? _firstStringAcross(
+    List<Map<Object?, Object?>> maps,
+    List<String> keys,
+  ) {
+    for (final map in maps) {
+      final found = _firstStringIgnoreCase(map, keys);
+      if (found != null) return found;
+    }
+    return null;
+  }
+
+  static Object? _firstValueAcross(
+    List<Map<Object?, Object?>> maps,
+    List<String> keys,
+  ) {
+    for (final map in maps) {
+      for (final k in keys) {
+        final v = _lookupIgnoreCase(map, k);
+        if (v != null) return v;
+      }
+    }
+    return null;
+  }
+
+  static _BranchToolKind? _detectBranchKind(String candidate) {
+    final lower = candidate.trim().toLowerCase();
+    if (lower.contains('polyglot_branch_fanout') ||
+        lower.contains('branch_fanout')) {
+      return _BranchToolKind.fanout;
+    }
+    if (lower.contains('polyglot_branch_return') ||
+        lower.contains('branch_return')) {
+      return _BranchToolKind.returnBranch;
+    }
+    if (lower.contains('polyglot_branch_peek') ||
+        lower.contains('branch_peek')) {
+      return _BranchToolKind.peek;
+    }
+    return null;
+  }
 
   static _BranchToolCallDetails? extract(ToolCallEntry entry) {
     final kindLower = entry.kind?.trim().toLowerCase();
@@ -1837,32 +1981,28 @@ final class _BranchToolCallDetails {
       return null;
     }
 
-    final _BranchToolKind? kind;
-    if (lower.contains('polyglot_branch_fanout') ||
-        lower.contains('branch_fanout')) {
-      kind = _BranchToolKind.fanout;
-    } else if (lower.contains('polyglot_branch_return') ||
-        lower.contains('branch_return')) {
-      kind = _BranchToolKind.returnBranch;
-    } else if (lower.contains('polyglot_branch_peek') ||
-        lower.contains('branch_peek')) {
-      kind = _BranchToolKind.peek;
-    } else {
-      kind = null;
-    }
+    final inMaps = _unwrapMaps(entry.rawInput);
+    final rawToolName = _firstStringAcross(inMaps, const [
+      'toolName',
+      'tool_name',
+      'name',
+    ]);
+    final kind =
+        _detectBranchKind(entry.title) ??
+        (rawToolName != null ? _detectBranchKind(rawToolName) : null);
     if (kind == null) return null;
 
-    final inMap = _ScheduleCallDetails._decodeJsonMap(entry.rawInput);
-    final outMap = _ScheduleCallDetails._decodeJsonMap(entry.rawOutput);
+    final outMaps = _unwrapMaps(entry.rawOutput);
+    final allMaps = <Map<Object?, Object?>>[...inMaps, ...outMaps];
 
     final targets = <String>[];
-    final rawTargets = inMap?['targets'];
+    final rawTargets = _firstValueAcross(inMaps, const ['targets']);
     if (rawTargets is List<Object?>) {
       for (final t in rawTargets) {
         if (t is String && t.trim().isNotEmpty) {
           targets.add(t.trim());
         } else if (t is Map<Object?, Object?>) {
-          final id = _ScheduleCallDetails._firstString(t, const [
+          final id = _firstStringIgnoreCase(t, const [
             'agentProfileId',
             'agent_profile_id',
             'agentId',
@@ -1873,58 +2013,79 @@ final class _BranchToolCallDetails {
       }
     }
 
-    String? branchId =
-        (inMap != null
-            ? _ScheduleCallDetails._firstString(inMap, const [
-                'branchId',
-                'branch_id',
-              ])
-            : null) ??
-        (outMap != null
-            ? _ScheduleCallDetails._firstString(outMap, const [
-                'branchId',
-                'branch_id',
-              ])
-            : null);
-    if (branchId == null && outMap?['branches'] is List<Object?>) {
-      final list = outMap!['branches']! as List<Object?>;
-      if (list.isNotEmpty && list.first is Map<Object?, Object?>) {
-        branchId = _ScheduleCallDetails._firstString(
-          list.first! as Map<Object?, Object?>,
+    final sessionId = _firstStringAcross(allMaps, const [
+      'targetSessionId',
+      'target_session_id',
+      'sessionId',
+      'session_id',
+    ]);
+
+    String? readBranchId = _firstStringAcross(allMaps, const [
+      'readBranchId',
+      'read_branch_id',
+      'targetBranchId',
+      'target_branch_id',
+      'peerBranchId',
+      'peer_branch_id',
+    ]);
+    if (readBranchId == null) {
+      final nestedTarget = _firstValueAcross(outMaps, const [
+        'readBranch',
+        'read_branch',
+        'targetBranch',
+        'target_branch',
+        'peerBranch',
+        'peer_branch',
+      ]);
+      if (nestedTarget is Map<Object?, Object?>) {
+        readBranchId = _firstStringIgnoreCase(nestedTarget, const [
+          'branchId',
+          'branch_id',
+          'id',
+        ]);
+      }
+    }
+
+    String? branchId = _firstStringAcross(allMaps, const [
+      'branchId',
+      'branch_id',
+      'callerBranchId',
+      'caller_branch_id',
+    ]);
+    if (branchId == null) {
+      final outBranches = _firstValueAcross(outMaps, const ['branches']);
+      if (outBranches is List<Object?> &&
+          outBranches.isNotEmpty &&
+          outBranches.first is Map<Object?, Object?>) {
+        branchId = _firstStringIgnoreCase(
+          outBranches.first! as Map<Object?, Object?>,
           const ['branchId', 'branch_id'],
         );
       }
     }
 
-    final readBranchId = inMap != null
-        ? _ScheduleCallDetails._firstString(inMap, const [
-            'readBranchId',
-            'read_branch_id',
-          ])
-        : null;
-    final rawPolicy = inMap != null
-        ? _ScheduleCallDetails._firstString(inMap, const [
-            'returnPolicy',
-            'return_policy',
-          ])
-        : null;
+    final rawPolicy = _firstStringAcross(inMaps, const [
+      'returnPolicy',
+      'return_policy',
+    ]);
+    final autoLandFlag = _firstValueAcross(inMaps, const [
+      'autoLand',
+      'auto_land',
+    ]);
     final returnPolicy =
         BranchReturnPolicy.tryFromWire(rawPolicy) ??
-        (inMap?['autoLand'] == true ? BranchReturnPolicy.direct : null);
-    final prompt = inMap != null
-        ? _ScheduleCallDetails._firstString(inMap, const ['prompt', 'Prompt'])
-        : null;
-    final summary = inMap != null
-        ? _ScheduleCallDetails._firstString(inMap, const [
-            'summary',
-            'summaryText',
-            'summary_text',
-          ])
-        : null;
+        (autoLandFlag == true ? BranchReturnPolicy.direct : null);
+    final prompt = _firstStringAcross(inMaps, const ['prompt', 'Prompt']);
+    final summary = _firstStringAcross(inMaps, const [
+      'summary',
+      'summaryText',
+      'summary_text',
+    ]);
 
     return _BranchToolCallDetails(
       kind: kind,
       targets: List<String>.unmodifiable(targets),
+      sessionId: sessionId,
       branchId: branchId,
       readBranchId: readBranchId,
       returnPolicy: returnPolicy,

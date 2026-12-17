@@ -543,14 +543,17 @@ final class AcpdEngineBridge {
   /// Resets the session's linear mainline to [anchorEntryId] via
   /// `session.mainline.reset`, cascading `detached` tombstones onto subsequent
   /// entries and derived side branches while incrementing `mainlineEpoch`
-  /// (ADR 0007).
+  /// (ADR 0007). When [includeAnchor] is `true`, performs a closed-interval
+  /// reset `[anchorEntryId, end]` (rejected by `acpd-core` on first turn `U_1`).
   Future<Map<String, Object?>> resetMainline({
     required String sessionId,
     required String anchorEntryId,
+    bool includeAnchor = false,
     String? reason,
   }) => sendRpc('session.mainline.reset', <String, Object?>{
     'sessionId': sessionId,
     'anchorEntryId': anchorEntryId,
+    if (includeAnchor) 'includeAnchor': true,
     'reason': ?reason,
   });
 
@@ -656,16 +659,25 @@ final class AcpdEngineBridge {
     bool switchAdopted = false,
     String? replaceSummaryEntryId,
     BranchLandedBy? landedBy,
-  }) => sendRpc('session.branch.land', <String, Object?>{
-    'sessionId': sessionId,
-    'branchId': branchId,
-    'summaryText': ?summaryText,
-    'directInsertMaxChars': ?directInsertMaxChars,
-    'disposeUpstream': disposeUpstream,
-    if (switchAdopted) 'switchAdopted': true,
-    'replaceSummaryEntryId': ?replaceSummaryEntryId,
-    if (landedBy != null) 'landedBy': landedBy.wireValue,
-  });
+    String? mergeGroupId,
+    bool skipSummarization = false,
+  }) => sendRpc(
+    'session.branch.land',
+    <String, Object?>{
+      'sessionId': sessionId,
+      'branchId': branchId,
+      'summaryText': ?summaryText,
+      'directInsertMaxChars': ?directInsertMaxChars,
+      'disposeUpstream': disposeUpstream,
+      if (switchAdopted) 'switchAdopted': true,
+      'replaceSummaryEntryId': ?replaceSummaryEntryId,
+      if (landedBy != null) 'landedBy': landedBy.wireValue,
+      if (mergeGroupId != null && mergeGroupId.isNotEmpty)
+        'mergeGroupId': mergeGroupId,
+      if (skipSummarization) 'skipSummarization': true,
+    },
+    timeout: const Duration(seconds: 45),
+  );
 
   /// Atomically lands multiple side branches in caller order via
   /// `session.branch.land_batch` (ADR 0007).
@@ -677,16 +689,25 @@ final class AcpdEngineBridge {
     int? directInsertMaxChars,
     bool disposeUpstream = true,
     BranchLandedBy? landedBy,
-  }) => sendRpc('session.branch.land_batch', <String, Object?>{
-    'sessionId': sessionId,
-    'branchIds': branchIds,
-    if (switchAdopted) 'switchAdopted': true,
-    if (summaryTexts != null && summaryTexts.isNotEmpty)
-      'summaryTexts': summaryTexts,
-    'directInsertMaxChars': ?directInsertMaxChars,
-    'disposeUpstream': disposeUpstream,
-    if (landedBy != null) 'landedBy': landedBy.wireValue,
-  });
+    String? mergeGroupId,
+    bool skipSummarization = false,
+  }) => sendRpc(
+    'session.branch.land_batch',
+    <String, Object?>{
+      'sessionId': sessionId,
+      'branchIds': branchIds,
+      if (switchAdopted) 'switchAdopted': true,
+      if (summaryTexts != null && summaryTexts.isNotEmpty)
+        'summaryTexts': summaryTexts,
+      'directInsertMaxChars': ?directInsertMaxChars,
+      'disposeUpstream': disposeUpstream,
+      if (landedBy != null) 'landedBy': landedBy.wireValue,
+      if (mergeGroupId != null && mergeGroupId.isNotEmpty)
+        'mergeGroupId': mergeGroupId,
+      if (skipSummarization) 'skipSummarization': true,
+    },
+    timeout: const Duration(seconds: 60),
+  );
 
   /// Cancels an in-flight turn on a single side branch via `session.branch.cancel`.
   Future<Map<String, Object?>> cancelBranch({

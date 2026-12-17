@@ -4692,4 +4692,111 @@ class AppLocalizationsZh extends AppLocalizations {
   String turnGraphNodeLandedPrefix(String agent) {
     return '已合并 · $agent';
   }
+
+  @override
+  String get branchModeDirect => '一轮直出';
+
+  @override
+  String get branchModeDirectDesc => '单轮完成后直接以单汇聚节点合并回主线';
+
+  @override
+  String get branchModeSideBranches => '侧分支';
+
+  @override
+  String get branchModeSideBranchesDesc => '开放独立侧分支供追问对比、多选合入，智能体亦可自主返回';
+
+  @override
+  String get broadcastAddSlot => '添加模型槽位';
+
+  @override
+  String get broadcastSlotCountHint => '选择 1–10 个模型槽位';
+
+  @override
+  String broadcastHighConcurrencyWarning(int count) {
+    return '同时并行运行 $count 个模型可能会增加本机资源与接口额度消耗。';
+  }
+
+  @override
+  String get broadcastSlotDefaultModel => '默认模型';
+
+  @override
+  String get broadcastSlotDefaultEffort => '默认档位';
+
+  @override
+  String get broadcastSlotRemoveTooltip => '移除模型槽位';
+
+  @override
+  String get broadcastNoAvailableProviders => '暂无可用已安装智能体';
+
+  @override
+  String composerForkFromTurn(int turn) {
+    return '从第 $turn 轮分叉';
+  }
+
+  @override
+  String get composerForkCreateIdle => '创建空分支';
+
+  @override
+  String get composerForkExitTooltip => '取消分叉';
+
+  @override
+  String composerForkSubmitCount(int count) {
+    return '派生 $count 条侧分支';
+  }
+
+  @override
+  String get branchBypassConsentTitle => '并行分支权限说明';
+
+  @override
+  String get branchBypassConsentBody =>
+      '并行侧分支以非阻塞方式运行，不会弹出交互式审批窗口：\n• 只读分支将在宿主边界自动拦截文件写入与变更类命令。\n• 写入分支将严格隔离在独立 Git Worktree 中运行，不污染主工作区。';
+
+  @override
+  String get branchBypassConsentDontShowAgain => '不再提醒';
+
+  @override
+  String get branchBypassConsentConfirm => '继续派发';
+
+  @override
+  String get branchBypassConsentCancel => '取消';
+
+  @override
+  String branchMergedGroupTitle(String names) {
+    return '已合并 · $names';
+  }
+
+  @override
+  String get branchMergedViewSideBySide => '并排';
+
+  @override
+  String get branchMergedViewStacked => '纵向';
+
+  @override
+  String get branchMergedInspectSource => '查看原分支';
+
+  @override
+  String get branchArchivedReadOnlyBadge => '已合入主线 · 只读归档';
+
+  @override
+  String get branchActionReopen => '重新打开分支';
+
+  @override
+  String get branchLandSummarizing => '总结并合入中…';
+
+  @override
+  String turnGraphSkippedTurnsPill(int count) {
+    return '省略 $count 轮';
+  }
+
+  @override
+  String branchToolPeekTargetLabel(String target) {
+    return '查看兄弟分支 · $target';
+  }
+
+  @override
+  String get branchToolPeekSessionLabel => '目标会话';
+
+  @override
+  String get turnGraphResetUserConfirmBody =>
+      '此条提问及其后的所有主线轮次与派生分支将被软标记为已分离，并将提问原文回填到输入框方便修改重发；随时可通过「撤销回退」恢复。';
 }

@@ -3133,5 +3133,78 @@
         "type": "String"
       }
     }
-  }
+  },
+  "branchModeDirect": "Direct (1-round)",
+  "branchModeDirectDesc": "Single-turn direct return onto mainline as one merged block",
+  "branchModeSideBranches": "Side branches",
+  "branchModeSideBranchesDesc": "Keep isolated side branches open for follow-ups, comparison, or autonomous agent return",
+  "broadcastAddSlot": "Add model slot",
+  "broadcastSlotCountHint": "Select 1–10 model slots",
+  "broadcastHighConcurrencyWarning": "Running {count} models concurrently may increase local CPU and API quota usage.",
+  "@broadcastHighConcurrencyWarning": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "broadcastSlotDefaultModel": "Default model",
+  "broadcastSlotDefaultEffort": "Default effort",
+  "broadcastSlotRemoveTooltip": "Remove model slot",
+  "broadcastNoAvailableProviders": "No installed providers available",
+  "composerForkFromTurn": "Forking from Turn {turn}",
+  "@composerForkFromTurn": {
+    "placeholders": {
+      "turn": {
+        "type": "int"
+      }
+    }
+  },
+  "composerForkCreateIdle": "Create idle branch",
+  "composerForkExitTooltip": "Cancel fork",
+  "composerForkSubmitCount": "{count, plural, =1{Fork 1 branch} other{Fork {count} branches}}",
+  "@composerForkSubmitCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "branchBypassConsentTitle": "Parallel Branch Permissions",
+  "branchBypassConsentBody": "Parallel side branches run non-interactively without blocking permission prompts:\n• Read-only branches automatically block file writes and mutating shell commands at the host boundary.\n• Write-enabled branches run strictly inside isolated Git worktrees so your main workspace stays untouched.",
+  "branchBypassConsentDontShowAgain": "Don't show again",
+  "branchBypassConsentConfirm": "Continue",
+  "branchBypassConsentCancel": "Cancel",
+  "branchMergedGroupTitle": "Merged · {names}",
+  "@branchMergedGroupTitle": {
+    "placeholders": {
+      "names": {
+        "type": "String"
+      }
+    }
+  },
+  "branchMergedViewSideBySide": "Side by side",
+  "branchMergedViewStacked": "Stacked",
+  "branchMergedInspectSource": "View original branch",
+  "branchArchivedReadOnlyBadge": "Merged to mainline · Read-only",
+  "branchActionReopen": "Reopen branch",
+  "branchLandSummarizing": "Summarizing…",
+  "turnGraphSkippedTurnsPill": "{count, plural, =1{1 turn hidden} other{{count} turns hidden}}",
+  "@turnGraphSkippedTurnsPill": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "branchToolPeekTargetLabel": "Peeked peer · {target}",
+  "@branchToolPeekTargetLabel": {
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "branchToolPeekSessionLabel": "Target session",
+  "turnGraphResetUserConfirmBody": "This prompt and all subsequent mainline turns and derived branches will be detached (soft tombstone), and the prompt text will be restored into the composer for editing. You can restore everything with Undo reset."
 }

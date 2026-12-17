@@ -8,6 +8,7 @@ import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../infra/hub_protocol.dart';
 import '../../../l10n/l10n.dart';
+import '../../../services/app_settings.dart';
 import '../../../services/composer_history_service.dart';
 import '../../../services/shell_assistant_service.dart';
 import '../../../services/skills_registry.dart';
@@ -44,6 +45,10 @@ final class EmptyStateView extends StatelessWidget {
     this.onBroadcastPrompt,
     this.defaultBroadcastSingleRound = true,
     this.defaultBranchReturnPolicy = BranchReturnPolicy.direct,
+    this.savedBroadcastTargets = const <BroadcastTargetSlot>[],
+    this.onSavedBroadcastTargetsChanged,
+    this.requireBranchBypassConsent = false,
+    this.onDismissBranchBypassConsent,
     required this.onOpenSettings,
     required this.onOpenAgentsSettings,
     required this.onAddCustomAgent,
@@ -87,7 +92,7 @@ final class EmptyStateView extends StatelessWidget {
   onSubmitPrompt;
   final void Function(
     String text,
-    List<String> targetAgentIds, {
+    List<BroadcastTargetSlot> targets, {
     required bool autoLand,
     required BranchReturnPolicy returnPolicy,
     required bool singleRound,
@@ -96,6 +101,10 @@ final class EmptyStateView extends StatelessWidget {
   onBroadcastPrompt;
   final bool defaultBroadcastSingleRound;
   final BranchReturnPolicy defaultBranchReturnPolicy;
+  final List<BroadcastTargetSlot> savedBroadcastTargets;
+  final ValueChanged<List<BroadcastTargetSlot>>? onSavedBroadcastTargetsChanged;
+  final bool requireBranchBypassConsent;
+  final VoidCallback? onDismissBranchBypassConsent;
   final VoidCallback onOpenSettings;
   final VoidCallback onOpenAgentsSettings;
   final VoidCallback onAddCustomAgent;
@@ -439,6 +448,13 @@ final class EmptyStateView extends StatelessWidget {
                                       defaultBroadcastSingleRound,
                                   defaultBranchReturnPolicy:
                                       defaultBranchReturnPolicy,
+                                  savedBroadcastTargets: savedBroadcastTargets,
+                                  onSavedBroadcastTargetsChanged:
+                                      onSavedBroadcastTargetsChanged,
+                                  requireBranchBypassConsent:
+                                      requireBranchBypassConsent,
+                                  onDismissBranchBypassConsent:
+                                      onDismissBranchBypassConsent,
                                   onStop: () {},
                                 ),
                               ],

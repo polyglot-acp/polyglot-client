@@ -214,5 +214,119 @@ void main() {
         expect(att.turnSpanLabel, 'Turn 1–2');
       },
     );
+
+    test(
+      'all 43 golden envelopes parse cleanly and v2 convergence, summarization, and reset cases match contract',
+      () {
+        final cases = _loadGoldenCases();
+        expect(cases.length, greaterThanOrEqualTo(43));
+
+        final resetInc = HubEnvelope.fromJson(
+          cases['session_mainline_reset_include_anchor']!,
+        );
+        expect(resetInc.type, HubMessageType.sessionMainlineReset);
+        expect(resetInc.payload['includeAnchor'], isTrue);
+        expect(resetInc.payload['anchorEntryId'], 'entry-u2');
+
+        final resetV2Res = HubEnvelope.fromJson(
+          cases['session_mainline_reset_result_v2']!,
+        );
+        expect(resetV2Res.type, HubMessageType.sessionMainlineResetResult);
+        expect(
+          resetV2Res.payload['unlandedBranchIds'],
+          const <String>['br-u1-1'],
+        );
+        expect(resetV2Res.payload['noOp'], isFalse);
+
+        final resetNoOp = HubEnvelope.fromJson(
+          cases['session_mainline_reset_result_noop']!,
+        );
+        expect(resetNoOp.type, HubMessageType.sessionMainlineResetResult);
+        expect(resetNoOp.payload['noOp'], isTrue);
+        expect(resetNoOp.payload['detachedEntryIds'], isEmpty);
+
+        final landV2 = HubEnvelope.fromJson(cases['session_branch_land_v2']!);
+        expect(landV2.type, HubMessageType.sessionBranchLand);
+        expect(landV2.payload['mergeGroupId'], 'mg-golden-0001');
+        expect(landV2.payload['skipSummarization'], isTrue);
+
+        final landV2Res = HubEnvelope.fromJson(
+          cases['session_branch_land_result_v2']!,
+        );
+        expect(landV2Res.type, HubMessageType.sessionBranchLandResult);
+        expect(landV2Res.payload['mergeGroupId'], 'mg-golden-0001');
+        expect(landV2Res.payload['summarized'], isTrue);
+
+        final batchV2 = HubEnvelope.fromJson(
+          cases['session_branch_land_batch_v2']!,
+        );
+        expect(batchV2.type, HubMessageType.sessionBranchLandBatch);
+        expect(batchV2.payload['mergeGroupId'], 'mg-golden-0002');
+        expect(batchV2.payload['skipSummarization'], isFalse);
+
+        final batchV2Res = HubEnvelope.fromJson(
+          cases['session_branch_land_batch_result_v2']!,
+        );
+        expect(batchV2Res.type, HubMessageType.sessionBranchLandBatchResult);
+        expect(batchV2Res.payload['mergeGroupId'], 'mg-golden-0002');
+        final batchItems = batchV2Res.payload['items']! as List<Object?>;
+        expect(batchItems, hasLength(2));
+        expect((batchItems[0]! as Map)['summarized'], isTrue);
+        expect((batchItems[1]! as Map)['summarized'], isFalse);
+
+        final deltaEnv = HubEnvelope.fromJson(
+          cases['session_delta_v2_convergence_and_reset']!,
+        );
+        expect(deltaEnv.type, HubMessageType.sessionDelta);
+
+        final t0 = DateTime.utc(2026, 12, 17, 4, 0, 0);
+        final initial = SessionSnapshot(
+          id: 'sess-golden-1',
+          agentProfileId: 'agy',
+          workspacePath: '/repo',
+          mainlineEpoch: 2,
+          entries: <TranscriptEntry>[
+            UserPromptEntry(id: 'entry-u1', timestamp: t0, text: 'First turn'),
+            UserPromptEntry(id: 'entry-u2', timestamp: t0, text: 'Second turn'),
+          ],
+          entriesLoaded: true,
+        );
+
+        final ops = (deltaEnv.payload['ops']! as List<Object?>)
+            .whereType<Map<Object?, Object?>>()
+            .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
+            .toList(growable: false);
+        expect(ops, hasLength(3));
+
+        // Step 1 + 2: convergence entry_update + side_branches_replace carry mergeGroupId.
+        final converged = HubSessionMapper.applyDeltaOps(
+          initial,
+          ops.sublist(0, 2),
+        );
+        final landedEntry = converged.state.entries
+            .whereType<AssistantMessageEntry>()
+            .firstWhere((e) => e.id == 'land_1');
+        expect(landedEntry.mergeGroupId, 'mg-golden-0002');
+        expect(landedEntry.summaryOfBranchId, 'br-agy-1');
+        expect(converged.state.sideBranches.single.status, SideBranchStatus.landed);
+        expect(converged.state.sideBranches.single.mergeGroupId, 'mg-golden-0002');
+
+        // Step 3: mainline_reset detaches entry-u2 + land_1 and un-lands br-agy-1.
+        final afterReset = HubSessionMapper.applyDeltaOps(
+          converged.state,
+          ops.sublist(2),
+        );
+        expect(afterReset.state.mainlineEpoch, 3);
+        expect(
+          afterReset.state.entries.firstWhere((e) => e.id == 'land_1').detached,
+          isTrue,
+        );
+        final reverted = afterReset.state.sideBranches.single;
+        expect(reverted.status, SideBranchStatus.active);
+        expect(reverted.summaryEntryId, isNull);
+        expect(reverted.mergeGroupId, isNull);
+        expect(reverted.landedBy, isNull);
+      },
+    );
   });
 }

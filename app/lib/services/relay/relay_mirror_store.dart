@@ -131,6 +131,7 @@ final class RelayMirrorStore {
     required String nodeId,
     required String sessionId,
     required String anchorEntryId,
+    bool includeAnchor,
     String? reason,
   })?
   onResetMainline;
@@ -186,6 +187,8 @@ final class RelayMirrorStore {
     bool switchAdopted,
     String? replaceSummaryEntryId,
     BranchLandedBy? landedBy,
+    String? mergeGroupId,
+    bool skipSummarization,
   })?
   onLandBranch;
   final Future<BranchLandBatchOutcome?> Function({
@@ -197,6 +200,8 @@ final class RelayMirrorStore {
     int? directInsertMaxChars,
     bool disposeUpstream,
     BranchLandedBy? landedBy,
+    String? mergeGroupId,
+    bool skipSummarization,
   })?
   onLandBranches;
   final Future<bool> Function({
@@ -387,6 +392,10 @@ final class RelayMirrorStore {
                   targetModeId: targetModeId,
                 );
                 if (updated != null) {
+                  final remoteAgent = findKnownRemoteAgent?.call(
+                    nodeId,
+                    updated.agentId,
+                  );
                   final existingMirror =
                       _remoteMirrors[key] ??
                       RemoteSessionMirror(
@@ -396,11 +405,26 @@ final class RelayMirrorStore {
                       );
                   _remoteMirrors[key] = existingMirror.copyWith(
                     header: updated,
+                    configOptions:
+                        remoteAgent?.configOptions ??
+                        const <HubRemoteConfigOption>[],
                   );
                   final mapped = _mappedSnapshots[key];
                   if (mapped != null) {
+                    // Clear prior provider's models/modes/configOptions when
+                    // switching remote providers (#7).
+                    final nextOpts = remoteAgent != null &&
+                            remoteAgent.configOptions.isNotEmpty
+                        ? _toNativeConfigOptions(remoteAgent.configOptions)
+                        : const <ConfigOption>[];
                     _mappedSnapshots[key] = mapped.copyWith(
                       agentProfileId: updated.agentId,
+                      clearModels: true,
+                      clearModes: true,
+                      configOptions: List<ConfigOption>.unmodifiable(nextOpts),
+                      availableCommands: const <AvailableCommand>[],
+                      activeTierLabel: remoteAgent?.tierLabel,
+                      clearActiveTierLabel: remoteAgent?.tierLabel == null,
                     );
                   }
                   _syncMirrorController(key);
@@ -445,12 +469,14 @@ final class RelayMirrorStore {
         getLocalDeviceName: getLocalDeviceName,
         onResetMainline: onResetMainline == null
             ? null
-            : (anchorEntryId, {reason}) => onResetMainline!(
-                nodeId: nodeId,
-                sessionId: sessionId,
-                anchorEntryId: anchorEntryId,
-                reason: reason,
-              ),
+            : (anchorEntryId, {includeAnchor = false, reason}) =>
+                onResetMainline!(
+                  nodeId: nodeId,
+                  sessionId: sessionId,
+                  anchorEntryId: anchorEntryId,
+                  includeAnchor: includeAnchor,
+                  reason: reason,
+                ),
         onUndoMainlineReset: onUndoMainlineReset == null
             ? null
             : () => onUndoMainlineReset!(
@@ -532,6 +558,8 @@ final class RelayMirrorStore {
                 switchAdopted = false,
                 replaceSummaryEntryId,
                 landedBy,
+                mergeGroupId,
+                skipSummarization = false,
               }) => onLandBranch!(
                 nodeId: nodeId,
                 sessionId: sessionId,
@@ -542,6 +570,8 @@ final class RelayMirrorStore {
                 switchAdopted: switchAdopted,
                 replaceSummaryEntryId: replaceSummaryEntryId,
                 landedBy: landedBy,
+                mergeGroupId: mergeGroupId,
+                skipSummarization: skipSummarization,
               ),
         onLandBranches: onLandBranches == null
             ? null
@@ -552,6 +582,8 @@ final class RelayMirrorStore {
                 directInsertMaxChars,
                 disposeUpstream = true,
                 landedBy,
+                mergeGroupId,
+                skipSummarization = false,
               }) => onLandBranches!(
                 nodeId: nodeId,
                 sessionId: sessionId,
@@ -561,6 +593,8 @@ final class RelayMirrorStore {
                 directInsertMaxChars: directInsertMaxChars,
                 disposeUpstream: disposeUpstream,
                 landedBy: landedBy,
+                mergeGroupId: mergeGroupId,
+                skipSummarization: skipSummarization,
               ),
         onPruneBranch: onPruneBranch == null
             ? null
@@ -749,6 +783,11 @@ final class RelayMirrorStore {
               )
               .toList(growable: false)
         : const <HubRemoteTranscriptEntry>[];
+    final providerChanged =
+        header != null &&
+        existing?.header != null &&
+        header.agentId.isNotEmpty &&
+        header.agentId != existing!.header!.agentId;
     final rawConfigOptions = env.payload['configOptions'];
     final configOptions = rawConfigOptions is List
         ? rawConfigOptions
@@ -759,7 +798,9 @@ final class RelayMirrorStore {
                 ),
               )
               .toList(growable: false)
-        : existing?.configOptions ?? const <HubRemoteConfigOption>[];
+        : (providerChanged
+              ? const <HubRemoteConfigOption>[]
+              : (existing?.configOptions ?? const <HubRemoteConfigOption>[]));
     final seq = env.payload['seq'] is num
         ? (env.payload['seq']! as num).toInt()
         : (existing?.lastSeq ?? 0);
@@ -1308,6 +1349,7 @@ final class RelayMirrorStore {
     final mapped = _mappedSnapshots[key];
     if (mapped != null) {
       final header = mirror.header;
+      final agentChanged = mapped.agentProfileId != profile.id;
       return mapped.copyWith(
         agentProfileId: profile.id,
         workspacePath: header?.workspacePath ?? mapped.workspacePath,
@@ -1315,6 +1357,10 @@ final class RelayMirrorStore {
             ? header.title
             : mapped.title,
         acpSessionId: isConnected() ? mirror.sessionId : null,
+        clearModels: agentChanged,
+        clearModes: agentChanged,
+        configOptions: agentChanged ? const <ConfigOption>[] : null,
+        clearActiveTierLabel: agentChanged,
         updatedAt: header?.updatedAt ?? mapped.updatedAt,
       );
     }
@@ -1324,6 +1370,31 @@ final class RelayMirrorStore {
       profile: profile,
     );
   }
+
+  static List<ConfigOption> _toNativeConfigOptions(
+    List<HubRemoteConfigOption> remoteOpts,
+  ) => remoteOpts
+      .map(
+        (opt) => ConfigOption(
+          id: opt.id,
+          name: opt.name,
+          category: opt.category,
+          description: opt.description,
+          type: 'select',
+          currentValue: opt.currentValue,
+          options: opt.options
+              .map(
+                (c) => ConfigOptionChoice(
+                  value: c.value,
+                  name: c.name,
+                  description: c.description,
+                  group: c.group,
+                ),
+              )
+              .toList(growable: false),
+        ),
+      )
+      .toList(growable: false);
 
   /// Applies an unsolicited or correlated `session.branch.disposed` event to
   /// mark matching [BranchHandle] records as [BranchHandleStatus.disposed].

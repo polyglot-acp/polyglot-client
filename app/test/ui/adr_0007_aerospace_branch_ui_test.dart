@@ -231,7 +231,7 @@ void main() {
     );
 
     testWidgets(
-      'ComposerBar BroadcastConfigTray supports Hero mode, 3-way BranchReturnPolicy, and 1-round auto-exit vs sticky mode',
+      'ComposerBar BroadcastConfigTray supports Hero mode, 2-mode BranchReturnPolicy, and 1-round auto-exit vs sticky mode',
       (tester) async {
         final tmp = Directory.systemTemp.createTempSync('polyglot_bc_ui_');
         addTearDown(() {
@@ -259,7 +259,7 @@ void main() {
         final dispatches =
             <({
               String text,
-              List<String> targets,
+              List<BroadcastTargetSlot> targets,
               bool autoLand,
               BranchReturnPolicy policy,
               bool singleRound,
@@ -320,8 +320,13 @@ void main() {
           findsOneWidget,
         );
 
-        // Select "Agent decides" policy and submit with 1-round enabled -> auto-exits broadcast mode.
-        await tester.tap(find.text('Agent decides'));
+        // Only 2 modes are exposed: Direct (1-round) & Side branches (#9).
+        expect(find.text('Direct (1-round)'), findsOneWidget);
+        expect(find.text('Side branches'), findsOneWidget);
+        expect(find.text('Agent decides'), findsNothing);
+
+        // Select "Side branches" policy and submit with 1-round enabled -> auto-exits broadcast mode.
+        await tester.tap(find.text('Side branches'));
         await tester.pumpAndSettle();
         textCtrl.text = 'Investigate memory layout';
         await tester.pumpAndSettle();
@@ -331,7 +336,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(dispatches, hasLength(1));
-        expect(dispatches.single.policy, BranchReturnPolicy.agentDecided);
+        expect(dispatches.single.policy, BranchReturnPolicy.manual);
         expect(dispatches.single.autoLand, isFalse);
         expect(dispatches.single.singleRound, isTrue);
         expect(
@@ -453,12 +458,14 @@ void main() {
         await tester.pumpAndSettle();
         expect(settingsService.settings.broadcastSingleRoundDefault, isFalse);
 
-        // Switch default return policy -> agentDecided
-        await tester.tap(find.text('Agent decides'));
+        // Switch default return policy -> Side branches (2-mode UI #9)
+        expect(find.text('Direct (1-round)'), findsOneWidget);
+        expect(find.text('Agent decides'), findsNothing);
+        await tester.tap(find.text('Side branches'));
         await tester.pumpAndSettle();
         expect(
           settingsService.settings.defaultBranchReturnPolicy,
-          BranchReturnPolicy.agentDecided,
+          BranchReturnPolicy.manual,
         );
 
         // Toggle autonomous agent branching -> false
@@ -506,6 +513,11 @@ void main() {
               isStreaming: false,
               agentId: 'agy',
               branchId: 'br-2',
+            ),
+            UserPromptEntry(
+              id: 'u2',
+              timestamp: t0.add(const Duration(seconds: 3)),
+              text: 'Second turn',
             ),
           ],
           entriesLoaded: true,
@@ -582,7 +594,8 @@ void main() {
         await tester.pumpAndSettle();
         expect(jumpedEntryId, 'u1');
 
-        // 2. Hovering & resetting mainline cancels cleanly when Cancel is tapped.
+        // 2. Turn 1 (u1) hides Reset completely (#16), while Turn 2 (u2) shows
+        //    Reset and cancels cleanly when Cancel is tapped.
         final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
         await mouse.addPointer(location: Offset.zero);
         addTearDown(mouse.removePointer);
@@ -590,7 +603,13 @@ void main() {
           tester.getCenter(find.byKey(const ValueKey<String>('tg-row-u1'))),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey<String>('tg-row-reset-u1')));
+        expect(find.byKey(const ValueKey<String>('tg-row-reset-u1')), findsNothing);
+
+        await mouse.moveTo(
+          tester.getCenter(find.byKey(const ValueKey<String>('tg-row-u2'))),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey<String>('tg-row-reset-u2')));
         await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(const ValueKey<String>('reset-confirm-cancel')),
@@ -689,7 +708,7 @@ void main() {
                 entry: entry,
                 workspacePath: '/tmp/acme/demo-app',
                 initialExpanded: true,
-                onOpenTurnGraph: (branchId) {
+                onOpenTurnGraph: (_, branchId) {
                   openCount++;
                   openedBranchId = branchId;
                 },

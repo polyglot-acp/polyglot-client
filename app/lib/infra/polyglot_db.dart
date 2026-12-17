@@ -1844,6 +1844,7 @@ ON CONFLICT(agent_id) DO UPDATE SET
           :final turnDurationMs,
           :final summaryOfBranchId,
           :final landedBy,
+          :final mergeGroupId,
         ) =>
           _SerializedEntry(
             kind: 'assistant',
@@ -1857,6 +1858,8 @@ ON CONFLICT(agent_id) DO UPDATE SET
               'turnDurationMs': ?turnDurationMs,
               'summaryOfBranchId': ?summaryOfBranchId,
               if (landedBy != null) 'landedBy': landedBy.wireValue,
+              if (mergeGroupId != null && mergeGroupId.isNotEmpty)
+                'mergeGroupId': mergeGroupId,
             },
           ),
         ToolCallEntry(
@@ -2020,6 +2023,9 @@ ON CONFLICT(agent_id) DO UPDATE SET
                   : null),
         summaryOfBranchId: payload['summaryOfBranchId'] as String?,
         landedBy: BranchLandedBy.tryFromWire(payload['landedBy'] as String?),
+        mergeGroupId: (payload['mergeGroupId'] as String?)?.trim().isNotEmpty == true
+            ? (payload['mergeGroupId']! as String).trim()
+            : null,
         branchId: branchId,
         detached: detached,
         detachedAtEpoch: detachedAtEpoch,

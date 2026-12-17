@@ -1,89 +1,50 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../../../agents/agent_profile.dart';
 import '../../../l10n/l10n.dart';
-import '../../../session/transcript_models.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
-import '../../design/provider_icon.dart';
 import '../settings/settings_primitives.dart';
 
-/// User selection returned by [BranchForkDialog.show].
-final class BranchForkRequest {
-  const BranchForkRequest({
-    required this.agentProfileId,
-    required this.returnPolicy,
-    this.prompt,
-  });
+/// First-time Desktop Aerospace consent dialog explaining parallel side-branch
+/// execution permissions (auto-approved read-only host blocking + isolated Git
+/// Worktree rules for writable branches, ADR 0007 v2 `#6`).
+final class BranchBypassConsentDialog extends StatefulWidget {
+  const BranchBypassConsentDialog({super.key});
 
-  final String agentProfileId;
-  final BranchReturnPolicy returnPolicy;
-  final String? prompt;
-}
-
-/// Calm Aerospace tonal dialog for forking a side branch from any mainline turn
-/// with explicit target agent, return policy, and optional initial prompt.
-final class BranchForkDialog extends StatefulWidget {
-  const BranchForkDialog({
-    super.key,
-    required this.profiles,
-    required this.initialAgentId,
-    required this.initialReturnPolicy,
-  });
-
-  final List<AgentProfile> profiles;
-  final String initialAgentId;
-  final BranchReturnPolicy initialReturnPolicy;
-
-  static Future<BranchForkRequest?> show(
-    BuildContext context, {
-    required List<AgentProfile> profiles,
-    required String initialAgentId,
-    BranchReturnPolicy initialReturnPolicy = BranchReturnPolicy.manual,
-  }) => showDialog<BranchForkRequest>(
+  /// Shows the consent dialog and returns `({confirmed, dontShowAgain})`, or
+  /// `null` if dismissed via backdrop / Escape.
+  static Future<({bool confirmed, bool dontShowAgain})?> show(
+    BuildContext context,
+  ) => showDialog<({bool confirmed, bool dontShowAgain})>(
     context: context,
     barrierColor: Colors.black.withValues(alpha: 0.45),
-    builder: (_) => BranchForkDialog(
-      profiles: profiles,
-      initialAgentId: initialAgentId,
-      initialReturnPolicy: initialReturnPolicy,
-    ),
+    builder: (_) => const BranchBypassConsentDialog(),
   );
 
+  /// Gates a parallel broadcast or side-branch fork on Desktop when consent has
+  /// not yet been permanently dismissed.
+  static Future<bool> confirmIfNeeded(
+    BuildContext context, {
+    required bool isDismissed,
+    VoidCallback? onDismissPermanently,
+  }) async {
+    if (isDismissed) return true;
+    final result = await show(context);
+    if (result == null || !result.confirmed) return false;
+    if (result.dontShowAgain) {
+      onDismissPermanently?.call();
+    }
+    return true;
+  }
+
   @override
-  State<BranchForkDialog> createState() => _BranchForkDialogState();
+  State<BranchBypassConsentDialog> createState() =>
+      _BranchBypassConsentDialogState();
 }
 
-final class _BranchForkDialogState extends State<BranchForkDialog> {
-  late String _selectedAgentId;
-  late BranchReturnPolicy _returnPolicy;
-  final TextEditingController _promptController = TextEditingController();
-
-  @override
-  void initState() {
-    super.initState();
-    _selectedAgentId = widget.profiles.any((p) => p.id == widget.initialAgentId)
-        ? widget.initialAgentId
-        : widget.profiles.first.id;
-    _returnPolicy = widget.initialReturnPolicy;
-  }
-
-  @override
-  void dispose() {
-    _promptController.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    final trimmed = _promptController.text.trim();
-    Navigator.of(context).pop(
-      BranchForkRequest(
-        agentProfileId: _selectedAgentId,
-        returnPolicy: _returnPolicy,
-        prompt: trimmed.isEmpty ? null : trimmed,
-      ),
-    );
-  }
+final class _BranchBypassConsentDialogState
+    extends State<BranchBypassConsentDialog> {
+  bool _dontShowAgain = false;
 
   @override
   Widget build(BuildContext context) {
@@ -97,12 +58,15 @@ final class _BranchForkDialogState extends State<BranchForkDialog> {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 440),
         child: Container(
+          key: const ValueKey<String>('branch-bypass-consent-dialog'),
           padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
             color: colors.bgElevated,
             borderRadius: BorderRadius.circular(13),
             border: Border.all(
-              color: colors.borderSubtle.withValues(alpha: 0.72),
+              color: colors.accentSecondary.withValues(
+                alpha: isDark ? 0.45 : 0.38,
+              ),
             ),
             boxShadow: [
               BoxShadow(
@@ -119,14 +83,30 @@ final class _BranchForkDialogState extends State<BranchForkDialog> {
             children: [
               Row(
                 children: [
-                  ForkBranchGlyph(color: colors.accentPrimary, size: 15),
-                  const SizedBox(width: 8),
+                  Container(
+                    width: 28,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      color: colors.accentSecondary.withValues(
+                        alpha: isDark ? 0.16 : 0.12,
+                      ),
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    child: Center(
+                      child: Icon(
+                        Icons.shield_outlined,
+                        size: 15.5,
+                        color: colors.accentSecondary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      l10n.turnGraphActionFork,
+                      l10n.branchBypassConsentTitle,
                       style: PolyglotTypography.uiLabel(
                         colors.textPrimary,
-                        size: 14,
+                        size: 13.5,
                         weight: FontWeight.w600,
                       ),
                     ),
@@ -138,80 +118,93 @@ final class _BranchForkDialogState extends State<BranchForkDialog> {
                   ),
                 ],
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
               Text(
-                l10n.turnGraphForkTargetLabel,
+                l10n.branchBypassConsentBody,
                 style: PolyglotTypography.uiLabel(
                   colors.textSecondary,
-                  size: 11.5,
-                  weight: FontWeight.w500,
-                ),
-              ),
-              const SizedBox(height: 7),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final p in widget.profiles)
-                    SettingsFilterChip(
-                      key: ValueKey<String>('fork-dialog-agent-${p.id}'),
-                      label: p.name,
-                      selected: _selectedAgentId == p.id,
-                      leading: ProviderIcon.forAgentId(
-                        p.id,
-                        size: 12,
-                        branded: true,
-                      ),
-                      onTap: () => setState(() => _selectedAgentId = p.id),
-                    ),
-                ],
+                  size: 12,
+                  weight: FontWeight.w400,
+                ).copyWith(height: 1.5),
               ),
               const SizedBox(height: 14),
-              Text(
-                l10n.branchToolReturnPolicyLabel,
-                style: PolyglotTypography.uiLabel(
-                  colors.textSecondary,
-                  size: 11.5,
-                  weight: FontWeight.w500,
-                ),
-              ),
-              const SizedBox(height: 7),
-              SettingsSegmentedControl<BranchReturnPolicy>(
-                value: _returnPolicy,
-                expand: true,
-                items: [
-                  (BranchReturnPolicy.direct, l10n.branchPolicyDirect),
-                  (BranchReturnPolicy.manual, l10n.branchPolicyManual),
-                  (
-                    BranchReturnPolicy.agentDecided,
-                    l10n.branchPolicyAgentDecided,
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  key: const ValueKey<String>(
+                    'branch-bypass-consent-checkbox',
                   ),
-                ],
-                onChanged: (next) => setState(() => _returnPolicy = next),
-              ),
-              const SizedBox(height: 14),
-              SettingsTextField(
-                key: const ValueKey<String>('fork-dialog-prompt'),
-                controller: _promptController,
-                hintText: l10n.turnGraphForkPromptHint,
-                onSubmitted: (_) => _submit(),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => setState(() => _dontShowAgain = !_dontShowAgain),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        AnimatedContainer(
+                          duration: PolyglotMotion.fast(context),
+                          width: 15,
+                          height: 15,
+                          decoration: BoxDecoration(
+                            color: _dontShowAgain
+                                ? colors.accentPrimary
+                                : colors.bgSubtle,
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(
+                              color: _dontShowAgain
+                                  ? colors.accentPrimary
+                                  : colors.borderStrong,
+                              width: 1.25,
+                            ),
+                          ),
+                          child: _dontShowAgain
+                              ? Icon(
+                                  PolyglotIcons.check,
+                                  size: 10.5,
+                                  color: colors.accentOnPrimary,
+                                )
+                              : null,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          l10n.branchBypassConsentDontShowAgain,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textPrimary,
+                            size: 12,
+                            weight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
               const SizedBox(height: 16),
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
                   SettingsButton(
-                    label: l10n.turnGraphEditCancel,
+                    key: const ValueKey<String>(
+                      'branch-bypass-consent-cancel',
+                    ),
+                    label: l10n.branchBypassConsentCancel,
                     variant: SettingsButtonVariant.quiet,
-                    onTap: () => Navigator.of(context).pop(),
+                    onTap: () => Navigator.of(context).pop(
+                      const (confirmed: false, dontShowAgain: false),
+                    ),
                   ),
                   const SizedBox(width: 8),
                   SettingsButton(
-                    key: const ValueKey<String>('fork-dialog-submit'),
-                    label: l10n.turnGraphForkSubmit,
+                    key: const ValueKey<String>(
+                      'branch-bypass-consent-confirm',
+                    ),
+                    label: l10n.branchBypassConsentConfirm,
                     icon: Icons.call_split_rounded,
                     variant: SettingsButtonVariant.primary,
-                    onTap: _submit,
+                    onTap: () => Navigator.of(context).pop((
+                      confirmed: true,
+                      dontShowAgain: _dontShowAgain,
+                    )),
                   ),
                 ],
               ),
@@ -226,13 +219,23 @@ final class _BranchForkDialogState extends State<BranchForkDialog> {
 /// Aerospace confirmation dialog protecting destructive mainline resets
 /// (soft tombstone with instant Undo support).
 final class ResetMainlineConfirmDialog extends StatelessWidget {
-  const ResetMainlineConfirmDialog({super.key});
+  const ResetMainlineConfirmDialog({
+    super.key,
+    this.isUserPromptRewind = false,
+  });
 
-  static Future<bool> show(BuildContext context) async {
+  final bool isUserPromptRewind;
+
+  static Future<bool> show(
+    BuildContext context, {
+    bool isUserPromptRewind = false,
+  }) async {
     final confirmed = await showDialog<bool>(
       context: context,
       barrierColor: Colors.black.withValues(alpha: 0.45),
-      builder: (_) => const ResetMainlineConfirmDialog(),
+      builder: (_) => ResetMainlineConfirmDialog(
+        isUserPromptRewind: isUserPromptRewind,
+      ),
     );
     return confirmed ?? false;
   }
@@ -291,7 +294,9 @@ final class ResetMainlineConfirmDialog extends StatelessWidget {
               ),
               const SizedBox(height: 10),
               Text(
-                l10n.turnGraphResetConfirmBody,
+                isUserPromptRewind
+                    ? l10n.turnGraphResetUserConfirmBody
+                    : l10n.turnGraphResetConfirmBody,
                 style: PolyglotTypography.uiLabel(
                   colors.textSecondary,
                   size: 12,

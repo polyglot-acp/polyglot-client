@@ -9,11 +9,11 @@ import '../../agents/composer_attachment.dart';
 import '../../infra/file_preview_loader.dart';
 import '../../infra/hub_protocol.dart';
 import '../../infra/log_buffer.dart';
+import '../../services/app_settings.dart';
 import '../../services/hub_relay_service.dart';
 import '../../services/shell_assistant_service.dart';
 import '../../services/skills_registry.dart';
 import '../../session/session_controller.dart';
-import '../../session/transcript_models.dart';
 import '../features/preview/image_lightbox_dialog.dart';
 import '../features/preview/preview_plugin.dart';
 
@@ -683,7 +683,7 @@ final class RemoteShellCoordinator extends ChangeNotifier {
   Future<bool> broadcastFromEmptyState({
     required String text,
     required String agentId,
-    required List<String> targetAgentIds,
+    required List<BroadcastTargetSlot> targets,
     required bool autoLand,
     required BranchReturnPolicy returnPolicy,
     required bool singleRound,
@@ -695,8 +695,8 @@ final class RemoteShellCoordinator extends ChangeNotifier {
       return false;
     }
     final remoteWs = _draftWorkspacePath;
-    final primaryAgentId = targetAgentIds.isNotEmpty
-        ? targetAgentIds.first
+    final primaryAgentId = targets.isNotEmpty
+        ? targets.first.agentId
         : (effectiveDraftAgent?.id ?? _draftAgentId ?? agentId);
     final created = await relay.createRemoteSession(
       nodeId: targetNodeId,
@@ -717,9 +717,9 @@ final class RemoteShellCoordinator extends ChangeNotifier {
     final mirrorCtrl = relay.mirrorControllerFor(targetNodeId, created.id);
     await mirrorCtrl.broadcastPrompt(
       prompt: text.trim(),
-      targets: targetAgentIds
-          .take(4)
-          .map((id) => BranchTargetSpec(agentProfileId: id))
+      targets: targets
+          .take(kMaxBroadcastTargets)
+          .map((s) => s.toBranchTargetSpec())
           .toList(growable: false),
       autoLand: autoLand,
       returnPolicy: returnPolicy,

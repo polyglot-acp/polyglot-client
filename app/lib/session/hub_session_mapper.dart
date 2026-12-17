@@ -13,6 +13,7 @@ import 'user_question.dart';
 final class HubSessionApplyResult {
   const HubSessionApplyResult(
     this.state, {
+    this.agentId,
     this.activityTransition,
     this.errorDetail,
     this.shouldPersistNow = false,
@@ -23,6 +24,7 @@ final class HubSessionApplyResult {
   });
 
   final SessionSnapshot state;
+  final String? agentId;
   final AgentActivityState? activityTransition;
   final String? errorDetail;
   final bool shouldPersistNow;
@@ -160,6 +162,7 @@ abstract final class HubSessionMapper {
         turnDurationMs: _asInt(json['turnDurationMs']),
         summaryOfBranchId: json['summaryOfBranchId'] as String?,
         landedBy: BranchLandedBy.tryFromWire(json['landedBy'] as String?),
+        mergeGroupId: _nonEmptyString(json['mergeGroupId']),
       ),
     };
   }
@@ -244,6 +247,8 @@ abstract final class HubSessionMapper {
         if (entry.summaryOfBranchId != null)
           'summaryOfBranchId': entry.summaryOfBranchId,
         if (entry.landedBy != null) 'landedBy': entry.landedBy!.wireValue,
+        if (entry.mergeGroupId != null && entry.mergeGroupId!.isNotEmpty)
+          'mergeGroupId': entry.mergeGroupId,
       },
       ToolCallEntry() => <String, Object?>{
         'type': 'tool_call',
@@ -290,6 +295,7 @@ abstract final class HubSessionMapper {
         ? _toStringMap(payload['header']! as Map)
         : const <String, Object?>{};
     final agentId = (header['agentId'] as String?) ?? current.agentProfileId;
+    final providerChanged = agentId != current.agentProfileId;
 
     final rawEntries = payload['entries'];
     List<TranscriptEntry> entries = current.entries;
@@ -344,7 +350,7 @@ abstract final class HubSessionMapper {
               .whereType<Map<Object?, Object?>>()
               .map((m) => ConfigOption.fromJson(_toStringMap(m)))
               .toList(growable: false)
-        : current.configOptions;
+        : (providerChanged ? const <ConfigOption>[] : current.configOptions);
     if (profile != null && configOptions.isNotEmpty) {
       configOptions = AgentAdapterFactory.forProfile(
         profile,
@@ -357,7 +363,9 @@ abstract final class HubSessionMapper {
               .whereType<Map<Object?, Object?>>()
               .map((m) => AvailableCommand.fromJson(_toStringMap(m)))
               .toList(growable: false)
-        : current.availableCommands;
+        : (providerChanged
+              ? const <AvailableCommand>[]
+              : current.availableCommands);
 
     final rawUsage = payload['usage'];
     final usage = rawUsage is Map
@@ -443,8 +451,10 @@ abstract final class HubSessionMapper {
     final nextIsColdRestored = header['isColdRestored'] is bool
         ? header['isColdRestored']! as bool
         : false;
-    final nextTierLabel =
-        (header['activeTierLabel'] as String?) ?? current.activeTierLabel;
+    final incomingTierLabel = header['activeTierLabel'] as String?;
+    final nextTierLabel = providerChanged
+        ? incomingTierLabel
+        : (incomingTierLabel ?? current.activeTierLabel);
     final nextIsQueuePaused = payload['isQueuePaused'] is bool
         ? payload['isQueuePaused']! as bool
         : current.isQueuePaused;
@@ -479,6 +489,8 @@ abstract final class HubSessionMapper {
       activityState: activity,
       entries: entries,
       entriesLoaded: true,
+      clearModels: providerChanged,
+      clearModes: providerChanged,
       configOptions: List<ConfigOption>.unmodifiable(configOptions),
       availableCommands: List<AvailableCommand>.unmodifiable(commands),
       plan: List<PlanEntry>.unmodifiable(plan),
@@ -493,6 +505,7 @@ abstract final class HubSessionMapper {
       isColdRestored: nextIsColdRestored,
       pinned: nextPinned,
       activeTierLabel: nextTierLabel,
+      clearActiveTierLabel: providerChanged && nextTierLabel == null,
       participatingAgentIds: participating.isNotEmpty
           ? List<String>.unmodifiable(participating)
           : current.participatingAgentIds,
@@ -530,6 +543,7 @@ abstract final class HubSessionMapper {
 
     return HubSessionApplyResult(
       next,
+      agentId: next.agentProfileId,
       activityTransition: next.activityState != current.activityState
           ? next.activityState
           : null,
@@ -573,6 +587,7 @@ abstract final class HubSessionMapper {
             x.turnDurationMs == y.turnDurationMs &&
             x.summaryOfBranchId == y.summaryOfBranchId &&
             x.landedBy == y.landedBy &&
+            x.mergeGroupId == y.mergeGroupId &&
             _tokenUsageEqual(x.turnUsage, y.turnUsage),
       (final ThoughtEntry x, final ThoughtEntry y) =>
         x.text == y.text &&
@@ -1073,6 +1088,18 @@ abstract final class HubSessionMapper {
           final detachedBranchIds = op['detachedBranchIds'] is List
               ? (op['detachedBranchIds']! as List).whereType<String>().toSet()
               : const <String>{};
+          final unlandedBranchIds = op['unlandedBranchIds'] is List
+              ? (op['unlandedBranchIds']! as List).whereType<String>().toSet()
+              : const <String>{};
+          final isNoOp =
+              op['noOp'] == true ||
+              (detachedEntryIds.isEmpty &&
+                  detachedBranchIds.isEmpty &&
+                  unlandedBranchIds.isEmpty &&
+                  nextEpoch == state.mainlineEpoch);
+          if (isNoOp) {
+            break;
+          }
           if (detachedEntryIds.isNotEmpty) {
             final list = ensureEntries();
             for (var i = 0; i < list.length; i++) {
@@ -1085,14 +1112,28 @@ abstract final class HubSessionMapper {
             }
           }
           final updatedBranches = state.sideBranches
-              .map(
-                (b) => detachedBranchIds.contains(b.branchId)
-                    ? b.copyWith(
-                        status: SideBranchStatus.detached,
-                        detachedAtEpoch: nextEpoch,
-                      )
-                    : b,
-              )
+              .map((b) {
+                if (detachedBranchIds.contains(b.branchId)) {
+                  return b.copyWith(
+                    status: SideBranchStatus.detached,
+                    detachedAtEpoch: nextEpoch,
+                  );
+                }
+                final summaryDetached =
+                    b.status == SideBranchStatus.landed &&
+                    b.summaryEntryId != null &&
+                    detachedEntryIds.contains(b.summaryEntryId);
+                if (unlandedBranchIds.contains(b.branchId) || summaryDetached) {
+                  return b.copyWith(
+                    status: SideBranchStatus.active,
+                    clearSummaryEntryId: true,
+                    clearLandedAt: true,
+                    clearLandedBy: true,
+                    clearMergeGroupId: true,
+                  );
+                }
+                return b;
+              })
               .toList(growable: false);
           final updatedAffinities = <String, ProviderSessionAffinity>{
             for (final kv in state.providerSessions.entries)
@@ -1127,30 +1168,52 @@ abstract final class HubSessionMapper {
           final restoredBranchIds = op['restoredBranchIds'] is List
               ? (op['restoredBranchIds']! as List).whereType<String>().toSet()
               : const <String>{};
+          final restoredSummaryByBranchId = <String, AssistantMessageEntry>{};
           if (restoredEntryIds.isNotEmpty) {
             final list = ensureEntries();
             for (var i = 0; i < list.length; i++) {
               final e = list[i];
               if (restoredEntryIds.contains(e.id) && e.detached) {
-                list[i] = e.withDetached(false);
+                final restored = e.withDetached(false);
+                list[i] = restored;
                 entriesMutated = true;
                 diffRelevantMutation = true;
+                if (restored is AssistantMessageEntry &&
+                    restored.branchId == null &&
+                    restored.summaryOfBranchId != null &&
+                    restored.summaryOfBranchId!.isNotEmpty) {
+                  restoredSummaryByBranchId[restored.summaryOfBranchId!] =
+                      restored;
+                }
               }
             }
           }
           final updatedBranches = state.sideBranches
-              .map(
-                (b) => restoredBranchIds.contains(b.branchId)
-                    ? b.copyWith(
-                        status:
-                            b.summaryEntryId != null &&
-                                b.summaryEntryId!.isNotEmpty
-                            ? SideBranchStatus.landed
-                            : SideBranchStatus.active,
-                        clearDetachedAtEpoch: true,
-                      )
-                    : b,
-              )
+              .map((b) {
+                if (restoredBranchIds.contains(b.branchId)) {
+                  return b.copyWith(
+                    status:
+                        b.summaryEntryId != null &&
+                            b.summaryEntryId!.isNotEmpty
+                        ? SideBranchStatus.landed
+                        : SideBranchStatus.active,
+                    clearDetachedAtEpoch: true,
+                  );
+                }
+                final restoredSummary = restoredSummaryByBranchId[b.branchId];
+                if (restoredSummary != null &&
+                    b.status == SideBranchStatus.active &&
+                    (b.summaryEntryId == null || b.summaryEntryId!.isEmpty)) {
+                  return b.copyWith(
+                    status: SideBranchStatus.landed,
+                    summaryEntryId: restoredSummary.id,
+                    landedAt: restoredSummary.timestamp,
+                    landedBy: restoredSummary.landedBy,
+                    mergeGroupId: restoredSummary.mergeGroupId,
+                  );
+                }
+                return b;
+              })
               .toList(growable: false);
           state = state.copyWith(
             mainlineEpoch: nextEpoch,
@@ -1188,6 +1251,7 @@ abstract final class HubSessionMapper {
 
     return HubSessionApplyResult(
       state,
+      agentId: state.agentProfileId,
       activityTransition: activityTransition,
       errorDetail: errorDetail,
       shouldPersistNow: persistNow,
@@ -1450,6 +1514,12 @@ abstract final class HubSessionMapper {
   }
 
   static int? _asInt(Object? raw) => raw is num ? raw.toInt() : null;
+
+  static String? _nonEmptyString(Object? raw) {
+    if (raw is! String) return null;
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
 
   static List<PromptAttachmentSummary> _parseAttachments(Object? raw) {
     if (raw is! List) return const [];

@@ -2225,7 +2225,7 @@ final class PolyglotLocalApiServer {
               'targets': <String, Object?>{
                 'type': 'array',
                 'description':
-                    'List of target provider IDs (strings) or target objects {agentProfileId, title?, worktreePath?, bypassPermissions?}.',
+                    'List of 1–10 target provider IDs (strings) or target objects {agentProfileId, title?, worktreePath?, bypassPermissions?, configOverrides?}.',
                 'items': <String, Object?>{},
               },
               'anchorEntryId': <String, Object?>{
@@ -2242,7 +2242,7 @@ final class PolyglotLocalApiServer {
                 'type': 'string',
                 'enum': <String>['direct', 'manual', 'agent_decided'],
                 'description':
-                    'Return policy for spawned side branches: "direct" (1-round auto-land), "manual" (keep open for comparison), or "agent_decided" (let branch agent call polyglot_branch_return when ready).',
+                    'Return policy for spawned side branches: "direct" (1-round auto-land onto main) or "manual" (isolated side branches where users can compare/adopt and branch agents can call polyglot_branch_return; legacy "agent_decided" is accepted identically to "manual").',
               },
               'waitForCompletion': <String, Object?>{
                 'type': 'boolean',

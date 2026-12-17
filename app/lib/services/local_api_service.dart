@@ -1569,10 +1569,10 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
         'targets must contain at least one valid agentProfileId.',
       );
     }
-    if (specs.length > 4) {
+    if (specs.length > kMaxBroadcastTargets) {
       return LocalApiResponse.error(
         HttpStatus.badRequest,
-        'max_fanout_targets_exceeded: at most 4 targets are permitted per polyglot_branch_fanout call.',
+        'max_fanout_targets_exceeded: at most $kMaxBroadcastTargets targets are permitted per polyglot_branch_fanout call.',
       );
     }
     final parsedPolicy = BranchReturnPolicy.tryFromWire(returnPolicy);
@@ -1756,6 +1756,9 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       if (outcome.disposalDeferred) 'disposalDeferred': true,
       'replacedExisting': outcome.replacedExisting,
       if (outcome.mainlineEpoch != null) 'mainlineEpoch': outcome.mainlineEpoch,
+      if (outcome.mergeGroupId != null && outcome.mergeGroupId!.isNotEmpty)
+        'mergeGroupId': outcome.mergeGroupId,
+      if (outcome.summarized) 'summarized': true,
     });
   }
 

@@ -42,6 +42,10 @@ final class TurnGraphNode {
     this.suppressedQuestionsCount = 0,
     this.worktreePath,
     this.isSyntheticAnchor = false,
+    this.mergeGroupId,
+    this.mergedBranchIds = const <String>[],
+    this.mergedEntryIds = const <String>[],
+    this.mergedAgentIds = const <String>[],
   });
 
   final String id;
@@ -68,10 +72,27 @@ final class TurnGraphNode {
   final int suppressedQuestionsCount;
   final String? worktreePath;
   final bool isSyntheticAnchor;
+
+  /// Shared convergence group ID when 2+ sibling branch replies land together
+  /// into a single Lane 0 merge node (ADR 0007 v2 #1).
+  final String? mergeGroupId;
+
+  /// Ordered source branch IDs converged into this Lane 0 landed node.
+  final List<String> mergedBranchIds;
+
+  /// Ordered mainline entry IDs collapsed into this Lane 0 landed node.
+  final List<String> mergedEntryIds;
+
+  /// Ordered agent profile IDs participating in this Lane 0 landed node.
+  final List<String> mergedAgentIds;
+
+  /// Whether this node collapses 2+ sibling branch landings into one converged
+  /// Lane 0 merge node.
+  bool get isMergedGroup => mergedEntryIds.length > 1;
 }
 
-/// Edge connecting two Turn Graph nodes (`mainline`, `fork`, or `land`).
-enum TurnGraphEdgeKind { mainline, fork, land }
+/// Edge connecting two Turn Graph nodes (`mainline`, `mainlineBreak`, `fork`, or `land`).
+enum TurnGraphEdgeKind { mainline, mainlineBreak, fork, land }
 
 final class TurnGraphEdge {
   const TurnGraphEdge({
@@ -81,6 +102,7 @@ final class TurnGraphEdge {
     required this.toRow,
     required this.toLane,
     required this.kind,
+    this.skippedTurns = 0,
   });
 
   final String id;
@@ -89,6 +111,10 @@ final class TurnGraphEdge {
   final int toRow;
   final int toLane;
   final TurnGraphEdgeKind kind;
+
+  /// Number of hidden mainline turns skipped across a [TurnGraphEdgeKind.mainlineBreak]
+  /// edge when filters produce a disconnected subgraph (`#8`).
+  final int skippedTurns;
 }
 
 /// Deterministic `(row, lane, edges)` projection shared between Web D3 and
@@ -103,6 +129,28 @@ final class TurnGraphLayout {
   final List<TurnGraphNode> nodes;
   final List<TurnGraphEdge> edges;
   final int laneCount;
+}
+
+String _displayAgentName(String? agentId) => switch (agentId?.trim()) {
+  'agy' => 'Antigravity',
+  'codex' => 'Codex',
+  'grok' => 'Grok',
+  final id? when id.isNotEmpty => id,
+  _ => 'agent',
+};
+
+final class _MainlineUnit {
+  const _MainlineUnit({
+    required this.origIndex,
+    required this.entries,
+    required this.mergeGroupId,
+  });
+
+  final int origIndex;
+  final List<TranscriptEntry> entries;
+  final String? mergeGroupId;
+
+  bool get isMergedGroup => entries.length > 1;
 }
 
 String _summarizeEntry(TranscriptEntry entry) {
@@ -247,14 +295,111 @@ TurnGraphLayout computeTurnGraphLayout(
     }
   }
 
+  final branchById = <String, SideBranch>{
+    for (final b in snapshot.sideBranches) b.branchId: b,
+  };
+
+  // Collapse consecutive mainline landed entries sharing the same non-empty
+  // `mergeGroupId` (and matching `detached` flag) into one logical Lane 0
+  // mainline unit BEFORE filtering so both `#1` convergence and `#8`
+  // skipped-turn tracking operate on canonical mainline turn units.
+  final mainlineUnits = <_MainlineUnit>[];
+  {
+    var i = 0;
+    while (i < mainlineEntries.length) {
+      final entry = mainlineEntries[i];
+      final mg = entry is AssistantMessageEntry &&
+              entry.summaryOfBranchId != null
+          ? entry.mergeGroupId?.trim()
+          : null;
+      if (mg != null && mg.isNotEmpty) {
+        final grouped = <AssistantMessageEntry>[entry as AssistantMessageEntry];
+        var j = i + 1;
+        while (j < mainlineEntries.length) {
+          final next = mainlineEntries[j];
+          if (next is AssistantMessageEntry &&
+              next.summaryOfBranchId != null &&
+              next.detached == entry.detached &&
+              next.mergeGroupId?.trim() == mg) {
+            grouped.add(next);
+            j++;
+          } else {
+            break;
+          }
+        }
+        mainlineUnits.add(
+          _MainlineUnit(
+            origIndex: mainlineUnits.length,
+            entries: List<TranscriptEntry>.unmodifiable(grouped),
+            mergeGroupId: mg,
+          ),
+        );
+        i = j;
+      } else {
+        mainlineUnits.add(
+          _MainlineUnit(
+            origIndex: mainlineUnits.length,
+            entries: <TranscriptEntry>[entry],
+            mergeGroupId: null,
+          ),
+        );
+        i++;
+      }
+    }
+  }
+
+  String resolveMergedParticipantLabel(AssistantMessageEntry msg) {
+    final modelLabel = msg.modelLabel?.trim();
+    if (modelLabel != null && modelLabel.isNotEmpty) return modelLabel;
+    final bid = msg.summaryOfBranchId;
+    final branchTitle = bid != null ? branchById[bid]?.title?.trim() : null;
+    if (branchTitle != null && branchTitle.isNotEmpty) return branchTitle;
+    return _displayAgentName(msg.agentId);
+  }
+
+  bool unitIsVisible(_MainlineUnit unit) {
+    final attached = <SideBranch>[
+      for (final e in unit.entries) ...?branchesByAnchor[e.id],
+    ];
+    final landedSourceMatched = unit.entries.any(
+      (e) =>
+          e is AssistantMessageEntry &&
+          e.summaryOfBranchId != null &&
+          matchedBranchIds.contains(e.summaryOfBranchId),
+    );
+    if (hasBranchStatusFilter && attached.isEmpty && !landedSourceMatched) {
+      return false;
+    }
+    if (hasAgentFilter && attached.isEmpty && !landedSourceMatched) {
+      final matchesAgent = unit.entries.any(
+        (e) => e is AssistantMessageEntry && e.agentId == cleanAgentFilter,
+      );
+      if (!matchesAgent) return false;
+    }
+    if (queryLower.isNotEmpty && attached.isEmpty && !landedSourceMatched) {
+      final matchesQuery = unit.entries.any((e) {
+        if (_summarizeEntry(e).toLowerCase().contains(queryLower)) return true;
+        if (e is AssistantMessageEntry &&
+            resolveMergedParticipantLabel(e).toLowerCase().contains(queryLower)) {
+          return true;
+        }
+        return false;
+      });
+      if (!matchesQuery) return false;
+    }
+    return true;
+  }
+
   // Track which branches will have a visible land target later in the graph so
   // their lane remains reserved across intermediate anchors (preventing crossings).
   final visibleLandSummaryIds = <String>{
-    for (final e in mainlineEntries)
-      if (e is AssistantMessageEntry &&
-          e.summaryOfBranchId != null &&
-          matchedBranchIds.contains(e.summaryOfBranchId))
-        e.id,
+    for (final unit in mainlineUnits)
+      if (unitIsVisible(unit))
+        for (final e in unit.entries)
+          if (e is AssistantMessageEntry &&
+              e.summaryOfBranchId != null &&
+              matchedBranchIds.contains(e.summaryOfBranchId))
+            e.id,
   };
 
   final branchNodeById = <String, TurnGraphNode>{};
@@ -262,6 +407,7 @@ TurnGraphLayout computeTurnGraphLayout(
   final reservedLanes = <int>{};
   var maxLane = 0;
   int? prevMainRow;
+  int? prevMainOrigIdx;
 
   void appendBranchesForAnchor(int anchorRow, List<SideBranch> attached) {
     final usedAtThisAnchor = <int>{};
@@ -311,6 +457,7 @@ TurnGraphLayout computeTurnGraphLayout(
         turnStatus: branch.turnStatus,
         hasUnlandedUpdates: branch.hasUnlandedUpdates,
         suppressedQuestionsCount: branch.suppressedQuestionsCount,
+        mergeGroupId: branch.mergeGroupId,
         worktreePath: branch.worktreePath,
       );
       nodes.add(bNode);
@@ -371,91 +518,160 @@ TurnGraphLayout computeTurnGraphLayout(
     appendBranchesForAnchor(row, attached);
   }
 
-  for (final entry in mainlineEntries) {
-    final attached = branchesByAnchor[entry.id] ?? const <SideBranch>[];
-    final preview = _summarizeEntry(entry);
-    final isLanded =
-        entry is AssistantMessageEntry && entry.summaryOfBranchId != null;
-    final landedSourceMatched =
-        isLanded && matchedBranchIds.contains(entry.summaryOfBranchId);
+  for (final unit in mainlineUnits) {
+    if (!unitIsVisible(unit)) continue;
 
-    if (hasBranchStatusFilter && attached.isEmpty && !landedSourceMatched) {
-      continue;
-    }
-    if (hasAgentFilter && attached.isEmpty && !landedSourceMatched) {
-      final entryAgent = entry is AssistantMessageEntry ? entry.agentId : null;
-      if (entryAgent != cleanAgentFilter) continue;
-    }
-    if (queryLower.isNotEmpty &&
-        attached.isEmpty &&
-        !landedSourceMatched &&
-        !preview.toLowerCase().contains(queryLower)) {
-      continue;
-    }
-
+    final attached = <SideBranch>[
+      for (final e in unit.entries) ...?branchesByAnchor[e.id],
+    ];
     final row = nodes.length;
-    final kind = switch (entry) {
-      UserPromptEntry() => TurnGraphNodeKind.mainlineUser,
-      AssistantMessageEntry() when isLanded => TurnGraphNodeKind.mainlineLanded,
-      _ => TurnGraphNodeKind.mainlineAssistant,
-    };
-    final label = switch (entry) {
-      UserPromptEntry() => 'User',
-      AssistantMessageEntry() when isLanded =>
-        'Landed · ${entry.agentId ?? 'agent'}',
-      AssistantMessageEntry() => entry.agentId ?? 'Assistant',
-      _ => 'Turn',
-    };
 
-    nodes.add(
-      TurnGraphNode(
-        id: entry.id,
-        row: row,
-        lane: 0,
-        kind: kind,
-        label: label,
-        preview: preview,
-        agentId: entry is AssistantMessageEntry ? entry.agentId : null,
-        branchId: entry is AssistantMessageEntry
-            ? entry.summaryOfBranchId
-            : null,
-        entryId: entry.id,
-        detached: entry.detached,
-        landedBy: entry is AssistantMessageEntry ? entry.landedBy : null,
-      ),
-    );
+    if (unit.isMergedGroup) {
+      final groupEntries = unit.entries.cast<AssistantMessageEntry>();
+      final first = groupEntries.first;
+      final mergedBranchIds = <String>[];
+      final seenBranchIds = <String>{};
+      final mergedEntryIds = <String>[];
+      final mergedAgentIds = <String>[];
+      final participantLabels = <String>[];
+      for (final msg in groupEntries) {
+        mergedEntryIds.add(msg.id);
+        final bid = msg.summaryOfBranchId;
+        if (bid != null && bid.isNotEmpty && seenBranchIds.add(bid)) {
+          mergedBranchIds.add(bid);
+        }
+        final aid = msg.agentId?.trim();
+        if (aid != null && aid.isNotEmpty) {
+          mergedAgentIds.add(aid);
+        }
+        participantLabels.add(resolveMergedParticipantLabel(msg));
+      }
+      final combinedLabel = participantLabels.join(' + ');
+      final preview = _summarizeEntry(first);
+      nodes.add(
+        TurnGraphNode(
+          id: 'merge:${unit.mergeGroupId}',
+          row: row,
+          lane: 0,
+          kind: TurnGraphNodeKind.mainlineLanded,
+          label: combinedLabel,
+          preview: preview,
+          agentId: first.agentId,
+          branchId: first.summaryOfBranchId,
+          entryId: first.id,
+          detached: first.detached,
+          landedBy: first.landedBy,
+          mergeGroupId: unit.mergeGroupId,
+          mergedBranchIds: List<String>.unmodifiable(mergedBranchIds),
+          mergedEntryIds: List<String>.unmodifiable(mergedEntryIds),
+          mergedAgentIds: List<String>.unmodifiable(mergedAgentIds),
+        ),
+      );
+    } else {
+      final entry = unit.entries.single;
+      final preview = _summarizeEntry(entry);
+      final isLanded =
+          entry is AssistantMessageEntry && entry.summaryOfBranchId != null;
+      final kind = switch (entry) {
+        UserPromptEntry() => TurnGraphNodeKind.mainlineUser,
+        AssistantMessageEntry() when isLanded =>
+          TurnGraphNodeKind.mainlineLanded,
+        _ => TurnGraphNodeKind.mainlineAssistant,
+      };
+      final label = switch (entry) {
+        UserPromptEntry() => 'User',
+        AssistantMessageEntry() when isLanded =>
+          'Landed · ${entry.agentId ?? 'agent'}',
+        AssistantMessageEntry() => entry.agentId ?? 'Assistant',
+        _ => 'Turn',
+      };
+      final singleBranchIds = isLanded
+          ? <String>[entry.summaryOfBranchId!]
+          : const <String>[];
+      final singleEntryIds = isLanded ? <String>[entry.id] : const <String>[];
+      final singleAgentIds =
+          isLanded && entry.agentId != null && entry.agentId!.isNotEmpty
+          ? <String>[entry.agentId!]
+          : const <String>[];
 
-    if (prevMainRow != null) {
-      edges.add(
-        TurnGraphEdge(
-          id: 'main-$prevMainRow-$row',
-          fromRow: prevMainRow,
-          fromLane: 0,
-          toRow: row,
-          toLane: 0,
-          kind: TurnGraphEdgeKind.mainline,
+      nodes.add(
+        TurnGraphNode(
+          id: entry.id,
+          row: row,
+          lane: 0,
+          kind: kind,
+          label: label,
+          preview: preview,
+          agentId: entry is AssistantMessageEntry ? entry.agentId : null,
+          branchId: entry is AssistantMessageEntry
+              ? entry.summaryOfBranchId
+              : null,
+          entryId: entry.id,
+          detached: entry.detached,
+          landedBy: entry is AssistantMessageEntry ? entry.landedBy : null,
+          mergeGroupId: entry is AssistantMessageEntry
+              ? entry.mergeGroupId
+              : null,
+          mergedBranchIds: List<String>.unmodifiable(singleBranchIds),
+          mergedEntryIds: List<String>.unmodifiable(singleEntryIds),
+          mergedAgentIds: List<String>.unmodifiable(singleAgentIds),
         ),
       );
     }
-    prevMainRow = row;
 
-    if (isLanded) {
-      final srcBranchId = entry.summaryOfBranchId!;
-      final src = branchNodeById[srcBranchId];
-      if (src != null) {
+    if (prevMainRow != null) {
+      final skipped = prevMainOrigIdx != null
+          ? unit.origIndex - prevMainOrigIdx - 1
+          : unit.origIndex;
+      if (skipped > 0) {
         edges.add(
           TurnGraphEdge(
-            id: 'land-$srcBranchId-$row',
-            fromRow: src.row,
-            fromLane: src.lane,
+            id: 'break-$prevMainRow-$row',
+            fromRow: prevMainRow,
+            fromLane: 0,
             toRow: row,
             toLane: 0,
-            kind: TurnGraphEdgeKind.land,
+            kind: TurnGraphEdgeKind.mainlineBreak,
+            skippedTurns: skipped,
           ),
         );
-        final freed = reservedLaneByBranchId.remove(srcBranchId);
-        if (freed != null) {
-          reservedLanes.remove(freed);
+      } else {
+        edges.add(
+          TurnGraphEdge(
+            id: 'main-$prevMainRow-$row',
+            fromRow: prevMainRow,
+            fromLane: 0,
+            toRow: row,
+            toLane: 0,
+            kind: TurnGraphEdgeKind.mainline,
+          ),
+        );
+      }
+    }
+    prevMainRow = row;
+    prevMainOrigIdx = unit.origIndex;
+
+    final emittedLandSources = <String>{};
+    for (final e in unit.entries) {
+      if (e is AssistantMessageEntry && e.summaryOfBranchId != null) {
+        final srcBranchId = e.summaryOfBranchId!;
+        if (!emittedLandSources.add(srcBranchId)) continue;
+        final src = branchNodeById[srcBranchId];
+        if (src != null) {
+          edges.add(
+            TurnGraphEdge(
+              id: 'land-$srcBranchId-$row',
+              fromRow: src.row,
+              fromLane: src.lane,
+              toRow: row,
+              toLane: 0,
+              kind: TurnGraphEdgeKind.land,
+            ),
+          );
+          final freed = reservedLaneByBranchId.remove(srcBranchId);
+          if (freed != null) {
+            reservedLanes.remove(freed);
+          }
         }
       }
     }

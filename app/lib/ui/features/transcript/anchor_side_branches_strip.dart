@@ -13,12 +13,11 @@ import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';
 import '../../design/provider_icon.dart';
 import '../settings/settings_primitives.dart';
-import 'markdown_view.dart';
-import 'thought_row.dart';
-import 'tool_call_row.dart';
+import 'branch_entries_view.dart';
 
 enum _BranchOverflowAction {
   replaceAdopted,
+  reopen,
   peerPeek,
   openInGraph,
   prune,
@@ -27,7 +26,14 @@ enum _BranchOverflowAction {
 
 /// Aerospace inline Side-Branch switcher, side-by-side comparator, and
 /// multi-branch landing strip anchored directly under a mainline
-/// [UserPromptEntry] (ADR 0007).
+/// [UserPromptEntry] (ADR 0007 v2 `#2`, `#3`, `#4`, `#11`, `#12`, `#13`):
+/// - Automatically returns `SizedBox.shrink()` when every visible branch at
+///   this anchor is `landed` (0 active branches -> zero double-vision `#4`).
+/// - Single horizontally scrollable compact Model Tab strip scaling cleanly
+///   from 1..10 branches, showing either 1 active card or up to 2 side-by-side.
+/// - Read-only archived landed branches by default (`Reopen branch` in `···`).
+/// - Summarizing spinner feedback while landing multi-turn/oversized branches.
+/// - Full mainline-parity rendering via [SideBranchEntriesView].
 final class AnchorSideBranchesStrip extends StatefulWidget {
   const AnchorSideBranchesStrip({
     super.key,
@@ -47,6 +53,7 @@ final class AnchorSideBranchesStrip extends StatefulWidget {
     this.onOpenFileLink,
     this.onOpenImage,
     this.onOpenDiffInReview,
+    this.onQuoteBranchEntry,
     this.remoteFileLoader,
   });
 
@@ -55,17 +62,21 @@ final class AnchorSideBranchesStrip extends StatefulWidget {
   final List<TranscriptEntry> allEntries;
   final String workspacePath;
   final AgentRegistry? agentRegistry;
-  final void Function(String branchId, {required bool switchAdopted})? onAdopt;
-  final ValueChanged<List<String>>? onLandSelected;
+  final FutureOr<void> Function(String branchId, {required bool switchAdopted})?
+  onAdopt;
+  final FutureOr<void> Function(List<String> branchIds)? onLandSelected;
   final ValueChanged<String>? onPrune;
   final ValueChanged<String>? onRestore;
   final ValueChanged<String>? onCancel;
   final Future<BranchPeekResult?> Function(String branchId)? onPeerPeek;
   final void Function(String branchId, String prompt)? onSendFollowup;
-  final ValueChanged<String>? onOpenInTurnGraph;
+  final void Function(String? targetSessionId, String? targetBranchId)?
+  onOpenInTurnGraph;
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
   final ValueChanged<String>? onOpenImage;
   final ValueChanged<String>? onOpenDiffInReview;
+  final void Function(AssistantMessageEntry message, String quotedText)?
+  onQuoteBranchEntry;
   final RemoteAssetPreviewLoader? remoteFileLoader;
 
   @override
@@ -78,7 +89,10 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
   bool _compareMode = false;
   String? _compareSecondaryId;
   bool _userCollapsed = false;
+  bool _batchLanding = false;
   final Set<String> _selectedForLand = <String>{};
+  final Set<String> _landingBranchIds = <String>{};
+  final Set<String> _reopenedBranchIds = <String>{};
   final Set<String> _expandedThoughtIds = <String>{};
   final Set<String> _expandedToolIds = <String>{};
   final Map<String, TextEditingController> _followupControllers =
@@ -101,7 +115,6 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
     super.didUpdateWidget(oldWidget);
     final currentIds = <String>{for (final b in widget.branches) b.branchId};
 
-    // Dispose controllers for removed branches.
     final staleCtrlIds = _followupControllers.keys
         .where((id) => !currentIds.contains(id))
         .toList(growable: false);
@@ -110,14 +123,23 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
     }
     _peekResults.removeWhere((id, _) => !currentIds.contains(id));
     _peekingBranchIds.removeWhere((id) => !currentIds.contains(id));
+    _landingBranchIds.removeWhere((id) => !currentIds.contains(id));
+    _reopenedBranchIds.removeWhere((id) => !currentIds.contains(id));
 
-    // Clean selection for branches that are no longer landable.
+    for (final b in widget.branches) {
+      final prev = _previousStatuses[b.branchId];
+      if (prev == SideBranchStatus.active &&
+          b.status == SideBranchStatus.landed &&
+          !b.hasUnlandedUpdates) {
+        _reopenedBranchIds.remove(b.branchId);
+      }
+    }
+
     _selectedForLand.removeWhere((id) {
       final b = widget.branches.where((x) => x.branchId == id).firstOrNull;
       return b == null || !_isLandable(b);
     });
 
-    // Auto-collapse or advance when the expanded branch transitions active -> landed.
     if (_expandedBranchId != null) {
       final expanded = widget.branches
           .where((b) => b.branchId == _expandedBranchId)
@@ -190,6 +212,11 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
       branch.status == SideBranchStatus.active ||
       (branch.status == SideBranchStatus.landed && branch.hasUnlandedUpdates);
 
+  bool _isReadOnlyArchived(SideBranch branch) =>
+      branch.status == SideBranchStatus.landed &&
+      !branch.hasUnlandedUpdates &&
+      !_reopenedBranchIds.contains(branch.branchId);
+
   String _agentDisplayName(String agentId) {
     final profile = widget.agentRegistry?.profiles
         .where((p) => p.id == agentId)
@@ -205,10 +232,19 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
     };
   }
 
-  String _branchLabel(SideBranch b) =>
-      (b.title != null && b.title!.trim().isNotEmpty)
-      ? b.title!.trim()
-      : _agentDisplayName(b.agentProfileId);
+  String _branchLabel(SideBranch b, List<TranscriptEntry> entries) {
+    final explicit = b.title?.trim();
+    if (explicit != null && explicit.isNotEmpty) return explicit;
+    for (var i = entries.length - 1; i >= 0; i--) {
+      final e = entries[i];
+      if (e is AssistantMessageEntry &&
+          e.modelLabel != null &&
+          e.modelLabel!.trim().isNotEmpty) {
+        return e.modelLabel!.trim();
+      }
+    }
+    return _agentDisplayName(b.agentProfileId);
+  }
 
   List<TranscriptEntry> _entriesFor(String branchId) => widget.allEntries
       .where((e) => e.branchId == branchId && !e.detached)
@@ -233,18 +269,43 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
     widget.onSendFollowup!(branchId, text);
   }
 
-  void _landMultiple(List<String> branchIds) {
-    if (branchIds.isEmpty) return;
+  Future<void> _adoptSingle(
+    String branchId, {
+    required bool switchAdopted,
+  }) async {
+    final cb = widget.onAdopt;
+    if (cb == null || _landingBranchIds.contains(branchId)) return;
+    setState(() => _landingBranchIds.add(branchId));
+    try {
+      await cb(branchId, switchAdopted: switchAdopted);
+    } finally {
+      if (mounted) {
+        setState(() => _landingBranchIds.remove(branchId));
+      }
+    }
+  }
+
+  Future<void> _landMultiple(List<String> branchIds) async {
+    if (branchIds.isEmpty || _batchLanding) return;
     setState(() {
+      _batchLanding = true;
+      _landingBranchIds.addAll(branchIds);
       _selectedForLand.removeAll(branchIds);
     });
-    if (widget.onLandSelected != null) {
-      widget.onLandSelected!(branchIds);
-      return;
-    }
-    if (widget.onAdopt != null) {
-      for (final id in branchIds) {
-        widget.onAdopt!(id, switchAdopted: false);
+    try {
+      if (widget.onLandSelected != null) {
+        await widget.onLandSelected!(branchIds);
+      } else if (widget.onAdopt != null) {
+        for (final id in branchIds) {
+          await widget.onAdopt!(id, switchAdopted: false);
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _batchLanding = false;
+          _landingBranchIds.removeAll(branchIds);
+        });
       }
     }
   }
@@ -334,6 +395,14 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
   @override
   Widget build(BuildContext context) {
     if (widget.branches.isEmpty) return const SizedBox.shrink();
+
+    // Auto-hide completely once EVERY visible branch at this anchor has landed
+    // (0 active branches and 0 unlanded updates -> zero double-vision #4).
+    final allLanded = widget.branches.every(
+      (b) => b.status == SideBranchStatus.landed && !b.hasUnlandedUpdates,
+    );
+    if (allLanded) return const SizedBox.shrink();
+
     final colors = context.colors;
     final l10n = context.l10n;
     final hasLandedSibling = widget.branches.any(
@@ -348,8 +417,7 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
     final canBatchLand =
         (widget.onLandSelected != null || widget.onAdopt != null) &&
         landableBranches.length >= 2;
-    final showCheckboxes =
-        canBatchLand || _selectedForLand.isNotEmpty;
+    final showCheckboxes = canBatchLand || _selectedForLand.isNotEmpty;
 
     final selectedBranch = _expandedBranchId == null
         ? null
@@ -362,7 +430,9 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
         final canCompare =
             constraints.maxWidth >= 560 && widget.branches.length >= 2;
         final isComparing = canCompare && _compareMode;
-        final comparePair = isComparing ? _resolveComparePair() : const <SideBranch>[];
+        final comparePair = isComparing
+            ? _resolveComparePair()
+            : const <SideBranch>[];
 
         final selectedOrderedIds = widget.branches
             .where((b) => _selectedForLand.contains(b.branchId))
@@ -375,106 +445,167 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // Scalable single-row horizontally scrollable tab strip (1..10 models #3)
               SelectionContainer.disabled(
-                child: Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
+                    Expanded(
+                      child: SingleChildScrollView(
+                        key: ValueKey<String>(
+                          'anchor-branch-tab-strip-${widget.anchorEntryId}',
+                        ),
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                ForkBranchGlyph(
+                                  color: colors.textMuted,
+                                  size: 12.5,
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  l10n.branchStripHeaderCount(
+                                    widget.branches.length,
+                                  ),
+                                  style: PolyglotTypography.monoBadge(
+                                    colors.textMuted,
+                                    size: 10,
+                                    weight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(width: 8),
+                            for (var i = 0; i < widget.branches.length; i++) ...[
+                              if (i > 0) const SizedBox(width: 6),
+                              Builder(
+                                builder: (_) {
+                                  final b = widget.branches[i];
+                                  final bEntries = _entriesFor(b.branchId);
+                                  return _BranchPill(
+                                    key: ValueKey<String>(
+                                      'anchor-branch-pill-${b.branchId}',
+                                    ),
+                                    branch: b,
+                                    label: _branchLabel(b, bEntries),
+                                    isSelected: isComparing
+                                        ? comparePair.any(
+                                            (p) => p.branchId == b.branchId,
+                                          )
+                                        : selectedBranch?.branchId ==
+                                              b.branchId,
+                                    isStreaming: _isBranchStreaming(
+                                      b,
+                                      bEntries,
+                                    ),
+                                    showCheckbox:
+                                        showCheckboxes && _isLandable(b),
+                                    isChecked: _selectedForLand.contains(
+                                      b.branchId,
+                                    ),
+                                    onToggleCheck: () =>
+                                        _toggleSelectForLand(b.branchId),
+                                    onTap: () => _handlePillTap(
+                                      b,
+                                      inCompare: isComparing,
+                                    ),
+                                  );
+                                },
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        ForkBranchGlyph(
-                          color: colors.textMuted,
-                          size: 12.5,
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          l10n.branchStripHeaderCount(widget.branches.length),
-                          style: PolyglotTypography.monoBadge(
-                            colors.textMuted,
-                            size: 10,
-                            weight: FontWeight.w600,
+                        if (selectedOrderedIds.isNotEmpty &&
+                            (widget.onLandSelected != null ||
+                                widget.onAdopt != null)) ...[
+                          SettingsButton(
+                            key: const ValueKey<String>(
+                              'anchor-branches-land-selected',
+                            ),
+                            label: _batchLanding
+                                ? l10n.branchLandSummarizing
+                                : l10n.branchStripLandSelected(
+                                    selectedOrderedIds.length,
+                                  ),
+                            icon: Icons.call_merge_rounded,
+                            variant: SettingsButtonVariant.primary,
+                            compact: true,
+                            loading: _batchLanding,
+                            onTap: _batchLanding
+                                ? null
+                                : () => unawaited(
+                                    _landMultiple(selectedOrderedIds),
+                                  ),
                           ),
-                        ),
+                          if (canCompare) const SizedBox(width: 6),
+                        ] else if (activeBranches.length >= 2 &&
+                            (widget.onLandSelected != null ||
+                                widget.onAdopt != null)) ...[
+                          SettingsButton(
+                            key: const ValueKey<String>(
+                              'anchor-branches-land-all',
+                            ),
+                            label: _batchLanding
+                                ? l10n.branchLandSummarizing
+                                : l10n.branchStripLandAll(
+                                    activeBranches.length,
+                                  ),
+                            icon: Icons.call_merge_rounded,
+                            variant: SettingsButtonVariant.secondary,
+                            compact: true,
+                            loading: _batchLanding,
+                            onTap: _batchLanding
+                                ? null
+                                : () => unawaited(
+                                    _landMultiple(
+                                      activeBranches
+                                          .map((b) => b.branchId)
+                                          .toList(growable: false),
+                                    ),
+                                  ),
+                          ),
+                          if (canCompare) const SizedBox(width: 6),
+                        ],
+                        if (canCompare)
+                          SettingsFilterChip(
+                            key: const ValueKey<String>(
+                              'anchor-branch-compare-toggle',
+                            ),
+                            label: isComparing
+                                ? l10n.branchStripSingleView
+                                : l10n.branchStripCompare,
+                            leading: Icon(
+                              isComparing
+                                  ? Icons.view_agenda_outlined
+                                  : Icons.view_column_outlined,
+                              size: 12.5,
+                              color: isComparing
+                                  ? colors.accentPrimary
+                                  : colors.textMuted,
+                            ),
+                            selected: isComparing,
+                            onTap: () => setState(() {
+                              _compareMode = !_compareMode;
+                              if (_compareMode) {
+                                _userCollapsed = false;
+                                _expandedBranchId ??=
+                                    widget.branches.first.branchId;
+                              }
+                            }),
+                          ),
                       ],
                     ),
-                    for (final b in widget.branches)
-                      _BranchPill(
-                        key: ValueKey<String>(
-                          'anchor-branch-pill-${b.branchId}',
-                        ),
-                        branch: b,
-                        label: _branchLabel(b),
-                        isSelected: isComparing
-                            ? comparePair.any((p) => p.branchId == b.branchId)
-                            : selectedBranch?.branchId == b.branchId,
-                        isStreaming: _isBranchStreaming(
-                          b,
-                          _entriesFor(b.branchId),
-                        ),
-                        showCheckbox: showCheckboxes && _isLandable(b),
-                        isChecked: _selectedForLand.contains(b.branchId),
-                        onToggleCheck: () => _toggleSelectForLand(b.branchId),
-                        onTap: () =>
-                            _handlePillTap(b, inCompare: isComparing),
-                      ),
-                    if (selectedOrderedIds.isNotEmpty &&
-                        (widget.onLandSelected != null ||
-                            widget.onAdopt != null))
-                      SettingsButton(
-                        key: const ValueKey<String>(
-                          'anchor-branches-land-selected',
-                        ),
-                        label: l10n.branchStripLandSelected(
-                          selectedOrderedIds.length,
-                        ),
-                        icon: Icons.call_merge_rounded,
-                        variant: SettingsButtonVariant.primary,
-                        compact: true,
-                        onTap: () => _landMultiple(selectedOrderedIds),
-                      )
-                    else if (activeBranches.length >= 2 &&
-                        (widget.onLandSelected != null ||
-                            widget.onAdopt != null))
-                      SettingsButton(
-                        key: const ValueKey<String>('anchor-branches-land-all'),
-                        label: l10n.branchStripLandAll(activeBranches.length),
-                        icon: Icons.call_merge_rounded,
-                        variant: SettingsButtonVariant.secondary,
-                        compact: true,
-                        onTap: () => _landMultiple(
-                          activeBranches
-                              .map((b) => b.branchId)
-                              .toList(growable: false),
-                        ),
-                      ),
-                    if (canCompare)
-                      SettingsFilterChip(
-                        key: const ValueKey<String>(
-                          'anchor-branch-compare-toggle',
-                        ),
-                        label: isComparing
-                            ? l10n.branchStripSingleView
-                            : l10n.branchStripCompare,
-                        leading: Icon(
-                          isComparing
-                              ? Icons.view_agenda_outlined
-                              : Icons.view_column_outlined,
-                          size: 12.5,
-                          color: isComparing
-                              ? colors.accentPrimary
-                              : colors.textMuted,
-                        ),
-                        selected: isComparing,
-                        onTap: () => setState(() {
-                          _compareMode = !_compareMode;
-                          if (_compareMode) {
-                            _userCollapsed = false;
-                            _expandedBranchId ??= widget.branches.first.branchId;
-                          }
-                        }),
-                      ),
                   ],
                 ),
               ),
@@ -544,6 +675,8 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
     final isLanded = branch.status == SideBranchStatus.landed;
     final isActive = branch.status == SideBranchStatus.active;
     final isDetached = branch.status == SideBranchStatus.detached;
+    final isReadOnly = _isReadOnlyArchived(branch);
+    final isLanding = _landingBranchIds.contains(branch.branchId);
     final hasUpdates = branch.hasUnlandedUpdates;
     final peekResult = _peekResults[branch.branchId];
     final isPeeking = _peekingBranchIds.contains(branch.branchId);
@@ -552,11 +685,13 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
       l10n,
       branch: branch,
       isStreaming: isStreaming,
+      isReadOnly: isReadOnly,
     );
     final overflowItems = _buildOverflowItems(
       l10n,
       branch: branch,
       hasLandedSibling: hasLandedSibling,
+      isReadOnly: isReadOnly,
     );
     final borderColor = isLanded
         ? colors.statusOk.withValues(alpha: isDark ? 0.36 : 0.30)
@@ -603,7 +738,7 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
-                              _branchLabel(branch),
+                              _branchLabel(branch, entries),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: PolyglotTypography.uiLabel(
@@ -636,16 +771,23 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
                                   key: ValueKey<String>(
                                     'anchor-branch-adopt-${branch.branchId}',
                                   ),
-                                  label: hasLandedSibling
-                                      ? l10n.branchStripAlsoLand
-                                      : l10n.branchStripAdopt,
+                                  label: isLanding
+                                      ? l10n.branchLandSummarizing
+                                      : (hasLandedSibling
+                                            ? l10n.branchStripAlsoLand
+                                            : l10n.branchStripAdopt),
                                   icon: Icons.call_merge_rounded,
                                   variant: SettingsButtonVariant.primary,
                                   compact: true,
-                                  onTap: () => widget.onAdopt!(
-                                    branch.branchId,
-                                    switchAdopted: false,
-                                  ),
+                                  loading: isLanding,
+                                  onTap: isLanding
+                                      ? null
+                                      : () => unawaited(
+                                          _adoptSingle(
+                                            branch.branchId,
+                                            switchAdopted: false,
+                                          ),
+                                        ),
                                 )
                               else if (isLanded &&
                                   hasUpdates &&
@@ -654,14 +796,21 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
                                   key: ValueKey<String>(
                                     'anchor-branch-reland-${branch.branchId}',
                                   ),
-                                  label: l10n.branchStripRelandUpdated,
+                                  label: isLanding
+                                      ? l10n.branchLandSummarizing
+                                      : l10n.branchStripRelandUpdated,
                                   icon: Icons.sync_rounded,
                                   variant: SettingsButtonVariant.secondary,
                                   compact: true,
-                                  onTap: () => widget.onAdopt!(
-                                    branch.branchId,
-                                    switchAdopted: false,
-                                  ),
+                                  loading: isLanding,
+                                  onTap: isLanding
+                                      ? null
+                                      : () => unawaited(
+                                          _adoptSingle(
+                                            branch.branchId,
+                                            switchAdopted: false,
+                                          ),
+                                        ),
                                 )
                               else if (isDetached && widget.onRestore != null)
                                 SettingsButton(
@@ -711,14 +860,13 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           statusBadge,
-                          if (branch.returnPolicy ==
-                                  BranchReturnPolicy.agentDecided &&
-                              isActive)
+                          if (isReadOnly)
                             SettingsStatusBadge(
-                              label: isStreaming
-                                  ? l10n.branchStripAgentManaged
-                                  : l10n.branchStripAwaitingAgentReturn,
-                              tone: SettingsTone.accent,
+                              key: ValueKey<String>(
+                                'anchor-branch-readonly-${branch.branchId}',
+                              ),
+                              label: l10n.branchArchivedReadOnlyBadge,
+                              tone: SettingsTone.neutral,
                             ),
                           if (branch.suppressedQuestionsCount > 0)
                             SettingsStatusBadge(
@@ -752,7 +900,7 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
                 ),
                 const SizedBox(height: 8),
 
-                // Rich branch transcript body
+                // Mainline-parity branch transcript body (#13)
                 if (entries.isEmpty)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 4),
@@ -778,11 +926,26 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
                     ),
                   )
                 else
-                  for (final entry in entries)
-                    _buildBranchEntry(context, colors, entry, branch: branch),
+                  SideBranchEntriesView(
+                    branch: branch,
+                    entries: entries,
+                    workspacePath: widget.workspacePath,
+                    agentNameResolver: _agentDisplayName,
+                    expandedThoughtIds: _expandedThoughtIds,
+                    expandedToolIds: _expandedToolIds,
+                    keyPrefix: 'branch',
+                    onOpenInTurnGraph: widget.onOpenInTurnGraph,
+                    onOpenFileLink: widget.onOpenFileLink,
+                    onOpenImage: widget.onOpenImage,
+                    onOpenDiffInReview: widget.onOpenDiffInReview,
+                    onQuoteText: widget.onQuoteBranchEntry,
+                    remoteFileLoader: widget.remoteFileLoader,
+                  ),
 
-                // Per-branch follow-up input (isolated controller per branchId)
-                if (widget.onSendFollowup != null && !isDetached) ...[
+                // Per-branch follow-up input (hidden on read-only landed branches #2)
+                if (widget.onSendFollowup != null &&
+                    !isDetached &&
+                    !isReadOnly) ...[
                   const SizedBox(height: 8),
                   SelectionContainer.disabled(
                     child: Row(
@@ -822,6 +985,7 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
     AppLocalizations l10n, {
     required SideBranch branch,
     required bool isStreaming,
+    required bool isReadOnly,
   }) {
     if (isStreaming) {
       return SettingsStatusBadge(
@@ -865,8 +1029,17 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
     AppLocalizations l10n, {
     required SideBranch branch,
     required bool hasLandedSibling,
+    required bool isReadOnly,
   }) {
     final items = <(_BranchOverflowAction, String, IconData, bool)>[];
+    if (isReadOnly && widget.onSendFollowup != null) {
+      items.add((
+        _BranchOverflowAction.reopen,
+        l10n.branchActionReopen,
+        Icons.lock_open_rounded,
+        false,
+      ));
+    }
     if (branch.status == SideBranchStatus.active &&
         hasLandedSibling &&
         widget.onAdopt != null) {
@@ -917,182 +1090,18 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
   void _handleOverflowAction(_BranchOverflowAction action, SideBranch branch) {
     switch (action) {
       case _BranchOverflowAction.replaceAdopted:
-        widget.onAdopt?.call(branch.branchId, switchAdopted: true);
+        unawaited(_adoptSingle(branch.branchId, switchAdopted: true));
+      case _BranchOverflowAction.reopen:
+        setState(() => _reopenedBranchIds.add(branch.branchId));
       case _BranchOverflowAction.peerPeek:
         unawaited(_triggerPeerPeek(branch.branchId));
       case _BranchOverflowAction.openInGraph:
-        widget.onOpenInTurnGraph?.call(branch.branchId);
+        widget.onOpenInTurnGraph?.call(null, branch.branchId);
       case _BranchOverflowAction.prune:
         widget.onPrune?.call(branch.branchId);
       case _BranchOverflowAction.restore:
         widget.onRestore?.call(branch.branchId);
     }
-  }
-
-  Widget _buildBranchEntry(
-    BuildContext context,
-    PolyglotColors colors,
-    TranscriptEntry entry, {
-    required SideBranch branch,
-  }) {
-    if (entry is ThoughtEntry) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 6),
-        child: PolyglotThoughtRow(
-          key: ValueKey<String>('branch-thought-${entry.id}'),
-          toggleKey: ValueKey<String>('branch-thought-toggle-${entry.id}'),
-          entry: entry,
-          compact: true,
-          initialExpanded: _expandedThoughtIds.contains(entry.id),
-          onExpandedChanged: (expanded) {
-            if (expanded) {
-              _expandedThoughtIds.add(entry.id);
-            } else {
-              _expandedThoughtIds.remove(entry.id);
-            }
-          },
-        ),
-      );
-    }
-
-    if (entry is UserPromptEntry) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 7),
-        child: Container(
-          decoration: BoxDecoration(
-            color: colors.bgUserCard,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: colors.borderSubtle.withValues(alpha: 0.65),
-            ),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Stack(
-            children: [
-              Positioned(
-                left: 0,
-                top: 0,
-                bottom: 0,
-                width: 2.5,
-                child: ColoredBox(
-                  color: colors.accentPrimary.withValues(alpha: 0.72),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(11, 7, 10, 7),
-                child: PolyglotMarkdownView(
-                  data: entry.text,
-                  workspacePath: widget.workspacePath,
-                  onOpenFileLink: widget.onOpenFileLink,
-                  onOpenImage: widget.onOpenImage,
-                  remoteFileLoader: widget.remoteFileLoader,
-                  baseTextStyle: PolyglotTypography.body(
-                    colors.textPrimary,
-                    size: 12.5,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    if (entry is AssistantMessageEntry) {
-      final text = entry.text;
-      if (text.isEmpty && entry.isStreaming) {
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 6),
-          child: Text(
-            '…',
-            style: PolyglotTypography.body(colors.textMuted, size: 13),
-          ),
-        );
-      }
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 7),
-        child: PolyglotMarkdownView(
-          key: ValueKey<String>('branch-md-${entry.id}'),
-          data: text,
-          isStreaming: entry.isStreaming,
-          workspacePath: widget.workspacePath,
-          onOpenFileLink: widget.onOpenFileLink,
-          onOpenImage: widget.onOpenImage,
-          remoteFileLoader: widget.remoteFileLoader,
-          baseTextStyle: PolyglotTypography.body(
-            colors.textPrimary,
-            size: 13,
-          ),
-        ),
-      );
-    }
-
-    if (entry is ToolCallEntry) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 5),
-        child: ToolCallRow(
-          key: ValueKey<String>('branch-tool-${entry.id}'),
-          entry: entry,
-          workspacePath: widget.workspacePath,
-          initialExpanded: _expandedToolIds.contains(entry.id),
-          onExpandedChanged: (expanded) {
-            if (expanded) {
-              _expandedToolIds.add(entry.id);
-            } else {
-              _expandedToolIds.remove(entry.id);
-            }
-          },
-          onOpenDiffInReview: widget.onOpenDiffInReview,
-          onOpenTurnGraph: widget.onOpenInTurnGraph != null
-              ? (branchId) =>
-                    widget.onOpenInTurnGraph!(branchId ?? branch.branchId)
-              : null,
-          onPreviewFile: widget.onOpenFileLink != null
-              ? (path) => widget.onOpenFileLink!(
-                  FileLinkTarget(
-                    path: DesktopWindow.resolveLocalPath(
-                      path,
-                      workspacePath: widget.workspacePath,
-                    ),
-                  ),
-                )
-              : null,
-        ),
-      );
-    }
-
-    if (entry is LocalShellEntry) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 5),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-          decoration: BoxDecoration(
-            color: colors.bgCanvas,
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(
-              color: colors.borderSubtle.withValues(alpha: 0.5),
-            ),
-          ),
-          child: Text(
-            '\$ ${entry.command}',
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: PolyglotTypography.mono(colors.textSecondary, size: 11),
-          ),
-        ),
-      );
-    }
-
-    final handoffText = entry is ProviderHandoffEntry
-        ? '→ ${entry.toAgentName}'
-        : _agentDisplayName(branch.agentProfileId);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
-      child: Text(
-        handoffText,
-        style: PolyglotTypography.monoBadge(colors.textMuted, size: 10),
-      ),
-    );
   }
 }
 
@@ -1132,7 +1141,6 @@ final class _BranchPillState extends State<_BranchPill> {
     final b = widget.branch;
     final isLanded = b.status == SideBranchStatus.landed;
     final isDetached = b.status == SideBranchStatus.detached;
-    final isAgentManaged = b.returnPolicy == BranchReturnPolicy.agentDecided;
 
     final bg = widget.isSelected
         ? colors.bgAccentSubtle
@@ -1253,14 +1261,6 @@ final class _BranchPillState extends State<_BranchPill> {
                   ),
                 ),
               ),
-              if (isAgentManaged && b.status == SideBranchStatus.active) ...[
-                const SizedBox(width: 5),
-                Icon(
-                  PolyglotIcons.spark,
-                  size: 11,
-                  color: colors.accentPrimary,
-                ),
-              ],
             ],
           ),
         ),
