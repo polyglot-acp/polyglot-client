@@ -48,6 +48,7 @@ import '../design/glow_layer.dart';
 import '../design/polyglot_theme.dart';
 import '../design/shortcut_key_bridge.dart';
 import '../features/approval/cross_session_approval_bar.dart';
+import '../features/composer/broadcast_config_tray.dart';
 import '../features/composer/composer_overlays.dart';
 import '../features/composer/markdown_text_controller.dart';
 import '../features/empty/empty_state_view.dart';
@@ -156,6 +157,8 @@ final class _AppShellState extends State<AppShell> {
   int _branchFocusRevision = 0;
   String? _directJumpEntryId;
   int _directJumpRevision = 0;
+  ComposerForkAnchor? _pendingForkAnchor;
+  int _pendingForkRevision = 0;
   FilePreviewRequest? _activePreviewRequest;
   int _previewRequestRevision = 0;
   bool _paletteOpen = false;
@@ -1727,14 +1730,57 @@ final class _AppShellState extends State<AppShell> {
 
   void _openPlanPanel() => _openContextTab(ContextPanelTab.plan);
 
-  void _openTurnGraph([String? branchId]) {
+  void _openTurnGraph([String? targetSessionId, String? targetBranchId]) {
+    final cleanSessionId = targetSessionId?.trim();
+    if (cleanSessionId != null && cleanSessionId.isNotEmpty) {
+      final currentSessionId =
+          _remoteCoordinator.activeSession?.sessionId ??
+          widget.sessionManager.activeSessionId;
+      if (currentSessionId != cleanSessionId) {
+        if (widget.sessionManager.sessionById(cleanSessionId) != null) {
+          _clearActiveRemoteSession();
+          widget.sessionManager.selectSession(cleanSessionId);
+        } else {
+          final remoteHit = _remoteCoordinator.findRemoteSessionById(
+            cleanSessionId,
+          );
+          if (remoteHit != null) {
+            _selectRemoteSession(remoteHit.nodeId, remoteHit.sessionId);
+          }
+        }
+      }
+    }
     setState(() {
       _contextPanelTab = ContextPanelTab.graph;
       _contextPanelOpen = true;
-      if (branchId != null && branchId.isNotEmpty) {
-        _focusedBranchId = branchId;
+      final cleanBranch = targetBranchId?.trim();
+      if (cleanBranch != null && cleanBranch.isNotEmpty) {
+        _focusedBranchId = cleanBranch;
+        _branchFocusRevision++;
+      } else if (cleanSessionId != null && cleanSessionId.isNotEmpty) {
+        _focusedBranchId = null;
         _branchFocusRevision++;
       }
+    });
+  }
+
+  void _requestInlineFork(ComposerForkAnchor anchor) {
+    setState(() {
+      _pendingForkAnchor = anchor;
+      _pendingForkRevision++;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _activeComposerFocusNode.requestFocus();
+    });
+  }
+
+  void _prefillComposer(String text) {
+    _composerController.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _activeComposerFocusNode.requestFocus();
     });
   }
 
@@ -2498,7 +2544,7 @@ final class _AppShellState extends State<AppShell> {
 
   Future<void> _broadcastFromEmptyState(
     String text,
-    List<String> targetAgentIds, {
+    List<BroadcastTargetSlot> targets, {
     required bool autoLand,
     required BranchReturnPolicy returnPolicy,
     required bool singleRound,
@@ -2507,7 +2553,7 @@ final class _AppShellState extends State<AppShell> {
     if (await _remoteCoordinator.broadcastFromEmptyState(
       text: text,
       agentId: _effectiveDraftAgentId,
-      targetAgentIds: targetAgentIds,
+      targets: targets,
       autoLand: autoLand,
       returnPolicy: returnPolicy,
       singleRound: singleRound,
@@ -2517,8 +2563,8 @@ final class _AppShellState extends State<AppShell> {
     }
 
     final ws = widget.workspaceService.activeWorkspacePath ?? '';
-    final primaryId = targetAgentIds.isNotEmpty
-        ? targetAgentIds.first
+    final primaryId = targets.isNotEmpty
+        ? targets.first.agentId
         : _effectiveDraftAgentId;
     final adapter =
         widget.agentRegistry.adapterById(primaryId) ??
@@ -2542,9 +2588,9 @@ final class _AppShellState extends State<AppShell> {
     );
     await controller.broadcastPrompt(
       prompt: text,
-      targets: targetAgentIds
-          .take(4)
-          .map((id) => BranchTargetSpec(agentProfileId: id))
+      targets: targets
+          .take(kMaxBroadcastTargets)
+          .map((s) => s.toBranchTargetSpec())
           .toList(growable: false),
       autoLand: autoLand,
       returnPolicy: returnPolicy,
@@ -3047,7 +3093,7 @@ final class _AppShellState extends State<AppShell> {
                                   onBroadcastPrompt:
                                       (
                                         text,
-                                        targetIds, {
+                                        targets, {
                                         required autoLand,
                                         required returnPolicy,
                                         required singleRound,
@@ -3056,7 +3102,7 @@ final class _AppShellState extends State<AppShell> {
                                       }) => unawaited(
                                         _broadcastFromEmptyState(
                                           text,
-                                          targetIds,
+                                          targets,
                                           autoLand: autoLand,
                                           returnPolicy: returnPolicy,
                                           singleRound: singleRound,
@@ -3066,7 +3112,20 @@ final class _AppShellState extends State<AppShell> {
                                   defaultBroadcastSingleRound:
                                       settings.broadcastSingleRoundDefault,
                                   defaultBranchReturnPolicy:
-                                      settings.defaultBranchReturnPolicy,
+                                      settings.effectiveUiBranchReturnPolicy,
+                                  savedBroadcastTargets:
+                                      settings.savedBroadcastTargets,
+                                  onSavedBroadcastTargetsChanged: (slots) =>
+                                      unawaited(
+                                        widget.settingsService
+                                            .setSavedBroadcastTargets(slots),
+                                      ),
+                                  requireBranchBypassConsent:
+                                      !settings.branchBypassConsentDismissed,
+                                  onDismissBranchBypassConsent: () => unawaited(
+                                    widget.settingsService
+                                        .setBranchBypassConsentDismissed(true),
+                                  ),
                                   onRunShellCommand:
                                       (cmd, {required sharedWithAgent}) =>
                                           unawaited(
@@ -3198,7 +3257,22 @@ final class _AppShellState extends State<AppShell> {
                                   defaultBroadcastSingleRound:
                                       settings.broadcastSingleRoundDefault,
                                   defaultBranchReturnPolicy:
-                                      settings.defaultBranchReturnPolicy,
+                                      settings.effectiveUiBranchReturnPolicy,
+                                  savedBroadcastTargets:
+                                      settings.savedBroadcastTargets,
+                                  onSavedBroadcastTargetsChanged: (slots) =>
+                                      unawaited(
+                                        widget.settingsService
+                                            .setSavedBroadcastTargets(slots),
+                                      ),
+                                  requireBranchBypassConsent:
+                                      !settings.branchBypassConsentDismissed,
+                                  onDismissBranchBypassConsent: () => unawaited(
+                                    widget.settingsService
+                                        .setBranchBypassConsentDismissed(true),
+                                  ),
+                                  externalForkAnchor: _pendingForkAnchor,
+                                  externalForkRevision: _pendingForkRevision,
                                   onOpenTurnGraph: _openTurnGraph,
                                   directJumpEntryId: _directJumpEntryId,
                                   directJumpRevision: _directJumpRevision,
@@ -3383,6 +3457,15 @@ final class _AppShellState extends State<AppShell> {
                           focusedBranchId: _focusedBranchId,
                           branchFocusRevision: _branchFocusRevision,
                           onSelectEntry: _jumpToTranscriptEntry,
+                          onRequestFork: _requestInlineFork,
+                          onPrefillComposer: _prefillComposer,
+                          onOpenTurnGraph: _openTurnGraph,
+                          remoteAgents:
+                              effectiveSession != null &&
+                                  effectiveSession.isRemoteMirror
+                              ? (_remoteCoordinator.activeNode?.agents ??
+                                    const <HubRemoteAgent>[])
+                              : const <HubRemoteAgent>[],
                           onInspectDiff: _openDiffInReview,
                           previewRequest: _activePreviewRequest,
                           previewRequestRevision: _previewRequestRevision,

@@ -1842,11 +1842,10 @@ final class _SettingsDialogState extends State<SettingsDialog> {
     AppSettings settings,
   ) {
     final l10n = context.l10n;
-    final policyHint = switch (settings.defaultBranchReturnPolicy) {
-      BranchReturnPolicy.direct => l10n.branchPolicyDirectDesc,
-      BranchReturnPolicy.manual => l10n.branchPolicyManualDesc,
-      BranchReturnPolicy.agentDecided => l10n.branchPolicyAgentDecidedDesc,
-    };
+    final uiMode = settings.effectiveUiBranchReturnPolicy;
+    final policyHint = uiMode.isDirectMode
+        ? l10n.branchModeDirectDesc
+        : l10n.branchModeSideBranchesDesc;
     return SettingsSectionCard(
       key: const ValueKey<String>('settings-branching-section'),
       eyebrow: l10n.settingsBranchingHeading,
@@ -1889,15 +1888,11 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                 key: const ValueKey<String>(
                   'settings-default-branch-return-policy',
                 ),
-                value: settings.defaultBranchReturnPolicy,
+                value: uiMode,
                 expand: true,
                 items: [
-                  (BranchReturnPolicy.direct, l10n.branchPolicyDirect),
-                  (BranchReturnPolicy.manual, l10n.branchPolicyManual),
-                  (
-                    BranchReturnPolicy.agentDecided,
-                    l10n.branchPolicyAgentDecided,
-                  ),
+                  (BranchReturnPolicy.direct, l10n.branchModeDirect),
+                  (BranchReturnPolicy.manual, l10n.branchModeSideBranches),
                 ],
                 onChanged: (next) => unawaited(
                   widget.settingsService.setDefaultBranchReturnPolicy(next),

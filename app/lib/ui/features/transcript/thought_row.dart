@@ -2,16 +2,18 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../infra/desktop_window.dart';
+import '../../../infra/file_preview_loader.dart';
 import '../../../l10n/l10n.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
-import 'transcript_selection.dart';
+import 'markdown_view.dart';
 
 /// Shared Aerospace collapsible reasoning row featuring [CelestialStarMark],
-/// Kapton-gold left rail, live duration ticker, and smooth [AnimatedSize]
-/// reveal across the mainline transcript, inline side-branch cards, and
-/// Turn Graph Branch Inspector.
+/// Kapton-gold left rail, live duration ticker, Markdown body, and smooth
+/// [AnimatedSize] reveal across the mainline transcript, inline side-branch
+/// cards, and Turn Graph Branch Inspector (ADR 0007 v2 `#13`).
 final class PolyglotThoughtRow extends StatefulWidget {
   const PolyglotThoughtRow({
     super.key,
@@ -20,6 +22,10 @@ final class PolyglotThoughtRow extends StatefulWidget {
     this.onExpandedChanged,
     this.compact = false,
     this.toggleKey,
+    this.workspacePath,
+    this.onOpenFileLink,
+    this.onOpenImage,
+    this.remoteFileLoader,
   });
 
   final ThoughtEntry entry;
@@ -27,6 +33,10 @@ final class PolyglotThoughtRow extends StatefulWidget {
   final ValueChanged<bool>? onExpandedChanged;
   final bool compact;
   final Key? toggleKey;
+  final String? workspacePath;
+  final ValueChanged<FileLinkTarget>? onOpenFileLink;
+  final ValueChanged<String>? onOpenImage;
+  final RemoteAssetPreviewLoader? remoteFileLoader;
 
   @override
   State<PolyglotThoughtRow> createState() => _PolyglotThoughtRowState();
@@ -166,21 +176,19 @@ final class _PolyglotThoughtRowState extends State<PolyglotThoughtRow> {
                       ),
                     ),
                   ),
-                  child: TranscriptSelectionScope.isInsideUnifiedArea(context)
-                      ? Text(
-                          widget.entry.text.trim(),
-                          style: PolyglotTypography.body(
-                            colors.textMuted,
-                            size: bodyFontSize,
-                          ),
-                        )
-                      : SelectableText(
-                          widget.entry.text.trim(),
-                          style: PolyglotTypography.body(
-                            colors.textMuted,
-                            size: bodyFontSize,
-                          ),
-                        ),
+                  child: PolyglotMarkdownView(
+                    data: widget.entry.text.trim(),
+                    isStreaming: !widget.entry.isCompleted,
+                    selectable: true,
+                    workspacePath: widget.workspacePath,
+                    onOpenFileLink: widget.onOpenFileLink,
+                    onOpenImage: widget.onOpenImage,
+                    remoteFileLoader: widget.remoteFileLoader,
+                    baseTextStyle: PolyglotTypography.body(
+                      colors.textMuted,
+                      size: bodyFontSize,
+                    ),
+                  ),
                 )
               : const SizedBox(width: double.infinity),
         ),

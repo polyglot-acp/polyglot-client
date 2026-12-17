@@ -9,7 +9,6 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../agents/agent_error.dart';
-import '../../../agents/agent_profile.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
 import '../../../infra/desktop_window.dart';
@@ -34,6 +33,7 @@ import '../../design/primitives.dart';
 import '../../design/provider_icon.dart';
 import '../../design/web_chip_presets.dart';
 import '../approval/approval_bar.dart';
+import '../composer/broadcast_config_tray.dart';
 import '../composer/composer_bar.dart';
 import '../composer/composer_overlays.dart';
 import '../graph/branch_dialogs.dart';
@@ -41,7 +41,6 @@ import '../markdown/markdown_perf_cache.dart';
 import '../preview/image_lightbox_dialog.dart';
 import '../question/question_prompt_card.dart';
 import '../settings/settings_primitives.dart';
-import '../usage/usage_widgets.dart';
 import 'anchor_side_branches_strip.dart';
 import 'ansi_text.dart';
 import 'markdown_view.dart';
@@ -49,6 +48,7 @@ import 'thought_row.dart';
 import 'tool_call_row.dart';
 import 'transcript_search_bar.dart';
 import 'transcript_selection.dart';
+import 'turn_stats_footer.dart';
 
 /// Document-style streaming transcript paired with approval bar & docked composer.
 final class TranscriptView extends StatefulWidget {
@@ -79,6 +79,12 @@ final class TranscriptView extends StatefulWidget {
     this.busySubmitBehavior = BusySubmitBehavior.enterQueuesCtrlEnterSteers,
     this.defaultBroadcastSingleRound = true,
     this.defaultBranchReturnPolicy = BranchReturnPolicy.direct,
+    this.savedBroadcastTargets = const <BroadcastTargetSlot>[],
+    this.onSavedBroadcastTargetsChanged,
+    this.requireBranchBypassConsent = false,
+    this.onDismissBranchBypassConsent,
+    this.externalForkAnchor,
+    this.externalForkRevision = 0,
     this.onOpenTurnGraph,
     this.directJumpEntryId,
     this.directJumpRevision = 0,
@@ -133,7 +139,14 @@ final class TranscriptView extends StatefulWidget {
   final BusySubmitBehavior busySubmitBehavior;
   final bool defaultBroadcastSingleRound;
   final BranchReturnPolicy defaultBranchReturnPolicy;
-  final ValueChanged<String?>? onOpenTurnGraph;
+  final List<BroadcastTargetSlot> savedBroadcastTargets;
+  final ValueChanged<List<BroadcastTargetSlot>>? onSavedBroadcastTargetsChanged;
+  final bool requireBranchBypassConsent;
+  final VoidCallback? onDismissBranchBypassConsent;
+  final ComposerForkAnchor? externalForkAnchor;
+  final int externalForkRevision;
+  final void Function(String? targetSessionId, String? targetBranchId)?
+  onOpenTurnGraph;
   final String? directJumpEntryId;
   final int directJumpRevision;
   final SkillsRegistry? skillsRegistry;
@@ -199,6 +212,8 @@ final class _TranscriptViewState extends State<TranscriptView> {
   ComposerAttachmentInbox get _effectiveAttachmentInbox =>
       widget.attachmentInbox ?? _localAttachmentInbox;
   final Set<String> _revealedDynamicIds = <String>{};
+  final Map<String, bool> _mergedGroupSideBySide = <String, bool>{};
+  ComposerForkAnchor? _pendingForkAnchor;
   List<InThreadMatch> _searchMatches = const [];
   int _activeMatchIndex = 0;
   int _lastEntryCount = 0;
@@ -230,19 +245,62 @@ final class _TranscriptViewState extends State<TranscriptView> {
     () => GlobalKey(debugLabel: 'transcript-entry-$entryId'),
   );
 
+  static List<_TranscriptDisplayRow> _buildDisplayRows(
+    List<TranscriptEntry> entries,
+  ) {
+    final rows = <_TranscriptDisplayRow>[];
+    var i = 0;
+    while (i < entries.length) {
+      final entry = entries[i];
+      final mg = entry is AssistantMessageEntry
+          ? entry.mergeGroupId?.trim()
+          : null;
+      if (mg != null && mg.isNotEmpty) {
+        final grouped = <AssistantMessageEntry>[entry as AssistantMessageEntry];
+        var j = i + 1;
+        while (j < entries.length) {
+          final next = entries[j];
+          if (next is AssistantMessageEntry &&
+              next.mergeGroupId?.trim() == mg) {
+            grouped.add(next);
+            j++;
+          } else {
+            break;
+          }
+        }
+        if (grouped.length >= 2) {
+          rows.add(
+            _MergedGroupDisplayRow(
+              mergeGroupId: mg,
+              messages: List<AssistantMessageEntry>.unmodifiable(grouped),
+              firstEntryIndex: i,
+            ),
+          );
+          i = j;
+          continue;
+        }
+      }
+      rows.add(_SingleEntryDisplayRow(entry: entry, entryIndex: i));
+      i++;
+    }
+    return rows;
+  }
+
   @override
   void initState() {
     super.initState();
+    _pendingForkAnchor = widget.externalForkAnchor;
     final entries = widget.controller.state.activeMainlineEntries;
-    _lastEntryCount = entries.length;
+    final rows = _buildDisplayRows(entries);
+    _lastEntryCount = rows.length;
     _lastFirstEntryId = entries.isNotEmpty ? entries.first.id : null;
-    _knownUpToIndex = entries.length;
-    _resetAnchorFor(entries.length);
+    _knownUpToIndex = rows.length;
+    _resetAnchorFor(rows.length);
     _scrollController.addListener(_onScrollPositionChanged);
     widget.controller.addListener(_onSessionChanged);
     if (widget.isSearchOpen) {
       _applyIncomingSearchRequest(focusField: true);
-    } else if (entries.isNotEmpty) {
+    } else if (rows.isNotEmpty) {
       _scheduleJumpToBottom();
     }
   }
@@ -254,16 +312,19 @@ final class _TranscriptViewState extends State<TranscriptView> {
       oldWidget.controller.removeListener(_onSessionChanged);
       widget.controller.addListener(_onSessionChanged);
       final entries = widget.controller.state.activeMainlineEntries;
-      _lastEntryCount = entries.length;
+      final rows = _buildDisplayRows(entries);
+      _lastEntryCount = rows.length;
       _lastFirstEntryId = entries.isNotEmpty ? entries.first.id : null;
       _entryKeys.clear();
       _selectedTextByEntryId.clear();
       _expandedEntryIds.clear();
+      _mergedGroupSideBySide.clear();
+      _pendingForkAnchor = widget.externalForkAnchor;
       _activeUnifiedSelectedText = '';
       _isDraggingSelection = false;
-      _knownUpToIndex = entries.length;
+      _knownUpToIndex = rows.length;
       _revealedDynamicIds.clear();
-      _resetAnchorFor(entries.length);
+      _resetAnchorFor(rows.length);
       _pinnedToBottom = !widget.isSearchOpen;
       if (_scrollController.hasClients) {
         _programmaticScrollCount++;
@@ -275,10 +336,18 @@ final class _TranscriptViewState extends State<TranscriptView> {
       }
       if (widget.isSearchOpen) {
         _applyIncomingSearchRequest(focusField: true);
-      } else if (entries.isNotEmpty) {
+      } else if (rows.isNotEmpty) {
         _scheduleJumpToBottom();
       }
       return;
+    }
+
+    if (oldWidget.externalForkRevision != widget.externalForkRevision &&
+        widget.externalForkAnchor != null) {
+      setState(() => _pendingForkAnchor = widget.externalForkAnchor);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.composerFocusNode.requestFocus();
+      });
     }
 
     final openedSearch = !oldWidget.isSearchOpen && widget.isSearchOpen;
@@ -509,7 +578,18 @@ final class _TranscriptViewState extends State<TranscriptView> {
 
   void _scrollToMatch(InThreadMatch match) {
     _pinnedToBottom = false;
-    final entryContext = _entryKeys[match.entryId]?.currentContext;
+    final entries = widget.controller.state.activeMainlineEntries;
+    final rows = _buildDisplayRows(entries);
+    var targetRowIndex = rows.indexWhere((r) => r.containsEntryId(match.entryId));
+    if (targetRowIndex < 0) {
+      targetRowIndex = match.entryIndex.clamp(0, math.max(0, rows.length - 1));
+    }
+    final targetKeyId = (targetRowIndex >= 0 && targetRowIndex < rows.length)
+        ? rows[targetRowIndex].primaryId
+        : match.entryId;
+    final entryContext =
+        _entryKeys[targetKeyId]?.currentContext ??
+        _entryKeys[match.entryId]?.currentContext;
     if (entryContext != null) {
       _programmaticScrollCount++;
       unawaited(
@@ -525,14 +605,13 @@ final class _TranscriptViewState extends State<TranscriptView> {
       return;
     }
     if (!_scrollController.hasClients) return;
-    final entries = widget.controller.state.activeMainlineEntries;
-    if (entries.isEmpty) return;
-    if (_bottomAnchored || entries.length > _bottomAnchorThreshold) {
+    if (rows.isEmpty) return;
+    if (_bottomAnchored || rows.length > _bottomAnchorThreshold) {
       // O(1) viewport re-anchor: places the matched entry at the anchor seam
       // without linearly laying out thousands of intermediate entries.
       setState(() {
         _bottomAnchored = true;
-        _anchorIndex = (match.entryIndex + 1).clamp(1, entries.length);
+        _anchorIndex = (targetRowIndex + 1).clamp(1, rows.length);
       });
       _programmaticScrollCount++;
       try {
@@ -542,9 +621,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
       }
     } else {
       final maxExtent = _scrollController.position.maxScrollExtent;
-      final ratio = entries.length <= 1
+      final ratio = rows.length <= 1
           ? 0.0
-          : (match.entryIndex / (entries.length - 1)).clamp(0.0, 1.0);
+          : (targetRowIndex / (rows.length - 1)).clamp(0.0, 1.0);
       _programmaticScrollCount++;
       try {
         _scrollController.jumpTo(maxExtent * ratio);
@@ -554,7 +633,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final ctx = _entryKeys[match.entryId]?.currentContext;
+      final ctx =
+          _entryKeys[targetKeyId]?.currentContext ??
+          _entryKeys[match.entryId]?.currentContext;
       if (ctx != null) {
         _programmaticScrollCount++;
         unawaited(
@@ -843,7 +924,8 @@ final class _TranscriptViewState extends State<TranscriptView> {
 
   void _onSessionChanged() {
     final entries = widget.controller.state.activeMainlineEntries;
-    final count = entries.length;
+    final rows = _buildDisplayRows(entries);
+    final count = rows.length;
     final currentFirstId = entries.isNotEmpty ? entries.first.id : null;
     if (_lastEntryCount == 0 && count > 2) {
       // Bulk history hydration (e.g. restored session loaded asynchronously)
@@ -864,8 +946,8 @@ final class _TranscriptViewState extends State<TranscriptView> {
         _lastFirstEntryId != null &&
         currentFirstId != null &&
         currentFirstId != _lastFirstEntryId) {
-      final prependedCount = entries.indexWhere(
-        (e) => e.id == _lastFirstEntryId,
+      final prependedCount = rows.indexWhere(
+        (r) => r.containsEntryId(_lastFirstEntryId!),
       );
       if (prependedCount > 0) {
         _knownUpToIndex = (_knownUpToIndex + prependedCount).clamp(0, count);
@@ -889,7 +971,8 @@ final class _TranscriptViewState extends State<TranscriptView> {
     }
 
     final hasNewEntry = count > _lastEntryCount;
-    final appendedUserPrompt = hasNewEntry && entries.last is UserPromptEntry;
+    final appendedUserPrompt =
+        hasNewEntry && entries.isNotEmpty && entries.last is UserPromptEntry;
     _lastEntryCount = count;
     _lastFirstEntryId = currentFirstId;
 
@@ -924,6 +1007,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       builder: (context, _) {
         final state = widget.controller.state;
         final entries = state.activeMainlineEntries;
+        final displayRows = _buildDisplayRows(entries);
         final error = state.error;
         final pending = state.pendingPermission;
         final isMac = Platform.isMacOS;
@@ -937,10 +1021,10 @@ final class _TranscriptViewState extends State<TranscriptView> {
             : const <String>{};
 
         final effectiveAnchor = _bottomAnchored
-            ? _anchorIndex.clamp(0, entries.length)
+            ? _anchorIndex.clamp(0, displayRows.length)
             : 0;
         final totalItemCount =
-            entries.length +
+            displayRows.length +
             (error != null ? 1 : 0) +
             (state.isBusy ? 1 : 0);
         final bottomItemCount = totalItemCount - effectiveAnchor;
@@ -952,24 +1036,39 @@ final class _TranscriptViewState extends State<TranscriptView> {
           var shouldReveal = true;
           String? revealEntryId;
           var isUserPrompt = false;
-          if (index < entries.length) {
-            final entry = entries[index];
-            isUserPrompt = entry is UserPromptEntry;
-            item = _buildEntry(
-              state,
-              entries,
-              index,
-              entry,
-              state.workspacePath,
-              isSessionBusy: state.isBusy,
-              activeGoal: state.activeGoal,
-            );
+          if (index < displayRows.length) {
+            final row = displayRows[index];
+            switch (row) {
+              case final _SingleEntryDisplayRow single:
+                final entry = single.entry;
+                isUserPrompt = entry is UserPromptEntry;
+                item = _buildEntry(
+                  state,
+                  entries,
+                  single.entryIndex,
+                  entry,
+                  state.workspacePath,
+                  isSessionBusy: state.isBusy,
+                  activeGoal: state.activeGoal,
+                );
+              case final _MergedGroupDisplayRow group:
+                item = _buildMergedBranchGroupCard(
+                  context,
+                  state,
+                  entries,
+                  group,
+                  state.workspacePath,
+                );
+            }
             final isActiveMatch =
-                activeMatchedEntryId == entry.id ||
-                _quoteHighlightEntryId == entry.id;
+                (activeMatchedEntryId != null &&
+                    row.containsEntryId(activeMatchedEntryId)) ||
+                (_quoteHighlightEntryId != null &&
+                    row.containsEntryId(_quoteHighlightEntryId!));
             final isMatched =
-                matchedEntryIds.contains(entry.id) ||
-                _quoteHighlightEntryId == entry.id;
+                row.entryIds.any(matchedEntryIds.contains) ||
+                (_quoteHighlightEntryId != null &&
+                    row.containsEntryId(_quoteHighlightEntryId!));
             if (isMatched) {
               item = AnimatedContainer(
                 duration: PolyglotMotion.fast(context),
@@ -987,17 +1086,14 @@ final class _TranscriptViewState extends State<TranscriptView> {
                 ),
                 child: item,
               );
-              // Only attach a GlobalKey to matched entries while in-thread
-              // search is active (0 GlobalKeys during normal 10k-row scrolling
-              // & streaming).
-              item = KeyedSubtree(key: _keyForEntry(entry.id), child: item);
+              item = KeyedSubtree(key: _keyForEntry(row.primaryId), child: item);
             }
-            revealKey = ValueKey<String>('entry-${entry.id}');
+            revealKey = ValueKey<String>('entry-${row.primaryId}');
             shouldReveal =
                 index >= _knownUpToIndex &&
-                !_revealedDynamicIds.contains(entry.id);
-            revealEntryId = entry.id;
-          } else if (state.isBusy && index == entries.length) {
+                !_revealedDynamicIds.contains(row.primaryId);
+            revealEntryId = row.primaryId;
+          } else if (state.isBusy && index == displayRows.length) {
             item = _StreamingIndicator(
               isConnecting: state.status == SessionStatus.connecting,
               isGoalRun:
@@ -1034,8 +1130,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
                             if (_revealedDynamicIds.length > 128) {
                               _knownUpToIndex = math.max(
                                 _knownUpToIndex,
-                                widget.controller.state.activeMainlineEntries
-                                    .length,
+                                _buildDisplayRows(
+                                  widget.controller.state.activeMainlineEntries,
+                                ).length,
                               );
                               _revealedDynamicIds.clear();
                             }
@@ -1046,26 +1143,28 @@ final class _TranscriptViewState extends State<TranscriptView> {
                 )
               : item;
           final Widget selectionScopedRow;
-          if (index < entries.length) {
-            final entry = entries[index];
+          if (index < displayRows.length) {
+            final row = displayRows[index];
+            final firstEntryIdx = row.firstEntryIndex;
+            final firstEntry = entries[firstEntryIdx];
             var turnIndex = 0;
-            for (var i = 0; i <= index; i++) {
+            for (var i = 0; i <= firstEntryIdx; i++) {
               if (entries[i] is UserPromptEntry) turnIndex++;
             }
             selectionScopedRow = TranscriptEntrySelectionScope(
-              key: ValueKey<String>('sel-${entry.id}'),
+              key: ValueKey<String>('sel-${row.primaryId}'),
               rootDelegate: _selectionDelegate,
               meta: TranscriptEntrySelectionMeta(
-                entryIndex: index,
-                entryId: entry.id,
+                entryIndex: firstEntryIdx,
+                entryId: firstEntry.id,
                 turnIndex: turnIndex,
-                agentId: switch (entry) {
+                agentId: switch (firstEntry) {
                   final AssistantMessageEntry m => m.agentId,
                   final ThoughtEntry t => t.agentId,
                   final ToolCallEntry tc => tc.agentId,
                   _ => null,
                 },
-                isAssistantMessage: entry is AssistantMessageEntry,
+                isAssistantMessage: firstEntry is AssistantMessageEntry,
               ),
               child: rowChild,
             );
@@ -1302,10 +1401,38 @@ final class _TranscriptViewState extends State<TranscriptView> {
                             widget.defaultBroadcastSingleRound,
                         defaultBranchReturnPolicy:
                             widget.defaultBranchReturnPolicy,
+                        savedBroadcastTargets: widget.savedBroadcastTargets,
+                        onSavedBroadcastTargetsChanged:
+                            widget.onSavedBroadcastTargetsChanged,
+                        requireBranchBypassConsent:
+                            widget.requireBranchBypassConsent,
+                        onDismissBranchBypassConsent:
+                            widget.onDismissBranchBypassConsent,
+                        pendingForkAnchor: _pendingForkAnchor,
+                        onCancelFork: () =>
+                            setState(() => _pendingForkAnchor = null),
+                        onForkSubmit:
+                            (
+                              anchor,
+                              prompt,
+                              slots, {
+                              required autoLand,
+                              required returnPolicy,
+                              attachments = const <ComposerAttachment>[],
+                            }) => unawaited(
+                              _executeInlineFork(
+                                anchor: anchor,
+                                prompt: prompt,
+                                slots: slots,
+                                autoLand: autoLand,
+                                returnPolicy: returnPolicy,
+                                attachments: attachments,
+                              ),
+                            ),
                         onBroadcast:
                             (
                               text,
-                              targetIds, {
+                              slots, {
                               required autoLand,
                               required returnPolicy,
                               required singleRound,
@@ -1313,12 +1440,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
                             }) => unawaited(
                               widget.controller.broadcastPrompt(
                                 prompt: text,
-                                targets: targetIds
-                                    .map(
-                                      (id) => BranchTargetSpec(
-                                        agentProfileId: id,
-                                      ),
-                                    )
+                                targets: slots
+                                    .take(kMaxBroadcastTargets)
+                                    .map((s) => s.toBranchTargetSpec())
                                     .toList(growable: false),
                                 autoLand: autoLand,
                                 returnPolicy: returnPolicy,
@@ -1580,6 +1704,15 @@ final class _TranscriptViewState extends State<TranscriptView> {
     final ThoughtEntry thought => PolyglotThoughtRow(
       key: ValueKey<String>(thought.id),
       entry: thought,
+      workspacePath: workspacePath,
+      onOpenFileLink: widget.onOpenFileLink,
+      onOpenImage: (urlOrPath) => _openImageTarget(
+        urlOrPath,
+        workspacePath: workspacePath,
+        onOpenFileLink: widget.onOpenFileLink,
+        onOpenImageLightbox: widget.onOpenImageLightbox,
+      ),
+      remoteFileLoader: widget.remoteFileLoader,
       initialExpanded: _expandedEntryIds.contains(thought.id),
       onExpandedChanged: (expanded) {
         if (expanded) {
@@ -1625,37 +1758,101 @@ final class _TranscriptViewState extends State<TranscriptView> {
     ),
   };
 
-  Future<void> _forkFromPromptCard(String anchorEntryId) async {
-    final profiles =
-        widget.agentRegistry?.profiles ??
-        <AgentProfile>[widget.controller.profile];
-    if (profiles.isEmpty) return;
-    final defaultTarget = profiles
-        .map((p) => p.id)
-        .firstWhere(
-          (id) => id != widget.controller.state.agentProfileId,
-          orElse: () => profiles.first.id,
+  void _startInlineForkFromPrompt(
+    List<TranscriptEntry> entries,
+    UserPromptEntry prompt,
+  ) {
+    var turnNumber = 0;
+    for (final e in entries) {
+      if (e is UserPromptEntry) {
+        turnNumber++;
+        if (e.id == prompt.id) break;
+      }
+    }
+    final flat = prompt.text.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final preview = flat.length <= 72 ? flat : '${flat.substring(0, 72)}…';
+    setState(() {
+      _pendingForkAnchor = ComposerForkAnchor(
+        entryId: prompt.id,
+        turnNumber: math.max(1, turnNumber),
+        preview: preview,
+      );
+    });
+    widget.composerFocusNode.requestFocus();
+  }
+
+  Future<void> _executeInlineFork({
+    required ComposerForkAnchor anchor,
+    required String? prompt,
+    required List<BroadcastTargetSlot> slots,
+    required bool autoLand,
+    required BranchReturnPolicy returnPolicy,
+    required List<ComposerAttachment> attachments,
+  }) async {
+    final specs = slots
+        .take(kMaxBroadcastTargets)
+        .map((s) => s.toBranchTargetSpec())
+        .toList(growable: false);
+    if (specs.isEmpty) return;
+
+    final trimmedPrompt = prompt?.trim() ?? '';
+    if (trimmedPrompt.isEmpty && attachments.isEmpty) {
+      for (final spec in specs) {
+        await widget.controller.forkBranch(
+          anchorEntryId: anchor.entryId,
+          agentProfileId: spec.agentProfileId,
+          title: spec.title,
+          configOverrides: spec.configOverrides,
+          autoLand: autoLand,
+          returnPolicy: returnPolicy,
         );
-    final req = await BranchForkDialog.show(
-      context,
-      profiles: profiles,
-      initialAgentId: defaultTarget,
-      initialReturnPolicy: widget.defaultBranchReturnPolicy,
-    );
-    if (req == null || !mounted) return;
-    await widget.controller.forkBranch(
-      anchorEntryId: anchorEntryId,
-      agentProfileId: req.agentProfileId,
-      prompt: req.prompt,
-      autoLand: req.returnPolicy == BranchReturnPolicy.direct,
-      returnPolicy: req.returnPolicy,
+      }
+      return;
+    }
+
+    if (specs.length == 1 && attachments.isEmpty) {
+      final only = specs.single;
+      await widget.controller.forkBranch(
+        anchorEntryId: anchor.entryId,
+        agentProfileId: only.agentProfileId,
+        prompt: trimmedPrompt,
+        title: only.title,
+        configOverrides: only.configOverrides,
+        autoLand: autoLand,
+        returnPolicy: returnPolicy,
+      );
+      return;
+    }
+
+    await widget.controller.broadcastPrompt(
+      prompt: trimmedPrompt,
+      targets: specs,
+      anchorEntryId: anchor.entryId,
+      autoLand: autoLand,
+      returnPolicy: returnPolicy,
+      attachments: attachments,
     );
   }
 
-  Future<void> _resetMainlineFromPromptCard(String anchorEntryId) async {
-    final confirmed = await ResetMainlineConfirmDialog.show(context);
+  Future<void> _resetMainlineFromPromptCard(UserPromptEntry prompt) async {
+    final confirmed = await ResetMainlineConfirmDialog.show(
+      context,
+      isUserPromptRewind: true,
+    );
     if (!confirmed || !mounted) return;
-    await widget.controller.resetMainline(anchorEntryId);
+    final outcome = await widget.controller.resetMainline(
+      prompt.id,
+      includeAnchor: true,
+    );
+    if (!mounted || outcome == null || outcome.noOp) return;
+    if (_pendingForkAnchor?.entryId == prompt.id) {
+      setState(() => _pendingForkAnchor = null);
+    }
+    widget.composerController.value = TextEditingValue(
+      text: prompt.text,
+      selection: TextSelection.collapsed(offset: prompt.text.length),
+    );
+    widget.composerFocusNode.requestFocus();
   }
 
   Widget _buildUserPromptWithBranches(
@@ -1664,6 +1861,16 @@ final class _TranscriptViewState extends State<TranscriptView> {
     UserPromptEntry prompt,
     String workspacePath,
   ) {
+    final promptIdx = entries.indexWhere((e) => e.id == prompt.id);
+    // Hide Reset button completely on Turn 1 (first active UserPromptEntry #16).
+    final canResetFromPrompt =
+        promptIdx > 0 &&
+        entries.take(promptIdx).any((e) => e is UserPromptEntry);
+    var turnIndex = 0;
+    for (var i = 0; i <= (promptIdx >= 0 ? promptIdx : entries.length - 1); i++) {
+      if (entries[i] is UserPromptEntry) turnIndex++;
+    }
+
     final card = _UserPromptCard(
       entry: prompt,
       workspacePath: workspacePath,
@@ -1676,9 +1883,10 @@ final class _TranscriptViewState extends State<TranscriptView> {
       onJumpToEntry: _jumpToQuotedEntry,
       onOpenSession: widget.onOpenSession,
       existingSessionIds: widget.existingSessionIds,
-      onForkFromPrompt: () => unawaited(_forkFromPromptCard(prompt.id)),
-      onResetMainlineHere: () =>
-          unawaited(_resetMainlineFromPromptCard(prompt.id)),
+      onForkFromPrompt: () => _startInlineForkFromPrompt(entries, prompt),
+      onResetMainlineHere: canResetFromPrompt
+          ? () => unawaited(_resetMainlineFromPromptCard(prompt))
+          : null,
     );
     final attachedBranches = state.sideBranches
         .where(
@@ -1698,18 +1906,18 @@ final class _TranscriptViewState extends State<TranscriptView> {
           allEntries: state.entries,
           workspacePath: workspacePath,
           agentRegistry: widget.agentRegistry,
-          onAdopt: (branchId, {required switchAdopted}) => unawaited(
-            widget.controller.landBranch(
+          onAdopt: (branchId, {required switchAdopted}) async {
+            await widget.controller.landBranch(
               branchId: branchId,
               switchAdopted: switchAdopted,
-            ),
-          ),
-          onLandSelected: (branchIds) => unawaited(
-            widget.controller.landBranches(
+            );
+          },
+          onLandSelected: (branchIds) async {
+            await widget.controller.landBranches(
               branchIds: branchIds,
               switchAdopted: false,
-            ),
-          ),
+            );
+          },
           onPrune: (branchId) =>
               unawaited(widget.controller.pruneBranch(branchId: branchId)),
           onRestore: (branchId) =>
@@ -1724,9 +1932,12 @@ final class _TranscriptViewState extends State<TranscriptView> {
               prompt: text,
             ),
           ),
-          onOpenInTurnGraph: widget.onOpenTurnGraph != null
-              ? (branchId) => widget.onOpenTurnGraph!(branchId)
-              : null,
+          onOpenInTurnGraph: widget.onOpenTurnGraph,
+          onQuoteBranchEntry: (msg, text) => _enqueueTurnQuote(
+            message: msg,
+            quotedText: text,
+            turnIndex: turnIndex,
+          ),
           onOpenFileLink: widget.onOpenFileLink,
           onOpenImage: (urlOrPath) => _openImageTarget(
             urlOrPath,
@@ -1738,6 +1949,328 @@ final class _TranscriptViewState extends State<TranscriptView> {
           remoteFileLoader: widget.remoteFileLoader,
         ),
       ],
+    );
+  }
+
+  String _resolveAgentName(String? agentId) {
+    if (agentId == null || agentId.isEmpty) return 'agent';
+    return widget.agentRegistry?.adapterById(agentId)?.name ??
+        widget.agentRegistry?.profiles
+            .where((p) => p.id == agentId)
+            .firstOrNull
+            ?.name ??
+        switch (agentId) {
+          'codex' => 'Codex',
+          'grok' => 'Grok',
+          'agy' => 'Antigravity',
+          _ => agentId,
+        };
+  }
+
+  String _resolveMergedParticipantName(
+    SessionSnapshot state,
+    AssistantMessageEntry msg,
+  ) {
+    final modelLabel = msg.modelLabel?.trim();
+    if (modelLabel != null && modelLabel.isNotEmpty) return modelLabel;
+    final bid = msg.summaryOfBranchId;
+    final branchTitle = bid != null
+        ? state.sideBranches
+              .where((b) => b.branchId == bid)
+              .firstOrNull
+              ?.title
+              ?.trim()
+        : null;
+    if (branchTitle != null && branchTitle.isNotEmpty) return branchTitle;
+    return _resolveAgentName(msg.agentId);
+  }
+
+  /// Aerospace converged mainline merge group container for 2+ consecutive
+  /// active mainline replies sharing one `mergeGroupId` (ADR 0007 v2 `#1`, `#4`).
+  Widget _buildMergedBranchGroupCard(
+    BuildContext context,
+    SessionSnapshot state,
+    List<TranscriptEntry> entries,
+    _MergedGroupDisplayRow group,
+    String workspacePath,
+  ) {
+    final colors = context.colors;
+    final l10n = context.l10n;
+    final isDark = context.isDark;
+    final messages = group.messages;
+
+    var turnIndex = 0;
+    for (var i = 0; i <= group.firstEntryIndex; i++) {
+      if (entries[i] is UserPromptEntry) turnIndex++;
+    }
+
+    final names = messages
+        .map((m) => _resolveMergedParticipantName(state, m))
+        .join(' + ');
+    final firstLandedBy = messages.first.landedBy;
+    final uniformLandedBy =
+        firstLandedBy != null &&
+        messages.every((m) => m.landedBy == firstLandedBy)
+        ? firstLandedBy
+        : null;
+
+    Widget buildModelPanel(AssistantMessageEntry msg) {
+      final participantName = _resolveMergedParticipantName(state, msg);
+      final agentName = _resolveAgentName(msg.agentId);
+      final cleanText = GoalPromptFormat.stripHtmlComments(msg.text).trim();
+      final sourceBranchId = msg.summaryOfBranchId;
+
+      return Container(
+        key: ValueKey<String>('merged-group-panel-${msg.id}'),
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+        decoration: BoxDecoration(
+          color: colors.bgElevated,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: colors.borderSubtle.withValues(alpha: 0.65),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SelectionContainer.disabled(
+              child: Row(
+                children: [
+                  if (msg.agentId != null && msg.agentId!.isNotEmpty) ...[
+                    ProviderIcon.forAgentId(
+                      msg.agentId!,
+                      size: 12.5,
+                      branded: true,
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  Expanded(
+                    child: Text(
+                      participantName == agentName
+                          ? participantName
+                          : '$agentName · $participantName',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 11.5,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (sourceBranchId != null &&
+                      sourceBranchId.isNotEmpty &&
+                      widget.onOpenTurnGraph != null) ...[
+                    const SizedBox(width: 6),
+                    PolyglotChip(
+                      key: ValueKey<String>(
+                        'merged-group-inspect-$sourceBranchId',
+                      ),
+                      onTap: () =>
+                          widget.onOpenTurnGraph!(state.id, sourceBranchId),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6.5,
+                        vertical: 2,
+                      ),
+                      borderRadius: 5,
+                      backgroundColor: colors.bgSubtle,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            l10n.branchMergedInspectSource,
+                            style: PolyglotTypography.uiLabel(
+                              colors.textSecondary,
+                              size: 10,
+                              weight: FontWeight.w500,
+                            ),
+                          ),
+                          const SizedBox(width: 3),
+                          Icon(
+                            Icons.north_east_rounded,
+                            size: 10,
+                            color: colors.textSecondary,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            _MemoizedMarkdownBody(
+              key: ValueKey<String>('merged-md-${msg.id}'),
+              data: msg.text,
+              isStreaming: msg.isStreaming,
+              workspacePath: workspacePath,
+              onOpenFileLink: widget.onOpenFileLink,
+              remoteFileLoader: widget.remoteFileLoader,
+              onOpenImage: (urlOrPath) => _openImageTarget(
+                urlOrPath,
+                workspacePath: workspacePath,
+                onOpenFileLink: widget.onOpenFileLink,
+                onOpenImageLightbox: widget.onOpenImageLightbox,
+              ),
+              onQuoteSelection: (quoted) => _enqueueTurnQuote(
+                message: msg,
+                quotedText: quoted,
+                turnIndex: turnIndex,
+              ),
+              onSelectionTextChanged: (selected) {
+                if (selected.isEmpty) {
+                  _selectedTextByEntryId.remove(msg.id);
+                } else {
+                  _selectedTextByEntryId[msg.id] = selected;
+                }
+              },
+            ),
+            TurnStatsFooter(
+              key: ValueKey<String>('merged-stats-${msg.id}'),
+              usage: msg.turnUsage,
+              durationMs: msg.turnDurationMs,
+              modelLabel: msg.modelLabel,
+              compact: true,
+              hasCopyableText: cleanText.isNotEmpty,
+              buildCopyText: () => cleanText,
+              onQuoteTurn: cleanText.isNotEmpty
+                  ? () {
+                      final activeSel = _selectedTextByEntryId[msg.id]?.trim();
+                      final text = (activeSel != null && activeSel.isNotEmpty)
+                          ? activeSel
+                          : cleanText;
+                      _enqueueTurnQuote(
+                        message: msg,
+                        quotedText: text,
+                        turnIndex: turnIndex,
+                      );
+                    }
+                  : null,
+            ),
+          ],
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final canSideBySide = constraints.maxWidth >= 540;
+        final sideBySide =
+            canSideBySide &&
+            (_mergedGroupSideBySide[group.mergeGroupId] ?? true);
+
+        final panelWidgets = <Widget>[
+          if (sideBySide)
+            for (var i = 0; i < messages.length; i += 2) ...[
+              if (i > 0) const SizedBox(height: 8),
+              if (i + 1 < messages.length)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: buildModelPanel(messages[i])),
+                    const SizedBox(width: 8),
+                    Expanded(child: buildModelPanel(messages[i + 1])),
+                  ],
+                )
+              else
+                buildModelPanel(messages[i]),
+            ]
+          else
+            for (var i = 0; i < messages.length; i++) ...[
+              if (i > 0) const SizedBox(height: 8),
+              buildModelPanel(messages[i]),
+            ],
+        ];
+
+        return Container(
+          key: ValueKey<String>('merged-group-${group.mergeGroupId}'),
+          decoration: BoxDecoration(
+            color: colors.bgSubtle,
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(
+              color: colors.statusOk.withValues(alpha: isDark ? 0.34 : 0.28),
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
+            children: [
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 0,
+                width: 2.5,
+                child: ColoredBox(color: colors.statusOk),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(13, 10, 11, 11),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SelectionContainer.disabled(
+                      child: Row(
+                        children: [
+                          ForkBranchGlyph(color: colors.statusOk, size: 13),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              l10n.branchMergedGroupTitle(names),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: PolyglotTypography.uiLabel(
+                                colors.textPrimary,
+                                size: 12,
+                                weight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (uniformLandedBy == BranchLandedBy.auto) ...[
+                            const SizedBox(width: 6),
+                            SettingsStatusBadge(
+                              label: l10n.branchStripAutoLanded,
+                              tone: SettingsTone.accent,
+                            ),
+                          ] else if (uniformLandedBy ==
+                              BranchLandedBy.agent) ...[
+                            const SizedBox(width: 6),
+                            SettingsStatusBadge(
+                              label: l10n.branchStripReturnedByAgent,
+                              tone: SettingsTone.success,
+                              icon: PolyglotIcons.check,
+                            ),
+                          ],
+                          if (canSideBySide) ...[
+                            const SizedBox(width: 8),
+                            SettingsSegmentedControl<bool>(
+                              key: ValueKey<String>(
+                                'merged-group-view-toggle-${group.mergeGroupId}',
+                              ),
+                              value: sideBySide,
+                              onElevatedSurface: false,
+                              items: [
+                                (true, l10n.branchMergedViewSideBySide),
+                                (false, l10n.branchMergedViewStacked),
+                              ],
+                              onChanged: (next) => setState(
+                                () => _mergedGroupSideBySide[
+                                        group.mergeGroupId] =
+                                    next,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 9),
+                    ...panelWidgets,
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -1846,7 +2379,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       },
     );
     final footer = showTurnFooter
-        ? _TurnStatsFooter(
+        ? TurnStatsFooter(
             usage: message.turnUsage,
             durationMs: message.turnDurationMs,
             modelLabel: showProviderHeader ? null : message.modelLabel,
@@ -2058,7 +2591,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
         if (widget.onOpenTurnGraph != null)
           PolyglotChip(
             key: ValueKey<String>('mainline-provenance-inspect-$branchId'),
-            onTap: () => widget.onOpenTurnGraph!(branchId),
+            onTap: () => widget.onOpenTurnGraph!(state.id, branchId),
             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
             borderRadius: 6,
             backgroundColor: colors.bgAccentSubtle,
@@ -2066,7 +2599,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  l10n.branchProvenanceInspect,
+                  l10n.branchMergedInspectSource,
                   style: PolyglotTypography.uiLabel(
                     colors.accentPrimary,
                     size: 10.5,
@@ -2120,6 +2653,59 @@ final class _TranscriptViewState extends State<TranscriptView> {
     }
     return false;
   }
+}
+
+sealed class _TranscriptDisplayRow {
+  const _TranscriptDisplayRow();
+
+  String get primaryId;
+  int get firstEntryIndex;
+  Iterable<String> get entryIds;
+  bool containsEntryId(String id);
+}
+
+final class _SingleEntryDisplayRow extends _TranscriptDisplayRow {
+  const _SingleEntryDisplayRow({
+    required this.entry,
+    required this.entryIndex,
+  });
+
+  final TranscriptEntry entry;
+  final int entryIndex;
+
+  @override
+  String get primaryId => entry.id;
+
+  @override
+  int get firstEntryIndex => entryIndex;
+
+  @override
+  Iterable<String> get entryIds => <String>[entry.id];
+
+  @override
+  bool containsEntryId(String id) => entry.id == id;
+}
+
+final class _MergedGroupDisplayRow extends _TranscriptDisplayRow {
+  const _MergedGroupDisplayRow({
+    required this.mergeGroupId,
+    required this.messages,
+    required this.firstEntryIndex,
+  });
+
+  final String mergeGroupId;
+  final List<AssistantMessageEntry> messages;
+  @override
+  final int firstEntryIndex;
+
+  @override
+  String get primaryId => 'merge:$mergeGroupId';
+
+  @override
+  Iterable<String> get entryIds => messages.map((m) => m.id);
+
+  @override
+  bool containsEntryId(String id) => messages.any((m) => m.id == id);
 }
 
 /// Subtle one-shot entrance fade + 4px glide for newly appended transcript rows.
@@ -2235,22 +2821,6 @@ String _formatClockTime(DateTime timestamp) {
   final h = local.hour.toString().padLeft(2, '0');
   final m = local.minute.toString().padLeft(2, '0');
   return '$h:$m';
-}
-
-String _formatTurnDuration(int ms) {
-  if (ms < 1000) return '${ms}ms';
-  if (ms < 59950) {
-    return '${(ms / 1000.0).toStringAsFixed(1)}s';
-  }
-  final totalSeconds = (ms / 1000).round();
-  final minutes = totalSeconds ~/ 60;
-  final seconds = totalSeconds % 60;
-  if (minutes < 60) {
-    return seconds == 0 ? '${minutes}m' : '${minutes}m ${seconds}s';
-  }
-  final hours = minutes ~/ 60;
-  final remMinutes = minutes % 60;
-  return remMinutes == 0 ? '${hours}h' : '${hours}h ${remMinutes}m';
 }
 
 final class _MemoizedMarkdownBody extends StatefulWidget {
@@ -2394,248 +2964,6 @@ final class _MemoizedMarkdownBodyState extends State<_MemoizedMarkdownBody> {
       remoteFileLoader: widget.remoteFileLoader,
       onQuoteSelection: widget.onQuoteSelection,
       onSelectionTextChanged: widget.onSelectionTextChanged,
-    );
-  }
-}
-
-final class _TurnStatsFooter extends StatefulWidget {
-  const _TurnStatsFooter({
-    required this.hasCopyableText,
-    required this.buildCopyText,
-    this.onQuoteTurn,
-    this.usage,
-    this.durationMs,
-    this.modelLabel,
-  });
-
-  final TokenUsage? usage;
-  final int? durationMs;
-  final String? modelLabel;
-  final bool hasCopyableText;
-  final String Function() buildCopyText;
-  final VoidCallback? onQuoteTurn;
-
-  @override
-  State<_TurnStatsFooter> createState() => _TurnStatsFooterState();
-}
-
-final class _TurnStatsFooterState extends State<_TurnStatsFooter> {
-  bool _copied = false;
-  Timer? _copiedResetTimer;
-
-  @override
-  void dispose() {
-    _copiedResetTimer?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _copyTurnOutput() async {
-    final text = widget.buildCopyText();
-    if (text.isEmpty) return;
-    await Clipboard.setData(ClipboardData(text: text));
-    if (!mounted) return;
-    _copiedResetTimer?.cancel();
-    setState(() => _copied = true);
-    _copiedResetTimer = Timer(const Duration(milliseconds: 1400), () {
-      if (mounted) setState(() => _copied = false);
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    final l10n = context.l10n;
-    final isDark = context.isDark;
-    final turn = widget.usage;
-    final durationMs = widget.durationMs;
-    final modelLabel = widget.modelLabel?.trim();
-
-    int nonNeg(int? v) => (v == null || v <= 0) ? 0 : v;
-
-    final statWidgets = <Widget>[];
-    if (turn != null) {
-      final rawInput = nonNeg(turn.inputTokens);
-      final cached =
-          nonNeg(turn.cachedReadTokens) + nonNeg(turn.cachedWriteTokens);
-      final thought = nonNeg(turn.thoughtTokens);
-      final output = nonNeg(turn.outputTokens);
-      final reportedTotal = nonNeg(turn.totalTokens);
-
-      final sumIfExclusive = rawInput + cached + thought + output;
-      final sumIfInclusive = rawInput + thought + output;
-      final inputIncludesCached =
-          reportedTotal > 0 &&
-          cached > 0 &&
-          rawInput >= cached &&
-          (sumIfInclusive - reportedTotal).abs() <
-              (sumIfExclusive - reportedTotal).abs();
-      final uncachedInput = inputIncludesCached ? rawInput - cached : rawInput;
-
-      if (turn.inputTokens != null) {
-        statWidgets.add(
-          _TurnStatItem(
-            dotColor: TokenMakeupColors.input(isDark),
-            text: l10n.transcriptStatIn(formatCompactTokens(uncachedInput)),
-          ),
-        );
-      }
-      if (turn.outputTokens != null) {
-        statWidgets.add(
-          _TurnStatItem(
-            dotColor: TokenMakeupColors.output(isDark),
-            text: l10n.transcriptStatOut(formatCompactTokens(output)),
-          ),
-        );
-      }
-      if (cached > 0) {
-        statWidgets.add(
-          _TurnStatItem(
-            dotColor: TokenMakeupColors.cached(isDark),
-            text: l10n.transcriptStatCached(formatCompactTokens(cached)),
-          ),
-        );
-      }
-      if (thought > 0) {
-        statWidgets.add(
-          _TurnStatItem(
-            dotColor: TokenMakeupColors.thought(isDark),
-            text: l10n.transcriptStatThought(formatCompactTokens(thought)),
-          ),
-        );
-      }
-      if (turn.inputTokens == null &&
-          turn.outputTokens == null &&
-          reportedTotal > 0) {
-        statWidgets.add(
-          _TurnStatItem(
-            text: l10n.transcriptStatTok(formatCompactTokens(reportedTotal)),
-          ),
-        );
-      }
-    }
-
-    if (durationMs != null && durationMs > 0) {
-      statWidgets.add(_TurnStatItem(text: _formatTurnDuration(durationMs)));
-    }
-
-    if (modelLabel != null && modelLabel.isNotEmpty) {
-      statWidgets.add(
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-          decoration: BoxDecoration(
-            color: colors.bgSubtle.withValues(alpha: isDark ? 0.85 : 0.92),
-            borderRadius: BorderRadius.circular(4),
-          ),
-          child: Text(
-            modelLabel,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: PolyglotTypography.monoBadge(
-              colors.textMuted,
-              size: 10,
-              weight: FontWeight.w400,
-            ),
-          ),
-        ),
-      );
-    }
-
-    if (statWidgets.isEmpty && !widget.hasCopyableText) {
-      return const SizedBox.shrink();
-    }
-
-    return SelectionContainer.disabled(
-      child: Padding(
-        padding: const EdgeInsets.only(top: 10),
-        child: Container(
-          padding: const EdgeInsets.only(top: 7),
-          decoration: BoxDecoration(
-            border: Border(
-              top: BorderSide(
-                color: colors.borderSubtle.withValues(
-                  alpha: isDark ? 0.48 : 0.62,
-                ),
-              ),
-            ),
-          ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Expanded(
-                child: statWidgets.isEmpty
-                    ? const SizedBox.shrink()
-                    : Wrap(
-                        spacing: 10,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: statWidgets,
-                      ),
-              ),
-              if (widget.onQuoteTurn != null) ...[
-                const SizedBox(width: 8),
-                PolyglotIconButton(
-                  icon: Icons.format_quote_rounded,
-                  size: 14,
-                  padding: const EdgeInsets.all(4),
-                  tooltip: l10n.transcriptQuoteTurnTooltip,
-                  color: colors.textMuted,
-                  onPressed: widget.onQuoteTurn!,
-                ),
-              ],
-              if (widget.hasCopyableText) ...[
-                const SizedBox(width: 4),
-                PolyglotIconButton(
-                  icon: _copied ? PolyglotIcons.check : PolyglotIcons.copy,
-                  size: 13.5,
-                  padding: const EdgeInsets.all(4),
-                  tooltip: _copied
-                      ? l10n.commonCopied
-                      : l10n.transcriptCopyTurnTooltip,
-                  color: _copied ? colors.statusOk : colors.textMuted,
-                  onPressed: _copyTurnOutput,
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-final class _TurnStatItem extends StatelessWidget {
-  const _TurnStatItem({required this.text, this.dotColor});
-
-  final String text;
-  final Color? dotColor;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (dotColor != null) ...[
-          Container(
-            width: 5.5,
-            height: 5.5,
-            decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
-          ),
-          const SizedBox(width: 4.5),
-        ],
-        Flexible(
-          child: Text(
-            text,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: PolyglotTypography.monoBadge(
-              colors.textMuted,
-              size: 10.5,
-              weight: FontWeight.w500,
-            ),
-          ),
-        ),
-      ],
     );
   }
 }

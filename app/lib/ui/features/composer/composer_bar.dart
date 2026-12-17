@@ -31,6 +31,7 @@ import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/provider_icon.dart';
 import '../../shell/remote_nodes_dialog.dart';
+import '../graph/branch_dialogs.dart';
 import '../preview/image_lightbox_dialog.dart';
 import '../transcript/markdown_view.dart';
 import 'broadcast_config_tray.dart';
@@ -75,6 +76,13 @@ final class ComposerBar extends StatefulWidget {
     this.onBroadcast,
     this.defaultBroadcastSingleRound = true,
     this.defaultBranchReturnPolicy = BranchReturnPolicy.direct,
+    this.savedBroadcastTargets = const <BroadcastTargetSlot>[],
+    this.onSavedBroadcastTargetsChanged,
+    this.pendingForkAnchor,
+    this.onCancelFork,
+    this.onForkSubmit,
+    this.requireBranchBypassConsent = false,
+    this.onDismissBranchBypassConsent,
     this.agentRegistry,
     this.onSelectWorkspace,
     this.modelLabel,
@@ -203,10 +211,10 @@ final class ComposerBar extends StatefulWidget {
 
   /// Optional multi-agent parallel broadcast callback (ADR 0007).
   /// Works on both Hero & Docked composers as well as Local & Remote sessions
-  /// whenever 2+ target agents are available.
+  /// whenever at least one installed target provider is available.
   final void Function(
     String text,
-    List<String> targetAgentIds, {
+    List<BroadcastTargetSlot> targets, {
     required bool autoLand,
     required BranchReturnPolicy returnPolicy,
     required bool singleRound,
@@ -215,6 +223,21 @@ final class ComposerBar extends StatefulWidget {
   onBroadcast;
   final bool defaultBroadcastSingleRound;
   final BranchReturnPolicy defaultBranchReturnPolicy;
+  final List<BroadcastTargetSlot> savedBroadcastTargets;
+  final ValueChanged<List<BroadcastTargetSlot>>? onSavedBroadcastTargetsChanged;
+  final ComposerForkAnchor? pendingForkAnchor;
+  final VoidCallback? onCancelFork;
+  final void Function(
+    ComposerForkAnchor anchor,
+    String? prompt,
+    List<BroadcastTargetSlot> targets, {
+    required bool autoLand,
+    required BranchReturnPolicy returnPolicy,
+    List<ComposerAttachment> attachments,
+  })?
+  onForkSubmit;
+  final bool requireBranchBypassConsent;
+  final VoidCallback? onDismissBranchBypassConsent;
   final String? modelLabel;
   final ConfigOption? modelConfigOption;
   final SessionModels? legacyModels;
@@ -367,7 +390,7 @@ final class _ComposerBarState extends State<ComposerBar> {
   bool _broadcastMode = false;
   late BranchReturnPolicy _broadcastReturnPolicy;
   late bool _broadcastSingleRound;
-  final Set<String> _broadcastTargetIds = <String>{};
+  List<BroadcastTargetSlot> _broadcastSlots = <BroadcastTargetSlot>[];
 
   bool get _hasSlashPopover => !_slashCatalog.isEmpty;
   bool get _hasMentionPopover => _activeMentionQuery != null;
@@ -397,8 +420,11 @@ final class _ComposerBarState extends State<ComposerBar> {
   @override
   void initState() {
     super.initState();
-    _broadcastReturnPolicy = widget.defaultBranchReturnPolicy;
+    _broadcastReturnPolicy = widget.defaultBranchReturnPolicy.normalizedUiMode;
     _broadcastSingleRound = widget.defaultBroadcastSingleRound;
+    if (widget.pendingForkAnchor != null) {
+      _hydrateBroadcastSlots();
+    }
     _attachments.addAll(widget.initialAttachments);
     widget.focusNode.addListener(_onFocusChange);
     _previewFocusNode.addListener(_onFocusChange);
@@ -681,16 +707,33 @@ final class _ComposerBarState extends State<ComposerBar> {
     }
     if (oldWidget.defaultBranchReturnPolicy !=
             widget.defaultBranchReturnPolicy &&
-        !_broadcastMode) {
-      _broadcastReturnPolicy = widget.defaultBranchReturnPolicy;
+        !_broadcastMode &&
+        widget.pendingForkAnchor == null) {
+      _broadcastReturnPolicy =
+          widget.defaultBranchReturnPolicy.normalizedUiMode;
     }
     if (oldWidget.defaultBroadcastSingleRound !=
             widget.defaultBroadcastSingleRound &&
         !_broadcastMode) {
       _broadcastSingleRound = widget.defaultBroadcastSingleRound;
     }
+    if (oldWidget.pendingForkAnchor?.entryId !=
+            widget.pendingForkAnchor?.entryId &&
+        widget.pendingForkAnchor != null) {
+      _broadcastReturnPolicy =
+          widget.defaultBranchReturnPolicy.normalizedUiMode;
+      _hydrateBroadcastSlots();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.focusNode.requestFocus();
+      });
+    }
+    if (oldWidget.savedBroadcastTargets != widget.savedBroadcastTargets &&
+        !_broadcastMode &&
+        widget.pendingForkAnchor == null) {
+      _broadcastSlots = <BroadcastTargetSlot>[];
+    }
     if (oldWidget.selectedRemoteNodeId != widget.selectedRemoteNodeId) {
-      _broadcastTargetIds.clear();
+      _broadcastSlots = <BroadcastTargetSlot>[];
       _cancelAllActiveUploads(
         notifyAbort: true,
         aborterOverride: oldWidget.onAbortRemoteFileTransfer,
@@ -1899,30 +1942,17 @@ final class _ComposerBarState extends State<ComposerBar> {
       _submitShellCommand();
       return;
     }
+    final forkAnchor = widget.pendingForkAnchor;
+    if (forkAnchor != null &&
+        widget.onForkSubmit != null &&
+        _broadcastSlots.isNotEmpty) {
+      unawaited(_submitBroadcastOrFork(forkAnchor: forkAnchor, isIdleFork: false));
+      return;
+    }
     if (_broadcastMode &&
         widget.onBroadcast != null &&
-        _broadcastTargetIds.isNotEmpty) {
-      if (_hasBlockingUpload) return;
-      final consumed = _consumeCurrentDraft(allowBarePlanToggle: false);
-      if (consumed == null) return;
-      final promptText = consumed.rawText.trim().isNotEmpty
-          ? consumed.rawText.trim()
-          : consumed.wireText.trim();
-      if (promptText.isEmpty && consumed.attachments.isEmpty) return;
-      final policy = _broadcastReturnPolicy;
-      final singleRound = _broadcastSingleRound;
-      final targets = _broadcastTargetIds.take(4).toList(growable: false);
-      if (singleRound) {
-        setState(() => _broadcastMode = false);
-      }
-      widget.onBroadcast!(
-        promptText,
-        targets,
-        autoLand: policy == BranchReturnPolicy.direct,
-        returnPolicy: policy,
-        singleRound: singleRound,
-        attachments: consumed.attachments,
-      );
+        _broadcastSlots.isNotEmpty) {
+      unawaited(_submitBroadcastOrFork(forkAnchor: null, isIdleFork: false));
       return;
     }
     if (widget.isBusy) {
@@ -1932,6 +1962,77 @@ final class _ComposerBarState extends State<ComposerBar> {
     final consumed = _consumeCurrentDraft(allowBarePlanToggle: true);
     if (consumed == null) return;
     widget.onSubmit(consumed.wireText, consumed.attachments);
+  }
+
+  Future<void> _submitBroadcastOrFork({
+    required ComposerForkAnchor? forkAnchor,
+    required bool isIdleFork,
+  }) async {
+    if (_broadcastSlots.isEmpty) return;
+    if (!isIdleFork) {
+      if (_hasBlockingUpload) return;
+      final hasContent =
+          widget.controller.text.trim().isNotEmpty || _attachments.isNotEmpty;
+      if (!hasContent) return;
+    }
+
+    final consented = await BranchBypassConsentDialog.confirmIfNeeded(
+      context,
+      isDismissed: !widget.requireBranchBypassConsent,
+      onDismissPermanently: widget.onDismissBranchBypassConsent,
+    );
+    if (!consented || !mounted) return;
+
+    final policy = _broadcastReturnPolicy.normalizedUiMode;
+    final slots = _broadcastSlots
+        .take(kMaxBroadcastTargets)
+        .toList(growable: false);
+    if (slots.isEmpty) return;
+
+    if (forkAnchor != null && widget.onForkSubmit != null) {
+      String? promptText;
+      var attachments = const <ComposerAttachment>[];
+      if (!isIdleFork) {
+        final consumed = _consumeCurrentDraft(allowBarePlanToggle: false);
+        if (consumed == null) return;
+        final text = consumed.rawText.trim().isNotEmpty
+            ? consumed.rawText.trim()
+            : consumed.wireText.trim();
+        if (text.isEmpty && consumed.attachments.isEmpty) return;
+        promptText = text.isNotEmpty ? text : null;
+        attachments = consumed.attachments;
+      }
+      widget.onForkSubmit!(
+        forkAnchor,
+        promptText,
+        slots,
+        autoLand: policy.isDirectMode,
+        returnPolicy: policy,
+        attachments: attachments,
+      );
+      widget.onCancelFork?.call();
+      return;
+    }
+
+    if (widget.onBroadcast == null) return;
+    final consumed = _consumeCurrentDraft(allowBarePlanToggle: false);
+    if (consumed == null) return;
+    final promptText = consumed.rawText.trim().isNotEmpty
+        ? consumed.rawText.trim()
+        : consumed.wireText.trim();
+    if (promptText.isEmpty && consumed.attachments.isEmpty) return;
+    final singleRound = _broadcastSingleRound;
+    if (singleRound) {
+      setState(() => _broadcastMode = false);
+    }
+    widget.onBroadcast!(
+      promptText,
+      slots,
+      autoLand: policy.isDirectMode,
+      returnPolicy: policy,
+      singleRound: singleRound,
+      attachments: consumed.attachments,
+    );
   }
 
   void _queueCurrentDraft() {
@@ -2617,8 +2718,11 @@ final class _ComposerBarState extends State<ComposerBar> {
 
         final List<(String id, String name, String? desc, bool selected)>
         models;
-        if (isActiveProvider && _availableModelChoices().isNotEmpty) {
-          models = _availableModelChoices();
+        final verifiedLiveModels = (isActiveProvider && agent.installed)
+            ? _verifiedActiveModelChoices()
+            : const <(String, String, String?, bool)>[];
+        if (verifiedLiveModels.isNotEmpty) {
+          models = verifiedLiveModels;
         } else {
           HubRemoteConfigOption? modelOpt;
           for (final opt in agent.configOptions) {
@@ -2788,13 +2892,22 @@ final class _ComposerBarState extends State<ComposerBar> {
       for (var i = 0; i < adapters.length; i++) {
         final adapter = adapters[i];
         final isActiveProvider = adapter.id == widget.agentId;
-        final cached = registry.capabilitiesFor(adapter.id);
+        final rawCached = registry.capabilitiesFor(adapter.id);
+        final cached =
+            (rawCached != null && rawCached.agentId == adapter.id)
+            ? rawCached
+            : null;
+        final detection = registry.detectionFor(adapter.id);
+        final isInstalled = detection?.installed ?? true;
         final tier = registry.tierLabelFor(adapter.id);
 
         final List<(String id, String name, String? desc, bool selected)>
         models;
-        if (isActiveProvider && _availableModelChoices().isNotEmpty) {
-          models = _availableModelChoices();
+        final verifiedLiveModels = (isActiveProvider && isInstalled)
+            ? _verifiedActiveModelChoices()
+            : const <(String, String, String?, bool)>[];
+        if (verifiedLiveModels.isNotEmpty) {
+          models = verifiedLiveModels;
         } else {
           final opt = cached?.optionForSlot(AgentConfigSlot.model);
           models = opt != null && opt.options.isNotEmpty
@@ -2989,7 +3102,7 @@ final class _ComposerBarState extends State<ComposerBar> {
 
     // Fallback single-provider model menu when registry isn't passed (e.g., isolated tests).
     final onSelect = widget.onSelectModel;
-    final options = _availableModelChoices();
+    final options = _verifiedActiveModelChoices();
     if (onSelect == null || options.isEmpty) return;
 
     final selected = await _showAnchoredMenu<String>(
@@ -3419,6 +3532,19 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 
   List<(String id, String name, String? description, bool current)>
+  _verifiedActiveModelChoices() {
+    final choices = _availableModelChoices();
+    if (choices.isEmpty) return const [];
+    final owned = liveModelChoicesBelongToProvider(
+      agentId: widget.agentId,
+      liveModelIds: choices.map((c) => c.$1),
+      agentRegistry: widget.agentRegistry,
+      remoteAgents: widget.remoteAgents,
+    );
+    return owned ? choices : const [];
+  }
+
+  List<(String id, String name, String? description, bool current)>
   _availableModelChoices() {
     final opt = widget.modelConfigOption;
     if (opt != null && opt.options.isNotEmpty) {
@@ -3453,6 +3579,9 @@ final class _ComposerBarState extends State<ComposerBar> {
     final isDark = context.isDark;
     final activeMode = _activeWorkflowMode;
     final shellMode = _shellMode;
+    final inBranchDispatch =
+        (widget.pendingForkAnchor != null && widget.onForkSubmit != null) ||
+        (_broadcastMode && widget.onBroadcast != null);
     final canSend = shellMode != null
         ? widget.controller.text.trim().isNotEmpty
         : ((activeMode != null
@@ -3460,6 +3589,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                         widget.controller.text.trim().isNotEmpty)
                   : (widget.controller.text.trim().isNotEmpty ||
                         _attachments.isNotEmpty)) &&
+              (!inBranchDispatch || _broadcastSlots.isNotEmpty) &&
               !widget.isBusy &&
               !_hasBlockingUpload);
     final activeRemoteNode = widget.heroMode && shellMode == null
@@ -3825,7 +3955,9 @@ final class _ComposerBarState extends State<ComposerBar> {
           duration: PolyglotMotion.normal(context),
           curve: PolyglotMotion.easeOut,
           alignment: Alignment.bottomCenter,
-          child: (_broadcastMode && widget.onBroadcast != null)
+          child: ((widget.pendingForkAnchor != null &&
+                      widget.onForkSubmit != null) ||
+                  (_broadcastMode && widget.onBroadcast != null))
               ? _buildBroadcastStrip(colors)
               : const SizedBox.shrink(),
         ),
@@ -4071,41 +4203,49 @@ final class _ComposerBarState extends State<ComposerBar> {
     );
   }
 
-  List<BroadcastTargetOption> _broadcastCandidates() {
-    if (widget.remoteAgents.isNotEmpty) {
-      final installed = widget.remoteAgents
-          .where((a) => a.installed)
-          .map((a) => BroadcastTargetOption(id: a.id, name: a.name))
-          .toList(growable: false);
-      if (installed.isNotEmpty) return installed;
-      return widget.remoteAgents
-          .map((a) => BroadcastTargetOption(id: a.id, name: a.name))
-          .toList(growable: false);
-    }
-    final profiles = widget.agentRegistry?.profiles ?? const <AgentProfile>[];
-    return profiles
-        .map((p) => BroadcastTargetOption(id: p.id, name: p.name))
+  List<BroadcastProviderCandidate> _availableBroadcastProviders() =>
+      resolveAvailableBroadcastProviders(
+        agentRegistry: widget.agentRegistry,
+        remoteAgents: widget.remoteAgents,
+        activeAgentId: widget.agentId,
+        activeModelConfigOption: widget.modelConfigOption,
+        activeLegacyModels: widget.legacyModels,
+        activeThoughtLevelConfigOption: widget.thoughtLevelConfigOption,
+      );
+
+  void _hydrateBroadcastSlots() {
+    final providers = _availableBroadcastProviders();
+    final validAgentIds = <String>{for (final p in providers) p.agentId};
+    final currentValid = _broadcastSlots
+        .where((s) => validAgentIds.contains(s.agentId))
         .toList(growable: false);
+    if (currentValid.isNotEmpty) {
+      _broadcastSlots = currentValid;
+      return;
+    }
+    final activeModels = _verifiedActiveModelChoices();
+    final activeModelId = activeModels
+        .where((m) => m.$4)
+        .map((m) => m.$1)
+        .firstOrNull;
+    final activeThoughtLevel = widget.thoughtLevelConfigOption?.currentValue;
+    _broadcastSlots = resolveInitialBroadcastSlots(
+      providers: providers,
+      savedSlots: widget.savedBroadcastTargets,
+      activeAgentId: widget.agentId,
+      activeModelId: activeModelId,
+      activeThoughtLevel: activeThoughtLevel,
+    );
   }
 
   void _toggleBroadcastMode() {
-    final candidates = _broadcastCandidates();
     setState(() {
       _broadcastMode = !_broadcastMode;
       if (_broadcastMode) {
-        _broadcastReturnPolicy = widget.defaultBranchReturnPolicy;
+        _broadcastReturnPolicy =
+            widget.defaultBranchReturnPolicy.normalizedUiMode;
         _broadcastSingleRound = widget.defaultBroadcastSingleRound;
-        final validIds = <String>{for (final c in candidates) c.id};
-        _broadcastTargetIds.removeWhere((id) => !validIds.contains(id));
-        if (_broadcastTargetIds.isEmpty) {
-          if (validIds.contains(widget.agentId)) {
-            _broadcastTargetIds.add(widget.agentId);
-          }
-          for (final c in candidates) {
-            if (_broadcastTargetIds.length >= 2) break;
-            _broadcastTargetIds.add(c.id);
-          }
-        }
+        _hydrateBroadcastSlots();
       }
     });
     widget.focusNode.requestFocus();
@@ -4113,7 +4253,8 @@ final class _ComposerBarState extends State<ComposerBar> {
 
   Widget _buildBroadcastToggleButton(PolyglotColors colors) {
     final l10n = context.l10n;
-    final activeCount = _broadcastTargetIds.length;
+    final isExpanded = _broadcastMode || widget.pendingForkAnchor != null;
+    final activeCount = _broadcastSlots.length;
     return Semantics(
       button: true,
       label: l10n.composerBroadcastTitle,
@@ -4123,18 +4264,16 @@ final class _ComposerBarState extends State<ComposerBar> {
         tooltip: _broadcastMode
             ? l10n.composerBroadcastExitTooltip
             : l10n.composerBroadcastTooltip,
-        restingBackground: _broadcastMode ? colors.bgAccentSubtle : null,
+        restingBackground: isExpanded ? colors.bgAccentSubtle : null,
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             ForkBranchGlyph(
               size: 13,
-              color: _broadcastMode
-                  ? colors.accentPrimary
-                  : colors.textSecondary,
+              color: isExpanded ? colors.accentPrimary : colors.textSecondary,
             ),
-            if (_broadcastMode && activeCount > 0) ...[
+            if (isExpanded && activeCount > 0) ...[
               const SizedBox(width: 4),
               Text(
                 '$activeCount',
@@ -4152,28 +4291,42 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 
   Widget _buildBroadcastStrip(PolyglotColors colors) {
-    final candidates = _broadcastCandidates();
+    final providers = _availableBroadcastProviders();
+    final forkAnchor = widget.pendingForkAnchor;
+    final validAgentIds = <String>{for (final p in providers) p.agentId};
+    final visibleSlots = _broadcastSlots
+        .where((s) => validAgentIds.contains(s.agentId))
+        .toList(growable: false);
+    if (visibleSlots.isEmpty && providers.isNotEmpty) {
+      _hydrateBroadcastSlots();
+    }
     return BroadcastConfigTray(
-      candidates: candidates,
-      selectedIds: _broadcastTargetIds,
-      returnPolicy: _broadcastReturnPolicy,
+      providers: providers,
+      slots: _broadcastSlots
+          .where((s) => validAgentIds.contains(s.agentId))
+          .toList(growable: false),
+      returnPolicy: _broadcastReturnPolicy.normalizedUiMode,
       singleRound: _broadcastSingleRound,
-      onToggleTarget: (id) {
-        setState(() {
-          if (_broadcastTargetIds.contains(id)) {
-            if (_broadcastTargetIds.length > 1) {
-              _broadcastTargetIds.remove(id);
-            }
-          } else if (_broadcastTargetIds.length < 4) {
-            _broadcastTargetIds.add(id);
-          }
-        });
+      forkAnchor: forkAnchor,
+      preferPopoverAbove: !widget.heroMode,
+      onSlotsChanged: (nextSlots) {
+        setState(() => _broadcastSlots = nextSlots);
+        widget.onSavedBroadcastTargetsChanged?.call(nextSlots);
       },
-      onReturnPolicyChanged: (policy) =>
-          setState(() => _broadcastReturnPolicy = policy),
-      onToggleSingleRound: () =>
-          setState(() => _broadcastSingleRound = !_broadcastSingleRound),
-      onClose: _toggleBroadcastMode,
+      onReturnPolicyChanged: (policy) => setState(
+        () => _broadcastReturnPolicy = policy.normalizedUiMode,
+      ),
+      onToggleSingleRound: forkAnchor == null
+          ? () => setState(() => _broadcastSingleRound = !_broadcastSingleRound)
+          : null,
+      onCreateIdleBranch: (forkAnchor != null && widget.onForkSubmit != null)
+          ? () => unawaited(
+              _submitBroadcastOrFork(forkAnchor: forkAnchor, isIdleFork: true),
+            )
+          : null,
+      onClose: forkAnchor != null
+          ? () => widget.onCancelFork?.call()
+          : _toggleBroadcastMode,
     );
   }
 
@@ -4673,7 +4826,7 @@ final class _ComposerBarState extends State<ComposerBar> {
         SizedBox(width: gap),
         _buildFocusModeButton(colors),
         if (widget.onBroadcast != null &&
-            _broadcastCandidates().length >= 2) ...[
+            _availableBroadcastProviders().isNotEmpty) ...[
           SizedBox(width: gap),
           _buildBroadcastToggleButton(colors),
         ],
@@ -4722,15 +4875,22 @@ final class _ComposerBarState extends State<ComposerBar> {
     bool showLabel = true,
     bool compact = false,
   }) {
+    final verifiedModels = _verifiedActiveModelChoices();
     final canOpen =
         (widget.remoteAgents.isNotEmpty &&
             widget.onSwitchProviderModel != null) ||
         (widget.agentRegistry != null &&
             widget.onSwitchProviderModel != null) ||
-        (widget.onSelectModel != null && _availableModelChoices().isNotEmpty);
-    final display = (widget.modelLabel != null && widget.modelLabel!.isNotEmpty)
+        (widget.onSelectModel != null && verifiedModels.isNotEmpty);
+    final rawChoices = _availableModelChoices();
+    final liveRejectedAsStale = rawChoices.isNotEmpty && verifiedModels.isEmpty;
+    final display = (!liveRejectedAsStale &&
+            widget.modelLabel != null &&
+            widget.modelLabel!.isNotEmpty)
         ? widget.modelLabel!
-        : (widget.modelConfigOption?.currentLabel ?? widget.agentName);
+        : (!liveRejectedAsStale
+              ? (widget.modelConfigOption?.currentLabel ?? widget.agentName)
+              : widget.agentName);
     return _GhostInlineTrigger(
       key: _modelKey,
       onTap: canOpen ? _showModelMenu : null,
@@ -5287,10 +5447,16 @@ final class _ComposerBarState extends State<ComposerBar> {
     final onSendAccent = isRemoteUplink
         ? (context.isDark ? colors.bgCanvas : Colors.white)
         : colors.accentOnPrimary;
+    final isForkSend =
+        widget.pendingForkAnchor != null &&
+        widget.onForkSubmit != null &&
+        _broadcastSlots.isNotEmpty;
     final isBroadcastSend =
+        !isForkSend &&
         _broadcastMode &&
         widget.onBroadcast != null &&
-        _broadcastTargetIds.isNotEmpty;
+        _broadcastSlots.isNotEmpty;
+    final isBranchDispatchSend = isForkSend || isBroadcastSend;
     final sendButton = MouseRegion(
       cursor: canSend ? SystemMouseCursors.click : SystemMouseCursors.basic,
       child: GestureDetector(
@@ -5321,10 +5487,10 @@ final class _ComposerBarState extends State<ComposerBar> {
               ),
             ),
             Padding(
-              padding: isBroadcastSend
+              padding: isBranchDispatchSend
                   ? const EdgeInsets.symmetric(horizontal: 8.5, vertical: 7.5)
                   : const EdgeInsets.all(7.5),
-              child: isBroadcastSend
+              child: isBranchDispatchSend
                   ? Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -5334,7 +5500,7 @@ final class _ComposerBarState extends State<ComposerBar> {
                         ),
                         const SizedBox(width: 4),
                         Text(
-                          '${_broadcastTargetIds.length}',
+                          '${_broadcastSlots.length}',
                           style: PolyglotTypography.monoBadge(
                             canSend ? onSendAccent : colors.textMuted,
                             size: 11,
@@ -5353,9 +5519,11 @@ final class _ComposerBarState extends State<ComposerBar> {
         ),
       ),
     );
-    if (!isBroadcastSend) return sendButton;
+    if (!isBranchDispatchSend) return sendButton;
     return Tooltip(
-      message: l10n.composerBroadcastSendToCount(_broadcastTargetIds.length),
+      message: isForkSend
+          ? l10n.composerForkSubmitCount(_broadcastSlots.length)
+          : l10n.composerBroadcastSendToCount(_broadcastSlots.length),
       child: sendButton,
     );
   }

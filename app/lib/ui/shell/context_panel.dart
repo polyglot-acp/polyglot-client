@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../agents/agent_registry.dart';
 import '../../infra/desktop_window.dart';
 import '../../infra/file_preview_loader.dart';
+import '../../infra/hub_protocol.dart';
 import '../../infra/log_buffer.dart';
 import '../../l10n/l10n.dart';
 import '../../services/app_settings.dart';
@@ -22,6 +23,7 @@ import '../design/primitives.dart';
 import '../design/provider_icon.dart';
 import '../features/browser/docked_browser_tab.dart';
 import '../features/changes/changes_tab.dart';
+import '../features/composer/broadcast_config_tray.dart';
 import '../features/graph/turn_graph_tab.dart';
 import '../features/log/log_tab.dart';
 import '../features/plan/plan_tab.dart';
@@ -51,6 +53,10 @@ final class ContextPanel extends StatefulWidget {
     this.focusedBranchId,
     this.branchFocusRevision = 0,
     this.onSelectEntry,
+    this.onRequestFork,
+    this.onPrefillComposer,
+    this.onOpenTurnGraph,
+    this.remoteAgents = const <HubRemoteAgent>[],
     this.onInspectDiff,
     this.previewRequest,
     this.previewRequestRevision = 0,
@@ -88,6 +94,11 @@ final class ContextPanel extends StatefulWidget {
   final String? focusedBranchId;
   final int branchFocusRevision;
   final ValueChanged<String>? onSelectEntry;
+  final ValueChanged<ComposerForkAnchor>? onRequestFork;
+  final ValueChanged<String>? onPrefillComposer;
+  final void Function(String? targetSessionId, String? targetBranchId)?
+  onOpenTurnGraph;
+  final List<HubRemoteAgent> remoteAgents;
   final ValueChanged<String>? onInspectDiff;
   final FilePreviewRequest? previewRequest;
   final int previewRequestRevision;
@@ -876,10 +887,30 @@ final class _ContextPanelState extends State<ContextPanel> {
                     ),
                     session: widget.activeSession,
                     agentRegistry: widget.agentRegistry,
+                    remoteAgents: widget.remoteAgents,
                     settings: widget.settings,
+                    onSavedBroadcastTargetsChanged: widget.settingsService != null
+                        ? (slots) => unawaited(
+                            widget.settingsService!.setSavedBroadcastTargets(
+                              slots,
+                            ),
+                          )
+                        : null,
+                    requireBranchBypassConsent:
+                        !(widget.settings?.branchBypassConsentDismissed ??
+                            false),
+                    onDismissBranchBypassConsent: widget.settingsService != null
+                        ? () => unawaited(
+                            widget.settingsService!
+                                .setBranchBypassConsentDismissed(true),
+                          )
+                        : null,
                     focusedBranchId: widget.focusedBranchId,
                     focusRevision: widget.branchFocusRevision,
                     onSelectEntry: widget.onSelectEntry,
+                    onRequestFork: widget.onRequestFork,
+                    onPrefillComposer: widget.onPrefillComposer,
+                    onOpenTurnGraph: widget.onOpenTurnGraph,
                     onOpenFileLink: widget.onOpenFileLink,
                     onOpenDiffInReview: widget.onInspectDiff,
                     onOpenImage: widget.onOpenImageLightbox != null

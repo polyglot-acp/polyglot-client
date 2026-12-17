@@ -262,7 +262,7 @@ void main() {
         expect(ctrl.state.sideBranches.single.status, SideBranchStatus.landed);
         expect(find.textContaining('Landed ·'), findsOneWidget);
 
-        // Hover mainline row u1 to reveal Reset action, confirm dialog, then Undo.
+        // Turn 1 (u1) hides Reset (#16); hover Turn 2 (u2) to reveal Reset, confirm, then Undo.
         final gesture = await tester.createGesture(
           kind: PointerDeviceKind.mouse,
         );
@@ -272,8 +272,17 @@ void main() {
           tester.getCenter(find.byKey(const ValueKey<String>('tg-row-u1'))),
         );
         await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('tg-row-reset-u1')),
+          findsNothing,
+        );
 
-        await tester.tap(find.byKey(const ValueKey<String>('tg-row-reset-u1')));
+        await gesture.moveTo(
+          tester.getCenter(find.byKey(const ValueKey<String>('tg-row-u2'))),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const ValueKey<String>('tg-row-reset-u2')));
         await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(const ValueKey<String>('reset-confirm-proceed')),
