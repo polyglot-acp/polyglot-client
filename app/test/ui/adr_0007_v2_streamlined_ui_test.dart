@@ -1282,5 +1282,120 @@ void main() {
         expect(jumped, ('session-example-1', 'br_demo-deepseek_0001'));
       },
     );
+
+    testWidgets(
+      'Land all skips active branches with no assistant reply and surfaces land RPC errors inline',
+      (tester) async {
+        final t0 = DateTime.utc(2026, 4, 17, 13, 50);
+        final branches = <SideBranch>[
+          SideBranch(
+            branchId: 'br_astra',
+            anchorEntryId: 'u1',
+            agentProfileId: 'codex',
+            title: '6.3 Astra',
+            status: SideBranchStatus.active,
+            createdAt: t0,
+            updatedAt: t0,
+          ),
+          SideBranch(
+            branchId: 'br_deepseek',
+            anchorEntryId: 'u1',
+            agentProfileId: 'custom-deepseek',
+            title: 'DeepSeek-V4-Pro',
+            status: SideBranchStatus.active,
+            createdAt: t0,
+            updatedAt: t0,
+          ),
+          SideBranch(
+            branchId: 'br_empty_neon',
+            anchorEntryId: 'u1',
+            agentProfileId: 'agy',
+            title: 'Gemini 4 Neon',
+            status: SideBranchStatus.active,
+            createdAt: t0,
+            updatedAt: t0,
+          ),
+        ];
+        final entries = <TranscriptEntry>[
+          UserPromptEntry(id: 'u1', text: 'Recap last night', timestamp: t0),
+          AssistantMessageEntry(
+            id: 'a_astra',
+            branchId: 'br_astra',
+            text: 'Astra summary',
+            isStreaming: false,
+            timestamp: t0,
+          ),
+          AssistantMessageEntry(
+            id: 'a_ds',
+            branchId: 'br_deepseek',
+            text: 'DeepSeek summary',
+            isStreaming: false,
+            timestamp: t0,
+          ),
+          ThoughtEntry(
+            id: 'th_neon',
+            branchId: 'br_empty_neon',
+            text: 'Checking sessions...',
+            startedAt: t0,
+            completedAt: t0,
+            timestamp: t0,
+          ),
+        ];
+
+        List<String>? landedIds;
+        var shouldFail = false;
+
+        await tester.pumpWidget(
+          _wrapApp(
+            SizedBox(
+              width: 900,
+              child: AnchorSideBranchesStrip(
+                anchorEntryId: 'u1',
+                branches: branches,
+                allEntries: entries,
+                onAdopt: (_, {required switchAdopted}) async {},
+                onLandSelected: (ids) async {
+                  if (shouldFail) {
+                    throw StateError('empty_branch: no reply');
+                  }
+                  landedIds = ids;
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Land all counts ONLY the 2 branches with non-empty replies (skips empty Neon)
+        expect(find.text('Land all (2)'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('anchor-branch-check-br_astra')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(
+            const ValueKey<String>('anchor-branch-check-br_empty_neon'),
+          ),
+          findsNothing,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('anchor-branches-land-all')),
+        );
+        await tester.pumpAndSettle();
+        expect(landedIds, <String>['br_astra', 'br_deepseek']);
+
+        // When land RPC throws, an inline error banner surfaces cleanly (never swallowed silently)
+        shouldFail = true;
+        await tester.tap(
+          find.byKey(const ValueKey<String>('anchor-branches-land-all')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('anchor-branches-error-u1')),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }
