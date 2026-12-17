@@ -348,10 +348,12 @@ final class _SideBranchTraceCluster extends StatefulWidget {
     super.key,
     required this.entries,
     required this.itemBuilder,
+    this.initialExpanded = true,
   });
 
   final List<TranscriptEntry> entries;
   final Widget Function(BuildContext context, TranscriptEntry entry) itemBuilder;
+  final bool initialExpanded;
 
   @override
   State<_SideBranchTraceCluster> createState() => _SideBranchTraceClusterState();
@@ -359,7 +361,13 @@ final class _SideBranchTraceCluster extends StatefulWidget {
 
 final class _SideBranchTraceClusterState
     extends State<_SideBranchTraceCluster> {
-  bool _expanded = true;
+  late bool _expanded;
+
+  @override
+  void initState() {
+    super.initState();
+    _expanded = widget.initialExpanded;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -482,5 +490,129 @@ final class _SideBranchTraceClusterState
         ),
       ),
     );
+  }
+}
+
+/// Renders an immutable [AssistantMessageEntry.landedTrace] snapshot
+/// (`ThoughtEntry` + `ToolCallEntry`) on mainline using the exact same
+/// Aerospace trace cluster, [PolyglotThoughtRow], and [ToolCallRow] primitives
+/// as [SideBranchEntriesView] (ADR 0003 §2.3).
+final class LandedTraceView extends StatelessWidget {
+  const LandedTraceView({
+    super.key,
+    required this.entries,
+    required this.workspacePath,
+    required this.expandedThoughtIds,
+    required this.expandedToolIds,
+    required this.keyPrefix,
+    this.sourceBranchId,
+    this.initialExpanded = false,
+    this.onThoughtExpandedChanged,
+    this.onToolExpandedChanged,
+    this.onOpenInTurnGraph,
+    this.onOpenFileLink,
+    this.onOpenImage,
+    this.onOpenDiffInReview,
+    this.remoteFileLoader,
+  });
+
+  final List<TranscriptEntry> entries;
+  final String workspacePath;
+  final Set<String> expandedThoughtIds;
+  final Set<String> expandedToolIds;
+  final String keyPrefix;
+  final String? sourceBranchId;
+  final bool initialExpanded;
+  final void Function(String entryId, bool expanded)? onThoughtExpandedChanged;
+  final void Function(String entryId, bool expanded)? onToolExpandedChanged;
+  final void Function(String? targetSessionId, String? targetBranchId)?
+  onOpenInTurnGraph;
+  final ValueChanged<FileLinkTarget>? onOpenFileLink;
+  final ValueChanged<String>? onOpenImage;
+  final ValueChanged<String>? onOpenDiffInReview;
+  final RemoteAssetPreviewLoader? remoteFileLoader;
+
+  @override
+  Widget build(BuildContext context) {
+    final traceEntries = entries
+        .where((e) => e is ThoughtEntry || e is ToolCallEntry)
+        .toList(growable: false);
+    if (traceEntries.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    if (traceEntries.length >= 2) {
+      return _SideBranchTraceCluster(
+        key: ValueKey<String>('$keyPrefix-cluster-${traceEntries.first.id}'),
+        entries: traceEntries,
+        initialExpanded: initialExpanded,
+        itemBuilder: _buildTraceEntry,
+      );
+    }
+    return _buildTraceEntry(context, traceEntries.single);
+  }
+
+  Widget _buildTraceEntry(BuildContext context, TranscriptEntry entry) {
+    if (entry is ThoughtEntry) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 5),
+        child: PolyglotThoughtRow(
+          key: ValueKey<String>('$keyPrefix-thought-${entry.id}'),
+          toggleKey: ValueKey<String>('$keyPrefix-thought-toggle-${entry.id}'),
+          entry: entry,
+          compact: true,
+          workspacePath: workspacePath,
+          onOpenFileLink: onOpenFileLink,
+          onOpenImage: onOpenImage,
+          remoteFileLoader: remoteFileLoader,
+          initialExpanded: expandedThoughtIds.contains(entry.id),
+          onExpandedChanged: (expanded) {
+            if (expanded) {
+              expandedThoughtIds.add(entry.id);
+            } else {
+              expandedThoughtIds.remove(entry.id);
+            }
+            onThoughtExpandedChanged?.call(entry.id, expanded);
+          },
+        ),
+      );
+    }
+    if (entry is ToolCallEntry) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 5),
+        child: ToolCallRow(
+          key: ValueKey<String>('$keyPrefix-tool-${entry.id}'),
+          entry: entry,
+          workspacePath: workspacePath,
+          initialExpanded: expandedToolIds.contains(entry.id),
+          onExpandedChanged: (expanded) {
+            if (expanded) {
+              expandedToolIds.add(entry.id);
+            } else {
+              expandedToolIds.remove(entry.id);
+            }
+            onToolExpandedChanged?.call(entry.id, expanded);
+          },
+          onOpenDiffInReview: onOpenDiffInReview,
+          onOpenTurnGraph: onOpenInTurnGraph != null
+              ? (targetSessionId, targetBranchId) => onOpenInTurnGraph!(
+                  targetSessionId,
+                  targetBranchId ??
+                      (targetSessionId == null ? sourceBranchId : null),
+                )
+              : null,
+          onPreviewFile: onOpenFileLink != null
+              ? (path) => onOpenFileLink!(
+                  FileLinkTarget(
+                    path: DesktopWindow.resolveLocalPath(
+                      path,
+                      workspacePath: workspacePath,
+                    ),
+                  ),
+                )
+              : null,
+        ),
+      );
+    }
+    return const SizedBox.shrink();
   }
 }

@@ -163,8 +163,35 @@ abstract final class HubSessionMapper {
         summaryOfBranchId: json['summaryOfBranchId'] as String?,
         landedBy: BranchLandedBy.tryFromWire(json['landedBy'] as String?),
         mergeGroupId: _nonEmptyString(json['mergeGroupId']),
+        landedTrace: _parseLandedTrace(
+          json['landedTrace'],
+          fallbackAgentId: (json['agentId'] as String?) ?? fallbackAgentId,
+        ),
       ),
     };
+  }
+
+  static List<TranscriptEntry> _parseLandedTrace(
+    Object? raw, {
+    String? fallbackAgentId,
+  }) {
+    if (raw is! List<Object?> || raw.isEmpty) {
+      return const <TranscriptEntry>[];
+    }
+    final items = <TranscriptEntry>[];
+    for (final item in raw) {
+      if (item is! Map<Object?, Object?>) continue;
+      final parsed = entryFromJson(
+        _toStringMap(item),
+        fallbackAgentId: fallbackAgentId,
+      );
+      if (parsed is ThoughtEntry || parsed is ToolCallEntry) {
+        items.add(parsed);
+      }
+    }
+    return items.isEmpty
+        ? const <TranscriptEntry>[]
+        : List<TranscriptEntry>.unmodifiable(items);
   }
 
   /// Serializes a typed [TranscriptEntry] into the canonical Hub Protocol v1
@@ -249,6 +276,10 @@ abstract final class HubSessionMapper {
         if (entry.landedBy != null) 'landedBy': entry.landedBy!.wireValue,
         if (entry.mergeGroupId != null && entry.mergeGroupId!.isNotEmpty)
           'mergeGroupId': entry.mergeGroupId,
+        if (entry.landedTrace.isNotEmpty)
+          'landedTrace': entry.landedTrace
+              .map(entryToJson)
+              .toList(growable: false),
       },
       ToolCallEntry() => <String, Object?>{
         'type': 'tool_call',
@@ -588,7 +619,8 @@ abstract final class HubSessionMapper {
             x.summaryOfBranchId == y.summaryOfBranchId &&
             x.landedBy == y.landedBy &&
             x.mergeGroupId == y.mergeGroupId &&
-            _tokenUsageEqual(x.turnUsage, y.turnUsage),
+            _tokenUsageEqual(x.turnUsage, y.turnUsage) &&
+            _entriesListEqual(x.landedTrace, y.landedTrace),
       (final ThoughtEntry x, final ThoughtEntry y) =>
         x.text == y.text &&
             x.completedAt?.millisecondsSinceEpoch ==
@@ -624,6 +656,18 @@ abstract final class HubSessionMapper {
             _jsonDeepEqual(x.rawOutput, y.rawOutput),
       _ => false,
     };
+  }
+
+  static bool _entriesListEqual(
+    List<TranscriptEntry> a,
+    List<TranscriptEntry> b,
+  ) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!_entryStructurallyEqual(a[i], b[i])) return false;
+    }
+    return true;
   }
 
   static bool _attachmentsEqual(

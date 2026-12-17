@@ -985,6 +985,7 @@ final class HubRemoteTranscriptEntry {
     this.summaryOfBranchId,
     this.mergeGroupId,
     this.landedBy,
+    this.landedTrace = const <HubRemoteTranscriptEntry>[],
   });
 
   factory HubRemoteTranscriptEntry.fromJson(Map<String, Object?> json) =>
@@ -1024,6 +1025,9 @@ final class HubRemoteTranscriptEntry {
         summaryOfBranchId: _asNullableString(json['summaryOfBranchId']),
         mergeGroupId: _asNullableString(json['mergeGroupId']),
         landedBy: _asNullableString(json['landedBy']),
+        landedTrace: _asJsonMapList(json['landedTrace'])
+            .map(HubRemoteTranscriptEntry.fromJson)
+            .toList(growable: false),
       );
 
   final String id;
@@ -1055,6 +1059,7 @@ final class HubRemoteTranscriptEntry {
   final String? summaryOfBranchId;
   final String? mergeGroupId;
   final String? landedBy;
+  final List<HubRemoteTranscriptEntry> landedTrace;
 
   HubRemoteTranscriptEntry copyWith({
     String? text,
@@ -1064,6 +1069,7 @@ final class HubRemoteTranscriptEntry {
     String? output,
     bool? detached,
     String? mergeGroupId,
+    List<HubRemoteTranscriptEntry>? landedTrace,
   }) => HubRemoteTranscriptEntry(
     id: id,
     type: type,
@@ -1094,6 +1100,7 @@ final class HubRemoteTranscriptEntry {
     summaryOfBranchId: summaryOfBranchId,
     mergeGroupId: mergeGroupId ?? this.mergeGroupId,
     landedBy: landedBy,
+    landedTrace: landedTrace ?? this.landedTrace,
   );
 }
 

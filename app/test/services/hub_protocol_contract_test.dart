@@ -216,10 +216,10 @@ void main() {
     );
 
     test(
-      'all 43 golden envelopes parse cleanly and v2 convergence, summarization, and reset cases match contract',
+      'all 44 golden envelopes parse cleanly and v2 convergence, summarization, reset, and landedTrace cases match contract',
       () {
         final cases = _loadGoldenCases();
-        expect(cases.length, greaterThanOrEqualTo(43));
+        expect(cases.length, greaterThanOrEqualTo(44));
 
         final resetInc = HubEnvelope.fromJson(
           cases['session_mainline_reset_include_anchor']!,
@@ -326,6 +326,40 @@ void main() {
         expect(reverted.summaryEntryId, isNull);
         expect(reverted.mergeGroupId, isNull);
         expect(reverted.landedBy, isNull);
+
+        // ADR 0003 §2.3: immutable landedTrace snapshot on tool-only landed entry.
+        final traceDeltaEnv = HubEnvelope.fromJson(
+          cases['session_delta_landed_trace_snapshot']!,
+        );
+        expect(traceDeltaEnv.type, HubMessageType.sessionDelta);
+        final traceOps = (traceDeltaEnv.payload['ops']! as List<Object?>)
+            .whereType<Map<Object?, Object?>>()
+            .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
+            .toList(growable: false);
+        final afterTrace = HubSessionMapper.applyDeltaOps(
+          afterReset.state,
+          traceOps,
+        );
+        final landedToolOnly = afterTrace.state.entries
+            .whereType<AssistantMessageEntry>()
+            .firstWhere((e) => e.id == 'land_trace_1');
+        expect(landedToolOnly.text, isEmpty);
+        expect(landedToolOnly.summaryOfBranchId, 'br-agy-tool-only');
+        expect(landedToolOnly.landedTrace, hasLength(2));
+        expect(landedToolOnly.landedTrace[0], isA<ThoughtEntry>());
+        expect(landedToolOnly.landedTrace[1], isA<ToolCallEntry>());
+
+        // Round-trip serialization preserves landedTrace and empty text.
+        final roundTripped = HubSessionMapper.entryFromJson(
+          HubSessionMapper.entryToJson(landedToolOnly),
+        ) as AssistantMessageEntry;
+        expect(roundTripped.text, isEmpty);
+        expect(roundTripped.landedTrace, hasLength(2));
+        expect(roundTripped.landedTrace[0], isA<ThoughtEntry>());
+        expect(
+          (roundTripped.landedTrace[1] as ToolCallEntry).toolCallId,
+          'call_001',
+        );
       },
     );
   });
