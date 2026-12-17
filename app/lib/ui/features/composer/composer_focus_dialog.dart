@@ -362,7 +362,6 @@ final class _ComposerFocusDialogState extends State<ComposerFocusDialog> {
   }
 
   Future<void> _pasteClipboardAttachments() async {
-    if (_isBusy) return;
     final payload = await ClipboardImageReader.readNonTextAttachments();
     if (!mounted || payload == null || payload.isEmpty) return;
     final added = await ComposerAttachment.fromClipboardPayload(

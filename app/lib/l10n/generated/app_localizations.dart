@@ -7881,7 +7881,7 @@ abstract class AppLocalizations {
   /// No description provided for @turnGraphActiveCount.
   ///
   /// In en, this message translates to:
-  /// **'{count} ACTIVE'**
+  /// **'{count} OPEN'**
   String turnGraphActiveCount(int count);
 
   /// No description provided for @turnGraphShowDetachedTooltip.
@@ -7929,7 +7929,7 @@ abstract class AppLocalizations {
   /// No description provided for @turnGraphFilterActive.
   ///
   /// In en, this message translates to:
-  /// **'Active'**
+  /// **'Open'**
   String get turnGraphFilterActive;
 
   /// No description provided for @turnGraphFilterLanded.
@@ -8129,6 +8129,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Load earlier history'**
   String get turnGraphLoadEarlierAction;
+
+  /// No description provided for @turnGraphFollowResume.
+  ///
+  /// In en, this message translates to:
+  /// **'Follow'**
+  String get turnGraphFollowResume;
+
+  /// No description provided for @turnGraphCrossPageMarker.
+  ///
+  /// In en, this message translates to:
+  /// **'↑ earlier'**
+  String get turnGraphCrossPageMarker;
 
   /// No description provided for @turnGraphBranchTurnsCount.
   ///

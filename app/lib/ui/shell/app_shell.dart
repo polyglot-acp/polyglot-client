@@ -243,6 +243,11 @@ final class _AppShellState extends State<AppShell> {
   String? _draftModeId;
   final ComposerAttachmentInbox _composerAttachmentInbox =
       ComposerAttachmentInbox();
+  final ValueNotifier<({String? entryId, bool atBottom})>
+  _mainlineReadingPosition =
+      ValueNotifier<({String? entryId, bool atBottom})>(
+        (entryId: null, atBottom: true),
+      );
   int _sessionRefCounter = 0;
   late Listenable _shellListenable;
 
@@ -747,6 +752,7 @@ final class _AppShellState extends State<AppShell> {
       }
     }
     widget.sessionManager.removeListener(_onSessionManagerChanged);
+    _mainlineReadingPosition.dispose();
     widget.localApiService?.pendingDispatches.removeListener(
       _onPendingCrossSessionDispatchesChanged,
     );
@@ -3180,6 +3186,17 @@ final class _AppShellState extends State<AppShell> {
                                   jumpToEntryId: _transcriptJumpEntryId,
                                   searchRequestEpoch: _transcriptSearchEpoch,
                                   onCloseSearch: _closeInThreadSearch,
+                                  onReadingPositionChanged:
+                                      (entryId, atBottom) {
+                                        final next = (
+                                          entryId: entryId,
+                                          atBottom: atBottom,
+                                        );
+                                        if (_mainlineReadingPosition.value !=
+                                            next) {
+                                          _mainlineReadingPosition.value = next;
+                                        }
+                                      },
                                   onSelectModel: (id) =>
                                       effectiveSession.isRemoteMirror
                                       ? unawaited(
@@ -3456,6 +3473,7 @@ final class _AppShellState extends State<AppShell> {
                           reviewFocusRevision: _reviewFocusRevision,
                           focusedBranchId: _focusedBranchId,
                           branchFocusRevision: _branchFocusRevision,
+                          mainlineReadingPosition: _mainlineReadingPosition,
                           onSelectEntry: _jumpToTranscriptEntry,
                           onRequestFork: _requestInlineFork,
                           onPrefillComposer: _prefillComposer,
@@ -3571,11 +3589,13 @@ final class _AppShellState extends State<AppShell> {
                           dimChild: false,
                           child: Column(
                             children: [
-                              _buildTitleBar(
-                                activeSession,
-                                colors,
-                                isSidebarOpen: effectiveSidebarOpen,
-                                isContextPanelOpen: effectiveContextOpen,
+                              RepaintBoundary(
+                                child: _buildTitleBar(
+                                  activeSession,
+                                  colors,
+                                  isSidebarOpen: effectiveSidebarOpen,
+                                  isContextPanelOpen: effectiveContextOpen,
+                                ),
                               ),
                               Expanded(
                                 child: Stack(
@@ -3605,7 +3625,9 @@ final class _AppShellState extends State<AppShell> {
                                               ? contextPanelWidth
                                               : 0,
                                         ),
-                                        child: centerContent,
+                                        child: RepaintBoundary(
+                                          child: centerContent,
+                                        ),
                                       ),
                                     ),
                                     if (anyFloatingOverlayOpen)
@@ -3635,7 +3657,7 @@ final class _AppShellState extends State<AppShell> {
                                       top: 0,
                                       bottom: 0,
                                       left: 0,
-                                      child: sidebar,
+                                      child: RepaintBoundary(child: sidebar),
                                     ),
                                     if (effectiveSidebarOpen)
                                       Positioned(
@@ -3654,7 +3676,9 @@ final class _AppShellState extends State<AppShell> {
                                       top: 0,
                                       bottom: 0,
                                       right: 0,
-                                      child: contextPanel,
+                                      child: RepaintBoundary(
+                                        child: contextPanel,
+                                      ),
                                     ),
                                     if (effectiveContextOpen)
                                       Positioned(

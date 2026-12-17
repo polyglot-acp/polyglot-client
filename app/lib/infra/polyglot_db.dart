@@ -1214,7 +1214,14 @@ INNER JOIN (
     final mainlineEpoch = row['mainline_epoch'] as int? ?? 0;
     final sideBranches = _decodeList(
       row['side_branches_json'] as String?,
-      (m) => SideBranch.fromJson(m),
+      (m) {
+        final branch = SideBranch.fromJson(m);
+        // Cold-restored sessions have no live branch turn processes after
+        // restart; normalize orphaned `running` turns back to `idle`.
+        return branch.turnStatus == BranchTurnStatus.running
+            ? branch.copyWith(turnStatus: BranchTurnStatus.idle)
+            : branch;
+      },
     );
     final branchHandles = _decodeList(
       row['branch_handles_json'] as String?,

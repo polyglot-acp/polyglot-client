@@ -112,6 +112,7 @@ final class TranscriptView extends StatefulWidget {
     this.inputHistory,
     this.onOpenSession,
     this.hostDeviceName,
+    this.onReadingPositionChanged,
   });
 
   final SessionController controller;
@@ -177,6 +178,8 @@ final class TranscriptView extends StatefulWidget {
   /// or remote peer Node name), used to label per-prompt device origins only
   /// when multiple devices have participated in the thread.
   final String? hostDeviceName;
+  final void Function(String? activeEntryId, bool atBottom)?
+  onReadingPositionChanged;
 
   @override
   State<TranscriptView> createState() => _TranscriptViewState();
@@ -222,6 +225,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
   bool _bottomAnchored = false;
   int _anchorIndex = 0;
   bool _pinnedToBottom = true;
+  bool _readingReportScheduled = false;
+  String? _lastReportedEntryId;
+  bool _lastReportedAtBottom = true;
   bool _scrollScheduled = false;
   bool _clampScheduled = false;
   int _programmaticScrollCount = 0;
@@ -317,6 +323,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
       _lastEntryCount = rows.length;
       _lastFirstEntryId = entries.isNotEmpty ? entries.first.id : null;
       _entryKeys.clear();
+      _lastReportedEntryId = null;
+      _lastReportedAtBottom = true;
+      widget.onReadingPositionChanged?.call(null, true);
       _selectedTextByEntryId.clear();
       _expandedEntryIds.clear();
       _mergedGroupSideBySide.clear();
@@ -370,6 +379,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
       _searchMatches = const [];
       _activeMatchIndex = 0;
       _entryKeys.clear();
+      _lastReportedEntryId = null;
+      _lastReportedAtBottom = true;
+      widget.onReadingPositionChanged?.call(null, true);
     }
 
     if (oldWidget.directJumpRevision != widget.directJumpRevision &&
@@ -764,6 +776,76 @@ final class _TranscriptViewState extends State<TranscriptView> {
     }
   }
 
+  void _scheduleReportReadingPosition() {
+    if (widget.onReadingPositionChanged == null || _readingReportScheduled) {
+      return;
+    }
+    _readingReportScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _readingReportScheduled = false;
+      if (!mounted || widget.onReadingPositionChanged == null) return;
+      final atBottom =
+          _pinnedToBottom ||
+          (_scrollController.hasClients &&
+              (_scrollController.position.maxScrollExtent -
+                      _scrollController.offset) <=
+                  48);
+      String? resolvedEntryId;
+      if (atBottom) {
+        final entries = widget.controller.state.entries;
+        for (var i = entries.length - 1; i >= 0; i--) {
+          final e = entries[i];
+          if (e.branchId == null &&
+              !e.detached &&
+              (e is UserPromptEntry || e is AssistantMessageEntry)) {
+            resolvedEntryId = e.id;
+            break;
+          }
+        }
+      } else {
+        final hostBox = context.findRenderObject() as RenderBox?;
+        if (hostBox != null && hostBox.hasSize) {
+          final mainlineIds = <String>{
+            for (final e in widget.controller.state.entries)
+              if (e.branchId == null &&
+                  !e.detached &&
+                  (e is UserPromptEntry || e is AssistantMessageEntry))
+                e.id,
+          };
+          final hostOrigin = hostBox.localToGlobal(Offset.zero);
+          final viewTop = hostOrigin.dy;
+          final viewBottom = viewTop + hostBox.size.height;
+          final anchorY = viewTop + hostBox.size.height * 0.35;
+          var bestDist = double.infinity;
+          for (final entry in _entryKeys.entries) {
+            if (!mainlineIds.contains(entry.key)) continue;
+            final ctx = entry.value.currentContext;
+            if (ctx == null) continue;
+            final box = ctx.findRenderObject() as RenderBox?;
+            if (box == null || !box.hasSize || !box.attached) continue;
+            final top = box.localToGlobal(Offset.zero).dy;
+            final bottom = top + box.size.height;
+            if (bottom < viewTop - 4 || top > viewBottom + 4) continue;
+            final dist = (anchorY >= top && anchorY <= bottom)
+                ? 0.0
+                : math.min((top - anchorY).abs(), (bottom - anchorY).abs());
+            if (dist < bestDist) {
+              bestDist = dist;
+              resolvedEntryId = entry.key;
+              if (dist == 0.0) break;
+            }
+          }
+        }
+      }
+      if (resolvedEntryId != _lastReportedEntryId ||
+          atBottom != _lastReportedAtBottom) {
+        _lastReportedEntryId = resolvedEntryId;
+        _lastReportedAtBottom = atBottom;
+        widget.onReadingPositionChanged?.call(resolvedEntryId, atBottom);
+      }
+    });
+  }
+
   bool _onScrollNotification(ScrollNotification notification) {
     if (notification.depth != 0) return false;
     if (notification is UserScrollNotification) {
@@ -801,6 +883,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
         _pinnedToBottom = true;
       }
     }
+    _scheduleReportReadingPosition();
     return false;
   }
 

@@ -241,10 +241,13 @@ void main() {
       expect(optsRoundTrip.atmospherePluginOptions['complexity'], 'rich');
     });
 
-    test('exposes two declarative plugin switches on kepler-orbital', () {
+    test('exposes three declarative plugin switches on kepler-orbital', () {
       ensureBuiltinAtmospherePluginsRegistered();
       final kepler = AtmosphereBackdropRegistry.instance.resolve('kepler-orbital');
-      expect(kepler.options.map((o) => o.key).toList(), ['system', 'complexity']);
+      expect(
+        kepler.options.map((o) => o.key).toList(),
+        ['system', 'complexity', 'frameRate'],
+      );
       expect(
         kepler.options[0].choices.map((c) => c.value).toList(),
         ['earth-mars', 'cislunar'],
@@ -253,6 +256,11 @@ void main() {
         kepler.options[1].choices.map((c) => c.value).toList(),
         ['standard', 'rich'],
       );
+      expect(
+        kepler.options[2].choices.map((c) => c.value).toList(),
+        ['60', '120', 'native'],
+      );
+      expect(kepler.options[2].defaultValue, '120');
     });
 
     test('computes rich Earth-Mars geometry and physically grounded Cislunar plate', () {

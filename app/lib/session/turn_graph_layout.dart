@@ -46,6 +46,8 @@ final class TurnGraphNode {
     this.mergedBranchIds = const <String>[],
     this.mergedEntryIds = const <String>[],
     this.mergedAgentIds = const <String>[],
+    this.collapsedBranchCount = 0,
+    this.crossPageBranchIds = const <String>[],
   });
 
   final String id;
@@ -86,9 +88,21 @@ final class TurnGraphNode {
   /// Ordered agent profile IDs participating in this Lane 0 landed node.
   final List<String> mergedAgentIds;
 
+  /// Number of completed, wholly-older branches collapsed into this synthetic
+  /// earlier-history node (zero extra lanes consumed).
+  final int collapsedBranchCount;
+
+  /// Branch IDs whose fork anchor lies before the loaded page but landed onto
+  /// this visible mainline node.
+  final List<String> crossPageBranchIds;
+
   /// Whether this node collapses 2+ sibling branch landings into one converged
   /// Lane 0 merge node.
   bool get isMergedGroup => mergedEntryIds.length > 1;
+
+  /// Whether this landed mainline node carries a cross-page continuation from
+  /// an earlier unloaded fork anchor.
+  bool get hasCrossPageContinuation => crossPageBranchIds.isNotEmpty;
 }
 
 /// Edge connecting two Turn Graph nodes (`mainline`, `mainlineBreak`, `fork`, or `land`).
@@ -212,6 +226,7 @@ TurnGraphLayout computeTurnGraphLayout(
   TurnGraphFilter filter = TurnGraphFilter.all,
   String query = '',
   String? agentFilter,
+  String? focusedBranchId,
 }) {
   final queryLower = query.trim().toLowerCase();
   final cleanAgentFilter = agentFilter?.trim();
@@ -273,6 +288,9 @@ TurnGraphLayout computeTurnGraphLayout(
   final matchedBranchIds = <String>{};
   final unanchoredOrder = <String>[];
   final unanchoredSet = <String>{};
+  final crossPageBranchesBySummaryId = <String, List<SideBranch>>{};
+  var collapsedEarlierBranchCount = 0;
+
   for (final branch in snapshot.sideBranches) {
     if (!showDetached && branch.status == SideBranchStatus.detached) continue;
     final preview = branchPreviewById[branch.branchId] ?? '';
@@ -286,13 +304,42 @@ TurnGraphLayout computeTurnGraphLayout(
       continue;
     }
     matchedBranchIds.add(branch.branchId);
+    final anchorVisible = visibleMainlineIds.contains(branch.anchorEntryId);
+    if (!anchorVisible) {
+      final isFocused =
+          focusedBranchId != null && branch.branchId == focusedBranchId;
+      final hasUnlanded = branch.hasUnlandedUpdates;
+      final summaryVisible =
+          branch.summaryEntryId != null &&
+          visibleMainlineIds.contains(branch.summaryEntryId);
+      if (branch.status == SideBranchStatus.landed &&
+          summaryVisible &&
+          !hasUnlanded &&
+          !isFocused) {
+        // Always keep cross-page landings attached locally (even during search)
+        // so searching common keywords never re-triggers full-height lane explosion.
+        crossPageBranchesBySummaryId
+            .putIfAbsent(branch.summaryEntryId!, () => <SideBranch>[])
+            .add(branch);
+        continue;
+      }
+      if (snapshot.hasMoreBefore &&
+          branch.status != SideBranchStatus.active &&
+          !hasUnlanded &&
+          !isFocused &&
+          queryLower.isEmpty) {
+        // Collapse completed, wholly-older branches ONLY while older history remains
+        // unloaded; once history is exhausted, keep unresolved refs reachable.
+        collapsedEarlierBranchCount++;
+        continue;
+      }
+      if (unanchoredSet.add(branch.anchorEntryId)) {
+        unanchoredOrder.add(branch.anchorEntryId);
+      }
+    }
     branchesByAnchor
         .putIfAbsent(branch.anchorEntryId, () => <SideBranch>[])
         .add(branch);
-    if (!visibleMainlineIds.contains(branch.anchorEntryId) &&
-        unanchoredSet.add(branch.anchorEntryId)) {
-      unanchoredOrder.add(branch.anchorEntryId);
-    }
   }
 
   final branchById = <String, SideBranch>{
@@ -409,14 +456,27 @@ TurnGraphLayout computeTurnGraphLayout(
   int? prevMainRow;
   int? prevMainOrigIdx;
 
-  void appendBranchesForAnchor(int anchorRow, List<SideBranch> attached) {
+  void appendBranchesForAnchor(
+    int anchorRow,
+    List<SideBranch> attached, {
+    bool compactSharedRail = false,
+  }) {
     final usedAtThisAnchor = <int>{};
+    int? lastSharedRow;
     for (final branch in attached) {
+      final hasVisibleLandTarget =
+          branch.summaryEntryId != null &&
+          visibleLandSummaryIds.contains(branch.summaryEntryId);
+      // Ordering invariant: compactSharedRail is only enabled for unanchored
+      // synthetic rows emitted before mainline nodes, when Lane 1 is unoccupied.
+      final useSharedLane = compactSharedRail && !hasVisibleLandTarget;
       var lane = 1;
-      while (reservedLanes.contains(lane) || usedAtThisAnchor.contains(lane)) {
-        lane++;
+      if (!useSharedLane) {
+        while (reservedLanes.contains(lane) || usedAtThisAnchor.contains(lane)) {
+          lane++;
+        }
+        usedAtThisAnchor.add(lane);
       }
-      usedAtThisAnchor.add(lane);
       if (lane > maxLane) maxLane = lane;
 
       final isStreaming =
@@ -462,26 +522,51 @@ TurnGraphLayout computeTurnGraphLayout(
       );
       nodes.add(bNode);
       branchNodeById[branch.branchId] = bNode;
-      if (branch.summaryEntryId != null &&
-          visibleLandSummaryIds.contains(branch.summaryEntryId)) {
+      if (hasVisibleLandTarget) {
         reservedLaneByBranchId[branch.branchId] = lane;
         reservedLanes.add(lane);
       }
+      final fromRow = useSharedLane && lastSharedRow != null
+          ? lastSharedRow
+          : anchorRow;
+      final fromLane = useSharedLane && lastSharedRow != null ? lane : 0;
       edges.add(
         TurnGraphEdge(
-          id: 'fork-$anchorRow-$bRow-${branch.branchId}',
-          fromRow: anchorRow,
-          fromLane: 0,
+          id: 'fork-$fromRow-$bRow-${branch.branchId}',
+          fromRow: fromRow,
+          fromLane: fromLane,
           toRow: bRow,
           toLane: lane,
           kind: TurnGraphEdgeKind.fork,
         ),
       );
+      if (useSharedLane) {
+        lastSharedRow = bRow;
+      }
     }
   }
 
-  // Emit synthetic earlier-anchor nodes first for branches anchored outside the
-  // currently loaded mainline tail or on non-User/Assistant entries.
+  // Collapsed summary row for completed, wholly-older branches outside the loaded
+  // window (zero extra lanes consumed).
+  if (collapsedEarlierBranchCount > 0) {
+    final row = nodes.length;
+    nodes.add(
+      TurnGraphNode(
+        id: 'synthetic-anchor:earlier-history',
+        row: row,
+        lane: 0,
+        kind: TurnGraphNodeKind.mainlineUser,
+        label: 'Earlier branches ($collapsedEarlierBranchCount)',
+        preview: 'Load earlier history to inspect completed branches',
+        isSyntheticAnchor: true,
+        collapsedBranchCount: collapsedEarlierBranchCount,
+      ),
+    );
+    prevMainRow = row;
+  }
+
+  // Emit synthetic earlier-anchor nodes for active/focused branches anchored
+  // outside the currently loaded mainline tail or on non-User/Assistant entries.
   for (final anchorId in unanchoredOrder) {
     final attached = branchesByAnchor[anchorId] ?? const <SideBranch>[];
     if (attached.isEmpty) continue;
@@ -515,7 +600,7 @@ TurnGraphLayout computeTurnGraphLayout(
       );
     }
     prevMainRow = row;
-    appendBranchesForAnchor(row, attached);
+    appendBranchesForAnchor(row, attached, compactSharedRail: true);
   }
 
   for (final unit in mainlineUnits) {
@@ -548,6 +633,11 @@ TurnGraphLayout computeTurnGraphLayout(
       }
       final combinedLabel = participantLabels.join(' + ');
       final preview = _summarizeEntry(first);
+      final crossPageIds = <String>[
+        for (final msg in groupEntries)
+          for (final b in crossPageBranchesBySummaryId[msg.id] ?? const <SideBranch>[])
+            b.branchId,
+      ];
       nodes.add(
         TurnGraphNode(
           id: 'merge:${unit.mergeGroupId}',
@@ -565,6 +655,7 @@ TurnGraphLayout computeTurnGraphLayout(
           mergedBranchIds: List<String>.unmodifiable(mergedBranchIds),
           mergedEntryIds: List<String>.unmodifiable(mergedEntryIds),
           mergedAgentIds: List<String>.unmodifiable(mergedAgentIds),
+          crossPageBranchIds: List<String>.unmodifiable(crossPageIds),
         ),
       );
     } else {
@@ -594,6 +685,10 @@ TurnGraphLayout computeTurnGraphLayout(
           ? <String>[entry.agentId!]
           : const <String>[];
 
+      final singleCrossPageIds = <String>[
+        for (final b in crossPageBranchesBySummaryId[entry.id] ?? const <SideBranch>[])
+          b.branchId,
+      ];
       nodes.add(
         TurnGraphNode(
           id: entry.id,
@@ -615,6 +710,7 @@ TurnGraphLayout computeTurnGraphLayout(
           mergedBranchIds: List<String>.unmodifiable(singleBranchIds),
           mergedEntryIds: List<String>.unmodifiable(singleEntryIds),
           mergedAgentIds: List<String>.unmodifiable(singleAgentIds),
+          crossPageBranchIds: List<String>.unmodifiable(singleCrossPageIds),
         ),
       );
     }

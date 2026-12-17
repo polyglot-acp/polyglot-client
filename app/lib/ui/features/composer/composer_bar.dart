@@ -457,7 +457,7 @@ final class _ComposerBarState extends State<ComposerBar> {
   void _subscribeDroppedFiles() {
     unawaited(_droppedFilesSub?.cancel());
     _droppedFilesSub = widget.droppedFilesStream?.listen((paths) {
-      if (!mounted || widget.isBusy || paths.isEmpty) return;
+      if (!mounted || paths.isEmpty) return;
       unawaited(_attachDroppedPaths(paths));
     });
   }
@@ -473,7 +473,6 @@ final class _ComposerBarState extends State<ComposerBar> {
   }
 
   Future<void> _pasteClipboardAttachments() async {
-    if (widget.isBusy) return;
     final payload = await ClipboardImageReader.readNonTextAttachments();
     if (!mounted || payload == null || payload.isEmpty) return;
     final added = await ComposerAttachment.fromClipboardPayload(

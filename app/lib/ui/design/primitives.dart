@@ -221,6 +221,7 @@ final class StatusDot extends StatefulWidget {
 final class _StatusDotState extends State<StatusDot>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
+  late final Animation<double> _pulseOpacity;
 
   @override
   void initState() {
@@ -230,6 +231,7 @@ final class _StatusDotState extends State<StatusDot>
       duration: const Duration(milliseconds: 1100),
       value: 1.0,
     );
+    _pulseOpacity = Tween<double>(begin: 0.4, end: 1.0).animate(_controller);
   }
 
   @override
@@ -291,11 +293,11 @@ final class _StatusDotState extends State<StatusDot>
     if (!widget.pulsing || reduceMotion || !windowFocused) {
       return dotWithGlow;
     }
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, child) =>
-          Opacity(opacity: 0.4 + (_controller.value * 0.6), child: child),
-      child: dotWithGlow,
+    return RepaintBoundary(
+      child: FadeTransition(
+        opacity: _pulseOpacity,
+        child: dotWithGlow,
+      ),
     );
   }
 }

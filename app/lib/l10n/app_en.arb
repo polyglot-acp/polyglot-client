@@ -2978,7 +2978,7 @@
       }
     }
   },
-  "turnGraphActiveCount": "{count} ACTIVE",
+  "turnGraphActiveCount": "{count} OPEN",
   "@turnGraphActiveCount": {
     "placeholders": {
       "count": {
@@ -2993,7 +2993,7 @@
   "turnGraphBroadcastButton": "Broadcast",
   "turnGraphSearchHint": "Search turns, branches, or #tags…",
   "turnGraphFilterAll": "All",
-  "turnGraphFilterActive": "Active",
+  "turnGraphFilterActive": "Open",
   "turnGraphFilterLanded": "Landed",
   "turnGraphFilterPinned": "Pinned",
   "turnGraphFilterAllAgents": "All agents",
@@ -3058,6 +3058,8 @@
   "turnGraphNoMatchesSubtitle": "Adjust your filter or search query to view branches.",
   "turnGraphEarlierTurnLabel": "Earlier turn",
   "turnGraphLoadEarlierAction": "Load earlier history",
+  "turnGraphFollowResume": "Follow",
+  "turnGraphCrossPageMarker": "↑ earlier",
   "turnGraphBranchTurnsCount": "{count, plural, =1{1 turn} other{{count} turns}}",
   "@turnGraphBranchTurnsCount": {
     "placeholders": {
