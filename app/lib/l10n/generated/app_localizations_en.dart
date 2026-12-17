@@ -4636,7 +4636,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String turnGraphActiveCount(int count) {
-    return '$count ACTIVE';
+    return '$count OPEN';
   }
 
   @override
@@ -4662,7 +4662,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get turnGraphFilterAll => 'All';
 
   @override
-  String get turnGraphFilterActive => 'Active';
+  String get turnGraphFilterActive => 'Open';
 
   @override
   String get turnGraphFilterLanded => 'Landed';
@@ -4779,6 +4779,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get turnGraphLoadEarlierAction => 'Load earlier history';
+
+  @override
+  String get turnGraphFollowResume => 'Follow';
+
+  @override
+  String get turnGraphCrossPageMarker => '↑ earlier';
 
   @override
   String turnGraphBranchTurnsCount(int count) {

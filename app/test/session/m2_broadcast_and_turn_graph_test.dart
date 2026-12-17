@@ -298,5 +298,138 @@ void main() {
         expect(find.textContaining('EPOCH 0'), findsOneWidget);
       },
     );
+
+    test(
+      'four-state pagination projection collapses completed older branches without inflating lanes',
+      () {
+        final now = DateTime.utc(2026, 12, 17, 12);
+        final snap = SessionSnapshot(
+          id: 'sess-paginated-graph',
+          agentProfileId: 'agy',
+          workspacePath: '',
+          createdAt: now,
+          updatedAt: now,
+          hasMoreBefore: true,
+          entries: <TranscriptEntry>[
+            UserPromptEntry(id: 'u_tail', timestamp: now, text: 'Latest'),
+            AssistantMessageEntry(
+              id: 'land_cross',
+              timestamp: now,
+              text: 'Cross-page landed reply',
+              agentId: 'codex',
+              summaryOfBranchId: 'br_cross',
+              landedBy: BranchLandedBy.auto,
+              isStreaming: false,
+            ),
+          ],
+          sideBranches: <SideBranch>[
+            for (var i = 0; i < 20; i++)
+              SideBranch(
+                branchId: 'br_old_$i',
+                anchorEntryId: 'u_old_${i ~/ 2}',
+                agentProfileId: i.isEven ? 'codex' : 'agy',
+                status: SideBranchStatus.landed,
+                summaryEntryId: 'land_old_$i',
+                createdAt: now,
+              ),
+            SideBranch(
+              branchId: 'br_cross',
+              anchorEntryId: 'u_old_anchor',
+              agentProfileId: 'codex',
+              status: SideBranchStatus.landed,
+              summaryEntryId: 'land_cross',
+              createdAt: now,
+            ),
+            SideBranch(
+              branchId: 'br_active_1',
+              anchorEntryId: 'u_old_active',
+              agentProfileId: 'agy',
+              status: SideBranchStatus.active,
+              createdAt: now,
+            ),
+            SideBranch(
+              branchId: 'br_active_2',
+              anchorEntryId: 'u_old_active',
+              agentProfileId: 'codex',
+              status: SideBranchStatus.active,
+              createdAt: now,
+            ),
+          ],
+        );
+
+        final layout = computeTurnGraphLayout(snap);
+        expect(layout.laneCount, 2);
+        final summaryNode = layout.nodes.firstWhere(
+          (n) => n.id == 'synthetic-anchor:earlier-history',
+        );
+        expect(summaryNode.collapsedBranchCount, 20);
+        final crossNode = layout.nodes.firstWhere((n) => n.id == 'land_cross');
+        expect(crossNode.hasCrossPageContinuation, isTrue);
+        expect(crossNode.crossPageBranchIds, <String>['br_cross']);
+        final active1 = layout.nodes.firstWhere(
+          (n) => n.id == 'branch:br_active_1',
+        );
+        final active2 = layout.nodes.firstWhere(
+          (n) => n.id == 'branch:br_active_2',
+        );
+        expect(active1.lane, 1);
+        expect(active2.lane, 1);
+      },
+    );
+
+    test(
+      'PolyglotDatabase cold-restore normalizes orphaned running side branches to idle',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('polyglot_cold_br_');
+        addTearDown(() async {
+          if (await dir.exists()) await dir.delete(recursive: true);
+        });
+        final db = PolyglotDatabase.open(p.join(dir.path, 'polyglot.db'));
+        addTearDown(db.close);
+
+        final snap = SessionSnapshot(
+          id: 'sess-cold-running',
+          agentProfileId: 'codex',
+          workspacePath: '/tmp/repo',
+          title: 'Cold restore test',
+          entriesLoaded: true,
+          createdAt: baseTs,
+          updatedAt: baseTs,
+          entries: <TranscriptEntry>[
+            UserPromptEntry(id: 'u1', timestamp: baseTs, text: 'hello'),
+          ],
+          sideBranches: <SideBranch>[
+            SideBranch(
+              branchId: 'br_zombie',
+              anchorEntryId: 'u1',
+              agentProfileId: 'custom-deepseek',
+              status: SideBranchStatus.active,
+              turnStatus: BranchTurnStatus.running,
+              createdAt: baseTs,
+            ),
+            SideBranch(
+              branchId: 'br_err',
+              anchorEntryId: 'u1',
+              agentProfileId: 'agy',
+              status: SideBranchStatus.active,
+              turnStatus: BranchTurnStatus.error,
+              createdAt: baseTs,
+            ),
+          ],
+        );
+        db.saveSession(snap);
+
+        final restored = db.loadAllSessions();
+        expect(restored, hasLength(1));
+        final zombie = restored.single.sideBranches.firstWhere(
+          (b) => b.branchId == 'br_zombie',
+        );
+        final err = restored.single.sideBranches.firstWhere(
+          (b) => b.branchId == 'br_err',
+        );
+        expect(zombie.turnStatus, BranchTurnStatus.idle);
+        expect(err.turnStatus, BranchTurnStatus.error);
+      },
+    );
   });
 }

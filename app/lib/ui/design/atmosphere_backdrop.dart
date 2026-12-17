@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
@@ -8,9 +9,10 @@ import 'package:material_ui/material_ui.dart';
 
 import 'astrodynamics_plate.dart';
 import 'atmosphere_registry.dart';
+import 'glow_layer.dart';
 import 'polyglot_theme.dart';
 
-bool get _isFlutterTest =>
+final bool _isFlutterTest =
     !kIsWeb && Platform.environment.containsKey('FLUTTER_TEST');
 
 bool _builtinsRegistered = false;
@@ -112,6 +114,11 @@ final class _AstrodynamicsBackdropStageState
 
   static const Duration _hoverPeekDelay = Duration(milliseconds: 180);
 
+  bool get _needsPointerTracking =>
+      widget.active &&
+      widget.pluginId != 'none' &&
+      widget.pluginId != 'minimal-halo';
+
   @override
   void initState() {
     super.initState();
@@ -122,11 +129,19 @@ final class _AstrodynamicsBackdropStageState
   void didUpdateWidget(covariant AstrodynamicsBackdropStage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.active != widget.active ||
+        oldWidget.pluginId != widget.pluginId ||
         oldWidget.enableAmbientIdle != widget.enableAmbientIdle ||
         oldWidget.ambientIdleDelay != widget.ambientIdleDelay) {
-      if ((!widget.active || !widget.enableAmbientIdle) && _ambientIdle) {
+      if (!_needsPointerTracking) {
+        _hoverPeekTimer?.cancel();
+        _insideHeroRegion = false;
+        _pointer.value = AtmospherePointerState.idle;
+      }
+      if ((!_needsPointerTracking || !widget.enableAmbientIdle) &&
+          (_ambientIdle || _heroHovered || _peekReturning)) {
         setState(() {
           _ambientIdle = false;
+          _heroHovered = false;
           _peekReturning = false;
         });
       }
@@ -144,9 +159,11 @@ final class _AstrodynamicsBackdropStageState
 
   void _armIdleTimer() {
     _idleTimer?.cancel();
-    if (!widget.active || !widget.enableAmbientIdle || _isFlutterTest) return;
+    if (!_needsPointerTracking || !widget.enableAmbientIdle || _isFlutterTest) {
+      return;
+    }
     _idleTimer = Timer(widget.ambientIdleDelay, () {
-      if (mounted && widget.active && widget.enableAmbientIdle) {
+      if (mounted && _needsPointerTracking && widget.enableAmbientIdle) {
         setState(() {
           _peekReturning = false;
           _ambientIdle = true;
@@ -168,7 +185,8 @@ final class _AstrodynamicsBackdropStageState
   @override
   Widget build(BuildContext context) {
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
-    final effectiveDimmed = widget.active && _ambientIdle && !_heroHovered;
+    final needsPointer = _needsPointerTracking;
+    final effectiveDimmed = needsPointer && _ambientIdle && !_heroHovered;
     final dimDuration = reducedMotion
         ? Duration.zero
         : (effectiveDimmed
@@ -180,54 +198,63 @@ final class _AstrodynamicsBackdropStageState
         final h = constraints.maxHeight > 0 ? constraints.maxHeight : 1.0;
         return Listener(
           behavior: HitTestBehavior.translucent,
-          onPointerDown: (_) => _wakeAmbient(),
-          onPointerSignal: (_) => _wakeAmbient(),
+          onPointerDown: needsPointer ? (_) => _wakeAmbient() : null,
+          onPointerSignal: needsPointer ? (_) => _wakeAmbient() : null,
           child: MouseRegion(
             opaque: false,
-            onHover: (event) {
-              final nx = ((event.localPosition.dx / w) - 0.5) * 2.0;
-              final ny = ((event.localPosition.dy / h) - 0.5) * 2.0;
-              _pointer.value = AtmospherePointerState(
-                active: true,
-                localPosition: event.localPosition,
-                normalized: Offset(nx.clamp(-1.0, 1.0), ny.clamp(-1.0, 1.0)),
-              );
-              // Dwell-debounced peek: rapid sweeps across the center never flash
-              // the Hero awake; resting >= 180ms temporarily brightens it without
-              // interrupting sleep.
-              final insideHero = nx.abs() < 0.44 && ny.abs() < 0.36;
-              if (insideHero != _insideHeroRegion) {
-                _insideHeroRegion = insideHero;
-                _hoverPeekTimer?.cancel();
-                if (insideHero) {
-                  if (!_ambientIdle) {
-                    if (!_heroHovered) setState(() => _heroHovered = true);
-                  } else {
-                    _hoverPeekTimer = Timer(_hoverPeekDelay, () {
-                      if (mounted && _insideHeroRegion && !_heroHovered) {
-                        setState(() => _heroHovered = true);
+            onHover: needsPointer
+                ? (event) {
+                    final nx = ((event.localPosition.dx / w) - 0.5) * 2.0;
+                    final ny = ((event.localPosition.dy / h) - 0.5) * 2.0;
+                    _pointer.value = AtmospherePointerState(
+                      active: true,
+                      localPosition: event.localPosition,
+                      normalized: Offset(
+                        nx.clamp(-1.0, 1.0),
+                        ny.clamp(-1.0, 1.0),
+                      ),
+                    );
+                    // Dwell-debounced peek: rapid sweeps across the center never
+                    // flash the Hero awake; resting >= 180ms temporarily brightens
+                    // it without interrupting sleep.
+                    final insideHero = nx.abs() < 0.44 && ny.abs() < 0.36;
+                    if (insideHero != _insideHeroRegion) {
+                      _insideHeroRegion = insideHero;
+                      _hoverPeekTimer?.cancel();
+                      if (insideHero) {
+                        if (!_ambientIdle) {
+                          if (!_heroHovered) {
+                            setState(() => _heroHovered = true);
+                          }
+                        } else {
+                          _hoverPeekTimer = Timer(_hoverPeekDelay, () {
+                            if (mounted && _insideHeroRegion && !_heroHovered) {
+                              setState(() => _heroHovered = true);
+                            }
+                          });
+                        }
+                      } else if (_heroHovered) {
+                        setState(() {
+                          if (_ambientIdle) _peekReturning = true;
+                          _heroHovered = false;
+                        });
                       }
-                    });
+                    }
                   }
-                } else if (_heroHovered) {
-                  setState(() {
-                    if (_ambientIdle) _peekReturning = true;
-                    _heroHovered = false;
-                  });
-                }
-              }
-            },
-            onExit: (_) {
-              _pointer.value = AtmospherePointerState.idle;
-              _insideHeroRegion = false;
-              _hoverPeekTimer?.cancel();
-              if (_heroHovered) {
-                setState(() {
-                  if (_ambientIdle) _peekReturning = true;
-                  _heroHovered = false;
-                });
-              }
-            },
+                : null,
+            onExit: needsPointer
+                ? (_) {
+                    _pointer.value = AtmospherePointerState.idle;
+                    _insideHeroRegion = false;
+                    _hoverPeekTimer?.cancel();
+                    if (_heroHovered) {
+                      setState(() {
+                        if (_ambientIdle) _peekReturning = true;
+                        _heroHovered = false;
+                      });
+                    }
+                  }
+                : null,
             child: Stack(
               fit: StackFit.expand,
               children: [
@@ -240,17 +267,21 @@ final class _AstrodynamicsBackdropStageState
                   ambientReveal: effectiveDimmed,
                 ),
                 if (widget.dimChild)
-                  AnimatedOpacity(
-                    opacity: effectiveDimmed ? 0.14 : 1.0,
-                    duration: dimDuration,
-                    curve: Curves.easeOutCubic,
-                    child: widget.child,
+                  RepaintBoundary(
+                    child: AnimatedOpacity(
+                      opacity: effectiveDimmed ? 0.14 : 1.0,
+                      duration: dimDuration,
+                      curve: Curves.easeOutCubic,
+                      child: widget.child,
+                    ),
                   )
                 else
-                  _AmbientObservatoryScope(
-                    dimmed: effectiveDimmed,
-                    duration: dimDuration,
-                    child: widget.child,
+                  RepaintBoundary(
+                    child: _AmbientObservatoryScope(
+                      dimmed: effectiveDimmed,
+                      duration: dimDuration,
+                      child: widget.child,
+                    ),
                   ),
               ],
             ),
@@ -343,6 +374,29 @@ const List<AtmospherePluginOption> _keplerOrbitalOptions = [
       ),
     ],
   ),
+  AtmospherePluginOption(
+    key: 'frameRate',
+    labelZh: '交互帧率上限',
+    labelEn: 'Interactive FPS Cap',
+    defaultValue: '120',
+    choices: [
+      AtmospherePluginOptionChoice(
+        value: '60',
+        labelZh: '60 Hz',
+        labelEn: '60 Hz',
+      ),
+      AtmospherePluginOptionChoice(
+        value: '120',
+        labelZh: '120 Hz',
+        labelEn: '120 Hz',
+      ),
+      AtmospherePluginOptionChoice(
+        value: 'native',
+        labelZh: '原生刷新率',
+        labelEn: 'Native',
+      ),
+    ],
+  ),
 ];
 
 final class _KeplerOrbitalBackdropPlugin extends AtmosphereBackdropPlugin {
@@ -370,6 +424,11 @@ final class _KeplerOrbitalBackdropPlugin extends AtmosphereBackdropPlugin {
     final complexity = renderContext.options['complexity'] == 'rich'
         ? OrbitalComplexity.rich
         : OrbitalComplexity.standard;
+    final maxInteractiveFps = switch (renderContext.options['frameRate']) {
+      '60' => 60,
+      'native' => null,
+      _ => 120,
+    };
     return _KeplerOrbitalCanvasWidget(
       active: renderContext.active,
       remoteMode: renderContext.remoteMode,
@@ -378,6 +437,7 @@ final class _KeplerOrbitalBackdropPlugin extends AtmosphereBackdropPlugin {
       ambientReveal: renderContext.ambientReveal,
       system: system,
       complexity: complexity,
+      maxInteractiveFps: maxInteractiveFps,
     );
   }
 }
@@ -504,6 +564,7 @@ final class _KeplerOrbitalCanvasWidget extends StatefulWidget {
     required this.ambientReveal,
     required this.system,
     required this.complexity,
+    this.maxInteractiveFps = 120,
   });
 
   final bool active;
@@ -513,6 +574,7 @@ final class _KeplerOrbitalCanvasWidget extends StatefulWidget {
   final bool ambientReveal;
   final OrbitalSystemId system;
   final OrbitalComplexity complexity;
+  final int? maxInteractiveFps;
 
   @override
   State<_KeplerOrbitalCanvasWidget> createState() =>
@@ -523,8 +585,13 @@ final class _KeplerOrbitalCanvasWidgetState
     extends State<_KeplerOrbitalCanvasWidget>
     with SingleTickerProviderStateMixin {
   final _KeplerSimulationState _sim = _KeplerSimulationState();
+  final Stopwatch _clock = Stopwatch();
   Ticker? _ticker;
-  Duration _lastElapsed = Duration.zero;
+  Timer? _interactiveTimer;
+  Timer? _cruiseTimer;
+  int? _interactiveTimerPeriodMs;
+  double? _lastStepMs;
+  bool _windowFocused = true;
 
   @override
   void initState() {
@@ -533,16 +600,24 @@ final class _KeplerOrbitalCanvasWidgetState
     _sim.system = widget.system;
     _sim.targetRich = widget.complexity == OrbitalComplexity.rich ? 1.0 : 0.0;
     _sim.richMix = _sim.targetRich;
+    _sim.targetReveal = widget.ambientReveal ? 1.0 : 0.0;
     _sim.assembly = (widget.reducedMotion || _isFlutterTest)
         ? (widget.active ? 1.0 : 0.0)
         : (widget.active ? 0.04 : 0.0);
     widget.pointer?.addListener(_onPointerUpdate);
-    _syncTicker();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _windowFocused = PolyglotWindowScope.isFocusedOf(context);
+    _syncScheduler();
   }
 
   @override
   void didUpdateWidget(covariant _KeplerOrbitalCanvasWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    var needsResync = false;
     if (oldWidget.pointer != widget.pointer) {
       oldWidget.pointer?.removeListener(_onPointerUpdate);
       widget.pointer?.addListener(_onPointerUpdate);
@@ -551,11 +626,12 @@ final class _KeplerOrbitalCanvasWidgetState
       _sim.system = widget.system;
       _sim.autoCycleIndex = 0;
       _sim.lockedId = 'probe';
-      _sim.lockAcquiredMs = _sim.nowMs + 120.0;
+      _sim.lockAcquiredMs = (_clock.elapsedMicroseconds / 1000.0) + 120.0;
       if (!widget.reducedMotion && !_isFlutterTest && widget.active) {
         _sim.assembly = math.min(_sim.assembly, 0.14);
       }
       _sim.triggerRepaint();
+      needsResync = true;
     }
     if (oldWidget.complexity != widget.complexity) {
       _sim.targetRich = widget.complexity == OrbitalComplexity.rich ? 1.0 : 0.0;
@@ -563,64 +639,143 @@ final class _KeplerOrbitalCanvasWidgetState
         _sim.richMix = _sim.targetRich;
       }
       _sim.triggerRepaint();
+      needsResync = true;
+    }
+    if (oldWidget.ambientReveal != widget.ambientReveal) {
+      _sim.targetReveal = widget.ambientReveal ? 1.0 : 0.0;
+      needsResync = true;
     }
     if (oldWidget.active != widget.active) {
       if (widget.active && !oldWidget.active) {
-        _sim.lockAcquiredMs = _sim.nowMs + 180.0;
+        _sim.lockAcquiredMs = (_clock.elapsedMicroseconds / 1000.0) + 180.0;
       }
       _sim.wantActive = widget.active;
       if (widget.reducedMotion || _isFlutterTest) {
         _sim.assembly = widget.active ? 1.0 : 0.0;
       }
-      _syncTicker();
-    } else if (oldWidget.reducedMotion != widget.reducedMotion) {
-      _syncTicker();
+      needsResync = true;
+    } else if (oldWidget.reducedMotion != widget.reducedMotion ||
+        oldWidget.maxInteractiveFps != widget.maxInteractiveFps) {
+      needsResync = true;
+    }
+    if (needsResync) {
+      _syncScheduler();
     }
   }
 
   @override
   void dispose() {
     widget.pointer?.removeListener(_onPointerUpdate);
+    _interactiveTimer?.cancel();
+    _interactiveTimer = null;
+    _cruiseTimer?.cancel();
+    _cruiseTimer = null;
     _ticker?.dispose();
+    _clock.stop();
     _sim.dispose();
     super.dispose();
   }
 
   void _onPointerUpdate() {
     final p = widget.pointer?.value ?? AtmospherePointerState.idle;
-    _sim.updatePointer(p);
+    final nowMs = _clock.elapsedMicroseconds / 1000.0;
+    _sim.updatePointer(p, nowMs: nowMs);
+    _syncScheduler();
   }
 
-  void _syncTicker() {
-    if (widget.reducedMotion || _isFlutterTest) {
-      _ticker?.stop();
+  void _stopAllScheduling() {
+    _ticker?.stop();
+    _interactiveTimer?.cancel();
+    _interactiveTimer = null;
+    _interactiveTimerPeriodMs = null;
+    _cruiseTimer?.cancel();
+    _cruiseTimer = null;
+    _clock.stop();
+    _lastStepMs = null;
+    if (!_sim.wantActive && _sim.assembly <= 0.001) {
+      _sim.releaseBakedPlates();
+    }
+  }
+
+  void _syncScheduler() {
+    if (widget.reducedMotion || _isFlutterTest || !_windowFocused) {
+      _stopAllScheduling();
       return;
     }
     if (!_sim.wantActive && _sim.assembly <= 0.001) {
-      _ticker?.stop();
+      _stopAllScheduling();
       return;
     }
-    _ticker ??= createTicker(_onTick);
-    if (!_ticker!.isActive) {
-      _lastElapsed = Duration.zero;
-      _ticker!.start();
+    if (!_clock.isRunning) {
+      _clock.start();
+    }
+    final nowMs = _clock.elapsedMicroseconds / 1000.0;
+    if (_sim.isHighActivity(nowMs)) {
+      _cruiseTimer?.cancel();
+      _cruiseTimer = null;
+      final cap = widget.maxInteractiveFps;
+      if (cap != null && cap > 0) {
+        // Use a dedicated paced timer when capped (60Hz / 120Hz) so Flutter's
+        // VSyncWaiter does not wake up at 240Hz on high-refresh monitors.
+        _ticker?.stop();
+        final periodMs = math.max(8, (1000 / cap).round());
+        if (_interactiveTimer == null || _interactiveTimerPeriodMs != periodMs) {
+          _interactiveTimer?.cancel();
+          _interactiveTimerPeriodMs = periodMs;
+          _lastStepMs = nowMs;
+          _interactiveTimer = Timer.periodic(
+            Duration(milliseconds: periodMs),
+            (_) => _onPacedTick(fallbackMs: periodMs.toDouble()),
+          );
+        }
+      } else {
+        _interactiveTimer?.cancel();
+        _interactiveTimer = null;
+        _interactiveTimerPeriodMs = null;
+        _ticker ??= createTicker(_onTickerTick);
+        if (!_ticker!.isActive) {
+          _lastStepMs = nowMs;
+          _ticker!.start();
+        }
+      }
+    } else {
+      _ticker?.stop();
+      _interactiveTimer?.cancel();
+      _interactiveTimer = null;
+      _interactiveTimerPeriodMs = null;
+      _cruiseTimer ??= Timer.periodic(
+        const Duration(milliseconds: 33),
+        (_) => _onPacedTick(fallbackMs: 33.0),
+      );
     }
   }
 
-  void _onTick(Duration elapsed) {
-    final elapsedMs = elapsed.inMilliseconds.toDouble();
-    final deltaMs = _lastElapsed == Duration.zero
-        ? 16.0
-        : (elapsed - _lastElapsed).inMicroseconds / 1000.0;
-    // Full native 60-144Hz during transitions/hover/decode; calm 30Hz cruise at idle
-    if (!_sim.isHighActivity(elapsedMs) && deltaMs < 32.0) {
+  void _onTickerTick(Duration _) {
+    _onPacedTick(fallbackMs: 16.0);
+  }
+
+  void _onPacedTick({required double fallbackMs}) {
+    if (!mounted ||
+        !_windowFocused ||
+        widget.reducedMotion ||
+        _isFlutterTest) {
+      _stopAllScheduling();
       return;
     }
+    final nowMs = _clock.elapsedMicroseconds / 1000.0;
+    final prevMs = _lastStepMs;
+    final deltaMs = prevMs == null ? fallbackMs : (nowMs - prevMs);
     final dt = (deltaMs / 1000.0).clamp(0.0, 0.05);
-    _lastElapsed = elapsed;
-    _sim.step(dt, elapsedMs);
+    _lastStepMs = nowMs;
+    _sim.step(dt, nowMs);
     if (!_sim.wantActive && _sim.assembly <= 0.001) {
-      _ticker?.stop();
+      _stopAllScheduling();
+      return;
+    }
+    final wantHigh = _sim.isHighActivity(nowMs);
+    final inHigh = _ticker?.isActive == true || _interactiveTimer != null;
+    if (wantHigh != inHigh) {
+      _syncScheduler();
     }
   }
 
@@ -640,6 +795,7 @@ final class _KeplerOrbitalCanvasWidgetState
       _sim.richMix = _sim.targetRich;
     }
 
+    final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.5);
     return ClipRect(
       child: RepaintBoundary(
         child: CustomPaint(
@@ -652,6 +808,7 @@ final class _KeplerOrbitalCanvasWidgetState
             textPrimary: colors.textPrimary,
             textMuted: colors.textMuted,
             bgBase: colors.bgCanvas,
+            devicePixelRatio: dpr,
           ),
           size: Size.infinite,
         ),
@@ -750,15 +907,136 @@ final class _KeplerSimulationState extends ChangeNotifier {
         richDelta > 0.005 ||
         camDelta > 0.004 ||
         revealDelta > 0.005 ||
-        (elapsedMs - lastPointerMoveMs) < 550.0 ||
-        (elapsedMs - lockAcquiredMs) < 340.0;
+        (elapsedMs - lastPointerMoveMs) < 550.0;
   }
 
-  void updatePointer(AtmospherePointerState state) {
+  void updatePointer(AtmospherePointerState state, {double? nowMs}) {
     pointerActive = state.active;
     pointerLocal = state.localPosition;
     targetNorm = state.normalized;
-    lastPointerMoveMs = nowMs;
+    lastPointerMoveMs = nowMs ?? this.nowMs;
+  }
+
+  static const int _maxMonoTextCacheEntries = 192;
+  final Map<Object, TextPainter> _monoTextCache = <Object, TextPainter>{};
+
+  // HiDPI GPU texture bakes for static sky & orbital ring layers so 120Hz/240Hz
+  // redraws execute a single GPU blit instead of re-tessellating hundreds of
+  // dashed paths and stipples on CPU every 4.17ms.
+  ui.Image? _skyPlateImage;
+  Object? _skyPlateKey;
+  ui.Image? _ringsPlateImage;
+  Object? _ringsPlateKey;
+
+  ui.Image? obtainSkyPlate({
+    required Object key,
+    required int pixelWidth,
+    required int pixelHeight,
+    required double dpr,
+    required void Function(Canvas canvas) draw,
+  }) {
+    if (_skyPlateImage != null && _skyPlateKey == key) {
+      return _skyPlateImage;
+    }
+    _skyPlateImage?.dispose();
+    _skyPlateImage = null;
+    _skyPlateKey = null;
+    if (pixelWidth <= 0 || pixelHeight <= 0) return null;
+    final recorder = ui.PictureRecorder();
+    final recCanvas = Canvas(recorder);
+    recCanvas.scale(dpr, dpr);
+    draw(recCanvas);
+    final picture = recorder.endRecording();
+    try {
+      final img = picture.toImageSync(pixelWidth, pixelHeight);
+      _skyPlateImage = img;
+      _skyPlateKey = key;
+      return img;
+    } finally {
+      picture.dispose();
+    }
+  }
+
+  ui.Image? obtainRingsPlate({
+    required Object key,
+    required int pixelWidth,
+    required int pixelHeight,
+    required double dpr,
+    required void Function(Canvas canvas) draw,
+  }) {
+    if (_ringsPlateImage != null && _ringsPlateKey == key) {
+      return _ringsPlateImage;
+    }
+    _ringsPlateImage?.dispose();
+    _ringsPlateImage = null;
+    _ringsPlateKey = null;
+    if (pixelWidth <= 0 || pixelHeight <= 0) return null;
+    final recorder = ui.PictureRecorder();
+    final recCanvas = Canvas(recorder);
+    recCanvas.scale(dpr, dpr);
+    draw(recCanvas);
+    final picture = recorder.endRecording();
+    try {
+      final img = picture.toImageSync(pixelWidth, pixelHeight);
+      _ringsPlateImage = img;
+      _ringsPlateKey = key;
+      return img;
+    } finally {
+      picture.dispose();
+    }
+  }
+
+  void releaseBakedPlates() {
+    _skyPlateImage?.dispose();
+    _skyPlateImage = null;
+    _skyPlateKey = null;
+    _ringsPlateImage?.dispose();
+    _ringsPlateImage = null;
+    _ringsPlateKey = null;
+  }
+
+  TextPainter obtainMonoTextPainter(
+    String text,
+    Color color, {
+    required double fontSize,
+    required FontWeight fontWeight,
+  }) {
+    final key = (text, color.toARGB32(), fontSize, fontWeight.value);
+    final existing = _monoTextCache.remove(key);
+    if (existing != null) {
+      _monoTextCache[key] = existing;
+      return existing;
+    }
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          fontFamily: PolyglotTypography.monoFamily,
+          fontSize: fontSize,
+          fontWeight: fontWeight,
+          letterSpacing: 0.75,
+          fontFeatures: const [FontFeature.tabularFigures()],
+          color: color,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    if (_monoTextCache.length >= _maxMonoTextCacheEntries) {
+      final oldestKey = _monoTextCache.keys.first;
+      _monoTextCache.remove(oldestKey)?.dispose();
+    }
+    _monoTextCache[key] = tp;
+    return tp;
+  }
+
+  @override
+  void dispose() {
+    releaseBakedPlates();
+    for (final tp in _monoTextCache.values) {
+      tp.dispose();
+    }
+    _monoTextCache.clear();
+    super.dispose();
   }
 
   void step(double dtSec, double elapsedMs) {
@@ -782,11 +1060,18 @@ final class _KeplerSimulationState extends ChangeNotifier {
       norm.dx + (targetNorm.dx - norm.dx) * lerp,
       norm.dy + (targetNorm.dy - norm.dy) * lerp,
     );
+    if ((targetNorm.dx - norm.dx).abs() + (targetNorm.dy - norm.dy).abs() <
+        0.002) {
+      norm = targetNorm;
+    }
 
     final effectiveReveal = wantActive ? targetReveal : 0.0;
     final revealRate = effectiveReveal > revealMix ? 1.45 : 7.5;
     final revealT = 1.0 - math.exp(-dtSec * revealRate);
     revealMix += (effectiveReveal - revealMix) * revealT;
+    if ((effectiveReveal - revealMix).abs() < 0.002) {
+      revealMix = effectiveReveal;
+    }
 
     // Step ONE unified physical simulation clock per system (zero per-body fudge factors!)
     if (system == OrbitalSystemId.earthMars) {
@@ -836,6 +1121,7 @@ final class _KeplerOrbitalPainter extends CustomPainter {
     required this.textPrimary,
     required this.textMuted,
     required this.bgBase,
+    this.devicePixelRatio = 1.0,
   }) : super(repaint: sim);
 
   final _KeplerSimulationState sim;
@@ -846,6 +1132,7 @@ final class _KeplerOrbitalPainter extends CustomPainter {
   final Color textPrimary;
   final Color textMuted;
   final Color bgBase;
+  final double devicePixelRatio;
 
   static const double _degToRad = math.pi / 180.0;
 
@@ -962,73 +1249,127 @@ final class _KeplerOrbitalPainter extends CustomPainter {
 
     // 2. Plane 0: Conformal J2000 North-Polar Stereographic Starfield (+ Rich Graticule, Extended Stars, Messier DSOs)
     final starShift = Offset(-sim.norm.dx * 10.0, -sim.norm.dy * 7.0);
-    Offset projectStar(Offset p) =>
-        Offset(offsetX + p.dx * scaleFit, offsetY + p.dy * scaleFit) +
-        starShift;
+    Offset projectStarBase(Offset p) =>
+        Offset(offsetX + p.dx * scaleFit, offsetY + p.dy * scaleFit);
+    Offset projectStar(Offset p) => projectStarBase(p) + starShift;
 
-    if (richMix > 0.01 && starsP > 0.02) {
-      final gratAlpha =
-          (isDark ? 0.045 : 0.075) *
-          (0.75 + 0.5 * sim.revealMix) *
-          richMix *
-          starsP;
-      final polePos = projectStar(plate.graticule.pole);
-      final gratPaint = Paint()
-        ..color = textPrimary.withValues(alpha: gratAlpha.clamp(0.0, 1.0))
-        ..strokeWidth = 0.7
-        ..style = PaintingStyle.stroke;
+    void paintSkyBackdropVectors(Canvas targetCanvas, Offset shift) {
+      if (richMix > 0.01 && starsP > 0.02) {
+        final gratAlpha =
+            (isDark ? 0.045 : 0.075) *
+            (0.75 + 0.5 * sim.revealMix) *
+            richMix *
+            starsP;
+        final polePos = projectStarBase(plate.graticule.pole) + shift;
+        final gratPaint = Paint()
+          ..color = textPrimary.withValues(alpha: gratAlpha.clamp(0.0, 1.0))
+          ..strokeWidth = 0.7
+          ..style = PaintingStyle.stroke;
 
-      for (final ring in plate.graticule.declinationRings) {
-        final rPx = ring.radius * scaleFit;
-        final pts = <Offset>[
-          for (var deg = 0; deg <= 360; deg += 6)
-            Offset(
-              polePos.dx + rPx * math.cos(deg * _degToRad),
-              polePos.dy + rPx * math.sin(deg * _degToRad),
-            ),
-        ];
-        _drawDashedPolyline(canvas, pts, gratPaint, dash: 2.0, gap: 6.0);
+        for (final ring in plate.graticule.declinationRings) {
+          final rPx = ring.radius * scaleFit;
+          final pts = <Offset>[
+            for (var deg = 0; deg <= 360; deg += 6)
+              Offset(
+                polePos.dx + rPx * math.cos(deg * _degToRad),
+                polePos.dy + rPx * math.sin(deg * _degToRad),
+              ),
+          ];
+          _drawDashedPolyline(targetCanvas, pts, gratPaint, dash: 2.0, gap: 6.0);
+        }
+        final maxRad = math.sqrt(w * w + h * h) * 1.1;
+        for (final mer in plate.graticule.raMeridians) {
+          final start = Offset(
+            polePos.dx + math.cos(mer.thetaRad) * 28.0,
+            polePos.dy - math.sin(mer.thetaRad) * 28.0,
+          );
+          final end = Offset(
+            polePos.dx + math.cos(mer.thetaRad) * maxRad,
+            polePos.dy - math.sin(mer.thetaRad) * maxRad,
+          );
+          _drawDashedLine(targetCanvas, start, end, gratPaint, dash: 2.0, gap: 6.0);
+        }
       }
-      final maxRad = math.sqrt(w * w + h * h) * 1.1;
-      for (final mer in plate.graticule.raMeridians) {
-        final start = Offset(
-          polePos.dx + math.cos(mer.thetaRad) * 28.0,
-          polePos.dy - math.sin(mer.thetaRad) * 28.0,
-        );
-        final end = Offset(
-          polePos.dx + math.cos(mer.thetaRad) * maxRad,
-          polePos.dy - math.sin(mer.thetaRad) * maxRad,
-        );
-        _drawDashedLine(canvas, start, end, gratPaint, dash: 2.0, gap: 6.0);
+
+      if (starsP > 0.02) {
+        final asterismPaint = Paint()
+          ..color = textPrimary.withValues(
+            alpha: (isDark ? 0.095 : 0.19) * _stageP(asm, 0.16, 0.52),
+          )
+          ..strokeWidth = isDark ? 0.8 : 0.95
+          ..style = PaintingStyle.stroke;
+        for (final seg in plate.asterisms) {
+          targetCanvas.drawLine(
+            projectStarBase(seg.from) + shift,
+            projectStarBase(seg.to) + shift,
+            asterismPaint,
+          );
+        }
+
+        if (richMix > 0.01) {
+          final richAstPaint = Paint()
+            ..color = textPrimary.withValues(
+              alpha: (isDark ? 0.068 : 0.13) * _stageP(asm, 0.20, 0.58) * richMix,
+            )
+            ..strokeWidth = isDark ? 0.7 : 0.85
+            ..style = PaintingStyle.stroke;
+          for (final seg in plate.richAsterisms) {
+            targetCanvas.drawLine(
+              projectStarBase(seg.from) + shift,
+              projectStarBase(seg.to) + shift,
+              richAstPaint,
+            );
+          }
+        }
       }
     }
 
-    if (starsP > 0.02) {
-      final asterismPaint = Paint()
-        ..color = textPrimary.withValues(
-          alpha: (isDark ? 0.095 : 0.19) * _stageP(asm, 0.16, 0.52),
-        )
-        ..strokeWidth = isDark ? 0.8 : 0.95
-        ..style = PaintingStyle.stroke;
-      for (final seg in plate.asterisms) {
-        canvas.drawLine(projectStar(seg.from), projectStar(seg.to), asterismPaint);
+    final steadyPlate =
+        asm >= 0.999 &&
+        (richMix <= 0.001 || richMix >= 0.999) &&
+        (sim.revealMix <= 0.001 || sim.revealMix >= 0.999);
+    if (steadyPlate) {
+      const overscan = 16.0;
+      final bakeW = w + overscan * 2.0;
+      final bakeH = h + overscan * 2.0;
+      final dpr = devicePixelRatio;
+      final skyImg = sim.obtainSkyPlate(
+        key: (
+          w.round(),
+          h.round(),
+          (dpr * 100).round(),
+          isDark,
+          textPrimary.toARGB32(),
+          richMix >= 0.5,
+          sim.revealMix >= 0.5,
+        ),
+        pixelWidth: (bakeW * dpr).ceil(),
+        pixelHeight: (bakeH * dpr).ceil(),
+        dpr: dpr,
+        draw: (recCanvas) {
+          paintSkyBackdropVectors(recCanvas, const Offset(overscan, overscan));
+        },
+      );
+      if (skyImg != null) {
+        canvas.drawImageRect(
+          skyImg,
+          Rect.fromLTWH(
+            0,
+            0,
+            skyImg.width.toDouble(),
+            skyImg.height.toDouble(),
+          ),
+          Rect.fromLTWH(
+            starShift.dx - overscan,
+            starShift.dy - overscan,
+            bakeW,
+            bakeH,
+          ),
+          Paint()..filterQuality = FilterQuality.low,
+        );
       }
-
-      if (richMix > 0.01) {
-        final richAstPaint = Paint()
-          ..color = textPrimary.withValues(
-            alpha: (isDark ? 0.068 : 0.13) * _stageP(asm, 0.20, 0.58) * richMix,
-          )
-          ..strokeWidth = isDark ? 0.7 : 0.85
-          ..style = PaintingStyle.stroke;
-        for (final seg in plate.richAsterisms) {
-          canvas.drawLine(
-            projectStar(seg.from),
-            projectStar(seg.to),
-            richAstPaint,
-          );
-        }
-      }
+    } else {
+      paintSkyBackdropVectors(canvas, starShift);
     }
 
     final starBaseScale = isDark ? 1.0 : 0.92;
@@ -1260,6 +1601,7 @@ final class _KeplerOrbitalPainter extends CustomPainter {
     }
 
     void drawProtractorTicks(
+      Canvas targetCanvas,
       List<ProtractorTick> ticks,
       Offset focusOrigin,
       double startDeg,
@@ -1284,7 +1626,7 @@ final class _KeplerOrbitalPainter extends CustomPainter {
           ProtractorTickTier.medium => (isDark ? 0.23 : 0.32, 0.9),
           ProtractorTickTier.minor => (isDark ? 0.14 : 0.21, 0.85),
         };
-        canvas.drawLine(
+        targetCanvas.drawLine(
           p0,
           p1,
           Paint()
@@ -1355,165 +1697,230 @@ final class _KeplerOrbitalPainter extends CustomPainter {
     // ========================================================================
     // 3. Plane 1: Render Active Orbital System (Earth-Mars OR Cislunar)
     // ========================================================================
-    if (curSystem == OrbitalSystemId.earthMars) {
-      if (ringsP > 0.01) {
-        final sweepDeg = math.max(2, (360.0 * ringsP).round());
-        final ringAlphaScale = math.min(1.0, ringsP * 1.4);
+    final pointerSettledForBake =
+        !sim.pointerActive || (now - sim.lastPointerMoveMs) > 1000.0;
+    final canBakeStaticRings =
+        steadyPlate &&
+        pointerSettledForBake &&
+        ((sim.targetNorm.dx - sim.norm.dx).abs() +
+                (sim.targetNorm.dy - sim.norm.dy).abs() <
+            0.002);
 
-        // Rich: Main Asteroid Belt stipples & Venus inner orbit
-        if (richMix > 0.01) {
-          final beltPaint = Paint()
-            ..color = textMuted.withValues(
-              alpha: (isDark ? 0.22 : 0.28) * richMix * ringAlphaScale,
-            );
-          for (final pt in plate.asteroidBeltPoints) {
-            final ap = projOrb(pt.dx, pt.dy);
-            if (ap.dx < 4 || ap.dx > w - 4 || ap.dy < 4 || ap.dy > h - 4) {
-              continue;
+    void drawOrBakeStaticRings(void Function(Canvas targetCanvas) drawRings) {
+      if (!canBakeStaticRings) {
+        drawRings(canvas);
+        return;
+      }
+      final dpr = devicePixelRatio;
+      final ringsImg = sim.obtainRingsPlate(
+        key: (
+          w.round(),
+          h.round(),
+          (dpr * 100).round(),
+          isDark,
+          primaryTone.toARGB32(),
+          orbitalTone.toARGB32(),
+          textMuted.toARGB32(),
+          curSystem,
+          richMix >= 0.5,
+          (pitchDeg * 20).round(),
+          (yawDeg * 20).round(),
+        ),
+        pixelWidth: (w * dpr).ceil(),
+        pixelHeight: (h * dpr).ceil(),
+        dpr: dpr,
+        draw: drawRings,
+      );
+      if (ringsImg != null) {
+        canvas.drawImageRect(
+          ringsImg,
+          Rect.fromLTWH(
+            0,
+            0,
+            ringsImg.width.toDouble(),
+            ringsImg.height.toDouble(),
+          ),
+          Rect.fromLTWH(0, 0, w, h),
+          Paint()..filterQuality = FilterQuality.low,
+        );
+      }
+    }
+
+    if (curSystem == OrbitalSystemId.earthMars) {
+      void paintEarthMarsStaticRings(Canvas targetCanvas) {
+        if (ringsP > 0.01) {
+          final sweepDeg = math.max(2, (360.0 * ringsP).round());
+          final ringAlphaScale = math.min(1.0, ringsP * 1.4);
+
+          // Rich: Main Asteroid Belt stipples & Venus inner orbit
+          if (richMix > 0.01) {
+            final beltPaint = Paint()
+              ..color = textMuted.withValues(
+                alpha: (isDark ? 0.22 : 0.28) * richMix * ringAlphaScale,
+              );
+            for (final pt in plate.asteroidBeltPoints) {
+              final ap = projOrb(pt.dx, pt.dy);
+              if (ap.dx < 4 || ap.dx > w - 4 || ap.dy < 4 || ap.dy > h - 4) {
+                continue;
+              }
+              targetCanvas.drawRect(
+                Rect.fromLTWH(ap.dx - 0.6, ap.dy - 0.6, 1.2, 1.2),
+                beltPaint,
+              );
             }
-            canvas.drawRect(Rect.fromLTWH(ap.dx - 0.6, ap.dy - 0.6, 1.2, 1.2), beltPaint);
+
+            final venusPts = <Offset>[
+              for (var step = 0; step <= sweepDeg; step += 2)
+                projOrb(
+                  plate.rVenus * math.cos(step * _degToRad),
+                  plate.rVenus * math.sin(step * _degToRad),
+                ),
+            ];
+            _drawDashedPolyline(
+              targetCanvas,
+              venusPts,
+              Paint()
+                ..color = orbitalTone.withValues(
+                  alpha: (isDark ? 0.10 : 0.15) * richMix * ringAlphaScale,
+                )
+                ..strokeWidth = 0.85
+                ..style = PaintingStyle.stroke,
+              dash: 2.0,
+              gap: 6.5,
+            );
           }
 
-          final venusPts = <Offset>[
-            for (var step = 0; step <= sweepDeg; step += 2)
-              projOrb(
-                plate.rVenus * math.cos(step * _degToRad),
-                plate.rVenus * math.sin(step * _degToRad),
-              ),
-          ];
-          _drawDashedPolyline(
-            canvas,
-            venusPts,
+          final r1Path = Path();
+          final r2Path = Path();
+          for (var step = 0; step <= sweepDeg; step += 1) {
+            final rad1 = (plate.omegaDeg + step) * _degToRad;
+            final rad2 = (plate.omegaDeg + 180.0 - step) * _degToRad;
+            final p1 = projOrb(
+              plate.r1 * math.cos(rad1),
+              plate.r1 * math.sin(rad1),
+            );
+            final p2 = projOrb(
+              plate.r2 * math.cos(rad2),
+              plate.r2 * math.sin(rad2),
+            );
+            if (step == 0) {
+              r1Path.moveTo(p1.dx, p1.dy);
+              r2Path.moveTo(p2.dx, p2.dy);
+            } else {
+              r1Path.lineTo(p1.dx, p1.dy);
+              r2Path.lineTo(p2.dx, p2.dy);
+            }
+          }
+          if (sweepDeg >= 360) {
+            r1Path.close();
+            r2Path.close();
+          }
+
+          targetCanvas.drawPath(
+            r1Path,
             Paint()
               ..color = orbitalTone.withValues(
-                alpha: (isDark ? 0.10 : 0.15) * richMix * ringAlphaScale,
+                alpha: (isDark ? 0.16 : 0.22) * ringAlphaScale,
               )
-              ..strokeWidth = 0.85
+              ..strokeWidth = 1.0
               ..style = PaintingStyle.stroke,
-            dash: 2.0,
-            gap: 6.5,
           );
-        }
+          targetCanvas.drawPath(
+            r2Path,
+            Paint()
+              ..color = orbitalTone.withValues(
+                alpha: (isDark ? 0.22 : 0.30) * ringAlphaScale,
+              )
+              ..strokeWidth = 1.1
+              ..style = PaintingStyle.stroke,
+          );
 
-        final r1Path = Path();
-        final r2Path = Path();
-        for (var step = 0; step <= sweepDeg; step += 1) {
-          final rad1 = (plate.omegaDeg + step) * _degToRad;
-          final rad2 = (plate.omegaDeg + 180.0 - step) * _degToRad;
-          final p1 = projOrb(plate.r1 * math.cos(rad1), plate.r1 * math.sin(rad1));
-          final p2 = projOrb(plate.r2 * math.cos(rad2), plate.r2 * math.sin(rad2));
-          if (step == 0) {
-            r1Path.moveTo(p1.dx, p1.dy);
-            r2Path.moveTo(p2.dx, p2.dy);
-          } else {
-            r1Path.lineTo(p1.dx, p1.dy);
-            r2Path.lineTo(p2.dx, p2.dy);
+          // Rich: 3D Inclined Reference Ring (7.5 deg) + Line of Nodes
+          if (richMix > 0.01) {
+            final incCount =
+                math.max(2, (plate.inclinedRing3D.length * ringsP).round());
+            final incPts = <Offset>[
+              for (var i = 0; i < incCount; i++)
+                projOrb(
+                  plate.inclinedRing3D[i].x,
+                  plate.inclinedRing3D[i].y,
+                  plate.inclinedRing3D[i].z,
+                ),
+            ];
+            _drawDashedPolyline(
+              targetCanvas,
+              incPts,
+              Paint()
+                ..color = primaryTone.withValues(
+                  alpha: (isDark ? 0.16 : 0.22) * richMix * ringAlphaScale,
+                )
+                ..strokeWidth = 0.9
+                ..style = PaintingStyle.stroke,
+              dash: 3.0,
+              gap: 6.0,
+            );
+            final an3D = projOrb(
+              plate.ascendingNode.x,
+              plate.ascendingNode.y,
+              0.0,
+            );
+            final dn3D = projOrb(
+              plate.descendingNode.x,
+              plate.descendingNode.y,
+              0.0,
+            );
+            _drawDashedLine(
+              targetCanvas,
+              an3D,
+              dn3D,
+              Paint()
+                ..color = primaryTone.withValues(
+                  alpha: (isDark ? 0.11 : 0.16) * richMix * ringAlphaScale,
+                )
+                ..strokeWidth = 0.85,
+              dash: 2.0,
+              gap: 8.0,
+            );
           }
-        }
-        if (sweepDeg >= 360) {
-          r1Path.close();
-          r2Path.close();
+
+          drawProtractorTicks(
+            targetCanvas,
+            plate.protractorTicks,
+            plate.focus,
+            plate.omegaDeg + 180.0,
+            sweepDeg,
+          );
         }
 
-        canvas.drawPath(
-          r1Path,
-          Paint()
-            ..color = orbitalTone.withValues(
-              alpha: (isDark ? 0.16 : 0.22) * ringAlphaScale,
-            )
-            ..strokeWidth = 1.0
-            ..style = PaintingStyle.stroke,
-        );
-        canvas.drawPath(
-          r2Path,
-          Paint()
-            ..color = orbitalTone.withValues(
-              alpha: (isDark ? 0.22 : 0.30) * ringAlphaScale,
-            )
-            ..strokeWidth = 1.1
-            ..style = PaintingStyle.stroke,
-        );
-
-        // Rich: 3D Inclined Reference Ring (7.5 deg) + Line of Nodes
-        if (richMix > 0.01) {
-          final incCount =
-              math.max(2, (plate.inclinedRing3D.length * ringsP).round());
-          final incPts = <Offset>[
-            for (var i = 0; i < incCount; i++)
-              projOrb(
-                plate.inclinedRing3D[i].x,
-                plate.inclinedRing3D[i].y,
-                plate.inclinedRing3D[i].z,
-              ),
-          ];
-          _drawDashedPolyline(
-            canvas,
-            incPts,
-            Paint()
-              ..color = primaryTone.withValues(
-                alpha: (isDark ? 0.16 : 0.22) * richMix * ringAlphaScale,
-              )
-              ..strokeWidth = 0.9
-              ..style = PaintingStyle.stroke,
-            dash: 3.0,
-            gap: 6.0,
-          );
-          final an3D = projOrb(
-            plate.ascendingNode.x,
-            plate.ascendingNode.y,
-            0.0,
-          );
-          final dn3D = projOrb(
-            plate.descendingNode.x,
-            plate.descendingNode.y,
-            0.0,
-          );
+        // Ecliptic Polar Normal Axis (+Z stem through focus F1)
+        if (ringsP > 0.05) {
+          final zNorth = projOrb(0, 0, 48 * ringsP);
+          final zSouth = projOrb(0, 0, -26 * ringsP);
           _drawDashedLine(
-            canvas,
-            an3D,
-            dn3D,
+            targetCanvas,
+            zSouth,
+            zNorth,
             Paint()
-              ..color = primaryTone.withValues(
-                alpha: (isDark ? 0.11 : 0.16) * richMix * ringAlphaScale,
+              ..color = orbitalTone.withValues(
+                alpha: (isDark ? 0.17 : 0.24) * ringsP,
               )
-              ..strokeWidth = 0.85,
+              ..strokeWidth = 0.95
+              ..style = PaintingStyle.stroke,
             dash: 2.0,
-            gap: 8.0,
+            gap: 4.5,
+          );
+          targetCanvas.drawCircle(
+            f1Proj,
+            2.0 * ringsP,
+            Paint()
+              ..color = orbitalTone.withValues(
+                alpha: (isDark ? 0.24 : 0.32) * ringsP,
+              ),
           );
         }
-
-        drawProtractorTicks(
-          plate.protractorTicks,
-          plate.focus,
-          plate.omegaDeg + 180.0,
-          sweepDeg,
-        );
       }
 
-      // Ecliptic Polar Normal Axis (+Z stem through focus F1)
-      if (ringsP > 0.05) {
-        final zNorth = projOrb(0, 0, 48 * ringsP);
-        final zSouth = projOrb(0, 0, -26 * ringsP);
-        _drawDashedLine(
-          canvas,
-          zSouth,
-          zNorth,
-          Paint()
-            ..color = orbitalTone.withValues(alpha: (isDark ? 0.17 : 0.24) * ringsP)
-            ..strokeWidth = 0.95
-            ..style = PaintingStyle.stroke,
-          dash: 2.0,
-          gap: 4.5,
-        );
-        canvas.drawCircle(
-          f1Proj,
-          2.0 * ringsP,
-          Paint()
-            ..color = orbitalTone.withValues(
-              alpha: (isDark ? 0.24 : 0.32) * ringsP,
-            ),
-        );
-      }
+      drawOrBakeStaticRings(paintEarthMarsStaticRings);
 
       final emLive = AstrodynamicsPlate.evaluateEarthMarsSystemAtDays(
         sim.earthMarsSimDays,
@@ -2055,76 +2462,87 @@ final class _KeplerOrbitalPainter extends CustomPainter {
       Offset projCis(double ox, double oy, [double oz = 0.0]) =>
           projOrb(ox * cosRot - oy * sinRot, ox * sinRot + oy * cosRot, oz);
 
-      if (ringsP > 0.01) {
-        final sweepDeg = math.max(2, (360.0 * ringsP).round());
-        final ringAlphaScale = math.min(1.0, ringsP * 1.4);
+      void paintCislunarStaticRings(Canvas targetCanvas) {
+        if (ringsP > 0.01) {
+          final sweepDeg = math.max(2, (360.0 * ringsP).round());
+          final ringAlphaScale = math.min(1.0, ringsP * 1.4);
 
-        final leoPath = Path();
-        final moonRingPath = Path();
-        for (var step = 0; step <= sweepDeg; step += 1) {
-          final radLeo = (cis.moonAngleDeg + 180.0 + step) * _degToRad;
-          final radMoon = (cis.moonAngleDeg - step) * _degToRad;
-          final p1 = projOrb(
-            cis.rLeo * math.cos(radLeo),
-            cis.rLeo * math.sin(radLeo),
-          );
-          final p2 = projOrb(
-            cis.rMoon * math.cos(radMoon),
-            cis.rMoon * math.sin(radMoon),
-          );
-          if (step == 0) {
-            leoPath.moveTo(p1.dx, p1.dy);
-            moonRingPath.moveTo(p2.dx, p2.dy);
-          } else {
-            leoPath.lineTo(p1.dx, p1.dy);
-            moonRingPath.lineTo(p2.dx, p2.dy);
+          final leoPath = Path();
+          final moonRingPath = Path();
+          for (var step = 0; step <= sweepDeg; step += 1) {
+            final radLeo = (cis.moonAngleDeg + 180.0 + step) * _degToRad;
+            final radMoon = (cis.moonAngleDeg - step) * _degToRad;
+            final p1 = projOrb(
+              cis.rLeo * math.cos(radLeo),
+              cis.rLeo * math.sin(radLeo),
+            );
+            final p2 = projOrb(
+              cis.rMoon * math.cos(radMoon),
+              cis.rMoon * math.sin(radMoon),
+            );
+            if (step == 0) {
+              leoPath.moveTo(p1.dx, p1.dy);
+              moonRingPath.moveTo(p2.dx, p2.dy);
+            } else {
+              leoPath.lineTo(p1.dx, p1.dy);
+              moonRingPath.lineTo(p2.dx, p2.dy);
+            }
           }
-        }
-        if (sweepDeg >= 360) {
-          leoPath.close();
-          moonRingPath.close();
-        }
-        canvas.drawPath(
-          leoPath,
-          Paint()
-            ..color = orbitalTone.withValues(
-              alpha: (isDark ? 0.20 : 0.28) * ringAlphaScale,
-            )
-            ..strokeWidth = 1.0
-            ..style = PaintingStyle.stroke,
-        );
-        canvas.drawPath(
-          moonRingPath,
-          Paint()
-            ..color = orbitalTone.withValues(
-              alpha: (isDark ? 0.22 : 0.30) * ringAlphaScale,
-            )
-            ..strokeWidth = 1.1
-            ..style = PaintingStyle.stroke,
-        );
+          if (sweepDeg >= 360) {
+            leoPath.close();
+            moonRingPath.close();
+          }
+          targetCanvas.drawPath(
+            leoPath,
+            Paint()
+              ..color = orbitalTone.withValues(
+                alpha: (isDark ? 0.20 : 0.28) * ringAlphaScale,
+              )
+              ..strokeWidth = 1.0
+              ..style = PaintingStyle.stroke,
+          );
+          targetCanvas.drawPath(
+            moonRingPath,
+            Paint()
+              ..color = orbitalTone.withValues(
+                alpha: (isDark ? 0.22 : 0.30) * ringAlphaScale,
+              )
+              ..strokeWidth = 1.1
+              ..style = PaintingStyle.stroke,
+          );
 
-        drawProtractorTicks(
-          cis.protractorTicks,
-          Offset.zero,
-          cis.moonAngleDeg,
-          sweepDeg,
-        );
+          drawProtractorTicks(
+            targetCanvas,
+            cis.protractorTicks,
+            Offset.zero,
+            cis.moonAngleDeg,
+            sweepDeg,
+          );
+        }
+
+        // Earth Focus Polar Axis
+        if (ringsP > 0.05) {
+          final zNorth = projOrb(0, 0, 52 * ringsP);
+          final zSouth = projOrb(0, 0, -26 * ringsP);
+          _drawDashedLine(
+            targetCanvas,
+            zSouth,
+            zNorth,
+            Paint()
+              ..color = orbitalTone.withValues(
+                alpha: (isDark ? 0.17 : 0.24) * ringsP,
+              )
+              ..strokeWidth = 0.95,
+            dash: 2.0,
+            gap: 4.5,
+          );
+        }
       }
 
-      // Earth Focus Emblem + Polar Axis
+      drawOrBakeStaticRings(paintCislunarStaticRings);
+
+      // Earth Focus Emblem
       if (ringsP > 0.05) {
-        final zNorth = projOrb(0, 0, 52 * ringsP);
-        final zSouth = projOrb(0, 0, -26 * ringsP);
-        _drawDashedLine(
-          canvas,
-          zSouth,
-          zNorth,
-          Paint()
-            ..color = orbitalTone.withValues(alpha: (isDark ? 0.17 : 0.24) * ringsP)
-            ..strokeWidth = 0.95,
-          dash: 2.0,
-          gap: 4.5,
-        );
         canvas.drawCircle(f1Proj, 5.2 * ringsP, Paint()..color = bgBase);
         canvas.drawCircle(
           f1Proj,
@@ -2817,15 +3235,30 @@ final class _KeplerOrbitalPainter extends CustomPainter {
     required double dash,
     required double gap,
   }) {
-    final total = (end - start).distance;
+    final dx = end.dx - start.dx;
+    final dy = end.dy - start.dy;
+    final total = math.sqrt(dx * dx + dy * dy);
     if (total <= 0) return;
-    final dir = (end - start) / total;
+    final ux = dx / total;
+    final uy = dy / total;
+    final period = dash + gap;
+    if (period <= 0) return;
+    final path = Path();
     var dist = 0.0;
     while (dist < total) {
       final next = math.min(dist + dash, total);
-      canvas.drawLine(start + dir * dist, start + dir * next, paint);
-      dist += dash + gap;
+      path.moveTo(start.dx + ux * dist, start.dy + uy * dist);
+      path.lineTo(start.dx + ux * next, start.dy + uy * next);
+      dist += period;
     }
+    final strokePaint = paint.style == PaintingStyle.stroke
+        ? paint
+        : (Paint()
+            ..color = paint.color
+            ..strokeWidth = paint.strokeWidth
+            ..strokeCap = paint.strokeCap
+            ..style = PaintingStyle.stroke);
+    canvas.drawPath(path, strokePaint);
   }
 
   /// O(N) arc-length dash walk over dense projected points (avoids heavy Skia
@@ -2879,20 +3312,12 @@ final class _KeplerOrbitalPainter extends CustomPainter {
     FontWeight fontWeight = FontWeight.w500,
     bool alignRight = false,
   }) {
-    final tp = TextPainter(
-      text: TextSpan(
-        text: text,
-        style: TextStyle(
-          fontFamily: PolyglotTypography.monoFamily,
-          fontSize: fontSize,
-          fontWeight: fontWeight,
-          letterSpacing: 0.75,
-          fontFeatures: const [FontFeature.tabularFigures()],
-          color: color,
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
+    final tp = sim.obtainMonoTextPainter(
+      text,
+      color,
+      fontSize: fontSize,
+      fontWeight: fontWeight,
+    );
     final x = alignRight ? anchor.dx - tp.width : anchor.dx;
     tp.paint(canvas, Offset(x.roundToDouble(), anchor.dy.roundToDouble()));
     return tp.width;
@@ -2906,5 +3331,6 @@ final class _KeplerOrbitalPainter extends CustomPainter {
       oldDelegate.orbitalTone != orbitalTone ||
       oldDelegate.textPrimary != textPrimary ||
       oldDelegate.textMuted != textMuted ||
-      oldDelegate.bgBase != bgBase;
+      oldDelegate.bgBase != bgBase ||
+      oldDelegate.devicePixelRatio != devicePixelRatio;
 }

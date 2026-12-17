@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:acp/acp.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../agents/agent_profile.dart';
@@ -88,6 +89,8 @@ final class TurnGraphTab extends StatefulWidget {
     this.onDismissBranchBypassConsent,
     this.focusedBranchId,
     this.focusRevision = 0,
+    this.activeMainlineEntryId,
+    this.transcriptAtBottom = true,
     this.onSelectEntry,
     this.onRequestFork,
     this.onPrefillComposer,
@@ -108,6 +111,8 @@ final class TurnGraphTab extends StatefulWidget {
   final VoidCallback? onDismissBranchBypassConsent;
   final String? focusedBranchId;
   final int focusRevision;
+  final String? activeMainlineEntryId;
+  final bool transcriptAtBottom;
   final ValueChanged<String>? onSelectEntry;
   final ValueChanged<ComposerForkAnchor>? onRequestFork;
   final ValueChanged<String>? onPrefillComposer;
@@ -153,6 +158,13 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
   String? _checkedOutBranchId;
   String? _editingBranchId;
   String? _hoveredNodeId;
+  bool _followMainline = true;
+  bool _initialFollowPositioned = false;
+  bool _programmaticGraphScroll = false;
+  String? _prevFirstMainlineAnchorId;
+  double? _prevFirstMainlineAnchorY;
+  String? _lastSyncedTargetKey;
+  String? _pendingFocusScrollBranchId;
   String? _statusBanner;
   SettingsTone _statusTone = SettingsTone.accent;
   bool _statusOffersUndo = false;
@@ -172,8 +184,10 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
         widget.settings?.effectiveUiBranchReturnPolicy ??
         BranchReturnPolicy.direct;
     _seedDefaultSlots();
+    _followMainline = widget.focusedBranchId == null;
     if (widget.focusedBranchId != null) {
       _checkedOutBranchId = widget.focusedBranchId;
+      _pendingFocusScrollBranchId = widget.focusedBranchId;
     }
   }
 
@@ -207,6 +221,8 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
         (oldWidget.focusRevision != widget.focusRevision ||
             (sessionChanged && widget.focusedBranchId != null))) {
       _checkedOutBranchId = widget.focusedBranchId;
+      _pendingFocusScrollBranchId = widget.focusedBranchId;
+      _followMainline = false;
     }
   }
 
@@ -247,9 +263,12 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
     _peerPeekBranchId = null;
     _peerPeekResult = null;
     _peekingBranch = false;
-    if (_graphScrollController.hasClients) {
-      _graphScrollController.jumpTo(0.0);
-    }
+    _followMainline = widget.focusedBranchId == null;
+    _initialFollowPositioned = false;
+    _prevFirstMainlineAnchorId = null;
+    _prevFirstMainlineAnchorY = null;
+    _lastSyncedTargetKey = null;
+    _pendingFocusScrollBranchId = widget.focusedBranchId;
   }
 
   List<BroadcastProviderCandidate> _availableBroadcastProviders() {
@@ -755,16 +774,23 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
           filter: _filter,
           query: _searchQuery,
           agentFilter: _agentFilter,
+          focusedBranchId: widget.focusedBranchId ?? _checkedOutBranchId,
         );
         final providers = _availableBroadcastProviders();
         final activeBranchCount = snap.sideBranches
             .where((b) => b.status == SideBranchStatus.active)
             .length;
         final laneCount = math.max(1, layout.laneCount);
-        final laneSpacing = laneCount > 8
-            ? 12.0
-            : (laneCount > 5 ? 15.0 : 18.0);
-        final railWidth = _kLeftPad + (laneCount - 1) * laneSpacing + _kLeftPad;
+        final baseLaneSpacing = laneCount > 5 ? 14.0 : 18.0;
+        const maxRailWidth = 124.0;
+        final maxLaneSpan = math.max(16.0, maxRailWidth - _kLeftPad * 2);
+        final laneSpacing = laneCount > 1
+            ? math.min(baseLaneSpacing, maxLaneSpan / (laneCount - 1))
+            : baseLaneSpacing;
+        final railWidth = math.min(
+          maxRailWidth,
+          _kLeftPad + (laneCount - 1) * laneSpacing + _kLeftPad,
+        );
 
         // Build display list & exact row centers, inserting quiet skipped-turns
         // break rows before any `mainlineBreak` target row (#8).
@@ -861,6 +887,135 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
             _searchQuery.trim().isNotEmpty ||
             (_agentFilter != null && _agentFilter!.isNotEmpty);
 
+        TurnGraphNode? readingAnchorNode;
+        final readingId = widget.activeMainlineEntryId;
+        if (readingId != null) {
+          for (final n in layout.nodes) {
+            if (n.entryId == readingId ||
+                n.mergedEntryIds.contains(readingId)) {
+              readingAnchorNode = n;
+              break;
+            }
+          }
+        }
+        TurnGraphNode? firstRealMainline;
+        for (final n in layout.nodes) {
+          if (n.lane == 0 && !n.isSyntheticAnchor && n.entryId != null) {
+            firstRealMainline = n;
+            break;
+          }
+        }
+        final prevAnchorId = _prevFirstMainlineAnchorId;
+        final prevAnchorY = _prevFirstMainlineAnchorY;
+        var prependDeltaY = 0.0;
+        if (prevAnchorId != null && prevAnchorY != null) {
+          for (final n in layout.nodes) {
+            if (n.entryId == prevAnchorId ||
+                n.mergedEntryIds.contains(prevAnchorId)) {
+              final shiftedY = nodeCenterY[n.row];
+              if (shiftedY - prevAnchorY > 1.0) {
+                prependDeltaY = shiftedY - prevAnchorY;
+              }
+              break;
+            }
+          }
+        }
+        _prevFirstMainlineAnchorId = firstRealMainline?.entryId;
+        _prevFirstMainlineAnchorY = firstRealMainline != null
+            ? nodeCenterY[firstRealMainline.row]
+            : null;
+
+        final targetRowY = widget.transcriptAtBottom
+            ? (layout.nodes.isNotEmpty
+                  ? nodeCenterY[layout.nodes.length - 1]
+                  : null)
+            : (readingAnchorNode != null
+                  ? nodeCenterY[readingAnchorNode.row]
+                  : null);
+        final syncKey =
+            '${widget.transcriptAtBottom ? 'tail' : (readingAnchorNode?.id ?? 'none')}:${layout.nodes.length}';
+
+        final pendingFocusId = _pendingFocusScrollBranchId;
+        if (pendingFocusId != null) {
+          TurnGraphNode? focusedNode;
+          for (final n in layout.nodes) {
+            if (n.id == 'branch:$pendingFocusId') {
+              focusedNode = n;
+              break;
+            }
+          }
+          if (focusedNode != null) {
+            _pendingFocusScrollBranchId = null;
+            final focusY = nodeCenterY[focusedNode.row];
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted || !_graphScrollController.hasClients) return;
+              final pos = _graphScrollController.position;
+              final desired = (focusY - pos.viewportDimension / 2).clamp(
+                0.0,
+                pos.maxScrollExtent,
+              );
+              _programmaticGraphScroll = true;
+              try {
+                _graphScrollController.jumpTo(desired);
+              } finally {
+                _programmaticGraphScroll = false;
+              }
+            });
+          }
+        } else if (prependDeltaY > 0 && !_followMainline) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || !_graphScrollController.hasClients) return;
+            final max = _graphScrollController.position.maxScrollExtent;
+            final next = (_graphScrollController.offset + prependDeltaY).clamp(
+              0.0,
+              max,
+            );
+            _programmaticGraphScroll = true;
+            try {
+              _graphScrollController.jumpTo(next);
+            } finally {
+              _programmaticGraphScroll = false;
+            }
+          });
+        } else if (_followMainline &&
+            targetRowY != null &&
+            syncKey != _lastSyncedTargetKey) {
+          _lastSyncedTargetKey = syncKey;
+          final animate = _initialFollowPositioned;
+          _initialFollowPositioned = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || !_graphScrollController.hasClients) return;
+            final pos = _graphScrollController.position;
+            final desired = widget.transcriptAtBottom
+                ? pos.maxScrollExtent
+                : (targetRowY - pos.viewportDimension / 2).clamp(
+                    0.0,
+                    pos.maxScrollExtent,
+                  );
+            if ((pos.pixels - desired).abs() < 2.0) return;
+            _programmaticGraphScroll = true;
+            if (animate) {
+              unawaited(
+                _graphScrollController
+                    .animateTo(
+                      desired,
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                    )
+                    .whenComplete(() {
+                      _programmaticGraphScroll = false;
+                    }),
+              );
+            } else {
+              try {
+                _graphScrollController.jumpTo(desired);
+              } finally {
+                _programmaticGraphScroll = false;
+              }
+            }
+          });
+        }
+
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -887,6 +1042,20 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
                     ),
                   ),
                   const SizedBox(width: 4),
+                  if (!_followMainline) ...[
+                    SettingsButton(
+                      key: const ValueKey<String>('tg-follow-resume'),
+                      label: l10n.turnGraphFollowResume,
+                      icon: Icons.my_location_rounded,
+                      variant: SettingsButtonVariant.quiet,
+                      compact: true,
+                      onTap: () => setState(() {
+                        _followMainline = true;
+                        _lastSyncedTargetKey = null;
+                      }),
+                    ),
+                    const SizedBox(width: 2),
+                  ],
                   if (controller.canUndoMainlineReset) ...[
                     SettingsButton(
                       key: const ValueKey<String>('tg-undo-reset'),
@@ -1149,13 +1318,29 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
                                         ),
                                       ),
                                     ),
-                                    ListView.builder(
-                                      controller: _graphScrollController,
-                                      padding: const EdgeInsets.symmetric(
-                                        vertical: _kListTopPad,
-                                      ),
-                                      itemExtent: hasBreaks ? null : _kRowHeight,
-                                      itemCount: displayItems.length,
+                                    NotificationListener<
+                                      UserScrollNotification
+                                    >(
+                                      onNotification: (n) {
+                                        if (!_programmaticGraphScroll &&
+                                            n.direction !=
+                                                ScrollDirection.idle &&
+                                            _followMainline) {
+                                          setState(
+                                            () => _followMainline = false,
+                                          );
+                                        }
+                                        return false;
+                                      },
+                                      child: ListView.builder(
+                                        controller: _graphScrollController,
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: _kListTopPad,
+                                        ),
+                                        itemExtent: hasBreaks
+                                            ? null
+                                            : _kRowHeight,
+                                        itemCount: displayItems.length,
                                       itemBuilder: (context, idx) {
                                         final item = displayItems[idx];
                                         if (item is _GraphBreakListItem) {
@@ -1220,10 +1405,11 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
                                                 activeMainlineIndexById[
                                                     node.entryId!];
                                             final isFirstTurn =
-                                                node.entryId ==
-                                                    firstActiveUserId ||
-                                                entryIdx == null ||
-                                                entryIdx <= 0;
+                                                !snap.hasMoreBefore &&
+                                                (node.entryId ==
+                                                        firstActiveUserId ||
+                                                    entryIdx == null ||
+                                                    entryIdx <= 0);
                                             if (!isFirstTurn) {
                                               final rawEntry =
                                                   entryById[node.entryId!];
@@ -1277,6 +1463,8 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
                                           railWidth: railWidth,
                                           agentNameResolver: _agentDisplayName,
                                           selected: isCheckedOut,
+                                          readingAnchor:
+                                              readingAnchorNode?.id == node.id,
                                           dimmed:
                                               ancestry.nodes.isNotEmpty &&
                                               !ancestry.nodes.contains(node.id),
@@ -1401,6 +1589,7 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
                                               : null,
                                         );
                                       },
+                                    ),
                                     ),
                                   ],
                                 ),
@@ -2543,6 +2732,7 @@ final class _TurnGraphRow extends StatefulWidget {
     required this.railWidth,
     required this.agentNameResolver,
     this.selected = false,
+    this.readingAnchor = false,
     this.dimmed = false,
     this.batchSelected = false,
     this.showCheckboxAlways = false,
@@ -2567,6 +2757,7 @@ final class _TurnGraphRow extends StatefulWidget {
   final double railWidth;
   final String Function(String agentId) agentNameResolver;
   final bool selected;
+  final bool readingAnchor;
   final bool dimmed;
   final bool batchSelected;
   final bool showCheckboxAlways;
@@ -2619,7 +2810,11 @@ final class _TurnGraphRowState extends State<_TurnGraphRow> {
 
   String _localizedLabel(AppLocalizations l10n) {
     final node = widget.node;
-    if (node.isSyntheticAnchor) return l10n.turnGraphEarlierTurnLabel;
+    if (node.isSyntheticAnchor) {
+      return node.collapsedBranchCount > 0
+          ? '${l10n.turnGraphEarlierTurnLabel} (${node.collapsedBranchCount})'
+          : l10n.turnGraphEarlierTurnLabel;
+    }
     return switch (node.kind) {
       TurnGraphNodeKind.mainlineUser => l10n.transcriptSenderYou,
       TurnGraphNodeKind.mainlineLanded when node.isMergedGroup =>
@@ -2813,9 +3008,11 @@ final class _TurnGraphRowState extends State<_TurnGraphRow> {
 
     final rowBg = widget.selected
         ? colors.bgAccentSubtle.withValues(alpha: isDark ? 0.55 : 0.70)
-        : (_hovered
-              ? colors.bgHover.withValues(alpha: 0.65)
-              : colors.bgHover.withValues(alpha: 0.0));
+        : (widget.readingAnchor
+              ? colors.bgAccentSubtle.withValues(alpha: isDark ? 0.28 : 0.38)
+              : (_hovered
+                    ? colors.bgHover.withValues(alpha: 0.65)
+                    : colors.bgHover.withValues(alpha: 0.0)));
 
     return MouseRegion(
       cursor: widget.onTap != null
@@ -2975,6 +3172,38 @@ final class _TurnGraphRowState extends State<_TurnGraphRow> {
                                       overflow: TextOverflow.ellipsis,
                                     ),
                                   ),
+                                  if (node.hasCrossPageContinuation &&
+                                      maxPillWidth >= 36.0) ...[
+                                    const SizedBox(width: 5),
+                                    Container(
+                                      key: const ValueKey<String>(
+                                        'tg-cross-page-marker',
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 5,
+                                        vertical: 1.5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: colors.bgSubtle,
+                                        borderRadius: BorderRadius.circular(4),
+                                        border: Border.all(
+                                          color: colors.borderSubtle.withValues(
+                                            alpha: 0.65,
+                                          ),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        l10n.turnGraphCrossPageMarker,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: PolyglotTypography.monoBadge(
+                                          colors.textMuted,
+                                          size: 9.0,
+                                          weight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                   if (statusPill != null &&
                                       maxPillWidth >= 36.0) ...[
                                     const SizedBox(width: 5),

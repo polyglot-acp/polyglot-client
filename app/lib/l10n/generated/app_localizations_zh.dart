@@ -4444,7 +4444,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String turnGraphActiveCount(int count) {
-    return '$count 活跃';
+    return '$count 未合流';
   }
 
   @override
@@ -4469,7 +4469,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get turnGraphFilterAll => '全部';
 
   @override
-  String get turnGraphFilterActive => '活跃';
+  String get turnGraphFilterActive => '未合流';
 
   @override
   String get turnGraphFilterLanded => '已合并';
@@ -4578,6 +4578,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get turnGraphLoadEarlierAction => '加载更早历史';
+
+  @override
+  String get turnGraphFollowResume => '跟随主线';
+
+  @override
+  String get turnGraphCrossPageMarker => '↑ 更早分叉';
 
   @override
   String turnGraphBranchTurnsCount(int count) {
