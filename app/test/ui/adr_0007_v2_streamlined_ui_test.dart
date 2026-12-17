@@ -519,7 +519,6 @@ void main() {
                 ],
                 slots: fiveSlots,
                 returnPolicy: BranchReturnPolicy.direct,
-                singleRound: true,
                 onSlotsChanged: (_) {},
                 onReturnPolicyChanged: (_) {},
                 onClose: () {},

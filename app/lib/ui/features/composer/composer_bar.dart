@@ -389,7 +389,6 @@ final class _ComposerBarState extends State<ComposerBar> {
   bool _pendingPostFramePopoverUpdate = false;
   bool _broadcastMode = false;
   late BranchReturnPolicy _broadcastReturnPolicy;
-  late bool _broadcastSingleRound;
   List<BroadcastTargetSlot> _broadcastSlots = <BroadcastTargetSlot>[];
 
   bool get _hasSlashPopover => !_slashCatalog.isEmpty;
@@ -421,7 +420,6 @@ final class _ComposerBarState extends State<ComposerBar> {
   void initState() {
     super.initState();
     _broadcastReturnPolicy = widget.defaultBranchReturnPolicy.normalizedUiMode;
-    _broadcastSingleRound = widget.defaultBroadcastSingleRound;
     if (widget.pendingForkAnchor != null) {
       _hydrateBroadcastSlots();
     }
@@ -711,11 +709,6 @@ final class _ComposerBarState extends State<ComposerBar> {
         widget.pendingForkAnchor == null) {
       _broadcastReturnPolicy =
           widget.defaultBranchReturnPolicy.normalizedUiMode;
-    }
-    if (oldWidget.defaultBroadcastSingleRound !=
-            widget.defaultBroadcastSingleRound &&
-        !_broadcastMode) {
-      _broadcastSingleRound = widget.defaultBroadcastSingleRound;
     }
     if (oldWidget.pendingForkAnchor?.entryId !=
             widget.pendingForkAnchor?.entryId &&
@@ -2021,16 +2014,13 @@ final class _ComposerBarState extends State<ComposerBar> {
         ? consumed.rawText.trim()
         : consumed.wireText.trim();
     if (promptText.isEmpty && consumed.attachments.isEmpty) return;
-    final singleRound = _broadcastSingleRound;
-    if (singleRound) {
-      setState(() => _broadcastMode = false);
-    }
+    setState(() => _broadcastMode = false);
     widget.onBroadcast!(
       promptText,
       slots,
       autoLand: policy.isDirectMode,
       returnPolicy: policy,
-      singleRound: singleRound,
+      singleRound: true,
       attachments: consumed.attachments,
     );
   }
@@ -4244,7 +4234,6 @@ final class _ComposerBarState extends State<ComposerBar> {
       if (_broadcastMode) {
         _broadcastReturnPolicy =
             widget.defaultBranchReturnPolicy.normalizedUiMode;
-        _broadcastSingleRound = widget.defaultBroadcastSingleRound;
         _hydrateBroadcastSlots();
       }
     });
@@ -4306,7 +4295,6 @@ final class _ComposerBarState extends State<ComposerBar> {
           .where((s) => validAgentIds.contains(s.agentId))
           .toList(growable: false),
       returnPolicy: _broadcastReturnPolicy.normalizedUiMode,
-      singleRound: _broadcastSingleRound,
       forkAnchor: forkAnchor,
       preferPopoverAbove: !widget.heroMode,
       onSlotsChanged: (nextSlots) {
@@ -4316,9 +4304,6 @@ final class _ComposerBarState extends State<ComposerBar> {
       onReturnPolicyChanged: (policy) => setState(
         () => _broadcastReturnPolicy = policy.normalizedUiMode,
       ),
-      onToggleSingleRound: forkAnchor == null
-          ? () => setState(() => _broadcastSingleRound = !_broadcastSingleRound)
-          : null,
       onCreateIdleBranch: (forkAnchor != null && widget.onForkSubmit != null)
           ? () => unawaited(
               _submitBroadcastOrFork(forkAnchor: forkAnchor, isIdleFork: true),

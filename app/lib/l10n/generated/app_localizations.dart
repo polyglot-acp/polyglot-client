@@ -7569,7 +7569,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsBranchingDesc.
   ///
   /// In en, this message translates to:
-  /// **'Configure default dispatch behavior, return mode, and autonomous side-branch orchestration.'**
+  /// **'Configure default reply handling for parallel dispatch and autonomous side-branch orchestration.'**
   String get settingsBranchingDesc;
 
   /// No description provided for @settingsBroadcastSingleRoundTitle.
@@ -7587,13 +7587,13 @@ abstract class AppLocalizations {
   /// No description provided for @settingsDefaultBranchReturnPolicyTitle.
   ///
   /// In en, this message translates to:
-  /// **'Default branch return mode'**
+  /// **'Default dispatch behavior'**
   String get settingsDefaultBranchReturnPolicyTitle;
 
   /// No description provided for @settingsDefaultBranchReturnPolicyDesc.
   ///
   /// In en, this message translates to:
-  /// **'Controls how new broadcasts and agent fan-outs land back onto canonical mainline.'**
+  /// **'Choose where parallel replies go by default. Broadcast closes automatically after each send.'**
   String get settingsDefaultBranchReturnPolicyDesc;
 
   /// No description provided for @settingsAgentAutonomousBranchingTitle.
@@ -8337,25 +8337,25 @@ abstract class AppLocalizations {
   /// No description provided for @branchModeDirect.
   ///
   /// In en, this message translates to:
-  /// **'Direct (1-round)'**
+  /// **'Merge to mainline'**
   String get branchModeDirect;
 
   /// No description provided for @branchModeDirectDesc.
   ///
   /// In en, this message translates to:
-  /// **'Single-turn direct return onto mainline as one merged block'**
+  /// **'One reply each, auto-merged into mainline'**
   String get branchModeDirectDesc;
 
   /// No description provided for @branchModeSideBranches.
   ///
   /// In en, this message translates to:
-  /// **'Side branches'**
+  /// **'Open side branches'**
   String get branchModeSideBranches;
 
   /// No description provided for @branchModeSideBranchesDesc.
   ///
   /// In en, this message translates to:
-  /// **'Keep isolated side branches open for follow-ups, comparison, or autonomous agent return'**
+  /// **'Isolated multi-turn threads; merge manually or let agents return'**
   String get branchModeSideBranchesDesc;
 
   /// No description provided for @broadcastAddSlot.

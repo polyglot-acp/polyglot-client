@@ -500,10 +500,8 @@ final class BroadcastConfigTray extends StatelessWidget {
     required this.providers,
     required this.slots,
     required this.returnPolicy,
-    required this.singleRound,
     required this.onSlotsChanged,
     required this.onReturnPolicyChanged,
-    this.onToggleSingleRound,
     required this.onClose,
     this.forkAnchor,
     this.onCreateIdleBranch,
@@ -514,10 +512,8 @@ final class BroadcastConfigTray extends StatelessWidget {
   final List<BroadcastProviderCandidate> providers;
   final List<BroadcastTargetSlot> slots;
   final BranchReturnPolicy returnPolicy;
-  final bool singleRound;
   final ValueChanged<List<BroadcastTargetSlot>> onSlotsChanged;
   final ValueChanged<BranchReturnPolicy> onReturnPolicyChanged;
-  final VoidCallback? onToggleSingleRound;
   final VoidCallback onClose;
   final ComposerForkAnchor? forkAnchor;
   final VoidCallback? onCreateIdleBranch;
@@ -804,14 +800,13 @@ final class BroadcastConfigTray extends StatelessWidget {
               color: colors.borderSubtle.withValues(alpha: 0.42),
             ),
 
-            // Row 2: 2-mode toggle (`Direct (1-round)` vs `Side branches`) + optional 1-round pill
+            // Row 2: Clear 2-mode toggle + inline description (broadcast is always one-shot)
             Padding(
               padding: const EdgeInsets.fromLTRB(10, 6, 10, 7),
               child: Wrap(
-                spacing: 8,
+                spacing: 10,
                 runSpacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
-                alignment: WrapAlignment.spaceBetween,
                 children: [
                   SettingsSegmentedControl<BranchReturnPolicy>(
                     key: const ValueKey<String>(
@@ -825,29 +820,17 @@ final class BroadcastConfigTray extends StatelessWidget {
                     ],
                     onChanged: onReturnPolicyChanged,
                   ),
-                  if (!isFork && onToggleSingleRound != null)
-                    SettingsFilterChip(
-                      key: const ValueKey<String>(
-                        'composer-broadcast-one-round',
-                      ),
-                      label: singleRound
-                          ? l10n.composerBroadcastOneRound
-                          : l10n.composerBroadcastSticky,
-                      selected: singleRound,
-                      tooltip: singleRound
-                          ? l10n.composerBroadcastOneRoundTooltip
-                          : l10n.composerBroadcastStickyTooltip,
-                      leading: Icon(
-                        singleRound
-                            ? Icons.looks_one_outlined
-                            : Icons.all_inclusive_rounded,
-                        size: 12.5,
-                        color: singleRound
-                            ? colors.accentPrimary
-                            : colors.textMuted,
-                      ),
-                      onTap: onToggleSingleRound,
+                  Text(
+                    uiMode.isDirectMode
+                        ? l10n.branchModeDirectDesc
+                        : l10n.branchModeSideBranchesDesc,
+                    key: const ValueKey<String>('composer-broadcast-mode-hint'),
+                    style: PolyglotTypography.uiLabel(
+                      colors.textMuted,
+                      size: 11.5,
+                      weight: FontWeight.w400,
                     ),
+                  ),
                 ],
               ),
             ),

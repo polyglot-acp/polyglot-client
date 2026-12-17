@@ -147,7 +147,6 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
   bool _showBroadcast = false;
   bool _broadcasting = false;
   late BranchReturnPolicy _returnPolicy;
-  late bool _broadcastSingleRound;
   TurnGraphFilter _filter = TurnGraphFilter.all;
   String? _agentFilter;
   String _searchQuery = '';
@@ -172,8 +171,6 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
     _returnPolicy =
         widget.settings?.effectiveUiBranchReturnPolicy ??
         BranchReturnPolicy.direct;
-    _broadcastSingleRound =
-        widget.settings?.broadcastSingleRoundDefault ?? true;
     _seedDefaultSlots();
     if (widget.focusedBranchId != null) {
       _checkedOutBranchId = widget.focusedBranchId;
@@ -199,12 +196,6 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
         widget.settings != null &&
         !_showBroadcast) {
       _returnPolicy = widget.settings!.effectiveUiBranchReturnPolicy;
-    }
-    if (oldWidget.settings?.broadcastSingleRoundDefault !=
-            widget.settings?.broadcastSingleRoundDefault &&
-        widget.settings != null &&
-        !_showBroadcast) {
-      _broadcastSingleRound = widget.settings!.broadcastSingleRoundDefault;
     }
     if (oldWidget.settings?.savedBroadcastTargets !=
             widget.settings?.savedBroadcastTargets &&
@@ -244,8 +235,6 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
     _returnPolicy =
         widget.settings?.effectiveUiBranchReturnPolicy ??
         BranchReturnPolicy.direct;
-    _broadcastSingleRound =
-        widget.settings?.broadcastSingleRoundDefault ?? true;
     _filter = TurnGraphFilter.all;
     _agentFilter = null;
     _searchQuery = '';
@@ -403,19 +392,16 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
           .map((s) => s.toBranchTargetSpec())
           .toList(growable: false);
       final uiPolicy = _returnPolicy.normalizedUiMode;
-      final singleRound = _broadcastSingleRound;
       final created = await controller.broadcastPrompt(
         prompt: prompt,
         targets: targets,
         autoLand: uiPolicy.isDirectMode,
         returnPolicy: uiPolicy,
-        maxRounds: singleRound ? 1 : null,
+        maxRounds: uiPolicy.isDirectMode ? 1 : null,
       );
       if (!mounted) return;
       _broadcastController.clear();
-      if (singleRound) {
-        _showBroadcast = false;
-      }
+      _showBroadcast = false;
       _showStatus(
         l10n.turnGraphNoticeBroadcastLaunched(created.length),
         tone: SettingsTone.success,
@@ -1486,7 +1472,6 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
           providers: providers,
           slots: _broadcastSlots,
           returnPolicy: _returnPolicy.normalizedUiMode,
-          singleRound: _broadcastSingleRound,
           compact: true,
           preferPopoverAbove: false,
           onSlotsChanged: (next) {
@@ -1495,8 +1480,6 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
           },
           onReturnPolicyChanged: (next) =>
               setState(() => _returnPolicy = next.normalizedUiMode),
-          onToggleSingleRound: () =>
-              setState(() => _broadcastSingleRound = !_broadcastSingleRound),
           onClose: () => setState(() => _showBroadcast = false),
         ),
         const SizedBox(height: 6),

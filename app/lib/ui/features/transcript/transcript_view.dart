@@ -1446,7 +1446,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
                                     .toList(growable: false),
                                 autoLand: autoLand,
                                 returnPolicy: returnPolicy,
-                                maxRounds: singleRound ? 1 : null,
+                                maxRounds: returnPolicy.isDirectMode ? 1 : null,
                                 attachments: attachments,
                               ),
                             ),
