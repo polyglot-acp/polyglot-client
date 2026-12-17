@@ -216,9 +216,64 @@ void main() {
     );
 
     test(
-      'HubSessionMapper applies v2 convergence & mainline_reset unlandedBranchIds golden delta faithfully',
+      'all 43 golden envelopes parse cleanly and v2 convergence, summarization, and reset cases match contract',
       () {
         final cases = _loadGoldenCases();
+        expect(cases.length, greaterThanOrEqualTo(43));
+
+        final resetInc = HubEnvelope.fromJson(
+          cases['session_mainline_reset_include_anchor']!,
+        );
+        expect(resetInc.type, HubMessageType.sessionMainlineReset);
+        expect(resetInc.payload['includeAnchor'], isTrue);
+        expect(resetInc.payload['anchorEntryId'], 'entry-u2');
+
+        final resetV2Res = HubEnvelope.fromJson(
+          cases['session_mainline_reset_result_v2']!,
+        );
+        expect(resetV2Res.type, HubMessageType.sessionMainlineResetResult);
+        expect(
+          resetV2Res.payload['unlandedBranchIds'],
+          const <String>['br-u1-1'],
+        );
+        expect(resetV2Res.payload['noOp'], isFalse);
+
+        final resetNoOp = HubEnvelope.fromJson(
+          cases['session_mainline_reset_result_noop']!,
+        );
+        expect(resetNoOp.type, HubMessageType.sessionMainlineResetResult);
+        expect(resetNoOp.payload['noOp'], isTrue);
+        expect(resetNoOp.payload['detachedEntryIds'], isEmpty);
+
+        final landV2 = HubEnvelope.fromJson(cases['session_branch_land_v2']!);
+        expect(landV2.type, HubMessageType.sessionBranchLand);
+        expect(landV2.payload['mergeGroupId'], 'mg-golden-0001');
+        expect(landV2.payload['skipSummarization'], isTrue);
+
+        final landV2Res = HubEnvelope.fromJson(
+          cases['session_branch_land_result_v2']!,
+        );
+        expect(landV2Res.type, HubMessageType.sessionBranchLandResult);
+        expect(landV2Res.payload['mergeGroupId'], 'mg-golden-0001');
+        expect(landV2Res.payload['summarized'], isTrue);
+
+        final batchV2 = HubEnvelope.fromJson(
+          cases['session_branch_land_batch_v2']!,
+        );
+        expect(batchV2.type, HubMessageType.sessionBranchLandBatch);
+        expect(batchV2.payload['mergeGroupId'], 'mg-golden-0002');
+        expect(batchV2.payload['skipSummarization'], isFalse);
+
+        final batchV2Res = HubEnvelope.fromJson(
+          cases['session_branch_land_batch_result_v2']!,
+        );
+        expect(batchV2Res.type, HubMessageType.sessionBranchLandBatchResult);
+        expect(batchV2Res.payload['mergeGroupId'], 'mg-golden-0002');
+        final batchItems = batchV2Res.payload['items']! as List<Object?>;
+        expect(batchItems, hasLength(2));
+        expect((batchItems[0]! as Map)['summarized'], isTrue);
+        expect((batchItems[1]! as Map)['summarized'], isFalse);
+
         final deltaEnv = HubEnvelope.fromJson(
           cases['session_delta_v2_convergence_and_reset']!,
         );
