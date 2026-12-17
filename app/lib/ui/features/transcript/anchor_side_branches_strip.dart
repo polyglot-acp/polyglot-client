@@ -102,6 +102,7 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
   final Map<String, BranchPeekResult> _peekResults =
       <String, BranchPeekResult>{};
   final Set<String> _peekingBranchIds = <String>{};
+  String? _landError;
 
   @override
   void initState() {
@@ -208,9 +209,19 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
     super.dispose();
   }
 
+  bool _hasReplyText(SideBranch branch) => widget.allEntries.any(
+    (e) =>
+        e.branchId == branch.branchId &&
+        !e.detached &&
+        e is AssistantMessageEntry &&
+        e.text.trim().isNotEmpty,
+  );
+
   bool _isLandable(SideBranch branch) =>
-      branch.status == SideBranchStatus.active ||
-      (branch.status == SideBranchStatus.landed && branch.hasUnlandedUpdates);
+      (branch.status == SideBranchStatus.active ||
+          (branch.status == SideBranchStatus.landed &&
+              branch.hasUnlandedUpdates)) &&
+      _hasReplyText(branch);
 
   bool _isReadOnlyArchived(SideBranch branch) =>
       branch.status == SideBranchStatus.landed &&
@@ -275,9 +286,16 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
   }) async {
     final cb = widget.onAdopt;
     if (cb == null || _landingBranchIds.contains(branchId)) return;
-    setState(() => _landingBranchIds.add(branchId));
+    setState(() {
+      _landError = null;
+      _landingBranchIds.add(branchId);
+    });
     try {
       await cb(branchId, switchAdopted: switchAdopted);
+    } catch (err) {
+      if (mounted) {
+        setState(() => _landError = '$err');
+      }
     } finally {
       if (mounted) {
         setState(() => _landingBranchIds.remove(branchId));
@@ -288,6 +306,7 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
   Future<void> _landMultiple(List<String> branchIds) async {
     if (branchIds.isEmpty || _batchLanding) return;
     setState(() {
+      _landError = null;
       _batchLanding = true;
       _landingBranchIds.addAll(branchIds);
       _selectedForLand.removeAll(branchIds);
@@ -299,6 +318,10 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
         for (final id in branchIds) {
           await widget.onAdopt!(id, switchAdopted: false);
         }
+      }
+    } catch (err) {
+      if (mounted) {
+        setState(() => _landError = '$err');
       }
     } finally {
       if (mounted) {
@@ -408,9 +431,6 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
     final hasLandedSibling = widget.branches.any(
       (b) => b.status == SideBranchStatus.landed,
     );
-    final activeBranches = widget.branches
-        .where((b) => b.status == SideBranchStatus.active)
-        .toList(growable: false);
     final landableBranches = widget.branches
         .where(_isLandable)
         .toList(growable: false);
@@ -435,7 +455,7 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
             : const <SideBranch>[];
 
         final selectedOrderedIds = widget.branches
-            .where((b) => _selectedForLand.contains(b.branchId))
+            .where((b) => _selectedForLand.contains(b.branchId) && _isLandable(b))
             .map((b) => b.branchId)
             .toList(growable: false);
 
@@ -549,7 +569,7 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
                                   ),
                           ),
                           if (canCompare) const SizedBox(width: 6),
-                        ] else if (activeBranches.length >= 2 &&
+                        ] else if (landableBranches.length >= 2 &&
                             (widget.onLandSelected != null ||
                                 widget.onAdopt != null)) ...[
                           SettingsButton(
@@ -559,7 +579,7 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
                             label: _batchLanding
                                 ? l10n.branchLandSummarizing
                                 : l10n.branchStripLandAll(
-                                    activeBranches.length,
+                                    landableBranches.length,
                                   ),
                             icon: Icons.call_merge_rounded,
                             variant: SettingsButtonVariant.secondary,
@@ -569,7 +589,7 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
                                 ? null
                                 : () => unawaited(
                                     _landMultiple(
-                                      activeBranches
+                                      landableBranches
                                           .map((b) => b.branchId)
                                           .toList(growable: false),
                                     ),
@@ -609,6 +629,53 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
                   ],
                 ),
               ),
+              if (_landError != null) ...[
+                const SizedBox(height: 6),
+                Container(
+                  key: ValueKey<String>(
+                    'anchor-branches-error-${widget.anchorEntryId}',
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colors.statusDanger.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: colors.statusDanger.withValues(alpha: 0.32),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.error_outline_rounded,
+                        size: 13.5,
+                        color: colors.statusDanger,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          _landError!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: PolyglotTypography.uiLabel(
+                            colors.statusDanger,
+                            size: 11.5,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      PolyglotIconButton(
+                        icon: PolyglotIcons.close,
+                        size: 12.5,
+                        padding: const EdgeInsets.all(2),
+                        onPressed: () => setState(() => _landError = null),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               AnimatedSize(
                 duration: PolyglotMotion.normal(context),
                 curve: PolyglotMotion.easeOut,
@@ -780,7 +847,8 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
                                   variant: SettingsButtonVariant.primary,
                                   compact: true,
                                   loading: isLanding,
-                                  onTap: isLanding
+                                  onTap:
+                                      (isLanding || !_hasReplyText(branch))
                                       ? null
                                       : () => unawaited(
                                           _adoptSingle(

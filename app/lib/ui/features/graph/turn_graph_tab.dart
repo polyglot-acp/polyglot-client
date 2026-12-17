@@ -834,11 +834,20 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
               return b != null && b.status != SideBranchStatus.detached;
             })
             .toList(growable: false);
+        final branchIdsWithReply = <String>{
+          for (final e in snap.entries)
+            if (e.branchId != null &&
+                !e.detached &&
+                e is AssistantMessageEntry &&
+                e.text.trim().isNotEmpty)
+              e.branchId!,
+        };
         final selectedLandableIds = validSelectedIds
             .where((id) {
               final b = branchById[id]!;
-              return b.status == SideBranchStatus.active ||
-                  b.hasUnlandedUpdates;
+              return (b.status == SideBranchStatus.active ||
+                      b.hasUnlandedUpdates) &&
+                  branchIdsWithReply.contains(id);
             })
             .toList(growable: false);
         final selectedPrunableIds = validSelectedIds
