@@ -8333,6 +8333,192 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Landed · {agent}'**
   String turnGraphNodeLandedPrefix(String agent);
+
+  /// No description provided for @branchModeDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct (1-round)'**
+  String get branchModeDirect;
+
+  /// No description provided for @branchModeDirectDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Single-turn direct return onto mainline as one merged block'**
+  String get branchModeDirectDesc;
+
+  /// No description provided for @branchModeSideBranches.
+  ///
+  /// In en, this message translates to:
+  /// **'Side branches'**
+  String get branchModeSideBranches;
+
+  /// No description provided for @branchModeSideBranchesDesc.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep isolated side branches open for follow-ups, comparison, or autonomous agent return'**
+  String get branchModeSideBranchesDesc;
+
+  /// No description provided for @broadcastAddSlot.
+  ///
+  /// In en, this message translates to:
+  /// **'Add model slot'**
+  String get broadcastAddSlot;
+
+  /// No description provided for @broadcastSlotCountHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Select 1–10 model slots'**
+  String get broadcastSlotCountHint;
+
+  /// No description provided for @broadcastHighConcurrencyWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'Running {count} models concurrently may increase local CPU and API quota usage.'**
+  String broadcastHighConcurrencyWarning(int count);
+
+  /// No description provided for @broadcastSlotDefaultModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Default model'**
+  String get broadcastSlotDefaultModel;
+
+  /// No description provided for @broadcastSlotDefaultEffort.
+  ///
+  /// In en, this message translates to:
+  /// **'Default effort'**
+  String get broadcastSlotDefaultEffort;
+
+  /// No description provided for @broadcastSlotRemoveTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove model slot'**
+  String get broadcastSlotRemoveTooltip;
+
+  /// No description provided for @broadcastNoAvailableProviders.
+  ///
+  /// In en, this message translates to:
+  /// **'No installed providers available'**
+  String get broadcastNoAvailableProviders;
+
+  /// No description provided for @composerForkFromTurn.
+  ///
+  /// In en, this message translates to:
+  /// **'Forking from Turn {turn}'**
+  String composerForkFromTurn(int turn);
+
+  /// No description provided for @composerForkCreateIdle.
+  ///
+  /// In en, this message translates to:
+  /// **'Create idle branch'**
+  String get composerForkCreateIdle;
+
+  /// No description provided for @composerForkExitTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel fork'**
+  String get composerForkExitTooltip;
+
+  /// No description provided for @composerForkSubmitCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{Fork 1 branch} other{Fork {count} branches}}'**
+  String composerForkSubmitCount(int count);
+
+  /// No description provided for @branchBypassConsentTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Parallel Branch Permissions'**
+  String get branchBypassConsentTitle;
+
+  /// No description provided for @branchBypassConsentBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Parallel side branches run non-interactively without blocking permission prompts:\n• Read-only branches automatically block file writes and mutating shell commands at the host boundary.\n• Write-enabled branches run strictly inside isolated Git worktrees so your main workspace stays untouched.'**
+  String get branchBypassConsentBody;
+
+  /// No description provided for @branchBypassConsentDontShowAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'Don\'t show again'**
+  String get branchBypassConsentDontShowAgain;
+
+  /// No description provided for @branchBypassConsentConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue'**
+  String get branchBypassConsentConfirm;
+
+  /// No description provided for @branchBypassConsentCancel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel'**
+  String get branchBypassConsentCancel;
+
+  /// No description provided for @branchMergedGroupTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Merged · {names}'**
+  String branchMergedGroupTitle(String names);
+
+  /// No description provided for @branchMergedViewSideBySide.
+  ///
+  /// In en, this message translates to:
+  /// **'Side by side'**
+  String get branchMergedViewSideBySide;
+
+  /// No description provided for @branchMergedViewStacked.
+  ///
+  /// In en, this message translates to:
+  /// **'Stacked'**
+  String get branchMergedViewStacked;
+
+  /// No description provided for @branchMergedInspectSource.
+  ///
+  /// In en, this message translates to:
+  /// **'View original branch'**
+  String get branchMergedInspectSource;
+
+  /// No description provided for @branchArchivedReadOnlyBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Merged to mainline · Read-only'**
+  String get branchArchivedReadOnlyBadge;
+
+  /// No description provided for @branchActionReopen.
+  ///
+  /// In en, this message translates to:
+  /// **'Reopen branch'**
+  String get branchActionReopen;
+
+  /// No description provided for @branchLandSummarizing.
+  ///
+  /// In en, this message translates to:
+  /// **'Summarizing…'**
+  String get branchLandSummarizing;
+
+  /// No description provided for @turnGraphSkippedTurnsPill.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 turn hidden} other{{count} turns hidden}}'**
+  String turnGraphSkippedTurnsPill(int count);
+
+  /// No description provided for @branchToolPeekTargetLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Peeked peer · {target}'**
+  String branchToolPeekTargetLabel(String target);
+
+  /// No description provided for @branchToolPeekSessionLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Target session'**
+  String get branchToolPeekSessionLabel;
+
+  /// No description provided for @turnGraphResetUserConfirmBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This prompt and all subsequent mainline turns and derived branches will be detached (soft tombstone), and the prompt text will be restored into the composer for editing. You can restore everything with Undo reset.'**
+  String get turnGraphResetUserConfirmBody;
 }
 
 class _AppLocalizationsDelegate

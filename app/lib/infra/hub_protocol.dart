@@ -980,6 +980,11 @@ final class HubRemoteTranscriptEntry {
     this.sharedWithAgent = true,
     this.contextDelivered = false,
     this.durationMs,
+    this.branchId,
+    this.detached = false,
+    this.summaryOfBranchId,
+    this.mergeGroupId,
+    this.landedBy,
   });
 
   factory HubRemoteTranscriptEntry.fromJson(Map<String, Object?> json) =>
@@ -1014,6 +1019,11 @@ final class HubRemoteTranscriptEntry {
         durationMs: json['durationMs'] is num
             ? (json['durationMs']! as num).toInt()
             : null,
+        branchId: _asNullableString(json['branchId']),
+        detached: _asBool(json['detached']),
+        summaryOfBranchId: _asNullableString(json['summaryOfBranchId']),
+        mergeGroupId: _asNullableString(json['mergeGroupId']),
+        landedBy: _asNullableString(json['landedBy']),
       );
 
   final String id;
@@ -1040,6 +1050,11 @@ final class HubRemoteTranscriptEntry {
   final bool sharedWithAgent;
   final bool contextDelivered;
   final int? durationMs;
+  final String? branchId;
+  final bool detached;
+  final String? summaryOfBranchId;
+  final String? mergeGroupId;
+  final String? landedBy;
 
   HubRemoteTranscriptEntry copyWith({
     String? text,
@@ -1047,6 +1062,8 @@ final class HubRemoteTranscriptEntry {
     String? title,
     String? status,
     String? output,
+    bool? detached,
+    String? mergeGroupId,
   }) => HubRemoteTranscriptEntry(
     id: id,
     type: type,
@@ -1072,6 +1089,11 @@ final class HubRemoteTranscriptEntry {
     sharedWithAgent: sharedWithAgent,
     contextDelivered: contextDelivered,
     durationMs: durationMs,
+    branchId: branchId,
+    detached: detached ?? this.detached,
+    summaryOfBranchId: summaryOfBranchId,
+    mergeGroupId: mergeGroupId ?? this.mergeGroupId,
+    landedBy: landedBy,
   );
 }
 

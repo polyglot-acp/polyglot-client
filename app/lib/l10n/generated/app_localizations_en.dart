@@ -4903,4 +4903,126 @@ class AppLocalizationsEn extends AppLocalizations {
   String turnGraphNodeLandedPrefix(String agent) {
     return 'Landed · $agent';
   }
+
+  @override
+  String get branchModeDirect => 'Direct (1-round)';
+
+  @override
+  String get branchModeDirectDesc =>
+      'Single-turn direct return onto mainline as one merged block';
+
+  @override
+  String get branchModeSideBranches => 'Side branches';
+
+  @override
+  String get branchModeSideBranchesDesc =>
+      'Keep isolated side branches open for follow-ups, comparison, or autonomous agent return';
+
+  @override
+  String get broadcastAddSlot => 'Add model slot';
+
+  @override
+  String get broadcastSlotCountHint => 'Select 1–10 model slots';
+
+  @override
+  String broadcastHighConcurrencyWarning(int count) {
+    return 'Running $count models concurrently may increase local CPU and API quota usage.';
+  }
+
+  @override
+  String get broadcastSlotDefaultModel => 'Default model';
+
+  @override
+  String get broadcastSlotDefaultEffort => 'Default effort';
+
+  @override
+  String get broadcastSlotRemoveTooltip => 'Remove model slot';
+
+  @override
+  String get broadcastNoAvailableProviders =>
+      'No installed providers available';
+
+  @override
+  String composerForkFromTurn(int turn) {
+    return 'Forking from Turn $turn';
+  }
+
+  @override
+  String get composerForkCreateIdle => 'Create idle branch';
+
+  @override
+  String get composerForkExitTooltip => 'Cancel fork';
+
+  @override
+  String composerForkSubmitCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Fork $count branches',
+      one: 'Fork 1 branch',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get branchBypassConsentTitle => 'Parallel Branch Permissions';
+
+  @override
+  String get branchBypassConsentBody =>
+      'Parallel side branches run non-interactively without blocking permission prompts:\n• Read-only branches automatically block file writes and mutating shell commands at the host boundary.\n• Write-enabled branches run strictly inside isolated Git worktrees so your main workspace stays untouched.';
+
+  @override
+  String get branchBypassConsentDontShowAgain => 'Don\'t show again';
+
+  @override
+  String get branchBypassConsentConfirm => 'Continue';
+
+  @override
+  String get branchBypassConsentCancel => 'Cancel';
+
+  @override
+  String branchMergedGroupTitle(String names) {
+    return 'Merged · $names';
+  }
+
+  @override
+  String get branchMergedViewSideBySide => 'Side by side';
+
+  @override
+  String get branchMergedViewStacked => 'Stacked';
+
+  @override
+  String get branchMergedInspectSource => 'View original branch';
+
+  @override
+  String get branchArchivedReadOnlyBadge => 'Merged to mainline · Read-only';
+
+  @override
+  String get branchActionReopen => 'Reopen branch';
+
+  @override
+  String get branchLandSummarizing => 'Summarizing…';
+
+  @override
+  String turnGraphSkippedTurnsPill(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count turns hidden',
+      one: '1 turn hidden',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String branchToolPeekTargetLabel(String target) {
+    return 'Peeked peer · $target';
+  }
+
+  @override
+  String get branchToolPeekSessionLabel => 'Target session';
+
+  @override
+  String get turnGraphResetUserConfirmBody =>
+      'This prompt and all subsequent mainline turns and derived branches will be detached (soft tombstone), and the prompt text will be restored into the composer for editing. You can restore everything with Undo reset.';
 }

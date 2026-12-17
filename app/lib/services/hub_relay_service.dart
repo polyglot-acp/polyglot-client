@@ -1522,6 +1522,7 @@ final class HubRelayService extends ChangeNotifier {
     required String nodeId,
     required String sessionId,
     required String anchorEntryId,
+    bool includeAnchor = false,
     String? reason,
   }) async {
     final env = HubEnvelope(
@@ -1531,6 +1532,7 @@ final class HubRelayService extends ChangeNotifier {
         'nodeId': nodeId,
         'sessionId': sessionId,
         'anchorEntryId': anchorEntryId,
+        if (includeAnchor) 'includeAnchor': true,
         if (reason != null && reason.isNotEmpty) 'reason': reason,
       },
     );
@@ -1553,6 +1555,12 @@ final class HubRelayService extends ChangeNotifier {
               (res['detachedBranchIds']! as List).whereType<String>(),
             )
           : const <String>[],
+      unlandedBranchIds: res['unlandedBranchIds'] is List
+          ? List<String>.unmodifiable(
+              (res['unlandedBranchIds']! as List).whereType<String>(),
+            )
+          : const <String>[],
+      noOp: res['noOp'] == true,
     );
   }
 
@@ -1601,7 +1609,7 @@ final class HubRelayService extends ChangeNotifier {
     );
   }
 
-  /// Fans out a prompt across 1–4 target models on a remote node via
+  /// Fans out a prompt across 1–10 target models on a remote node via
   /// `session.branch.broadcast`.
   Future<List<SideBranch>> broadcastRemoteBranches({
     required String nodeId,
@@ -1715,6 +1723,8 @@ final class HubRelayService extends ChangeNotifier {
     bool switchAdopted = false,
     String? replaceSummaryEntryId,
     BranchLandedBy? landedBy,
+    String? mergeGroupId,
+    bool skipSummarization = false,
   }) async {
     final env = HubEnvelope(
       type: HubMessageType.sessionBranchLand,
@@ -1730,13 +1740,17 @@ final class HubRelayService extends ChangeNotifier {
         if (replaceSummaryEntryId != null && replaceSummaryEntryId.isNotEmpty)
           'replaceSummaryEntryId': replaceSummaryEntryId,
         if (landedBy != null) 'landedBy': landedBy.wireValue,
+        if (mergeGroupId != null && mergeGroupId.isNotEmpty)
+          'mergeGroupId': mergeGroupId,
+        if (skipSummarization) 'skipSummarization': true,
       },
     );
     final res = await _sendCorrelatedRpc(
       env,
-      timeout: const Duration(seconds: 25),
+      timeout: const Duration(seconds: 45),
       timeoutMessage: 'Timed out landing remote branch.',
     );
+    final rawMg = (res['mergeGroupId'] as String?)?.trim();
     return BranchLandOutcome(
       branchId: (res['branchId'] as String?) ?? branchId,
       summaryEntryId: (res['summaryEntryId'] as String?) ?? '',
@@ -1745,6 +1759,8 @@ final class HubRelayService extends ChangeNotifier {
       disposalDeferred: res['disposalDeferred'] == true,
       replacedExisting: res['replacedExisting'] == true,
       mainlineEpoch: (res['mainlineEpoch'] as num?)?.toInt(),
+      mergeGroupId: rawMg != null && rawMg.isNotEmpty ? rawMg : null,
+      summarized: res['summarized'] == true,
     );
   }
 
@@ -1759,6 +1775,8 @@ final class HubRelayService extends ChangeNotifier {
     int? directInsertMaxChars,
     bool disposeUpstream = true,
     BranchLandedBy? landedBy,
+    String? mergeGroupId,
+    bool skipSummarization = false,
   }) async {
     final env = HubEnvelope(
       type: HubMessageType.sessionBranchLandBatch,
@@ -1773,33 +1791,47 @@ final class HubRelayService extends ChangeNotifier {
         'directInsertMaxChars': ?directInsertMaxChars,
         'disposeUpstream': disposeUpstream,
         if (landedBy != null) 'landedBy': landedBy.wireValue,
+        if (mergeGroupId != null && mergeGroupId.isNotEmpty)
+          'mergeGroupId': mergeGroupId,
+        if (skipSummarization) 'skipSummarization': true,
       },
     );
     final res = await _sendCorrelatedRpc(
       env,
-      timeout: const Duration(seconds: 30),
+      timeout: const Duration(seconds: 60),
       timeoutMessage: 'Timed out batch-landing remote branches.',
     );
+    final rawBatchMg = (res['mergeGroupId'] as String?)?.trim();
+    final batchMg =
+        rawBatchMg != null && rawBatchMg.isNotEmpty ? rawBatchMg : null;
     final rawItems = res['items'];
     final items = rawItems is List
         ? rawItems
               .whereType<Map<Object?, Object?>>()
               .map(
-                (m) => BranchLandOutcome(
-                  branchId: (m['branchId'] as String?) ?? '',
-                  summaryEntryId: (m['summaryEntryId'] as String?) ?? '',
-                  directInserted: m['directInserted'] == true,
-                  disposedUpstream: m['disposedUpstream'] == true,
-                  disposalDeferred: m['disposalDeferred'] == true,
-                  replacedExisting: m['replacedExisting'] == true,
-                  mainlineEpoch: (res['mainlineEpoch'] as num?)?.toInt(),
-                ),
+                (m) {
+                  final itemMg = (m['mergeGroupId'] as String?)?.trim();
+                  return BranchLandOutcome(
+                    branchId: (m['branchId'] as String?) ?? '',
+                    summaryEntryId: (m['summaryEntryId'] as String?) ?? '',
+                    directInserted: m['directInserted'] == true,
+                    disposedUpstream: m['disposedUpstream'] == true,
+                    disposalDeferred: m['disposalDeferred'] == true,
+                    replacedExisting: m['replacedExisting'] == true,
+                    mainlineEpoch: (res['mainlineEpoch'] as num?)?.toInt(),
+                    mergeGroupId: itemMg != null && itemMg.isNotEmpty
+                        ? itemMg
+                        : batchMg,
+                    summarized: m['summarized'] == true,
+                  );
+                },
               )
               .toList(growable: false)
         : const <BranchLandOutcome>[];
     return BranchLandBatchOutcome(
       mainlineEpoch: (res['mainlineEpoch'] as num?)?.toInt() ?? 0,
       items: List<BranchLandOutcome>.unmodifiable(items),
+      mergeGroupId: batchMg,
     );
   }
 

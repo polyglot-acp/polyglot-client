@@ -4,10 +4,12 @@ import 'package:path/path.dart' as p;
 import '../infra/cu_backend_presets.dart';
 import '../infra/json_store.dart';
 import '../infra/process_runner.dart';
-import '../session/transcript_models.dart' show BranchReturnPolicy;
+import '../session/transcript_models.dart'
+    show BranchReturnPolicy, BranchTargetSpec, kMaxBroadcastTargets;
 import 'command_registry.dart';
 
-export '../session/transcript_models.dart' show BranchReturnPolicy;
+export '../session/transcript_models.dart'
+    show BranchReturnPolicy, BranchTargetSpec, kMaxBroadcastTargets;
 
 /// User interface display language preference persisted in settings.
 enum LocalePreference {
@@ -586,6 +588,104 @@ final class ProjectRecord {
   };
 }
 
+/// Persisted provider + concrete model + reasoning effort target slot used by
+/// Composer Broadcast and inline Composer Fork (ADR 0007 v2 #5a, #9).
+@immutable
+final class BroadcastTargetSlot {
+  const BroadcastTargetSlot({
+    required this.agentId,
+    this.modelId,
+    this.modelName,
+    this.thoughtLevel,
+  });
+
+  factory BroadcastTargetSlot.fromJson(Map<String, Object?> json) {
+    final rawAgent =
+        (json['agentId'] ?? json['agentProfileId']) as String?;
+    final agentId = rawAgent?.trim() ?? '';
+    final modelId = (json['modelId'] as String?)?.trim();
+    final modelName = (json['modelName'] as String?)?.trim();
+    final thoughtLevel = (json['thoughtLevel'] as String?)?.trim();
+    return BroadcastTargetSlot(
+      agentId: agentId,
+      modelId: modelId != null && modelId.isNotEmpty ? modelId : null,
+      modelName: modelName != null && modelName.isNotEmpty ? modelName : null,
+      thoughtLevel: thoughtLevel != null && thoughtLevel.isNotEmpty
+          ? thoughtLevel
+          : null,
+    );
+  }
+
+  final String agentId;
+  final String? modelId;
+  final String? modelName;
+  final String? thoughtLevel;
+
+  /// Converts this persisted slot into a wire [BranchTargetSpec], forwarding
+  /// `model` and `thought_level` in `configOverrides`.
+  BranchTargetSpec toBranchTargetSpec({
+    String? title,
+    String? worktreePath,
+    bool bypassPermissions = false,
+  }) {
+    final overrides = <String, String>{
+      if (modelId != null && modelId!.trim().isNotEmpty)
+        'model': modelId!.trim(),
+      if (thoughtLevel != null && thoughtLevel!.trim().isNotEmpty)
+        'thought_level': thoughtLevel!.trim(),
+    };
+    final effectiveTitle = (title != null && title.trim().isNotEmpty)
+        ? title.trim()
+        : (modelName != null && modelName!.trim().isNotEmpty
+              ? modelName!.trim()
+              : null);
+    return BranchTargetSpec(
+      agentProfileId: agentId.trim(),
+      title: effectiveTitle,
+      worktreePath: worktreePath,
+      bypassPermissions: bypassPermissions,
+      configOverrides: overrides.isNotEmpty ? overrides : null,
+    );
+  }
+
+  BroadcastTargetSlot copyWith({
+    String? agentId,
+    String? modelId,
+    bool clearModelId = false,
+    String? modelName,
+    bool clearModelName = false,
+    String? thoughtLevel,
+    bool clearThoughtLevel = false,
+  }) => BroadcastTargetSlot(
+    agentId: agentId ?? this.agentId,
+    modelId: clearModelId ? null : (modelId ?? this.modelId),
+    modelName: clearModelName ? null : (modelName ?? this.modelName),
+    thoughtLevel: clearThoughtLevel
+        ? null
+        : (thoughtLevel ?? this.thoughtLevel),
+  );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'agentId': agentId,
+    if (modelId != null && modelId!.isNotEmpty) 'modelId': modelId,
+    if (modelName != null && modelName!.isNotEmpty) 'modelName': modelName,
+    if (thoughtLevel != null && thoughtLevel!.isNotEmpty)
+      'thoughtLevel': thoughtLevel,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BroadcastTargetSlot &&
+          agentId == other.agentId &&
+          modelId == other.modelId &&
+          modelName == other.modelName &&
+          thoughtLevel == other.thoughtLevel;
+
+  @override
+  int get hashCode => Object.hash(agentId, modelId, modelName, thoughtLevel);
+}
+
 final class AppSettings {
   const AppSettings({
     this.agentExecutablePaths = const {},
@@ -601,6 +701,8 @@ final class AppSettings {
     this.broadcastSingleRoundDefault = true,
     this.defaultBranchReturnPolicy = BranchReturnPolicy.direct,
     this.agentAutonomousBranchingEnabled = true,
+    this.savedBroadcastTargets = const [],
+    this.branchBypassConsentDismissed = false,
     this.hubRelayEnabled = false,
     this.hubRelayUrl = '',
     this.hubRelayToken = '',
@@ -764,6 +866,21 @@ final class AppSettings {
     final rawDefaultBranchReturnPolicy = json['defaultBranchReturnPolicy'];
     final rawAgentAutonomousBranchingEnabled =
         json['agentAutonomousBranchingEnabled'];
+    final rawSavedBroadcastTargets = json['savedBroadcastTargets'];
+    final parsedBroadcastTargets = rawSavedBroadcastTargets is List<Object?>
+        ? rawSavedBroadcastTargets
+              .whereType<Map<Object?, Object?>>()
+              .map(
+                (m) => BroadcastTargetSlot.fromJson(
+                  m.map((k, v) => MapEntry(k.toString(), v)),
+                ),
+              )
+              .where((slot) => slot.agentId.isNotEmpty)
+              .take(kMaxBroadcastTargets)
+              .toList(growable: false)
+        : const <BroadcastTargetSlot>[];
+    final rawBranchBypassConsentDismissed =
+        json['branchBypassConsentDismissed'];
     final rawHubRelayEnabled = json['hubRelayEnabled'];
     final rawHubRelayUrl = json['hubRelayUrl'];
     final rawHubRelayToken = json['hubRelayToken'];
@@ -874,6 +991,13 @@ final class AppSettings {
           rawAgentAutonomousBranchingEnabled is bool
           ? rawAgentAutonomousBranchingEnabled
           : true,
+      savedBroadcastTargets: List<BroadcastTargetSlot>.unmodifiable(
+        parsedBroadcastTargets,
+      ),
+      branchBypassConsentDismissed:
+          rawBranchBypassConsentDismissed is bool
+          ? rawBranchBypassConsentDismissed
+          : false,
       hubRelayEnabled: rawHubRelayEnabled is bool ? rawHubRelayEnabled : false,
       hubRelayUrl: rawHubRelayUrl is String ? rawHubRelayUrl.trim() : '',
       hubRelayToken: rawHubRelayToken is String ? rawHubRelayToken.trim() : '',
@@ -1260,6 +1384,20 @@ final class AppSettings {
   /// Master toggle allowing agents to autonomously fan out side branches and
   /// return conclusions via `polyglot_branch_*` MCP tools (ADR 0007).
   final bool agentAutonomousBranchingEnabled;
+
+  /// Remembered `(agentId, modelId, modelName, thoughtLevel)` target slots
+  /// restored across sessions when opening Composer Broadcast or Fork
+  /// (ADR 0007 v2 #5a, #9).
+  final List<BroadcastTargetSlot> savedBroadcastTargets;
+
+  /// Whether the desktop user has dismissed the one-time parallel side-branch
+  /// Bypass Permission explanation dialog (`#6`).
+  final bool branchBypassConsentDismissed;
+
+  /// 2-mode normalized UI return policy (`direct` | `manual`), treating legacy
+  /// `agentDecided` cleanly as `manual` while preserving wire compatibility.
+  BranchReturnPolicy get effectiveUiBranchReturnPolicy =>
+      defaultBranchReturnPolicy.normalizedUiMode;
 
   /// Whether outbound connection to a `polyglot-server` Relay Hub is enabled (M6.1).
   final bool hubRelayEnabled;
@@ -1671,6 +1809,8 @@ final class AppSettings {
     bool? broadcastSingleRoundDefault,
     BranchReturnPolicy? defaultBranchReturnPolicy,
     bool? agentAutonomousBranchingEnabled,
+    List<BroadcastTargetSlot>? savedBroadcastTargets,
+    bool? branchBypassConsentDismissed,
     bool? hubRelayEnabled,
     String? hubRelayUrl,
     String? hubRelayToken,
@@ -1804,6 +1944,9 @@ final class AppSettings {
         defaultBranchReturnPolicy ?? this.defaultBranchReturnPolicy,
     agentAutonomousBranchingEnabled:
         agentAutonomousBranchingEnabled ?? this.agentAutonomousBranchingEnabled,
+    savedBroadcastTargets: savedBroadcastTargets ?? this.savedBroadcastTargets,
+    branchBypassConsentDismissed:
+        branchBypassConsentDismissed ?? this.branchBypassConsentDismissed,
     hubRelayEnabled: hubRelayEnabled ?? this.hubRelayEnabled,
     hubRelayUrl: hubRelayUrl ?? this.hubRelayUrl,
     hubRelayToken: hubRelayToken ?? this.hubRelayToken,
@@ -1978,6 +2121,10 @@ final class AppSettings {
     'broadcastSingleRoundDefault': broadcastSingleRoundDefault,
     'defaultBranchReturnPolicy': defaultBranchReturnPolicy.wireValue,
     'agentAutonomousBranchingEnabled': agentAutonomousBranchingEnabled,
+    'savedBroadcastTargets': savedBroadcastTargets
+        .map((slot) => slot.toJson())
+        .toList(growable: false),
+    'branchBypassConsentDismissed': branchBypassConsentDismissed,
     'hubRelayEnabled': hubRelayEnabled,
     if (hubRelayUrl.isNotEmpty) 'hubRelayUrl': hubRelayUrl,
     if (hubRelayToken.isNotEmpty) 'hubRelayToken': hubRelayToken,
@@ -2702,6 +2849,41 @@ final class SettingsService extends ChangeNotifier {
 
   Future<void> setAgentAutonomousBranchingEnabled(bool enabled) => update(
     (current) => current.copyWith(agentAutonomousBranchingEnabled: enabled),
+  );
+
+  /// Persists the user's selected broadcast/fork Model + Effort target slots
+  /// (capped at [kMaxBroadcastTargets]).
+  Future<void> setSavedBroadcastTargets(List<BroadcastTargetSlot> targets) =>
+      update((current) {
+        final cleaned = targets
+            .map(
+              (slot) => BroadcastTargetSlot(
+                agentId: slot.agentId.trim(),
+                modelId: slot.modelId?.trim().isNotEmpty == true
+                    ? slot.modelId!.trim()
+                    : null,
+                modelName: slot.modelName?.trim().isNotEmpty == true
+                    ? slot.modelName!.trim()
+                    : null,
+                thoughtLevel: slot.thoughtLevel?.trim().isNotEmpty == true
+                    ? slot.thoughtLevel!.trim()
+                    : null,
+              ),
+            )
+            .where((slot) => slot.agentId.isNotEmpty)
+            .take(kMaxBroadcastTargets)
+            .toList(growable: false);
+        return current.copyWith(
+          savedBroadcastTargets: List<BroadcastTargetSlot>.unmodifiable(
+            cleaned,
+          ),
+        );
+      });
+
+  /// Persists whether the desktop user dismissed the first-time parallel
+  /// branch Bypass Permission confirmation dialog (`#6`).
+  Future<void> setBranchBypassConsentDismissed(bool dismissed) => update(
+    (current) => current.copyWith(branchBypassConsentDismissed: dismissed),
   );
 
   Future<void> setProjectFolders(List<ProjectFolder> folders) => update(

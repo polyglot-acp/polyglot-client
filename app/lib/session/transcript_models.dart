@@ -12,6 +12,9 @@ import 'user_question.dart';
 /// High-level lifecycle status of a chat session.
 enum SessionStatus { idle, connecting, running, needsPermission, error }
 
+/// Maximum number of parallel broadcast targets permitted per turn (ADR 0007 v2 #3).
+const int kMaxBroadcastTargets = 10;
+
 final RegExp _leadingDriveSlashRe = RegExp(r'^/[A-Za-z]:[/\\]');
 final RegExp _trailingSlashRe = RegExp(r'/$');
 final RegExp _lineBreakRe = RegExp(r'\r?\n');
@@ -539,6 +542,7 @@ final class AssistantMessageEntry extends TranscriptEntry {
     this.turnDurationMs,
     this.summaryOfBranchId,
     this.landedBy,
+    this.mergeGroupId,
     super.branchId,
     super.detached = false,
     super.detachedAtEpoch,
@@ -560,6 +564,10 @@ final class AssistantMessageEntry extends TranscriptEntry {
   /// Actor that landed this mainline entry (`user`, `agent`, or `auto`).
   final BranchLandedBy? landedBy;
 
+  /// Shared convergence group identifier linking 2+ sibling branch replies
+  /// landed together onto canonical `main` (ADR 0007 v2 #1).
+  final String? mergeGroupId;
+
   AssistantMessageEntry copyWith({
     String? text,
     bool? isStreaming,
@@ -567,6 +575,8 @@ final class AssistantMessageEntry extends TranscriptEntry {
     int? turnDurationMs,
     String? summaryOfBranchId,
     BranchLandedBy? landedBy,
+    String? mergeGroupId,
+    bool clearMergeGroupId = false,
   }) => AssistantMessageEntry(
     id: id,
     timestamp: timestamp,
@@ -580,6 +590,9 @@ final class AssistantMessageEntry extends TranscriptEntry {
     turnDurationMs: turnDurationMs ?? this.turnDurationMs,
     summaryOfBranchId: summaryOfBranchId ?? this.summaryOfBranchId,
     landedBy: landedBy ?? this.landedBy,
+    mergeGroupId: clearMergeGroupId
+        ? null
+        : (mergeGroupId ?? this.mergeGroupId),
     branchId: branchId,
     detached: detached,
     detachedAtEpoch: detachedAtEpoch,
@@ -600,6 +613,7 @@ final class AssistantMessageEntry extends TranscriptEntry {
         turnDurationMs: turnDurationMs,
         summaryOfBranchId: summaryOfBranchId,
         landedBy: landedBy,
+        mergeGroupId: mergeGroupId,
         branchId: branchId,
         detached: isDetached,
         detachedAtEpoch: isDetached ? atEpoch : null,
@@ -972,6 +986,21 @@ enum BranchReturnPolicy {
         'agent_decided' || 'agentdecided' => BranchReturnPolicy.agentDecided,
         _ => null,
       };
+
+  /// Normalized 2-mode UI policy (`direct` | `manual`), treating legacy
+  /// `agentDecided` cleanly as `manual` (Side branches) while preserving
+  /// wire enum backward compatibility (ADR 0007 v2 #9).
+  BranchReturnPolicy get normalizedUiMode =>
+      this == BranchReturnPolicy.direct
+          ? BranchReturnPolicy.direct
+          : BranchReturnPolicy.manual;
+
+  /// Whether this policy auto-lands single-turn replies directly onto `main`.
+  bool get isDirectMode => this == BranchReturnPolicy.direct;
+
+  /// Whether this policy keeps isolated side branches open (both `manual` and
+  /// legacy `agentDecided`).
+  bool get isSideBranchMode => !isDirectMode;
 }
 
 /// Actor that landed a side branch onto canonical `main` (ADR 0007).
@@ -1034,10 +1063,12 @@ final class SideBranch {
     this.title,
     this.worktreePath,
     this.summaryEntryId,
+    this.mergeGroupId,
     this.detachedAtEpoch,
     this.pinned = false,
     this.tags = const <String>[],
     this.returnPolicy,
+    this.landedAt,
     this.landedBy,
     this.turnStatus,
     this.suppressedQuestionsCount = 0,
@@ -1046,37 +1077,47 @@ final class SideBranch {
     this.updatedAt,
   });
 
-  factory SideBranch.fromJson(Map<Object?, Object?> json) => SideBranch(
-    branchId: (json['branchId'] as String?) ?? '',
-    anchorEntryId: (json['anchorEntryId'] as String?) ?? '',
-    agentProfileId: (json['agentProfileId'] as String?) ?? '',
-    status: SideBranchStatus.fromWire(json['status'] as String?),
-    mainlineEpoch: (json['mainlineEpoch'] as num?)?.toInt() ?? 0,
-    title: json['title'] as String?,
-    worktreePath: json['worktreePath'] as String?,
-    summaryEntryId: json['summaryEntryId'] as String?,
-    detachedAtEpoch: (json['detachedAtEpoch'] as num?)?.toInt(),
-    pinned: json['pinned'] == true,
-    tags: json['tags'] is List
-        ? List<String>.unmodifiable(
-            (json['tags']! as List).whereType<String>(),
-          )
-        : const <String>[],
-    returnPolicy: BranchReturnPolicy.tryFromWire(
-      json['returnPolicy'] as String?,
-    ),
-    landedBy: BranchLandedBy.tryFromWire(json['landedBy'] as String?),
-    turnStatus: BranchTurnStatus.tryFromWire(json['turnStatus'] as String?),
-    suppressedQuestionsCount:
-        (json['suppressedQuestionsCount'] as num?)?.toInt() ?? 0,
-    hasUnlandedUpdates: json['hasUnlandedUpdates'] == true,
-    createdAt:
-        DateTime.tryParse((json['createdAt'] as String?) ?? '') ??
-        DateTime.now().toUtc(),
-    updatedAt: json['updatedAt'] is String
-        ? DateTime.tryParse(json['updatedAt']! as String)
-        : null,
-  );
+  factory SideBranch.fromJson(Map<Object?, Object?> json) {
+    final rawMergeGroup = (json['mergeGroupId'] as String?)?.trim();
+    return SideBranch(
+      branchId: (json['branchId'] as String?) ?? '',
+      anchorEntryId: (json['anchorEntryId'] as String?) ?? '',
+      agentProfileId: (json['agentProfileId'] as String?) ?? '',
+      status: SideBranchStatus.fromWire(json['status'] as String?),
+      mainlineEpoch: (json['mainlineEpoch'] as num?)?.toInt() ?? 0,
+      title: json['title'] as String?,
+      worktreePath: json['worktreePath'] as String?,
+      summaryEntryId: json['summaryEntryId'] as String?,
+      mergeGroupId:
+          rawMergeGroup != null && rawMergeGroup.isNotEmpty
+          ? rawMergeGroup
+          : null,
+      detachedAtEpoch: (json['detachedAtEpoch'] as num?)?.toInt(),
+      pinned: json['pinned'] == true,
+      tags: json['tags'] is List
+          ? List<String>.unmodifiable(
+              (json['tags']! as List).whereType<String>(),
+            )
+          : const <String>[],
+      returnPolicy: BranchReturnPolicy.tryFromWire(
+        json['returnPolicy'] as String?,
+      ),
+      landedAt: json['landedAt'] is String
+          ? DateTime.tryParse(json['landedAt']! as String)
+          : null,
+      landedBy: BranchLandedBy.tryFromWire(json['landedBy'] as String?),
+      turnStatus: BranchTurnStatus.tryFromWire(json['turnStatus'] as String?),
+      suppressedQuestionsCount:
+          (json['suppressedQuestionsCount'] as num?)?.toInt() ?? 0,
+      hasUnlandedUpdates: json['hasUnlandedUpdates'] == true,
+      createdAt:
+          DateTime.tryParse((json['createdAt'] as String?) ?? '') ??
+          DateTime.now().toUtc(),
+      updatedAt: json['updatedAt'] is String
+          ? DateTime.tryParse(json['updatedAt']! as String)
+          : null,
+    );
+  }
 
   final String branchId;
   final String anchorEntryId;
@@ -1086,10 +1127,12 @@ final class SideBranch {
   final String? title;
   final String? worktreePath;
   final String? summaryEntryId;
+  final String? mergeGroupId;
   final int? detachedAtEpoch;
   final bool pinned;
   final List<String> tags;
   final BranchReturnPolicy? returnPolicy;
+  final DateTime? landedAt;
   final BranchLandedBy? landedBy;
   final BranchTurnStatus? turnStatus;
   final int suppressedQuestionsCount;
@@ -1105,11 +1148,15 @@ final class SideBranch {
     String? worktreePath,
     String? summaryEntryId,
     bool clearSummaryEntryId = false,
+    String? mergeGroupId,
+    bool clearMergeGroupId = false,
     int? detachedAtEpoch,
     bool clearDetachedAtEpoch = false,
     bool? pinned,
     List<String>? tags,
     BranchReturnPolicy? returnPolicy,
+    DateTime? landedAt,
+    bool clearLandedAt = false,
     BranchLandedBy? landedBy,
     bool clearLandedBy = false,
     BranchTurnStatus? turnStatus,
@@ -1127,12 +1174,16 @@ final class SideBranch {
     summaryEntryId: clearSummaryEntryId
         ? null
         : (summaryEntryId ?? this.summaryEntryId),
+    mergeGroupId: clearMergeGroupId
+        ? null
+        : (mergeGroupId ?? this.mergeGroupId),
     detachedAtEpoch: clearDetachedAtEpoch
         ? null
         : (detachedAtEpoch ?? this.detachedAtEpoch),
     pinned: pinned ?? this.pinned,
     tags: tags != null ? List<String>.unmodifiable(tags) : this.tags,
     returnPolicy: returnPolicy ?? this.returnPolicy,
+    landedAt: clearLandedAt ? null : (landedAt ?? this.landedAt),
     landedBy: clearLandedBy ? null : (landedBy ?? this.landedBy),
     turnStatus: turnStatus ?? this.turnStatus,
     suppressedQuestionsCount:
@@ -1151,10 +1202,13 @@ final class SideBranch {
     'title': ?title,
     'worktreePath': ?worktreePath,
     'summaryEntryId': ?summaryEntryId,
+    if (mergeGroupId != null && mergeGroupId!.isNotEmpty)
+      'mergeGroupId': mergeGroupId,
     'detachedAtEpoch': ?detachedAtEpoch,
     if (pinned) 'pinned': true,
     if (tags.isNotEmpty) 'tags': tags,
     if (returnPolicy != null) 'returnPolicy': returnPolicy!.wireValue,
+    if (landedAt != null) 'landedAt': landedAt!.toUtc().toIso8601String(),
     if (landedBy != null) 'landedBy': landedBy!.wireValue,
     if (turnStatus != null) 'turnStatus': turnStatus!.wireValue,
     if (suppressedQuestionsCount > 0)
@@ -1176,10 +1230,12 @@ final class SideBranch {
           title == other.title &&
           worktreePath == other.worktreePath &&
           summaryEntryId == other.summaryEntryId &&
+          mergeGroupId == other.mergeGroupId &&
           detachedAtEpoch == other.detachedAtEpoch &&
           pinned == other.pinned &&
           _stringListEquals(tags, other.tags) &&
           returnPolicy == other.returnPolicy &&
+          landedAt == other.landedAt &&
           landedBy == other.landedBy &&
           turnStatus == other.turnStatus &&
           suppressedQuestionsCount == other.suppressedQuestionsCount &&
@@ -1188,7 +1244,7 @@ final class SideBranch {
           updatedAt == other.updatedAt;
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll(<Object?>[
     branchId,
     anchorEntryId,
     agentProfileId,
@@ -1197,17 +1253,19 @@ final class SideBranch {
     title,
     worktreePath,
     summaryEntryId,
+    mergeGroupId,
     detachedAtEpoch,
     pinned,
     Object.hashAll(tags),
     returnPolicy,
+    landedAt,
     landedBy,
     turnStatus,
     suppressedQuestionsCount,
     hasUnlandedUpdates,
     createdAt,
     updatedAt,
-  );
+  ]);
 }
 
 /// Lifecycle status of an epoch-scoped upstream ACP session handle (ADR 0007).
@@ -1414,6 +1472,8 @@ final class BranchLandOutcome {
     this.disposalDeferred = false,
     this.replacedExisting = false,
     this.mainlineEpoch,
+    this.mergeGroupId,
+    this.summarized = false,
   });
 
   final String branchId;
@@ -1423,6 +1483,8 @@ final class BranchLandOutcome {
   final bool disposalDeferred;
   final bool replacedExisting;
   final int? mainlineEpoch;
+  final String? mergeGroupId;
+  final bool summarized;
 }
 
 /// Result returned by `SessionController.landBranches` (`session.branch.land_batch`).
@@ -1430,10 +1492,12 @@ final class BranchLandBatchOutcome {
   const BranchLandBatchOutcome({
     required this.mainlineEpoch,
     required this.items,
+    this.mergeGroupId,
   });
 
   final int mainlineEpoch;
   final List<BranchLandOutcome> items;
+  final String? mergeGroupId;
 }
 
 /// Pull-on-demand mainline delta, sibling summary index, and optional sibling
@@ -2661,7 +2725,9 @@ final class SessionSnapshot {
     AgentActivityState? activityState,
     List<TranscriptEntry>? entries,
     SessionModels? models,
+    bool clearModels = false,
     SessionModes? modes,
+    bool clearModes = false,
     bool? bypassPermissions,
     List<ConfigOption>? configOptions,
     List<AvailableCommand>? availableCommands,
@@ -2692,6 +2758,7 @@ final class SessionSnapshot {
     String? parentSessionId,
     List<String>? participatingAgentIds,
     String? activeTierLabel,
+    bool clearActiveTierLabel = false,
     Set<String>? deletedFilePaths,
     List<QueuedPromptItem>? queuedPrompts,
     bool? isQueuePaused,
@@ -2719,8 +2786,8 @@ final class SessionSnapshot {
       status: status ?? this.status,
       activityState: activityState ?? this.activityState,
       entries: entries ?? this.entries,
-      models: models ?? this.models,
-      modes: modes ?? this.modes,
+      models: clearModels ? null : (models ?? this.models),
+      modes: clearModes ? null : (modes ?? this.modes),
       bypassPermissions: bypassPermissions ?? this.bypassPermissions,
       configOptions: configOptions ?? this.configOptions,
       availableCommands: availableCommands ?? this.availableCommands,
@@ -2754,7 +2821,9 @@ final class SessionSnapshot {
       parentSessionId: parentSessionId ?? this.parentSessionId,
       participatingAgentIds:
           participatingAgentIds ?? this.participatingAgentIds,
-      activeTierLabel: activeTierLabel ?? this.activeTierLabel,
+      activeTierLabel: clearActiveTierLabel
+          ? null
+          : (activeTierLabel ?? this.activeTierLabel),
       deletedFilePaths: deletedFilePaths ?? this.deletedFilePaths,
       queuedPrompts: queuedPrompts ?? this.queuedPrompts,
       isQueuePaused: isQueuePaused ?? this.isQueuePaused,

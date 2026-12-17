@@ -40,6 +40,8 @@ final class MainlineResetOutcome {
     required this.mainlineEpoch,
     required this.detachedEntryIds,
     required this.detachedBranchIds,
+    this.unlandedBranchIds = const <String>[],
+    this.noOp = false,
   });
 
   final String anchorEntryId;
@@ -47,7 +49,24 @@ final class MainlineResetOutcome {
   final int mainlineEpoch;
   final List<String> detachedEntryIds;
   final List<String> detachedBranchIds;
+
+  /// Surviving branches reverted from `landed` -> `active` because their
+  /// mainline `summaryEntryId` was detached by this reset (`#14`).
+  final List<String> unlandedBranchIds;
+
+  /// `true` when no entries or branches were affected and epoch/undo state
+  /// remained untouched (`#15`).
+  final bool noOp;
 }
+
+typedef _BranchResetBackup = ({
+  SideBranchStatus status,
+  int? detachedAtEpoch,
+  String? summaryEntryId,
+  DateTime? landedAt,
+  BranchLandedBy? landedBy,
+  String? mergeGroupId,
+});
 
 final class _MainlineResetUndoRecord {
   const _MainlineResetUndoRecord({
@@ -63,8 +82,7 @@ final class _MainlineResetUndoRecord {
   final int previousEpoch;
   final int resetEpoch;
   final Set<String> detachedEntryIds;
-  final Map<String, ({SideBranchStatus status, int? detachedAtEpoch})>
-      previousBranchStates;
+  final Map<String, _BranchResetBackup> previousBranchStates;
   final Map<String, ProviderSessionAffinity> previousAffinities;
   final List<BranchHandle> previousHandles;
   final String? previousAcpSessionId;
@@ -158,6 +176,7 @@ final class RemoteSessionDelegate {
   final String? Function()? getLocalDeviceName;
   final Future<MainlineResetOutcome?> Function(
     String anchorEntryId, {
+    bool includeAnchor,
     String? reason,
   })?
   onResetMainline;
@@ -201,6 +220,8 @@ final class RemoteSessionDelegate {
     bool switchAdopted,
     String? replaceSummaryEntryId,
     BranchLandedBy? landedBy,
+    String? mergeGroupId,
+    bool skipSummarization,
   })?
   onLandBranch;
   final Future<BranchLandBatchOutcome?> Function({
@@ -210,6 +231,8 @@ final class RemoteSessionDelegate {
     int? directInsertMaxChars,
     bool disposeUpstream,
     BranchLandedBy? landedBy,
+    String? mergeGroupId,
+    bool skipSummarization,
   })?
   onLandBranches;
   final Future<bool> Function({
@@ -569,10 +592,27 @@ final class SessionController extends ChangeNotifier {
   /// Updates the mirrored remote snapshot in place (never writes local SQLite).
   void applyRemoteState(SessionSnapshot snapshot, {AgentProfile? profile}) {
     if (_disposed || _remoteDelegate == null) return;
+    final prevAgentId = _state.agentProfileId;
+    var nextSnapshot = snapshot;
     if (profile != null) {
       _profile = profile;
+      if (nextSnapshot.agentProfileId != profile.id) {
+        nextSnapshot = nextSnapshot.copyWith(
+          agentProfileId: profile.id,
+          configOptions: const <ConfigOption>[],
+          clearModels: true,
+          clearModes: true,
+          clearActiveTierLabel: true,
+        );
+      }
     }
-    _state = snapshot;
+    if (nextSnapshot.agentProfileId != prevAgentId) {
+      _preferredModelId = nextSnapshot.currentModelId;
+      _preferredThoughtLevel =
+          nextSnapshot.thoughtLevelConfigOption?.currentValue;
+      _preferredModeId = nextSnapshot.currentModeId;
+    }
+    _state = nextSnapshot;
     notifyListeners();
   }
 
@@ -902,7 +942,7 @@ final class SessionController extends ChangeNotifier {
     final agentsList = availableIds.join(', ');
     return '''<polyglot_branch_protocol>
 You can orchestrate isolated side branches on this session using the Polyglot MCP tools:
-- `polyglot_branch_fanout`: spawn 1–4 parallel read-only side branches (available agent IDs: $agentsList). Set `returnPolicy` to `"agent_decided"` to let each branch work independently and call `polyglot_branch_return` when ready, `"manual"` to keep branches open for user comparison, or `"direct"` for single-turn direct return. Nested fan-out depth is capped at `max_fanout_depth = 1`.
+- `polyglot_branch_fanout`: spawn 1–$kMaxBroadcastTargets parallel read-only side branches (available agent IDs: $agentsList). Set `returnPolicy` to `"direct"` for single-turn direct return onto `main`, or `"manual"` to keep side branches open where users can compare/adopt and branch agents can call `polyglot_branch_return` when ready. Nested fan-out depth is capped at `max_fanout_depth = 1`.
 - `polyglot_branch_peek`: inspect mainline updates since fork and sibling branch summary previews without polluting context.
 - `polyglot_branch_return`: land a branch conclusion onto canonical `main` (inside a side branch, `branchId` defaults to your own branch).
 </polyglot_branch_protocol>''';
@@ -1120,6 +1160,17 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
         if (seqRaw is num) {
           _rustSyncTracker.applySnapshot(seqRaw.toInt());
         }
+        final snapHeader = payload['header'];
+        final incomingAgentId = snapHeader is Map
+            ? (snapHeader['agentId'] as String?)?.trim()
+            : null;
+        if (incomingAgentId != null &&
+            incomingAgentId.isNotEmpty &&
+            incomingAgentId != _profile.id) {
+          // Ignore stale in-flight snapshot emitted for a previous provider
+          // before a provider switch completed (#7).
+          return;
+        }
         final res = HubSessionMapper.applySnapshot(
           _state,
           payload,
@@ -1285,9 +1336,11 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
         ),
       );
     }
-    if (res.configOptionsUpdated || res.commandsUpdated) {
+    final effectiveAgentId = res.agentId ?? _state.agentProfileId;
+    if ((res.configOptionsUpdated || res.commandsUpdated) &&
+        effectiveAgentId == _profile.id) {
       onLiveCapabilities?.call(
-        agentId: _profile.id,
+        agentId: effectiveAgentId,
         configOptions: res.configOptionsUpdated ? _state.configOptions : null,
         commands: res.commandsUpdated ? _state.availableCommands : null,
       );
@@ -2441,6 +2494,44 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
       return;
     }
 
+    // Hydrate while `_profile` still points to the previous provider so any
+    // snapshot emitted during `session.hydrate` never poisons `targetProfile`'s
+    // capabilities cache (#7).
+    await ensureRustEngineHydrated();
+    if (_disposed) return;
+    await _acpdEngine!.ensureProviderProfile(
+      targetProfile,
+      executableOverride: executableOverride,
+    );
+    final runtime = await _collectRustRuntimeOverrides();
+    if (_disposed) return;
+
+    final validCaps =
+        (cachedCapabilities != null &&
+            cachedCapabilities.agentId == targetProfile.id)
+        ? cachedCapabilities
+        : null;
+    final rawBaseOptions = validCaps != null
+        ? validCaps.configOptionsForModel(targetModelId)
+        : const <ConfigOption>[];
+    final baseOptions = rawBaseOptions.isNotEmpty
+        ? AgentAdapterFactory.forProfile(
+            targetProfile,
+          ).normalizeConfigOptions(rawBaseOptions)
+        : const <ConfigOption>[];
+    final resolvedModelLabel = baseOptions.isNotEmpty
+        ? AgentAdapter.findOptionForSlot(
+            baseOptions,
+            AgentConfigSlot.model,
+          )?.currentLabel
+        : null;
+
+    final prevProfile = _profile;
+    final prevExecutableOverride = _executableOverride;
+    final prevModelId = _preferredModelId;
+    final prevThoughtLevel = _preferredThoughtLevel;
+    final prevModeId = _preferredModeId;
+
     _profile = targetProfile;
     _executableOverride = executableOverride;
     _preferredModelId = targetModelId;
@@ -2451,33 +2542,24 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     _preferredThoughtLevel = desiredThought;
     _preferredModeId = desiredMode;
 
-    await ensureRustEngineHydrated();
-    if (_disposed) return;
-    await _acpdEngine!.ensureProviderProfile(
-      targetProfile,
-      executableOverride: executableOverride,
-    );
-    final runtime = await _collectRustRuntimeOverrides();
-    if (_disposed) return;
-
-    final baseOptions = cachedCapabilities != null
-        ? cachedCapabilities.configOptionsForModel(targetModelId)
-        : const <ConfigOption>[];
-    final resolvedModelLabel = baseOptions.isNotEmpty
-        ? AgentAdapter.findOptionForSlot(
-            baseOptions,
-            AgentConfigSlot.model,
-          )?.currentLabel
-        : null;
-    await _acpdEngine.switchProvider(
-      sessionId: _state.id,
-      targetAgentId: targetProfile.id,
-      targetAgentName: targetProfile.name,
-      targetModelLabel: resolvedModelLabel,
-      mcpServers: runtime.mcpServers,
-      systemPrompt: runtime.systemPrompt,
-      envOverrides: runtime.envOverrides,
-    );
+    try {
+      await _acpdEngine.switchProvider(
+        sessionId: _state.id,
+        targetAgentId: targetProfile.id,
+        targetAgentName: targetProfile.name,
+        targetModelLabel: resolvedModelLabel,
+        mcpServers: runtime.mcpServers,
+        systemPrompt: runtime.systemPrompt,
+        envOverrides: runtime.envOverrides,
+      );
+    } catch (_) {
+      _profile = prevProfile;
+      _executableOverride = prevExecutableOverride;
+      _preferredModelId = prevModelId;
+      _preferredThoughtLevel = prevThoughtLevel;
+      _preferredModeId = prevModeId;
+      rethrow;
+    }
     if (_disposed) return;
     final rawAffinity = _state.providerSessions[targetProfile.id];
     final targetAffinity =
@@ -2493,6 +2575,27 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
             ..._state.participatingAgentIds,
             targetProfile.id,
           ]);
+    // Only retain `_state.configOptions` if a fresh snapshot for `targetProfile`
+    // already populated them during `switchProvider`; never carry over stale
+    // options from `prevProfile` (#7).
+    final hasFreshTargetConfig =
+        _state.agentProfileId == targetProfile.id &&
+        _state.configOptions.isNotEmpty;
+    final resolvedConfigOptions = baseOptions.isNotEmpty
+        ? baseOptions
+        : (hasFreshTargetConfig
+              ? _state.configOptions
+              : const <ConfigOption>[]);
+    final resolvedCommands = validCaps != null && validCaps.commands.isNotEmpty
+        ? validCaps.commands
+        : (_state.agentProfileId == targetProfile.id
+              ? _state.availableCommands
+              : const <AvailableCommand>[]);
+    final resolvedTierLabel =
+        validCaps?.tierLabel ??
+        (_state.agentProfileId == targetProfile.id
+            ? _state.activeTierLabel
+            : null);
     _updateState(
       _state.copyWith(
         agentProfileId: targetProfile.id,
@@ -2500,24 +2603,33 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
         clearAcpSessionId: targetAffinity == null,
         isColdRestored: targetAffinity != null,
         participatingAgentIds: nextParticipants,
-        configOptions: List<ConfigOption>.unmodifiable(baseOptions),
-        availableCommands: cachedCapabilities?.commands ?? const [],
-        activeTierLabel: cachedCapabilities?.tierLabel,
+        clearModels: true,
+        clearModes: true,
+        configOptions: List<ConfigOption>.unmodifiable(resolvedConfigOptions),
+        availableCommands: List<AvailableCommand>.unmodifiable(
+          resolvedCommands,
+        ),
+        activeTierLabel: resolvedTierLabel,
+        clearActiveTierLabel: resolvedTierLabel == null,
       ),
     );
   }
 
   /// Resets the session's linear mainline to [anchorEntryId] (ADR 0007).
   ///
-  /// Every mainline entry strictly after [anchorEntryId] plus every derived
-  /// [SideBranch] rooted after [anchorEntryId] (along with its entries) is
-  /// soft-tombstoned with `detached = true` and `detachedAtEpoch = nextEpoch`.
-  /// `mainlineEpoch` increments, all prior-epoch provider affinities and
-  /// handles are invalidated so stale upstream provider sessions can never be
-  /// resumed, and an undo snapshot is recorded so [undoLastMainlineReset] can
-  /// cleanly restore the previous state.
+  /// When [includeAnchor] is `false` (default), detaches every mainline entry
+  /// strictly after [anchorEntryId]. When [includeAnchor] is `true` (`#16`),
+  /// detaches the closed interval `[anchorEntryId, end]` and rejects resetting
+  /// the first active mainline turn (`cannot_reset_first_turn`) so a session
+  /// never becomes empty.
+  ///
+  /// Surviving landed branches whose `summaryEntryId` is detached revert to
+  /// `SideBranchStatus.active` (`#14`), and tail no-op resets return cleanly
+  /// with `noOp: true` without incrementing `mainlineEpoch` or clobbering the
+  /// previous undo snapshot (`#15`).
   Future<MainlineResetOutcome?> resetMainline(
     String anchorEntryId, {
+    bool includeAnchor = false,
     String? reason,
   }) async {
     if (_disposed) return null;
@@ -2525,9 +2637,10 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     if (remote != null) {
       final outcome = await remote.onResetMainline?.call(
         anchorEntryId,
+        includeAnchor: includeAnchor,
         reason: reason,
       );
-      if (outcome != null) {
+      if (outcome != null && !outcome.noOp) {
         _engineCanUndoMainlineReset = true;
         notifyListeners();
       }
@@ -2541,16 +2654,22 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
       final res = await _acpdEngine!.resetMainline(
         sessionId: _state.id,
         anchorEntryId: anchorEntryId,
+        includeAnchor: includeAnchor,
         reason: reason,
       );
       if (res.isEmpty) return null;
-      _engineCanUndoMainlineReset = true;
-      notifyListeners();
+      final noOp = res['noOp'] == true;
+      if (!noOp) {
+        _engineCanUndoMainlineReset = true;
+        notifyListeners();
+      }
       return MainlineResetOutcome(
         anchorEntryId: (res['anchorEntryId'] as String?) ?? anchorEntryId,
         previousEpoch:
             (res['previousEpoch'] as num?)?.toInt() ??
-            (_state.mainlineEpoch > 0 ? _state.mainlineEpoch - 1 : 0),
+            (noOp
+                ? _state.mainlineEpoch
+                : (_state.mainlineEpoch > 0 ? _state.mainlineEpoch - 1 : 0)),
         mainlineEpoch:
             (res['mainlineEpoch'] as num?)?.toInt() ?? _state.mainlineEpoch,
         detachedEntryIds: res['detachedEntryIds'] is List
@@ -2563,6 +2682,12 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
                 (res['detachedBranchIds']! as List).whereType<String>(),
               )
             : const <String>[],
+        unlandedBranchIds: res['unlandedBranchIds'] is List
+            ? List<String>.unmodifiable(
+                (res['unlandedBranchIds']! as List).whereType<String>(),
+              )
+            : const <String>[],
+        noOp: noOp,
       );
     }
 
@@ -2571,42 +2696,39 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     );
     if (anchorIdx < 0) return null;
 
+    if (includeAnchor) {
+      final hasPriorMainline = _state.entries
+          .take(anchorIdx)
+          .any((e) => e.branchId == null && !e.detached);
+      if (!hasPriorMainline) {
+        throw StateError(
+          'cannot_reset_first_turn: cannot reset the first mainline turn inclusively.',
+        );
+      }
+    }
+
     final previousEpoch = _state.mainlineEpoch;
     final nextEpoch = previousEpoch + 1;
 
+    final startIdx = includeAnchor ? anchorIdx : anchorIdx + 1;
     final detachedMainlineIds = <String>{};
-    for (var i = anchorIdx + 1; i < _state.entries.length; i++) {
+    for (var i = startIdx; i < _state.entries.length; i++) {
       final entry = _state.entries[i];
       if (entry.branchId == null && !entry.detached) {
         detachedMainlineIds.add(entry.id);
       }
     }
 
-    final previousBranchStates =
-        <String, ({SideBranchStatus status, int? detachedAtEpoch})>{};
     final detachedBranchIds = <String>{};
-    final updatedBranches = <SideBranch>[];
     for (final branch in _state.sideBranches) {
       if (branch.status != SideBranchStatus.detached &&
           detachedMainlineIds.contains(branch.anchorEntryId)) {
-        previousBranchStates[branch.branchId] = (
-          status: branch.status,
-          detachedAtEpoch: branch.detachedAtEpoch,
-        );
         detachedBranchIds.add(branch.branchId);
-        updatedBranches.add(
-          branch.copyWith(
-            status: SideBranchStatus.detached,
-            detachedAtEpoch: nextEpoch,
-          ),
-        );
-      } else {
-        updatedBranches.add(branch);
       }
     }
 
     final detachedEntryIds = <String>[];
-    final updatedEntries = <TranscriptEntry>[];
+    final detachedEntrySet = <String>{};
     for (final entry in _state.entries) {
       final shouldDetach =
           !entry.detached &&
@@ -2615,11 +2737,87 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
                   detachedBranchIds.contains(entry.branchId)));
       if (shouldDetach) {
         detachedEntryIds.add(entry.id);
-        updatedEntries.add(entry.withDetached(true, atEpoch: nextEpoch));
-      } else {
-        updatedEntries.add(entry);
+        detachedEntrySet.add(entry.id);
       }
     }
+
+    // Surviving non-detached landed branches whose summary entry falls inside
+    // `detachedEntrySet` must revert to `active` so no dangling pointers remain (#14).
+    final unlandedBranchIds = <String>[];
+    final unlandedBranchSet = <String>{};
+    for (final branch in _state.sideBranches) {
+      if (!detachedBranchIds.contains(branch.branchId) &&
+          branch.status == SideBranchStatus.landed &&
+          branch.summaryEntryId != null &&
+          detachedEntrySet.contains(branch.summaryEntryId)) {
+        unlandedBranchIds.add(branch.branchId);
+        unlandedBranchSet.add(branch.branchId);
+      }
+    }
+
+    // No-op guard (#15): do not bump epoch, invalidate handles, or overwrite undo!
+    if (detachedEntryIds.isEmpty &&
+        detachedBranchIds.isEmpty &&
+        unlandedBranchIds.isEmpty) {
+      return MainlineResetOutcome(
+        anchorEntryId: anchorEntryId,
+        previousEpoch: previousEpoch,
+        mainlineEpoch: previousEpoch,
+        detachedEntryIds: const <String>[],
+        detachedBranchIds: const <String>[],
+        unlandedBranchIds: const <String>[],
+        noOp: true,
+      );
+    }
+
+    final previousBranchStates = <String, _BranchResetBackup>{};
+    final updatedBranches = <SideBranch>[];
+    for (final branch in _state.sideBranches) {
+      if (detachedBranchIds.contains(branch.branchId)) {
+        previousBranchStates[branch.branchId] = (
+          status: branch.status,
+          detachedAtEpoch: branch.detachedAtEpoch,
+          summaryEntryId: branch.summaryEntryId,
+          landedAt: branch.landedAt,
+          landedBy: branch.landedBy,
+          mergeGroupId: branch.mergeGroupId,
+        );
+        updatedBranches.add(
+          branch.copyWith(
+            status: SideBranchStatus.detached,
+            detachedAtEpoch: nextEpoch,
+          ),
+        );
+      } else if (unlandedBranchSet.contains(branch.branchId)) {
+        previousBranchStates[branch.branchId] = (
+          status: branch.status,
+          detachedAtEpoch: branch.detachedAtEpoch,
+          summaryEntryId: branch.summaryEntryId,
+          landedAt: branch.landedAt,
+          landedBy: branch.landedBy,
+          mergeGroupId: branch.mergeGroupId,
+        );
+        updatedBranches.add(
+          branch.copyWith(
+            status: SideBranchStatus.active,
+            clearSummaryEntryId: true,
+            clearLandedAt: true,
+            clearLandedBy: true,
+            clearMergeGroupId: true,
+          ),
+        );
+      } else {
+        updatedBranches.add(branch);
+      }
+    }
+
+    final updatedEntries = <TranscriptEntry>[
+      for (final entry in _state.entries)
+        if (detachedEntrySet.contains(entry.id))
+          entry.withDetached(true, atEpoch: nextEpoch)
+        else
+          entry,
+    ];
 
     final invalidatedAffinities = <String, ProviderSessionAffinity>{
       for (final kv in _state.providerSessions.entries)
@@ -2639,7 +2837,7 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     _lastMainlineResetUndo = _MainlineResetUndoRecord(
       previousEpoch: previousEpoch,
       resetEpoch: nextEpoch,
-      detachedEntryIds: detachedEntryIds.toSet(),
+      detachedEntryIds: detachedEntrySet,
       previousBranchStates: previousBranchStates,
       previousAffinities: Map<String, ProviderSessionAffinity>.of(
         _state.providerSessions,
@@ -2668,6 +2866,8 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
       mainlineEpoch: nextEpoch,
       detachedEntryIds: List<String>.unmodifiable(detachedEntryIds),
       detachedBranchIds: List<String>.unmodifiable(detachedBranchIds),
+      unlandedBranchIds: List<String>.unmodifiable(unlandedBranchIds),
+      noOp: false,
     );
   }
 
@@ -2712,6 +2912,14 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
             status: prev.status,
             detachedAtEpoch: prev.detachedAtEpoch,
             clearDetachedAtEpoch: prev.detachedAtEpoch == null,
+            summaryEntryId: prev.summaryEntryId,
+            clearSummaryEntryId: prev.summaryEntryId == null,
+            landedAt: prev.landedAt,
+            clearLandedAt: prev.landedAt == null,
+            landedBy: prev.landedBy,
+            clearLandedBy: prev.landedBy == null,
+            mergeGroupId: prev.mergeGroupId,
+            clearMergeGroupId: prev.mergeGroupId == null,
           );
         })
         .toList(growable: false);
@@ -2796,7 +3004,7 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
   /// Fans out a single prompt across one or more target models in parallel as
   /// isolated attached side branches (`session.branch.broadcast`, ADR 0007 M2).
   ///
-  /// Enforces `max_fanout_depth = 1`, `1 <= targets.length <= 4`, and requires
+  /// Enforces `max_fanout_depth = 1`, `1 <= targets.length <= 10`, and requires
   /// `bypassPermissions == true` when any target binds a `worktreePath`.
   Future<List<SideBranch>> broadcastPrompt({
     required String prompt,
@@ -2818,9 +3026,9 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     if (targets.isEmpty) {
       throw ArgumentError('broadcastPrompt requires at least one target.');
     }
-    if (targets.length > 4) {
+    if (targets.length > kMaxBroadcastTargets) {
       throw StateError(
-        'max_fanout_targets_exceeded: at most 4 targets may be broadcast per turn.',
+        'max_fanout_targets_exceeded: at most $kMaxBroadcastTargets targets may be broadcast per turn.',
       );
     }
     for (final target in targets) {
@@ -3137,6 +3345,8 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     bool switchAdopted = false,
     String? replaceSummaryEntryId,
     BranchLandedBy? landedBy,
+    String? mergeGroupId,
+    bool skipSummarization = false,
   }) async {
     if (_disposed) return null;
     final remote = _remoteDelegate;
@@ -3149,6 +3359,8 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
         switchAdopted: switchAdopted,
         replaceSummaryEntryId: replaceSummaryEntryId,
         landedBy: landedBy,
+        mergeGroupId: mergeGroupId,
+        skipSummarization: skipSummarization,
       );
     }
     ensureEntriesLoaded();
@@ -3165,7 +3377,10 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
         switchAdopted: switchAdopted,
         replaceSummaryEntryId: replaceSummaryEntryId,
         landedBy: landedBy,
+        mergeGroupId: mergeGroupId,
+        skipSummarization: skipSummarization,
       );
+      final rawMg = (res['mergeGroupId'] as String?)?.trim();
       return BranchLandOutcome(
         branchId: (res['branchId'] as String?) ?? branchId,
         summaryEntryId: (res['summaryEntryId'] as String?) ?? '',
@@ -3174,6 +3389,8 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
         disposalDeferred: res['disposalDeferred'] == true,
         replacedExisting: res['replacedExisting'] == true,
         mainlineEpoch: (res['mainlineEpoch'] as num?)?.toInt(),
+        mergeGroupId: rawMg != null && rawMg.isNotEmpty ? rawMg : null,
+        summarized: res['summarized'] == true,
       );
     }
 
@@ -3214,18 +3431,44 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     }
 
     final effectiveLandedBy = landedBy ?? BranchLandedBy.user;
+    final landedSiblings = _state.sideBranches
+        .where(
+          (b) =>
+              b.branchId != branchId &&
+              b.anchorEntryId == branch.anchorEntryId &&
+              b.status == SideBranchStatus.landed,
+        )
+        .toList(growable: false);
     final supersededSiblingSummaryIds = <String>[];
     if (switchAdopted) {
-      for (final b in _state.sideBranches) {
-        if (b.branchId != branchId &&
-            b.anchorEntryId == branch.anchorEntryId &&
-            b.status == SideBranchStatus.landed &&
-            b.summaryEntryId != null &&
-            b.summaryEntryId!.isNotEmpty) {
+      for (final b in landedSiblings) {
+        if (b.summaryEntryId != null && b.summaryEntryId!.isNotEmpty) {
           supersededSiblingSummaryIds.add(b.summaryEntryId!);
         }
       }
     }
+    final now = _clock();
+    final explicitMergeGroup = mergeGroupId?.trim();
+    String? resolvedMergeGroupId;
+    if (explicitMergeGroup != null && explicitMergeGroup.isNotEmpty) {
+      resolvedMergeGroupId = explicitMergeGroup;
+    } else if (!switchAdopted && landedSiblings.isNotEmpty) {
+      String? existingGroup;
+      for (final sibling in landedSiblings) {
+        if (sibling.mergeGroupId != null &&
+            sibling.mergeGroupId!.trim().isNotEmpty) {
+          existingGroup = sibling.mergeGroupId!.trim();
+          break;
+        }
+      }
+      resolvedMergeGroupId =
+          existingGroup ?? 'mg_${now.microsecondsSinceEpoch}';
+    } else if (!switchAdopted &&
+        branch.mergeGroupId != null &&
+        branch.mergeGroupId!.trim().isNotEmpty) {
+      resolvedMergeGroupId = branch.mergeGroupId!.trim();
+    }
+
     final firstSiblingReplaceId = supersededSiblingSummaryIds.isNotEmpty
         ? supersededSiblingSummaryIds.first
         : null;
@@ -3237,7 +3480,6 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
           )
         : -1;
 
-    final now = _clock();
     final updatedEntries = List<TranscriptEntry>.of(_state.entries);
     late final AssistantMessageEntry summaryEntry;
     late final bool replacedExisting;
@@ -3250,6 +3492,7 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
         agentId: branch.agentProfileId,
         summaryOfBranchId: branchId,
         landedBy: effectiveLandedBy,
+        mergeGroupId: resolvedMergeGroupId,
       );
       updatedEntries[existingIdx] = summaryEntry;
       replacedExisting = true;
@@ -3262,9 +3505,32 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
         agentId: branch.agentProfileId,
         summaryOfBranchId: branchId,
         landedBy: effectiveLandedBy,
+        mergeGroupId: resolvedMergeGroupId,
       );
       updatedEntries.add(summaryEntry);
       replacedExisting = false;
+    }
+
+    // Backfill shared `mergeGroupId` onto already-landed sibling mainline
+    // entries when additive landing converges 2+ siblings at the same anchor (#1).
+    if (!switchAdopted &&
+        resolvedMergeGroupId != null &&
+        landedSiblings.isNotEmpty) {
+      final siblingSummaryIds = <String>{
+        for (final s in landedSiblings)
+          if (s.summaryEntryId != null && s.summaryEntryId!.isNotEmpty)
+            s.summaryEntryId!,
+      };
+      for (var i = 0; i < updatedEntries.length; i++) {
+        final e = updatedEntries[i];
+        if (e is AssistantMessageEntry &&
+            !e.detached &&
+            e.branchId == null &&
+            siblingSummaryIds.contains(e.id) &&
+            e.mergeGroupId != resolvedMergeGroupId) {
+          updatedEntries[i] = e.copyWith(mergeGroupId: resolvedMergeGroupId);
+        }
+      }
     }
 
     // Detach any remaining superseded sibling summary entries so multi-sibling
@@ -3297,7 +3563,22 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
           updatedBranches[i] = sibling.copyWith(
             status: SideBranchStatus.active,
             clearSummaryEntryId: true,
+            clearLandedAt: true,
             clearLandedBy: true,
+            clearMergeGroupId: true,
+            updatedAt: now,
+          );
+        }
+      }
+    } else if (resolvedMergeGroupId != null && landedSiblings.isNotEmpty) {
+      for (var i = 0; i < updatedBranches.length; i++) {
+        final sibling = updatedBranches[i];
+        if (sibling.branchId != branchId &&
+            sibling.anchorEntryId == branch.anchorEntryId &&
+            sibling.status == SideBranchStatus.landed &&
+            sibling.mergeGroupId != resolvedMergeGroupId) {
+          updatedBranches[i] = sibling.copyWith(
+            mergeGroupId: resolvedMergeGroupId,
             updatedAt: now,
           );
         }
@@ -3306,6 +3587,9 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     updatedBranches[idx] = branch.copyWith(
       status: SideBranchStatus.landed,
       summaryEntryId: summaryEntry.id,
+      mergeGroupId: resolvedMergeGroupId,
+      clearMergeGroupId: resolvedMergeGroupId == null,
+      landedAt: now,
       landedBy: effectiveLandedBy,
       hasUnlandedUpdates: false,
       updatedAt: now,
@@ -3362,6 +3646,7 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
       disposedUpstream: disposeUpstream,
       replacedExisting: replacedExisting,
       mainlineEpoch: nextEpoch,
+      mergeGroupId: resolvedMergeGroupId,
     );
   }
 
@@ -3374,6 +3659,8 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     int? directInsertMaxChars,
     bool disposeUpstream = true,
     BranchLandedBy? landedBy,
+    String? mergeGroupId,
+    bool skipSummarization = false,
   }) async {
     if (_disposed) return null;
     final orderedIds = <String>[];
@@ -3396,6 +3683,8 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
           directInsertMaxChars: directInsertMaxChars,
           disposeUpstream: disposeUpstream,
           landedBy: landedBy,
+          mergeGroupId: mergeGroupId,
+          skipSummarization: skipSummarization,
         );
       }
       final items = <BranchLandOutcome>[];
@@ -3408,12 +3697,18 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
           disposeUpstream: disposeUpstream,
           switchAdopted: switchAdopted && i == 0,
           landedBy: landedBy,
+          mergeGroupId: mergeGroupId,
+          skipSummarization: skipSummarization,
         );
         if (outcome != null) items.add(outcome);
       }
+      final resolvedGroup =
+          mergeGroupId ??
+          items.where((i) => i.mergeGroupId != null).firstOrNull?.mergeGroupId;
       return BranchLandBatchOutcome(
         mainlineEpoch: _state.mainlineEpoch,
         items: List<BranchLandOutcome>.unmodifiable(items),
+        mergeGroupId: resolvedGroup,
       );
     }
 
@@ -3430,21 +3725,33 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
           directInsertMaxChars: directInsertMaxChars,
           disposeUpstream: disposeUpstream,
           landedBy: landedBy,
+          mergeGroupId: mergeGroupId,
+          skipSummarization: skipSummarization,
         );
+        final rawBatchMg = (res['mergeGroupId'] as String?)?.trim();
+        final batchMg =
+            rawBatchMg != null && rawBatchMg.isNotEmpty ? rawBatchMg : null;
         final rawItems = res['items'];
         final items = rawItems is List
             ? rawItems
                   .whereType<Map<Object?, Object?>>()
                   .map(
-                    (m) => BranchLandOutcome(
-                      branchId: (m['branchId'] as String?) ?? '',
-                      summaryEntryId: (m['summaryEntryId'] as String?) ?? '',
-                      directInserted: m['directInserted'] == true,
-                      disposedUpstream: m['disposedUpstream'] == true,
-                      disposalDeferred: m['disposalDeferred'] == true,
-                      replacedExisting: m['replacedExisting'] == true,
-                      mainlineEpoch: (res['mainlineEpoch'] as num?)?.toInt(),
-                    ),
+                    (m) {
+                      final itemMg = (m['mergeGroupId'] as String?)?.trim();
+                      return BranchLandOutcome(
+                        branchId: (m['branchId'] as String?) ?? '',
+                        summaryEntryId: (m['summaryEntryId'] as String?) ?? '',
+                        directInserted: m['directInserted'] == true,
+                        disposedUpstream: m['disposedUpstream'] == true,
+                        disposalDeferred: m['disposalDeferred'] == true,
+                        replacedExisting: m['replacedExisting'] == true,
+                        mainlineEpoch: (res['mainlineEpoch'] as num?)?.toInt(),
+                        mergeGroupId: itemMg != null && itemMg.isNotEmpty
+                            ? itemMg
+                            : batchMg,
+                        summarized: m['summarized'] == true,
+                      );
+                    },
                   )
                   .toList(growable: false)
             : const <BranchLandOutcome>[];
@@ -3452,6 +3759,7 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
           mainlineEpoch:
               (res['mainlineEpoch'] as num?)?.toInt() ?? _state.mainlineEpoch,
           items: List<BranchLandOutcome>.unmodifiable(items),
+          mergeGroupId: batchMg,
         );
       } catch (err) {
         final msg = err.toString().toLowerCase();
@@ -3464,6 +3772,12 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
       }
     }
 
+    final explicitMg = mergeGroupId?.trim();
+    final batchMg = (explicitMg != null && explicitMg.isNotEmpty)
+        ? explicitMg
+        : (orderedIds.length >= 2
+              ? 'mg_${_clock().microsecondsSinceEpoch}'
+              : null);
     final items = <BranchLandOutcome>[];
     for (var i = 0; i < orderedIds.length; i++) {
       final bid = orderedIds[i];
@@ -3474,12 +3788,18 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
         disposeUpstream: disposeUpstream,
         switchAdopted: switchAdopted && i == 0,
         landedBy: landedBy,
+        mergeGroupId: batchMg,
+        skipSummarization: skipSummarization,
       );
       if (outcome != null) items.add(outcome);
     }
+    final resolvedGroup =
+        batchMg ??
+        items.where((i) => i.mergeGroupId != null).firstOrNull?.mergeGroupId;
     return BranchLandBatchOutcome(
       mainlineEpoch: _state.mainlineEpoch,
       items: List<BranchLandOutcome>.unmodifiable(items),
+      mergeGroupId: resolvedGroup,
     );
   }
 

@@ -214,5 +214,64 @@ void main() {
         expect(att.turnSpanLabel, 'Turn 1–2');
       },
     );
+
+    test(
+      'HubSessionMapper applies v2 convergence & mainline_reset unlandedBranchIds golden delta faithfully',
+      () {
+        final cases = _loadGoldenCases();
+        final deltaEnv = HubEnvelope.fromJson(
+          cases['session_delta_v2_convergence_and_reset']!,
+        );
+        expect(deltaEnv.type, HubMessageType.sessionDelta);
+
+        final t0 = DateTime.utc(2026, 12, 17, 4, 0, 0);
+        final initial = SessionSnapshot(
+          id: 'sess-golden-1',
+          agentProfileId: 'agy',
+          workspacePath: '/repo',
+          mainlineEpoch: 2,
+          entries: <TranscriptEntry>[
+            UserPromptEntry(id: 'entry-u1', timestamp: t0, text: 'First turn'),
+            UserPromptEntry(id: 'entry-u2', timestamp: t0, text: 'Second turn'),
+          ],
+          entriesLoaded: true,
+        );
+
+        final ops = (deltaEnv.payload['ops']! as List<Object?>)
+            .whereType<Map<Object?, Object?>>()
+            .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
+            .toList(growable: false);
+        expect(ops, hasLength(3));
+
+        // Step 1 + 2: convergence entry_update + side_branches_replace carry mergeGroupId.
+        final converged = HubSessionMapper.applyDeltaOps(
+          initial,
+          ops.sublist(0, 2),
+        );
+        final landedEntry = converged.state.entries
+            .whereType<AssistantMessageEntry>()
+            .firstWhere((e) => e.id == 'land_1');
+        expect(landedEntry.mergeGroupId, 'mg-golden-0002');
+        expect(landedEntry.summaryOfBranchId, 'br-agy-1');
+        expect(converged.state.sideBranches.single.status, SideBranchStatus.landed);
+        expect(converged.state.sideBranches.single.mergeGroupId, 'mg-golden-0002');
+
+        // Step 3: mainline_reset detaches entry-u2 + land_1 and un-lands br-agy-1.
+        final afterReset = HubSessionMapper.applyDeltaOps(
+          converged.state,
+          ops.sublist(2),
+        );
+        expect(afterReset.state.mainlineEpoch, 3);
+        expect(
+          afterReset.state.entries.firstWhere((e) => e.id == 'land_1').detached,
+          isTrue,
+        );
+        final reverted = afterReset.state.sideBranches.single;
+        expect(reverted.status, SideBranchStatus.active);
+        expect(reverted.summaryEntryId, isNull);
+        expect(reverted.mergeGroupId, isNull);
+        expect(reverted.landedBy, isNull);
+      },
+    );
   });
 }
