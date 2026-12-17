@@ -43,6 +43,7 @@ import '../question/question_prompt_card.dart';
 import '../settings/settings_primitives.dart';
 import 'anchor_side_branches_strip.dart';
 import 'ansi_text.dart';
+import 'branch_entries_view.dart';
 import 'markdown_view.dart';
 import 'thought_row.dart';
 import 'tool_call_row.dart';
@@ -2100,32 +2101,56 @@ final class _TranscriptViewState extends State<TranscriptView> {
               ),
             ),
             const SizedBox(height: 8),
-            _MemoizedMarkdownBody(
-              key: ValueKey<String>('merged-md-${msg.id}'),
-              data: msg.text,
-              isStreaming: msg.isStreaming,
-              workspacePath: workspacePath,
-              onOpenFileLink: widget.onOpenFileLink,
-              remoteFileLoader: widget.remoteFileLoader,
-              onOpenImage: (urlOrPath) => _openImageTarget(
-                urlOrPath,
+            if (msg.landedTrace.isNotEmpty) ...[
+              LandedTraceView(
+                key: ValueKey<String>('landed-trace-${msg.id}'),
+                entries: msg.landedTrace,
+                workspacePath: workspacePath,
+                expandedThoughtIds: _expandedEntryIds,
+                expandedToolIds: _expandedEntryIds,
+                keyPrefix: 'merged-landed-trace-${msg.id}',
+                sourceBranchId: sourceBranchId,
+                initialExpanded: cleanText.isEmpty,
+                onOpenInTurnGraph: widget.onOpenTurnGraph,
+                onOpenFileLink: widget.onOpenFileLink,
+                onOpenImage: (urlOrPath) => _openImageTarget(
+                  urlOrPath,
+                  workspacePath: workspacePath,
+                  onOpenFileLink: widget.onOpenFileLink,
+                  onOpenImageLightbox: widget.onOpenImageLightbox,
+                ),
+                onOpenDiffInReview: widget.onOpenDiffInReview,
+                remoteFileLoader: widget.remoteFileLoader,
+              ),
+              if (cleanText.isNotEmpty) const SizedBox(height: 4),
+            ],
+            if (cleanText.isNotEmpty || msg.landedTrace.isEmpty)
+              _MemoizedMarkdownBody(
+                key: ValueKey<String>('merged-md-${msg.id}'),
+                data: msg.text,
+                isStreaming: msg.isStreaming,
                 workspacePath: workspacePath,
                 onOpenFileLink: widget.onOpenFileLink,
-                onOpenImageLightbox: widget.onOpenImageLightbox,
+                remoteFileLoader: widget.remoteFileLoader,
+                onOpenImage: (urlOrPath) => _openImageTarget(
+                  urlOrPath,
+                  workspacePath: workspacePath,
+                  onOpenFileLink: widget.onOpenFileLink,
+                  onOpenImageLightbox: widget.onOpenImageLightbox,
+                ),
+                onQuoteSelection: (quoted) => _enqueueTurnQuote(
+                  message: msg,
+                  quotedText: quoted,
+                  turnIndex: turnIndex,
+                ),
+                onSelectionTextChanged: (selected) {
+                  if (selected.isEmpty) {
+                    _selectedTextByEntryId.remove(msg.id);
+                  } else {
+                    _selectedTextByEntryId[msg.id] = selected;
+                  }
+                },
               ),
-              onQuoteSelection: (quoted) => _enqueueTurnQuote(
-                message: msg,
-                quotedText: quoted,
-                turnIndex: turnIndex,
-              ),
-              onSelectionTextChanged: (selected) {
-                if (selected.isEmpty) {
-                  _selectedTextByEntryId.remove(msg.id);
-                } else {
-                  _selectedTextByEntryId[msg.id] = selected;
-                }
-              },
-            ),
             TurnStatsFooter(
               key: ValueKey<String>('merged-stats-${msg.id}'),
               usage: msg.turnUsage,
@@ -2417,9 +2442,37 @@ final class _TranscriptViewState extends State<TranscriptView> {
             branchId: landedBranchId,
           )
         : null;
+    final hasLandedTrace = message.landedTrace.isNotEmpty;
+    final hasMarkdownBody =
+        message.text.trim().isNotEmpty || !hasLandedTrace;
+    final landedTraceWidget = hasLandedTrace
+        ? LandedTraceView(
+            key: ValueKey<String>('landed-trace-${message.id}'),
+            entries: message.landedTrace,
+            workspacePath: workspacePath,
+            expandedThoughtIds: _expandedEntryIds,
+            expandedToolIds: _expandedEntryIds,
+            keyPrefix: 'landed-trace-${message.id}',
+            sourceBranchId: landedBranchId,
+            initialExpanded: message.text.trim().isEmpty,
+            onOpenInTurnGraph: widget.onOpenTurnGraph,
+            onOpenFileLink: widget.onOpenFileLink,
+            onOpenImage: (urlOrPath) => _openImageTarget(
+              urlOrPath,
+              workspacePath: workspacePath,
+              onOpenFileLink: widget.onOpenFileLink,
+              onOpenImageLightbox: widget.onOpenImageLightbox,
+            ),
+            onOpenDiffInReview: widget.onOpenDiffInReview,
+            remoteFileLoader: widget.remoteFileLoader,
+          )
+        : null;
 
     final body =
-        (provenanceChip == null && goalOutcome == null && footer == null)
+        (provenanceChip == null &&
+            landedTraceWidget == null &&
+            goalOutcome == null &&
+            footer == null)
         ? md
         : Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2429,7 +2482,11 @@ final class _TranscriptViewState extends State<TranscriptView> {
                 SelectionContainer.disabled(child: provenanceChip),
                 const SizedBox(height: 6),
               ],
-              md,
+              if (landedTraceWidget != null) ...[
+                landedTraceWidget,
+                if (hasMarkdownBody) const SizedBox(height: 4),
+              ],
+              if (hasMarkdownBody) md,
               if (goalOutcome != null) ...[
                 const SizedBox(height: 10),
                 SelectionContainer.disabled(

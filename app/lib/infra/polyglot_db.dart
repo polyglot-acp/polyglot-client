@@ -1845,6 +1845,7 @@ ON CONFLICT(agent_id) DO UPDATE SET
           :final summaryOfBranchId,
           :final landedBy,
           :final mergeGroupId,
+          :final landedTrace,
         ) =>
           _SerializedEntry(
             kind: 'assistant',
@@ -1860,6 +1861,8 @@ ON CONFLICT(agent_id) DO UPDATE SET
               if (landedBy != null) 'landedBy': landedBy.wireValue,
               if (mergeGroupId != null && mergeGroupId.isNotEmpty)
                 'mergeGroupId': mergeGroupId,
+              if (landedTrace.isNotEmpty)
+                'landedTrace': _serializeLandedTrace(landedTrace),
             },
           ),
         ToolCallEntry(
@@ -2026,6 +2029,10 @@ ON CONFLICT(agent_id) DO UPDATE SET
         mergeGroupId: (payload['mergeGroupId'] as String?)?.trim().isNotEmpty == true
             ? (payload['mergeGroupId']! as String).trim()
             : null,
+        landedTrace: _deserializeLandedTrace(
+          payload['landedTrace'],
+          fallbackAgentId: agentId,
+        ),
         branchId: branchId,
         detached: detached,
         detachedAtEpoch: detachedAtEpoch,
@@ -2088,6 +2095,124 @@ ON CONFLICT(agent_id) DO UPDATE SET
       ),
       _ => null,
     };
+  }
+
+  static List<Map<String, Object?>> _serializeLandedTrace(
+    List<TranscriptEntry> entries,
+  ) {
+    final out = <Map<String, Object?>>[];
+    for (final e in entries) {
+      if (e is ThoughtEntry) {
+        out.add(<String, Object?>{
+          'kind': 'thought',
+          'id': e.id,
+          'timestampMs': e.timestamp.millisecondsSinceEpoch,
+          'text': e.text,
+          'startedAtMs': e.startedAt.millisecondsSinceEpoch,
+          if (e.completedAt != null)
+            'completedAtMs': e.completedAt!.millisecondsSinceEpoch,
+          'agentId': ?e.agentId,
+          'modelId': ?e.modelId,
+          'modelLabel': ?e.modelLabel,
+        });
+      } else if (e is ToolCallEntry) {
+        out.add(<String, Object?>{
+          'kind': 'tool_call',
+          'id': e.id,
+          'timestampMs': e.timestamp.millisecondsSinceEpoch,
+          'toolCallId': e.toolCallId,
+          'title': e.title,
+          'toolKind': ?e.kind,
+          'status': e.status.wireValue,
+          'locations': e.locations
+              .map((l) => l.toJson())
+              .toList(growable: false),
+          'content': e.content.map((c) => c.toJson()).toList(growable: false),
+          if (_isJsonSafe(e.rawInput)) 'rawInput': e.rawInput,
+          if (_isJsonSafe(e.rawOutput)) 'rawOutput': e.rawOutput,
+          'agentId': ?e.agentId,
+        });
+      }
+    }
+    return out;
+  }
+
+  static List<TranscriptEntry> _deserializeLandedTrace(
+    Object? raw, {
+    String? fallbackAgentId,
+  }) {
+    if (raw is! List<Object?> || raw.isEmpty) {
+      return const <TranscriptEntry>[];
+    }
+    final out = <TranscriptEntry>[];
+    for (final item in raw) {
+      if (item is! Map<Object?, Object?>) continue;
+      final m = item.cast<String, Object?>();
+      final kind = m['kind'] as String?;
+      final id = (m['id'] as String?) ?? '';
+      final tsMs = (m['timestampMs'] as num?)?.toInt() ?? 0;
+      final ts = DateTime.fromMillisecondsSinceEpoch(tsMs);
+      final agentId = (m['agentId'] as String?) ?? fallbackAgentId;
+      if (kind == 'thought') {
+        out.add(
+          ThoughtEntry(
+            id: id,
+            timestamp: ts,
+            text: (m['text'] as String?) ?? '',
+            startedAt: DateTime.fromMillisecondsSinceEpoch(
+              (m['startedAtMs'] as num?)?.toInt() ?? tsMs,
+            ),
+            completedAt: m['completedAtMs'] is num
+                ? DateTime.fromMillisecondsSinceEpoch(
+                    (m['completedAtMs']! as num).toInt(),
+                  )
+                : ts,
+            agentId: agentId,
+            modelId: m['modelId'] as String?,
+            modelLabel: m['modelLabel'] as String?,
+          ),
+        );
+      } else if (kind == 'tool_call') {
+        out.add(
+          ToolCallEntry(
+            id: id,
+            timestamp: ts,
+            toolCallId: (m['toolCallId'] as String?) ?? id,
+            title: (m['title'] as String?) ?? 'Tool call',
+            kind: m['toolKind'] as String?,
+            status:
+                ToolCallStatus.tryFromWire(m['status'] as String?) ??
+                ToolCallStatus.completed,
+            locations: (m['locations'] is List<Object?>)
+                ? (m['locations']! as List<Object?>)
+                      .whereType<Map<Object?, Object?>>()
+                      .map(
+                        (l) => ToolCallLocation.fromJson(
+                          l.cast<String, Object?>(),
+                        ),
+                      )
+                      .toList(growable: false)
+                : const [],
+            content: (m['content'] is List<Object?>)
+                ? (m['content']! as List<Object?>)
+                      .whereType<Map<Object?, Object?>>()
+                      .map(
+                        (c) => ToolCallContent.fromJson(
+                          c.cast<String, Object?>(),
+                        ),
+                      )
+                      .toList(growable: false)
+                : const [],
+            rawInput: m['rawInput'],
+            rawOutput: m['rawOutput'],
+            agentId: agentId,
+          ),
+        );
+      }
+    }
+    return out.isEmpty
+        ? const <TranscriptEntry>[]
+        : List<TranscriptEntry>.unmodifiable(out);
   }
 
   static bool _isJsonSafe(Object? value) {

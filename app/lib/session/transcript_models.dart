@@ -543,6 +543,7 @@ final class AssistantMessageEntry extends TranscriptEntry {
     this.summaryOfBranchId,
     this.landedBy,
     this.mergeGroupId,
+    this.landedTrace = const <TranscriptEntry>[],
     super.branchId,
     super.detached = false,
     super.detachedAtEpoch,
@@ -568,6 +569,11 @@ final class AssistantMessageEntry extends TranscriptEntry {
   /// landed together onto canonical `main` (ADR 0007 v2 #1).
   final String? mergeGroupId;
 
+  /// Self-contained immutable snapshot of executed [ThoughtEntry] and
+  /// [ToolCallEntry] steps carried from the originating side branch at land
+  /// time (ADR 0003 §2.3).
+  final List<TranscriptEntry> landedTrace;
+
   AssistantMessageEntry copyWith({
     String? text,
     bool? isStreaming,
@@ -577,6 +583,7 @@ final class AssistantMessageEntry extends TranscriptEntry {
     BranchLandedBy? landedBy,
     String? mergeGroupId,
     bool clearMergeGroupId = false,
+    List<TranscriptEntry>? landedTrace,
   }) => AssistantMessageEntry(
     id: id,
     timestamp: timestamp,
@@ -593,6 +600,7 @@ final class AssistantMessageEntry extends TranscriptEntry {
     mergeGroupId: clearMergeGroupId
         ? null
         : (mergeGroupId ?? this.mergeGroupId),
+    landedTrace: landedTrace ?? this.landedTrace,
     branchId: branchId,
     detached: detached,
     detachedAtEpoch: detachedAtEpoch,
@@ -614,6 +622,7 @@ final class AssistantMessageEntry extends TranscriptEntry {
         summaryOfBranchId: summaryOfBranchId,
         landedBy: landedBy,
         mergeGroupId: mergeGroupId,
+        landedTrace: landedTrace,
         branchId: branchId,
         detached: isDetached,
         detachedAtEpoch: isDetached ? atEpoch : null,

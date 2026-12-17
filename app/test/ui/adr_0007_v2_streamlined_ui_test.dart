@@ -23,6 +23,7 @@ import 'package:polyglot/ui/features/composer/broadcast_config_tray.dart';
 import 'package:polyglot/ui/features/composer/composer_bar.dart';
 import 'package:polyglot/ui/features/graph/turn_graph_tab.dart';
 import 'package:polyglot/ui/features/transcript/anchor_side_branches_strip.dart';
+import 'package:polyglot/ui/features/transcript/branch_entries_view.dart';
 import 'package:polyglot/ui/features/transcript/tool_call_row.dart';
 import 'package:polyglot/ui/features/transcript/transcript_view.dart';
 
@@ -1307,10 +1308,19 @@ void main() {
             updatedAt: t0,
           ),
           SideBranch(
-            branchId: 'br_empty_neon',
+            branchId: 'br_tool_only_neon',
             anchorEntryId: 'u1',
             agentProfileId: 'agy',
             title: 'Gemini 4 Neon',
+            status: SideBranchStatus.active,
+            createdAt: t0,
+            updatedAt: t0,
+          ),
+          SideBranch(
+            branchId: 'br_unstarted_grok',
+            anchorEntryId: 'u1',
+            agentProfileId: 'grok',
+            title: 'Grok',
             status: SideBranchStatus.active,
             createdAt: t0,
             updatedAt: t0,
@@ -1334,10 +1344,25 @@ void main() {
           ),
           ThoughtEntry(
             id: 'th_neon',
-            branchId: 'br_empty_neon',
+            branchId: 'br_tool_only_neon',
             text: 'Checking sessions...',
             startedAt: t0,
             completedAt: t0,
+            timestamp: t0,
+          ),
+          ToolCallEntry(
+            id: 'tc_neon',
+            branchId: 'br_tool_only_neon',
+            toolCallId: 'call_denied',
+            title: 'MCP Tool polyglot_list_sessions',
+            kind: 'execute',
+            status: ToolCallStatus.failed,
+            timestamp: t0,
+          ),
+          UserPromptEntry(
+            id: 'u_unstarted',
+            branchId: 'br_unstarted_grok',
+            text: 'Recap last night',
             timestamp: t0,
           ),
         ];
@@ -1366,15 +1391,22 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Land all counts ONLY the 2 branches with non-empty replies (skips empty Neon)
-        expect(find.text('Land all (2)'), findsOneWidget);
+        // Land all counts all 3 branches that executed a logical turn
+        // (including thought/tool-only Neon), skipping only truly empty Grok.
+        expect(find.text('Land all (3)'), findsOneWidget);
         expect(
           find.byKey(const ValueKey<String>('anchor-branch-check-br_astra')),
           findsOneWidget,
         );
         expect(
           find.byKey(
-            const ValueKey<String>('anchor-branch-check-br_empty_neon'),
+            const ValueKey<String>('anchor-branch-check-br_tool_only_neon'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(
+            const ValueKey<String>('anchor-branch-check-br_unstarted_grok'),
           ),
           findsNothing,
         );
@@ -1383,7 +1415,11 @@ void main() {
           find.byKey(const ValueKey<String>('anchor-branches-land-all')),
         );
         await tester.pumpAndSettle();
-        expect(landedIds, <String>['br_astra', 'br_deepseek']);
+        expect(landedIds, <String>[
+          'br_astra',
+          'br_deepseek',
+          'br_tool_only_neon',
+        ]);
 
         // When land RPC throws, an inline error banner surfaces cleanly (never swallowed silently)
         shouldFail = true;
@@ -1393,6 +1429,53 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           find.byKey(const ValueKey<String>('anchor-branches-error-u1')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'LandedTraceView renders immutable landedTrace clusters expanded for tool-only turns and collapsible for prose turns',
+      (tester) async {
+        final t0 = DateTime.utc(2026, 12, 17, 4, 0, 0);
+        final trace = <TranscriptEntry>[
+          ThoughtEntry(
+            id: 'lt_th_1',
+            text: 'Inspecting session list.',
+            startedAt: t0,
+            completedAt: t0.add(const Duration(seconds: 2)),
+            timestamp: t0,
+          ),
+          ToolCallEntry(
+            id: 'lt_tc_1',
+            toolCallId: 'call_lt_1',
+            title: 'MCP Tool polyglot_list_sessions',
+            kind: 'execute',
+            status: ToolCallStatus.failed,
+            timestamp: t0,
+          ),
+        ];
+
+        await tester.pumpWidget(
+          _wrapApp(
+            SizedBox(
+              width: 720,
+              child: LandedTraceView(
+                entries: trace,
+                workspacePath: '/repo',
+                expandedThoughtIds: <String>{},
+                expandedToolIds: <String>{},
+                keyPrefix: 'test-landed',
+                initialExpanded: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('1 thought · 1 tool'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('test-landed-tool-lt_tc_1')),
           findsOneWidget,
         );
       },

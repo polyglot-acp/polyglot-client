@@ -213,8 +213,9 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
     (e) =>
         e.branchId == branch.branchId &&
         !e.detached &&
-        e is AssistantMessageEntry &&
-        e.text.trim().isNotEmpty,
+        ((e is AssistantMessageEntry && e.text.trim().isNotEmpty) ||
+            e is ThoughtEntry ||
+            e is ToolCallEntry),
   );
 
   bool _isLandable(SideBranch branch) =>

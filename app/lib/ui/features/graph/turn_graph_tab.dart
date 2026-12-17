@@ -838,8 +838,9 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
           for (final e in snap.entries)
             if (e.branchId != null &&
                 !e.detached &&
-                e is AssistantMessageEntry &&
-                e.text.trim().isNotEmpty)
+                ((e is AssistantMessageEntry && e.text.trim().isNotEmpty) ||
+                    e is ThoughtEntry ||
+                    e is ToolCallEntry))
               e.branchId!,
         };
         final selectedLandableIds = validSelectedIds
