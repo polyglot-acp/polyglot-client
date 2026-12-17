@@ -1219,5 +1219,69 @@ void main() {
         expect(directJump, ('sess-remote-42', 'br-sib-7'));
       },
     );
+
+    testWidgets(
+      '#11 regression: agy acp PascalCase Arguments wrapper unwraps readBranchId and sessionId cleanly',
+      (tester) async {
+        (String?, String?)? jumped;
+        await tester.pumpWidget(
+          _wrapApp(
+            SizedBox(
+              width: 600,
+              child: ToolCallRow(
+                entry: ToolCallEntry(
+                  id: 'tc-peek-agy-pascal',
+                  toolCallId: 'call-peek-agy-pascal',
+                  title: 'polyglot_branch_peek',
+                  kind: 'other',
+                  status: ToolCallStatus.completed,
+                  rawInput: const <String, Object?>{
+                    'Arguments': <String, Object?>{
+                      'includeSiblingSummaries': true,
+                      'readBranchId': 'br_demo-deepseek_0001',
+                      'sessionId': 'session-example-1',
+                    },
+                    'ServerName': 'polyglot_app',
+                    'ToolName': 'polyglot_branch_peek',
+                  },
+                  rawOutput: const <String, Object?>{
+                    'ok': true,
+                    'sessionId': 'session-example-1',
+                    'mainlineEpoch': 0,
+                    'mainlineDelta': <Object?>[],
+                    'siblingSummaries': <Object?>[],
+                    'peerEntries': <Object?>[],
+                  },
+                  timestamp: t0,
+                ),
+                workspacePath: '/tmp/acme/demo-app',
+                initialExpanded: true,
+                onOpenTurnGraph: (sid, bid) => jumped = (sid, bid),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Peeked peer · br_demo-deepseek_0001'),
+          findsAtLeastNWidgets(1),
+        );
+        expect(
+          find.byKey(const ValueKey<String>('branch-tool-peek-target-chip')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('branch-tool-peek-session-chip')),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('branch-tool-open-graph')),
+        );
+        await tester.pumpAndSettle();
+        expect(jumped, ('session-example-1', 'br_demo-deepseek_0001'));
+      },
+    );
   });
 }

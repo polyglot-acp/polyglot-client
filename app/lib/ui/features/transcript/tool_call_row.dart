@@ -1850,9 +1850,26 @@ final class _BranchToolCallDetails {
     r'\.(json|ya?ml|toml|md|txt|dart|rs|ts|tsx|js|jsx|py|go|sh|ps1|xml|ini|cfg)\b',
   );
 
+  /// Looks up [key] in [map], trying an exact match first and falling back to
+  /// case-insensitive string key matching (e.g., `agy acp` sends PascalCase
+  /// `"Arguments"` instead of `"arguments"`).
+  static Object? _lookupIgnoreCase(Map<Object?, Object?> map, String key) {
+    if (map.containsKey(key)) return map[key];
+    final target = key.toLowerCase();
+    for (final entry in map.entries) {
+      final k = entry.key;
+      if (k is String && k.toLowerCase() == target) {
+        return entry.value;
+      }
+    }
+    return null;
+  }
+
   /// Deep-unwraps MCP / ACP tool payloads (`arguments`, `input`, `params`,
-  /// `payload`, `args`, `data`, `result`, and MCP `content[].text` JSON blocks)
-  /// returning inner maps before outer wrapper maps (ADR 0007 v2 `#11`).
+  /// `payload`, `args`, `data`, `result`, and MCP `content[].text` JSON blocks,
+  /// matched case-insensitively to support PascalCase wrappers such as
+  /// `agy acp`'s `"Arguments"`), returning inner maps before outer wrapper maps
+  /// (ADR 0007 v2 `#11`).
   static List<Map<Object?, Object?>> _unwrapMaps(Object? raw, {int depth = 0}) {
     if (raw == null || depth > 4) return const <Map<Object?, Object?>>[];
     final root = _ScheduleCallDetails._decodeJsonMap(raw);
@@ -1869,16 +1886,16 @@ final class _BranchToolCallDetails {
       'result',
     ];
     for (final k in nestedKeys) {
-      final nested = root[k];
+      final nested = _lookupIgnoreCase(root, k);
       if (nested != null) {
         ordered.addAll(_unwrapMaps(nested, depth: depth + 1));
       }
     }
-    final content = root['content'];
+    final content = _lookupIgnoreCase(root, 'content');
     if (content is List<Object?>) {
       for (final item in content) {
         if (item is Map<Object?, Object?>) {
-          final text = item['text'];
+          final text = _lookupIgnoreCase(item, 'text');
           if (text is String && text.trim().startsWith('{')) {
             ordered.addAll(_unwrapMaps(text, depth: depth + 1));
           }
@@ -1889,12 +1906,23 @@ final class _BranchToolCallDetails {
     return ordered;
   }
 
+  static String? _firstStringIgnoreCase(
+    Map<Object?, Object?> map,
+    List<String> keys,
+  ) {
+    for (final k in keys) {
+      final v = _lookupIgnoreCase(map, k);
+      if (v is String && v.trim().isNotEmpty) return v.trim();
+    }
+    return null;
+  }
+
   static String? _firstStringAcross(
     List<Map<Object?, Object?>> maps,
     List<String> keys,
   ) {
     for (final map in maps) {
-      final found = _ScheduleCallDetails._firstString(map, keys);
+      final found = _firstStringIgnoreCase(map, keys);
       if (found != null) return found;
     }
     return null;
@@ -1906,8 +1934,26 @@ final class _BranchToolCallDetails {
   ) {
     for (final map in maps) {
       for (final k in keys) {
-        if (map.containsKey(k) && map[k] != null) return map[k];
+        final v = _lookupIgnoreCase(map, k);
+        if (v != null) return v;
       }
+    }
+    return null;
+  }
+
+  static _BranchToolKind? _detectBranchKind(String candidate) {
+    final lower = candidate.trim().toLowerCase();
+    if (lower.contains('polyglot_branch_fanout') ||
+        lower.contains('branch_fanout')) {
+      return _BranchToolKind.fanout;
+    }
+    if (lower.contains('polyglot_branch_return') ||
+        lower.contains('branch_return')) {
+      return _BranchToolKind.returnBranch;
+    }
+    if (lower.contains('polyglot_branch_peek') ||
+        lower.contains('branch_peek')) {
+      return _BranchToolKind.peek;
     }
     return null;
   }
@@ -1935,22 +1981,17 @@ final class _BranchToolCallDetails {
       return null;
     }
 
-    final _BranchToolKind? kind;
-    if (lower.contains('polyglot_branch_fanout') ||
-        lower.contains('branch_fanout')) {
-      kind = _BranchToolKind.fanout;
-    } else if (lower.contains('polyglot_branch_return') ||
-        lower.contains('branch_return')) {
-      kind = _BranchToolKind.returnBranch;
-    } else if (lower.contains('polyglot_branch_peek') ||
-        lower.contains('branch_peek')) {
-      kind = _BranchToolKind.peek;
-    } else {
-      kind = null;
-    }
+    final inMaps = _unwrapMaps(entry.rawInput);
+    final rawToolName = _firstStringAcross(inMaps, const [
+      'toolName',
+      'tool_name',
+      'name',
+    ]);
+    final kind =
+        _detectBranchKind(entry.title) ??
+        (rawToolName != null ? _detectBranchKind(rawToolName) : null);
     if (kind == null) return null;
 
-    final inMaps = _unwrapMaps(entry.rawInput);
     final outMaps = _unwrapMaps(entry.rawOutput);
     final allMaps = <Map<Object?, Object?>>[...inMaps, ...outMaps];
 
@@ -1961,7 +2002,7 @@ final class _BranchToolCallDetails {
         if (t is String && t.trim().isNotEmpty) {
           targets.add(t.trim());
         } else if (t is Map<Object?, Object?>) {
-          final id = _ScheduleCallDetails._firstString(t, const [
+          final id = _firstStringIgnoreCase(t, const [
             'agentProfileId',
             'agent_profile_id',
             'agentId',
@@ -1997,7 +2038,7 @@ final class _BranchToolCallDetails {
         'peer_branch',
       ]);
       if (nestedTarget is Map<Object?, Object?>) {
-        readBranchId = _ScheduleCallDetails._firstString(nestedTarget, const [
+        readBranchId = _firstStringIgnoreCase(nestedTarget, const [
           'branchId',
           'branch_id',
           'id',
@@ -2016,7 +2057,7 @@ final class _BranchToolCallDetails {
       if (outBranches is List<Object?> &&
           outBranches.isNotEmpty &&
           outBranches.first is Map<Object?, Object?>) {
-        branchId = _ScheduleCallDetails._firstString(
+        branchId = _firstStringIgnoreCase(
           outBranches.first! as Map<Object?, Object?>,
           const ['branchId', 'branch_id'],
         );
