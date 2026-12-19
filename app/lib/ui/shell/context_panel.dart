@@ -796,10 +796,11 @@ final class _ContextPanelState extends State<ContextPanel> {
                         ? l10n.contextPanelUsageBadge(usageBadge)
                         : l10n.contextPanelUsageTooltip,
                     compact: compact,
-                    icon: usage.contextSize > 0
+                    icon: usage.effectiveDenominator > 0
                         ? OrbitalContextRing(
-                            fraction: (usage.contextUsed / usage.contextSize)
-                                .clamp(0.0, 1.0),
+                            fraction:
+                                (usage.contextUsed / usage.effectiveDenominator)
+                                    .clamp(0.0, 1.0),
                             size: 13.5,
                           )
                         : Icon(
@@ -986,6 +987,21 @@ final class _ContextPanelState extends State<ContextPanel> {
                   ContextPanelTab.usage => ContextUsageTab(
                     agentRegistry: widget.agentRegistry,
                     session: state,
+                    settingsService: widget.settingsService,
+                    onCompact: widget.activeSession != null
+                        ? () => unawaited(widget.activeSession!.compactSession())
+                        : null,
+                    onCompactionPolicyChanged: () {
+                      final active = widget.activeSession;
+                      final ss = widget.settingsService;
+                      if (active != null && ss != null) {
+                        unawaited(
+                          active.syncCompactionPolicy(
+                            ss.settings.toCompactionPolicyJson(),
+                          ),
+                        );
+                      }
+                    },
                     onOpenAllUsage: widget.onOpenAllUsage,
                   ),
                   ContextPanelTab.log => LogTab(

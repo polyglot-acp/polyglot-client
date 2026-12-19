@@ -465,6 +465,81 @@ final class ProviderHandoffEntry extends TranscriptEntry {
       );
 }
 
+/// Lifecycle status of a session compaction pass (`ADR 0004` / `ADR 0009`).
+enum CompactionStatus {
+  inProgress('in_progress'),
+  completed('completed'),
+  failed('failed'),
+  cancelled('cancelled');
+
+  const CompactionStatus(this.wireValue);
+  final String wireValue;
+
+  static CompactionStatus fromWire(String? raw) => switch (raw?.trim().toLowerCase()) {
+    'in_progress' || 'inprogress' || 'running' || 'started' => CompactionStatus.inProgress,
+    'failed' || 'error' => CompactionStatus.failed,
+    'cancelled' || 'canceled' => CompactionStatus.cancelled,
+    _ => CompactionStatus.completed,
+  };
+}
+
+/// Origin trigger of a session compaction pass (`ADR 0004` / `ADR 0009`).
+enum CompactionTrigger {
+  manual('manual'),
+  auto('auto'),
+  idle('idle'),
+  unknown('unknown');
+
+  const CompactionTrigger(this.wireValue);
+  final String wireValue;
+
+  static CompactionTrigger fromWire(String? raw) => switch (raw?.trim().toLowerCase()) {
+    'manual' || 'user' || 'command' => CompactionTrigger.manual,
+    'auto' || 'automatic' || 'threshold' || 'post_turn' => CompactionTrigger.auto,
+    'idle' || 'cache_expiry' => CompactionTrigger.idle,
+    _ => CompactionTrigger.unknown,
+  };
+}
+
+/// Inline session compaction boundary marker rendered in the mainline transcript.
+final class CompactionEntry extends TranscriptEntry {
+  const CompactionEntry({
+    required super.id,
+    required super.timestamp,
+    required this.status,
+    this.trigger = CompactionTrigger.unknown,
+    this.summary,
+    this.tokensBefore,
+    this.tokensAfter,
+    this.error,
+    super.branchId,
+    super.detached = false,
+    super.detachedAtEpoch,
+  });
+
+  final CompactionStatus status;
+  final CompactionTrigger trigger;
+  final String? summary;
+  final int? tokensBefore;
+  final int? tokensAfter;
+  final String? error;
+
+  @override
+  CompactionEntry withDetached(bool isDetached, {int? atEpoch}) => CompactionEntry(
+    id: id,
+    timestamp: timestamp,
+    status: status,
+    trigger: trigger,
+    summary: summary,
+    tokensBefore: tokensBefore,
+    tokensAfter: tokensAfter,
+    error: error,
+    branchId: branchId,
+    detached: isDetached,
+    detachedAtEpoch: isDetached ? atEpoch : null,
+  );
+}
+
 /// Collapsible reasoning block (`Thought for Ns`).
 final class ThoughtEntry extends TranscriptEntry {
   const ThoughtEntry({
@@ -932,26 +1007,148 @@ final class PendingPermission {
   final String? branchId;
 }
 
-/// Context window and token usage metrics for a session.
+/// Context window, compaction state, throughput, and cache-hit telemetry (`ADR 0004`, `ADR 0009`).
 final class SessionUsage {
   const SessionUsage({
     this.contextUsed = 0,
     this.contextSize = 0,
+    this.effectiveCompactLimit,
+    this.costAmount,
+    this.costCurrency,
+    this.compactionInProgress = false,
     this.lastTurnUsage,
+    this.lastTurnTtftMs,
+    this.lastTurnGenerationMs,
+    this.liveTps,
+    this.lastTurnTps,
+    this.lastTurnCacheHitRatio,
+    this.sessionCacheReadTokens = 0,
+    this.sessionPromptTokens = 0,
+    this.sessionCacheHitRatio,
   });
 
   final int contextUsed;
   final int contextSize;
+  final int? effectiveCompactLimit;
+  final double? costAmount;
+  final String? costCurrency;
+  final bool compactionInProgress;
   final TokenUsage? lastTurnUsage;
+  final int? lastTurnTtftMs;
+  final int? lastTurnGenerationMs;
+  final double? liveTps;
+  final double? lastTurnTps;
+  final double? lastTurnCacheHitRatio;
+  final int sessionCacheReadTokens;
+  final int sessionPromptTokens;
+  final double? sessionCacheHitRatio;
+
+  /// Effective denominator for the context ring: prefers active compaction ceiling
+  /// when configured/reported, falling back to raw model capacity.
+  int get effectiveDenominator =>
+      (effectiveCompactLimit != null && effectiveCompactLimit! > 0)
+      ? effectiveCompactLimit!
+      : contextSize;
+
+  bool get hasEffectiveCompactLimit =>
+      effectiveCompactLimit != null &&
+      effectiveCompactLimit! > 0 &&
+      (contextSize <= 0 || effectiveCompactLimit! < contextSize);
+
+  /// Active TPS to display: live streaming estimate when running, else settled last-turn TPS.
+  double? get displayTps => liveTps ?? lastTurnTps;
+
+  /// True when [displayTps] reflects an active live streaming estimate.
+  bool get isLiveTpsEstimate => liveTps != null;
+
+  /// Active cache hit ratio to display: prefers latest turn, falls back to cumulative session ratio.
+  double? get displayCacheHitRatio => lastTurnCacheHitRatio ?? sessionCacheHitRatio;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'contextUsed': contextUsed,
+    'contextSize': contextSize,
+    if (effectiveCompactLimit != null)
+      'effectiveCompactLimit': effectiveCompactLimit,
+    if (costAmount != null) 'costAmount': costAmount,
+    if (costCurrency != null) 'costCurrency': costCurrency,
+    if (compactionInProgress) 'compactionInProgress': true,
+    if (lastTurnUsage != null) 'lastTurnUsage': lastTurnUsage!.toJson(),
+    if (lastTurnTtftMs != null) 'lastTurnTtftMs': lastTurnTtftMs,
+    if (lastTurnGenerationMs != null)
+      'lastTurnGenerationMs': lastTurnGenerationMs,
+    if (liveTps != null) 'liveTps': liveTps,
+    if (lastTurnTps != null) 'lastTurnTps': lastTurnTps,
+    if (lastTurnCacheHitRatio != null)
+      'lastTurnCacheHitRatio': lastTurnCacheHitRatio,
+    if (sessionCacheReadTokens > 0)
+      'sessionCacheReadTokens': sessionCacheReadTokens,
+    if (sessionPromptTokens > 0) 'sessionPromptTokens': sessionPromptTokens,
+    if (sessionCacheHitRatio != null)
+      'sessionCacheHitRatio': sessionCacheHitRatio,
+  };
+
+  factory SessionUsage.fromJson(Map<String, Object?> json) {
+    int? optInt(String k) => (json[k] as num?)?.toInt();
+    double? optDouble(String k) => (json[k] as num?)?.toDouble();
+    final lastRaw = json['lastTurnUsage'];
+    return SessionUsage(
+      contextUsed: optInt('contextUsed') ?? 0,
+      contextSize: optInt('contextSize') ?? 0,
+      effectiveCompactLimit: optInt('effectiveCompactLimit'),
+      costAmount: optDouble('costAmount'),
+      costCurrency: json['costCurrency'] as String?,
+      compactionInProgress: json['compactionInProgress'] == true,
+      lastTurnUsage: lastRaw is Map<Object?, Object?>
+          ? TokenUsage.fromJson(lastRaw.cast<String, Object?>())
+          : null,
+      lastTurnTtftMs: optInt('lastTurnTtftMs'),
+      lastTurnGenerationMs: optInt('lastTurnGenerationMs'),
+      liveTps: optDouble('liveTps'),
+      lastTurnTps: optDouble('lastTurnTps'),
+      lastTurnCacheHitRatio: optDouble('lastTurnCacheHitRatio'),
+      sessionCacheReadTokens: optInt('sessionCacheReadTokens') ?? 0,
+      sessionPromptTokens: optInt('sessionPromptTokens') ?? 0,
+      sessionCacheHitRatio: optDouble('sessionCacheHitRatio'),
+    );
+  }
 
   SessionUsage copyWith({
     int? contextUsed,
     int? contextSize,
+    int? effectiveCompactLimit,
+    bool clearEffectiveCompactLimit = false,
+    double? costAmount,
+    String? costCurrency,
+    bool? compactionInProgress,
     TokenUsage? lastTurnUsage,
+    int? lastTurnTtftMs,
+    int? lastTurnGenerationMs,
+    double? liveTps,
+    bool clearLiveTps = false,
+    double? lastTurnTps,
+    double? lastTurnCacheHitRatio,
+    int? sessionCacheReadTokens,
+    int? sessionPromptTokens,
+    double? sessionCacheHitRatio,
   }) => SessionUsage(
     contextUsed: contextUsed ?? this.contextUsed,
     contextSize: contextSize ?? this.contextSize,
+    effectiveCompactLimit: clearEffectiveCompactLimit
+        ? null
+        : (effectiveCompactLimit ?? this.effectiveCompactLimit),
+    costAmount: costAmount ?? this.costAmount,
+    costCurrency: costCurrency ?? this.costCurrency,
+    compactionInProgress: compactionInProgress ?? this.compactionInProgress,
     lastTurnUsage: lastTurnUsage ?? this.lastTurnUsage,
+    lastTurnTtftMs: lastTurnTtftMs ?? this.lastTurnTtftMs,
+    lastTurnGenerationMs: lastTurnGenerationMs ?? this.lastTurnGenerationMs,
+    liveTps: clearLiveTps ? null : (liveTps ?? this.liveTps),
+    lastTurnTps: lastTurnTps ?? this.lastTurnTps,
+    lastTurnCacheHitRatio: lastTurnCacheHitRatio ?? this.lastTurnCacheHitRatio,
+    sessionCacheReadTokens:
+        sessionCacheReadTokens ?? this.sessionCacheReadTokens,
+    sessionPromptTokens: sessionPromptTokens ?? this.sessionPromptTokens,
+    sessionCacheHitRatio: sessionCacheHitRatio ?? this.sessionCacheHitRatio,
   );
 }
 
@@ -2174,7 +2371,7 @@ final class SessionSnapshot {
               shBuf.write('\n  Output: ${_truncateText(combinedOutput, 240)}');
             }
             chronological.add((isDialogue: false, line: shBuf.toString()));
-          case ThoughtEntry() || ProviderHandoffEntry():
+          case ThoughtEntry() || ProviderHandoffEntry() || CompactionEntry():
             break;
         }
       }

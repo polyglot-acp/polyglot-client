@@ -804,6 +804,11 @@ final class AppSettings {
     this.computerUsePauseOnMouseMove = true,
     this.computerUseMcpEnabled = true,
     this.computerUseBlockedApps = defaultComputerUseBlockedApps,
+    this.showTelemetryStatusBar = true,
+    this.autoCompactEnabled = false,
+    this.autoCompactBudgetTokens,
+    this.autoCompactBudgetPercent,
+    this.autoCompactForwardNativeEnv = true,
   }) : proxyMode =
            proxyMode ??
            (proxyEnabled ? AppProxyMode.custom : AppProxyMode.inherit);
@@ -1332,6 +1337,21 @@ final class AppSettings {
                 .where((s) => s.isNotEmpty)
                 .toList(growable: false)
           : defaultComputerUseBlockedApps,
+      showTelemetryStatusBar: json['showTelemetryStatusBar'] is bool
+          ? json['showTelemetryStatusBar']! as bool
+          : true,
+      autoCompactEnabled: json['autoCompactEnabled'] is bool
+          ? json['autoCompactEnabled']! as bool
+          : false,
+      autoCompactBudgetTokens: json['autoCompactBudgetTokens'] is num
+          ? (json['autoCompactBudgetTokens']! as num).round()
+          : null,
+      autoCompactBudgetPercent: json['autoCompactBudgetPercent'] is num
+          ? (json['autoCompactBudgetPercent']! as num).round().clamp(1, 99)
+          : null,
+      autoCompactForwardNativeEnv: json['autoCompactForwardNativeEnv'] is bool
+          ? json['autoCompactForwardNativeEnv']! as bool
+          : true,
     );
   }
 
@@ -1759,6 +1779,33 @@ final class AppSettings {
   /// Sensitive application names blocked from Computer Use inspection/input.
   final List<String> computerUseBlockedApps;
 
+  /// Whether the full-width bottom KDE-style telemetry status bar is visible (`ADR 0009`).
+  final bool showTelemetryStatusBar;
+
+  /// Enables deterministic post-turn auto-compaction in `acpd-core` (`ADR 0004`).
+  final bool autoCompactEnabled;
+
+  /// Optional absolute auto-compaction token budget (e.g. `200000`).
+  final int? autoCompactBudgetTokens;
+
+  /// Optional percentage (`1..99`) auto-compaction budget when [autoCompactBudgetTokens] is null.
+  final int? autoCompactBudgetPercent;
+
+  /// Forwards configured budget to provider-native env vars (e.g. `AGY_CLI_AUTO_COMPACT_OVERRIDE`).
+  final bool autoCompactForwardNativeEnv;
+
+  /// Serializes the active dual-track compaction policy for `acpd-core` (`ADR 0004`).
+  Map<String, Object?> toCompactionPolicyJson() => <String, Object?>{
+    'postTurnAutoCompact': autoCompactEnabled,
+    if (autoCompactBudgetTokens != null && autoCompactBudgetTokens! > 0)
+      'budgetTokens': autoCompactBudgetTokens,
+    if (autoCompactBudgetPercent != null &&
+        autoCompactBudgetPercent! >= 1 &&
+        autoCompactBudgetPercent! <= 99)
+      'budgetPercent': autoCompactBudgetPercent,
+    'forwardNativeEnv': autoCompactForwardNativeEnv,
+  };
+
   /// Active command template resolved from [externalEditorPreset] and custom override.
   String get effectiveExternalEditorCommand {
     if (externalEditorPreset == ExternalEditorPreset.custom) {
@@ -1919,6 +1966,13 @@ final class AppSettings {
     bool? computerUsePauseOnMouseMove,
     bool? computerUseMcpEnabled,
     List<String>? computerUseBlockedApps,
+    bool? showTelemetryStatusBar,
+    bool? autoCompactEnabled,
+    int? autoCompactBudgetTokens,
+    bool clearAutoCompactBudgetTokens = false,
+    int? autoCompactBudgetPercent,
+    bool clearAutoCompactBudgetPercent = false,
+    bool? autoCompactForwardNativeEnv,
   }) => AppSettings(
     agentExecutablePaths: agentExecutablePaths ?? this.agentExecutablePaths,
     defaultWorkspace: clearDefaultWorkspace
@@ -2100,6 +2154,17 @@ final class AppSettings {
         computerUseMcpEnabled ?? this.computerUseMcpEnabled,
     computerUseBlockedApps:
         computerUseBlockedApps ?? this.computerUseBlockedApps,
+    showTelemetryStatusBar:
+        showTelemetryStatusBar ?? this.showTelemetryStatusBar,
+    autoCompactEnabled: autoCompactEnabled ?? this.autoCompactEnabled,
+    autoCompactBudgetTokens: clearAutoCompactBudgetTokens
+        ? null
+        : (autoCompactBudgetTokens ?? this.autoCompactBudgetTokens),
+    autoCompactBudgetPercent: clearAutoCompactBudgetPercent
+        ? null
+        : (autoCompactBudgetPercent ?? this.autoCompactBudgetPercent),
+    autoCompactForwardNativeEnv:
+        autoCompactForwardNativeEnv ?? this.autoCompactForwardNativeEnv,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -2235,6 +2300,13 @@ final class AppSettings {
     'computerUsePauseOnMouseMove': computerUsePauseOnMouseMove,
     'computerUseMcpEnabled': computerUseMcpEnabled,
     'computerUseBlockedApps': computerUseBlockedApps,
+    'showTelemetryStatusBar': showTelemetryStatusBar,
+    'autoCompactEnabled': autoCompactEnabled,
+    if (autoCompactBudgetTokens != null)
+      'autoCompactBudgetTokens': autoCompactBudgetTokens,
+    if (autoCompactBudgetPercent != null)
+      'autoCompactBudgetPercent': autoCompactBudgetPercent,
+    'autoCompactForwardNativeEnv': autoCompactForwardNativeEnv,
   };
 }
 

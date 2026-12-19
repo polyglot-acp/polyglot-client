@@ -110,6 +110,8 @@ final class ComposerBar extends StatefulWidget {
     this.onControlGoal,
     this.contextUsed = 0,
     this.contextSize = 0,
+    this.contextEffectiveLimit,
+    this.showContextMeter = true,
     this.onOpenUsage,
     this.hasPendingPermission = false,
     this.hasPendingQuestion = false,
@@ -268,6 +270,8 @@ final class ComposerBar extends StatefulWidget {
   final ValueChanged<String>? onControlGoal;
   final int contextUsed;
   final int contextSize;
+  final int? contextEffectiveLimit;
+  final bool showContextMeter;
   final VoidCallback? onOpenUsage;
   final bool hasPendingPermission;
   final bool hasPendingQuestion;
@@ -3871,7 +3875,8 @@ final class _ComposerBarState extends State<ComposerBar> {
                   hasThoughtLevel: hasThoughtLevel,
                   hasModes: hasModes,
                   includeWorkspace: false,
-                  includeContextMeter: widget.contextSize > 0,
+                  includeContextMeter:
+                      widget.showContextMeter && widget.contextSize > 0,
                 ),
               ],
             ),
@@ -5097,12 +5102,17 @@ final class _ComposerBarState extends State<ComposerBar> {
     PolyglotColors colors, {
     bool showLabel = true,
   }) {
-    final fraction = widget.contextSize > 0
-        ? (widget.contextUsed / widget.contextSize).clamp(0.0, 1.0)
+    final denom =
+        (widget.contextEffectiveLimit != null &&
+            widget.contextEffectiveLimit! > 0)
+        ? widget.contextEffectiveLimit!
+        : widget.contextSize;
+    final fraction = denom > 0
+        ? (widget.contextUsed / denom).clamp(0.0, 1.0)
         : 0.0;
     final pct = (fraction * 100).toStringAsFixed(fraction < 0.1 ? 1 : 0);
     final usedText = _formatTokenCount(widget.contextUsed);
-    final totalText = _formatTokenCount(widget.contextSize);
+    final totalText = _formatTokenCount(denom);
     final child = Padding(
       padding: showLabel
           ? const EdgeInsets.symmetric(horizontal: 5, vertical: 3)

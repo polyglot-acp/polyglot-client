@@ -1375,6 +1375,17 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
           if (entry.toModelLabel != null) 'toModelLabel': entry.toModelLabel,
           if (entry.summaryNote != null) 'summaryNote': entry.summaryNote,
         };
+      case CompactionEntry():
+        return <String, Object?>{
+          ...base,
+          'type': 'compaction',
+          'status': entry.status.wireValue,
+          'trigger': entry.trigger.wireValue,
+          if (entry.summary != null) 'summary': entry.summary,
+          if (entry.tokensBefore != null) 'tokensBefore': entry.tokensBefore,
+          if (entry.tokensAfter != null) 'tokensAfter': entry.tokensAfter,
+          if (entry.error != null) 'error': entry.error,
+        };
       case LocalShellEntry():
         final map = <String, Object?>{
           ...base,

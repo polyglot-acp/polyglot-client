@@ -69,6 +69,7 @@ import 'context_panel.dart';
 import 'project_folder_dialog.dart';
 import 'remote_shell_coordinator.dart';
 import 'sidebar_panel.dart';
+import 'telemetry_status_bar.dart';
 import 'title_bar.dart';
 
 /// Root desktop shell combining integrated title bar, collapsible Sessions
@@ -3269,6 +3270,8 @@ final class _AppShellState extends State<AppShell> {
                                   onOpenImageLightbox: _openImageLightboxItems,
                                   showImageThumbnails:
                                       settings.showImageThumbnails,
+                                  showTelemetryStatusBar:
+                                      settings.showTelemetryStatusBar,
                                   busySubmitBehavior:
                                       settings.busySubmitBehavior,
                                   defaultBroadcastSingleRound:
@@ -3693,6 +3696,35 @@ final class _AppShellState extends State<AppShell> {
                                   ],
                                 ),
                               ),
+                              if (settings.showTelemetryStatusBar &&
+                                  effectiveSession != null)
+                                RepaintBoundary(
+                                  child: ListenableBuilder(
+                                    listenable: effectiveSession,
+                                    builder: (context, _) {
+                                      final snap = effectiveSession.state;
+                                      return TelemetryStatusBar(
+                                        session: snap,
+                                        remoteNodeLabel:
+                                            effectiveSession.isRemoteMirror
+                                            ? _remoteCoordinator.activeNodeName
+                                            : null,
+                                        onOpenUsage: () => _openContextTab(
+                                          ContextPanelTab.usage,
+                                        ),
+                                        onCompact: () => unawaited(
+                                          effectiveSession.compactSession(),
+                                        ),
+                                        onSelectWorkspace:
+                                            effectiveSession.isRemoteMirror
+                                            ? null
+                                            : () => unawaited(
+                                                _pickWorkspaceFolder(),
+                                              ),
+                                      );
+                                    },
+                                  ),
+                                ),
                             ],
                           ),
                         );

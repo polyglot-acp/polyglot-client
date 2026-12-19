@@ -103,6 +103,19 @@ abstract final class HubSessionMapper {
         toModelLabel: json['toModelLabel'] as String?,
         summaryNote: json['summaryNote'] as String?,
       ),
+      'compaction' => CompactionEntry(
+        id: id,
+        timestamp: ts,
+        branchId: branchId,
+        detached: detached,
+        detachedAtEpoch: detachedAtEpoch,
+        status: CompactionStatus.fromWire(json['status'] as String?),
+        trigger: CompactionTrigger.fromWire(json['trigger'] as String?),
+        summary: json['summary'] as String?,
+        tokensBefore: _asInt(json['tokensBefore']),
+        tokensAfter: _asInt(json['tokensAfter']),
+        error: json['error'] as String?,
+      ),
       'thought' => ThoughtEntry(
         id: id,
         timestamp: ts,
@@ -245,6 +258,17 @@ abstract final class HubSessionMapper {
         'toAgentName': entry.toAgentName,
         if (entry.toModelLabel != null) 'toModelLabel': entry.toModelLabel,
         if (entry.summaryNote != null) 'summaryNote': entry.summaryNote,
+      },
+      CompactionEntry() => <String, Object?>{
+        'type': 'compaction',
+        'id': entry.id,
+        'timestamp': ts,
+        'status': entry.status.wireValue,
+        'trigger': entry.trigger.wireValue,
+        if (entry.summary != null) 'summary': entry.summary,
+        if (entry.tokensBefore != null) 'tokensBefore': entry.tokensBefore,
+        if (entry.tokensAfter != null) 'tokensAfter': entry.tokensAfter,
+        if (entry.error != null) 'error': entry.error,
       },
       ThoughtEntry() => <String, Object?>{
         'type': 'thought',
@@ -644,6 +668,13 @@ abstract final class HubSessionMapper {
             x.toAgentName == y.toAgentName &&
             x.toModelLabel == y.toModelLabel &&
             x.summaryNote == y.summaryNote,
+      (final CompactionEntry x, final CompactionEntry y) =>
+        x.status == y.status &&
+            x.trigger == y.trigger &&
+            x.summary == y.summary &&
+            x.tokensBefore == y.tokensBefore &&
+            x.tokensAfter == y.tokensAfter &&
+            x.error == y.error,
       (final ToolCallEntry x, final ToolCallEntry y) =>
         x.toolCallId == y.toolCallId &&
             x.title == y.title &&
@@ -1737,13 +1768,8 @@ abstract final class HubSessionMapper {
     return copy;
   }
 
-  static SessionUsage _parseUsage(Map<String, Object?> json) => SessionUsage(
-    contextUsed: _asInt(json['contextUsed']) ?? 0,
-    contextSize: _asInt(json['contextSize']) ?? 0,
-    lastTurnUsage: json['lastTurnUsage'] is Map
-        ? TokenUsage.fromJson(_toStringMap(json['lastTurnUsage']! as Map))
-        : null,
-  );
+  static SessionUsage _parseUsage(Map<String, Object?> json) =>
+      SessionUsage.fromJson(json);
 
   static Map<String, ProviderSessionAffinity> _parseAffinities(
     Map<String, Object?> raw,

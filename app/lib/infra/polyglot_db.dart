@@ -402,12 +402,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search_fts USING fts5(
     final cmdJson = jsonEncode(
       snapshot.availableCommands.map((c) => c.toJson()).toList(growable: false),
     );
-    final usageJson = jsonEncode(<String, Object?>{
-      'contextUsed': snapshot.usage.contextUsed,
-      'contextSize': snapshot.usage.contextSize,
-      if (snapshot.usage.lastTurnUsage != null)
-        'lastTurnUsage': snapshot.usage.lastTurnUsage!.toJson(),
-    });
+    final usageJson = jsonEncode(snapshot.usage.toJson());
     final activeGoalJson =
         snapshot.activeGoal != null &&
             snapshot.activeGoal!.status != GoalStatus.idle
@@ -1941,6 +1936,25 @@ ON CONFLICT(agent_id) DO UPDATE SET
               'durationMs': ?durationMs,
             },
           ),
+        CompactionEntry(
+          :final status,
+          :final trigger,
+          :final summary,
+          :final tokensBefore,
+          :final tokensAfter,
+          :final error,
+        ) =>
+          _SerializedEntry(
+            kind: 'compaction',
+            payload: <String, Object?>{
+              'status': status.wireValue,
+              'trigger': trigger.wireValue,
+              'summary': ?summary,
+              'tokensBefore': ?tokensBefore,
+              'tokensAfter': ?tokensAfter,
+              'error': ?error,
+            },
+          ),
       };
 
   static TranscriptEntry? _deserializeEntry(Row row) {
@@ -2096,6 +2110,19 @@ ON CONFLICT(agent_id) DO UPDATE SET
         sharedWithAgent: (payload['sharedWithAgent'] as bool?) ?? true,
         contextDelivered: (payload['contextDelivered'] as bool?) ?? false,
         durationMs: (payload['durationMs'] as num?)?.toInt(),
+        branchId: branchId,
+        detached: detached,
+        detachedAtEpoch: detachedAtEpoch,
+      ),
+      'compaction' => CompactionEntry(
+        id: id,
+        timestamp: ts,
+        status: CompactionStatus.fromWire(payload['status'] as String?),
+        trigger: CompactionTrigger.fromWire(payload['trigger'] as String?),
+        summary: payload['summary'] as String?,
+        tokensBefore: (payload['tokensBefore'] as num?)?.toInt(),
+        tokensAfter: (payload['tokensAfter'] as num?)?.toInt(),
+        error: payload['error'] as String?,
         branchId: branchId,
         detached: detached,
         detachedAtEpoch: detachedAtEpoch,
@@ -2302,14 +2329,9 @@ ON CONFLICT(agent_id) DO UPDATE SET
     try {
       final decoded = jsonDecode(raw);
       if (decoded is Map<Object?, Object?>) {
-        final lastRaw = decoded['lastTurnUsage'];
-        return SessionUsage(
-          contextUsed: (decoded['contextUsed'] as int?) ?? 0,
-          contextSize: (decoded['contextSize'] as int?) ?? 0,
-          lastTurnUsage: lastRaw is Map<Object?, Object?>
-              ? TokenUsage.fromJson(lastRaw.cast<String, Object?>())
-              : null,
-        );
+        final usage = SessionUsage.fromJson(decoded.cast<String, Object?>());
+        // Cold-restored sessions are never mid-compaction or mid-stream.
+        return usage.copyWith(compactionInProgress: false, clearLiveTps: true);
       }
     } catch (_) {}
     return const SessionUsage();

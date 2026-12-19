@@ -2219,6 +2219,49 @@ final class _SettingsDialogState extends State<SettingsDialog> {
               ),
             ],
           ),
+          const SizedBox(height: 12),
+          Divider(
+            height: 1,
+            color: colors.borderSubtle.withValues(alpha: 0.65),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Bottom telemetry status bar',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 13,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Show workspace, context budget, cache hit rate, live TPS, and Compact controls along the window bottom edge.',
+                      style: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 11.5,
+                        weight: FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              SettingsToggleSwitch(
+                value: settings.showTelemetryStatusBar,
+                onChanged: (v) => unawaited(
+                  widget.settingsService.update(
+                    (cur) => cur.copyWith(showTelemetryStatusBar: v),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );

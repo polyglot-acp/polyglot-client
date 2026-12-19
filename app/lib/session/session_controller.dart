@@ -864,6 +864,8 @@ final class SessionController extends ChangeNotifier {
           mcpServers: runtime.mcpServers,
           systemPrompt: runtime.systemPrompt,
           envOverrides: runtime.envOverrides,
+          compactionPolicy: agentRegistry?.settingsService.settings
+              .toCompactionPolicyJson(),
         );
       } else {
         await _acpdEngine.createSession(
@@ -877,6 +879,8 @@ final class SessionController extends ChangeNotifier {
           bypassPermissions: _state.bypassPermissions,
           configOptions: _state.configOptions,
           availableCommands: _state.availableCommands,
+          compactionPolicy: agentRegistry?.settingsService.settings
+              .toCompactionPolicyJson(),
         );
       }
       _rustSessionRegistered = true;
@@ -4282,6 +4286,42 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     }
     if (isRustEngineBacked) {
       _acpdEngine!.cancelTurn(_state.id);
+    }
+  }
+
+  /// Triggers unified session compaction (`session.compact` on Rust `acpd-core`,
+  /// falling back to `/compact` prompt for remote/legacy sessions) (`ADR 0004`, `ADR 0009`).
+  Future<void> compactSession({String? instructions}) async {
+    if (_disposed) return;
+    if (_state.isBusy || _state.usage.compactionInProgress) return;
+    if (isRustEngineBacked) {
+      try {
+        await ensureRustEngineHydrated();
+        if (_disposed) return;
+        await _acpdEngine!.compactSession(
+          sessionId: _state.id,
+          instructions: instructions,
+        );
+        return;
+      } catch (error) {
+        debugPrint('SessionController(Rust).compactSession failed: $error');
+      }
+    }
+    final trimmed = instructions?.trim() ?? '';
+    final cmd = trimmed.isEmpty ? '/compact' : '/compact $trimmed';
+    await sendPrompt(cmd);
+  }
+
+  /// Pushes updated dual-track compaction policy into live Rust `acpd-core` (`ADR 0004`).
+  Future<void> syncCompactionPolicy(Map<String, Object?> policyJson) async {
+    if (_disposed || !isRustEngineBacked || !_rustSessionRegistered) return;
+    try {
+      await _acpdEngine!.updateSession(
+        sessionId: _state.id,
+        compactionPolicy: policyJson,
+      );
+    } catch (error) {
+      debugPrint('SessionController(Rust).syncCompactionPolicy failed: $error');
     }
   }
 

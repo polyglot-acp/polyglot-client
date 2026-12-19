@@ -142,6 +142,14 @@ abstract final class TranscriptExporter {
             )
             ..writeln();
 
+        case final CompactionEntry compaction:
+          buf
+            ..writeln(
+              '> *Context compacted (${compaction.status.wireValue})'
+              '${compaction.summary != null ? ' — ${compaction.summary}' : ''}*',
+            )
+            ..writeln();
+
         case final LocalShellEntry shell:
           final scopeTag = shell.sharedWithAgent ? 'Shell (!)' : 'Local Shell (!!)';
           buf

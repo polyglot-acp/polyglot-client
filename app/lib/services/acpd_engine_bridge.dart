@@ -269,6 +269,7 @@ final class AcpdEngineBridge {
     bool bypassPermissions = false,
     List<ConfigOption> configOptions = const [],
     List<AvailableCommand> availableCommands = const [],
+    Map<String, Object?>? compactionPolicy,
   }) => sendRpc('session.create', <String, Object?>{
     'sessionId': sessionId,
     'agentId': agentId,
@@ -284,6 +285,7 @@ final class AcpdEngineBridge {
       'availableCommands': availableCommands
           .map((c) => c.toJson())
           .toList(growable: false),
+    'compactionPolicy': ?compactionPolicy,
   });
 
   /// Hydrates a cold-restored SQLite [SessionSnapshot] into stateless Rust
@@ -296,6 +298,7 @@ final class AcpdEngineBridge {
     List<Map<String, Object?>> mcpServers = const [],
     Object? systemPrompt,
     Map<String, String> envOverrides = const {},
+    Map<String, Object?>? compactionPolicy,
   }) {
     final affinities = <String, Object?>{
       for (final entry in snapshot.providerSessions.entries)
@@ -398,6 +401,7 @@ final class AcpdEngineBridge {
         'createdAt': snapshot.createdAt!.toUtc().toIso8601String(),
       if (snapshot.updatedAt != null)
         'updatedAt': snapshot.updatedAt!.toUtc().toIso8601String(),
+      'compactionPolicy': ?compactionPolicy,
     });
   }
 
@@ -509,6 +513,7 @@ final class AcpdEngineBridge {
     Object? systemPrompt,
     Map<String, String>? envOverrides,
     bool? bypassPermissions,
+    Map<String, Object?>? compactionPolicy,
   }) => sendRpc('session.update', <String, Object?>{
     'sessionId': sessionId,
     'title': ?title,
@@ -518,6 +523,19 @@ final class AcpdEngineBridge {
     'systemPrompt': ?systemPrompt,
     'envOverrides': ?envOverrides,
     'bypassPermissions': ?bypassPermissions,
+    'compactionPolicy': ?compactionPolicy,
+  });
+
+  /// Requests unified manual session compaction via `session.compact` (`ADR 0004`).
+  Future<Map<String, Object?>> compactSession({
+    required String sessionId,
+    String? instructions,
+    String trigger = 'manual',
+  }) => sendRpc('session.compact', <String, Object?>{
+    'sessionId': sessionId,
+    if (instructions != null && instructions.trim().isNotEmpty)
+      'instructions': instructions.trim(),
+    'trigger': trigger,
   });
 
   Future<Map<String, Object?>> switchProvider({

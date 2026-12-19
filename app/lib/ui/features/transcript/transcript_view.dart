@@ -41,6 +41,7 @@ import '../markdown/markdown_perf_cache.dart';
 import '../preview/image_lightbox_dialog.dart';
 import '../question/question_prompt_card.dart';
 import '../settings/settings_primitives.dart';
+import '../usage/usage_widgets.dart';
 import 'anchor_side_branches_strip.dart';
 import 'ansi_text.dart';
 import 'branch_entries_view.dart';
@@ -113,6 +114,7 @@ final class TranscriptView extends StatefulWidget {
     this.onOpenSession,
     this.hostDeviceName,
     this.onReadingPositionChanged,
+    this.showTelemetryStatusBar = true,
   });
 
   final SessionController controller;
@@ -180,6 +182,7 @@ final class TranscriptView extends StatefulWidget {
   final String? hostDeviceName;
   final void Function(String? activeEntryId, bool atBottom)?
   onReadingPositionChanged;
+  final bool showTelemetryStatusBar;
 
   @override
   State<TranscriptView> createState() => _TranscriptViewState();
@@ -1618,6 +1621,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
                         ),
                         contextUsed: state.usage.contextUsed,
                         contextSize: state.usage.contextSize,
+                        contextEffectiveLimit:
+                            state.usage.effectiveCompactLimit,
+                        showContextMeter: !widget.showTelemetryStatusBar,
                         onOpenUsage: widget.onOpenUsage,
                         hasPendingPermission: pending != null,
                         hasPendingQuestion: state.pendingQuestion != null,
@@ -1765,6 +1771,10 @@ final class _TranscriptViewState extends State<TranscriptView> {
     ),
     final ProviderHandoffEntry handoff => _ProviderHandoffDivider(
       entry: handoff,
+    ),
+    final CompactionEntry compaction => _CompactionBoundaryDivider(
+      key: ValueKey<String>(compaction.id),
+      entry: compaction,
     ),
     final LocalShellEntry shell => _LocalShellCard(
       key: ValueKey<String>(shell.id),
@@ -2422,7 +2432,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
     var hasNextTurn = false;
     for (var i = index + 1; i < entries.length; i++) {
       final next = entries[i];
-      if (next is UserPromptEntry || next is ProviderHandoffEntry) {
+      if (next is UserPromptEntry ||
+          next is ProviderHandoffEntry ||
+          next is CompactionEntry) {
         hasNextTurn = true;
         break;
       }
@@ -2763,7 +2775,11 @@ final class _TranscriptViewState extends State<TranscriptView> {
     var start = endIndex;
     for (var i = endIndex - 1; i >= 0; i--) {
       final e = entries[i];
-      if (e is UserPromptEntry || e is ProviderHandoffEntry) break;
+      if (e is UserPromptEntry ||
+          e is ProviderHandoffEntry ||
+          e is CompactionEntry) {
+        break;
+      }
       if (e is AssistantMessageEntry &&
           (e.turnUsage != null ||
               (e.turnDurationMs != null && e.turnDurationMs! > 0))) {
@@ -4390,6 +4406,188 @@ final class _LocalShellCardState extends State<_LocalShellCard> {
                     ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+final class _CompactionBoundaryDivider extends StatefulWidget {
+  const _CompactionBoundaryDivider({super.key, required this.entry});
+
+  final CompactionEntry entry;
+
+  @override
+  State<_CompactionBoundaryDivider> createState() =>
+      _CompactionBoundaryDividerState();
+}
+
+final class _CompactionBoundaryDividerState
+    extends State<_CompactionBoundaryDivider> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final entry = widget.entry;
+    final isRunning = entry.status == CompactionStatus.inProgress;
+    final isFailed = entry.status == CompactionStatus.failed;
+    final accent = isFailed
+        ? colors.statusDanger
+        : (isRunning ? colors.accentPrimary : colors.accentSecondary);
+    final bg = isFailed
+        ? colors.statusDanger.withValues(alpha: 0.08)
+        : colors.bgSubtle.withValues(alpha: 0.72);
+    final hasSummary = entry.summary != null && entry.summary!.trim().isNotEmpty;
+
+    final triggerLabel = switch (entry.trigger) {
+      CompactionTrigger.auto => 'Auto',
+      CompactionTrigger.manual => 'Manual',
+      CompactionTrigger.idle => 'Idle',
+      CompactionTrigger.unknown => '',
+    };
+    final statusLabel = switch (entry.status) {
+      CompactionStatus.inProgress => 'Compacting context…',
+      CompactionStatus.completed => 'Context compacted',
+      CompactionStatus.failed => 'Compaction failed',
+      CompactionStatus.cancelled => 'Compaction cancelled',
+    };
+    final deltaLabel = (entry.tokensBefore != null && entry.tokensAfter != null)
+        ? '${formatCompactTokens(entry.tokensBefore!)} → ${formatCompactTokens(entry.tokensAfter!)}'
+        : (entry.tokensBefore != null && isRunning
+              ? '${formatCompactTokens(entry.tokensBefore!)} → …'
+              : null);
+
+    return SelectionContainer.disabled(
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: accent.withValues(alpha: 0.28),
+            width: 0.8,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                if (isRunning)
+                  SizedBox(
+                    width: 11,
+                    height: 11,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.6,
+                      color: accent,
+                    ),
+                  )
+                else
+                  Icon(
+                    isFailed
+                        ? Icons.error_outline_rounded
+                        : Icons.compress_rounded,
+                    size: 13.5,
+                    color: accent,
+                  ),
+                const SizedBox(width: 7),
+                Text(
+                  statusLabel,
+                  style: PolyglotTypography.mono(
+                    accent,
+                    size: 11,
+                    weight: FontWeight.w500,
+                  ),
+                ),
+                if (triggerLabel.isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 1,
+                    ),
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      triggerLabel,
+                      style: PolyglotTypography.monoBadge(
+                        accent,
+                        size: 9.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+                if (deltaLabel != null) ...[
+                  const SizedBox(width: 8),
+                  Text(
+                    deltaLabel,
+                    style: PolyglotTypography.mono(
+                      colors.textSecondary,
+                      size: 10.5,
+                    ),
+                  ),
+                ],
+                const Spacer(),
+                if (hasSummary)
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      onTap: () => setState(() => _expanded = !_expanded),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            _expanded ? 'Hide summary' : 'Summary',
+                            style: PolyglotTypography.monoBadge(
+                              colors.textMuted,
+                              size: 10,
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          Icon(
+                            _expanded
+                                ? Icons.expand_less_rounded
+                                : Icons.expand_more_rounded,
+                            size: 13.5,
+                            color: colors.textMuted,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            if (isFailed && entry.error != null && entry.error!.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                entry.error!,
+                style: PolyglotTypography.body(colors.statusDanger, size: 11.5),
+              ),
+            ],
+            if (_expanded && hasSummary) ...[
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: colors.bgElevated.withValues(alpha: 0.8),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: SelectableText(
+                  entry.summary!,
+                  style: PolyglotTypography.body(
+                    colors.textSecondary,
+                    size: 11.5,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
