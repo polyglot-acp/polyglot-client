@@ -8531,6 +8531,186 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This prompt and all subsequent mainline turns and derived branches will be detached (soft tombstone), and the prompt text will be restored into the composer for editing. You can restore everything with Undo reset.'**
   String get turnGraphResetUserConfirmBody;
+
+  /// No description provided for @settingsTelemetryStatusBarTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Bottom telemetry status bar'**
+  String get settingsTelemetryStatusBarTitle;
+
+  /// No description provided for @settingsTelemetryStatusBarSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Show workspace, context budget, cache hit rate, live TPS, and Compact controls along the bottom edge.'**
+  String get settingsTelemetryStatusBarSubtitle;
+
+  /// No description provided for @statusBarNoWorkspace.
+  ///
+  /// In en, this message translates to:
+  /// **'No workspace'**
+  String get statusBarNoWorkspace;
+
+  /// No description provided for @statusBarSelectWorkspace.
+  ///
+  /// In en, this message translates to:
+  /// **'Select workspace'**
+  String get statusBarSelectWorkspace;
+
+  /// No description provided for @statusBarCompacting.
+  ///
+  /// In en, this message translates to:
+  /// **'Compacting…'**
+  String get statusBarCompacting;
+
+  /// No description provided for @statusBarCompactAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Compact'**
+  String get statusBarCompactAction;
+
+  /// No description provided for @statusBarCompactTooltipRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'Compaction in progress…'**
+  String get statusBarCompactTooltipRunning;
+
+  /// No description provided for @statusBarCompactTooltipReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Compact conversation context now'**
+  String get statusBarCompactTooltipReady;
+
+  /// No description provided for @statusBarCompactTooltipBusy.
+  ///
+  /// In en, this message translates to:
+  /// **'Wait for active turn to finish before compacting'**
+  String get statusBarCompactTooltipBusy;
+
+  /// No description provided for @statusBarCacheLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache {value}'**
+  String statusBarCacheLabel(String value);
+
+  /// No description provided for @compactionStatusRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'Compacting context…'**
+  String get compactionStatusRunning;
+
+  /// No description provided for @compactionStatusCompleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Context compacted'**
+  String get compactionStatusCompleted;
+
+  /// No description provided for @compactionStatusFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Compaction failed'**
+  String get compactionStatusFailed;
+
+  /// No description provided for @compactionStatusCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Compaction cancelled'**
+  String get compactionStatusCancelled;
+
+  /// No description provided for @compactionTriggerAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto'**
+  String get compactionTriggerAuto;
+
+  /// No description provided for @compactionTriggerManual.
+  ///
+  /// In en, this message translates to:
+  /// **'Manual'**
+  String get compactionTriggerManual;
+
+  /// No description provided for @compactionTriggerIdle.
+  ///
+  /// In en, this message translates to:
+  /// **'Idle'**
+  String get compactionTriggerIdle;
+
+  /// No description provided for @compactionShowSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Summary'**
+  String get compactionShowSummary;
+
+  /// No description provided for @compactionHideSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide summary'**
+  String get compactionHideSummary;
+
+  /// No description provided for @usageAutoCompactTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-compact limit'**
+  String get usageAutoCompactTitle;
+
+  /// No description provided for @usageAutoCompactSubtitleModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved per model ({model}). Automatically summarizes older turns once reached.'**
+  String usageAutoCompactSubtitleModel(String model);
+
+  /// No description provided for @usageAutoCompactSubtitleDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatically summarizes older turns once the context threshold is reached.'**
+  String get usageAutoCompactSubtitleDefault;
+
+  /// No description provided for @usageAutoCompactPresetNative.
+  ///
+  /// In en, this message translates to:
+  /// **'Native'**
+  String get usageAutoCompactPresetNative;
+
+  /// No description provided for @usageAutoCompactPresetCustom.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom'**
+  String get usageAutoCompactPresetCustom;
+
+  /// No description provided for @usageAutoCompactCustomHint.
+  ///
+  /// In en, this message translates to:
+  /// **'e.g. 180k, 0.5m, or 35%'**
+  String get usageAutoCompactCustomHint;
+
+  /// No description provided for @usageAutoCompactCustomApply.
+  ///
+  /// In en, this message translates to:
+  /// **'Apply'**
+  String get usageAutoCompactCustomApply;
+
+  /// No description provided for @usageAutoCompactCustomInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter tokens (≥ 4k, e.g. 180k) or percentage (5%–99%)'**
+  String get usageAutoCompactCustomInvalid;
+
+  /// No description provided for @usageAutoCompactNativeBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Native support'**
+  String get usageAutoCompactNativeBadge;
+
+  /// No description provided for @usageAutoCompactNativeTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'{provider} natively honors this threshold via {envVar}.'**
+  String usageAutoCompactNativeTooltip(String provider, String envVar);
+
+  /// No description provided for @usageAutoCompactManagedTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Managed automatically between turns via /compact.'**
+  String get usageAutoCompactManagedTooltip;
 }
 
 class _AppLocalizationsDelegate

@@ -314,8 +314,8 @@ final class _SettingsDialogState extends State<SettingsDialog> {
 
   Future<void> _saveWorkspaceIfChanged(String raw) async {
     final next = raw.trim();
-    final current =
-        (widget.settingsService.settings.defaultWorkspace ?? '').trim();
+    final current = (widget.settingsService.settings.defaultWorkspace ?? '')
+        .trim();
     if (next == current) return;
     await widget.settingsService.setDefaultWorkspace(next);
   }
@@ -472,8 +472,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                 _NavRailItem(
                                   icon: Icons.folder_outlined,
                                   label: l10n.settingsTabWorkspace,
-                                  selected:
-                                      _activeTab == SettingsTab.workspace,
+                                  selected: _activeTab == SettingsTab.workspace,
                                   onTap: () => setState(
                                     () => _activeTab = SettingsTab.workspace,
                                   ),
@@ -582,8 +581,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                     selected:
                                         _activeTab == SettingsTab.desktopPet,
                                     onTap: () => setState(
-                                      () =>
-                                          _activeTab = SettingsTab.desktopPet,
+                                      () => _activeTab = SettingsTab.desktopPet,
                                     ),
                                   ),
                                 if (widget.hubRelayService != null)
@@ -688,134 +686,144 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                 24,
                               ),
                               child: switch (_activeTab) {
-                              SettingsTab.appearance => _buildAppearanceTab(
-                                colors,
-                                settings,
-                              ),
-                              SettingsTab.agents => _buildAgentsTab(
-                                colors,
-                                settings,
-                              ),
-                              SettingsTab.skills =>
-                                widget.skillsRegistry != null
-                                    ? SkillsHubTab(
-                                        skillsRegistry: widget.skillsRegistry!,
-                                        settingsService: widget.settingsService,
-                                        workingDirectory:
-                                            widget.workingDirectory,
-                                        onPreviewSkill:
-                                            widget.onPreviewSkill != null
-                                            ? (skill) {
-                                                Navigator.of(context).pop();
-                                                widget.onPreviewSkill!(skill);
-                                              }
-                                            : null,
-                                      )
-                                    : const SizedBox.shrink(),
-                              SettingsTab.shortcuts =>
-                                widget.commandRegistry != null
-                                    ? ShortcutsSettingsTab(
-                                        settingsService: widget.settingsService,
-                                        commandRegistry:
-                                            widget.commandRegistry!,
-                                        quickPromptHealth:
-                                            widget.quickPromptHealth,
-                                        onOpenQuickPrompt:
-                                            widget.onOpenQuickPrompt,
-                                      )
-                                    : const SizedBox.shrink(),
-                              SettingsTab.webChips => WebChipsSettingsTab(
-                                settingsService: widget.settingsService,
-                                yamlPluginManager:
-                                    widget.webChipYamlPluginManager,
-                              ),
-                              SettingsTab.browser =>
-                                widget.browserService != null
-                                    ? BrowserSettingsTab(
-                                        settingsService: widget.settingsService,
-                                        browserService: widget.browserService!,
-                                        onDraftAgentPrompt:
-                                            widget.onDraftAgentPrompt != null
-                                            ? (prompt) {
-                                                Navigator.of(context).pop();
-                                                widget.onDraftAgentPrompt!(
-                                                  prompt,
-                                                );
-                                              }
-                                            : null,
-                                      )
-                                    : const SizedBox.shrink(),
-                              SettingsTab.computerUse =>
-                                widget.computerUseService != null
-                                    ? ComputerUseSettingsTab(
-                                        settingsService: widget.settingsService,
-                                        computerUseService:
-                                            widget.computerUseService!,
-                                        onDraftAgentPrompt:
-                                            widget.onDraftAgentPrompt != null
-                                            ? (prompt) {
-                                                Navigator.of(context).pop();
-                                                widget.onDraftAgentPrompt!(
-                                                  prompt,
-                                                );
-                                              }
-                                            : null,
-                                      )
-                                    : const SizedBox.shrink(),
-                              SettingsTab.desktopPet =>
-                                widget.petRuntimeService != null
-                                    ? DesktopPetSettingsTab(
-                                        settingsService: widget.settingsService,
-                                        petRuntimeService:
-                                            widget.petRuntimeService!,
-                                        droppedFilesStream:
-                                            widget.droppedFilesStream,
-                                      )
-                                    : const SizedBox.shrink(),
-                              SettingsTab.relay =>
-                                widget.hubRelayService != null
-                                    ? RelaySettingsTab(
-                                        settingsService: widget.settingsService,
-                                        hubRelayService:
-                                            widget.hubRelayService!,
-                                        onOpenRemoteSession:
-                                            widget.onOpenRemoteSession != null
-                                            ? (nodeId, sessionId) {
-                                                Navigator.of(context).pop();
-                                                widget.onOpenRemoteSession!(
-                                                  nodeId,
-                                                  sessionId,
-                                                );
-                                              }
-                                            : null,
-                                        onCreateRemoteSession:
-                                            widget.onCreateRemoteSession != null
-                                            ? (
-                                                nodeId, {
-                                                projectId,
-                                                workspacePath,
-                                              }) async {
-                                                Navigator.of(context).pop();
-                                                await widget
-                                                    .onCreateRemoteSession!(
-                                                  nodeId,
-                                                  projectId: projectId,
-                                                  workspacePath: workspacePath,
-                                                );
-                                              }
-                                            : null,
-                                      )
-                                    : const SizedBox.shrink(),
-                              SettingsTab.usage => _buildUsageTab(colors),
-                              SettingsTab.workspace => _buildWorkspaceTab(
-                                colors,
-                                settings,
-                              ),
-                              SettingsTab.network => NetworkSettingsTab(
-                                settingsService: widget.settingsService,
-                                browserService: widget.browserService,
-                              ),
-                            },
+                                SettingsTab.appearance => _buildAppearanceTab(
+                                  colors,
+                                  settings,
+                                ),
+                                SettingsTab.agents => _buildAgentsTab(
+                                  colors,
+                                  settings,
+                                ),
+                                SettingsTab.skills =>
+                                  widget.skillsRegistry != null
+                                      ? SkillsHubTab(
+                                          skillsRegistry:
+                                              widget.skillsRegistry!,
+                                          settingsService:
+                                              widget.settingsService,
+                                          workingDirectory:
+                                              widget.workingDirectory,
+                                          onPreviewSkill:
+                                              widget.onPreviewSkill != null
+                                              ? (skill) {
+                                                  Navigator.of(context).pop();
+                                                  widget.onPreviewSkill!(skill);
+                                                }
+                                              : null,
+                                        )
+                                      : const SizedBox.shrink(),
+                                SettingsTab.shortcuts =>
+                                  widget.commandRegistry != null
+                                      ? ShortcutsSettingsTab(
+                                          settingsService:
+                                              widget.settingsService,
+                                          commandRegistry:
+                                              widget.commandRegistry!,
+                                          quickPromptHealth:
+                                              widget.quickPromptHealth,
+                                          onOpenQuickPrompt:
+                                              widget.onOpenQuickPrompt,
+                                        )
+                                      : const SizedBox.shrink(),
+                                SettingsTab.webChips => WebChipsSettingsTab(
+                                  settingsService: widget.settingsService,
+                                  yamlPluginManager:
+                                      widget.webChipYamlPluginManager,
+                                ),
+                                SettingsTab.browser =>
+                                  widget.browserService != null
+                                      ? BrowserSettingsTab(
+                                          settingsService:
+                                              widget.settingsService,
+                                          browserService:
+                                              widget.browserService!,
+                                          onDraftAgentPrompt:
+                                              widget.onDraftAgentPrompt != null
+                                              ? (prompt) {
+                                                  Navigator.of(context).pop();
+                                                  widget.onDraftAgentPrompt!(
+                                                    prompt,
+                                                  );
+                                                }
+                                              : null,
+                                        )
+                                      : const SizedBox.shrink(),
+                                SettingsTab.computerUse =>
+                                  widget.computerUseService != null
+                                      ? ComputerUseSettingsTab(
+                                          settingsService:
+                                              widget.settingsService,
+                                          computerUseService:
+                                              widget.computerUseService!,
+                                          onDraftAgentPrompt:
+                                              widget.onDraftAgentPrompt != null
+                                              ? (prompt) {
+                                                  Navigator.of(context).pop();
+                                                  widget.onDraftAgentPrompt!(
+                                                    prompt,
+                                                  );
+                                                }
+                                              : null,
+                                        )
+                                      : const SizedBox.shrink(),
+                                SettingsTab.desktopPet =>
+                                  widget.petRuntimeService != null
+                                      ? DesktopPetSettingsTab(
+                                          settingsService:
+                                              widget.settingsService,
+                                          petRuntimeService:
+                                              widget.petRuntimeService!,
+                                          droppedFilesStream:
+                                              widget.droppedFilesStream,
+                                        )
+                                      : const SizedBox.shrink(),
+                                SettingsTab.relay =>
+                                  widget.hubRelayService != null
+                                      ? RelaySettingsTab(
+                                          settingsService:
+                                              widget.settingsService,
+                                          hubRelayService:
+                                              widget.hubRelayService!,
+                                          onOpenRemoteSession:
+                                              widget.onOpenRemoteSession != null
+                                              ? (nodeId, sessionId) {
+                                                  Navigator.of(context).pop();
+                                                  widget.onOpenRemoteSession!(
+                                                    nodeId,
+                                                    sessionId,
+                                                  );
+                                                }
+                                              : null,
+                                          onCreateRemoteSession:
+                                              widget.onCreateRemoteSession !=
+                                                  null
+                                              ? (
+                                                  nodeId, {
+                                                  projectId,
+                                                  workspacePath,
+                                                }) async {
+                                                  Navigator.of(context).pop();
+                                                  await widget
+                                                      .onCreateRemoteSession!(
+                                                    nodeId,
+                                                    projectId: projectId,
+                                                    workspacePath:
+                                                        workspacePath,
+                                                  );
+                                                }
+                                              : null,
+                                        )
+                                      : const SizedBox.shrink(),
+                                SettingsTab.usage => _buildUsageTab(colors),
+                                SettingsTab.workspace => _buildWorkspaceTab(
+                                  colors,
+                                  settings,
+                                ),
+                                SettingsTab.network => NetworkSettingsTab(
+                                  settingsService: widget.settingsService,
+                                  browserService: widget.browserService,
+                                ),
+                              },
                             ),
                           ),
                         ),
@@ -831,57 +839,46 @@ final class _SettingsDialogState extends State<SettingsDialog> {
     );
   }
 
-  (String title, String subtitle) _activeSectionMeta(AppLocalizations l10n) =>
-      switch (_activeTab) {
-        SettingsTab.appearance => (
-          l10n.settingsTabAppearance,
-          l10n.settingsSubtitleAppearance,
-        ),
-        SettingsTab.agents => (
-          l10n.settingsTabAgents,
-          l10n.settingsSubtitleAgents,
-        ),
-        SettingsTab.skills => (
-          l10n.settingsTabSkills,
-          l10n.settingsSubtitleSkills,
-        ),
-        SettingsTab.shortcuts => (
-          l10n.settingsTabShortcuts,
-          l10n.settingsSubtitleShortcuts,
-        ),
-        SettingsTab.webChips => (
-          l10n.settingsTabWebChips,
-          l10n.settingsSubtitleWebChips,
-        ),
-        SettingsTab.browser => (
-          l10n.settingsTabBrowser,
-          l10n.settingsSubtitleBrowser,
-        ),
-        SettingsTab.computerUse => (
-          l10n.settingsTabComputerUse,
-          l10n.settingsSubtitleComputerUse,
-        ),
-        SettingsTab.desktopPet => (
-          l10n.settingsTabDesktopPet,
-          l10n.settingsSubtitleDesktopPet,
-        ),
-        SettingsTab.relay => (
-          l10n.settingsTabRelay,
-          l10n.settingsSubtitleRelay,
-        ),
-        SettingsTab.usage => (
-          l10n.settingsTabUsage,
-          l10n.settingsSubtitleUsage,
-        ),
-        SettingsTab.workspace => (
-          l10n.settingsTabWorkspace,
-          l10n.settingsSubtitleWorkspace,
-        ),
-        SettingsTab.network => (
-          l10n.settingsTabNetworkTitle,
-          l10n.settingsSubtitleNetwork,
-        ),
-      };
+  (String title, String subtitle) _activeSectionMeta(
+    AppLocalizations l10n,
+  ) => switch (_activeTab) {
+    SettingsTab.appearance => (
+      l10n.settingsTabAppearance,
+      l10n.settingsSubtitleAppearance,
+    ),
+    SettingsTab.agents => (l10n.settingsTabAgents, l10n.settingsSubtitleAgents),
+    SettingsTab.skills => (l10n.settingsTabSkills, l10n.settingsSubtitleSkills),
+    SettingsTab.shortcuts => (
+      l10n.settingsTabShortcuts,
+      l10n.settingsSubtitleShortcuts,
+    ),
+    SettingsTab.webChips => (
+      l10n.settingsTabWebChips,
+      l10n.settingsSubtitleWebChips,
+    ),
+    SettingsTab.browser => (
+      l10n.settingsTabBrowser,
+      l10n.settingsSubtitleBrowser,
+    ),
+    SettingsTab.computerUse => (
+      l10n.settingsTabComputerUse,
+      l10n.settingsSubtitleComputerUse,
+    ),
+    SettingsTab.desktopPet => (
+      l10n.settingsTabDesktopPet,
+      l10n.settingsSubtitleDesktopPet,
+    ),
+    SettingsTab.relay => (l10n.settingsTabRelay, l10n.settingsSubtitleRelay),
+    SettingsTab.usage => (l10n.settingsTabUsage, l10n.settingsSubtitleUsage),
+    SettingsTab.workspace => (
+      l10n.settingsTabWorkspace,
+      l10n.settingsSubtitleWorkspace,
+    ),
+    SettingsTab.network => (
+      l10n.settingsTabNetworkTitle,
+      l10n.settingsSubtitleNetwork,
+    ),
+  };
 
   Widget _buildAgentsTab(PolyglotColors colors, AppSettings settings) {
     final adapters = widget.agentRegistry.adapters;
@@ -923,9 +920,8 @@ final class _SettingsDialogState extends State<SettingsDialog> {
             onSetDefault: () => unawaited(
               widget.settingsService.setDefaultAgentId(adapters[i].id),
             ),
-            onRefresh: () => unawaited(
-              widget.agentRegistry.detectAgent(adapters[i].id),
-            ),
+            onRefresh: () =>
+                unawaited(widget.agentRegistry.detectAgent(adapters[i].id)),
             onSignIn: () => unawaited(_openAuthenticate(adapters[i])),
             onConfigure: adapters[i].isBuiltIn
                 ? () => _configureBuiltInAgent(adapters[i].id)
@@ -1037,12 +1033,12 @@ final class _SettingsDialogState extends State<SettingsDialog> {
         for (final c in modeOpt.options)
           if (c.value != SessionSnapshot.bypassPermissionsModeId)
             (c.value, c.name)
-      else ...[
-        ('plan', l10n.settingsModePlan),
-        ('default', l10n.settingsModeAskBeforeEdits),
-        ('accept-edits', l10n.settingsModeAcceptEdits),
-        ('auto', l10n.settingsModeAuto),
-      ],
+          else ...[
+            ('plan', l10n.settingsModePlan),
+            ('default', l10n.settingsModeAskBeforeEdits),
+            ('accept-edits', l10n.settingsModeAcceptEdits),
+            ('auto', l10n.settingsModeAuto),
+          ],
       (
         SessionSnapshot.bypassPermissionsModeId,
         l10n.settingsModeBypassPermissions,
@@ -1386,15 +1382,18 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                   for (final plugin in atmospherePlugins)
                     (plugin.id, isZh ? plugin.labelZh : plugin.labelEn),
                 ],
-                onChanged: (id) => unawaited(
-                  widget.settingsService.setAtmospherePluginId(id),
-                ),
+                onChanged: (id) =>
+                    unawaited(widget.settingsService.setAtmospherePluginId(id)),
               ),
               if (activeAtmosphere.options.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 Divider(height: 1, color: colors.borderSubtle),
                 const SizedBox(height: 10),
-                for (var oi = 0; oi < activeAtmosphere.options.length; oi++) ...[
+                for (
+                  var oi = 0;
+                  oi < activeAtmosphere.options.length;
+                  oi++
+                ) ...[
                   if (oi > 0) const SizedBox(height: 10),
                   Builder(
                     builder: (_) {
@@ -1564,10 +1563,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
     );
   }
 
-  Widget _buildPromptQueueSection(
-    PolyglotColors colors,
-    AppSettings settings,
-  ) {
+  Widget _buildPromptQueueSection(PolyglotColors colors, AppSettings settings) {
     final l10n = context.l10n;
     final enterQueues =
         settings.busySubmitBehavior ==
@@ -1819,12 +1815,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                 const SizedBox(width: 12),
                 SettingsSegmentedControl<int>(
                   value: settings.crossSessionMaxDepth,
-                  items: const [
-                    (1, '1'),
-                    (2, '2'),
-                    (3, '3'),
-                    (5, '5'),
-                  ],
+                  items: const [(1, '1'), (2, '2'), (3, '3'), (5, '5')],
                   onChanged: (next) => unawaited(
                     widget.settingsService.setCrossSessionMaxDepth(next),
                   ),
@@ -1837,10 +1828,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
     );
   }
 
-  Widget _buildBranchingSection(
-    PolyglotColors colors,
-    AppSettings settings,
-  ) {
+  Widget _buildBranchingSection(PolyglotColors colors, AppSettings settings) {
     final l10n = context.l10n;
     final uiMode = settings.effectiveUiBranchReturnPolicy;
     final policyHint = uiMode.isDirectMode
@@ -2018,8 +2006,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
               ),
               const SizedBox(width: 12),
               SettingsSegmentedControl<bool>(
-                value:
-                    settings.defaultMarkdownPreviewPluginId != 'code-editor',
+                value: settings.defaultMarkdownPreviewPluginId != 'code-editor',
                 items: [
                   (true, l10n.settingsRendered),
                   (false, l10n.settingsCodeAndDiff),
@@ -2213,18 +2200,12 @@ final class _SettingsDialogState extends State<SettingsDialog> {
               const SizedBox(width: 12),
               SettingsToggleSwitch(
                 value: settings.showImageThumbnails,
-                onChanged: (v) => unawaited(
-                  widget.settingsService.setShowImageThumbnails(v),
-                ),
+                onChanged: (v) =>
+                    unawaited(widget.settingsService.setShowImageThumbnails(v)),
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          Divider(
-            height: 1,
-            color: colors.borderSubtle.withValues(alpha: 0.65),
-          ),
-          const SizedBox(height: 12),
+          const SettingsCardDivider(),
           Row(
             children: [
               Expanded(
@@ -2232,16 +2213,16 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Bottom telemetry status bar',
+                      l10n.settingsTelemetryStatusBarTitle,
                       style: PolyglotTypography.uiLabel(
                         colors.textPrimary,
-                        size: 13,
+                        size: 12.5,
                         weight: FontWeight.w500,
                       ),
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Show workspace, context budget, cache hit rate, live TPS, and Compact controls along the window bottom edge.',
+                      l10n.settingsTelemetryStatusBarSubtitle,
                       style: PolyglotTypography.uiLabel(
                         colors.textMuted,
                         size: 11.5,
@@ -2482,10 +2463,12 @@ final class _AgentProviderCardState extends State<_AgentProviderCard> {
         ? colors.accentSecondary
         : colors.statusOk;
 
-    final version =
-        det?.version ?? widget.capabilities?.agentVersion;
+    final version = det?.version ?? widget.capabilities?.agentVersion;
     final modelCount =
-        widget.capabilities?.optionForSlot(AgentConfigSlot.model)?.options.length ??
+        widget.capabilities
+            ?.optionForSlot(AgentConfigSlot.model)
+            ?.options
+            .length ??
         0;
 
     final metaParts = <String>[

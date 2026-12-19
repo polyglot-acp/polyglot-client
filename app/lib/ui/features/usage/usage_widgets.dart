@@ -4,6 +4,7 @@ import 'package:acp/acp.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../agents/agent_adapter.dart';
+import '../../../agents/agent_profile.dart';
 import '../../../agents/agent_quota.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../l10n/l10n.dart';
@@ -13,6 +14,7 @@ import '../../design/aerospace_icons.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/provider_icon.dart';
+import '../settings/settings_primitives.dart';
 import '../transcript/turn_stats_footer.dart';
 
 /// Compact human-readable token formatter (`840`, `14.2k`, `200k`, `1.2M`).
@@ -46,11 +48,7 @@ Color quotaRemainingColor(PolyglotColors colors, double remainingFraction) {
 
 /// Single subscription rate-limit bar (`5-hour limit`, `Weekly limit`, etc.).
 final class QuotaBucketRow extends StatelessWidget {
-  const QuotaBucketRow({
-    super.key,
-    required this.bucket,
-    this.now,
-  });
+  const QuotaBucketRow({super.key, required this.bucket, this.now});
 
   final AgentQuotaBucket bucket;
   final DateTime? now;
@@ -172,7 +170,8 @@ final class ProviderQuotaCard extends StatelessWidget {
     final effectiveNow = now ?? DateTime.now();
     final effectiveTier = snapshot?.tierLabel ?? tierLabel;
     final metaParts = <String>[
-      if (snapshot != null) formatQuotaUpdatedAt(snapshot!.fetchedAt, effectiveNow),
+      if (snapshot != null)
+        formatQuotaUpdatedAt(snapshot!.fetchedAt, effectiveNow),
       if (!compact &&
           snapshot?.accountEmail != null &&
           snapshot!.accountEmail!.isNotEmpty)
@@ -229,7 +228,8 @@ final class ProviderQuotaCard extends StatelessWidget {
                             ),
                           ),
                         ),
-                        if (effectiveTier != null && effectiveTier.isNotEmpty) ...[
+                        if (effectiveTier != null &&
+                            effectiveTier.isNotEmpty) ...[
                           const SizedBox(width: 7),
                           Container(
                             padding: const EdgeInsets.symmetric(
@@ -556,45 +556,184 @@ final class _QuotaRefreshChipState extends State<_QuotaRefreshChip> {
   }
 }
 
-/// Compact dual-track auto-compaction policy controls rendered inside `Usage` (`ADR 0004`, `ADR 0009`).
-final class _AutoCompactionPolicyCard extends StatelessWidget {
+/// Per-model auto-compaction budget controls rendered inside `Usage` (`ADR 0004`, `ADR 0009`).
+///
+/// Follows Polyglot's border-diet Aerospace design language (`SettingsToggleSwitch`,
+/// `SettingsFilterChip`, `SettingsTextField`, `SettingsStatusBadge`) and adapts
+/// preset tiers to the active model's reported context window while supporting
+/// arbitrary custom token (`180k`, `0.5m`) or percentage (`35%`) limits.
+final class _AutoCompactionPolicyCard extends StatefulWidget {
   const _AutoCompactionPolicyCard({
     required this.settingsService,
+    required this.agentId,
+    required this.providerName,
+    required this.providerKind,
+    this.modelId,
+    this.modelLabel,
+    this.contextSize = 0,
     this.onPolicyChanged,
   });
 
   final SettingsService settingsService;
+  final String agentId;
+  final String providerName;
+  final AgentProviderKind providerKind;
+  final String? modelId;
+  final String? modelLabel;
+  final int contextSize;
   final VoidCallback? onPolicyChanged;
 
-  static const List<(String label, int? tokens, int? percent)> _presets = [
-    ('Native', null, null),
-    ('150k', 150000, null),
-    ('200k', 200000, null),
-    ('250k', 250000, null),
-    ('50%', null, 50),
-  ];
+  @override
+  State<_AutoCompactionPolicyCard> createState() =>
+      _AutoCompactionPolicyCardState();
+}
+
+final class _AutoCompactionPolicyCardState
+    extends State<_AutoCompactionPolicyCard> {
+  final TextEditingController _customController = TextEditingController();
+  bool _customEditorOpen = false;
+  String? _customError;
+
+  @override
+  void dispose() {
+    _customController.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant _AutoCompactionPolicyCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.agentId != widget.agentId ||
+        oldWidget.modelId != widget.modelId) {
+      _customEditorOpen = false;
+      _customError = null;
+      _customController.clear();
+    }
+  }
+
+  List<({String label, int? tokens, int? percent, String? tooltip})>
+  _buildPresets(AppLocalizations l10n) {
+    final ctx = widget.contextSize;
+    String? pctTooltip(int pct) {
+      if (ctx <= 0) return null;
+      final resolved = (ctx * pct / 100).round();
+      return '$pct% · ${formatCompactTokens(resolved)} tokens';
+    }
+
+    if (ctx >= 500000) {
+      return [
+        (
+          label: l10n.usageAutoCompactPresetNative,
+          tokens: null,
+          percent: null,
+          tooltip: null,
+        ),
+        (label: '25%', tokens: null, percent: 25, tooltip: pctTooltip(25)),
+        (label: '50%', tokens: null, percent: 50, tooltip: pctTooltip(50)),
+        (label: '75%', tokens: null, percent: 75, tooltip: pctTooltip(75)),
+      ];
+    }
+    if (ctx > 0) {
+      return [
+        (
+          label: l10n.usageAutoCompactPresetNative,
+          tokens: null,
+          percent: null,
+          tooltip: null,
+        ),
+        (label: '50%', tokens: null, percent: 50, tooltip: pctTooltip(50)),
+        (label: '75%', tokens: null, percent: 75, tooltip: pctTooltip(75)),
+        (label: '85%', tokens: null, percent: 85, tooltip: pctTooltip(85)),
+      ];
+    }
+    return [
+      (
+        label: l10n.usageAutoCompactPresetNative,
+        tokens: null,
+        percent: null,
+        tooltip: null,
+      ),
+      (label: '25%', tokens: null, percent: 25, tooltip: null),
+      (label: '50%', tokens: null, percent: 50, tooltip: null),
+      (label: '75%', tokens: null, percent: 75, tooltip: null),
+      (label: '200k', tokens: 200000, percent: null, tooltip: null),
+    ];
+  }
+
+  String _formatPolicyValue(ModelCompactionPolicy policy) {
+    if (policy.budgetTokens != null && policy.budgetTokens! > 0) {
+      return formatCompactTokens(policy.budgetTokens!);
+    }
+    if (policy.budgetPercent != null) {
+      return '${policy.budgetPercent}%';
+    }
+    return '';
+  }
+
+  Future<void> _savePolicy(ModelCompactionPolicy policy) async {
+    await widget.settingsService.update(
+      (cur) => cur.withModelCompactionPolicy(
+        agentId: widget.agentId,
+        modelId: widget.modelId,
+        policy: policy,
+      ),
+    );
+    widget.onPolicyChanged?.call();
+  }
+
+  Future<void> _submitCustom(AppLocalizations l10n) async {
+    final parsed = ModelCompactionPolicy.parseCustomBudget(
+      _customController.text,
+    );
+    if (parsed == null) {
+      setState(() => _customError = l10n.usageAutoCompactCustomInvalid);
+      return;
+    }
+    setState(() {
+      _customError = null;
+      _customEditorOpen = false;
+    });
+    await _savePolicy(
+      ModelCompactionPolicy(
+        enabled: true,
+        budgetTokens: parsed.tokens,
+        budgetPercent: parsed.percent,
+        forwardNativeEnv: true,
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
+    final nativeEnvVar = widget.providerKind.nativeAutoCompactEnvVar;
+    final displayModel = (widget.modelLabel?.trim().isNotEmpty ?? false)
+        ? widget.modelLabel!.trim()
+        : ((widget.modelId?.trim().isNotEmpty ?? false)
+              ? widget.modelId!.trim()
+              : widget.providerName);
+
     return ListenableBuilder(
-      listenable: settingsService,
+      listenable: widget.settingsService,
       builder: (context, _) {
-        final s = settingsService.settings;
-        Future<void> applyPreset(int? tokens, int? percent) async {
-          await settingsService.update(
-            (cur) => cur.copyWith(
-              autoCompactBudgetTokens: tokens,
-              clearAutoCompactBudgetTokens: tokens == null,
-              autoCompactBudgetPercent: percent,
-              clearAutoCompactBudgetPercent: percent == null,
-              autoCompactEnabled: tokens != null || percent != null
-                  ? true
-                  : false,
-            ),
-          );
-          onPolicyChanged?.call();
-        }
+        final policy = widget.settingsService.settings.compactionPolicyFor(
+          agentId: widget.agentId,
+          modelId: widget.modelId,
+        );
+        final presets = _buildPresets(l10n);
+        final matchesAnyPreset = presets.any((p) {
+          if (p.tokens == null && p.percent == null) {
+            return !policy.enabled;
+          }
+          return policy.enabled &&
+              policy.budgetTokens == p.tokens &&
+              policy.budgetPercent == p.percent;
+        });
+        final isCustomActive = policy.enabled && !matchesAnyPreset;
+        final customLabel = isCustomActive
+            ? _formatPolicyValue(policy)
+            : l10n.usageAutoCompactPresetCustom;
 
         return Container(
           padding: const EdgeInsets.all(12),
@@ -607,104 +746,192 @@ final class _AutoCompactionPolicyCard extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          'Auto-compaction budget',
-                          style: PolyglotTypography.uiLabel(
-                            colors.textPrimary,
-                            size: 12,
-                            weight: FontWeight.w600,
-                          ),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              l10n.usageAutoCompactTitle,
+                              style: PolyglotTypography.uiLabel(
+                                colors.textPrimary,
+                                size: 12,
+                                weight: FontWeight.w600,
+                              ),
+                            ),
+                            if (nativeEnvVar != null)
+                              Tooltip(
+                                message: l10n.usageAutoCompactNativeTooltip(
+                                  widget.providerName,
+                                  nativeEnvVar,
+                                ),
+                                child: SettingsStatusBadge(
+                                  label: l10n.usageAutoCompactNativeBadge,
+                                  tone: SettingsTone.accent,
+                                ),
+                              ),
+                          ],
                         ),
-                        const SizedBox(height: 2),
+                        const SizedBox(height: 3),
                         Text(
-                          'Forwards native provider override + post-turn safety net',
+                          l10n.usageAutoCompactSubtitleModel(displayModel),
                           style: PolyglotTypography.uiLabel(
                             colors.textMuted,
-                            size: 10.5,
-                          ),
+                            size: 11,
+                            weight: FontWeight.w400,
+                          ).copyWith(height: 1.38),
                         ),
                       ],
                     ),
                   ),
-                  Switch(
-                    value: s.autoCompactEnabled,
+                  const SizedBox(width: 10),
+                  SettingsToggleSwitch(
+                    value: policy.enabled,
                     onChanged: (val) {
+                      if (!val) {
+                        setState(() {
+                          _customEditorOpen = false;
+                          _customError = null;
+                        });
+                        unawaited(
+                          _savePolicy(ModelCompactionPolicy.nativeDefault),
+                        );
+                        return;
+                      }
+                      final defaultPercent =
+                          (widget.contextSize > 0 &&
+                              widget.contextSize < 500000)
+                          ? 75
+                          : 25;
                       unawaited(
-                        settingsService
-                            .update(
-                              (cur) => cur.copyWith(
-                                autoCompactEnabled: val,
-                                autoCompactBudgetTokens:
-                                    val &&
-                                        cur.autoCompactBudgetTokens == null &&
-                                        cur.autoCompactBudgetPercent == null
-                                    ? 200000
-                                    : cur.autoCompactBudgetTokens,
-                              ),
-                            )
-                            .then((_) => onPolicyChanged?.call()),
+                        _savePolicy(
+                          ModelCompactionPolicy(
+                            enabled: true,
+                            budgetTokens: policy.budgetTokens,
+                            budgetPercent:
+                                policy.budgetTokens == null &&
+                                    policy.budgetPercent == null
+                                ? defaultPercent
+                                : policy.budgetPercent,
+                            forwardNativeEnv: true,
+                          ),
+                        ),
                       );
                     },
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 10),
               Wrap(
                 spacing: 6,
                 runSpacing: 6,
                 children: [
-                  for (final (label, tokens, pct) in _presets)
-                    Builder(
-                      builder: (ctx) {
-                        final selected = tokens == null && pct == null
-                            ? (!s.autoCompactEnabled &&
-                                  s.autoCompactBudgetTokens == null &&
-                                  s.autoCompactBudgetPercent == null)
-                            : (s.autoCompactBudgetTokens == tokens &&
-                                  s.autoCompactBudgetPercent == pct);
-                        return MouseRegion(
-                          cursor: SystemMouseCursors.click,
-                          child: GestureDetector(
-                            onTap: () => unawaited(applyPreset(tokens, pct)),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: selected
-                                    ? colors.accentPrimary.withValues(alpha: 0.16)
-                                    : colors.bgSubtle,
-                                borderRadius: BorderRadius.circular(6),
-                                border: Border.all(
-                                  color: selected
-                                      ? colors.accentPrimary.withValues(alpha: 0.5)
-                                      : colors.borderSubtle.withValues(alpha: 0.6),
-                                ),
-                              ),
-                              child: Text(
-                                label,
-                                style: PolyglotTypography.monoBadge(
-                                  selected
-                                      ? colors.accentPrimary
-                                      : colors.textSecondary,
-                                  size: 10.5,
-                                  weight: selected
-                                      ? FontWeight.w600
-                                      : FontWeight.w400,
-                                ),
-                              ),
-                            ),
+                  for (final preset in presets)
+                    SettingsFilterChip(
+                      label: preset.label,
+                      mono: preset.tokens != null || preset.percent != null,
+                      tooltip: preset.tooltip,
+                      selected: preset.tokens == null && preset.percent == null
+                          ? !policy.enabled
+                          : (policy.enabled &&
+                                policy.budgetTokens == preset.tokens &&
+                                policy.budgetPercent == preset.percent),
+                      onTap: () {
+                        setState(() {
+                          _customEditorOpen = false;
+                          _customError = null;
+                        });
+                        final isNative =
+                            preset.tokens == null && preset.percent == null;
+                        unawaited(
+                          _savePolicy(
+                            isNative
+                                ? ModelCompactionPolicy.nativeDefault
+                                : ModelCompactionPolicy(
+                                    enabled: true,
+                                    budgetTokens: preset.tokens,
+                                    budgetPercent: preset.percent,
+                                    forwardNativeEnv: true,
+                                  ),
                           ),
                         );
                       },
                     ),
+                  SettingsFilterChip(
+                    label: customLabel,
+                    mono: isCustomActive,
+                    selected: isCustomActive || _customEditorOpen,
+                    onTap: () {
+                      setState(() {
+                        _customEditorOpen = !_customEditorOpen;
+                        _customError = null;
+                        if (_customEditorOpen &&
+                            _customController.text.isEmpty &&
+                            policy.enabled) {
+                          _customController.text = _formatPolicyValue(policy);
+                        }
+                      });
+                    },
+                  ),
                 ],
+              ),
+              AnimatedSize(
+                duration: PolyglotMotion.normal(context),
+                curve: PolyglotMotion.easeOut,
+                alignment: Alignment.topCenter,
+                child: _customEditorOpen
+                    ? Padding(
+                        padding: const EdgeInsets.only(top: 10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: SettingsTextField(
+                                    controller: _customController,
+                                    mono: true,
+                                    hintText: l10n.usageAutoCompactCustomHint,
+                                    showClear: true,
+                                    onChanged: (_) {
+                                      if (_customError != null) {
+                                        setState(() => _customError = null);
+                                      }
+                                    },
+                                    onSubmitted: (_) =>
+                                        unawaited(_submitCustom(l10n)),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                SettingsButton(
+                                  label: l10n.usageAutoCompactCustomApply,
+                                  variant: SettingsButtonVariant.secondary,
+                                  compact: true,
+                                  onTap: () => unawaited(_submitCustom(l10n)),
+                                ),
+                              ],
+                            ),
+                            if (_customError != null) ...[
+                              const SizedBox(height: 5),
+                              Text(
+                                _customError!,
+                                style: PolyglotTypography.uiLabel(
+                                  colors.statusDanger,
+                                  size: 10.5,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      )
+                    : const SizedBox.shrink(),
               ),
             ],
           ),
@@ -770,7 +997,8 @@ final class _TokenMakeupBreakdown {
     int nonNeg(int? v) => (v == null || v <= 0) ? 0 : v;
 
     final rawInput = nonNeg(turn.inputTokens);
-    final cached = nonNeg(turn.cachedReadTokens) + nonNeg(turn.cachedWriteTokens);
+    final cached =
+        nonNeg(turn.cachedReadTokens) + nonNeg(turn.cachedWriteTokens);
     final thought = nonNeg(turn.thoughtTokens);
     final output = nonNeg(turn.outputTokens);
     final reportedTotal = nonNeg(turn.totalTokens);
@@ -990,7 +1218,7 @@ final class SessionTokenUsageCard extends StatelessWidget {
                     Text(
                       hasContext
                           ? '${formatCompactTokens(usage.contextUsed)} / ${formatCompactTokens(denom)} tokens'
-                              '${usage.hasEffectiveCompactLimit ? ' (cap ${formatCompactTokens(usage.contextSize)})' : ''}'
+                                '${usage.hasEffectiveCompactLimit ? ' (cap ${formatCompactTokens(usage.contextSize)})' : ''}'
                           : (activeModelLabel != null
                                 ? '$activeModelLabel · awaiting prompt'
                                 : 'No tokens recorded yet'),
@@ -1050,54 +1278,22 @@ final class SessionTokenUsageCard extends StatelessWidget {
                     value: formatTurnDuration(usage.lastTurnTtftMs!),
                   ),
                 if (onCompact != null)
-                  MouseRegion(
-                    cursor: (!isBusy && !usage.compactionInProgress)
-                        ? SystemMouseCursors.click
-                        : MouseCursor.defer,
-                    child: GestureDetector(
-                      onTap: (!isBusy && !usage.compactionInProgress)
-                          ? onCompact
-                          : null,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: colors.accentPrimary.withValues(
-                            alpha: (!isBusy && !usage.compactionInProgress)
-                                ? 0.14
-                                : 0.06,
-                          ),
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.compress_rounded,
-                              size: 11.5,
-                              color: (!isBusy && !usage.compactionInProgress)
-                                  ? colors.accentPrimary
-                                  : colors.textMuted,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              usage.compactionInProgress
-                                  ? 'Compacting…'
-                                  : 'Compact',
-                              style: PolyglotTypography.monoBadge(
-                                (!isBusy && !usage.compactionInProgress)
-                                    ? colors.accentPrimary
-                                    : colors.textMuted,
-                                size: 10.5,
-                                weight: FontWeight.w500,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
+                  SettingsButton(
+                    label: usage.compactionInProgress
+                        ? context.l10n.statusBarCompacting
+                        : context.l10n.statusBarCompactAction,
+                    icon: PolyglotIcons.compact,
+                    variant: SettingsButtonVariant.quiet,
+                    compact: true,
+                    loading: usage.compactionInProgress,
+                    tooltip: usage.compactionInProgress
+                        ? context.l10n.statusBarCompactTooltipRunning
+                        : (isBusy
+                              ? context.l10n.statusBarCompactTooltipBusy
+                              : context.l10n.statusBarCompactTooltipReady),
+                    onTap: (!isBusy && !usage.compactionInProgress)
+                        ? onCompact
+                        : null,
                   ),
               ],
             ),
@@ -1409,6 +1605,16 @@ final class ContextUsageTab extends StatelessWidget {
               const SizedBox(height: 14),
               _AutoCompactionPolicyCard(
                 settingsService: settingsService!,
+                agentId: activeAgentId,
+                providerName: adapter?.profile.name ?? activeAgentId,
+                providerKind:
+                    adapter?.profile.providerKind ??
+                    AgentProviderKind.fromWire(activeAgentId),
+                modelId:
+                    session?.modelConfigOption?.currentValue ??
+                    session?.models?.currentModelId,
+                modelLabel: activeModelLabel,
+                contextSize: session?.usage.contextSize ?? 0,
                 onPolicyChanged: onCompactionPolicyChanged,
               ),
             ],

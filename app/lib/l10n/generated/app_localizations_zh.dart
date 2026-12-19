@@ -4805,4 +4805,102 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get turnGraphResetUserConfirmBody =>
       '此条提问及其后的所有主线轮次与派生分支将被软标记为已分离，并将提问原文回填到输入框方便修改重发；随时可通过「撤销回退」恢复。';
+
+  @override
+  String get settingsTelemetryStatusBarTitle => '底部遥测状态栏';
+
+  @override
+  String get settingsTelemetryStatusBarSubtitle =>
+      '在窗口底边显示工作区、上下文预算、缓存命中率、实时吞吐与一键压缩入口。';
+
+  @override
+  String get statusBarNoWorkspace => '未选择工作区';
+
+  @override
+  String get statusBarSelectWorkspace => '选择工作区';
+
+  @override
+  String get statusBarCompacting => '压缩中…';
+
+  @override
+  String get statusBarCompactAction => '压缩';
+
+  @override
+  String get statusBarCompactTooltipRunning => '正在压缩上下文…';
+
+  @override
+  String get statusBarCompactTooltipReady => '立即压缩当前对话上下文';
+
+  @override
+  String get statusBarCompactTooltipBusy => '请等待当前轮次完成后再压缩';
+
+  @override
+  String statusBarCacheLabel(String value) {
+    return '缓存 $value';
+  }
+
+  @override
+  String get compactionStatusRunning => '正在压缩上下文…';
+
+  @override
+  String get compactionStatusCompleted => '已压缩上下文';
+
+  @override
+  String get compactionStatusFailed => '上下文压缩失败';
+
+  @override
+  String get compactionStatusCancelled => '已取消上下文压缩';
+
+  @override
+  String get compactionTriggerAuto => '自动';
+
+  @override
+  String get compactionTriggerManual => '手动';
+
+  @override
+  String get compactionTriggerIdle => '空闲';
+
+  @override
+  String get compactionShowSummary => '查看摘要';
+
+  @override
+  String get compactionHideSummary => '收起摘要';
+
+  @override
+  String get usageAutoCompactTitle => '自动压缩上限';
+
+  @override
+  String usageAutoCompactSubtitleModel(String model) {
+    return '按模型独立保存（$model），达到上限时自动摘要较早轮次。';
+  }
+
+  @override
+  String get usageAutoCompactSubtitleDefault => '上下文达到设定上限时，自动摘要较早轮次以释放窗口。';
+
+  @override
+  String get usageAutoCompactPresetNative => '厂商默认';
+
+  @override
+  String get usageAutoCompactPresetCustom => '自定义';
+
+  @override
+  String get usageAutoCompactCustomHint => '如 180k、0.5m 或 35%';
+
+  @override
+  String get usageAutoCompactCustomApply => '应用';
+
+  @override
+  String get usageAutoCompactCustomInvalid =>
+      '请输入 Token 数（≥ 4k，如 180k）或百分比（5%–99%）';
+
+  @override
+  String get usageAutoCompactNativeBadge => '原生支持';
+
+  @override
+  String usageAutoCompactNativeTooltip(String provider, String envVar) {
+    return '$provider 原生支持通过 $envVar 直接生效该压缩上限。';
+  }
+
+  @override
+  String get usageAutoCompactManagedTooltip => '在每轮对话结束后自动通过 /compact 触发压缩。';
 }

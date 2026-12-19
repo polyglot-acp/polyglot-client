@@ -379,12 +379,13 @@ final class SessionController extends ChangeNotifier {
        _processRunner = processRunner ?? IoProcessRunner(),
        _clock = clock ?? DateTime.now,
        _lastActivityAt =
-           snapshot.updatedAt ?? snapshot.createdAt ?? (clock ?? DateTime.now)(),
+           snapshot.updatedAt ??
+           snapshot.createdAt ??
+           (clock ?? DateTime.now)(),
        _state = snapshot.copyWith(
          isColdRestored: true,
-         configOptions: AgentAdapterFactory.forProfile(
-           _profile,
-         ).normalizeConfigOptions(snapshot.configOptions),
+         configOptions: AgentAdapterFactory.forProfile(_profile)
+             .normalizeConfigOptions(snapshot.configOptions),
        ),
        _entryCounter = snapshot.entriesLoaded
            ? snapshot.entries.length
@@ -723,10 +724,7 @@ final class SessionController extends ChangeNotifier {
     }
     final db = database;
     if (db == null) return;
-    _state = _state.copyWith(
-      loadingMoreBefore: true,
-      clearLoadMoreError: true,
-    );
+    _state = _state.copyWith(loadingMoreBefore: true, clearLoadMoreError: true);
     notifyListeners();
     try {
       final page = db.loadSessionEntriesPage(
@@ -805,8 +803,7 @@ final class SessionController extends ChangeNotifier {
   void _reportEngineUnavailable() {
     const err = AgentError(
       message: 'Embedded Rust ACP engine (acpd_ffi) is unavailable.',
-      fixHint:
-          'Ensure acpd_ffi is bundled next to the executable and restart Polyglot.',
+      fixHint: 'Ensure acpd_ffi is bundled next to the executable and restart Polyglot.',
     );
     _applyRustApplyResult(
       HubSessionMapper.applyError(_state, error: err, now: _clock()),
@@ -824,8 +821,7 @@ final class SessionController extends ChangeNotifier {
     if (!isRustEngineBacked) {
       throw const AgentError(
         message: 'Embedded Rust ACP engine (acpd_ffi) is unavailable.',
-        fixHint:
-            'Ensure acpd_ffi is bundled next to the executable and restart Polyglot.',
+        fixHint: 'Ensure acpd_ffi is bundled next to the executable and restart Polyglot.',
       );
     }
     ensureEntriesLoaded();
@@ -864,8 +860,7 @@ final class SessionController extends ChangeNotifier {
           mcpServers: runtime.mcpServers,
           systemPrompt: runtime.systemPrompt,
           envOverrides: runtime.envOverrides,
-          compactionPolicy: agentRegistry?.settingsService.settings
-              .toCompactionPolicyJson(),
+          compactionPolicy: _resolvedCompactionPolicyJson(),
         );
       } else {
         await _acpdEngine.createSession(
@@ -879,8 +874,7 @@ final class SessionController extends ChangeNotifier {
           bypassPermissions: _state.bypassPermissions,
           configOptions: _state.configOptions,
           availableCommands: _state.availableCommands,
-          compactionPolicy: agentRegistry?.settingsService.settings
-              .toCompactionPolicyJson(),
+          compactionPolicy: _resolvedCompactionPolicyJson(),
         );
       }
       _rustSessionRegistered = true;
@@ -960,10 +954,7 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
   /// per target provider capabilities), NEVER receive `polyglot_plan`, and
   /// omit browser/computer-use MCP servers whenever [readOnly] is `true`.
   Future<
-    ({
-      List<Map<String, Object?>> mcpServers,
-      Map<String, String> envOverrides,
-    })
+    ({List<Map<String, Object?>> mcpServers, Map<String, String> envOverrides})
   >
   collectBranchRuntimeOverrides({bool readOnly = true}) async {
     final servers = <Map<String, Object?>>[];
@@ -1060,9 +1051,8 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
 
   Future<({List<Map<String, Object?>> servers, Object? systemPrompt})>
   _collectSessionMcpServers(AgentCapabilities caps) async {
-    final canAttachHttpMcp = AgentAdapterFactory.forProfile(
-      _profile,
-    ).supportsHttpMcp(caps);
+    final canAttachHttpMcp = AgentAdapterFactory.forProfile(_profile)
+        .supportsHttpMcp(caps);
     final sessionMcpServers = <Map<String, Object?>>[];
     final systemPromptBlocks = <Map<String, Object?>>[];
     final mcp = planMcpServer;
@@ -1543,6 +1533,23 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     ensureEntriesLoaded();
     if (!isRustEngineBacked) {
       _reportEngineUnavailable();
+      return;
+    }
+
+    // Route bare `/compact [instructions]` typed in Composer through the unified
+    // `session.compact` RPC so providers without native `compaction_update` frames
+    // still surface proper compaction boundaries and busy queuing (ADR 0004/0009).
+    if (attachments.isEmpty &&
+        systemPrefix == null &&
+        sourceSessionId == null &&
+        (trimmed == '/compact' || trimmed.startsWith('/compact '))) {
+      if (_state.isBusy || _state.usage.compactionInProgress) return;
+      final rawInstructions = trimmed.length > 8
+          ? trimmed.substring(8).trim()
+          : '';
+      await compactSession(
+        instructions: rawInstructions.isEmpty ? null : rawInstructions,
+      );
       return;
     }
 
@@ -2047,7 +2054,9 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
   }
 
   /// Manually pauses auto-draining of queued prompts.
-  void pauseQueue([PromptQueuePauseReason reason = PromptQueuePauseReason.manual]) {
+  void pauseQueue([
+    PromptQueuePauseReason reason = PromptQueuePauseReason.manual,
+  ]) {
     if (_disposed || _state.queuedPrompts.isEmpty) return;
     unawaited(_sendQueueControl(action: 'pause', pauseReason: reason.name));
   }
@@ -2095,8 +2104,7 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
       sharedWithAgent: sharedWithAgent,
     );
 
-    final nextTitle =
-        (_state.title == null || _state.title!.trim().isEmpty)
+    final nextTitle = (_state.title == null || _state.title!.trim().isEmpty)
         ? (command.length > 48 ? '${command.substring(0, 48)}…' : command)
         : null;
     _state = _state.copyWith(
@@ -2436,7 +2444,8 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
       _updateState(
         _state.copyWith(
           activeGoal:
-              (_state.activeGoal ?? const GoalSnapshot(status: GoalStatus.paused))
+              (_state.activeGoal ??
+                      const GoalSnapshot(status: GoalStatus.paused))
                   .copyWith(status: GoalStatus.paused),
         ),
       );
@@ -2449,7 +2458,8 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
       _updateState(
         _state.copyWith(
           activeGoal:
-              (_state.activeGoal ?? const GoalSnapshot(status: GoalStatus.active))
+              (_state.activeGoal ??
+                      const GoalSnapshot(status: GoalStatus.active))
                   .copyWith(status: GoalStatus.active),
         ),
       );
@@ -2519,9 +2529,8 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
         ? validCaps.configOptionsForModel(targetModelId)
         : const <ConfigOption>[];
     final baseOptions = rawBaseOptions.isNotEmpty
-        ? AgentAdapterFactory.forProfile(
-            targetProfile,
-          ).normalizeConfigOptions(rawBaseOptions)
+        ? AgentAdapterFactory.forProfile(targetProfile)
+              .normalizeConfigOptions(rawBaseOptions)
         : const <ConfigOption>[];
     final resolvedModelLabel = baseOptions.isNotEmpty
         ? AgentAdapter.findOptionForSlot(
@@ -2571,9 +2580,8 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
             rawAffinity.isValidForEpoch(_state.mainlineEpoch))
         ? rawAffinity
         : null;
-    final nextParticipants = _state.participatingAgentIds.contains(
-      targetProfile.id,
-    )
+    final nextParticipants =
+        _state.participatingAgentIds.contains(targetProfile.id)
         ? _state.participatingAgentIds
         : List<String>.unmodifiable([
             ..._state.participatingAgentIds,
@@ -2831,7 +2839,8 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     };
     final invalidatedHandles = _state.branchHandles
         .map(
-          (h) => (h.mainlineEpoch <= previousEpoch &&
+          (h) =>
+              (h.mainlineEpoch <= previousEpoch &&
                   h.status == BranchHandleStatus.active)
               ? h.copyWith(status: BranchHandleStatus.invalidated)
               : h,
@@ -3138,7 +3147,9 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
         (e) => e.id == anchorEntryId && e.branchId == null && !e.detached,
       );
       if (!exists) {
-        throw StateError('Anchor entry "$anchorEntryId" not found on mainline.');
+        throw StateError(
+          'Anchor entry "$anchorEntryId" not found on mainline.',
+        );
       }
       resolvedAnchor = anchorEntryId;
     } else {
@@ -3213,8 +3224,7 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
       );
     }
     final trimmedPrompt = prompt?.trim();
-    final effectivePrompt =
-        (trimmedPrompt != null && trimmedPrompt.isNotEmpty)
+    final effectivePrompt = (trimmedPrompt != null && trimmedPrompt.isNotEmpty)
         ? trimmedPrompt
         : null;
     final effectivePolicy =
@@ -3600,15 +3610,14 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     );
 
     final nextAffinities = shouldBumpEpoch
-        ? Map<String, ProviderSessionAffinity>.unmodifiable(<
-            String,
-            ProviderSessionAffinity
-          >{
-            for (final kv in _state.providerSessions.entries)
-              kv.key: kv.value.mainlineEpoch < nextEpoch
-                  ? kv.value.copyWith(invalidated: true)
-                  : kv.value,
-          })
+        ? Map<String, ProviderSessionAffinity>.unmodifiable(
+            <String, ProviderSessionAffinity>{
+              for (final kv in _state.providerSessions.entries)
+                kv.key: kv.value.mainlineEpoch < nextEpoch
+                    ? kv.value.copyWith(invalidated: true)
+                    : kv.value,
+            },
+          )
         : _state.providerSessions;
     final nextHandles = shouldBumpEpoch
         ? List<BranchHandle>.unmodifiable(
@@ -3733,30 +3742,29 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
           skipSummarization: skipSummarization,
         );
         final rawBatchMg = (res['mergeGroupId'] as String?)?.trim();
-        final batchMg =
-            rawBatchMg != null && rawBatchMg.isNotEmpty ? rawBatchMg : null;
+        final batchMg = rawBatchMg != null && rawBatchMg.isNotEmpty
+            ? rawBatchMg
+            : null;
         final rawItems = res['items'];
         final items = rawItems is List
             ? rawItems
                   .whereType<Map<Object?, Object?>>()
-                  .map(
-                    (m) {
-                      final itemMg = (m['mergeGroupId'] as String?)?.trim();
-                      return BranchLandOutcome(
-                        branchId: (m['branchId'] as String?) ?? '',
-                        summaryEntryId: (m['summaryEntryId'] as String?) ?? '',
-                        directInserted: m['directInserted'] == true,
-                        disposedUpstream: m['disposedUpstream'] == true,
-                        disposalDeferred: m['disposalDeferred'] == true,
-                        replacedExisting: m['replacedExisting'] == true,
-                        mainlineEpoch: (res['mainlineEpoch'] as num?)?.toInt(),
-                        mergeGroupId: itemMg != null && itemMg.isNotEmpty
-                            ? itemMg
-                            : batchMg,
-                        summarized: m['summarized'] == true,
-                      );
-                    },
-                  )
+                  .map((m) {
+                    final itemMg = (m['mergeGroupId'] as String?)?.trim();
+                    return BranchLandOutcome(
+                      branchId: (m['branchId'] as String?) ?? '',
+                      summaryEntryId: (m['summaryEntryId'] as String?) ?? '',
+                      directInserted: m['directInserted'] == true,
+                      disposedUpstream: m['disposedUpstream'] == true,
+                      disposalDeferred: m['disposalDeferred'] == true,
+                      replacedExisting: m['replacedExisting'] == true,
+                      mainlineEpoch: (res['mainlineEpoch'] as num?)?.toInt(),
+                      mergeGroupId: itemMg != null && itemMg.isNotEmpty
+                          ? itemMg
+                          : batchMg,
+                      summarized: m['summarized'] == true,
+                    );
+                  })
                   .toList(growable: false)
             : const <BranchLandOutcome>[];
         return BranchLandBatchOutcome(
@@ -4064,8 +4072,7 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
       }
     }
 
-    final peerEntries =
-        (readBranchId != null && readBranchId.trim().isNotEmpty)
+    final peerEntries = (readBranchId != null && readBranchId.trim().isNotEmpty)
         ? _state.entries
               .where((e) => !e.detached && e.branchId == readBranchId)
               .toList(growable: false)
@@ -4309,7 +4316,38 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     }
     final trimmed = instructions?.trim() ?? '';
     final cmd = trimmed.isEmpty ? '/compact' : '/compact $trimmed';
-    await sendPrompt(cmd);
+    if (isRustEngineBacked && _remoteDelegate == null) {
+      await _sendPromptViaRustEngine(cmd);
+    } else {
+      await sendPrompt(cmd);
+    }
+  }
+
+  /// Resolves the per-model compaction policy JSON for the currently active
+  /// provider and model (`ADR 0004`, `ADR 0009`).
+  Map<String, Object?>? _resolvedCompactionPolicyJson({
+    String? modelIdOverride,
+  }) {
+    final settings = agentRegistry?.settingsService.settings;
+    if (settings == null) return null;
+    final activeModelId =
+        modelIdOverride ??
+        _state.modelConfigOption?.currentValue ??
+        _state.models?.currentModelId ??
+        _preferredModelId;
+    return settings.toCompactionPolicyJson(
+      agentId: _profile.id,
+      modelId: activeModelId,
+    );
+  }
+
+  /// Syncs the active model's compaction policy into live Rust `acpd-core`.
+  Future<void> syncActiveCompactionPolicy({String? modelIdOverride}) async {
+    final policyJson = _resolvedCompactionPolicyJson(
+      modelIdOverride: modelIdOverride,
+    );
+    if (policyJson == null) return;
+    await syncCompactionPolicy(policyJson);
   }
 
   /// Pushes updated dual-track compaction policy into live Rust `acpd-core` (`ADR 0004`).
@@ -4337,6 +4375,8 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
       return remote.onSetConfigOption(configId: configId, value: value);
     }
     if (_disposed) return false;
+    final isModel =
+        configId == _state.modelConfigOption?.id || configId == 'model';
     _applyLocalConfigChoice(
       configId,
       value,
@@ -4349,6 +4389,9 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
           configId: configId,
           value: value,
         );
+        if (isModel) {
+          await syncActiveCompactionPolicy(modelIdOverride: value);
+        }
         return true;
       } catch (error) {
         debugPrint(
@@ -4367,7 +4410,9 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
   }) {
     final isModel = configId == _state.modelConfigOption?.id;
     var updated = _state.configOptions
-        .map((opt) => opt.id == configId ? opt.copyWith(currentValue: value) : opt)
+        .map(
+          (opt) => opt.id == configId ? opt.copyWith(currentValue: value) : opt,
+        )
         .toList(growable: false);
     if (isModel) {
       _preferredModelId = value;
@@ -4453,7 +4498,8 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     String? preferredThoughtLevel,
     String? preferredModeId,
   }) {
-    if (cachedCapabilities == null || cachedCapabilities.configOptions.isEmpty) {
+    if (cachedCapabilities == null ||
+        cachedCapabilities.configOptions.isEmpty) {
       return const <ConfigOption>[];
     }
     var opts = cachedCapabilities.configOptionsForModel(preferredModelId);
@@ -5293,8 +5339,7 @@ final class SessionManager extends ChangeNotifier {
       final st = controller.state;
       if (seenSessionIds.contains(st.id)) continue;
       final title = st.displayTitle;
-      if (normalizedScope != 'branch' &&
-          title.toLowerCase().contains(needle)) {
+      if (normalizedScope != 'branch' && title.toLowerCase().contains(needle)) {
         seenSessionIds.add(st.id);
         hits.add(
           TranscriptSearchHit(

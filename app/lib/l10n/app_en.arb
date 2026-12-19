@@ -3208,5 +3208,59 @@
     }
   },
   "branchToolPeekSessionLabel": "Target session",
-  "turnGraphResetUserConfirmBody": "This prompt and all subsequent mainline turns and derived branches will be detached (soft tombstone), and the prompt text will be restored into the composer for editing. You can restore everything with Undo reset."
+  "turnGraphResetUserConfirmBody": "This prompt and all subsequent mainline turns and derived branches will be detached (soft tombstone), and the prompt text will be restored into the composer for editing. You can restore everything with Undo reset.",
+  "settingsTelemetryStatusBarTitle": "Bottom telemetry status bar",
+  "settingsTelemetryStatusBarSubtitle": "Show workspace, context budget, cache hit rate, live TPS, and Compact controls along the bottom edge.",
+  "statusBarNoWorkspace": "No workspace",
+  "statusBarSelectWorkspace": "Select workspace",
+  "statusBarCompacting": "Compacting…",
+  "statusBarCompactAction": "Compact",
+  "statusBarCompactTooltipRunning": "Compaction in progress…",
+  "statusBarCompactTooltipReady": "Compact conversation context now",
+  "statusBarCompactTooltipBusy": "Wait for active turn to finish before compacting",
+  "statusBarCacheLabel": "Cache {value}",
+  "@statusBarCacheLabel": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "compactionStatusRunning": "Compacting context…",
+  "compactionStatusCompleted": "Context compacted",
+  "compactionStatusFailed": "Compaction failed",
+  "compactionStatusCancelled": "Compaction cancelled",
+  "compactionTriggerAuto": "Auto",
+  "compactionTriggerManual": "Manual",
+  "compactionTriggerIdle": "Idle",
+  "compactionShowSummary": "Summary",
+  "compactionHideSummary": "Hide summary",
+  "usageAutoCompactTitle": "Auto-compact limit",
+  "usageAutoCompactSubtitleModel": "Saved per model ({model}). Automatically summarizes older turns once reached.",
+  "@usageAutoCompactSubtitleModel": {
+    "placeholders": {
+      "model": {
+        "type": "String"
+      }
+    }
+  },
+  "usageAutoCompactSubtitleDefault": "Automatically summarizes older turns once the context threshold is reached.",
+  "usageAutoCompactPresetNative": "Native",
+  "usageAutoCompactPresetCustom": "Custom",
+  "usageAutoCompactCustomHint": "e.g. 180k, 0.5m, or 35%",
+  "usageAutoCompactCustomApply": "Apply",
+  "usageAutoCompactCustomInvalid": "Enter tokens (≥ 4k, e.g. 180k) or percentage (5%–99%)",
+  "usageAutoCompactNativeBadge": "Native support",
+  "usageAutoCompactNativeTooltip": "{provider} natively honors this threshold via {envVar}.",
+  "@usageAutoCompactNativeTooltip": {
+    "placeholders": {
+      "provider": {
+        "type": "String"
+      },
+      "envVar": {
+        "type": "String"
+      }
+    }
+  },
+  "usageAutoCompactManagedTooltip": "Managed automatically between turns via /compact."
 }

@@ -1,9 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../infra/desktop_window.dart';
+import '../../l10n/l10n.dart';
 import '../../session/transcript_models.dart';
 import '../design/aerospace_icons.dart';
+import '../design/polyglot_icons.dart';
 import '../design/polyglot_theme.dart';
+import '../design/primitives.dart';
 import '../features/transcript/turn_stats_footer.dart';
 import '../features/usage/usage_widgets.dart';
 
@@ -96,19 +99,14 @@ final class TelemetryStatusBar extends StatelessWidget {
               id: 'cache-hit',
               slot: TelemetryBarSlot.right,
               minWidth: 620,
-              builder: (ctx, c) => _CacheHitItem(
-                usage: usage,
-                onTap: onOpenUsage,
-              ),
+              builder: (ctx, c) =>
+                  _CacheHitItem(usage: usage, onTap: onOpenUsage),
             ),
             TelemetryBarItem(
               id: 'tps',
               slot: TelemetryBarSlot.right,
               minWidth: 500,
-              builder: (ctx, c) => _TpsItem(
-                usage: usage,
-                onTap: onOpenUsage,
-              ),
+              builder: (ctx, c) => _TpsItem(usage: usage, onTap: onOpenUsage),
             ),
             TelemetryBarItem(
               id: 'compact-action',
@@ -140,7 +138,7 @@ final class TelemetryStatusBar extends StatelessWidget {
                   child: Container(
                     width: 1,
                     height: 11,
-                    color: colors.borderSubtle.withValues(alpha: 0.75),
+                    color: colors.borderSubtle.withValues(alpha: 0.45),
                   ),
                 ),
               );
@@ -159,11 +157,10 @@ final class TelemetryStatusBar extends StatelessWidget {
             key: const ValueKey<String>('telemetry-status-bar'),
             height: barHeight,
             decoration: BoxDecoration(
-              color: colors.bgElevated.withValues(alpha: isDark ? 0.94 : 0.97),
+              color: colors.bgSubtle.withValues(alpha: isDark ? 0.56 : 0.52),
               border: Border(
                 top: BorderSide(
-                  color: colors.borderSubtle.withValues(alpha: 0.75),
-                  width: 1,
+                  color: colors.borderSubtle.withValues(alpha: 0.45),
                 ),
               ),
             ),
@@ -225,8 +222,9 @@ final class _StatusBarButtonState extends State<_StatusBarButton> {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final interactive = widget.onTap != null;
+    final radius = BorderRadius.circular(5);
     Widget content = MouseRegion(
-      cursor: interactive ? SystemMouseCursors.click : MouseCursor.defer,
+      cursor: interactive ? SystemMouseCursors.click : SystemMouseCursors.basic,
       onEnter: (_) {
         if (interactive && !_hovered) setState(() => _hovered = true);
       },
@@ -236,15 +234,27 @@ final class _StatusBarButtonState extends State<_StatusBarButton> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-          decoration: BoxDecoration(
-            color: _hovered && interactive
-                ? colors.bgHover.withValues(alpha: 0.9)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(4),
-          ),
-          child: widget.child,
+        child: Stack(
+          fit: StackFit.passthrough,
+          children: [
+            Positioned.fill(
+              child: AnimatedOpacity(
+                opacity: _hovered && interactive ? 1.0 : 0.0,
+                duration: PolyglotMotion.fast(context),
+                curve: PolyglotMotion.easeOut,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors.bgHover,
+                    borderRadius: radius,
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              child: widget.child,
+            ),
+          ],
         ),
       ),
     );
@@ -273,14 +283,15 @@ final class _WorkspaceBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final hasWs = workspacePath.trim().isNotEmpty;
     final label = hasWs
         ? DesktopWindow.crossOsBasename(workspacePath)
-        : 'No workspace';
+        : l10n.statusBarNoWorkspace;
     final isRemote = remoteNodeLabel != null && remoteNodeLabel!.isNotEmpty;
     final tooltip = isRemote
-        ? '$remoteNodeLabel · ${hasWs ? workspacePath : "No workspace"}'
-        : (hasWs ? workspacePath : 'Select workspace');
+        ? '$remoteNodeLabel · ${hasWs ? workspacePath : l10n.statusBarNoWorkspace}'
+        : (hasWs ? workspacePath : l10n.statusBarSelectWorkspace);
 
     return _StatusBarButton(
       key: const ValueKey<String>('status-bar-workspace'),
@@ -290,9 +301,7 @@ final class _WorkspaceBadge extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(
-            isRemote
-                ? Icons.satellite_alt_rounded
-                : Icons.folder_outlined,
+            isRemote ? PolyglotIcons.remoteNode : PolyglotIcons.folder,
             size: 12,
             color: isRemote ? colors.accentSecondary : colors.textMuted,
           ),
@@ -323,27 +332,21 @@ final class _CompactingIndicator extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     return Container(
       key: const ValueKey<String>('status-bar-compacting'),
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1.5),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
       decoration: BoxDecoration(
-        color: colors.accentPrimary.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(99),
+        color: colors.bgAccentSubtle,
+        borderRadius: BorderRadius.circular(6),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          SizedBox(
-            width: 9,
-            height: 9,
-            child: CircularProgressIndicator(
-              strokeWidth: 1.5,
-              color: colors.accentPrimary,
-            ),
-          ),
+          StatusDot(color: colors.accentPrimary, size: 6, pulsing: true),
           const SizedBox(width: 5),
           Text(
-            'Compacting…',
+            l10n.statusBarCompacting,
             style: PolyglotTypography.monoBadge(
               colors.accentPrimary,
               size: 10,
@@ -372,7 +375,9 @@ final class _ContextMeterItem extends StatelessWidget {
     final colors = context.colors;
     final denom = usage.effectiveDenominator;
     final hasDenom = denom > 0;
-    final fraction = hasDenom ? (usage.contextUsed / denom).clamp(0.0, 1.0) : 0.0;
+    final fraction = hasDenom
+        ? (usage.contextUsed / denom).clamp(0.0, 1.0)
+        : 0.0;
     final usedText = formatCompactTokens(usage.contextUsed);
     final denomText = hasDenom ? formatCompactTokens(denom) : '--';
     final rawText = usage.contextSize > 0
@@ -465,7 +470,7 @@ final class _CacheHitItem extends StatelessWidget {
           ),
           const SizedBox(width: 4.5),
           Text(
-            'Cache $pctText',
+            context.l10n.statusBarCacheLabel(pctText),
             style: PolyglotTypography.monoBadge(
               ratio != null ? colors.textSecondary : colors.textMuted,
               size: 10.5,
@@ -514,11 +519,13 @@ final class _TpsItem extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(
-            Icons.speed_rounded,
+            PolyglotIcons.speed,
             size: 11.5,
             color: isLive
                 ? colors.accentPrimary
-                : (tps != null ? colors.textMuted : colors.textMuted.withValues(alpha: 0.5)),
+                : (tps != null
+                      ? colors.textMuted
+                      : colors.textMuted.withValues(alpha: 0.5)),
           ),
           const SizedBox(width: 4),
           Text(
@@ -551,19 +558,20 @@ final class _CompactTriggerItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     return _StatusBarButton(
       key: const ValueKey<String>('status-bar-compact-button'),
       tooltip: compacting
-          ? 'Compaction in progress…'
+          ? l10n.statusBarCompactTooltipRunning
           : (enabled
-                ? 'Compact conversation context now'
-                : 'Wait for active turn to finish before compacting'),
+                ? l10n.statusBarCompactTooltipReady
+                : l10n.statusBarCompactTooltipBusy),
       onTap: enabled ? onTap : null,
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(
-            Icons.compress_rounded,
+            PolyglotIcons.compact,
             size: 12,
             color: compacting
                 ? colors.accentPrimary
@@ -573,7 +581,7 @@ final class _CompactTriggerItem extends StatelessWidget {
           ),
           const SizedBox(width: 4),
           Text(
-            'Compact',
+            l10n.statusBarCompactAction,
             style: PolyglotTypography.monoBadge(
               compacting
                   ? colors.accentPrimary

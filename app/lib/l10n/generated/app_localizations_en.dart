@@ -5031,4 +5031,105 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get turnGraphResetUserConfirmBody =>
       'This prompt and all subsequent mainline turns and derived branches will be detached (soft tombstone), and the prompt text will be restored into the composer for editing. You can restore everything with Undo reset.';
+
+  @override
+  String get settingsTelemetryStatusBarTitle => 'Bottom telemetry status bar';
+
+  @override
+  String get settingsTelemetryStatusBarSubtitle =>
+      'Show workspace, context budget, cache hit rate, live TPS, and Compact controls along the bottom edge.';
+
+  @override
+  String get statusBarNoWorkspace => 'No workspace';
+
+  @override
+  String get statusBarSelectWorkspace => 'Select workspace';
+
+  @override
+  String get statusBarCompacting => 'Compacting…';
+
+  @override
+  String get statusBarCompactAction => 'Compact';
+
+  @override
+  String get statusBarCompactTooltipRunning => 'Compaction in progress…';
+
+  @override
+  String get statusBarCompactTooltipReady => 'Compact conversation context now';
+
+  @override
+  String get statusBarCompactTooltipBusy =>
+      'Wait for active turn to finish before compacting';
+
+  @override
+  String statusBarCacheLabel(String value) {
+    return 'Cache $value';
+  }
+
+  @override
+  String get compactionStatusRunning => 'Compacting context…';
+
+  @override
+  String get compactionStatusCompleted => 'Context compacted';
+
+  @override
+  String get compactionStatusFailed => 'Compaction failed';
+
+  @override
+  String get compactionStatusCancelled => 'Compaction cancelled';
+
+  @override
+  String get compactionTriggerAuto => 'Auto';
+
+  @override
+  String get compactionTriggerManual => 'Manual';
+
+  @override
+  String get compactionTriggerIdle => 'Idle';
+
+  @override
+  String get compactionShowSummary => 'Summary';
+
+  @override
+  String get compactionHideSummary => 'Hide summary';
+
+  @override
+  String get usageAutoCompactTitle => 'Auto-compact limit';
+
+  @override
+  String usageAutoCompactSubtitleModel(String model) {
+    return 'Saved per model ($model). Automatically summarizes older turns once reached.';
+  }
+
+  @override
+  String get usageAutoCompactSubtitleDefault =>
+      'Automatically summarizes older turns once the context threshold is reached.';
+
+  @override
+  String get usageAutoCompactPresetNative => 'Native';
+
+  @override
+  String get usageAutoCompactPresetCustom => 'Custom';
+
+  @override
+  String get usageAutoCompactCustomHint => 'e.g. 180k, 0.5m, or 35%';
+
+  @override
+  String get usageAutoCompactCustomApply => 'Apply';
+
+  @override
+  String get usageAutoCompactCustomInvalid =>
+      'Enter tokens (≥ 4k, e.g. 180k) or percentage (5%–99%)';
+
+  @override
+  String get usageAutoCompactNativeBadge => 'Native support';
+
+  @override
+  String usageAutoCompactNativeTooltip(String provider, String envVar) {
+    return '$provider natively honors this threshold via $envVar.';
+  }
+
+  @override
+  String get usageAutoCompactManagedTooltip =>
+      'Managed automatically between turns via /compact.';
 }

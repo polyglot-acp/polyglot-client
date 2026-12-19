@@ -74,7 +74,8 @@ abstract final class HubSessionMapper {
         branchId: branchId,
         detached: detached,
         detachedAtEpoch: detachedAtEpoch,
-        command: (json['command'] as String?) ?? (json['text'] as String?) ?? '',
+        command:
+            (json['command'] as String?) ?? (json['text'] as String?) ?? '',
         workingDirectory: (json['workingDirectory'] as String?) ?? '',
         stdout:
             (json['stdout'] as String?) ??
@@ -160,7 +161,8 @@ abstract final class HubSessionMapper {
         branchId: branchId,
         detached: detached,
         detachedAtEpoch: detachedAtEpoch,
-        text: (json['text'] as String?) ??
+        text:
+            (json['text'] as String?) ??
             (json['output'] as String?) ??
             (json['title'] as String?) ??
             '',
@@ -357,9 +359,7 @@ abstract final class HubSessionMapper {
     var entriesChanged = false;
     if (rawEntries is List) {
       final prevById = current.entries.isNotEmpty
-          ? <String, TranscriptEntry>{
-              for (final e in current.entries) e.id: e,
-            }
+          ? <String, TranscriptEntry>{for (final e in current.entries) e.id: e}
           : const <String, TranscriptEntry>{};
       final decoded = <TranscriptEntry>[];
       var allReusedInOrder = true;
@@ -371,10 +371,9 @@ abstract final class HubSessionMapper {
           fallbackAgentId: agentId,
         );
         final prev = prevById[parsed.id];
-        final chosen =
-            (prev != null && _entryStructurallyEqual(prev, parsed))
-                ? prev
-                : parsed;
+        final chosen = (prev != null && _entryStructurallyEqual(prev, parsed))
+            ? prev
+            : parsed;
         if (!identical(chosen, prev) ||
             index >= current.entries.length ||
             !identical(current.entries[index], chosen)) {
@@ -407,9 +406,8 @@ abstract final class HubSessionMapper {
               .toList(growable: false)
         : (providerChanged ? const <ConfigOption>[] : current.configOptions);
     if (profile != null && configOptions.isNotEmpty) {
-      configOptions = AgentAdapterFactory.forProfile(
-        profile,
-      ).normalizeConfigOptions(configOptions);
+      configOptions = AgentAdapterFactory.forProfile(profile)
+          .normalizeConfigOptions(configOptions);
     }
 
     final rawCommands = payload['availableCommands'];
@@ -489,17 +487,19 @@ abstract final class HubSessionMapper {
     final acpSessionId =
         (payload['acpSessionId'] as String?) ?? current.acpSessionId;
     final participating = header['participatingAgentIds'] is List
-        ? (header['participatingAgentIds']! as List)
-              .whereType<String>()
-              .toList(growable: false)
+        ? (header['participatingAgentIds']! as List).whereType<String>().toList(
+            growable: false,
+          )
         : current.participatingAgentIds;
 
-    final nextTitle =
-        rawTitle != null && rawTitle.trim().isNotEmpty ? rawTitle : current.title;
+    final nextTitle = rawTitle != null && rawTitle.trim().isNotEmpty
+        ? rawTitle
+        : current.title;
     final nextWorkspacePath =
         (header['workspacePath'] as String?) ?? current.workspacePath;
-    final nextPinned =
-        header['pinned'] is bool ? header['pinned']! as bool : current.pinned;
+    final nextPinned = header['pinned'] is bool
+        ? header['pinned']! as bool
+        : current.pinned;
     final nextBypass = payload['bypassPermissions'] is bool
         ? payload['bypassPermissions']! as bool
         : current.bypassPermissions;
@@ -569,7 +569,9 @@ abstract final class HubSessionMapper {
       queuePauseReason: nextQueuePauseReason,
       steerPhase: nextSteerPhase,
       steerBuffer: List<QueuedPromptItem>.unmodifiable(nextSteerBuffer),
-      backgroundTasks: List<BackgroundTaskItem>.unmodifiable(nextBackgroundTasks),
+      backgroundTasks: List<BackgroundTaskItem>.unmodifiable(
+        nextBackgroundTasks,
+      ),
       mainlineEpoch: nextMainlineEpoch,
       sideBranches: List<SideBranch>.unmodifiable(nextSideBranches),
       branchHandles: List<BranchHandle>.unmodifiable(nextBranchHandles),
@@ -935,8 +937,7 @@ abstract final class HubSessionMapper {
                 persistNow = true;
               } else if (existing is ThoughtEntry) {
                 ensureEntries()[idx] = existing.copyWith(
-                  completedAt:
-                      _parseDateTime(op['completedAt']) ?? clockNow,
+                  completedAt: _parseDateTime(op['completedAt']) ?? clockNow,
                 );
                 entriesMutated = true;
                 schedulePersist = true;
@@ -1037,9 +1038,8 @@ abstract final class HubSessionMapper {
                 .map((m) => ConfigOption.fromJson(_toStringMap(m)))
                 .toList(growable: false);
             if (profile != null && opts.isNotEmpty) {
-              opts = AgentAdapterFactory.forProfile(
-                profile,
-              ).normalizeConfigOptions(opts);
+              opts = AgentAdapterFactory.forProfile(profile)
+                  .normalizeConfigOptions(opts);
             }
             state = state.copyWith(
               configOptions: List<ConfigOption>.unmodifiable(opts),
@@ -1060,7 +1060,9 @@ abstract final class HubSessionMapper {
           }
         case 'title_update':
           final nextTitle = (op['title'] as String?)?.trim();
-          if (nextTitle != null && nextTitle.isNotEmpty) {
+          if (nextTitle != null &&
+              nextTitle.isNotEmpty &&
+              !_isReferencedSessionTitleCollision(state, nextTitle)) {
             state = state.copyWith(title: nextTitle);
             schedulePersist = true;
           }
@@ -1090,7 +1092,8 @@ abstract final class HubSessionMapper {
             error: nextStatus == SessionStatus.error && detail != null
                 ? AgentError(message: detail)
                 : null,
-            clearError: nextStatus == SessionStatus.running ||
+            clearError:
+                nextStatus == SessionStatus.running ||
                 nextStatus == SessionStatus.idle,
             isColdRestored: nextStatus == SessionStatus.running ? false : null,
           );
@@ -1106,7 +1109,9 @@ abstract final class HubSessionMapper {
               srcEntries,
               clockNow,
               toolTerminalStatus: toolTerminal,
-              excludedToolCallIds: _runningBackgroundToolIds(state.backgroundTasks),
+              excludedToolCallIds: _runningBackgroundToolIds(
+                state.backgroundTasks,
+              ),
             );
             if (!identical(settled, srcEntries)) {
               entries = List<TranscriptEntry>.of(settled);
@@ -1268,8 +1273,7 @@ abstract final class HubSessionMapper {
                 if (restoredBranchIds.contains(b.branchId)) {
                   return b.copyWith(
                     status:
-                        b.summaryEntryId != null &&
-                            b.summaryEntryId!.isNotEmpty
+                        b.summaryEntryId != null && b.summaryEntryId!.isNotEmpty
                         ? SideBranchStatus.landed
                         : SideBranchStatus.active,
                     clearDetachedAtEpoch: true,
@@ -1373,7 +1377,8 @@ abstract final class HubSessionMapper {
     final nextStatus = current.status == SessionStatus.needsPermission
         ? SessionStatus.running
         : current.status;
-    final nextActivity = current.activityState == AgentActivityState.needsPermission
+    final nextActivity =
+        current.activityState == AgentActivityState.needsPermission
         ? AgentActivityState.working
         : current.activityState;
     return HubSessionApplyResult(
@@ -1383,8 +1388,9 @@ abstract final class HubSessionMapper {
         clearPendingPermission: true,
         clearPendingQuestion: true,
       ),
-      activityTransition:
-          nextActivity != current.activityState ? nextActivity : null,
+      activityTransition: nextActivity != current.activityState
+          ? nextActivity
+          : null,
     );
   }
 
@@ -1514,9 +1520,7 @@ abstract final class HubSessionMapper {
     );
   }
 
-  static Set<String> _runningBackgroundToolIds(
-    List<BackgroundTaskItem> tasks,
-  ) {
+  static Set<String> _runningBackgroundToolIds(List<BackgroundTaskItem> tasks) {
     if (tasks.isEmpty) return const <String>{};
     final out = <String>{};
     for (final t in tasks) {
@@ -1599,9 +1603,9 @@ abstract final class HubSessionMapper {
   static List<PromptAttachmentSummary> _parseAttachments(Object? raw) {
     if (raw is! List) return const [];
     return List<PromptAttachmentSummary>.unmodifiable(
-      raw
-          .whereType<Map<Object?, Object?>>()
-          .map((m) => PromptAttachmentSummary.fromJson(_toStringMap(m))),
+      raw.whereType<Map<Object?, Object?>>().map(
+        (m) => PromptAttachmentSummary.fromJson(_toStringMap(m)),
+      ),
     );
   }
 
@@ -1768,6 +1772,25 @@ abstract final class HubSessionMapper {
     return copy;
   }
 
+  static bool _isReferencedSessionTitleCollision(
+    SessionSnapshot state,
+    String candidate,
+  ) {
+    final norm = candidate.trim().toLowerCase();
+    if (norm.isEmpty) return false;
+    for (final entry in state.entries) {
+      if (entry is! UserPromptEntry) continue;
+      if (entry.text.trim().toLowerCase() == norm) continue;
+      for (final att in entry.attachments) {
+        if (att.kind == ComposerAttachmentKind.session &&
+            att.displayName.trim().toLowerCase() == norm) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   static SessionUsage _parseUsage(Map<String, Object?> json) =>
       SessionUsage.fromJson(json);
 
@@ -1855,7 +1878,9 @@ abstract final class HubSessionMapper {
           sourceSessionTitle: m['sourceSessionTitle'] as String?,
           delegationChain: chain,
           configOverrides: Map<String, String>.unmodifiable(configOverrides),
-          restoreConfigAfterTurn: Map<String, String>.unmodifiable(restoreConfig),
+          restoreConfigAfterTurn: Map<String, String>.unmodifiable(
+            restoreConfig,
+          ),
         ),
       );
     }
@@ -1937,7 +1962,8 @@ abstract final class HubSessionMapper {
     'thinking' => AgentActivityState.thinking,
     'talking' => AgentActivityState.talking,
     'working' => AgentActivityState.working,
-    'needsPermission' || 'needs_permission' => AgentActivityState.needsPermission,
+    'needsPermission' ||
+    'needs_permission' => AgentActivityState.needsPermission,
     'done' => AgentActivityState.done,
     'error' => AgentActivityState.error,
     _ => AgentActivityState.idle,
@@ -1985,7 +2011,8 @@ abstract final class HubSessionMapper {
     }
     final options = <PermissionOption>[];
     if (perm['options'] is List) {
-      for (final o in (perm['options']! as List).whereType<Map<Object?, Object?>>()) {
+      for (final o
+          in (perm['options']! as List).whereType<Map<Object?, Object?>>()) {
         final om = _toStringMap(o);
         options.add(
           PermissionOption(
