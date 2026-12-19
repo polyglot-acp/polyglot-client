@@ -312,5 +312,52 @@ void main() {
       expect(find.text('Cache 84%'), findsNothing);
       expect(find.text('Compact'), findsOneWidget);
     });
+
+    testWidgets(
+      'displays calm -- / budget when post-compaction usage is pending refresh',
+      (tester) async {
+        final snap = buildSnapshot(
+          const SessionUsage(
+            contextUsed: 0,
+            contextSize: 1000000,
+            effectiveCompactLimit: 200000,
+            contextUsagePendingRefresh: true,
+          ),
+        );
+
+        await tester.pumpWidget(wrap(TelemetryStatusBar(session: snap)));
+
+        expect(find.text('-- / 200k'), findsOneWidget);
+        expect(find.text('0 / 200k'), findsNothing);
+      },
+    );
+
+    test('ModelCompactionPolicy.resolveEffectiveLimit adapts dynamically', () {
+      expect(
+        ModelCompactionPolicy.nativeDefault.resolveEffectiveLimit(1000000),
+        isNull,
+      );
+      expect(
+        const ModelCompactionPolicy(
+          enabled: true,
+          budgetPercent: 25,
+        ).resolveEffectiveLimit(1000000),
+        250000,
+      );
+      expect(
+        const ModelCompactionPolicy(
+          enabled: true,
+          budgetTokens: 200000,
+        ).resolveEffectiveLimit(1000000),
+        200000,
+      );
+      expect(
+        const ModelCompactionPolicy(
+          enabled: true,
+          budgetTokens: 200000,
+        ).resolveEffectiveLimit(128000),
+        128000,
+      );
+    });
   });
 }

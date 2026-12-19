@@ -23,6 +23,7 @@ import '../infra/polyglot_plan_mcp_server.dart';
 import '../infra/process_output_decoder.dart';
 import '../infra/process_runner.dart';
 import '../services/acpd_engine_bridge.dart';
+import '../services/app_settings.dart';
 import '../services/shell_assistant_service.dart';
 import '../services/skills_registry.dart';
 import 'agent_state_event.dart';
@@ -393,6 +394,7 @@ final class SessionController extends ChangeNotifier {
     if (isRustEngineBacked) {
       _acpdEngine!.registerSessionListener(_state.id, _handleRustEngineEvent);
     }
+    _reconcileLocalCompactionLimit(persist: false);
     if (_state.entriesLoaded &&
         (_state.touchedFiles.isNotEmpty || _state.allDiffs.isNotEmpty)) {
       unawaited(refreshTouchedFileStatuses());
@@ -4323,11 +4325,9 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     }
   }
 
-  /// Resolves the per-model compaction policy JSON for the currently active
+  /// Resolves the per-model [ModelCompactionPolicy] for the currently active
   /// provider and model (`ADR 0004`, `ADR 0009`).
-  Map<String, Object?>? _resolvedCompactionPolicyJson({
-    String? modelIdOverride,
-  }) {
+  ModelCompactionPolicy? _resolvedCompactionPolicy({String? modelIdOverride}) {
     final settings = agentRegistry?.settingsService.settings;
     if (settings == null) return null;
     final activeModelId =
@@ -4335,14 +4335,49 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
         _state.modelConfigOption?.currentValue ??
         _state.models?.currentModelId ??
         _preferredModelId;
-    return settings.toCompactionPolicyJson(
+    return settings.compactionPolicyFor(
       agentId: _profile.id,
       modelId: activeModelId,
     );
   }
 
-  /// Syncs the active model's compaction policy into live Rust `acpd-core`.
+  /// Resolves the per-model compaction policy JSON for the currently active
+  /// provider and model (`ADR 0004`, `ADR 0009`).
+  Map<String, Object?>? _resolvedCompactionPolicyJson({
+    String? modelIdOverride,
+  }) =>
+      _resolvedCompactionPolicy(modelIdOverride: modelIdOverride)
+          ?.toCompactionPolicyJson();
+
+  /// Immediately updates local `_state.usage.effectiveCompactLimit` from the
+  /// active model's [ModelCompactionPolicy] so both cold-restored and live
+  /// sessions reflect budget changes without waiting on a round-trip or prompt.
+  void _reconcileLocalCompactionLimit({
+    String? modelIdOverride,
+    bool persist = true,
+  }) {
+    if (_disposed || _remoteDelegate != null) return;
+    final policy = _resolvedCompactionPolicy(modelIdOverride: modelIdOverride);
+    if (policy == null) return;
+    final nextLimit = policy.resolveEffectiveLimit(_state.usage.contextSize);
+    if (_state.usage.effectiveCompactLimit == nextLimit) return;
+    _updateState(
+      _state.copyWith(
+        usage: _state.usage.copyWith(
+          effectiveCompactLimit: nextLimit,
+          clearEffectiveCompactLimit: nextLimit == null,
+        ),
+      ),
+      persist: persist,
+    );
+  }
+
+  /// Syncs the active model's compaction policy into local state and live Rust `acpd-core`.
   Future<void> syncActiveCompactionPolicy({String? modelIdOverride}) async {
+    _reconcileLocalCompactionLimit(
+      modelIdOverride: modelIdOverride,
+      persist: true,
+    );
     final policyJson = _resolvedCompactionPolicyJson(
       modelIdOverride: modelIdOverride,
     );
@@ -4399,6 +4434,9 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
         );
         return false;
       }
+    }
+    if (isModel) {
+      _reconcileLocalCompactionLimit(modelIdOverride: value, persist: true);
     }
     return true;
   }
@@ -5474,6 +5512,10 @@ final class SessionManager extends ChangeNotifier {
     if (selected != null) {
       selected.touchActivity();
       selected.ensureEntriesLoaded(tailOnly: true);
+      selected._reconcileLocalCompactionLimit(persist: false);
+      if (selected.isConnectedLocally) {
+        unawaited(selected.syncActiveCompactionPolicy());
+      }
       if (selected.state.touchedFiles.isNotEmpty ||
           selected.state.allDiffs.isNotEmpty) {
         unawaited(selected.refreshTouchedFileStatuses());

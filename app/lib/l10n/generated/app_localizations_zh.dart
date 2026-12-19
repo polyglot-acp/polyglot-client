@@ -4884,6 +4884,14 @@ class AppLocalizationsZh extends AppLocalizations {
   String get usageAutoCompactPresetCustom => '自定义';
 
   @override
+  String usageAutoCompactPresetCustomActive(String value) {
+    return '自定义 · $value';
+  }
+
+  @override
+  String get statusBarCompactedPendingRefresh => '已压缩，下一轮自动刷新占用';
+
+  @override
   String get usageAutoCompactCustomHint => '如 180k、0.5m 或 35%';
 
   @override

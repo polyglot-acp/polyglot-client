@@ -5112,6 +5112,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get usageAutoCompactPresetCustom => 'Custom';
 
   @override
+  String usageAutoCompactPresetCustomActive(String value) {
+    return 'Custom · $value';
+  }
+
+  @override
+  String get statusBarCompactedPendingRefresh =>
+      'Compacted · refreshes on next turn';
+
+  @override
   String get usageAutoCompactCustomHint => 'e.g. 180k, 0.5m, or 35%';
 
   @override

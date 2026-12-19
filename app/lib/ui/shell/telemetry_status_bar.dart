@@ -373,12 +373,16 @@ final class _ContextMeterItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final denom = usage.effectiveDenominator;
     final hasDenom = denom > 0;
-    final fraction = hasDenom
+    final pendingRefresh = usage.contextUsagePendingRefresh;
+    final fraction = (hasDenom && !pendingRefresh)
         ? (usage.contextUsed / denom).clamp(0.0, 1.0)
         : 0.0;
-    final usedText = formatCompactTokens(usage.contextUsed);
+    final usedText = pendingRefresh
+        ? '--'
+        : formatCompactTokens(usage.contextUsed);
     final denomText = hasDenom ? formatCompactTokens(denom) : '--';
     final rawText = usage.contextSize > 0
         ? formatCompactTokens(usage.contextSize)
@@ -386,10 +390,15 @@ final class _ContextMeterItem extends StatelessWidget {
 
     final pct = (fraction * 100).toStringAsFixed(fraction < 0.1 ? 1 : 0);
     final tooltipLines = <String>[
+      if (pendingRefresh) l10n.statusBarCompactedPendingRefresh,
       if (usage.hasEffectiveCompactLimit)
-        'Auto-compact budget: $usedText / $denomText ($pct%)',
+        pendingRefresh
+            ? 'Auto-compact budget: $denomText'
+            : 'Auto-compact budget: $usedText / $denomText ($pct%)',
       if (usage.contextSize > 0)
-        'Model capacity: $usedText / $rawText (${((usage.contextUsed / usage.contextSize).clamp(0.0, 1.0) * 100).toStringAsFixed(1)}%)',
+        pendingRefresh
+            ? 'Model capacity: $rawText'
+            : 'Model capacity: $usedText / $rawText (${((usage.contextUsed / usage.contextSize).clamp(0.0, 1.0) * 100).toStringAsFixed(1)}%)',
       if (!hasDenom) 'Context window: awaiting usage report',
       if (usage.costAmount != null)
         'Session cost: ${usage.costCurrency ?? 'USD'} ${usage.costAmount!.toStringAsFixed(4)}',
@@ -414,11 +423,13 @@ final class _ContextMeterItem extends StatelessWidget {
           Text(
             label,
             style: PolyglotTypography.monoBadge(
-              fraction >= 0.9
-                  ? colors.statusDanger
-                  : (fraction >= 0.7
-                        ? colors.accentSecondary
-                        : colors.textSecondary),
+              pendingRefresh
+                  ? colors.textSecondary
+                  : (fraction >= 0.9
+                        ? colors.statusDanger
+                        : (fraction >= 0.7
+                              ? colors.accentSecondary
+                              : colors.textSecondary)),
               size: 10.5,
               weight: FontWeight.w500,
             ),

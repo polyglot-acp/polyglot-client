@@ -8676,6 +8676,18 @@ abstract class AppLocalizations {
   /// **'Custom'**
   String get usageAutoCompactPresetCustom;
 
+  /// No description provided for @usageAutoCompactPresetCustomActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom · {value}'**
+  String usageAutoCompactPresetCustomActive(String value);
+
+  /// No description provided for @statusBarCompactedPendingRefresh.
+  ///
+  /// In en, this message translates to:
+  /// **'Compacted · refreshes on next turn'**
+  String get statusBarCompactedPendingRefresh;
+
   /// No description provided for @usageAutoCompactCustomHint.
   ///
   /// In en, this message translates to:

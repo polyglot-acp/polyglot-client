@@ -43,7 +43,8 @@ String canonicalFileKey(String rawPath) {
 /// Computes a display path relative to [workspacePath] when possible.
 String displayRelativePath(String rawPath, String workspacePath) {
   final normPath = normalizeAcpPath(rawPath);
-  final normWs = normalizeAcpPath(workspacePath).replaceFirst(_trailingSlashRe, '');
+  final normWs = normalizeAcpPath(workspacePath)
+      .replaceFirst(_trailingSlashRe, '');
   final comparePath = Platform.isWindows ? normPath.toLowerCase() : normPath;
   final compareWs = Platform.isWindows ? normWs.toLowerCase() : normWs;
   if (compareWs.isNotEmpty && comparePath.startsWith('$compareWs/')) {
@@ -475,12 +476,16 @@ enum CompactionStatus {
   const CompactionStatus(this.wireValue);
   final String wireValue;
 
-  static CompactionStatus fromWire(String? raw) => switch (raw?.trim().toLowerCase()) {
-    'in_progress' || 'inprogress' || 'running' || 'started' => CompactionStatus.inProgress,
-    'failed' || 'error' => CompactionStatus.failed,
-    'cancelled' || 'canceled' => CompactionStatus.cancelled,
-    _ => CompactionStatus.completed,
-  };
+  static CompactionStatus fromWire(String? raw) =>
+      switch (raw?.trim().toLowerCase()) {
+        'in_progress' ||
+        'inprogress' ||
+        'running' ||
+        'started' => CompactionStatus.inProgress,
+        'failed' || 'error' => CompactionStatus.failed,
+        'cancelled' || 'canceled' => CompactionStatus.cancelled,
+        _ => CompactionStatus.completed,
+      };
 }
 
 /// Origin trigger of a session compaction pass (`ADR 0004` / `ADR 0009`).
@@ -493,12 +498,16 @@ enum CompactionTrigger {
   const CompactionTrigger(this.wireValue);
   final String wireValue;
 
-  static CompactionTrigger fromWire(String? raw) => switch (raw?.trim().toLowerCase()) {
-    'manual' || 'user' || 'command' => CompactionTrigger.manual,
-    'auto' || 'automatic' || 'threshold' || 'post_turn' => CompactionTrigger.auto,
-    'idle' || 'cache_expiry' => CompactionTrigger.idle,
-    _ => CompactionTrigger.unknown,
-  };
+  static CompactionTrigger fromWire(String? raw) =>
+      switch (raw?.trim().toLowerCase()) {
+        'manual' || 'user' || 'command' => CompactionTrigger.manual,
+        'auto' ||
+        'automatic' ||
+        'threshold' ||
+        'post_turn' => CompactionTrigger.auto,
+        'idle' || 'cache_expiry' => CompactionTrigger.idle,
+        _ => CompactionTrigger.unknown,
+      };
 }
 
 /// Inline session compaction boundary marker rendered in the mainline transcript.
@@ -525,19 +534,20 @@ final class CompactionEntry extends TranscriptEntry {
   final String? error;
 
   @override
-  CompactionEntry withDetached(bool isDetached, {int? atEpoch}) => CompactionEntry(
-    id: id,
-    timestamp: timestamp,
-    status: status,
-    trigger: trigger,
-    summary: summary,
-    tokensBefore: tokensBefore,
-    tokensAfter: tokensAfter,
-    error: error,
-    branchId: branchId,
-    detached: isDetached,
-    detachedAtEpoch: isDetached ? atEpoch : null,
-  );
+  CompactionEntry withDetached(bool isDetached, {int? atEpoch}) =>
+      CompactionEntry(
+        id: id,
+        timestamp: timestamp,
+        status: status,
+        trigger: trigger,
+        summary: summary,
+        tokensBefore: tokensBefore,
+        tokensAfter: tokensAfter,
+        error: error,
+        branchId: branchId,
+        detached: isDetached,
+        detachedAtEpoch: isDetached ? atEpoch : null,
+      );
 }
 
 /// Collapsible reasoning block (`Thought for Ns`).
@@ -750,9 +760,8 @@ final class ToolCallEntry extends TranscriptEntry {
     if (kind == 'delete') return true;
     if (kind == 'read' || kind == 'search' || kind == 'execute') return false;
     final lowerTitle = title.toLowerCase().trim();
-    return RegExp(
-      r'^(?:run\s+)?(?:delete|remove|unlink)(?:[\s_:-]|$)',
-    ).hasMatch(lowerTitle);
+    return RegExp(r'^(?:run\s+)?(?:delete|remove|unlink)(?:[\s_:-]|$)')
+        .hasMatch(lowerTitle);
   }
 
   bool get isEditKind => kind == 'edit' || isDeleteKind || hasDiff;
@@ -1016,6 +1025,7 @@ final class SessionUsage {
     this.costAmount,
     this.costCurrency,
     this.compactionInProgress = false,
+    this.contextUsagePendingRefresh = false,
     this.lastTurnUsage,
     this.lastTurnTtftMs,
     this.lastTurnGenerationMs,
@@ -1033,6 +1043,7 @@ final class SessionUsage {
   final double? costAmount;
   final String? costCurrency;
   final bool compactionInProgress;
+  final bool contextUsagePendingRefresh;
   final TokenUsage? lastTurnUsage;
   final int? lastTurnTtftMs;
   final int? lastTurnGenerationMs;
@@ -1062,7 +1073,8 @@ final class SessionUsage {
   bool get isLiveTpsEstimate => liveTps != null;
 
   /// Active cache hit ratio to display: prefers latest turn, falls back to cumulative session ratio.
-  double? get displayCacheHitRatio => lastTurnCacheHitRatio ?? sessionCacheHitRatio;
+  double? get displayCacheHitRatio =>
+      lastTurnCacheHitRatio ?? sessionCacheHitRatio;
 
   Map<String, Object?> toJson() => <String, Object?>{
     'contextUsed': contextUsed,
@@ -1072,6 +1084,7 @@ final class SessionUsage {
     if (costAmount != null) 'costAmount': costAmount,
     if (costCurrency != null) 'costCurrency': costCurrency,
     if (compactionInProgress) 'compactionInProgress': true,
+    if (contextUsagePendingRefresh) 'contextUsagePendingRefresh': true,
     if (lastTurnUsage != null) 'lastTurnUsage': lastTurnUsage!.toJson(),
     if (lastTurnTtftMs != null) 'lastTurnTtftMs': lastTurnTtftMs,
     if (lastTurnGenerationMs != null)
@@ -1098,6 +1111,7 @@ final class SessionUsage {
       costAmount: optDouble('costAmount'),
       costCurrency: json['costCurrency'] as String?,
       compactionInProgress: json['compactionInProgress'] == true,
+      contextUsagePendingRefresh: json['contextUsagePendingRefresh'] == true,
       lastTurnUsage: lastRaw is Map<Object?, Object?>
           ? TokenUsage.fromJson(lastRaw.cast<String, Object?>())
           : null,
@@ -1120,6 +1134,7 @@ final class SessionUsage {
     double? costAmount,
     String? costCurrency,
     bool? compactionInProgress,
+    bool? contextUsagePendingRefresh,
     TokenUsage? lastTurnUsage,
     int? lastTurnTtftMs,
     int? lastTurnGenerationMs,
@@ -1139,6 +1154,8 @@ final class SessionUsage {
     costAmount: costAmount ?? this.costAmount,
     costCurrency: costCurrency ?? this.costCurrency,
     compactionInProgress: compactionInProgress ?? this.compactionInProgress,
+    contextUsagePendingRefresh:
+        contextUsagePendingRefresh ?? this.contextUsagePendingRefresh,
     lastTurnUsage: lastTurnUsage ?? this.lastTurnUsage,
     lastTurnTtftMs: lastTurnTtftMs ?? this.lastTurnTtftMs,
     lastTurnGenerationMs: lastTurnGenerationMs ?? this.lastTurnGenerationMs,
@@ -1196,10 +1213,9 @@ enum BranchReturnPolicy {
   /// Normalized 2-mode UI policy (`direct` | `manual`), treating legacy
   /// `agentDecided` cleanly as `manual` (Side branches) while preserving
   /// wire enum backward compatibility (ADR 0007 v2 #9).
-  BranchReturnPolicy get normalizedUiMode =>
-      this == BranchReturnPolicy.direct
-          ? BranchReturnPolicy.direct
-          : BranchReturnPolicy.manual;
+  BranchReturnPolicy get normalizedUiMode => this == BranchReturnPolicy.direct
+      ? BranchReturnPolicy.direct
+      : BranchReturnPolicy.manual;
 
   /// Whether this policy auto-lands single-turn replies directly onto `main`.
   bool get isDirectMode => this == BranchReturnPolicy.direct;
@@ -1251,11 +1267,12 @@ enum SideBranchStatus {
   landed,
   detached;
 
-  static SideBranchStatus fromWire(String? raw) => switch (raw?.trim().toLowerCase()) {
-    'landed' => SideBranchStatus.landed,
-    'detached' => SideBranchStatus.detached,
-    _ => SideBranchStatus.active,
-  };
+  static SideBranchStatus fromWire(String? raw) =>
+      switch (raw?.trim().toLowerCase()) {
+        'landed' => SideBranchStatus.landed,
+        'detached' => SideBranchStatus.detached,
+        _ => SideBranchStatus.active,
+      };
 }
 
 /// Attached side branch anchored to a mainline entry (ADR 0007).
@@ -1294,8 +1311,7 @@ final class SideBranch {
       title: json['title'] as String?,
       worktreePath: json['worktreePath'] as String?,
       summaryEntryId: json['summaryEntryId'] as String?,
-      mergeGroupId:
-          rawMergeGroup != null && rawMergeGroup.isNotEmpty
+      mergeGroupId: rawMergeGroup != null && rawMergeGroup.isNotEmpty
           ? rawMergeGroup
           : null,
       detachedAtEpoch: (json['detachedAtEpoch'] as num?)?.toInt(),
@@ -1794,12 +1810,13 @@ enum SteerPhase {
   awaitingToolBoundary,
   cancelling;
 
-  static SteerPhase fromWire(String? raw) => switch (raw?.trim().toLowerCase()) {
-    'awaiting_tool_boundary' || 'awaitingtoolboundary' =>
-      SteerPhase.awaitingToolBoundary,
-    'cancelling' => SteerPhase.cancelling,
-    _ => SteerPhase.idle,
-  };
+  static SteerPhase fromWire(String? raw) =>
+      switch (raw?.trim().toLowerCase()) {
+        'awaiting_tool_boundary' ||
+        'awaitingtoolboundary' => SteerPhase.awaitingToolBoundary,
+        'cancelling' => SteerPhase.cancelling,
+        _ => SteerPhase.idle,
+      };
 }
 
 /// Detached background / scheduled / monitoring task kind tracked outside
@@ -1896,14 +1913,17 @@ final class QueuedPromptItem {
     final configOverrides = _parseStringMap(json['configOverrides']);
     final restoreConfig = _parseStringMap(json['restoreConfigAfterTurn']);
     return QueuedPromptItem(
-      id: (json['id'] as String?) ?? 'q-${DateTime.now().microsecondsSinceEpoch}',
+      id:
+          (json['id'] as String?) ??
+          'q-${DateTime.now().microsecondsSinceEpoch}',
       text: (json['text'] as String?) ?? '',
       createdAt: parsedCreated,
       attachments: List<ComposerAttachment>.unmodifiable(attachments),
       workflowModeName: wf != null && wf.isNotEmpty ? wf : null,
       sourceSessionId: srcId != null && srcId.isNotEmpty ? srcId : null,
-      sourceSessionTitle:
-          srcTitle != null && srcTitle.isNotEmpty ? srcTitle : null,
+      sourceSessionTitle: srcTitle != null && srcTitle.isNotEmpty
+          ? srcTitle
+          : null,
       delegationChain: List<String>.unmodifiable(chain),
       configOverrides: Map<String, String>.unmodifiable(configOverrides),
       restoreConfigAfterTurn: Map<String, String>.unmodifiable(restoreConfig),
@@ -2113,6 +2133,7 @@ final class SessionSnapshot {
     }
     return null;
   }
+
   final SessionStatus status;
   final AgentActivityState activityState;
   final List<TranscriptEntry> entries;
@@ -2288,11 +2309,7 @@ final class SessionSnapshot {
     }
     for (final entry in activeMainlineEntries) {
       if (entry is UserPromptEntry) {
-        final firstLine = entry.text
-            .trim()
-            .split(_lineBreakRe)
-            .first
-            .trim();
+        final firstLine = entry.text.trim().split(_lineBreakRe).first.trim();
         if (firstLine.isNotEmpty) {
           final computed = firstLine.length <= 72
               ? firstLine
@@ -2619,7 +2636,8 @@ final class SessionSnapshot {
     final norm = normalizeAcpPath(rawPath);
     if (norm.isEmpty) return '';
     if (hasWorkspace && !_isAbsoluteAcpPath(norm)) {
-      final ws = normalizeAcpPath(workspacePath).replaceFirst(_trailingSlashRe, '');
+      final ws = normalizeAcpPath(workspacePath)
+          .replaceFirst(_trailingSlashRe, '');
       if (ws.isNotEmpty) {
         final rel = norm.startsWith('./') ? norm.substring(2) : norm;
         return '$ws/$rel';
@@ -2684,8 +2702,7 @@ final class SessionSnapshot {
     final result = <SessionDiffEntry>[];
     for (final acc in byKey.values) {
       final touched = touchedByKey[acc.key];
-      final deleted =
-          _isPathDeleted(acc.path) || (touched?.isDeleted ?? false);
+      final deleted = _isPathDeleted(acc.path) || (touched?.isDeleted ?? false);
       final isPendingFromPermission =
           pendingPermission?.request.toolCallId == acc.latestToolCallId &&
           acc.latestStatus == ToolCallStatus.pending;
@@ -3042,7 +3059,9 @@ final class SessionSnapshot {
     );
 
     final diffInputsUnchanged =
-        (entries == null || identical(entries, this.entries) || preserveDiffCaches) &&
+        (entries == null ||
+            identical(entries, this.entries) ||
+            preserveDiffCaches) &&
         !clearPendingPermission &&
         pendingPermission == null &&
         deletedFilePaths == null;
@@ -3060,7 +3079,9 @@ final class SessionSnapshot {
       final cachedTitle = _displayTitleMemo[this];
       if (cachedTitle != null) _displayTitleMemo[next] = cachedTitle;
     }
-    if (entries == null || identical(entries, this.entries) || preserveDiffCaches) {
+    if (entries == null ||
+        identical(entries, this.entries) ||
+        preserveDiffCaches) {
       final cachedMulti = _isMultiModelThreadMemo[this];
       if (cachedMulti != null) _isMultiModelThreadMemo[next] = cachedMulti;
     }

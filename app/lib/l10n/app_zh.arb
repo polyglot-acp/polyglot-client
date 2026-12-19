@@ -1426,6 +1426,8 @@
   "usageAutoCompactSubtitleDefault": "上下文达到设定上限时，自动摘要较早轮次以释放窗口。",
   "usageAutoCompactPresetNative": "厂商默认",
   "usageAutoCompactPresetCustom": "自定义",
+  "usageAutoCompactPresetCustomActive": "自定义 · {value}",
+  "statusBarCompactedPendingRefresh": "已压缩，下一轮自动刷新占用",
   "usageAutoCompactCustomHint": "如 180k、0.5m 或 35%",
   "usageAutoCompactCustomApply": "应用",
   "usageAutoCompactCustomInvalid": "请输入 Token 数（≥ 4k，如 180k）或百分比（5%–99%）",

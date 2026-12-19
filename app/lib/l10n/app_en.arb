@@ -3247,6 +3247,15 @@
   "usageAutoCompactSubtitleDefault": "Automatically summarizes older turns once the context threshold is reached.",
   "usageAutoCompactPresetNative": "Native",
   "usageAutoCompactPresetCustom": "Custom",
+  "usageAutoCompactPresetCustomActive": "Custom · {value}",
+  "@usageAutoCompactPresetCustomActive": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "statusBarCompactedPendingRefresh": "Compacted · refreshes on next turn",
   "usageAutoCompactCustomHint": "e.g. 180k, 0.5m, or 35%",
   "usageAutoCompactCustomApply": "Apply",
   "usageAutoCompactCustomInvalid": "Enter tokens (≥ 4k, e.g. 180k) or percentage (5%–99%)",

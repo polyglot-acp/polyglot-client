@@ -732,7 +732,9 @@ final class _AutoCompactionPolicyCardState
         });
         final isCustomActive = policy.enabled && !matchesAnyPreset;
         final customLabel = isCustomActive
-            ? _formatPolicyValue(policy)
+            ? l10n.usageAutoCompactPresetCustomActive(
+                _formatPolicyValue(policy),
+              )
             : l10n.usageAutoCompactPresetCustom;
 
         return Container(
@@ -865,7 +867,14 @@ final class _AutoCompactionPolicyCardState
                     ),
                   SettingsFilterChip(
                     label: customLabel,
-                    mono: isCustomActive,
+                    mono: false,
+                    leading: isCustomActive
+                        ? Icon(
+                            PolyglotIcons.edit,
+                            size: 11.5,
+                            color: colors.accentPrimary,
+                          )
+                        : null,
                     selected: isCustomActive || _customEditorOpen,
                     onTap: () {
                       setState(() {
@@ -1103,14 +1112,18 @@ final class SessionTokenUsageCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final isDark = context.isDark;
+    final l10n = context.l10n;
     final denom = usage.effectiveDenominator;
     final hasContext = denom > 0;
-    final fraction = hasContext
+    final pendingRefresh = usage.contextUsagePendingRefresh;
+    final fraction = (hasContext && !pendingRefresh)
         ? (usage.contextUsed / denom).clamp(0.0, 1.0)
         : 0.0;
-    final fillColor = fraction >= 0.9
-        ? colors.statusDanger
-        : (fraction >= 0.7 ? colors.accentSecondary : colors.statusOk);
+    final fillColor = pendingRefresh
+        ? colors.statusOk
+        : (fraction >= 0.9
+              ? colors.statusDanger
+              : (fraction >= 0.7 ? colors.accentSecondary : colors.statusOk));
     final TokenUsage? turn = usage.lastTurnUsage;
     final makeup = _TokenMakeupBreakdown.fromTurn(turn, isDark: isDark);
 
@@ -1138,6 +1151,7 @@ final class SessionTokenUsageCard extends StatelessWidget {
                       ? ClipRRect(
                           borderRadius: BorderRadius.circular(99),
                           child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               for (final seg in makeup.segments)
                                 Expanded(
@@ -1216,12 +1230,15 @@ final class SessionTokenUsageCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 1),
                     Text(
-                      hasContext
-                          ? '${formatCompactTokens(usage.contextUsed)} / ${formatCompactTokens(denom)} tokens'
-                                '${usage.hasEffectiveCompactLimit ? ' (cap ${formatCompactTokens(usage.contextSize)})' : ''}'
-                          : (activeModelLabel != null
-                                ? '$activeModelLabel · awaiting prompt'
-                                : 'No tokens recorded yet'),
+                      pendingRefresh
+                          ? '${l10n.statusBarCompactedPendingRefresh}'
+                                '${hasContext ? ' · ${formatCompactTokens(denom)}' : ''}'
+                          : (hasContext
+                                ? '${formatCompactTokens(usage.contextUsed)} / ${formatCompactTokens(denom)} tokens'
+                                      '${usage.hasEffectiveCompactLimit ? ' (cap ${formatCompactTokens(usage.contextSize)})' : ''}'
+                                : (activeModelLabel != null
+                                      ? '$activeModelLabel · awaiting prompt'
+                                      : 'No tokens recorded yet')),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: PolyglotTypography.mono(
@@ -1235,9 +1252,9 @@ final class SessionTokenUsageCard extends StatelessWidget {
               if (hasContext) ...[
                 const SizedBox(width: 8),
                 Text(
-                  '${(fraction * 100).round()}%',
+                  pendingRefresh ? '--' : '${(fraction * 100).round()}%',
                   style: PolyglotTypography.mono(
-                    fillColor,
+                    pendingRefresh ? colors.textMuted : fillColor,
                     size: 12.5,
                     weight: FontWeight.w600,
                   ),
