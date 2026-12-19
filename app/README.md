@@ -7,7 +7,7 @@ Flutter desktop host for Polyglot (Windows + macOS tier 1; Linux scaffolded).
 ```powershell
 # Dependencies & static checks
 flutter pub get
-flutter analyze
+flutter analyze --fatal-infos
 flutter test
 
 # Run locally

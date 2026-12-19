@@ -15,8 +15,15 @@ Concise working conventions for coding agents operating in this repository.
   - Identifiers: clearly synthetic values (`acme/demo-app`, `CUSTOM_API_KEY`, `example0001`)
 - Never commit real hostnames, IP addresses, resource IDs, credentials, tokens, or personal/work contact metadata—even if they appear in local debugging output or pasted logs.
 
+## Engineering Charter & Documentation Hygiene ([ADR 0010](docs/adr/0010-dart-client-governance-and-ui-decomposition.md))
+
+- **Layer boundaries & automated guardrails:** Follow [docs/architecture.md](docs/architecture.md) and [ADR 0003](docs/adr/0003-layering-and-state.md). Keep `app/test/architecture_boundary_test.dart` green—never add new upward imports, non-UI Flutter widget imports, direct `ui/` -> `polyglot_db.dart` imports, or new `> 1,500` LOC monoliths. When resolving a legacy baseline entry, remove it from the allowlist in the same PR.
+- **Directory `README.md` boundaries:** Maintain concise Boundary & Admission Gate `README.md` files at every top-level layer (`packages/acp/`, `app/lib/infra/`, `agents/`, `session/`, `services/`, `ui/`) and short file responsibility indexes in core/BFF subdirectories and major multi-file UI feature roots (`composer/`, `transcript/`, `graph/`, `review/`). Leaf UI subdirs (`widgets/`, `controllers/`) and small UI features (`<= 8` files) do not require READMEs.
+- **Entity provenance & field docs:** Domain, protocol, and state entities (`packages/acp`, `session/models/*`, `session_ports.dart`, `infra/hub/*`, `services/relay/*`, `AppSettings`, UI `*_coordinator.dart` state models) should carry `///` comments stating origin (ADR/requirement) and invariant/purpose, plus docs on non-obvious fields. Pure presentational UI widgets stay lightweight.
+- **Constants & determinism:** Name and rationalize runtime/protocol/IO timeouts, retries, debounce intervals, and buffer limits in `infra/`, `session/`, and `services/` (visual layout tokens live in `ui/design/`; local UI spacing/micro-durations do not require config structs). Never write wall-clock `Future.delayed` race tests—use `FakeAsync`, `WidgetTester.pump(duration)`, or deterministic streams.
+
 ## Git Workflow & Hooks
 
 - Follow [CONTRIBUTING.md](CONTRIBUTING.md): Conventional Commits, downward-only architectural imports ([docs/architecture.md](docs/architecture.md)), and contract-oriented tests ([docs/adr/0004-testing-policy.md](docs/adr/0004-testing-policy.md)).
 - Respect all configured Git hooks (`pre-commit`, `pre-push`, including `gitleaks` or local secret/hygiene checks). **Never bypass hooks with `--no-verify` or `-n`.** If a hook blocks a commit or push, fix the underlying issue rather than working around it.
-- Keep `flutter analyze` and relevant `flutter test` suites green in `app/` before committing.
+- Keep `flutter analyze --fatal-infos` and relevant `flutter test` suites green in `app/` before committing.

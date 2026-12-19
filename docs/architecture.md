@@ -30,7 +30,7 @@ flowchart BT
 | Services | `app/lib/services/` | `AcpdFfiService`, `HubRelayService` + `RelayMirrorStore` + `RelayHostHandler` (7 Desktop Host RPCs + direct envelope forwarding to `acpd-ffi`), `WorkspaceService`, `BuiltInBrowserService`, `ComputerUseService`, `ShellAssistantService`, `SkillsRegistry`, `PolyglotLocalApiService`, `CommandRegistry`, `SettingsService` | Import widgets |
 | UI | `app/lib/ui/` | `design/` → `shell/` → `features/` (transcript, markdown, composer, approvals, question card, review/preview, plan, changes, usage, settings, palette) | Speak ACP or SQLite directly |
 
-**Dependency rule:** a layer may only import layers below it.
+**Dependency rule:** a layer may only import layers below it. Enforced automatically by `app/test/architecture_boundary_test.dart` (see [ADR 0010](adr/0010-dart-client-governance-and-ui-decomposition.md) for UI feature-folder decomposition, BFF subdomain grouping, shrink-only monolith ceilings, and layer `README.md` boundaries).
 
 ## Key Runtime Flows
 

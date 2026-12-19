@@ -1,0 +1,20 @@
+# `app/lib/services` — Application Services & Cross-Feature BFF Layer
+
+Headless application services coordinating host capabilities, persistence facades, remote relay, and runtime bridges across the client (see [ADR 0003](../../../docs/adr/0003-layering-and-state.md) and [ADR 0010](../../../docs/adr/0010-dart-client-governance-and-ui-decomposition.md)).
+
+## Domain Scope
+- `acpd-ffi` runtime lifecycle and engine bridge (`acpd/`).
+- Remote Hub Relay client, C2C Desktop Host RPC handler, and mirror store (`relay/`).
+- Host feature orchestration: Workspace/Git, Settings, Built-in Browser, Computer Use, Local API, Shell Assistant, Skills Registry, Web Chips (`web_chips/`), Pet Runtime (`pet/`), Command Registry, and Composer History.
+
+## Target Subdomains (Incremental Move-on-Touch)
+`acpd/` · `relay/` *(existing)* · `web_chips/` · `workspace/` · `pet/`
+
+## Exclusion Boundaries (Must NOT Enter)
+- **No `ui/` imports or Flutter widgets:** Never import `app/lib/ui/` or `package:flutter/widgets.dart`, `material.dart`, or `cupertino.dart`.
+- **No UI-ephemeral interaction state:** Transient viewport/input state machines belong in `app/lib/ui/features/<feature>/controllers/`.
+- **No ungrounded magic constants:** Network timeouts, reconnect backoff, debounce intervals, and cache caps must be named constants with documented rationale.
+
+## Upstream / Downstream Map
+- **Upstream callers:** `app/lib/ui/` and composition root `app/lib/app.dart`.
+- **Downstream callees:** `packages/acp`, `app/lib/infra/`, `app/lib/agents/`, and `app/lib/session/`.

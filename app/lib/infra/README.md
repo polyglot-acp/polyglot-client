@@ -1,0 +1,21 @@
+# `app/lib/infra` — Host Infrastructure & System Adapters
+
+Lowest layer inside `app/lib/` owning local persistence, transport codecs, loopback control/MCP servers, and OS/desktop system integrations (see [ADR 0003](../../../docs/adr/0003-layering-and-state.md) and [ADR 0010](../../../docs/adr/0010-dart-client-governance-and-ui-decomposition.md)).
+
+## Domain Scope
+- Local storage (`polyglot.db` WAL SQLite + FTS5, JSON store, app paths, rolling logs, diagnostics bundles).
+- Wire protocol and sync primitives (`hub_protocol.dart`, `hub_sync.dart`).
+- Loopback MCP and local HTTP control servers (`127.0.0.1:0`).
+- Desktop system adapters (process execution, Git worktree inspection, file preview loaders, CEF/CDP browser engines, Computer Use engines, Quick Prompt IPC, window/clipboard/notification bridges).
+
+## Target Subdomains (Incremental Move-on-Touch)
+`storage/` · `browser/` · `computer_use/` · `mcp/` · `hub/` · `quick_prompt/` · `desktop/`
+
+## Exclusion Boundaries (Must NOT Enter)
+- **No upward imports:** Must not import `session/`, `services/`, or `ui/` (legacy exceptions are locked to a shrink-only baseline in `app/test/architecture_boundary_test.dart`).
+- **No Flutter UI widgets:** Never import `package:flutter/widgets.dart`, `material.dart`, or `cupertino.dart`.
+- **No ungrounded magic constants:** Timeouts, buffer bounds, retry budgets, and chunk sizes must be named constants with documented rationale.
+
+## Upstream / Downstream Map
+- **Upstream callers:** `app/lib/session/`, `app/lib/services/`, and composition root `app/lib/app.dart`.
+- **Downstream callees:** `packages/acp`, Dart/OS APIs, SQLite, local HTTP/IPC sockets, and native plugins.
