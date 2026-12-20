@@ -11,7 +11,7 @@ Headless application services coordinating host capabilities, persistence facade
 `acpd/` · `relay/` *(existing)* · `web_chips/` · `workspace/` · `pet/`
 
 ## Exclusion Boundaries (Must NOT Enter)
-- **No `ui/` imports or Flutter widgets:** Never import `app/lib/ui/` or `package:flutter/widgets.dart`, `material.dart`, or `cupertino.dart`.
+- **No `ui/` imports or Flutter widgets:** Never import `app/lib/ui/`, `package:flutter/widgets.dart`, `material.dart`, `cupertino.dart`, `package:material_ui/*`, or `package:cupertino_ui/*`.
 - **No UI-ephemeral interaction state:** Transient viewport/input state machines belong in `app/lib/ui/features/<feature>/controllers/`.
 - **No ungrounded magic constants:** Network timeouts, reconnect backoff, debounce intervals, and cache caps must be named constants with documented rationale.
 

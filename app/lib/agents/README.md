@@ -9,9 +9,9 @@ Host-side customization and presentation metadata for external ACP coding agents
 
 ## Exclusion Boundaries (Must NOT Enter)
 - **No upward imports:** Must not import `session/`, `services/`, or `ui/` (invert dependencies through narrow ports in `agent_ports.dart`; enforced at 0 violations by `app/test/architecture_boundary_test.dart`).
-- **No Flutter UI widgets:** Never import `package:flutter/widgets.dart`, `material.dart`, or `cupertino.dart`.
+- **No Flutter UI widgets:** Never import `package:flutter/widgets.dart`, `material.dart`, `cupertino.dart`, `package:material_ui/*`, or `package:cupertino_ui/*`.
 - **No raw ACP JSON-RPC parsing or subprocess supervision:** Provider wire quirks and process trees live in Rust `polyglot-acpd` (`providers/`).
 
 ## Upstream / Downstream Map
-- **Upstream callers:** `app/lib/session/`, `app/lib/services/`, and read-only metadata consumers in `app/lib/ui/`.
+- **Upstream callers:** peer `app/lib/infra/` (`diagnostics_bundle.dart`), `app/lib/session/`, `app/lib/services/`, and read-only metadata consumers in `app/lib/ui/`.
 - **Downstream callees:** `packages/acp` and `app/lib/infra/`.

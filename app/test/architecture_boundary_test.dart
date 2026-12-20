@@ -7,9 +7,9 @@ import 'package:path/path.dart' as p;
 ///
 /// Enforces:
 /// 1. Strict downward-only layer imports (`infra` / `agents` -> `session` -> `services` -> `ui`).
-/// 2. Zero Flutter widget/material/cupertino imports outside `ui/`.
-/// 3. Zero direct `ui/` imports of `infra/polyglot_db.dart`.
-/// 4. Shrink-only monolith file-size ratchet (`< 1,500` LOC for all non-baseline files).
+/// 2. Zero Flutter widget/material/cupertino (`flutter/*`, `material_ui/*`, `cupertino_ui/*`) imports outside `ui/` (shrink-only legacy baseline).
+/// 3. Zero direct `ui/` imports of `polyglot_db.dart` (`session/polyglot_db.dart`).
+/// 4. Shrink-only monolith file-size ratchet (`<= 1,500` LOC for all non-baseline files).
 ///
 /// Legacy entries listed below are **shrink-only baselines**:
 /// - Adding new violations fails CI immediately.
@@ -31,6 +31,15 @@ const Set<String> _legacyUpwardImportBaseline = <String>{};
 
 /// Legacy `ui/` direct imports of `polyglot_db.dart` (Phase 1 completed: 0).
 const Set<String> _legacyUiDbImportBaseline = <String>{};
+
+/// Legacy non-UI imports of Flutter widget packages (`material_ui`, `cupertino_ui`,
+/// `flutter/material`, `flutter/widgets`, `flutter/cupertino`).
+///
+/// Shrink-only: decompose `CefTabHandle.buildWidget()` into a `ui/` adapter and remove
+/// this entry to reach zero.
+const Set<String> _legacyNonUiWidgetImportBaseline = <String>{
+  'infra/cef_browser_engine.dart -> package:material_ui/material_ui.dart',
+};
 
 /// Shrink-only line ceilings for legacy files that already exceeded 1,500 LOC when ADR 0010 landed.
 ///
@@ -81,13 +90,149 @@ const Map<String, int> _legacyMonolithLineCeilings = <String, int>{
   'ui/shell/sidebar_panel.dart': 3200,
 };
 
-final RegExp _directivePattern = RegExp(
-  r'''^\s*(?:import|export)\s+['"]([^'"]+)['"]''',
+final RegExp _directiveBlockPattern = RegExp(
+  r'''(?:^|\n)\s*(?:import|export|part(?!\s+of\b))\s+[^;]*;''',
+  multiLine: true,
 );
 
+final RegExp _quotedUriPattern = RegExp(r'''['"]([^'"]+)['"]''');
+
 final RegExp _forbiddenWidgetPackagePattern = RegExp(
-  r'''^package:flutter/(material|widgets|cupertino)\.dart$''',
+  r'''^package:(?:flutter/(?:material|widgets|cupertino)\.dart|material_ui/.*|cupertino_ui/.*)$''',
 );
+
+/// Strips `//` line comments, nested `/* ... */` block comments, and the body
+/// after the file's top-level directive section (first non-directive top-level
+/// declaration or `{`) so string literals inside code never produce false matches.
+String _extractDirectivePreamble(String source) {
+  final cleaned = StringBuffer();
+  var i = 0;
+  final n = source.length;
+  var braceDepth = 0;
+  while (i < n) {
+    final ch = source.codeUnitAt(i);
+    // Line comment `// ...`
+    if (ch == 0x2F /* / */ && i + 1 < n && source.codeUnitAt(i + 1) == 0x2F) {
+      i += 2;
+      while (i < n && source.codeUnitAt(i) != 0x0A /* \n */) {
+        i++;
+      }
+      continue;
+    }
+    // Block comment `/* ... */` (Dart supports nesting)
+    if (ch == 0x2F /* / */ && i + 1 < n && source.codeUnitAt(i + 1) == 0x2A) {
+      var depth = 1;
+      i += 2;
+      while (i < n && depth > 0) {
+        if (source.codeUnitAt(i) == 0x2F &&
+            i + 1 < n &&
+            source.codeUnitAt(i + 1) == 0x2A) {
+          depth++;
+          i += 2;
+        } else if (source.codeUnitAt(i) == 0x2A &&
+            i + 1 < n &&
+            source.codeUnitAt(i + 1) == 0x2F) {
+          depth--;
+          i += 2;
+        } else {
+          if (source.codeUnitAt(i) == 0x0A) {
+            cleaned.writeCharCode(0x0A);
+          }
+          i++;
+        }
+      }
+      continue;
+    }
+    // String literal (preserve quotes only at braceDepth == 0 so URIs remain intact;
+    // inside declarations/bodies we have already stopped at `{`).
+    if (ch == 0x27 /* ' */ || ch == 0x22 /* " */) {
+      final isTriple =
+          i + 2 < n &&
+          source.codeUnitAt(i + 1) == ch &&
+          source.codeUnitAt(i + 2) == ch;
+      final isRaw = i > 0 && source.codeUnitAt(i - 1) == 0x72 /* r */;
+      final delimLen = isTriple ? 3 : 1;
+      // Triple-quoted strings never appear in Dart import/export/part URIs;
+      // blank their content so embedded sample Dart code is ignored.
+      if (isTriple) {
+        i += 3;
+        while (i < n) {
+          if (!isRaw && source.codeUnitAt(i) == 0x5C && i + 1 < n) {
+            i += 2;
+            continue;
+          }
+          if (i + 2 < n &&
+              source.codeUnitAt(i) == ch &&
+              source.codeUnitAt(i + 1) == ch &&
+              source.codeUnitAt(i + 2) == ch) {
+            i += 3;
+            break;
+          }
+          if (source.codeUnitAt(i) == 0x0A) {
+            cleaned.writeCharCode(0x0A);
+          }
+          i++;
+        }
+        continue;
+      }
+      if (braceDepth == 0) {
+        cleaned.write(source.substring(i, i + delimLen));
+      }
+      i += delimLen;
+      while (i < n) {
+        final cur = source.codeUnitAt(i);
+        if (!isRaw && cur == 0x5C /* \ */ && i + 1 < n) {
+          if (braceDepth == 0) {
+            cleaned.write(source.substring(i, i + 2));
+          }
+          i += 2;
+          continue;
+        }
+        if (cur == ch) {
+          if (braceDepth == 0) {
+            cleaned.writeCharCode(cur);
+          }
+          i++;
+          break;
+        }
+        if (braceDepth == 0) {
+          cleaned.writeCharCode(cur);
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch == 0x7B /* { */) {
+      braceDepth++;
+      i++;
+      continue;
+    }
+    if (ch == 0x7D /* } */) {
+      if (braceDepth > 0) braceDepth--;
+      i++;
+      continue;
+    }
+    if (braceDepth == 0) {
+      cleaned.writeCharCode(ch);
+    }
+    i++;
+  }
+  return cleaned.toString();
+}
+
+/// Extracts all URIs from top-level `import`, `export`, and `part` directives,
+/// including multi-line directives and conditional `if (...) 'uri'` branches.
+List<String> _extractDirectiveUris(String source) {
+  final cleaned = _extractDirectivePreamble(source);
+  final uris = <String>[];
+  for (final match in _directiveBlockPattern.allMatches(cleaned)) {
+    final directive = match.group(0)!;
+    for (final uriMatch in _quotedUriPattern.allMatches(directive)) {
+      uris.add(uriMatch.group(1)!);
+    }
+  }
+  return uris;
+}
 
 Directory _resolveLibDir() {
   final direct = Directory('lib');
@@ -133,7 +278,13 @@ String? _resolveInternalTargetPosix({
     return null;
   }
   if (uri.startsWith('package:polyglot/')) {
-    return uri.substring('package:polyglot/'.length);
+    final normalized = p.posix.normalize(
+      uri.substring('package:polyglot/'.length),
+    );
+    if (normalized.startsWith('../') || normalized == '..') {
+      return null;
+    }
+    return normalized;
   }
   if (uri.startsWith('package:')) {
     return null;
@@ -161,15 +312,11 @@ void main() {
           continue;
         }
 
-        for (final line in file.readAsLinesSync()) {
-          final match = _directivePattern.firstMatch(line);
-          if (match == null) {
-            continue;
-          }
+        for (final uri in _extractDirectiveUris(file.readAsStringSync())) {
           final targetRel = _resolveInternalTargetPosix(
             libDir: libDir,
             sourceFile: file,
-            uri: match.group(1)!,
+            uri: uri,
           );
           if (targetRel == null) {
             continue;
@@ -205,37 +352,52 @@ void main() {
       );
     });
 
-    test('forbids Flutter widget/material/cupertino imports outside ui/', () {
-      final violations = <String>[];
+    test(
+      'forbids Flutter widget/material/cupertino imports outside ui/ (shrink-only baseline)',
+      () {
+        final observedViolations = <String>{};
 
-      for (final file in sourceFiles) {
-        final srcRel = _toRelativePosix(libDir, file.path);
-        final srcLayer = srcRel.split('/').first;
-        if (srcLayer == 'ui' || !_layerRank.containsKey(srcLayer)) {
-          continue;
-        }
-
-        final lines = file.readAsLinesSync();
-        for (var i = 0; i < lines.length; i++) {
-          final match = _directivePattern.firstMatch(lines[i]);
-          if (match == null) {
+        for (final file in sourceFiles) {
+          final srcRel = _toRelativePosix(libDir, file.path);
+          final srcLayer = srcRel.split('/').first;
+          if (srcLayer == 'ui' || !_layerRank.containsKey(srcLayer)) {
             continue;
           }
-          final uri = match.group(1)!;
-          if (_forbiddenWidgetPackagePattern.hasMatch(uri)) {
-            violations.add('$srcRel:${i + 1} -> $uri');
+
+          for (final uri in _extractDirectiveUris(file.readAsStringSync())) {
+            if (_forbiddenWidgetPackagePattern.hasMatch(uri)) {
+              observedViolations.add('$srcRel -> $uri');
+            }
           }
         }
-      }
 
-      expect(
-        violations,
-        isEmpty,
-        reason:
-            'Non-UI layers must remain headless and must not import Flutter widget libraries:\n'
-            '${violations.join('\n')}',
-      );
-    });
+        final newViolations =
+            observedViolations
+                .difference(_legacyNonUiWidgetImportBaseline)
+                .toList()
+              ..sort();
+        final staleBaseline =
+            _legacyNonUiWidgetImportBaseline
+                .difference(observedViolations)
+                .toList()
+              ..sort();
+
+        expect(
+          newViolations,
+          isEmpty,
+          reason:
+              'Non-UI layers must remain headless and must not import Flutter widget libraries:\n'
+              '${newViolations.join('\n')}',
+        );
+        expect(
+          staleBaseline,
+          isEmpty,
+          reason:
+              'Resolved non-UI widget imports must be removed from _legacyNonUiWidgetImportBaseline:\n'
+              '${staleBaseline.join('\n')}',
+        );
+      },
+    );
 
     test('forbids direct ui/ imports of polyglot_db.dart', () {
       final observedUiDb = <String>{};
@@ -246,17 +408,14 @@ void main() {
           continue;
         }
 
-        for (final line in file.readAsLinesSync()) {
-          final match = _directivePattern.firstMatch(line);
-          if (match == null) {
-            continue;
-          }
+        for (final uri in _extractDirectiveUris(file.readAsStringSync())) {
           final targetRel = _resolveInternalTargetPosix(
             libDir: libDir,
             sourceFile: file,
-            uri: match.group(1)!,
+            uri: uri,
           );
-          if (targetRel != null && targetRel.endsWith('/polyglot_db.dart')) {
+          if (targetRel != null &&
+              p.posix.basename(targetRel) == 'polyglot_db.dart') {
             observedUiDb.add(srcRel);
           }
         }
@@ -302,7 +461,7 @@ void main() {
 
       for (final entry in _legacyMonolithLineCeilings.entries) {
         final actual = observedFiles[entry.key];
-        if (actual == null || actual < _defaultMaxHandwrittenLines) {
+        if (actual == null || actual <= _defaultMaxHandwrittenLines) {
           staleBaseline.add(
             '${entry.key} (actual: ${actual ?? 'removed'}, ceiling: ${entry.value})',
           );
@@ -322,6 +481,51 @@ void main() {
         reason:
             'Decomposed or removed monoliths must be deleted from _legacyMonolithLineCeilings:\n'
             '${staleBaseline.join('\n')}',
+      );
+    });
+    test('directive parser catches multi-line, conditional, part, and normalized package URIs', () {
+      const sample = '''
+// import '../services/commented_out.dart';
+/* import '../services/block_commented.dart'; */
+import
+  '../services/multiline.dart';
+export 'a.dart'
+    if (dart.library.io) '../services/conditional.dart';
+part '../services/part_file.dart';
+part of '../services/ignored_part_of.dart';
+
+const String fake = """
+import '../services/fake_inside_string.dart';
+""";
+''';
+      expect(
+        _extractDirectiveUris(sample),
+        equals(<String>[
+          '../services/multiline.dart',
+          'a.dart',
+          '../services/conditional.dart',
+          '../services/part_file.dart',
+        ]),
+      );
+      expect(
+        _resolveInternalTargetPosix(
+          libDir: libDir,
+          sourceFile: File(p.join(libDir.path, 'infra', 'sample.dart')),
+          uri: 'package:polyglot/infra/../services/app_settings.dart',
+        ),
+        equals('services/app_settings.dart'),
+      );
+      expect(
+        _forbiddenWidgetPackagePattern.hasMatch(
+          'package:material_ui/material_ui.dart',
+        ),
+        isTrue,
+      );
+      expect(
+        _forbiddenWidgetPackagePattern.hasMatch(
+          'package:cupertino_ui/cupertino_ui.dart',
+        ),
+        isTrue,
       );
     });
   });

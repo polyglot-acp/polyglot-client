@@ -8,10 +8,10 @@ import 'agent_quota.dart';
 
 export '../infra/storage_models.dart' show PolyglotStorageStats;
 
-/// Narrow read-only settings projection required by `AgentRegistry`.
+/// Narrow read-only settings projection required by `AgentRegistry` and `SessionController`.
 ///
-/// Origin: ADR 0010 (Phase 1) — decouples `agents/` from `services/app_settings.dart`.
-/// Callers: `agents/agent_registry.dart`.
+/// Origin: ADR 0010 (Phase 1) — decouples `agents/` and `session/` from `services/app_settings.dart`.
+/// Callers: `agents/agent_registry.dart`, `session/session_controller.dart`.
 /// Callees (implementations): `AppSettings` in `services/app_settings.dart`.
 abstract interface class AgentSettingsSnapshot {
   String get defaultAgentId;

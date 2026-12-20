@@ -13,9 +13,9 @@ Lowest layer inside `app/lib/` owning local persistence, transport codecs, loopb
 
 ## Exclusion Boundaries (Must NOT Enter)
 - **No upward imports:** Must not import `session/`, `services/`, or `ui/` (enforced at 0 violations by `app/test/architecture_boundary_test.dart`).
-- **No Flutter UI widgets:** Never import `package:flutter/widgets.dart`, `material.dart`, or `cupertino.dart`.
+- **No Flutter UI widgets:** Never import `package:flutter/widgets.dart`, `material.dart`, `cupertino.dart`, `package:material_ui/*`, or `package:cupertino_ui/*` (legacy exception `cef_browser_engine.dart` is locked shrink-only in `app/test/architecture_boundary_test.dart`).
 - **No ungrounded magic constants:** Timeouts, buffer bounds, retry budgets, and chunk sizes must be named constants with documented rationale.
 
 ## Upstream / Downstream Map
-- **Upstream callers:** `app/lib/session/`, `app/lib/services/`, and composition root `app/lib/app.dart`.
-- **Downstream callees:** `packages/acp`, Dart/OS APIs, SQLite, local HTTP/IPC sockets, and native plugins.
+- **Upstream callers:** `app/lib/agents/`, `app/lib/session/`, `app/lib/services/`, `app/lib/ui/` (window/preview/protocol helpers), and composition root `app/lib/app.dart`.
+- **Downstream callees:** `packages/acp`, peer `app/lib/agents/` metadata (`diagnostics_bundle.dart`), Dart/OS APIs, local HTTP/IPC sockets, and native plugins.

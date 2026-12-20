@@ -9,7 +9,7 @@
 
 ## Context
 
-`app/` has grown rapidly to **162 hand-written Dart files (~173.8K LOC)** excluding generated localizations, alongside 66 test files (~43.6K LOC). Static type discipline remains strong (`strict-casts`, `strict-inference`, and `strict-raw-types` enabled; only 2 `// ignore` comments and 11 `dynamic` occurrences across the codebase; zero non-UI imports of Flutter widget libraries).
+`app/` has grown rapidly to **162 hand-written Dart files (~175.2K LOC)** excluding generated localizations, alongside 66 test files (~43.6K LOC). Static type discipline remains strong (`strict-casts`, `strict-inference`, and `strict-raw-types` enabled; only 2 `// ignore` comments and 11 `dynamic` occurrences across the codebase; only 1 legacy non-UI import of Flutter widget libraries: `infra/cef_browser_engine.dart -> package:material_ui/material_ui.dart`).
 
 However, rapid feature delivery has accumulated three structural governance gaps that now slow iteration and increase merge-conflict and regression risk:
 
@@ -148,8 +148,8 @@ Rather than blocking all feature work until legacy debt reaches zero, enforce im
    - Statically parses `import` directives across `app/lib/` (excluding `l10n/generated/`).
    - Enforces:
      - ADR 0003 strict downward-only layer graph (`infra` / `agents` -> `session` -> `services` -> `ui`).
-     - Zero `infra` / `agents` / `session` / `services` imports of `package:flutter/widgets.dart`, `material.dart`, or `cupertino.dart`.
-     - Zero `ui/` direct imports of `infra/polyglot_db.dart`.
+     - Zero `infra` / `agents` / `session` / `services` imports of `package:flutter/widgets.dart`, `material.dart`, `cupertino.dart`, `package:material_ui/*`, or `package:cupertino_ui/*` (with 1 legacy shrink-only entry for `infra/cef_browser_engine.dart`).
+     - Zero `ui/` direct imports of `polyglot_db.dart` (`session/polyglot_db.dart`).
    - Seeds an explicit, sorted **shrink-only baseline allowlist** with the current 12 upward violations and 5 UI -> DB imports. CI fails immediately on any new violation, and also fails if a baseline entry has been fixed without removing it from the allowlist (forcing the ratchet strictly downward).
 2. **File-Size Governance Policy:**
    - **Target ceiling for new files and newly decomposed modules:** `< 800` LOC (soft review threshold `1,000` LOC).

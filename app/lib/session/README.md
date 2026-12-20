@@ -10,7 +10,7 @@ Unified, widget-independent session state and orchestration layer serving local 
 
 ## Exclusion Boundaries (Must NOT Enter)
 - **No upward imports:** Must not import `services/` or `ui/` (invert dependencies through narrow port interfaces in `session_ports.dart`; enforced at 0 violations by `app/test/architecture_boundary_test.dart`).
-- **No Flutter UI widgets or viewport state:** Never import `package:flutter/widgets.dart`, `material.dart`, or `cupertino.dart`, and never store `FocusNode`, `ScrollController`, `OverlayEntry`, or popover cursor state here.
+- **No Flutter UI widgets or viewport state:** Never import `package:flutter/widgets.dart`, `material.dart`, `cupertino.dart`, `package:material_ui/*`, or `package:cupertino_ui/*`, and never store `FocusNode`, `ScrollController`, `OverlayEntry`, or popover cursor state here.
 - **No raw ACP wire parsing:** Delegate protocol reduction and subprocess lifecycle to `polyglot-acpd`.
 
 ## Upstream / Downstream Map

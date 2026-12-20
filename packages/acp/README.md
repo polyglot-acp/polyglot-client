@@ -9,7 +9,7 @@ Pure-Dart local package bridging `polyglot-acpd` (`acpd-ffi`) into the Dart host
 ## Exclusion Boundaries (Must NOT Enter)
 - **No Flutter dependency:** Never import `package:flutter/*`.
 - **No ACP state reduction or UI formatting:** Raw NDJSON parsing, 16 ms coalescing, and session reduction live in Rust `polyglot-acpd`.
-- **No disk persistence or OS shell utilities:** SQLite, loopback servers, and desktop integrations belong in `app/lib/infra/`.
+- **No disk persistence or OS shell utilities:** Loopback servers and desktop integrations belong in `app/lib/infra/`, and primary `PolyglotDatabase` SQLite persistence lives in `app/lib/session/polyglot_db.dart`.
 
 ## Upstream / Downstream Map
 - **Upstream callers:** `app/lib/infra/`, `app/lib/agents/`, `app/lib/session/`, `app/lib/services/`, and shared DTO consumers in `app/lib/ui/`.
