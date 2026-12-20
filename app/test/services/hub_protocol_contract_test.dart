@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/composer_attachment.dart';
 import 'package:polyglot/infra/hub_protocol.dart';
 import 'package:polyglot/services/relay/relay_host_handler.dart';
+import 'package:polyglot/session/hooks/hook_models.dart';
 import 'package:polyglot/session/hub_session_mapper.dart';
 import 'package:polyglot/session/transcript_models.dart';
 
@@ -360,6 +361,37 @@ void main() {
           (roundTripped.landedTrace[1] as ToolCallEntry).toolCallId,
           'call_001',
         );
+      },
+    );
+
+    test(
+      'ADR 0008 host.hook.invoke and host.hook.result golden fixtures round-trip cleanly',
+      () {
+        final cases = _loadGoldenCases();
+        final invokeEnv = HubEnvelope.fromJson(cases['host_hook_invoke']!);
+        expect(invokeEnv.type, HubMessageType.hostHookInvoke);
+        final invokePayload = HostHookInvokePayload.tryFromJson(
+          invokeEnv.payload,
+        );
+        expect(invokePayload, isNotNull);
+        expect(invokePayload!.invocationId, 'hk_golden_001');
+        expect(invokePayload.event, ProtocolHookEvent.beforePrompt);
+        expect(invokePayload.sessionId, 'sess-golden-1');
+        expect(invokePayload.timeoutMs, 2000);
+        expect(invokePayload.failurePolicy, HookFailurePolicy.failOpen);
+
+        final resultEnv = HubEnvelope.fromJson(cases['host_hook_result']!);
+        expect(resultEnv.type, HubMessageType.hostHookResult);
+        final resultPayload = HostHookResultPayload(
+          invocationId: resultEnv.payload['invocationId']! as String,
+          sessionId: resultEnv.payload['sessionId']! as String,
+          action: HookAction.fromWire(resultEnv.payload['action'] as String?),
+          prompt: resultEnv.payload['prompt'] as String?,
+        );
+        final encoded = resultPayload.toJson();
+        expect(encoded['invocationId'], 'hk_golden_001');
+        expect(encoded['sessionId'], 'sess-golden-1');
+        expect(encoded['action'], 'continue');
       },
     );
   });

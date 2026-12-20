@@ -290,6 +290,7 @@ final class AcpdEngineBridge
     List<ConfigOption> configOptions = const [],
     List<AvailableCommand> availableCommands = const [],
     Map<String, Object?>? compactionPolicy,
+    List<Map<String, Object?>> hookSubscriptions = const [],
   }) => sendRpc('session.create', <String, Object?>{
     'sessionId': sessionId,
     'agentId': agentId,
@@ -308,6 +309,7 @@ final class AcpdEngineBridge
           .map((c) => c.toJson())
           .toList(growable: false),
     'compactionPolicy': ?compactionPolicy,
+    if (hookSubscriptions.isNotEmpty) 'hookSubscriptions': hookSubscriptions,
   });
 
   /// Hydrates a cold-restored SQLite [SessionSnapshot] into stateless Rust
@@ -322,6 +324,7 @@ final class AcpdEngineBridge
     Object? systemPrompt,
     Map<String, String> envOverrides = const {},
     Map<String, Object?>? compactionPolicy,
+    List<Map<String, Object?>> hookSubscriptions = const [],
   }) {
     final affinities = <String, Object?>{
       for (final entry in snapshot.providerSessions.entries)
@@ -432,6 +435,7 @@ final class AcpdEngineBridge
       if (snapshot.updatedAt != null)
         'updatedAt': snapshot.updatedAt!.toUtc().toIso8601String(),
       'compactionPolicy': ?compactionPolicy,
+      if (hookSubscriptions.isNotEmpty) 'hookSubscriptions': hookSubscriptions,
     });
   }
 
@@ -550,6 +554,7 @@ final class AcpdEngineBridge
     Map<String, String>? envOverrides,
     bool? bypassPermissions,
     Map<String, Object?>? compactionPolicy,
+    List<Map<String, Object?>>? hookSubscriptions,
   }) => sendRpc('session.update', <String, Object?>{
     'sessionId': sessionId,
     'title': ?title,
@@ -560,6 +565,7 @@ final class AcpdEngineBridge
     'envOverrides': ?envOverrides,
     'bypassPermissions': ?bypassPermissions,
     'compactionPolicy': ?compactionPolicy,
+    'hookSubscriptions': ?hookSubscriptions,
   });
 
   /// Requests unified manual session compaction via `session.compact` (`ADR 0004`).
@@ -877,6 +883,11 @@ final class AcpdEngineBridge
     'outcome': outcome,
     'decidedByDeviceId': ?decidedByDeviceId,
   });
+
+  @override
+  Future<Map<String, Object?>> respondHostHook({
+    required Map<String, Object?> resultPayload,
+  }) => sendRpc('host.hook.result', resultPayload);
 
   @override
   Future<Map<String, Object?>> subscribeSession(

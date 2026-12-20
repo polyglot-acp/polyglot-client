@@ -832,6 +832,7 @@ final class AppSettings implements AgentSettingsSnapshot {
     this.broadcastSingleRoundDefault = true,
     this.defaultBranchReturnPolicy = BranchReturnPolicy.direct,
     this.agentAutonomousBranchingEnabled = true,
+    this.enableRecentSessionDigestHook = true,
     this.savedBroadcastTargets = const [],
     this.branchBypassConsentDismissed = false,
     this.hubRelayEnabled = false,
@@ -999,6 +1000,8 @@ final class AppSettings implements AgentSettingsSnapshot {
     final rawDefaultBranchReturnPolicy = json['defaultBranchReturnPolicy'];
     final rawAgentAutonomousBranchingEnabled =
         json['agentAutonomousBranchingEnabled'];
+    final rawEnableRecentSessionDigestHook =
+        json['enableRecentSessionDigestHook'];
     final rawSavedBroadcastTargets = json['savedBroadcastTargets'];
     final parsedBroadcastTargets = rawSavedBroadcastTargets is List<Object?>
         ? rawSavedBroadcastTargets
@@ -1123,6 +1126,10 @@ final class AppSettings implements AgentSettingsSnapshot {
       agentAutonomousBranchingEnabled:
           rawAgentAutonomousBranchingEnabled is bool
           ? rawAgentAutonomousBranchingEnabled
+          : true,
+      enableRecentSessionDigestHook:
+          rawEnableRecentSessionDigestHook is bool
+          ? rawEnableRecentSessionDigestHook
           : true,
       savedBroadcastTargets: List<BroadcastTargetSlot>.unmodifiable(
         parsedBroadcastTargets,
@@ -1542,6 +1549,11 @@ final class AppSettings implements AgentSettingsSnapshot {
   /// return conclusions via `polyglot_branch_*` MCP tools (ADR 0007).
   @override
   final bool agentAutonomousBranchingEnabled;
+
+  /// Whether the built-in `recent-session-digest` SessionStart hook plugin
+  /// injects workspace-scoped recent session context from `polyglot.db` (ADR 0008).
+  @override
+  final bool enableRecentSessionDigestHook;
 
   /// Remembered `(agentId, modelId, modelName, thoughtLevel)` target slots
   /// restored across sessions when opening Composer Broadcast or Fork
@@ -2068,6 +2080,7 @@ final class AppSettings implements AgentSettingsSnapshot {
     bool? broadcastSingleRoundDefault,
     BranchReturnPolicy? defaultBranchReturnPolicy,
     bool? agentAutonomousBranchingEnabled,
+    bool? enableRecentSessionDigestHook,
     List<BroadcastTargetSlot>? savedBroadcastTargets,
     bool? branchBypassConsentDismissed,
     bool? hubRelayEnabled,
@@ -2202,6 +2215,8 @@ final class AppSettings implements AgentSettingsSnapshot {
         defaultBranchReturnPolicy ?? this.defaultBranchReturnPolicy,
     agentAutonomousBranchingEnabled:
         agentAutonomousBranchingEnabled ?? this.agentAutonomousBranchingEnabled,
+    enableRecentSessionDigestHook:
+        enableRecentSessionDigestHook ?? this.enableRecentSessionDigestHook,
     savedBroadcastTargets: savedBroadcastTargets ?? this.savedBroadcastTargets,
     branchBypassConsentDismissed:
         branchBypassConsentDismissed ?? this.branchBypassConsentDismissed,
@@ -2378,6 +2393,7 @@ final class AppSettings implements AgentSettingsSnapshot {
     'broadcastSingleRoundDefault': broadcastSingleRoundDefault,
     'defaultBranchReturnPolicy': defaultBranchReturnPolicy.wireValue,
     'agentAutonomousBranchingEnabled': agentAutonomousBranchingEnabled,
+    'enableRecentSessionDigestHook': enableRecentSessionDigestHook,
     'savedBroadcastTargets': savedBroadcastTargets
         .map((slot) => slot.toJson())
         .toList(growable: false),
@@ -3101,6 +3117,10 @@ final class SettingsService extends ChangeNotifier
 
   Future<void> setAgentAutonomousBranchingEnabled(bool enabled) => update(
     (current) => current.copyWith(agentAutonomousBranchingEnabled: enabled),
+  );
+
+  Future<void> setEnableRecentSessionDigestHook(bool enabled) => update(
+    (current) => current.copyWith(enableRecentSessionDigestHook: enabled),
   );
 
   /// Persists the user's selected broadcast/fork Model + Effort target slots

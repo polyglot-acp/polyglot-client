@@ -19,6 +19,7 @@ abstract interface class AgentSettingsSnapshot {
   String get agyApiKey;
   String get agyBaseUrl;
   bool get agentAutonomousBranchingEnabled;
+  bool get enableRecentSessionDigestHook;
   String? executableOverrideFor(String agentId);
   Map<String, Object?> toCompactionPolicyJson({
     String? agentId,

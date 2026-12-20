@@ -82,6 +82,9 @@ abstract final class HubMessageType {
   static const String sendToSessionResult =
       'orchestration.send_to_session.result';
   static const String sessionDispatchAlias = 'session.dispatch';
+
+  static const String hostHookInvoke = 'host.hook.invoke';
+  static const String hostHookResult = 'host.hook.result';
 }
 
 /// Exception thrown by [HubRelayClient] HTTP or WebSocket operations.

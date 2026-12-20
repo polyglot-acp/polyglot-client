@@ -15,6 +15,7 @@ import '../infra/polyglot_local_api_server.dart';
 import '../infra/polyglot_plan_mcp_server.dart';
 import '../infra/process_runner.dart';
 import 'agent_state_event.dart';
+import 'hooks/session_hook_pipeline.dart';
 import 'hub_session_mapper.dart';
 import 'polyglot_db.dart';
 import 'runtime/remote_session_delegate.dart';
@@ -77,6 +78,7 @@ final class SessionController extends ChangeNotifier {
     this.localApiServer,
     this.shouldAttachLocalApiMcp,
     this.shouldEnableAutonomousBranching,
+    this.hookPipeline,
     this.agentRegistry,
     this.executableOverrideFor,
     this.shouldPersistQueue,
@@ -148,6 +150,7 @@ final class SessionController extends ChangeNotifier {
     this.localApiServer,
     this.shouldAttachLocalApiMcp,
     this.shouldEnableAutonomousBranching,
+    this.hookPipeline,
     this.agentRegistry,
     this.executableOverrideFor,
     this.shouldPersistQueue,
@@ -207,6 +210,7 @@ final class SessionController extends ChangeNotifier {
        localApiServer = null,
        shouldAttachLocalApiMcp = null,
        shouldEnableAutonomousBranching = null,
+       hookPipeline = null,
        agentRegistry = null,
        executableOverrideFor = null,
        shouldPersistQueue = null,
@@ -278,6 +282,7 @@ final class SessionController extends ChangeNotifier {
   final PolyglotLocalApiServer? localApiServer;
   final bool Function()? shouldAttachLocalApiMcp;
   final bool Function()? shouldEnableAutonomousBranching;
+  final SessionHookPipeline? hookPipeline;
   final AgentRegistry? agentRegistry;
   final String? Function(String agentId)? executableOverrideFor;
   final bool Function()? shouldPersistQueue;
@@ -1238,6 +1243,9 @@ final class _SessionControllerHost implements SessionRuntimeHost {
       _c.shouldEnableAutonomousBranching;
 
   @override
+  SessionHookPipeline? get hookPipeline => _c.hookPipeline;
+
+  @override
   bool get autoCancelPermissions => _c.autoCancelPermissions;
 
   @override
@@ -1370,6 +1378,14 @@ final class _SessionControllerHost implements SessionRuntimeHost {
   @override
   void restorePendingShellContext(List<LocalShellEntry> entries) =>
       _c._localShell.restorePendingShellContext(entries);
+
+  @override
+  String? takePendingFirstPromptHookPrefix() =>
+      _c._rustBridge.takePendingFirstPromptHookPrefix();
+
+  @override
+  void restorePendingFirstPromptHookPrefix(String prefix) =>
+      _c._rustBridge.restorePendingFirstPromptHookPrefix(prefix);
 
   @override
   Future<void> disposeBranch({
