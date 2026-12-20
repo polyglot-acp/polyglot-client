@@ -9,6 +9,8 @@ import '../../infra/hub_sync.dart';
 import '../../infra/polyglot_plan_mcp_server.dart';
 import '../../infra/process_runner.dart';
 import '../agent_state_event.dart';
+import '../hooks/hook_models.dart';
+import '../hooks/session_hook_pipeline.dart';
 import '../hub_session_mapper.dart';
 import '../transcript_models.dart';
 import 'session_config_coordinator.dart';
@@ -26,6 +28,26 @@ final class SessionRustRuntimeBridge {
   bool _rustSessionRegistered = false;
   Future<void>? _rustSessionInitFuture;
   final SessionSyncTracker _rustSyncTracker = SessionSyncTracker();
+  List<String> _hookSystemPromptBlocks = const <String>[];
+  Map<String, String> _hookEnvOverrides = const <String, String>{};
+  String? _pendingFirstPromptHookPrefix;
+
+  /// Consumes any one-shot first-prompt fallback prefix produced by
+  /// `SessionStart` / `SessionHydrate` hooks when the active provider does not
+  /// advertise `sessionCapabilities.systemPrompt` (`ADR 0008 §3`).
+  String? takePendingFirstPromptHookPrefix() {
+    final prefix = _pendingFirstPromptHookPrefix;
+    _pendingFirstPromptHookPrefix = null;
+    return prefix;
+  }
+
+  /// Restores the one-shot first-prompt hook fallback prefix if `sendPrompt`
+  /// fails before dispatch completes.
+  void restorePendingFirstPromptHookPrefix(String prefix) {
+    if (prefix.trim().isNotEmpty && _pendingFirstPromptHookPrefix == null) {
+      _pendingFirstPromptHookPrefix = prefix;
+    }
+  }
 
   /// Whether this session currently holds a live session inside Rust `acpd-core`.
   bool get isRegistered => _rustSessionRegistered;
@@ -132,14 +154,64 @@ final class SessionRustRuntimeBridge {
         _host.profile,
         executableOverride: _host.executableOverride,
       );
-      final runtime = await collectRustRuntimeOverrides();
-      if (_host.isDisposed) return;
       final state = _host.state;
+      final effectiveCwd = _host.resolveEffectiveCwd();
       final shouldHydrate =
           state.isColdRestored ||
           state.entries.isNotEmpty ||
           state.providerSessions.isNotEmpty ||
           state.plan.isNotEmpty;
+
+      // Execute Host-direct `SessionStart` / `SessionHydrate` hooks (`ADR 0008`)
+      // before creating or hydrating the session in stateless `acpd-core`.
+      final pipeline = _host.hookPipeline;
+      final cachedCaps = _host.agentRegistry?.capabilitiesFor(_host.profile.id);
+      // Safe default: when capabilities have not yet been probed (`cachedCaps == null`),
+      // assume `systemPrompt` is unverified and use the one-shot first-prompt fallback
+      // so hook context is never silently dropped by `acpd-core`.
+      final supportsSystemPrompt =
+          cachedCaps != null &&
+          cachedCaps.capabilities.sessionCapabilities.systemPrompt;
+      var hookSubscriptions = const <Map<String, Object?>>[];
+      if (pipeline != null) {
+        final hookCtx = SessionLifecycleContext(
+          sessionId: state.id,
+          agentId: _host.profile.id,
+          workspacePath: effectiveCwd,
+          supportsSystemPrompt: supportsSystemPrompt,
+        );
+        final hookResult = shouldHydrate
+            ? await pipeline.runSessionHydrate(hookCtx)
+            : await pipeline.runSessionStart(hookCtx);
+        if (_host.isDisposed) return;
+        _hookEnvOverrides = hookResult.envOverrides;
+        if (hookResult.systemPromptBlocks.isNotEmpty) {
+          if (supportsSystemPrompt) {
+            _hookSystemPromptBlocks = hookResult.systemPromptBlocks;
+            _pendingFirstPromptHookPrefix = null;
+          } else {
+            _hookSystemPromptBlocks = const <String>[];
+            final formatted = SessionHookPipeline.formatFirstPromptFallbackPrefix(
+              hookResult.systemPromptBlocks,
+            );
+            _pendingFirstPromptHookPrefix = formatted.isEmpty
+                ? null
+                : formatted;
+          }
+        } else {
+          _hookSystemPromptBlocks = const <String>[];
+          _pendingFirstPromptHookPrefix = null;
+        }
+        final subs = pipeline.collectProtocolSubscriptions();
+        if (subs.isNotEmpty) {
+          hookSubscriptions = subs
+              .map((s) => s.toJson())
+              .toList(growable: false);
+        }
+      }
+
+      final runtime = await collectRustRuntimeOverrides();
+      if (_host.isDisposed) return;
       if (shouldHydrate) {
         final handoffSummary = state.entries.isNotEmpty
             ? state.buildHandoffContext()
@@ -147,18 +219,19 @@ final class SessionRustRuntimeBridge {
         await engine.hydrateSession(
           state,
           initialSeq: _rustSyncTracker.lastSeq,
-          effectiveWorkspacePath: _host.resolveEffectiveCwd(),
+          effectiveWorkspacePath: effectiveCwd,
           handoffSummary: handoffSummary,
           mcpServers: runtime.mcpServers,
           systemPrompt: runtime.systemPrompt,
           envOverrides: runtime.envOverrides,
           compactionPolicy: _host.resolvedCompactionPolicyJson(),
+          hookSubscriptions: hookSubscriptions,
         );
       } else {
         await engine.createSession(
           sessionId: state.id,
           agentId: _host.profile.id,
-          workspacePath: _host.resolveEffectiveCwd(),
+          workspacePath: effectiveCwd,
           title: state.title,
           mcpServers: runtime.mcpServers,
           systemPrompt: runtime.systemPrompt,
@@ -167,6 +240,7 @@ final class SessionRustRuntimeBridge {
           configOptions: state.configOptions,
           availableCommands: state.availableCommands,
           compactionPolicy: _host.resolvedCompactionPolicyJson(),
+          hookSubscriptions: hookSubscriptions,
         );
       }
       _rustSessionRegistered = true;
@@ -193,7 +267,7 @@ final class SessionRustRuntimeBridge {
         sessionCapabilities: SessionCapabilities(systemPrompt: true),
       ),
     );
-    final envOverrides = <String, String>{};
+    final envOverrides = <String, String>{..._hookEnvOverrides};
     final proxy = DesktopShellEnvironment.activeProxyOverrideUrl?.trim();
     if (proxy != null && proxy.isNotEmpty) {
       envOverrides['HTTP_PROXY'] = proxy;
@@ -290,6 +364,12 @@ final class SessionRustRuntimeBridge {
         debugPrint('PolyglotLocalApiServer MCP setup skipped: $error');
       }
     }
+    if (caps.sessionCapabilities.systemPrompt &&
+        _hookSystemPromptBlocks.isNotEmpty) {
+      for (final text in _hookSystemPromptBlocks) {
+        systemPromptBlocks.add(<String, Object?>{'type': 'text', 'text': text});
+      }
+    }
     final Object? sessionSystemPrompt = systemPromptBlocks.isEmpty
         ? null
         : <String, Object?>{'mode': 'append', 'content': systemPromptBlocks};
@@ -372,7 +452,24 @@ final class SessionRustRuntimeBridge {
         }
         if (turnSettled) {
           _host.onTurnSettledFromRust();
+          final pipeline = _host.hookPipeline;
+          if (pipeline != null) {
+            final s = _host.state;
+            unawaited(
+              pipeline.runAfterTurn(
+                AfterTurnHookContext(
+                  sessionId: s.id,
+                  agentId: _host.profile.id,
+                  workspacePath: _host.resolveEffectiveCwd(),
+                  status: s.status.name,
+                  entryCount: s.entries.length,
+                ),
+              ),
+            );
+          }
         }
+      case 'host.hook.invoke':
+        unawaited(_handleHostHookInvoke(payload));
       case 'approval.requested':
         final res = HubSessionMapper.applyApprovalRequested(
           _host.state,
@@ -545,6 +642,63 @@ final class SessionRustRuntimeBridge {
     if (res.touchedFilesMayHaveChanged) {
       unawaited(_host.refreshTouchedFileStatuses());
     }
+  }
+
+  Future<void> _handleHostHookInvoke(Map<String, Object?> payload) async {
+    final engine = _host.acpdEngine;
+    if (engine == null || _host.isDisposed) return;
+    final invoke = HostHookInvokePayload.tryFromJson(payload);
+    if (invoke == null) return;
+
+    final pipeline = _host.hookPipeline;
+    HostHookResultPayload result;
+    if (pipeline == null) {
+      result = _fallbackHookFailureResult(
+        invoke,
+        error: 'No host hook pipeline configured.',
+      );
+    } else {
+      try {
+        result = await pipeline.evaluateProtocolHook(invoke);
+      } catch (error) {
+        debugPrint(
+          'SessionRustRuntimeBridge host.hook.invoke failed: $error',
+        );
+        result = _fallbackHookFailureResult(invoke, error: error.toString());
+      }
+    }
+
+    if (_host.isDisposed) return;
+    try {
+      await engine.respondHostHook(resultPayload: result.toJson());
+    } catch (error) {
+      debugPrint('Failed to send host.hook.result: $error');
+    }
+  }
+
+  HostHookResultPayload _fallbackHookFailureResult(
+    HostHookInvokePayload invoke, {
+    required String error,
+  }) {
+    if (invoke.failurePolicy == HookFailurePolicy.failClosed) {
+      return HostHookResultPayload(
+        invocationId: invoke.invocationId,
+        sessionId: invoke.sessionId,
+        action: invoke.event == ProtocolHookEvent.onPermissionRequest
+            ? HookAction.deny
+            : HookAction.reject,
+        reason: error,
+        error: error,
+      );
+    }
+    return HostHookResultPayload(
+      invocationId: invoke.invocationId,
+      sessionId: invoke.sessionId,
+      action: invoke.event == ProtocolHookEvent.onPermissionRequest
+          ? HookAction.ask
+          : HookAction.continueAction,
+      error: error,
+    );
   }
 
   /// Unregisters listener and evicts the Rust session on controller close.

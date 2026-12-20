@@ -395,6 +395,7 @@ final class SessionPromptDispatcher {
     }
 
     final List<ContentBlock> blocks;
+    String? hookFallbackPrefix;
     if (isPureForceInterrupt) {
       blocks = const <ContentBlock>[];
     } else {
@@ -414,6 +415,11 @@ final class SessionPromptDispatcher {
           'You can inspect the originating session with `polyglot_read_session` if needed.\n'
           '</polyglot_cross_session_message>',
         );
+        promptBody.writeln();
+      }
+      hookFallbackPrefix = _host.takePendingFirstPromptHookPrefix();
+      if (hookFallbackPrefix != null && hookFallbackPrefix.trim().isNotEmpty) {
+        promptBody.writeln(hookFallbackPrefix.trim());
         promptBody.writeln();
       }
       if (effectiveSystemPrefix != null &&
@@ -496,6 +502,9 @@ final class SessionPromptDispatcher {
         }
       }
     } catch (error) {
+      if (hookFallbackPrefix != null && hookFallbackPrefix.trim().isNotEmpty) {
+        _host.restorePendingFirstPromptHookPrefix(hookFallbackPrefix);
+      }
       if (pendingShells.isNotEmpty) {
         _host.restorePendingShellContext(pendingShells);
       }

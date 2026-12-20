@@ -10,6 +10,7 @@ import '../../infra/polyglot_local_api_server.dart';
 import '../../infra/polyglot_plan_mcp_server.dart';
 import '../../infra/process_runner.dart';
 import '../agent_state_event.dart';
+import '../hooks/session_hook_pipeline.dart';
 import '../hub_session_mapper.dart';
 import '../session_ports.dart';
 import '../skill_models.dart';
@@ -101,6 +102,9 @@ abstract interface class SessionRuntimeHost {
   /// Optional shell assistant for zsh rc-wrapping on POSIX.
   ShellAssistantPort? get shellAssistant;
 
+  /// Optional Host-side lifecycle hook pipeline (`ADR 0008`).
+  SessionHookPipeline? get hookPipeline;
+
   /// Optional loopback MCP servers and feature-flag callbacks.
   PolyglotPlanMcpServer? get planMcpServer;
   PolyglotBrowserMcpServer? get browserMcpServer;
@@ -168,6 +172,14 @@ abstract interface class SessionRuntimeHost {
   /// Local shell context handoff hooks used during prompt dispatch.
   List<LocalShellEntry> takePendingShellContext();
   void restorePendingShellContext(List<LocalShellEntry> entries);
+
+  /// Consumes any one-shot first-prompt lifecycle hook fallback context header
+  /// generated when a provider lacks `sessionCapabilities.systemPrompt` (`ADR 0008 §3`).
+  String? takePendingFirstPromptHookPrefix();
+
+  /// Restores the one-shot first-prompt lifecycle hook fallback prefix if the
+  /// first `sendPrompt` dispatch throws before reaching `acpd-core`.
+  void restorePendingFirstPromptHookPrefix(String prefix);
 
   /// Branch disposal hook shared between `SessionBranchOrchestrator` and
   /// `SessionBranchLifecycle`.

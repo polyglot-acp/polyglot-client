@@ -977,6 +977,30 @@ INNER JOIN (
     return List<SessionSnapshot>.unmodifiable(result);
   }
 
+  /// Bounded workspace-scoped recent-session header query (`ADR 0008`).
+  List<SessionSnapshot> loadRecentSessionHeadersForWorkspace({
+    required String excludeSessionId,
+    required String normalizedWorkspaceKey,
+    required bool caseInsensitive,
+    int limit = 8,
+  }) {
+    if (_closed || limit <= 0) return const [];
+    final ws = caseInsensitive
+        ? "LOWER(RTRIM(REPLACE(TRIM(s.workspace_path), '\\', '/'), '/'))"
+        : "RTRIM(REPLACE(TRIM(s.workspace_path), '\\', '/'), '/')";
+    final rows = _db.select(
+      'SELECT s.* FROM sessions s WHERE s.id != ? '
+      "AND (CASE WHEN $ws = '' AND TRIM(s.workspace_path) IN ('/', '\\') THEN '/' ELSE $ws END) = ? "
+      'AND EXISTS (SELECT 1 FROM transcript_entries te WHERE te.session_id = s.id AND te.detached = 0 AND te.branch_id IS NULL) '
+      'ORDER BY s.updated_at_ms DESC LIMIT ?;',
+      [excludeSessionId, normalizedWorkspaceKey, limit],
+    );
+    return List<SessionSnapshot>.unmodifiable([
+      for (final row in rows)
+        _buildSessionSnapshotFromRow(row, entries: const [], entriesLoaded: false, persistedEntryCount: 1),
+    ]);
+  }
+
   /// Loads and deserializes `transcript_entries` for a single [sessionId],
   /// seeding incremental persistence tracking so future saves remain `O(Δ)`.
   List<TranscriptEntry> loadSessionEntries(String sessionId) {

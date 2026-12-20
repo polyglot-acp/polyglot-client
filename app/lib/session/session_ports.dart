@@ -61,6 +61,7 @@ abstract interface class AcpdSessionBridgePort {
     List<ConfigOption> configOptions = const [],
     List<AvailableCommand> availableCommands = const [],
     Map<String, Object?>? compactionPolicy,
+    List<Map<String, Object?>> hookSubscriptions = const [],
   });
 
   Future<Map<String, Object?>> hydrateSession(
@@ -72,6 +73,7 @@ abstract interface class AcpdSessionBridgePort {
     Object? systemPrompt,
     Map<String, String> envOverrides = const {},
     Map<String, Object?>? compactionPolicy,
+    List<Map<String, Object?>> hookSubscriptions = const [],
   });
 
   Future<Map<String, Object?>> sendPrompt({
@@ -133,6 +135,7 @@ abstract interface class AcpdSessionBridgePort {
     Map<String, String>? envOverrides,
     bool? bypassPermissions,
     Map<String, Object?>? compactionPolicy,
+    List<Map<String, Object?>>? hookSubscriptions,
   });
 
   Future<Map<String, Object?>> compactSession({
@@ -283,6 +286,10 @@ abstract interface class AcpdSessionBridgePort {
     required String sessionId,
     required Map<String, Object?> outcome,
     String? decidedByDeviceId,
+  });
+
+  Future<Map<String, Object?>> respondHostHook({
+    required Map<String, Object?> resultPayload,
   });
 
   Future<Map<String, Object?>> subscribeSession(

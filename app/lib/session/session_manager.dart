@@ -12,6 +12,9 @@ import '../infra/polyglot_local_api_server.dart';
 import '../infra/polyglot_plan_mcp_server.dart';
 import '../infra/process_runner.dart';
 import 'agent_state_event.dart';
+import 'hooks/hook_models.dart';
+import 'hooks/recent_session_digest_hook.dart';
+import 'hooks/session_hook_pipeline.dart';
 import 'polyglot_db.dart';
 import 'session_controller.dart';
 import 'session_ports.dart';
@@ -39,6 +42,7 @@ final class SessionManager extends ChangeNotifier {
     this.localApiServer,
     this.shouldAttachLocalApiMcp,
     this.shouldEnableAutonomousBranching,
+    SessionHookPipeline? hookPipeline,
     this.executableOverrideFor,
     this.shouldPersistQueue,
     this.defaultSkillsRegistry,
@@ -47,7 +51,34 @@ final class SessionManager extends ChangeNotifier {
     this.idleDisconnectTimeout = defaultIdleDisconnectTimeout,
     this.idleReapCheckInterval = defaultIdleReapCheckInterval,
     DateTime Function()? clock,
-  }) : _clock = clock ?? DateTime.now;
+  }) : _clock = clock ?? DateTime.now,
+       hookPipeline =
+           hookPipeline ??
+           _buildDefaultHookPipeline(
+             database: database,
+             agentRegistry: agentRegistry,
+           );
+
+  static SessionHookPipeline _buildDefaultHookPipeline({
+    required PolyglotDatabase? database,
+    required AgentRegistry? agentRegistry,
+  }) {
+    final runners = <LifecycleHookRunner>[];
+    if (database != null) {
+      runners.add(
+        RecentSessionDigestHookPlugin.fromDatabase(
+          database,
+          isEnabled: () =>
+              agentRegistry
+                  ?.settingsService
+                  .settings
+                  .enableRecentSessionDigestHook ??
+              true,
+        ),
+      );
+    }
+    return SessionHookPipeline(runners: runners);
+  }
 
   /// Default idle duration before disconnecting a background local session.
   static const Duration defaultIdleDisconnectTimeout = Duration(minutes: 15);
@@ -69,6 +100,10 @@ final class SessionManager extends ChangeNotifier {
   final PolyglotLocalApiServer? localApiServer;
   final bool Function()? shouldAttachLocalApiMcp;
   final bool Function()? shouldEnableAutonomousBranching;
+
+  /// Shared Host-side lifecycle hook pipeline injected into managed sessions
+  /// (`ADR 0008`).
+  final SessionHookPipeline hookPipeline;
   final String? Function(String agentId)? executableOverrideFor;
   final bool Function()? shouldPersistQueue;
   final SkillCatalogPort? defaultSkillsRegistry;
@@ -178,6 +213,7 @@ final class SessionManager extends ChangeNotifier {
                     .settings
                     .agentAutonomousBranchingEnabled ??
                 true,
+        hookPipeline: hookPipeline,
         agentRegistry: agentRegistry,
         executableOverrideFor:
             executableOverrideFor ??
@@ -248,6 +284,7 @@ final class SessionManager extends ChangeNotifier {
                   .settings
                   .agentAutonomousBranchingEnabled ??
               true,
+      hookPipeline: hookPipeline,
       agentRegistry: agentRegistry,
       executableOverrideFor:
           executableOverrideFor ??
@@ -573,6 +610,15 @@ final class SessionManager extends ChangeNotifier {
     if (index < 0) return;
     final removed = _sessions.removeAt(index);
     removed.removeListener(_ensureIdleReapTimer);
+    unawaited(
+      hookPipeline.runSessionEnd(
+        SessionEndHookContext(
+          sessionId: removed.state.id,
+          agentId: removed.profile.id,
+          workspacePath: removed.state.workspacePath,
+        ),
+      ),
+    );
     if (_activeSessionId == sessionId) {
       _activeSessionId = _sessions.isNotEmpty ? _sessions.first.state.id : null;
     }
