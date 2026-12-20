@@ -1,8 +1,9 @@
 import 'dart:io';
 
+import 'package:acp/acp.dart';
+
 import '../agents/agent_detector.dart';
 import '../agents/agent_registry.dart';
-import '../session/transcript_models.dart';
 import 'app_paths.dart';
 import 'log_buffer.dart';
 
@@ -78,6 +79,38 @@ abstract final class DiagnosticsRedactor {
   }
 }
 
+/// Minimal session snapshot projection accepted by [DiagnosticsBundleBuilder].
+///
+/// Origin: ADR 0010 (Phase 1) — decouples `infra/diagnostics_bundle.dart` from
+/// `session/transcript_models.dart`.
+final class DiagnosticsSessionSummary {
+  const DiagnosticsSessionSummary({
+    required this.id,
+    required this.agentProfileId,
+    required this.statusName,
+    required this.hasWorkspace,
+    required this.workspacePath,
+    required this.entryCount,
+    required this.diffCount,
+    required this.planStepCount,
+    this.modelLabel,
+    this.activeGoal,
+    this.lastErrorMessage,
+  });
+
+  final String id;
+  final String agentProfileId;
+  final String? modelLabel;
+  final String statusName;
+  final bool hasWorkspace;
+  final String workspacePath;
+  final int entryCount;
+  final int diffCount;
+  final int planStepCount;
+  final GoalSnapshot? activeGoal;
+  final String? lastErrorMessage;
+}
+
 /// Builds a redacted, Markdown-formatted diagnostics bundle covering app
 /// environment, registered ACP agents, capabilities, storage/log files, active
 /// session summary, and recent sanitized stderr/ACP logs.
@@ -87,7 +120,7 @@ abstract final class DiagnosticsBundleBuilder {
   static String build({
     required LogBuffer logBuffer,
     AgentRegistry? agentRegistry,
-    SessionSnapshot? activeSession,
+    DiagnosticsSessionSummary? activeSession,
     int maxLogLines = 200,
     DateTime? now,
     String? homeDirectory,
@@ -169,17 +202,17 @@ abstract final class DiagnosticsBundleBuilder {
         ..writeln('- **Session ID:** `${activeSession.id}`')
         ..writeln('- **Agent:** `${activeSession.agentProfileId}`')
         ..writeln(
-          '- **Model:** `${activeSession.currentModelLabel ?? activeSession.currentModelId ?? 'default'}`',
+          '- **Model:** `${activeSession.modelLabel ?? 'default'}`',
         )
-        ..writeln('- **Status:** `${activeSession.status.name}`')
+        ..writeln('- **Status:** `${activeSession.statusName}`')
         ..writeln(
           '- **Workspace:** `${activeSession.hasWorkspace ? activeSession.workspacePath : '(none)'}`',
         )
         ..writeln(
           '- **Entries / Diffs / Plan:** '
-          '${activeSession.entries.length} entries · '
-          '${activeSession.consolidatedDiffs.length} files · '
-          '${activeSession.plan.length} plan steps',
+          '${activeSession.entryCount} entries · '
+          '${activeSession.diffCount} files · '
+          '${activeSession.planStepCount} plan steps',
         );
       if (activeSession.activeGoal != null) {
         final g = activeSession.activeGoal!;
@@ -190,8 +223,8 @@ abstract final class DiagnosticsBundleBuilder {
           '${g.timeUsedSeconds != null ? ' · ${g.timeUsedSeconds}s' : ''}',
         );
       }
-      if (activeSession.error != null) {
-        buf.writeln('- **Last error:** ${activeSession.error!.message}');
+      if (activeSession.lastErrorMessage != null) {
+        buf.writeln('- **Last error:** ${activeSession.lastErrorMessage}');
       }
     }
 

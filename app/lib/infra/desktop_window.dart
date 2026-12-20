@@ -9,8 +9,6 @@ import 'package:nativeapi/nativeapi.dart' as native;
 import 'package:path/path.dart' as p;
 import 'package:window_manager/window_manager.dart';
 
-import '../services/app_settings.dart';
-
 /// Parsed target extracted from a clickable `file://` or workspace path link,
 /// including optional `#L10` or `#L10-L24` line-range fragments.
 @immutable
@@ -637,11 +635,11 @@ abstract final class DesktopWindow {
     String rawPath, {
     String? workspacePath,
     int? line,
-    AppSettings? settings,
+    String? editorCommandTemplate,
   }) async {
     if (!isSupported) return;
     final resolved = resolveLocalPath(rawPath, workspacePath: workspacePath);
-    final template = settings?.effectiveExternalEditorCommand.trim() ?? '';
+    final template = editorCommandTemplate?.trim() ?? '';
     if (template.isEmpty) {
       await openInDefaultApp(resolved, workspacePath: workspacePath);
       return;

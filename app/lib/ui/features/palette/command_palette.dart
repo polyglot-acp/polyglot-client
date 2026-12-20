@@ -3,9 +3,9 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../infra/polyglot_db.dart';
 import '../../../l10n/l10n.dart';
 import '../../../services/command_registry.dart';
+import '../../../session/session_ports.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/primitives.dart';

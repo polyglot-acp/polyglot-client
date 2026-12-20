@@ -167,10 +167,13 @@ Rather than blocking all feature work until legacy debt reaches zero, enforce im
 - Add top-level layer boundary `README.md` files (`infra/`, `agents/`, `session/`, `services/`, `ui/`) and align `AGENTS.md`, `docs/architecture.md`, and `CONTRIBUTING.md` with the relaxed `polyglot-acpd` charter.
 
 #### Phase 1: Zero Out Layer Violations (12 Upward + 5 UI -> DB)
-- **Decouple `infra/` from `session/` and `services/`:** Extract shared persistence DTOs / minimal interfaces into `infra/` (or inject callbacks from `services/` / `app.dart`) so `polyglot_db.dart`, `diagnostics_bundle.dart`, and `desktop_window.dart` have zero upward imports.
-- **Decouple `agents/` from `services/`:** Invert `acpd_engine_bridge`, `acpd_ffi_service`, and `app_settings` dependencies via narrow abstract interfaces or constructor parameters passed from `services/`.
-- **Decouple `session/` from `services/`:** Invert `acpd_engine_bridge`, `shell_assistant_service`, and `skills_registry` via narrow delegate/port interfaces defined in `session/` and implemented/wired in `services/` + `app.dart`.
-- **Remove 5 UI -> `polyglot_db.dart` imports:** Route transcript search, palette queries, sidebar metadata, and settings DB utilities through `SessionManager` / `services/`.
+- **Relocate mislayered foundational/persistence modules & decouple `infra/`:**
+  - Move `acpd_ffi_service.dart` from `services/` down to `infra/` (pure native FFI bootstrap depending only on `packages/acp` and `infra/log_buffer.dart`).
+  - Move `polyglot_db.dart` from `infra/` into `session/` so SQLite persistence can directly serialize `session/` and `agents/` domain entities without maintaining duplicate 2,400-LOC storage-row DTO layers; extract shared read-model DTOs (`PolyglotStorageStats`, `TranscriptSearchHit`) into `infra/storage_models.dart` and expose `AgentCatalogStore` in `agents/agent_ports.dart`.
+  - Decouple `diagnostics_bundle.dart` and `desktop_window.dart` via injected data/callbacks from `services/` / `app.dart`.
+- **Decouple `agents/` from `services/`:** Invert `acpd_engine_bridge`, `acpd_ffi_service`, and `app_settings` dependencies via narrow abstract interfaces (`agent_ports.dart`) or constructor parameters passed from `services/`.
+- **Decouple `session/` from `services/`:** Invert `acpd_engine_bridge`, `shell_assistant_service`, and `skills_registry` via narrow delegate/port interfaces (`session_ports.dart`) and pure `skill_models.dart` defined in `session/`, implemented/wired in `services/` + `app.dart`.
+- **Remove 5 UI -> `polyglot_db.dart` imports:** Route transcript search, palette queries, sidebar metadata, and settings DB utilities through `SessionManager` / `services/` and `infra/storage_models.dart`.
 - Delete every cleared entry from the boundary test allowlist until the baseline reaches **0**.
 
 #### Phase 2: Peel-the-Onion Decomposition of Core Monoliths

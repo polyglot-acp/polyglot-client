@@ -20,7 +20,6 @@ import '../../infra/diagnostics_bundle.dart';
 import '../../infra/file_preview_loader.dart';
 import '../../infra/hub_protocol.dart';
 import '../../infra/log_buffer.dart';
-import '../../infra/polyglot_db.dart';
 import '../../infra/quick_prompt_bridge.dart';
 import '../../infra/quick_prompt_hotkey.dart';
 import '../../infra/quick_prompt_ipc.dart';
@@ -1875,7 +1874,7 @@ final class _AppShellState extends State<AppShell> {
           target.path,
           workspacePath: ws,
           line: target.startLine,
-          settings: settings,
+          editorCommandTemplate: settings.effectiveExternalEditorCommand,
         ),
       );
       return;
@@ -2276,11 +2275,28 @@ final class _AppShellState extends State<AppShell> {
     });
   }
 
-  String _buildRedactedDiagnostics() => DiagnosticsBundleBuilder.build(
-    logBuffer: widget.logBuffer,
-    agentRegistry: widget.agentRegistry,
-    activeSession: widget.sessionManager.activeSession?.state,
-  );
+  String _buildRedactedDiagnostics() {
+    final active = widget.sessionManager.activeSession?.state;
+    return DiagnosticsBundleBuilder.build(
+      logBuffer: widget.logBuffer,
+      agentRegistry: widget.agentRegistry,
+      activeSession: active == null
+          ? null
+          : DiagnosticsSessionSummary(
+              id: active.id,
+              agentProfileId: active.agentProfileId,
+              modelLabel: active.currentModelLabel ?? active.currentModelId,
+              statusName: active.status.name,
+              hasWorkspace: active.hasWorkspace,
+              workspacePath: active.workspacePath,
+              entryCount: active.entries.length,
+              diffCount: active.consolidatedDiffs.length,
+              planStepCount: active.plan.length,
+              activeGoal: active.activeGoal,
+              lastErrorMessage: active.error?.message,
+            ),
+    );
+  }
 
   Future<void> _copyRedactedDiagnostics() async {
     await Clipboard.setData(ClipboardData(text: _buildRedactedDiagnostics()));

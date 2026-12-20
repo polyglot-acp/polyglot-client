@@ -8,7 +8,7 @@ Host-side customization and presentation metadata for external ACP coding agents
 - Multimodal `ComposerAttachment` encoding into ACP `ContentBlock` payloads.
 
 ## Exclusion Boundaries (Must NOT Enter)
-- **No upward imports:** Must not import `session/`, `services/`, or `ui/` (legacy exceptions are tracked shrink-only in `app/test/architecture_boundary_test.dart`).
+- **No upward imports:** Must not import `session/`, `services/`, or `ui/` (invert dependencies through narrow ports in `agent_ports.dart`; enforced at 0 violations by `app/test/architecture_boundary_test.dart`).
 - **No Flutter UI widgets:** Never import `package:flutter/widgets.dart`, `material.dart`, or `cupertino.dart`.
 - **No raw ACP JSON-RPC parsing or subprocess supervision:** Provider wire quirks and process trees live in Rust `polyglot-acpd` (`providers/`).
 

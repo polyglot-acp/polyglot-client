@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import '../agents/agent_ports.dart';
 import '../infra/cu_backend_presets.dart';
 import '../infra/json_store.dart';
 import '../infra/process_runner.dart';
@@ -816,7 +817,7 @@ final class ModelCompactionPolicy {
       Object.hash(enabled, budgetTokens, budgetPercent, forwardNativeEnv);
 }
 
-final class AppSettings {
+final class AppSettings implements AgentSettingsSnapshot {
   const AppSettings({
     this.agentExecutablePaths = const {},
     this.defaultWorkspace,
@@ -1539,6 +1540,7 @@ final class AppSettings {
 
   /// Master toggle allowing agents to autonomously fan out side branches and
   /// return conclusions via `polyglot_branch_*` MCP tools (ADR 0007).
+  @override
   final bool agentAutonomousBranchingEnabled;
 
   /// Remembered `(agentId, modelId, modelName, thoughtLevel)` target slots
@@ -1636,6 +1638,7 @@ final class AppSettings {
   final double contextPanelWidth;
 
   /// Default ACP agent provider ID used for new sessions (`agy`, `codex`, or custom).
+  @override
   final String defaultAgentId;
 
   /// Developer-facing switch (OFF by default) gating the ACP event stream / Log
@@ -1777,14 +1780,17 @@ final class AppSettings {
   /// Whether built-in Antigravity (`agy acp`) should authenticate via a custom
   /// `GEMINI_API_KEY` (and optional `GOOGLE_GEMINI_BASE_URL`) inside an isolated
   /// `--app-data-dir` instead of the user's Google Account OAuth session.
+  @override
   final bool agyUseCustomApi;
 
   /// Custom `GEMINI_API_KEY` injected into `agy acp` when [agyUseCustomApi] is
   /// `true`. Stored locally in `settings.json` and never printed to diagnostics.
+  @override
   final String agyApiKey;
 
   /// Optional custom `GOOGLE_GEMINI_BASE_URL` for Gemini-compatible proxies or
   /// gateways when [agyUseCustomApi] is `true`. Empty uses the official Gemini API.
+  @override
   final String agyBaseUrl;
 
   /// Whether the optional Godot 3D desktop pet runtime (M5) should auto-launch.
@@ -1997,6 +2003,7 @@ final class AppSettings {
   }
 
   /// Serializes the active dual-track compaction policy for `acpd-core` (`ADR 0004`).
+  @override
   Map<String, Object?> toCompactionPolicyJson({
     String? agentId,
     String? modelId,
@@ -2027,6 +2034,7 @@ final class AppSettings {
             : externalEditorPreset.label);
 
   /// Returns the configured executable path override for [agentId], if any.
+  @override
   String? executableOverrideFor(String agentId) =>
       agentExecutablePaths[agentId];
 
@@ -2494,7 +2502,8 @@ final class AppSettings {
 }
 
 /// Loads, holds, and persists [AppSettings] via [JsonStore].
-final class SettingsService extends ChangeNotifier {
+final class SettingsService extends ChangeNotifier
+    implements AgentSettingsPort {
   SettingsService({
     required this._store,
     AppSettings initial = const AppSettings(),
@@ -2504,6 +2513,7 @@ final class SettingsService extends ChangeNotifier {
   AppSettings _settings;
   bool _loaded = false;
 
+  @override
   AppSettings get settings => _settings;
   bool get isLoaded => _loaded;
 
@@ -2669,6 +2679,7 @@ final class SettingsService extends ChangeNotifier {
   );
 
   /// Updates the default ACP agent provider ID for new sessions.
+  @override
   Future<void> setDefaultAgentId(String agentId) =>
       update((current) => current.copyWith(defaultAgentId: agentId));
 

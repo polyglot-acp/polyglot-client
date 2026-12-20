@@ -8,7 +8,6 @@ import '../../agents/agent_profile.dart';
 import '../../agents/agent_registry.dart';
 import '../../infra/git_worktree_inspector.dart';
 import '../../infra/hub_protocol.dart';
-import '../../infra/polyglot_db.dart';
 import '../../l10n/l10n.dart';
 import '../../services/app_settings.dart';
 import '../../services/command_registry.dart';

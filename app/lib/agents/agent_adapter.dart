@@ -9,8 +9,8 @@ import '../infra/app_paths.dart';
 import '../infra/hub_protocol.dart';
 import '../infra/log_buffer.dart';
 import '../infra/process_runner.dart';
-import '../services/acpd_engine_bridge.dart';
 import 'agent_detector.dart';
+import 'agent_ports.dart';
 import 'agent_profile.dart';
 import 'agent_quota.dart';
 import 'composer_attachment.dart';
@@ -303,7 +303,7 @@ abstract class AgentAdapter {
   /// if unsupported. Implementations should consume zero LLM tokens.
   Future<AgentQuotaSnapshot?> fetchUsageQuota(
     ProcessRunner runner, {
-    AcpdEngineBridge? engineBridge,
+    AcpdProviderBridgePort? engineBridge,
     String? executableOverride,
     String? workingDirectory,
     String? tierLabel,
@@ -869,7 +869,7 @@ final class AntigravityAgentAdapter extends AgentAdapter {
   @override
   Future<AgentQuotaSnapshot?> fetchUsageQuota(
     ProcessRunner runner, {
-    AcpdEngineBridge? engineBridge,
+    AcpdProviderBridgePort? engineBridge,
     String? executableOverride,
     String? workingDirectory,
     String? tierLabel,
@@ -1056,7 +1056,7 @@ final class CodexAgentAdapter extends AgentAdapter {
   @override
   Future<AgentQuotaSnapshot?> fetchUsageQuota(
     ProcessRunner runner, {
-    AcpdEngineBridge? engineBridge,
+    AcpdProviderBridgePort? engineBridge,
     String? executableOverride,
     String? workingDirectory,
     String? tierLabel,
@@ -1432,7 +1432,7 @@ final class GrokAgentAdapter extends AgentAdapter {
   @override
   Future<AgentQuotaSnapshot?> fetchUsageQuota(
     ProcessRunner runner, {
-    AcpdEngineBridge? engineBridge,
+    AcpdProviderBridgePort? engineBridge,
     String? executableOverride,
     String? workingDirectory,
     String? tierLabel,

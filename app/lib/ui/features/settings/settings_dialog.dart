@@ -7,7 +7,6 @@ import '../../../agents/agent_adapter.dart';
 import '../../../agents/agent_detector.dart';
 import '../../../agents/agent_profile.dart';
 import '../../../agents/agent_registry.dart';
-import '../../../infra/polyglot_db.dart';
 import '../../../l10n/l10n.dart';
 import '../../../services/app_settings.dart';
 import '../../../services/built_in_browser_service.dart';

@@ -11,7 +11,7 @@ Cross-platform presentation layer built on plain Flutter (`ChangeNotifier` / `Va
   - Optional `widgets/` for presentational sub-widgets and popup pickers/menus (shallow depth: max 2 levels inside a feature; small features `<= 8` files stay flat)
 
 ## Exclusion Boundaries (Must NOT Enter)
-- **No direct SQLite (`polyglot_db.dart`) access:** Route queries and persistence through `session/` or `services/` (legacy exceptions are locked shrink-only in `app/test/architecture_boundary_test.dart`).
+- **No direct SQLite (`polyglot_db.dart`) access:** Route queries and persistence through `session/` or `services/` (enforced at 0 violations by `app/test/architecture_boundary_test.dart`).
 - **No raw ACP wire logic or multi-session domain orchestration:** Belongs in `session/`, `services/`, or Rust `polyglot-acpd`.
 - **No `part` / `part of` as a final decomposition pattern:** Extract independent `Widget` classes and coordinators instead of giant `_buildXxx()` methods.
 

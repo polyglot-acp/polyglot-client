@@ -4,10 +4,14 @@ import 'dart:io';
 import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
 
-import '../infra/log_buffer.dart';
+import 'log_buffer.dart';
 
-/// Application service managing the embedded Rust `polyglot-acpd` FFI runtime
-/// (`acpd_ffi.dll` / `libacpd_ffi.dylib` / `libacpd_ffi.so`).
+/// Host infrastructure adapter managing the embedded Rust `polyglot-acpd` FFI
+/// runtime (`acpd_ffi.dll` / `libacpd_ffi.dylib` / `libacpd_ffi.so`).
+///
+/// Origin: ADR 0005 / ADR 0006 / ADR 0010 (Phase 1 — relocated from `services/`
+/// to `infra/` so `agents/` and `services/` share native FFI bootstrap without
+/// upward layer imports).
 ///
 /// Exposes the Node/Hub Protocol v1 engine (`acpd_engine_*`) with zero-polling
 /// event push callbacks ([engineEvents], [sendEngineEnvelope],

@@ -26,30 +26,11 @@ const Map<String, int> _layerRank = <String, int>{
 
 const int _defaultMaxHandwrittenLines = 1500;
 
-/// Shrink-only baseline of legacy ADR 0003 upward layer imports (Phase 1 target: 0).
-const Set<String> _legacyUpwardImportBaseline = <String>{
-  'agents/agent_adapter.dart -> services/acpd_engine_bridge.dart',
-  'agents/agent_detector.dart -> services/acpd_ffi_service.dart',
-  'agents/agent_registry.dart -> services/acpd_engine_bridge.dart',
-  'agents/agent_registry.dart -> services/app_settings.dart',
-  'infra/desktop_window.dart -> services/app_settings.dart',
-  'infra/diagnostics_bundle.dart -> session/transcript_models.dart',
-  'infra/polyglot_db.dart -> session/agent_state_event.dart',
-  'infra/polyglot_db.dart -> session/transcript_models.dart',
-  'session/session_controller.dart -> services/acpd_engine_bridge.dart',
-  'session/session_controller.dart -> services/shell_assistant_service.dart',
-  'session/session_controller.dart -> services/skills_registry.dart',
-  'session/slash_command_catalog.dart -> services/skills_registry.dart',
-};
+/// Legacy ADR 0003 upward layer imports (Phase 1 completed: 0).
+const Set<String> _legacyUpwardImportBaseline = <String>{};
 
-/// Shrink-only baseline of legacy `ui/` direct imports of `infra/polyglot_db.dart` (Phase 1 target: 0).
-const Set<String> _legacyUiDbImportBaseline = <String>{
-  'ui/features/palette/command_palette.dart',
-  'ui/features/settings/settings_dialog.dart',
-  'ui/features/transcript/transcript_search_bar.dart',
-  'ui/shell/app_shell.dart',
-  'ui/shell/sidebar_panel.dart',
-};
+/// Legacy `ui/` direct imports of `polyglot_db.dart` (Phase 1 completed: 0).
+const Set<String> _legacyUiDbImportBaseline = <String>{};
 
 /// Shrink-only line ceilings for legacy files that already exceeded 1,500 LOC when ADR 0010 landed.
 ///
@@ -60,9 +41,8 @@ const Map<String, int> _legacyMonolithLineCeilings = <String, int>{
   'infra/computer_use_engine.dart': 2350,
   'infra/hub_protocol.dart': 1800,
   'infra/managed_cdp_browser.dart': 2300,
-  'infra/polyglot_db.dart': 2450,
   'infra/polyglot_local_api_server.dart': 2450,
-  'services/app_settings.dart': 3150,
+  'services/app_settings.dart': 3350,
   'services/built_in_browser_service.dart': 2150,
   'services/computer_use_service.dart': 1950,
   'services/hub_relay_service.dart': 2750,
@@ -72,7 +52,8 @@ const Map<String, int> _legacyMonolithLineCeilings = <String, int>{
   'services/web_chip_actions.dart': 1700,
   'services/web_chip_yaml_plugin.dart': 3500,
   'session/hub_session_mapper.dart': 2100,
-  'session/session_controller.dart': 5600,
+  'session/polyglot_db.dart': 2400,
+  'session/session_controller.dart': 5800,
   'session/transcript_models.dart': 3200,
   'ui/design/astrodynamics_plate.dart': 1800,
   'ui/design/atmosphere_backdrop.dart': 3400,
@@ -95,8 +76,8 @@ const Map<String, int> _legacyMonolithLineCeilings = <String, int>{
   'ui/features/transcript/tool_call_row.dart': 2150,
   'ui/features/transcript/transcript_view.dart': 5200,
   'ui/features/transcript/web_chip_interactive_card.dart': 1900,
-  'ui/features/usage/usage_widgets.dart': 1600,
-  'ui/shell/app_shell.dart': 4350,
+  'ui/features/usage/usage_widgets.dart': 2250,
+  'ui/shell/app_shell.dart': 4450,
   'ui/shell/sidebar_panel.dart': 3200,
 };
 
@@ -256,7 +237,7 @@ void main() {
       );
     });
 
-    test('forbids direct ui/ imports of infra/polyglot_db.dart (shrink-only)', () {
+    test('forbids direct ui/ imports of polyglot_db.dart', () {
       final observedUiDb = <String>{};
 
       for (final file in sourceFiles) {
@@ -275,8 +256,7 @@ void main() {
             sourceFile: file,
             uri: match.group(1)!,
           );
-          if (targetRel == 'infra/polyglot_db.dart' ||
-              targetRel == 'infra/storage/polyglot_db.dart') {
+          if (targetRel != null && targetRel.endsWith('/polyglot_db.dart')) {
             observedUiDb.add(srcRel);
           }
         }

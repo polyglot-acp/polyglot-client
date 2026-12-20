@@ -7,15 +7,15 @@ import 'package:flutter/foundation.dart';
 import '../infra/app_paths.dart';
 import '../infra/log_buffer.dart';
 import '../infra/platform_browser.dart';
-import '../infra/polyglot_db.dart';
 import '../infra/process_runner.dart';
-import '../services/acpd_engine_bridge.dart';
-import '../services/app_settings.dart';
 import 'agent_adapter.dart';
 import 'agent_detector.dart';
 import 'agent_error.dart';
+import 'agent_ports.dart';
 import 'agent_profile.dart';
 import 'agent_quota.dart';
+
+export 'agent_ports.dart' show PolyglotStorageStats;
 
 /// Central registry managing built-in ACP providers (`Antigravity`, `Codex`,
 /// `Grok`) and user-configured Custom ACP agents, backed by SQLite capability
@@ -34,21 +34,21 @@ final class AgentRegistry extends ChangeNotifier {
   }
 
   final ProcessRunner processRunner;
-  final SettingsService settingsService;
-  final PolyglotDatabase? database;
+  final AgentSettingsPort settingsService;
+  final AgentCatalogStore? database;
   final LogBuffer? logBuffer;
   final Map<String, String>? _environment;
-  AcpdEngineBridge? _acpdEngineBridge;
+  AcpdProviderBridgePort? _acpdEngineBridge;
   late String _lastAgyApiSignature;
 
   /// Attaches the embedded Rust `acpd-ffi` Surface 2 engine bridge so provider
   /// handshakes, model config probes, auth flows, quotas, and ACP logouts
   /// execute natively in Rust `acpd-core`.
-  void attachAcpdEngineBridge(AcpdEngineBridge? bridge) {
+  void attachAcpdEngineBridge(AcpdProviderBridgePort? bridge) {
     _acpdEngineBridge = bridge;
   }
 
-  AcpdEngineBridge _requireEngineBridge() {
+  AcpdProviderBridgePort _requireEngineBridge() {
     final bridge = _acpdEngineBridge;
     if (bridge == null || !bridge.isAvailable) {
       throw StateError('Embedded Rust ACP engine is unavailable.');

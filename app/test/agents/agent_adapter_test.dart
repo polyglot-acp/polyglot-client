@@ -10,9 +10,9 @@ import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/agents/agent_registry.dart';
 import 'package:polyglot/agents/composer_attachment.dart';
 import 'package:polyglot/infra/json_store.dart';
-import 'package:polyglot/infra/polyglot_db.dart';
 import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/services/app_settings.dart';
+import 'package:polyglot/session/polyglot_db.dart';
 
 final class _StubProcessRunner implements ProcessRunner {
   _StubProcessRunner({

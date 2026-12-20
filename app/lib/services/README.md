@@ -3,7 +3,7 @@
 Headless application services coordinating host capabilities, persistence facades, remote relay, and runtime bridges across the client (see [ADR 0003](../../../docs/adr/0003-layering-and-state.md) and [ADR 0010](../../../docs/adr/0010-dart-client-governance-and-ui-decomposition.md)).
 
 ## Domain Scope
-- `acpd-ffi` runtime lifecycle and engine bridge (`acpd/`).
+- `acpd-ffi` Hub Protocol v1 engine bridge (`acpd_engine_bridge.dart`, implementing `AcpdProviderBridgePort` and `AcpdSessionBridgePort`).
 - Remote Hub Relay client, C2C Desktop Host RPC handler, and mirror store (`relay/`).
 - Host feature orchestration: Workspace/Git, Settings, Built-in Browser, Computer Use, Local API, Shell Assistant, Skills Registry, Web Chips (`web_chips/`), Pet Runtime (`pet/`), Command Registry, and Composer History.
 
