@@ -1629,6 +1629,8 @@ final class _TranscriptViewState extends State<TranscriptView> {
                         contextSize: state.usage.contextSize,
                         contextEffectiveLimit:
                             state.usage.effectiveCompactLimit,
+                        contextUsagePendingRefresh:
+                            state.usage.contextUsagePendingRefresh,
                         showContextMeter: !widget.showTelemetryStatusBar,
                         onOpenUsage: widget.onOpenUsage,
                         hasPendingPermission: pending != null,

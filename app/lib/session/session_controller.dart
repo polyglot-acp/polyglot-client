@@ -23,7 +23,6 @@ import '../infra/polyglot_plan_mcp_server.dart';
 import '../infra/process_output_decoder.dart';
 import '../infra/process_runner.dart';
 import '../services/acpd_engine_bridge.dart';
-import '../services/app_settings.dart';
 import '../services/shell_assistant_service.dart';
 import '../services/skills_registry.dart';
 import 'agent_state_event.dart';
@@ -112,6 +111,7 @@ final class RemoteSessionDelegate {
     this.onRespondToQuestion,
     required this.onSetConfigOption,
     this.onSwitchProvider,
+    this.onCompactSession,
     this.onControlQueue,
     this.onRunShellCommand,
     this.onLoadOlderEntries,
@@ -161,6 +161,7 @@ final class RemoteSessionDelegate {
     String? targetModeId,
   })?
   onSwitchProvider;
+  final Future<void> Function({String? instructions})? onCompactSession;
   final Future<void> Function({
     required String action,
     String? itemId,
@@ -394,7 +395,6 @@ final class SessionController extends ChangeNotifier {
     if (isRustEngineBacked) {
       _acpdEngine!.registerSessionListener(_state.id, _handleRustEngineEvent);
     }
-    _reconcileLocalCompactionLimit(persist: false);
     if (_state.entriesLoaded &&
         (_state.touchedFiles.isNotEmpty || _state.allDiffs.isNotEmpty)) {
       unawaited(refreshTouchedFileStatuses());
@@ -1320,7 +1320,19 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
 
   void _applyRustApplyResult(HubSessionApplyResult res) {
     if (_disposed) return;
+    final prevAgentId = _state.agentProfileId;
+    final prevModelId =
+        _state.modelConfigOption?.currentValue ?? _state.models?.currentModelId;
     _updateState(res.state, persist: false);
+    final nextAgentId = _state.agentProfileId;
+    final nextModelId =
+        _state.modelConfigOption?.currentValue ?? _state.models?.currentModelId;
+    if (_remoteDelegate == null &&
+        nextModelId != null &&
+        nextModelId.isNotEmpty &&
+        (nextModelId != prevModelId || nextAgentId != prevAgentId)) {
+      unawaited(syncActiveCompactionPolicy(modelIdOverride: nextModelId));
+    }
     if (res.activityTransition != null) {
       _eventBus.publish(
         AgentStateEvent(
@@ -1514,6 +1526,26 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     final trimmed = text.trim();
     if ((trimmed.isEmpty && attachments.isEmpty) || _disposed) return;
 
+    // Route bare `/compact [instructions]` (case-insensitive, single- or multi-line)
+    // through `session.compact` when idle across both local and remote sessions.
+    // When busy, fall through to FIFO enqueueing with visible queue feedback.
+    final compactMatch =
+        (attachments.isEmpty && systemPrefix == null && sourceSessionId == null)
+        ? RegExp(
+            r'^/compact(?:\s+([\s\S]*))?$',
+            caseSensitive: false,
+          ).firstMatch(trimmed)
+        : null;
+    if (compactMatch != null &&
+        !_state.isBusy &&
+        !_state.usage.compactionInProgress) {
+      final rawInstructions = compactMatch.group(1)?.trim() ?? '';
+      await compactSession(
+        instructions: rawInstructions.isEmpty ? null : rawInstructions,
+      );
+      return;
+    }
+
     final remote = _remoteDelegate;
     if (remote != null) {
       final prepared = _prepareRemotePromptPayload(
@@ -1526,7 +1558,9 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
       }
       await remote.onSendPrompt(
         prepared.prompt,
-        dispatchMode: isSteered ? 'steer' : 'normal',
+        dispatchMode: compactMatch != null
+            ? 'enqueue'
+            : (isSteered ? 'steer' : 'normal'),
         attachments: prepared.attachments,
       );
       return;
@@ -1538,29 +1572,14 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
       return;
     }
 
-    // Route bare `/compact [instructions]` typed in Composer through the unified
-    // `session.compact` RPC so providers without native `compaction_update` frames
-    // still surface proper compaction boundaries and busy queuing (ADR 0004/0009).
-    if (attachments.isEmpty &&
-        systemPrefix == null &&
-        sourceSessionId == null &&
-        (trimmed == '/compact' || trimmed.startsWith('/compact '))) {
-      if (_state.isBusy || _state.usage.compactionInProgress) return;
-      final rawInstructions = trimmed.length > 8
-          ? trimmed.substring(8).trim()
-          : '';
-      await compactSession(
-        instructions: rawInstructions.isEmpty ? null : rawInstructions,
-      );
-      return;
-    }
-
     await _sendPromptViaRustEngine(
       trimmed,
       attachments: attachments,
       systemPrefix: systemPrefix,
       skillsRegistry: effectiveSkills,
-      dispatchMode: isSteered ? 'steer' : 'normal',
+      dispatchMode: compactMatch != null
+          ? 'enqueue'
+          : (isSteered ? 'steer' : 'normal'),
       sourceSessionId: sourceSessionId,
       sourceSessionTitle: sourceSessionTitle,
       delegationChain: delegationChain,
@@ -2557,6 +2576,12 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     _preferredThoughtLevel = desiredThought;
     _preferredModeId = desiredMode;
 
+    final resolvedTargetModelId =
+        targetModelId ??
+        AgentAdapter.findOptionForSlot(
+          baseOptions,
+          AgentConfigSlot.model,
+        )?.currentValue;
     try {
       await _acpdEngine.switchProvider(
         sessionId: _state.id,
@@ -2566,6 +2591,10 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
         mcpServers: runtime.mcpServers,
         systemPrompt: runtime.systemPrompt,
         envOverrides: runtime.envOverrides,
+        compactionPolicy: _resolvedCompactionPolicyJson(
+          modelIdOverride: resolvedTargetModelId,
+          allowFallbackToState: false,
+        ),
       );
     } catch (_) {
       _profile = prevProfile;
@@ -4298,90 +4327,134 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     }
   }
 
-  /// Triggers unified session compaction (`session.compact` on Rust `acpd-core`,
-  /// falling back to `/compact` prompt for remote/legacy sessions) (`ADR 0004`, `ADR 0009`).
+  /// Triggers unified session compaction (`session.compact` on Rust `acpd-core`
+  /// or Hub Relay for remote mirrored sessions) (`ADR 0004`, `ADR 0009 v2`).
   Future<void> compactSession({String? instructions}) async {
     if (_disposed) return;
-    if (_state.isBusy || _state.usage.compactionInProgress) return;
-    if (isRustEngineBacked) {
-      try {
-        await ensureRustEngineHydrated();
-        if (_disposed) return;
-        await _acpdEngine!.compactSession(
-          sessionId: _state.id,
-          instructions: instructions,
+    if (_state.status == SessionStatus.connecting ||
+        _state.usage.compactionInProgress) {
+      return;
+    }
+    final remote = _remoteDelegate;
+    if (remote != null) {
+      if (remote.onCompactSession == null) {
+        _applyRustApplyResult(
+          HubSessionMapper.applyError(
+            _state,
+            error: const AgentError(
+              message:
+                  'This remote relay session does not support session.compact.',
+              fixHint:
+                  'Upgrade the remote host node to a release with Hub Protocol v1 compaction support.',
+            ),
+            now: _clock(),
+          ),
         );
         return;
-      } catch (error) {
-        debugPrint('SessionController(Rust).compactSession failed: $error');
       }
+      try {
+        await remote.onCompactSession!(instructions: instructions);
+      } catch (error) {
+        debugPrint('SessionController(Remote).compactSession failed: $error');
+        final errText = error.toString();
+        final isNonFatalBusyReject =
+            _state.isBusy ||
+            errText.contains('already_compacting') ||
+            errText.contains('session_busy');
+        if (!_disposed && !isNonFatalBusyReject) {
+          final classified = classifyAgentError(error, _profile);
+          _applyRustApplyResult(
+            HubSessionMapper.applyError(
+              _state,
+              error: classified,
+              now: _clock(),
+            ),
+          );
+        }
+      }
+      return;
     }
-    final trimmed = instructions?.trim() ?? '';
-    final cmd = trimmed.isEmpty ? '/compact' : '/compact $trimmed';
-    if (isRustEngineBacked && _remoteDelegate == null) {
-      await _sendPromptViaRustEngine(cmd);
-    } else {
-      await sendPrompt(cmd);
+    if (!isRustEngineBacked) {
+      _reportEngineUnavailable();
+      return;
+    }
+    try {
+      await ensureRustEngineHydrated();
+      if (_disposed) return;
+      await _acpdEngine!.compactSession(
+        sessionId: _state.id,
+        instructions: instructions,
+      );
+    } catch (error) {
+      debugPrint('SessionController(Rust).compactSession failed: $error');
+      final errText = error.toString();
+      final isNonFatalBusyReject =
+          _state.isBusy ||
+          errText.contains('already_compacting') ||
+          errText.contains('session_busy');
+      if (!_disposed && !isNonFatalBusyReject) {
+        final classified = classifyAgentError(error, _profile);
+        _applyRustApplyResult(
+          HubSessionMapper.applyError(_state, error: classified, now: _clock()),
+        );
+      }
     }
   }
 
-  /// Resolves the per-model [ModelCompactionPolicy] for the currently active
-  /// provider and model (`ADR 0004`, `ADR 0009`).
-  ModelCompactionPolicy? _resolvedCompactionPolicy({String? modelIdOverride}) {
+  /// Resolves the per-model compaction policy JSON for the currently active
+  /// provider and model (`ADR 0004`, `ADR 0009 v2`).
+  Map<String, Object?>? _resolvedCompactionPolicyJson({
+    String? modelIdOverride,
+    bool allowFallbackToState = true,
+  }) {
     final settings = agentRegistry?.settingsService.settings;
     if (settings == null) return null;
     final activeModelId =
         modelIdOverride ??
-        _state.modelConfigOption?.currentValue ??
-        _state.models?.currentModelId ??
+        (allowFallbackToState
+            ? (_state.modelConfigOption?.currentValue ??
+                  _state.models?.currentModelId)
+            : null) ??
         _preferredModelId;
-    return settings.compactionPolicyFor(
+    return settings.toCompactionPolicyJson(
       agentId: _profile.id,
       modelId: activeModelId,
     );
   }
 
-  /// Resolves the per-model compaction policy JSON for the currently active
-  /// provider and model (`ADR 0004`, `ADR 0009`).
-  Map<String, Object?>? _resolvedCompactionPolicyJson({
+  /// Syncs the active model's compaction policy into Rust `acpd-core` (the sole
+  /// authority for `SessionUsage.effectiveCompactLimit`, `ADR 0009 v2`).
+  ///
+  /// By default (`allowColdHydrate: false`), only pushes to sessions already
+  /// registered in `acpd-core` so browsing or editing settings never eagerly
+  /// hydrates cold historical sessions or defeats `tailOnly: true` lazy loading.
+  Future<void> syncActiveCompactionPolicy({
     String? modelIdOverride,
-  }) =>
-      _resolvedCompactionPolicy(modelIdOverride: modelIdOverride)
-          ?.toCompactionPolicyJson();
-
-  /// Immediately updates local `_state.usage.effectiveCompactLimit` from the
-  /// active model's [ModelCompactionPolicy] so both cold-restored and live
-  /// sessions reflect budget changes without waiting on a round-trip or prompt.
-  void _reconcileLocalCompactionLimit({
-    String? modelIdOverride,
-    bool persist = true,
-  }) {
-    if (_disposed || _remoteDelegate != null) return;
-    final policy = _resolvedCompactionPolicy(modelIdOverride: modelIdOverride);
-    if (policy == null) return;
-    final nextLimit = policy.resolveEffectiveLimit(_state.usage.contextSize);
-    if (_state.usage.effectiveCompactLimit == nextLimit) return;
-    _updateState(
-      _state.copyWith(
-        usage: _state.usage.copyWith(
-          effectiveCompactLimit: nextLimit,
-          clearEffectiveCompactLimit: nextLimit == null,
-        ),
-      ),
-      persist: persist,
-    );
-  }
-
-  /// Syncs the active model's compaction policy into local state and live Rust `acpd-core`.
-  Future<void> syncActiveCompactionPolicy({String? modelIdOverride}) async {
-    _reconcileLocalCompactionLimit(
-      modelIdOverride: modelIdOverride,
-      persist: true,
-    );
+    bool allowColdHydrate = false,
+  }) async {
+    if (_disposed || _remoteDelegate != null || !isRustEngineBacked) return;
     final policyJson = _resolvedCompactionPolicyJson(
       modelIdOverride: modelIdOverride,
     );
     if (policyJson == null) return;
+    if (!_rustSessionRegistered) {
+      if (!allowColdHydrate) return;
+      if (_state.usage.contextSize > 0 || _state.usage.contextUsed > 0) {
+        try {
+          await ensureRustEngineHydrated();
+        } catch (error) {
+          debugPrint(
+            'SessionController(Rust).syncActiveCompactionPolicy hydrate failed: $error',
+          );
+          return;
+        }
+        // `ensureRustEngineHydrated()` already hydrated with the latest policy
+        // unless a specific `modelIdOverride` was requested.
+        if (modelIdOverride == null) return;
+      } else {
+        return;
+      }
+    }
     await syncCompactionPolicy(policyJson);
   }
 
@@ -4436,7 +4509,7 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
       }
     }
     if (isModel) {
-      _reconcileLocalCompactionLimit(modelIdOverride: value, persist: true);
+      unawaited(syncActiveCompactionPolicy(modelIdOverride: value));
     }
     return true;
   }
@@ -5408,9 +5481,13 @@ final class SessionManager extends ChangeNotifier {
         final (String? text, String kind) = switch (entry) {
           final UserPromptEntry u => (u.text, 'user'),
           final AssistantMessageEntry a => (a.text, 'assistant'),
+          final CompactionEntry c => (
+            '${c.summary?.trim() ?? ''} ${c.error?.trim() ?? ''}'.trim(),
+            'compaction',
+          ),
           _ => (null, ''),
         };
-        if (text == null) continue;
+        if (text == null || text.isEmpty) continue;
         final idx = text.toLowerCase().indexOf(needle);
         if (idx >= 0) {
           seenSessionIds.add(st.id);
@@ -5512,10 +5589,7 @@ final class SessionManager extends ChangeNotifier {
     if (selected != null) {
       selected.touchActivity();
       selected.ensureEntriesLoaded(tailOnly: true);
-      selected._reconcileLocalCompactionLimit(persist: false);
-      if (selected.isConnectedLocally) {
-        unawaited(selected.syncActiveCompactionPolicy());
-      }
+      unawaited(selected.syncActiveCompactionPolicy());
       if (selected.state.touchedFiles.isNotEmpty ||
           selected.state.allDiffs.isNotEmpty) {
         unawaited(selected.refreshTouchedFileStatuses());
@@ -5524,6 +5598,14 @@ final class SessionManager extends ChangeNotifier {
     _ensureIdleReapTimer();
     notifyListeners();
     return true;
+  }
+
+  /// Broadcasts updated per-model compaction policies across all live local
+  /// sessions so background tabs stay synchronized (`ADR 0009 v2`).
+  void syncCompactionPoliciesForAllSessions() {
+    for (final session in List<SessionController>.of(_sessions)) {
+      unawaited(session.syncActiveCompactionPolicy());
+    }
   }
 
   /// Disconnects non-active background sessions that have remained idle longer

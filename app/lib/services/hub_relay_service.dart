@@ -65,6 +65,7 @@ final class HubRelayService extends ChangeNotifier {
       onDecideApproval: decideRemoteApproval,
       onSetSessionConfig: setRemoteSessionConfig,
       onSwitchProvider: switchRemoteSessionProvider,
+      onCompactSession: compactRemoteSession,
       onControlQueue: controlRemoteQueue,
       onRunShellCommand: runRemoteShellCommand,
       onFetchEntriesPage: fetchRemoteSessionEntriesPage,
@@ -693,6 +694,30 @@ final class HubRelayService extends ChangeNotifier {
     await _sendCorrelatedRpc(
       env,
       timeoutMessage: 'Timed out updating remote session config.',
+    );
+  }
+
+  /// Sends a `session.compact` request to compact a remote session on [nodeId].
+  Future<void> compactRemoteSession({
+    required String nodeId,
+    required String sessionId,
+    String? instructions,
+    String trigger = 'manual',
+  }) async {
+    final trimmed = instructions?.trim();
+    final env = HubEnvelope(
+      type: HubMessageType.sessionCompact,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        if (trimmed != null && trimmed.isNotEmpty) 'instructions': trimmed,
+        'trigger': trigger,
+      },
+    );
+    await _sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out starting remote session compaction.',
     );
   }
 
@@ -2125,10 +2150,14 @@ final class HubRelayService extends ChangeNotifier {
         _handleNodeInventory(env);
       case HubMessageType.sessionCreate:
         unawaited(_hostHandler.handleSessionCreate(env));
+      case HubMessageType.sessionUpdate:
+        unawaited(_hostHandler.handleSessionUpdate(env));
       case HubMessageType.sessionConfigSet:
         unawaited(_hostHandler.handleSessionConfigSet(env));
       case HubMessageType.sessionSwitchProvider:
         unawaited(_hostHandler.handleSessionSwitchProvider(env));
+      case HubMessageType.sessionCompact:
+        unawaited(_hostHandler.handleSessionCompact(env));
       case HubMessageType.sessionMainlineReset:
       case HubMessageType.sessionMainlineUndoReset:
       case HubMessageType.sessionBranchDispose:

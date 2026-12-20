@@ -42,6 +42,8 @@ final class TelemetryStatusBar extends StatelessWidget {
   const TelemetryStatusBar({
     super.key,
     required this.session,
+    this.fallbackWorkspacePath,
+    this.gitBranch,
     this.remoteNodeLabel,
     this.onOpenUsage,
     this.onCompact,
@@ -50,9 +52,11 @@ final class TelemetryStatusBar extends StatelessWidget {
   });
 
   final SessionSnapshot? session;
+  final String? fallbackWorkspacePath;
+  final String? gitBranch;
   final String? remoteNodeLabel;
   final VoidCallback? onOpenUsage;
-  final VoidCallback? onCompact;
+  final void Function({String? instructions})? onCompact;
   final VoidCallback? onSelectWorkspace;
   final List<TelemetryBarItem> extraItems;
 
@@ -68,13 +72,18 @@ final class TelemetryStatusBar extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
+        final effectiveWorkspacePath =
+            snap?.workspacePath ?? fallbackWorkspacePath ?? '';
         final builtInItems = <TelemetryBarItem>[
-          if (snap != null)
+          if (snap != null ||
+              effectiveWorkspacePath.trim().isNotEmpty ||
+              onSelectWorkspace != null)
             TelemetryBarItem(
               id: 'workspace',
               slot: TelemetryBarSlot.left,
               builder: (ctx, c) => _WorkspaceBadge(
-                workspacePath: snap.workspacePath,
+                workspacePath: effectiveWorkspacePath,
+                worktreeBranch: gitBranch,
                 remoteNodeLabel: remoteNodeLabel,
                 onTap: onSelectWorkspace,
               ),
@@ -114,10 +123,12 @@ final class TelemetryStatusBar extends StatelessWidget {
               builder: (ctx, c) => _CompactTriggerItem(
                 enabled:
                     onCompact != null &&
-                    !snap.isBusy &&
+                    snap.status != SessionStatus.connecting &&
                     !usage.compactionInProgress,
                 compacting: usage.compactionInProgress,
-                onTap: onCompact,
+                onTap: onCompact != null
+                    ? () => showCompactConfirmPopover(ctx, onConfirm: onCompact!)
+                    : null,
               ),
             ),
           ],
@@ -272,11 +283,13 @@ final class _StatusBarButtonState extends State<_StatusBarButton> {
 final class _WorkspaceBadge extends StatelessWidget {
   const _WorkspaceBadge({
     required this.workspacePath,
+    this.worktreeBranch,
     this.remoteNodeLabel,
     this.onTap,
   });
 
   final String workspacePath;
+  final String? worktreeBranch;
   final String? remoteNodeLabel;
   final VoidCallback? onTap;
 
@@ -285,13 +298,22 @@ final class _WorkspaceBadge extends StatelessWidget {
     final colors = context.colors;
     final l10n = context.l10n;
     final hasWs = workspacePath.trim().isNotEmpty;
-    final label = hasWs
+    final wsLabel = hasWs
         ? DesktopWindow.crossOsBasename(workspacePath)
         : l10n.statusBarNoWorkspace;
+    final branch = worktreeBranch?.trim();
+    final hasBranch = branch != null && branch.isNotEmpty;
     final isRemote = remoteNodeLabel != null && remoteNodeLabel!.isNotEmpty;
-    final tooltip = isRemote
-        ? '$remoteNodeLabel · ${hasWs ? workspacePath : l10n.statusBarNoWorkspace}'
-        : (hasWs ? workspacePath : l10n.statusBarSelectWorkspace);
+    final displayText = [
+      if (isRemote) remoteNodeLabel!,
+      wsLabel,
+      if (hasBranch) branch,
+    ].join(' · ');
+    final tooltip = [
+      if (isRemote) remoteNodeLabel!,
+      hasWs ? workspacePath : l10n.statusBarSelectWorkspace,
+      if (hasBranch) branch,
+    ].join(' · ');
 
     return _StatusBarButton(
       key: const ValueKey<String>('status-bar-workspace'),
@@ -307,9 +329,9 @@ final class _WorkspaceBadge extends StatelessWidget {
           ),
           const SizedBox(width: 5),
           ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 220),
+            constraints: const BoxConstraints(maxWidth: 280),
             child: Text(
-              isRemote ? '$remoteNodeLabel · $label' : label,
+              displayText,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: PolyglotTypography.monoBadge(
@@ -375,11 +397,9 @@ final class _ContextMeterItem extends StatelessWidget {
     final colors = context.colors;
     final l10n = context.l10n;
     final denom = usage.effectiveDenominator;
-    final hasDenom = denom > 0;
+    final hasDenom = usage.hasContextWindow;
     final pendingRefresh = usage.contextUsagePendingRefresh;
-    final fraction = (hasDenom && !pendingRefresh)
-        ? (usage.contextUsed / denom).clamp(0.0, 1.0)
-        : 0.0;
+    final fraction = usage.effectiveFraction;
     final usedText = pendingRefresh
         ? '--'
         : formatCompactTokens(usage.contextUsed);
@@ -393,16 +413,24 @@ final class _ContextMeterItem extends StatelessWidget {
       if (pendingRefresh) l10n.statusBarCompactedPendingRefresh,
       if (usage.hasEffectiveCompactLimit)
         pendingRefresh
-            ? 'Auto-compact budget: $denomText'
-            : 'Auto-compact budget: $usedText / $denomText ($pct%)',
+            ? l10n.statusBarTooltipBudgetPending(denomText)
+            : l10n.statusBarTooltipBudget(usedText, denomText, pct),
       if (usage.contextSize > 0)
         pendingRefresh
-            ? 'Model capacity: $rawText'
-            : 'Model capacity: $usedText / $rawText (${((usage.contextUsed / usage.contextSize).clamp(0.0, 1.0) * 100).toStringAsFixed(1)}%)',
-      if (!hasDenom) 'Context window: awaiting usage report',
+            ? l10n.statusBarTooltipCapacityPending(rawText)
+            : l10n.statusBarTooltipCapacity(
+                usedText,
+                rawText,
+                ((usage.contextUsed / usage.contextSize).clamp(0.0, 1.0) * 100)
+                    .toStringAsFixed(1),
+              ),
+      if (!hasDenom) l10n.statusBarTooltipAwaitingUsage,
       if (usage.costAmount != null)
-        'Session cost: ${usage.costCurrency ?? 'USD'} ${usage.costAmount!.toStringAsFixed(4)}',
-      if (onTap != null) 'Click to open Usage panel',
+        l10n.statusBarTooltipCost(
+          usage.costCurrency ?? 'USD',
+          usage.costAmount!.toStringAsFixed(4),
+        ),
+      if (onTap != null) l10n.statusBarTooltipOpenUsage,
     ];
 
     final label = !hasDenom
@@ -450,16 +478,22 @@ final class _CacheHitItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.colors;
     final isDark = context.isDark;
+    final l10n = context.l10n;
     final ratio = usage.displayCacheHitRatio;
     final pctText = ratio != null ? '${(ratio * 100).round()}%' : '--';
 
     final tooltipLines = <String>[
       if (usage.lastTurnCacheHitRatio != null)
-        'Last turn cache hit: ${(usage.lastTurnCacheHitRatio! * 100).toStringAsFixed(1)}%',
+        l10n.statusBarTooltipCacheLastTurn(
+          (usage.lastTurnCacheHitRatio! * 100).toStringAsFixed(1),
+        ),
       if (usage.sessionCacheHitRatio != null)
-        'Session cache hit: ${(usage.sessionCacheHitRatio! * 100).toStringAsFixed(1)}% '
-            '(${formatCompactTokens(usage.sessionCacheReadTokens)} / ${formatCompactTokens(usage.sessionPromptTokens)})',
-      if (ratio == null) 'Prompt cache hit rate: not reported by provider yet',
+        l10n.statusBarTooltipCacheSession(
+          (usage.sessionCacheHitRatio! * 100).toStringAsFixed(1),
+          formatCompactTokens(usage.sessionCacheReadTokens),
+          formatCompactTokens(usage.sessionPromptTokens),
+        ),
+      if (ratio == null) l10n.statusBarTooltipCacheUnavailable,
     ];
 
     return _StatusBarButton(
@@ -503,6 +537,7 @@ final class _TpsItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
+    final l10n = context.l10n;
     final tps = usage.displayTps;
     final isLive = usage.isLiveTpsEstimate;
     final text = tps == null
@@ -511,15 +546,17 @@ final class _TpsItem extends StatelessWidget {
 
     final tooltipLines = <String>[
       if (isLive)
-        'Live streaming estimate (excluding tool-call pauses)'
+        l10n.statusBarTooltipTpsLive
       else if (tps != null)
-        'Last turn decode throughput (excluding TTFT & tool waits)'
+        l10n.statusBarTooltipTpsSettled
       else
-        'Output throughput: awaiting generation turn',
+        l10n.statusBarTooltipTpsAwaiting,
       if (usage.lastTurnTtftMs != null)
-        'TTFT: ${formatTurnDuration(usage.lastTurnTtftMs!)}',
+        l10n.statusBarTooltipTtft(formatTurnDuration(usage.lastTurnTtftMs!)),
       if (usage.lastTurnGenerationMs != null)
-        'Generation time: ${formatTurnDuration(usage.lastTurnGenerationMs!)}',
+        l10n.statusBarTooltipGenTime(
+          formatTurnDuration(usage.lastTurnGenerationMs!),
+        ),
     ];
 
     return _StatusBarButton(

@@ -82,6 +82,8 @@ final class SettingsDialog extends StatefulWidget {
     this.onDraftAgentPrompt,
     this.onOpenRemoteSession,
     this.onCreateRemoteSession,
+    this.nativeAutoCompactEnvVarFor,
+    this.onCompactionPoliciesChanged,
     this.workingDirectory,
     this.initialTab = SettingsTab.appearance,
   });
@@ -109,6 +111,8 @@ final class SettingsDialog extends StatefulWidget {
     String? workspacePath,
   })?
   onCreateRemoteSession;
+  final String? Function(String agentId)? nativeAutoCompactEnvVarFor;
+  final VoidCallback? onCompactionPoliciesChanged;
   final String? workingDirectory;
   final SettingsTab initialTab;
 
@@ -138,6 +142,8 @@ final class SettingsDialog extends StatefulWidget {
       String? workspacePath,
     })?
     onCreateRemoteSession,
+    String? Function(String agentId)? nativeAutoCompactEnvVarFor,
+    VoidCallback? onCompactionPoliciesChanged,
     String? workingDirectory,
     SettingsTab initialTab = SettingsTab.appearance,
   }) {
@@ -167,6 +173,8 @@ final class SettingsDialog extends StatefulWidget {
         onDraftAgentPrompt: onDraftAgentPrompt,
         onOpenRemoteSession: onOpenRemoteSession,
         onCreateRemoteSession: onCreateRemoteSession,
+        nativeAutoCompactEnvVarFor: nativeAutoCompactEnvVarFor,
+        onCompactionPoliciesChanged: onCompactionPoliciesChanged,
         workingDirectory: workingDirectory,
         initialTab: initialTab,
       ),
@@ -1506,6 +1514,13 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                 : null,
           ),
         ],
+        const SizedBox(height: 22),
+        AutoCompactionSettingsSection(
+          settingsService: widget.settingsService,
+          agentRegistry: widget.agentRegistry,
+          nativeAutoCompactEnvVarFor: widget.nativeAutoCompactEnvVarFor,
+          onPoliciesChanged: widget.onCompactionPoliciesChanged,
+        ),
       ],
     );
   }

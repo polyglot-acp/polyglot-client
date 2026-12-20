@@ -351,49 +351,85 @@ final class BackgroundTasksStrip extends StatelessWidget {
     return Padding(
       key: const ValueKey<String>('background-tasks-strip'),
       padding: const EdgeInsets.only(bottom: 6),
-      child: Wrap(
-        spacing: 6,
-        runSpacing: 4,
-        children: [
-          for (final task in running)
-            Container(
-              key: ValueKey<String>('bg-task-${task.id}'),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: colors.bgSubtle,
-                borderRadius: BorderRadius.circular(7),
-                border: Border.all(
-                  color: colors.borderSubtle.withValues(alpha: 0.65),
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    switch (task.kind) {
-                      BackgroundTaskKind.cron => Icons.update_rounded,
-                      BackgroundTaskKind.timer => Icons.timer_outlined,
-                      BackgroundTaskKind.monitor => Icons.monitor_heart_outlined,
-                      _ => Icons.schedule_rounded,
-                    },
-                    size: 11.5,
-                    color: colors.textMuted,
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    task.detail != null && task.detail!.isNotEmpty
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final maxPillWidth = constraints.hasBoundedWidth
+              ? constraints.maxWidth
+              : double.infinity;
+          return Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              for (final task in running)
+                Builder(
+                  builder: (context) {
+                    final rawLabel =
+                        task.detail != null && task.detail!.isNotEmpty
                         ? '${task.title} · ${task.detail}'
-                        : '${isZh ? '后台' : 'BG'} · ${task.title}',
-                    style: PolyglotTypography.monoBadge(
-                      colors.textSecondary,
-                      size: 10,
-                      weight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-        ],
+                        : '${isZh ? '后台' : 'BG'} · ${task.title}';
+                    final label = rawLabel
+                        .replaceAll(RegExp(r'\s+'), ' ')
+                        .trim();
+                    return Tooltip(
+                      message: label,
+                      waitDuration: const Duration(milliseconds: 400),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(maxWidth: maxPillWidth),
+                        child: Container(
+                          key: ValueKey<String>('bg-task-${task.id}'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.bgSubtle,
+                            borderRadius: BorderRadius.circular(7),
+                            border: Border.all(
+                              color: colors.borderSubtle.withValues(
+                                alpha: 0.65,
+                              ),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                switch (task.kind) {
+                                  BackgroundTaskKind.cron =>
+                                    Icons.update_rounded,
+                                  BackgroundTaskKind.timer =>
+                                    Icons.timer_outlined,
+                                  BackgroundTaskKind.monitor =>
+                                    Icons.monitor_heart_outlined,
+                                  _ => Icons.schedule_rounded,
+                                },
+                                size: 11.5,
+                                color: colors.textMuted,
+                              ),
+                              const SizedBox(width: 5),
+                              Flexible(
+                                child: Text(
+                                  label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  softWrap: false,
+                                  style: PolyglotTypography.monoBadge(
+                                    colors.textSecondary,
+                                    size: 10,
+                                    weight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+            ],
+          );
+        },
       ),
     );
   }

@@ -8658,18 +8658,6 @@ abstract class AppLocalizations {
   /// **'Saved per model ({model}). Automatically summarizes older turns once reached.'**
   String usageAutoCompactSubtitleModel(String model);
 
-  /// No description provided for @usageAutoCompactSubtitleDefault.
-  ///
-  /// In en, this message translates to:
-  /// **'Automatically summarizes older turns once the context threshold is reached.'**
-  String get usageAutoCompactSubtitleDefault;
-
-  /// No description provided for @usageAutoCompactPresetNative.
-  ///
-  /// In en, this message translates to:
-  /// **'Native'**
-  String get usageAutoCompactPresetNative;
-
   /// No description provided for @usageAutoCompactPresetCustom.
   ///
   /// In en, this message translates to:
@@ -8715,14 +8703,224 @@ abstract class AppLocalizations {
   /// No description provided for @usageAutoCompactNativeTooltip.
   ///
   /// In en, this message translates to:
-  /// **'{provider} natively honors this threshold via {envVar}.'**
+  /// **'{provider} honors this threshold via {envVar} on fresh connections; post-turn auto-compaction applies immediately.'**
   String usageAutoCompactNativeTooltip(String provider, String envVar);
 
-  /// No description provided for @usageAutoCompactManagedTooltip.
+  /// No description provided for @statusBarTooltipBudget.
   ///
   /// In en, this message translates to:
-  /// **'Managed automatically between turns via /compact.'**
-  String get usageAutoCompactManagedTooltip;
+  /// **'Auto-compact budget: {used} / {limit} ({pct}%)'**
+  String statusBarTooltipBudget(String used, String limit, String pct);
+
+  /// No description provided for @statusBarTooltipBudgetPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-compact budget: {limit}'**
+  String statusBarTooltipBudgetPending(String limit);
+
+  /// No description provided for @statusBarTooltipCapacity.
+  ///
+  /// In en, this message translates to:
+  /// **'Model capacity: {used} / {capacity} ({pct}%)'**
+  String statusBarTooltipCapacity(String used, String capacity, String pct);
+
+  /// No description provided for @statusBarTooltipCapacityPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Model capacity: {capacity}'**
+  String statusBarTooltipCapacityPending(String capacity);
+
+  /// No description provided for @statusBarTooltipAwaitingUsage.
+  ///
+  /// In en, this message translates to:
+  /// **'Context window: awaiting usage report'**
+  String get statusBarTooltipAwaitingUsage;
+
+  /// No description provided for @statusBarTooltipCost.
+  ///
+  /// In en, this message translates to:
+  /// **'Session cost: {currency} {amount}'**
+  String statusBarTooltipCost(String currency, String amount);
+
+  /// No description provided for @statusBarTooltipOpenUsage.
+  ///
+  /// In en, this message translates to:
+  /// **'Click to open Usage panel'**
+  String get statusBarTooltipOpenUsage;
+
+  /// No description provided for @statusBarTooltipCacheLastTurn.
+  ///
+  /// In en, this message translates to:
+  /// **'Last turn cache hit: {pct}%'**
+  String statusBarTooltipCacheLastTurn(String pct);
+
+  /// No description provided for @statusBarTooltipCacheSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Session cache hit: {pct}% ({cached} / {prompt})'**
+  String statusBarTooltipCacheSession(String pct, String cached, String prompt);
+
+  /// No description provided for @statusBarTooltipCacheUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Prompt cache hit rate: not reported by provider yet'**
+  String get statusBarTooltipCacheUnavailable;
+
+  /// No description provided for @statusBarTooltipTpsLive.
+  ///
+  /// In en, this message translates to:
+  /// **'Live streaming estimate (excluding tool-call pauses)'**
+  String get statusBarTooltipTpsLive;
+
+  /// No description provided for @statusBarTooltipTpsSettled.
+  ///
+  /// In en, this message translates to:
+  /// **'Last turn decode throughput (excluding TTFT & tool waits)'**
+  String get statusBarTooltipTpsSettled;
+
+  /// No description provided for @statusBarTooltipTpsAwaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Output throughput: awaiting generation turn'**
+  String get statusBarTooltipTpsAwaiting;
+
+  /// No description provided for @statusBarTooltipTtft.
+  ///
+  /// In en, this message translates to:
+  /// **'TTFT: {duration}'**
+  String statusBarTooltipTtft(String duration);
+
+  /// No description provided for @statusBarTooltipGenTime.
+  ///
+  /// In en, this message translates to:
+  /// **'Generation time: {duration}'**
+  String statusBarTooltipGenTime(String duration);
+
+  /// No description provided for @compactPopoverTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Compact conversation context?'**
+  String get compactPopoverTitle;
+
+  /// No description provided for @compactPopoverSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Summarizes earlier turns to free context window. Optional focus instructions guide what to preserve.'**
+  String get compactPopoverSubtitle;
+
+  /// No description provided for @compactPopoverInstructionsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional focus (e.g. keep API contracts and open TODOs)'**
+  String get compactPopoverInstructionsHint;
+
+  /// No description provided for @compactPopoverConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Compact now'**
+  String get compactPopoverConfirm;
+
+  /// No description provided for @usageContextBudgetLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Context budget'**
+  String get usageContextBudgetLabel;
+
+  /// No description provided for @usageContextWindowLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Context window'**
+  String get usageContextWindowLabel;
+
+  /// No description provided for @usageAwaitingPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'{model} · awaiting prompt'**
+  String usageAwaitingPrompt(String model);
+
+  /// No description provided for @usageNoTokensYet.
+  ///
+  /// In en, this message translates to:
+  /// **'No tokens recorded yet'**
+  String get usageNoTokensYet;
+
+  /// No description provided for @usageMetricCacheHit.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache hit'**
+  String get usageMetricCacheHit;
+
+  /// No description provided for @usageMetricLiveTps.
+  ///
+  /// In en, this message translates to:
+  /// **'Live TPS'**
+  String get usageMetricLiveTps;
+
+  /// No description provided for @usageMetricTps.
+  ///
+  /// In en, this message translates to:
+  /// **'TPS'**
+  String get usageMetricTps;
+
+  /// No description provided for @usageMetricTtft.
+  ///
+  /// In en, this message translates to:
+  /// **'TTFT'**
+  String get usageMetricTtft;
+
+  /// No description provided for @usageAutoCompactRemoteHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Managed by remote node'**
+  String get usageAutoCompactRemoteHint;
+
+  /// No description provided for @usageAutoCompactManageAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Manage in Settings'**
+  String get usageAutoCompactManageAction;
+
+  /// No description provided for @usageAutoCompactModeNative.
+  ///
+  /// In en, this message translates to:
+  /// **'Provider native'**
+  String get usageAutoCompactModeNative;
+
+  /// No description provided for @usageAutoCompactModeCustom.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom budget'**
+  String get usageAutoCompactModeCustom;
+
+  /// No description provided for @usageAutoCompactSettingsHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'AUTO-COMPACT BUDGETS'**
+  String get usageAutoCompactSettingsHeading;
+
+  /// No description provided for @usageAutoCompactSettingsSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure per-model context ceilings. Switching back to Provider native preserves your saved custom threshold; native env overrides apply on the next fresh connection while post-turn compaction enforces immediately.'**
+  String get usageAutoCompactSettingsSubtitle;
+
+  /// No description provided for @usageAutoCompactSettingsEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No per-model budgets configured yet. All models use provider native defaults.'**
+  String get usageAutoCompactSettingsEmpty;
+
+  /// No description provided for @usageAutoCompactSettingsAddModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Add model budget'**
+  String get usageAutoCompactSettingsAddModel;
+
+  /// No description provided for @usageAutoCompactSettingsRemove.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove'**
+  String get usageAutoCompactSettingsRemove;
 }
 
 class _AppLocalizationsDelegate

@@ -5102,13 +5102,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get usageAutoCompactSubtitleDefault =>
-      'Automatically summarizes older turns once the context threshold is reached.';
-
-  @override
-  String get usageAutoCompactPresetNative => 'Native';
-
-  @override
   String get usageAutoCompactPresetCustom => 'Custom';
 
   @override
@@ -5135,10 +5128,147 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String usageAutoCompactNativeTooltip(String provider, String envVar) {
-    return '$provider natively honors this threshold via $envVar.';
+    return '$provider honors this threshold via $envVar on fresh connections; post-turn auto-compaction applies immediately.';
   }
 
   @override
-  String get usageAutoCompactManagedTooltip =>
-      'Managed automatically between turns via /compact.';
+  String statusBarTooltipBudget(String used, String limit, String pct) {
+    return 'Auto-compact budget: $used / $limit ($pct%)';
+  }
+
+  @override
+  String statusBarTooltipBudgetPending(String limit) {
+    return 'Auto-compact budget: $limit';
+  }
+
+  @override
+  String statusBarTooltipCapacity(String used, String capacity, String pct) {
+    return 'Model capacity: $used / $capacity ($pct%)';
+  }
+
+  @override
+  String statusBarTooltipCapacityPending(String capacity) {
+    return 'Model capacity: $capacity';
+  }
+
+  @override
+  String get statusBarTooltipAwaitingUsage =>
+      'Context window: awaiting usage report';
+
+  @override
+  String statusBarTooltipCost(String currency, String amount) {
+    return 'Session cost: $currency $amount';
+  }
+
+  @override
+  String get statusBarTooltipOpenUsage => 'Click to open Usage panel';
+
+  @override
+  String statusBarTooltipCacheLastTurn(String pct) {
+    return 'Last turn cache hit: $pct%';
+  }
+
+  @override
+  String statusBarTooltipCacheSession(
+    String pct,
+    String cached,
+    String prompt,
+  ) {
+    return 'Session cache hit: $pct% ($cached / $prompt)';
+  }
+
+  @override
+  String get statusBarTooltipCacheUnavailable =>
+      'Prompt cache hit rate: not reported by provider yet';
+
+  @override
+  String get statusBarTooltipTpsLive =>
+      'Live streaming estimate (excluding tool-call pauses)';
+
+  @override
+  String get statusBarTooltipTpsSettled =>
+      'Last turn decode throughput (excluding TTFT & tool waits)';
+
+  @override
+  String get statusBarTooltipTpsAwaiting =>
+      'Output throughput: awaiting generation turn';
+
+  @override
+  String statusBarTooltipTtft(String duration) {
+    return 'TTFT: $duration';
+  }
+
+  @override
+  String statusBarTooltipGenTime(String duration) {
+    return 'Generation time: $duration';
+  }
+
+  @override
+  String get compactPopoverTitle => 'Compact conversation context?';
+
+  @override
+  String get compactPopoverSubtitle =>
+      'Summarizes earlier turns to free context window. Optional focus instructions guide what to preserve.';
+
+  @override
+  String get compactPopoverInstructionsHint =>
+      'Optional focus (e.g. keep API contracts and open TODOs)';
+
+  @override
+  String get compactPopoverConfirm => 'Compact now';
+
+  @override
+  String get usageContextBudgetLabel => 'Context budget';
+
+  @override
+  String get usageContextWindowLabel => 'Context window';
+
+  @override
+  String usageAwaitingPrompt(String model) {
+    return '$model · awaiting prompt';
+  }
+
+  @override
+  String get usageNoTokensYet => 'No tokens recorded yet';
+
+  @override
+  String get usageMetricCacheHit => 'Cache hit';
+
+  @override
+  String get usageMetricLiveTps => 'Live TPS';
+
+  @override
+  String get usageMetricTps => 'TPS';
+
+  @override
+  String get usageMetricTtft => 'TTFT';
+
+  @override
+  String get usageAutoCompactRemoteHint => 'Managed by remote node';
+
+  @override
+  String get usageAutoCompactManageAction => 'Manage in Settings';
+
+  @override
+  String get usageAutoCompactModeNative => 'Provider native';
+
+  @override
+  String get usageAutoCompactModeCustom => 'Custom budget';
+
+  @override
+  String get usageAutoCompactSettingsHeading => 'AUTO-COMPACT BUDGETS';
+
+  @override
+  String get usageAutoCompactSettingsSubtitle =>
+      'Configure per-model context ceilings. Switching back to Provider native preserves your saved custom threshold; native env overrides apply on the next fresh connection while post-turn compaction enforces immediately.';
+
+  @override
+  String get usageAutoCompactSettingsEmpty =>
+      'No per-model budgets configured yet. All models use provider native defaults.';
+
+  @override
+  String get usageAutoCompactSettingsAddModel => 'Add model budget';
+
+  @override
+  String get usageAutoCompactSettingsRemove => 'Remove';
 }

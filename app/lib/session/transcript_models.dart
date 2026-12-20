@@ -1066,6 +1066,22 @@ final class SessionUsage {
       effectiveCompactLimit! > 0 &&
       (contextSize <= 0 || effectiveCompactLimit! < contextSize);
 
+  bool get hasContextWindow => effectiveDenominator > 0;
+
+  /// Normalized context utilization fraction (`0.0..1.0`), forced to `0.0`
+  /// while awaiting fresh post-compaction occupancy (`ADR 0009 v2`).
+  double get effectiveFraction =>
+      (hasContextWindow && !contextUsagePendingRefresh)
+      ? (contextUsed / effectiveDenominator).clamp(0.0, 1.0)
+      : 0.0;
+
+  /// Rounded percentage (`0..100`) paired with [effectiveFraction].
+  int get effectivePercent => (effectiveFraction * 100).round();
+
+  /// Unified short percentage badge (`"42%"` or `"--"` while pending refresh).
+  String get formattedPercentLabel =>
+      contextUsagePendingRefresh ? '--' : '$effectivePercent%';
+
   /// Active TPS to display: live streaming estimate when running, else settled last-turn TPS.
   double? get displayTps => liveTps ?? lastTurnTps;
 

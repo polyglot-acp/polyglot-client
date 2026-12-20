@@ -1,17 +1,24 @@
+import 'dart:io';
+
 import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:polyglot/agents/agent_profile.dart';
-import 'package:polyglot/agents/composer_attachment.dart';
+import 'package:polyglot/agents/agent_registry.dart';
+import 'package:polyglot/infra/json_store.dart';
+import 'package:polyglot/infra/polyglot_db.dart';
+import 'package:polyglot/infra/process_runner.dart';
+import 'package:polyglot/l10n/l10n.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/session/hub_session_mapper.dart';
 import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
+import 'package:polyglot/ui/features/settings/settings_primitives.dart';
+import 'package:polyglot/ui/features/usage/usage_widgets.dart';
 import 'package:polyglot/ui/shell/telemetry_status_bar.dart';
 
 void main() {
   group('SessionUsage & CompactionEntry wire contract', () {
-    test('roundtrips extended telemetry and compaction fields', () {
+    test('roundtrips extended telemetry, compaction, and unified display helpers', () {
       const usage = SessionUsage(
         contextUsed: 105800,
         contextSize: 1048576,
@@ -43,6 +50,10 @@ void main() {
       expect(decoded.effectiveCompactLimit, 200000);
       expect(decoded.effectiveDenominator, 200000);
       expect(decoded.hasEffectiveCompactLimit, isTrue);
+      expect(decoded.hasContextWindow, isTrue);
+      expect(decoded.effectiveFraction, closeTo(105800 / 200000, 1e-6));
+      expect(decoded.effectivePercent, 53);
+      expect(decoded.formattedPercentLabel, '53%');
       expect(decoded.compactionInProgress, isTrue);
       expect(decoded.displayTps, 72.5);
       expect(decoded.isLiveTpsEstimate, isTrue);
@@ -50,9 +61,20 @@ void main() {
       expect(decoded.lastTurnTtftMs, 420);
       expect(decoded.lastTurnGenerationMs, 1800);
       expect(decoded.sessionCacheHitRatio, 0.9);
+
+      const pending = SessionUsage(
+        contextUsed: 0,
+        contextSize: 1048576,
+        effectiveCompactLimit: 200000,
+        contextUsagePendingRefresh: true,
+      );
+      expect(pending.hasContextWindow, isTrue);
+      expect(pending.effectiveFraction, 0.0);
+      expect(pending.effectivePercent, 0);
+      expect(pending.formattedPercentLabel, '--');
     });
 
-    test('HubSessionMapper roundtrips CompactionEntry', () {
+    test('HubSessionMapper roundtrips CompactionEntry and persists usage_update', () {
       final entry = CompactionEntry(
         id: 'compact_1',
         timestamp: DateTime.utc(2026, 12, 19, 12, 0),
@@ -71,49 +93,67 @@ void main() {
       expect(c.summary, 'Retained architecture decisions.');
       expect(c.tokensBefore, 215000);
       expect(c.tokensAfter, 32000);
-    });
 
-    test('HubSessionMapper ignores title_update parroting referenced session title', () {
       final initial = SessionSnapshot(
-        id: 'sess-new',
-        title: 'Investigate compaction stall',
+        id: 'sess-usage',
         agentProfileId: 'agy',
         workspacePath: '/tmp/acme/demo-app',
+      );
+      final applied = HubSessionMapper.applyDeltaOps(initial, <Object?>[
+        <String, Object?>{
+          'op': 'usage_update',
+          'usage': <String, Object?>{
+            'contextUsed': 42000,
+            'contextSize': 1000000,
+            'effectiveCompactLimit': 200000,
+          },
+        },
+      ]);
+      expect(applied.shouldSchedulePersist, isTrue);
+      expect(applied.state.usage.contextUsed, 42000);
+      expect(applied.state.usage.effectiveCompactLimit, 200000);
+    });
+
+    test('PolyglotDatabase indexes CompactionEntry summaries for transcript search', () {
+      final db = PolyglotDatabase.inMemory();
+      addTearDown(db.close);
+
+      final snap = SessionSnapshot(
+        id: 'sess-db-compact',
+        title: 'Compaction Search Check',
+        agentProfileId: 'agy',
+        workspacePath: '/workspace/demo-app',
+        usage: const SessionUsage(
+          contextUsed: 12000,
+          contextSize: 1000000,
+          effectiveCompactLimit: 200000,
+          contextUsagePendingRefresh: true,
+          compactionInProgress: true,
+        ),
         entries: <TranscriptEntry>[
-          UserPromptEntry(
-            id: 'user_1',
-            timestamp: DateTime.utc(2026, 12, 20, 1, 20),
-            text: 'Investigate compaction stall',
-            attachments: const <PromptAttachmentSummary>[
-              PromptAttachmentSummary(
-                kind: ComposerAttachmentKind.session,
-                displayName: 'IaC Architecture Overhaul',
-                sourceSessionId: 'sess-orig',
-              ),
-            ],
+          CompactionEntry(
+            id: 'compact_search_1',
+            timestamp: DateTime.utc(2026, 12, 20, 6, 0),
+            status: CompactionStatus.completed,
+            trigger: CompactionTrigger.manual,
+            summary: 'Preserved quantum_flux_gate invariant.',
           ),
         ],
       );
+      db.saveSession(snap);
 
-      final parroted = HubSessionMapper.applyDeltaOps(initial, <Object?>[
-        <String, Object?>{
-          'op': 'title_update',
-          'title': 'IaC Architecture Overhaul',
-        },
-      ]);
-      expect(parroted.state.title, 'Investigate compaction stall');
+      final hits = db.searchTranscripts('quantum_flux_gate');
+      expect(hits, hasLength(1));
+      expect(hits.single.sessionId, 'sess-db-compact');
+      expect(hits.single.entryKind, 'compaction');
 
-      final distinct = HubSessionMapper.applyDeltaOps(initial, <Object?>[
-        <String, Object?>{
-          'op': 'title_update',
-          'title': 'Compaction Stall Diagnosis',
-        },
-      ]);
-      expect(distinct.state.title, 'Compaction Stall Diagnosis');
+      final restored = db.loadAllSessions().single;
+      expect(restored.usage.compactionInProgress, isFalse);
+      expect(restored.usage.contextUsagePendingRefresh, isFalse);
     });
 
     test(
-      'per-model compaction policy isolates models and parses custom budgets',
+      'per-model compaction policy enforces strict agent::model key isolation and non-destructive toggle',
       () {
         expect(ModelCompactionPolicy.parseCustomBudget('180k'), (
           tokens: 180000,
@@ -135,6 +175,15 @@ void main() {
         expect(ModelCompactionPolicy.parseCustomBudget('100%'), isNull);
         expect(ModelCompactionPolicy.parseCustomBudget('500'), isNull);
         expect(ModelCompactionPolicy.parseCustomBudget('invalid'), isNull);
+
+        expect(AppSettings.parseCompactionModelKey('agy::gemini-neon'), (
+          agentId: 'agy',
+          modelId: 'gemini-neon',
+        ));
+        expect(AppSettings.parseCompactionModelKey('agy'), (
+          agentId: 'agy',
+          modelId: null,
+        ));
 
         final settings = const AppSettings()
             .withModelCompactionPolicy(
@@ -161,8 +210,9 @@ void main() {
         );
         expect(agyNeon.enabled, isTrue);
         expect(agyNeon.budgetPercent, 25);
-        expect(agyNeon.resolveEffectiveLimit(1000000), 250000);
+        expect(agyNeon.hasConfiguredBudget, isTrue);
 
+        // Unconfigured model on same agent stays isolated at native default.
         final agyOther = roundTripped.compactionPolicyFor(
           agentId: 'agy',
           modelId: 'gemini-flash',
@@ -170,22 +220,39 @@ void main() {
         expect(agyOther.enabled, isFalse);
         expect(agyOther.toCompactionPolicyJson()['forwardNativeEnv'], isFalse);
 
-        final codex = roundTripped.compactionPolicyFor(
-          agentId: 'codex',
-          modelId: 'gpt-5',
+        // Missing modelId returns native default rather than leaking across models.
+        final agyUnknownModel = roundTripped.compactionPolicyFor(
+          agentId: 'agy',
+          modelId: null,
         );
-        expect(codex.enabled, isTrue);
-        expect(codex.budgetTokens, 150000);
+        expect(agyUnknownModel.enabled, isFalse);
 
-        expect(
-          AgentProviderKind.antigravity.nativeAutoCompactEnvVar,
-          'AGY_CLI_AUTO_COMPACT_OVERRIDE',
+        // Non-destructive toggle off preserves saved custom budget in storage.
+        final toggledOff = roundTripped.withModelCompactionPolicy(
+          agentId: 'agy',
+          modelId: 'gemini-neon',
+          policy: agyNeon.copyWith(enabled: false),
+        );
+        final savedOff = toggledOff.compactionPolicyFor(
+          agentId: 'agy',
+          modelId: 'gemini-neon',
+        );
+        expect(savedOff.enabled, isFalse);
+        expect(savedOff.budgetPercent, 25);
+        final wireOff = savedOff.toCompactionPolicyJson();
+        expect(wireOff['postTurnAutoCompact'], isFalse);
+        expect(wireOff['forwardNativeEnv'], isFalse);
+        expect(wireOff.containsKey('budgetPercent'), isFalse);
+        expect(wireOff.containsKey('budgetTokens'), isFalse);
+
+        // Explicit removal deletes the stored entry.
+        final removed = toggledOff.withoutModelCompactionPolicy(
+          AppSettings.compactionModelKey('agy', 'gemini-neon'),
         );
         expect(
-          AgentProviderKind.antigravity.supportsNativePercentCompact,
-          isTrue,
+          removed.modelCompactionPolicies.containsKey('agy::gemini-neon'),
+          isFalse,
         );
-        expect(AgentProviderKind.codex.nativeAutoCompactEnvVar, isNull);
       },
     );
   });
@@ -203,6 +270,8 @@ void main() {
     );
 
     Widget wrap(Widget child, {double width = 960}) => MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
       theme: buildPolyglotTheme(
         brightness: Brightness.light,
         accentId: 'supernova',
@@ -216,9 +285,10 @@ void main() {
     );
 
     testWidgets(
-      'renders budget, cache, live TPS, compacting pill, and invokes compact',
+      'renders workspace, branch, budget, cache, live TPS, and confirms compact via popover',
       (tester) async {
         var compactTapped = 0;
+        String? capturedInstructions;
         var usageTapped = 0;
 
         final snap = buildSnapshot(
@@ -235,13 +305,17 @@ void main() {
           wrap(
             TelemetryStatusBar(
               session: snap,
-              onCompact: () => compactTapped++,
+              gitBranch: 'feat/demo',
+              onCompact: ({instructions}) {
+                compactTapped++;
+                capturedInstructions = instructions;
+              },
               onOpenUsage: () => usageTapped++,
             ),
           ),
         );
 
-        expect(find.text('demo-app'), findsOneWidget);
+        expect(find.text('demo-app · feat/demo'), findsOneWidget);
         expect(find.text('106k / 200k'), findsOneWidget);
         expect(find.text('Cache 84%'), findsOneWidget);
         expect(find.text('~72.5 tok/s'), findsOneWidget);
@@ -250,12 +324,54 @@ void main() {
         await tester.tap(
           find.byKey(const ValueKey<String>('status-bar-compact-button')),
         );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('compact-confirm-popover')),
+          findsOneWidget,
+        );
+        expect(compactTapped, 0);
+
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('compact-popover-instructions')),
+          'Keep ADR decisions',
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('compact-popover-confirm')),
+        );
+        await tester.pumpAndSettle();
+
         expect(compactTapped, 1);
+        expect(capturedInstructions, 'Keep ADR decisions');
 
         await tester.tap(
           find.byKey(const ValueKey<String>('status-bar-context')),
         );
         expect(usageTapped, 1);
+      },
+    );
+
+    testWidgets(
+      'renders calm 26px skeleton dock when no session is active',
+      (tester) async {
+        await tester.pumpWidget(
+          wrap(
+            const TelemetryStatusBar(
+              session: null,
+              fallbackWorkspacePath: '/workspace/demo-app',
+            ),
+          ),
+        );
+
+        final bar = tester.getSize(
+          find.byKey(const ValueKey<String>('telemetry-status-bar')),
+        );
+        expect(bar.height, TelemetryStatusBar.barHeight);
+        expect(find.text('demo-app'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('status-bar-compact-button')),
+          findsNothing,
+        );
       },
     );
 
@@ -273,7 +389,10 @@ void main() {
 
         await tester.pumpWidget(
           wrap(
-            TelemetryStatusBar(session: snap, onCompact: () => compactTapped++),
+            TelemetryStatusBar(
+              session: snap,
+              onCompact: ({instructions}) => compactTapped++,
+            ),
           ),
         );
 
@@ -286,6 +405,11 @@ void main() {
 
         await tester.tap(
           find.byKey(const ValueKey<String>('status-bar-compact-button')),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(
+          find.byKey(const ValueKey<String>('compact-confirm-popover')),
+          findsNothing,
         );
         expect(compactTapped, 0);
       },
@@ -305,7 +429,13 @@ void main() {
       );
 
       await tester.pumpWidget(
-        wrap(TelemetryStatusBar(session: snap, onCompact: () {}), width: 380),
+        wrap(
+          TelemetryStatusBar(
+            session: snap,
+            onCompact: ({instructions}) {},
+          ),
+          width: 380,
+        ),
       );
 
       expect(tester.takeException(), isNull);
@@ -331,33 +461,102 @@ void main() {
         expect(find.text('0 / 200k'), findsNothing);
       },
     );
+  });
 
-    test('ModelCompactionPolicy.resolveEffectiveLimit adapts dynamically', () {
-      expect(
-        ModelCompactionPolicy.nativeDefault.resolveEffectiveLimit(1000000),
-        isNull,
+  group('AutoCompactionSettingsSection widget', () {
+    testWidgets('toggles custom budget non-destructively and removes policy', (
+      tester,
+    ) async {
+      final tempDir = Directory.systemTemp.createTempSync(
+        'polyglot_compaction_settings_test_',
       );
-      expect(
-        const ModelCompactionPolicy(
-          enabled: true,
-          budgetPercent: 25,
-        ).resolveEffectiveLimit(1000000),
-        250000,
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+      final settingsService = SettingsService(
+        store: JsonStore(
+          filePath: '${tempDir.path}${Platform.pathSeparator}settings.json',
+        ),
       );
-      expect(
-        const ModelCompactionPolicy(
-          enabled: true,
-          budgetTokens: 200000,
-        ).resolveEffectiveLimit(1000000),
-        200000,
+      addTearDown(settingsService.dispose);
+      await settingsService.update(
+        (cur) => cur.withModelCompactionPolicy(
+          agentId: 'agy',
+          modelId: 'gemini-neon',
+          policy: const ModelCompactionPolicy(enabled: true, budgetPercent: 25),
+        ),
       );
-      expect(
-        const ModelCompactionPolicy(
-          enabled: true,
-          budgetTokens: 200000,
-        ).resolveEffectiveLimit(128000),
-        128000,
+      final registry = AgentRegistry(
+        processRunner: IoProcessRunner(),
+        settingsService: settingsService,
       );
+      addTearDown(registry.dispose);
+      var notifyCount = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: buildPolyglotTheme(
+            brightness: Brightness.light,
+            accentId: 'supernova',
+          ),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: AutoCompactionSettingsSection(
+                settingsService: settingsService,
+                agentRegistry: registry,
+                nativeAutoCompactEnvVarFor: (id) =>
+                    id == 'agy' ? 'EXAMPLE_AUTO_COMPACT_ENV' : null,
+                onPoliciesChanged: () => notifyCount++,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(
+        find.byKey(const ValueKey<String>('settings-auto-compaction-section')),
+        findsOneWidget,
+      );
+      expect(find.text('Native support'), findsOneWidget);
+      expect(find.text('Custom budget'), findsOneWidget);
+
+      // Toggle off to Provider native without destroying saved 25% threshold.
+      await tester.tap(find.byType(SettingsToggleSwitch));
+      await tester.pumpAndSettle();
+
+      final disabledPolicy = settingsService.settings.compactionPolicyFor(
+        agentId: 'agy',
+        modelId: 'gemini-neon',
+      );
+      expect(disabledPolicy.enabled, isFalse);
+      expect(disabledPolicy.budgetPercent, 25);
+      expect(find.text('Provider native'), findsOneWidget);
+      expect(notifyCount, 1);
+
+      // Toggle back on restores the saved 25% threshold.
+      await tester.tap(find.byType(SettingsToggleSwitch));
+      await tester.pumpAndSettle();
+      final reenabledPolicy = settingsService.settings.compactionPolicyFor(
+        agentId: 'agy',
+        modelId: 'gemini-neon',
+      );
+      expect(reenabledPolicy.enabled, isTrue);
+      expect(reenabledPolicy.budgetPercent, 25);
+      expect(find.text('Custom budget'), findsOneWidget);
+      expect(notifyCount, 2);
+
+      // Tap Remove to delete the stored per-model override.
+      await tester.tap(find.text('Remove'));
+      await tester.pumpAndSettle();
+
+      expect(
+        settingsService.settings.modelCompactionPolicies.containsKey(
+          'agy::gemini-neon',
+        ),
+        isFalse,
+      );
+      expect(notifyCount, 3);
     });
   });
 }

@@ -72,6 +72,7 @@ final class ContextPanel extends StatefulWidget {
     this.remoteNodeId,
     this.remoteNodeName,
     this.commandRegistry,
+    this.nativeAutoCompactEnvVarFor,
     this.onOpenAllUsage,
     this.onOpenBrowserSettings,
     this.showLogTab = false,
@@ -121,6 +122,7 @@ final class ContextPanel extends StatefulWidget {
   final String? remoteNodeId;
   final String? remoteNodeName;
   final CommandRegistry? commandRegistry;
+  final String? Function(String agentId)? nativeAutoCompactEnvVarFor;
   final VoidCallback? onOpenAllUsage;
   final VoidCallback? onOpenBrowserSettings;
 
@@ -606,8 +608,8 @@ final class _ContextPanelState extends State<ContextPanel> {
     final activeAgentId =
         state?.agentProfileId ?? widget.agentRegistry?.defaultAgentId ?? 'agy';
     final activeQuota = widget.agentRegistry?.quotaFor(activeAgentId);
-    final String? usageBadge = usage.contextSize > 0
-        ? '${((usage.contextUsed / usage.contextSize).clamp(0.0, 1.0) * 100).round()}%'
+    final String? usageBadge = usage.hasContextWindow
+        ? usage.formattedPercentLabel
         : (activeQuota != null &&
                   activeQuota.groups.isNotEmpty &&
                   activeQuota.groups.first.buckets.isNotEmpty
@@ -811,11 +813,9 @@ final class _ContextPanelState extends State<ContextPanel> {
                         ? l10n.contextPanelUsageBadge(usageBadge)
                         : l10n.contextPanelUsageTooltip,
                     compact: compact,
-                    icon: usage.effectiveDenominator > 0
+                    icon: usage.hasContextWindow
                         ? OrbitalContextRing(
-                            fraction:
-                                (usage.contextUsed / usage.effectiveDenominator)
-                                    .clamp(0.0, 1.0),
+                            fraction: usage.effectiveFraction,
                             size: 13.5,
                           )
                         : Icon(
@@ -1011,16 +1011,17 @@ final class _ContextPanelState extends State<ContextPanel> {
                     agentRegistry: widget.agentRegistry,
                     session: state,
                     settingsService: widget.settingsService,
+                    isRemoteMirror:
+                        widget.activeSession?.isRemoteMirror ?? false,
+                    nativeAutoCompactEnvVarFor:
+                        widget.nativeAutoCompactEnvVarFor,
                     onCompact: widget.activeSession != null
-                        ? () =>
-                              unawaited(widget.activeSession!.compactSession())
+                        ? ({instructions}) => unawaited(
+                            widget.activeSession!.compactSession(
+                              instructions: instructions,
+                            ),
+                          )
                         : null,
-                    onCompactionPolicyChanged: () {
-                      final active = widget.activeSession;
-                      if (active != null) {
-                        unawaited(active.syncActiveCompactionPolicy());
-                      }
-                    },
                     onOpenAllUsage: widget.onOpenAllUsage,
                   ),
                   ContextPanelTab.log => LogTab(

@@ -20,23 +20,6 @@ enum AgentProviderKind {
     'grok' || 'grok-build' || 'xai' => AgentProviderKind.grok,
     _ => AgentProviderKind.custom,
   };
-
-  /// Provider-native auto-compaction environment variable mirrored from
-  /// `polyglot-acpd/spec/providers/*.yaml`, when supported (`ADR 0004`).
-  String? get nativeAutoCompactEnvVar => switch (this) {
-    AgentProviderKind.antigravity => 'AGY_CLI_AUTO_COMPACT_OVERRIDE',
-    AgentProviderKind.codex ||
-    AgentProviderKind.grok ||
-    AgentProviderKind.custom => null,
-  };
-
-  /// Whether this provider's native auto-compaction override accepts percentage
-  /// syntax (e.g. `"25%"`) in addition to absolute token counts.
-  bool get supportsNativePercentCompact =>
-      this == AgentProviderKind.antigravity;
-
-  /// Whether this provider accepts a native auto-compaction ceiling override.
-  bool get supportsNativeAutoCompactOverride => nativeAutoCompactEnvVar != null;
 }
 
 /// Configuration describing how to locate and launch an ACP coding agent.

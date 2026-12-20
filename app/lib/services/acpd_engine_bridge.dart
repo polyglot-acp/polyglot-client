@@ -57,6 +57,8 @@ final class AcpdEngineBridge {
   final Map<String, Map<String, Object?>> _activeApprovalPayloadsById =
       <String, Map<String, Object?>>{};
   final Map<String, bool> _agentNativeSteer = <String, bool>{};
+  final Map<String, String?> _agentNativeAutoCompactEnvVar =
+      <String, String?>{};
   final StreamController<Map<String, Object?>> _rawEvents =
       StreamController<Map<String, Object?>>.broadcast();
   bool _disposed = false;
@@ -71,6 +73,11 @@ final class AcpdEngineBridge {
   /// Latest observed `supportsNativeSteer` capability from Rust `node.inventory`
   /// for [agentId], or `null` if not yet observed.
   bool? observedNativeSteerFor(String agentId) => _agentNativeSteer[agentId];
+
+  /// Latest observed provider-native auto-compact env var advertised by Rust
+  /// `acpd-core` `AgentDescriptor` (`ADR 0004`/`ADR 0009`).
+  String? observedNativeAutoCompactEnvVarFor(String agentId) =>
+      _agentNativeAutoCompactEnvVar[agentId];
 
   /// Latest pending approval ID emitted by Rust for [sessionId], if any.
   String? activeApprovalIdFor(String sessionId) =>
@@ -369,7 +376,9 @@ final class AcpdEngineBridge {
       if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
       'systemPrompt': ?systemPrompt,
       if (envOverrides.isNotEmpty) 'envOverrides': envOverrides,
-      if (snapshot.usage.contextSize > 0 || snapshot.usage.contextUsed > 0)
+      if (snapshot.usage.contextSize > 0 ||
+          snapshot.usage.contextUsed > 0 ||
+          snapshot.usage.effectiveCompactLimit != null)
         'usage': snapshot.usage.toJson(),
       'bypassPermissions': snapshot.bypassPermissions,
       if (snapshot.queuedPrompts.isNotEmpty)
@@ -554,6 +563,7 @@ final class AcpdEngineBridge {
     List<Map<String, Object?>>? mcpServers,
     Object? systemPrompt,
     Map<String, String>? envOverrides,
+    Map<String, Object?>? compactionPolicy,
   }) => sendRpc('session.switch_provider', <String, Object?>{
     'sessionId': sessionId,
     'targetAgentId': targetAgentId,
@@ -563,6 +573,7 @@ final class AcpdEngineBridge {
     'mcpServers': ?mcpServers,
     'systemPrompt': ?systemPrompt,
     'envOverrides': ?envOverrides,
+    'compactionPolicy': ?compactionPolicy,
   });
 
   /// Resets the session's linear mainline to [anchorEntryId] via
@@ -1014,16 +1025,21 @@ final class AcpdEngineBridge {
         ? rawPayload.map((k, v) => MapEntry(k.toString(), v))
         : const <String, Object?>{};
 
-    if (type == 'node.inventory') {
+    if (type == 'node.inventory' || type == 'node.register') {
       final rawAgents = payload['agents'];
       if (rawAgents is List) {
         for (final rawAgent in rawAgents) {
           if (rawAgent is! Map) continue;
           final aid = rawAgent['id'] as String?;
+          if (aid == null || aid.isEmpty) continue;
           final nativeSteer = rawAgent['supportsNativeSteer'];
-          if (aid != null && aid.isNotEmpty && nativeSteer is bool) {
+          if (nativeSteer is bool) {
             _agentNativeSteer[aid] = nativeSteer;
           }
+          final envVar = (rawAgent['nativeAutoCompactEnvVar'] as String?)
+              ?.trim();
+          _agentNativeAutoCompactEnvVar[aid] =
+              (envVar != null && envVar.isNotEmpty) ? envVar : null;
         }
       }
     }

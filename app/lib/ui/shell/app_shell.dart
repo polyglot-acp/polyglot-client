@@ -2391,13 +2391,24 @@ final class _AppShellState extends State<AppShell> {
     widget.sessionManager.activeSession?.cancelTurn();
   }
 
-  Future<void> _pickWorkspaceFolder() async {
+  Future<void> _pickWorkspaceFolder({SessionController? targetSession}) async {
+    final initialDir =
+        (targetSession != null &&
+            targetSession.state.workspacePath.trim().isNotEmpty)
+        ? targetSession.state.workspacePath
+        : widget.workspaceService.activeWorkspacePath;
     final chosen = await getDirectoryPath(
-      initialDirectory: widget.workspaceService.activeWorkspacePath,
+      initialDirectory: initialDir,
       confirmButtonText: context.l10n.commonSelectWorkspace,
     );
     if (chosen != null && chosen.trim().isNotEmpty) {
       await _selectWorkspace(chosen);
+      if (targetSession != null && !targetSession.isRemoteMirror) {
+        widget.sessionManager.moveSessionToWorkspace(
+          targetSession.state.id,
+          chosen,
+        );
+      }
     }
   }
 
@@ -2769,6 +2780,12 @@ final class _AppShellState extends State<AppShell> {
               projectId: projectId,
               workspacePath: workspacePath,
             ),
+        nativeAutoCompactEnvVarFor: (agentId) => widget
+            .sessionManager
+            .acpdEngineBridge
+            ?.observedNativeAutoCompactEnvVarFor(agentId),
+        onCompactionPoliciesChanged: () =>
+            widget.sessionManager.syncCompactionPoliciesForAllSessions(),
         workingDirectory: widget.workspaceService.activeWorkspacePath,
         initialTab: initialTab,
       ),
@@ -3500,6 +3517,10 @@ final class _AppShellState extends State<AppShell> {
                           remoteNodeId: _remoteCoordinator.activeNodeId,
                           remoteNodeName: _remoteCoordinator.activeNodeName,
                           commandRegistry: widget.commandRegistry,
+                          nativeAutoCompactEnvVarFor: (agentId) => widget
+                              .sessionManager
+                              .acpdEngineBridge
+                              ?.observedNativeAutoCompactEnvVarFor(agentId),
                           onOpenAllUsage: () =>
                               _openSettings(initialTab: SettingsTab.usage),
                           onOpenBrowserSettings: () =>
@@ -3696,34 +3717,82 @@ final class _AppShellState extends State<AppShell> {
                                   ],
                                 ),
                               ),
-                              if (settings.showTelemetryStatusBar &&
-                                  effectiveSession != null)
+                              if (settings.showTelemetryStatusBar)
                                 RepaintBoundary(
-                                  child: ListenableBuilder(
-                                    listenable: effectiveSession,
-                                    builder: (context, _) {
-                                      final snap = effectiveSession.state;
-                                      return TelemetryStatusBar(
-                                        session: snap,
-                                        remoteNodeLabel:
-                                            effectiveSession.isRemoteMirror
-                                            ? _remoteCoordinator.activeNodeName
-                                            : null,
-                                        onOpenUsage: () => _openContextTab(
-                                          ContextPanelTab.usage,
+                                  child: effectiveSession != null
+                                      ? ListenableBuilder(
+                                          listenable: Listenable.merge([
+                                            effectiveSession,
+                                            widget.workspaceService,
+                                          ]),
+                                          builder: (context, _) {
+                                            final snap = effectiveSession.state;
+                                            final branch =
+                                                effectiveSession.isRemoteMirror
+                                                ? null
+                                                : widget.workspaceService
+                                                      .resolveWorkspaceInfo(
+                                                        snap.workspacePath,
+                                                      )
+                                                      ?.branch;
+                                            return TelemetryStatusBar(
+                                              session: snap,
+                                              gitBranch: branch,
+                                              remoteNodeLabel:
+                                                  effectiveSession
+                                                      .isRemoteMirror
+                                                  ? _remoteCoordinator
+                                                        .activeNodeName
+                                                  : null,
+                                              onOpenUsage: () =>
+                                                  _openContextTab(
+                                                    ContextPanelTab.usage,
+                                                  ),
+                                              onCompact: ({instructions}) =>
+                                                  unawaited(
+                                                    effectiveSession
+                                                        .compactSession(
+                                                          instructions:
+                                                              instructions,
+                                                        ),
+                                                  ),
+                                              onSelectWorkspace:
+                                                  effectiveSession
+                                                      .isRemoteMirror
+                                                  ? null
+                                                  : () => unawaited(
+                                                      _pickWorkspaceFolder(
+                                                        targetSession:
+                                                            effectiveSession,
+                                                      ),
+                                                    ),
+                                            );
+                                          },
+                                        )
+                                      : ListenableBuilder(
+                                          listenable: widget.workspaceService,
+                                          builder: (context, _) {
+                                            final wsPath = widget
+                                                .workspaceService
+                                                .activeWorkspacePath;
+                                            final branch = wsPath != null
+                                                ? widget.workspaceService
+                                                      .resolveWorkspaceInfo(
+                                                        wsPath,
+                                                      )
+                                                      ?.branch
+                                                : null;
+                                            return TelemetryStatusBar(
+                                              session: null,
+                                              fallbackWorkspacePath: wsPath,
+                                              gitBranch: branch,
+                                              onSelectWorkspace: () =>
+                                                  unawaited(
+                                                    _pickWorkspaceFolder(),
+                                                  ),
+                                            );
+                                          },
                                         ),
-                                        onCompact: () => unawaited(
-                                          effectiveSession.compactSession(),
-                                        ),
-                                        onSelectWorkspace:
-                                            effectiveSession.isRemoteMirror
-                                            ? null
-                                            : () => unawaited(
-                                                _pickWorkspaceFolder(),
-                                              ),
-                                      );
-                                    },
-                                  ),
                                 ),
                             ],
                           ),

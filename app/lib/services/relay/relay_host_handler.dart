@@ -512,10 +512,62 @@ final class RelayHostHandler {
     }
     try {
       await controller.ensureRustEngineHydrated();
+      _rustRelayedSessions.add(sessionId);
       _forwardRemoteToRust(env);
       sendNodeInventory();
     } catch (err) {
       _sendError(corr, 'config_update_failed', err.toString());
+    }
+  }
+
+  Future<void> handleSessionCompact(HubEnvelope env) async {
+    final corr = env.correlationId ?? env.id;
+    final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
+    final controller = getSessionManager().sessionById(sessionId);
+    if (controller == null) {
+      _sendError(corr, 'session_not_found', 'Session not found: $sessionId');
+      return;
+    }
+    if (!controller.isRustEngineBacked || !_hasEngine) {
+      _sendError(
+        corr,
+        'engine_unavailable',
+        'Embedded Rust ACP engine is unavailable on this host.',
+      );
+      return;
+    }
+    try {
+      await controller.ensureRustEngineHydrated();
+      _rustRelayedSessions.add(sessionId);
+      _forwardRemoteToRust(env);
+    } catch (err) {
+      _sendError(corr, 'compaction_failed', err.toString());
+    }
+  }
+
+  Future<void> handleSessionUpdate(HubEnvelope env) async {
+    final corr = env.correlationId ?? env.id;
+    final sessionId = (env.payload['sessionId'] as String?)?.trim() ?? '';
+    final controller = getSessionManager().sessionById(sessionId);
+    if (controller == null) {
+      _sendError(corr, 'session_not_found', 'Session not found: $sessionId');
+      return;
+    }
+    if (!controller.isRustEngineBacked || !_hasEngine) {
+      _sendError(
+        corr,
+        'engine_unavailable',
+        'Embedded Rust ACP engine is unavailable on this host.',
+      );
+      return;
+    }
+    try {
+      await controller.ensureRustEngineHydrated();
+      _rustRelayedSessions.add(sessionId);
+      _forwardRemoteToRust(env);
+      sendNodeInventory();
+    } catch (err) {
+      _sendError(corr, 'session_update_failed', err.toString());
     }
   }
 

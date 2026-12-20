@@ -725,6 +725,28 @@ final class ModelCompactionPolicy {
   bool get isNativeDefault =>
       !enabled && budgetTokens == null && budgetPercent == null;
 
+  bool get hasConfiguredBudget =>
+      (budgetTokens != null && budgetTokens! > 0) ||
+      (budgetPercent != null && budgetPercent! >= 1 && budgetPercent! <= 99);
+
+  ModelCompactionPolicy copyWith({
+    bool? enabled,
+    int? budgetTokens,
+    bool clearBudgetTokens = false,
+    int? budgetPercent,
+    bool clearBudgetPercent = false,
+    bool? forwardNativeEnv,
+  }) => ModelCompactionPolicy(
+    enabled: enabled ?? this.enabled,
+    budgetTokens: clearBudgetTokens
+        ? null
+        : (budgetTokens ?? this.budgetTokens),
+    budgetPercent: clearBudgetPercent
+        ? null
+        : (budgetPercent ?? this.budgetPercent),
+    forwardNativeEnv: forwardNativeEnv ?? this.forwardNativeEnv,
+  );
+
   /// Parses flexible custom user budget strings such as `"25%"`, `"180k"`,
   /// `"0.5m"`, `"256,000"`, or `"200000"`. Returns `null` when invalid.
   static ({int? tokens, int? percent})? parseCustomBudget(String raw) {
@@ -755,25 +777,6 @@ final class ModelCompactionPolicy {
     final tokens = (parsed * multiplier).round();
     if (tokens < 4000 || tokens > 10000000) return null;
     return (tokens: tokens, percent: null);
-  }
-
-  /// Resolves the concrete token ceiling against [contextSize], or `null` when
-  /// using provider native defaults.
-  int? resolveEffectiveLimit(int contextSize) {
-    if (!enabled) return null;
-    if (budgetTokens != null && budgetTokens! > 0) {
-      return contextSize > 0
-          ? (budgetTokens! < contextSize ? budgetTokens! : contextSize)
-          : budgetTokens!;
-    }
-    if (budgetPercent != null &&
-        budgetPercent! >= 1 &&
-        budgetPercent! <= 99 &&
-        contextSize > 0) {
-      final computed = (contextSize * budgetPercent! / 100).round();
-      return computed > 0 ? computed : null;
-    }
-    return null;
   }
 
   /// Wire payload consumed by Rust `acpd-core` (`ADR 0004`).
@@ -932,10 +935,6 @@ final class AppSettings {
     this.computerUseMcpEnabled = true,
     this.computerUseBlockedApps = defaultComputerUseBlockedApps,
     this.showTelemetryStatusBar = true,
-    this.autoCompactEnabled = false,
-    this.autoCompactBudgetTokens,
-    this.autoCompactBudgetPercent,
-    this.autoCompactForwardNativeEnv = true,
     this.modelCompactionPolicies = const <String, ModelCompactionPolicy>{},
   }) : proxyMode =
            proxyMode ??
@@ -1468,18 +1467,6 @@ final class AppSettings {
       showTelemetryStatusBar: json['showTelemetryStatusBar'] is bool
           ? json['showTelemetryStatusBar']! as bool
           : true,
-      autoCompactEnabled: json['autoCompactEnabled'] is bool
-          ? json['autoCompactEnabled']! as bool
-          : false,
-      autoCompactBudgetTokens: json['autoCompactBudgetTokens'] is num
-          ? (json['autoCompactBudgetTokens']! as num).round()
-          : null,
-      autoCompactBudgetPercent: json['autoCompactBudgetPercent'] is num
-          ? (json['autoCompactBudgetPercent']! as num).round().clamp(1, 99)
-          : null,
-      autoCompactForwardNativeEnv: json['autoCompactForwardNativeEnv'] is bool
-          ? json['autoCompactForwardNativeEnv']! as bool
-          : true,
       modelCompactionPolicies: _parseModelCompactionPolicies(
         json['modelCompactionPolicies'],
       ),
@@ -1931,19 +1918,7 @@ final class AppSettings {
   /// Whether the full-width bottom KDE-style telemetry status bar is visible (`ADR 0009`).
   final bool showTelemetryStatusBar;
 
-  /// Enables deterministic post-turn auto-compaction in `acpd-core` (`ADR 0004`).
-  final bool autoCompactEnabled;
-
-  /// Optional absolute auto-compaction token budget (e.g. `200000`).
-  final int? autoCompactBudgetTokens;
-
-  /// Optional percentage (`1..99`) auto-compaction budget when [autoCompactBudgetTokens] is null.
-  final int? autoCompactBudgetPercent;
-
-  /// Forwards configured budget to provider-native env vars (e.g. `AGY_CLI_AUTO_COMPACT_OVERRIDE`).
-  final bool autoCompactForwardNativeEnv;
-
-  /// Per-model auto-compaction policies keyed by `agentId::modelId` (or `agentId`).
+  /// Per-model auto-compaction policies keyed strictly by `agentId::modelId` (`ADR 0009 v2`).
   final Map<String, ModelCompactionPolicy> modelCompactionPolicies;
 
   /// Builds the canonical storage key for a provider/model compaction budget.
@@ -1953,43 +1928,67 @@ final class AppSettings {
     return normModel.isNotEmpty ? '$normAgent::$normModel' : normAgent;
   }
 
-  /// Resolves the effective compaction policy for `(agentId, modelId)`:
-  /// exact model override → provider fallback → legacy global settings.
+  /// Splits a canonical `agentId::modelId` compaction key into its parts.
+  static ({String agentId, String? modelId}) parseCompactionModelKey(
+    String key,
+  ) {
+    final idx = key.indexOf('::');
+    if (idx < 0) {
+      return (agentId: key.trim(), modelId: null);
+    }
+    final agentId = key.substring(0, idx).trim();
+    final modelId = key.substring(idx + 2).trim();
+    return (agentId: agentId, modelId: modelId.isEmpty ? null : modelId);
+  }
+
+  /// Resolves the exact per-model compaction policy for `(agentId, modelId)`.
+  ///
+  /// Never falls back from a specific `agentId::modelId` to a bare `agentId`
+  /// entry so policies saved for one model never leak across sibling models.
   ModelCompactionPolicy compactionPolicyFor({
     required String agentId,
     String? modelId,
   }) {
-    final exactKey = compactionModelKey(agentId, modelId);
-    final exact = modelCompactionPolicies[exactKey];
-    if (exact != null) return exact;
-    final providerKey = compactionModelKey(agentId);
-    if (providerKey != exactKey) {
-      final providerLevel = modelCompactionPolicies[providerKey];
-      if (providerLevel != null) return providerLevel;
+    final normModel = modelId?.trim() ?? '';
+    if (normModel.isEmpty) {
+      return ModelCompactionPolicy.nativeDefault;
     }
-    return ModelCompactionPolicy(
-      enabled: autoCompactEnabled,
-      budgetTokens: autoCompactBudgetTokens,
-      budgetPercent: autoCompactBudgetPercent,
-      forwardNativeEnv: autoCompactForwardNativeEnv,
-    );
+    final exactKey = compactionModelKey(agentId, normModel);
+    return modelCompactionPolicies[exactKey] ??
+        ModelCompactionPolicy.nativeDefault;
   }
 
-  /// Returns a copy with [policy] saved for `(agentId, modelId)`.
+  /// Returns a copy with [policy] saved under `agentId::modelId` (preserving
+  /// disabled entries that remember a custom threshold so re-enabling restores it).
   AppSettings withModelCompactionPolicy({
     required String agentId,
     String? modelId,
     required ModelCompactionPolicy policy,
   }) {
-    final key = compactionModelKey(agentId, modelId);
+    final normModel = modelId?.trim() ?? '';
+    if (normModel.isEmpty) return this;
+    final key = compactionModelKey(agentId, normModel);
     final next = Map<String, ModelCompactionPolicy>.from(
       modelCompactionPolicies,
     );
-    if (policy.isNativeDefault && !autoCompactEnabled) {
+    if (policy.isNativeDefault) {
       next.remove(key);
     } else {
       next[key] = policy;
     }
+    return copyWith(
+      modelCompactionPolicies: Map<String, ModelCompactionPolicy>.unmodifiable(
+        next,
+      ),
+    );
+  }
+
+  /// Returns a copy with the saved model policy at [key] removed.
+  AppSettings withoutModelCompactionPolicy(String key) {
+    if (!modelCompactionPolicies.containsKey(key)) return this;
+    final next = Map<String, ModelCompactionPolicy>.from(
+      modelCompactionPolicies,
+    )..remove(key);
     return copyWith(
       modelCompactionPolicies: Map<String, ModelCompactionPolicy>.unmodifiable(
         next,
@@ -2008,12 +2007,7 @@ final class AppSettings {
         modelId: modelId,
       ).toCompactionPolicyJson();
     }
-    return ModelCompactionPolicy(
-      enabled: autoCompactEnabled,
-      budgetTokens: autoCompactBudgetTokens,
-      budgetPercent: autoCompactBudgetPercent,
-      forwardNativeEnv: autoCompactForwardNativeEnv,
-    ).toCompactionPolicyJson();
+    return ModelCompactionPolicy.nativeDefault.toCompactionPolicyJson();
   }
 
   /// Active command template resolved from [externalEditorPreset] and custom override.
@@ -2177,12 +2171,6 @@ final class AppSettings {
     bool? computerUseMcpEnabled,
     List<String>? computerUseBlockedApps,
     bool? showTelemetryStatusBar,
-    bool? autoCompactEnabled,
-    int? autoCompactBudgetTokens,
-    bool clearAutoCompactBudgetTokens = false,
-    int? autoCompactBudgetPercent,
-    bool clearAutoCompactBudgetPercent = false,
-    bool? autoCompactForwardNativeEnv,
     Map<String, ModelCompactionPolicy>? modelCompactionPolicies,
   }) => AppSettings(
     agentExecutablePaths: agentExecutablePaths ?? this.agentExecutablePaths,
@@ -2359,15 +2347,6 @@ final class AppSettings {
         computerUseBlockedApps ?? this.computerUseBlockedApps,
     showTelemetryStatusBar:
         showTelemetryStatusBar ?? this.showTelemetryStatusBar,
-    autoCompactEnabled: autoCompactEnabled ?? this.autoCompactEnabled,
-    autoCompactBudgetTokens: clearAutoCompactBudgetTokens
-        ? null
-        : (autoCompactBudgetTokens ?? this.autoCompactBudgetTokens),
-    autoCompactBudgetPercent: clearAutoCompactBudgetPercent
-        ? null
-        : (autoCompactBudgetPercent ?? this.autoCompactBudgetPercent),
-    autoCompactForwardNativeEnv:
-        autoCompactForwardNativeEnv ?? this.autoCompactForwardNativeEnv,
     modelCompactionPolicies:
         modelCompactionPolicies ?? this.modelCompactionPolicies,
   );
@@ -2506,12 +2485,6 @@ final class AppSettings {
     'computerUseMcpEnabled': computerUseMcpEnabled,
     'computerUseBlockedApps': computerUseBlockedApps,
     'showTelemetryStatusBar': showTelemetryStatusBar,
-    'autoCompactEnabled': autoCompactEnabled,
-    if (autoCompactBudgetTokens != null)
-      'autoCompactBudgetTokens': autoCompactBudgetTokens,
-    if (autoCompactBudgetPercent != null)
-      'autoCompactBudgetPercent': autoCompactBudgetPercent,
-    'autoCompactForwardNativeEnv': autoCompactForwardNativeEnv,
     if (modelCompactionPolicies.isNotEmpty)
       'modelCompactionPolicies': <String, Object?>{
         for (final MapEntry(:key, :value) in modelCompactionPolicies.entries)

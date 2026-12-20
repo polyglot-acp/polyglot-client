@@ -1030,6 +1030,7 @@ abstract final class HubSessionMapper {
             state = state.copyWith(
               usage: _parseUsage(_toStringMap(op['usage']! as Map)),
             );
+            schedulePersist = true;
           }
         case 'config_options_replace':
           if (op['configOptions'] is List) {
@@ -1060,9 +1061,7 @@ abstract final class HubSessionMapper {
           }
         case 'title_update':
           final nextTitle = (op['title'] as String?)?.trim();
-          if (nextTitle != null &&
-              nextTitle.isNotEmpty &&
-              !_isReferencedSessionTitleCollision(state, nextTitle)) {
+          if (nextTitle != null && nextTitle.isNotEmpty) {
             state = state.copyWith(title: nextTitle);
             schedulePersist = true;
           }
@@ -1770,25 +1769,6 @@ abstract final class HubSessionMapper {
       ),
     );
     return copy;
-  }
-
-  static bool _isReferencedSessionTitleCollision(
-    SessionSnapshot state,
-    String candidate,
-  ) {
-    final norm = candidate.trim().toLowerCase();
-    if (norm.isEmpty) return false;
-    for (final entry in state.entries) {
-      if (entry is! UserPromptEntry) continue;
-      if (entry.text.trim().toLowerCase() == norm) continue;
-      for (final att in entry.attachments) {
-        if (att.kind == ComposerAttachmentKind.session &&
-            att.displayName.trim().toLowerCase() == norm) {
-          return true;
-        }
-      }
-    }
-    return false;
   }
 
   static SessionUsage _parseUsage(Map<String, Object?> json) =>

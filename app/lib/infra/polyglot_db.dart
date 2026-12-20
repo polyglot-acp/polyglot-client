@@ -349,7 +349,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search_fts USING fts5(
         }
         final entryRows = _db.select(
           'SELECT id, session_id, kind, payload_json FROM transcript_entries '
-          "WHERE kind IN ('user', 'assistant') AND detached = 0 AND branch_id IS NULL;",
+          "WHERE kind IN ('user', 'assistant', 'compaction') AND detached = 0 AND branch_id IS NULL;",
         );
         for (final row in entryRows) {
           final text = _extractSearchableText(
@@ -375,10 +375,18 @@ CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search_fts USING fts5(
   }
 
   static String? _extractSearchableText(String kind, String payloadJson) {
-    if (kind != 'user' && kind != 'assistant') return null;
+    if (kind != 'user' && kind != 'assistant' && kind != 'compaction') {
+      return null;
+    }
     try {
       final decoded = jsonDecode(payloadJson);
       if (decoded is Map<Object?, Object?>) {
+        if (kind == 'compaction') {
+          final summary = (decoded['summary'] as String?)?.trim() ?? '';
+          final error = (decoded['error'] as String?)?.trim() ?? '';
+          final combined = '$summary $error'.trim();
+          return combined.isNotEmpty ? combined : null;
+        }
         final text = decoded['text'];
         if (text is String) {
           final trimmed = text.trim();
@@ -873,6 +881,12 @@ INSERT INTO session_provider_sessions (
       final t = entry.text.trim();
       return t.isNotEmpty ? (kind: 'assistant', text: t) : null;
     }
+    if (entry is CompactionEntry) {
+      final summary = entry.summary?.trim() ?? '';
+      final error = entry.error?.trim() ?? '';
+      final combined = '$summary $error'.trim();
+      return combined.isNotEmpty ? (kind: 'compaction', text: combined) : null;
+    }
     return null;
   }
 
@@ -1364,7 +1378,7 @@ INNER JOIN (
       final likePattern =
           '%${trimmed.replaceAll('%', r'\%').replaceAll('_', r'\_')}%';
       final whereParts = <String>[
-        "e.kind IN ('user', 'assistant')",
+        "e.kind IN ('user', 'assistant', 'compaction')",
         if (!includeDetached) 'e.detached = 0',
         if (normalizedScope == 'branch' &&
             cleanBranchId != null &&
@@ -1474,7 +1488,7 @@ SELECT
   s.updated_at_ms
 FROM transcript_entries e
 JOIN sessions s ON s.id = e.session_id
-WHERE e.detached = 1 AND e.kind IN ('user', 'assistant')
+WHERE e.detached = 1 AND e.kind IN ('user', 'assistant', 'compaction')
   AND e.payload_json LIKE ? ESCAPE '\\'
 ORDER BY s.updated_at_ms DESC
 LIMIT ?;
@@ -1488,13 +1502,12 @@ LIMIT ?;
       for (final row in detachedRows) {
         final sid = row['session_id'] as String;
         if (merged.containsKey(sid)) continue;
-        String text = '';
-        try {
-          final decoded = jsonDecode((row['payload_json'] as String?) ?? '{}');
-          if (decoded is Map<Object?, Object?>) {
-            text = (decoded['text'] as String?) ?? '';
-          }
-        } catch (_) {}
+        final text =
+            _extractSearchableText(
+              (row['entry_kind'] as String?) ?? 'assistant',
+              (row['payload_json'] as String?) ?? '{}',
+            ) ??
+            '';
         if (!text.toLowerCase().contains(trimmed.toLowerCase())) continue;
         final rawTitle = (row['title'] as String?)?.trim();
         merged[sid] = TranscriptSearchHit(
@@ -2348,8 +2361,13 @@ ON CONFLICT(agent_id) DO UPDATE SET
       final decoded = jsonDecode(raw);
       if (decoded is Map<Object?, Object?>) {
         final usage = SessionUsage.fromJson(decoded.cast<String, Object?>());
-        // Cold-restored sessions are never mid-compaction or mid-stream.
-        return usage.copyWith(compactionInProgress: false, clearLiveTps: true);
+        // Cold-restored sessions are never mid-compaction, mid-stream, or pending
+        // a transient post-compaction refresh from a prior process lifecycle.
+        return usage.copyWith(
+          compactionInProgress: false,
+          contextUsagePendingRefresh: false,
+          clearLiveTps: true,
+        );
       }
     } catch (_) {}
     return const SessionUsage();

@@ -58,7 +58,7 @@ dependencies:
   webview_cef:
     git:
       url: https://github.com/polyglot-acp/polyglot-webview-cef.git
-      ref: v0.6.2-polyglot.10
+      ref: v0.6.2-polyglot.11
   yaml: ^3.1.2
 dev_dependencies:
   flutter_test:

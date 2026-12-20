@@ -31,6 +31,7 @@ final class RelayMirrorStore {
     required this.onDecideApproval,
     required this.onSetSessionConfig,
     this.onSwitchProvider,
+    this.onCompactSession,
     this.onControlQueue,
     required this.onRunShellCommand,
     this.onFetchEntriesPage,
@@ -97,6 +98,12 @@ final class RelayMirrorStore {
     String? summaryNote,
   })?
   onSwitchProvider;
+  final Future<void> Function({
+    required String nodeId,
+    required String sessionId,
+    String? instructions,
+  })?
+  onCompactSession;
   final Future<void> Function({
     required String nodeId,
     required String sessionId,
@@ -431,6 +438,13 @@ final class RelayMirrorStore {
                   onChanged();
                 }
               },
+        onCompactSession: onCompactSession == null
+            ? null
+            : ({instructions}) => onCompactSession!(
+                nodeId: nodeId,
+                sessionId: sessionId,
+                instructions: instructions,
+              ),
         onControlQueue: onControlQueue == null
             ? null
             : ({
