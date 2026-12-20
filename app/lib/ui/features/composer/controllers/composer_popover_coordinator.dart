@@ -83,7 +83,13 @@ final class ComposerPopoverCoordinator extends ChangeNotifier {
   int _shellCompletionEpoch = 0;
   int _shellHighlightEpoch = 0;
   bool _shellHighlightInFlight = false;
-  ({String text, String? cwd})? _pendingShellHighlight;
+  ({
+    TextEditingController controller,
+    ShellAssistantProvider shellAssistant,
+    String text,
+    String? cwd,
+  })?
+  _pendingShellHighlight;
   String? _lastShellHighlightQueryText;
   String? _lastShellHighlightQueryCwd;
   String _lastObservedShellText = '';
@@ -302,7 +308,12 @@ final class ComposerPopoverCoordinator extends ChangeNotifier {
     // local IPC), or coalesce bursts into a single latest-wins follow-up
     // without artificial debounce frames.
     if (_shellHighlightInFlight && !force) {
-      _pendingShellHighlight = (text: text, cwd: workspacePath);
+      _pendingShellHighlight = (
+        controller: controller,
+        shellAssistant: shellAssistant,
+        text: text,
+        cwd: workspacePath,
+      );
       return;
     }
 
@@ -347,8 +358,8 @@ final class ComposerPopoverCoordinator extends ChangeNotifier {
         if (next != null && !_disposed && _shellMode != null) {
           unawaited(
             _dispatchShellHighlight(
-              controller: controller,
-              shellAssistant: shellAssistant,
+              controller: next.controller,
+              shellAssistant: next.shellAssistant,
               text: next.text,
               cwd: next.cwd,
             ),
@@ -356,6 +367,20 @@ final class ComposerPopoverCoordinator extends ChangeNotifier {
         }
       }
     }
+  }
+
+  /// Invalidates any in-flight shell syntax highlight or Tab completion
+  /// requests (e.g. when `controller` or `shellAssistant` swaps across a
+  /// local <-> remote target switch in `didUpdateWidget`).
+  void invalidateShellRequests() {
+    _shellHighlightEpoch++;
+    _shellCompletionEpoch++;
+    _shellHighlightInFlight = false;
+    _pendingShellHighlight = null;
+    _lastShellHighlightQueryText = null;
+    _lastShellHighlightQueryCwd = null;
+    _shellCompletion = null;
+    _shellCompletionSelectedIndex = 0;
   }
 
   /// Requests shell `Tab` completion for the active `!`/`!!` command line.

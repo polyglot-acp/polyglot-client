@@ -1,6 +1,6 @@
 # Composer Feature (`ui/features/composer/`)
 
-Prompt authoring, inline slash/mention/shell completion, attachment staging, and multi-agent broadcast/fork dispatch for Hero and Docked layouts ([ADR 0010](../../../../docs/adr/0010-dart-client-governance-and-ui-decomposition.md)).
+Prompt authoring, inline slash/mention/shell completion, attachment staging, and multi-agent broadcast/fork dispatch for Hero and Docked layouts ([ADR 0010](../../../../../docs/adr/0010-dart-client-governance-and-ui-decomposition.md)).
 
 ## File Index
 

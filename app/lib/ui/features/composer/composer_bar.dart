@@ -428,7 +428,8 @@ final class _ComposerBarState extends State<ComposerBar> {
       oldWidget.focusNode.removeListener(_onFocusChange);
       widget.focusNode.addListener(_onFocusChange);
     }
-    if (oldWidget.controller != widget.controller) {
+    final controllerChanged = oldWidget.controller != widget.controller;
+    if (controllerChanged) {
       oldWidget.controller.removeListener(_onTextChange);
       widget.controller.addListener(_onTextChange);
     }
@@ -440,11 +441,16 @@ final class _ComposerBarState extends State<ComposerBar> {
       widget.attachmentInbox?.addListener(_drainAttachmentInbox);
       _drainAttachmentInbox(focusComposer: false);
     }
-    if (oldWidget.shellAssistant != widget.shellAssistant) {
+    final shellAssistantChanged =
+        oldWidget.shellAssistant != widget.shellAssistant;
+    if (shellAssistantChanged) {
       oldWidget.shellAssistant?.removeListener(_onShellAssistantChanged);
       widget.shellAssistant?.addListener(_onShellAssistantChanged);
+    }
+    if (controllerChanged || shellAssistantChanged) {
+      _popovers.invalidateShellRequests();
       if (_popovers.shellMode != null) {
-        _syncShellHighlight(immediate: true);
+        _syncShellHighlight(immediate: true, force: true);
       }
     }
     if (oldWidget.isBusy != widget.isBusy) {
