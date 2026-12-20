@@ -31,6 +31,8 @@ final class SessionRustRuntimeBridge {
   List<String> _hookSystemPromptBlocks = const <String>[];
   Map<String, String> _hookEnvOverrides = const <String, String>{};
   String? _pendingFirstPromptHookPrefix;
+  final Set<String> _observedTerminalToolCallIds = <String>{};
+  bool _hookSubscriptionsDirty = false;
 
   /// Consumes any one-shot first-prompt fallback prefix produced by
   /// `SessionStart` / `SessionHydrate` hooks when the active provider does not
@@ -245,6 +247,10 @@ final class SessionRustRuntimeBridge {
       }
       _rustSessionRegistered = true;
       if (!completer.isCompleted) completer.complete();
+      if (_hookSubscriptionsDirty && !_host.isDisposed) {
+        _hookSubscriptionsDirty = false;
+        unawaited(syncHookSubscriptions());
+      }
       if (!shouldHydrate && !_host.isDisposed) {
         await _host.applyPreferredDefaults();
       }
@@ -413,7 +419,7 @@ final class SessionRustRuntimeBridge {
           payload,
           profile: _host.profile,
         );
-        applyRustApplyResult(res);
+        applyRustApplyResult(res, isSnapshot: true);
       case 'session.delta':
         if (seqRaw is num) {
           final ingest = _rustSyncTracker.ingestDelta(seqRaw.toInt());
@@ -591,7 +597,10 @@ final class SessionRustRuntimeBridge {
   /// Applies a reduced [HubSessionApplyResult] onto session state, triggering
   /// compaction policy sync, activity events, live capability callbacks,
   /// persistence, and touched-file probes.
-  void applyRustApplyResult(HubSessionApplyResult res) {
+  void applyRustApplyResult(
+    HubSessionApplyResult res, {
+    bool isSnapshot = false,
+  }) {
     if (_host.isDisposed) return;
     final prevState = _host.state;
     final prevAgentId = prevState.agentProfileId;
@@ -641,6 +650,104 @@ final class SessionRustRuntimeBridge {
     }
     if (res.touchedFilesMayHaveChanged) {
       unawaited(_host.refreshTouchedFileStatuses());
+    }
+    _dispatchObservedTerminalToolCalls(
+      prevState,
+      nextState,
+      isSnapshot: isSnapshot,
+    );
+  }
+
+  /// Pushes updated opt-in protocol `hookSubscriptions` to an already-registered
+  /// Rust `acpd-core` session so live Settings/hooks.json changes take effect
+  /// immediately without restarting sessions (`ADR 0008 M3`).
+  Future<void> syncHookSubscriptions() async {
+    final engine = _host.acpdEngine;
+    final pipeline = _host.hookPipeline;
+    if (_host.isDisposed || engine == null || pipeline == null) {
+      return;
+    }
+    if (!_rustSessionRegistered) {
+      _hookSubscriptionsDirty = true;
+      return;
+    }
+    _hookSubscriptionsDirty = false;
+    final subs = pipeline
+        .collectProtocolSubscriptions()
+        .map((s) => s.toJson())
+        .toList(growable: false);
+    try {
+      await engine.updateSession(
+        sessionId: _host.state.id,
+        hookSubscriptions: subs,
+      );
+    } catch (error) {
+      debugPrint(
+        'SessionRustRuntimeBridge.syncHookSubscriptions failed: $error',
+      );
+    }
+  }
+
+  void _dispatchObservedTerminalToolCalls(
+    SessionSnapshot prevState,
+    SessionSnapshot nextState, {
+    required bool isSnapshot,
+  }) {
+    final pipeline = _host.hookPipeline;
+    if (pipeline == null) return;
+    if (identical(prevState.entries, nextState.entries) && !isSnapshot) return;
+
+    // On full `session.snapshot` (initial load, reconnect, or eviction resync),
+    // seed all terminal tool call IDs without replaying historical observers.
+    if (isSnapshot) {
+      for (final entry in nextState.entries) {
+        if (entry is ToolCallEntry &&
+            (entry.status == ToolCallStatus.completed ||
+                entry.status == ToolCallStatus.failed)) {
+          _observedTerminalToolCallIds.add(entry.toolCallId);
+        }
+      }
+      return;
+    }
+
+    if (pipeline.runners.isEmpty) return;
+
+    // Seed already-terminal entries from prevState if not seen yet.
+    if (_observedTerminalToolCallIds.isEmpty && prevState.entries.isNotEmpty) {
+      for (final entry in prevState.entries) {
+        if (entry is ToolCallEntry &&
+            (entry.status == ToolCallStatus.completed ||
+                entry.status == ToolCallStatus.failed)) {
+          _observedTerminalToolCallIds.add(entry.toolCallId);
+        }
+      }
+    }
+
+    for (final entry in nextState.entries) {
+      if (entry is! ToolCallEntry) continue;
+      if (entry.status != ToolCallStatus.completed &&
+          entry.status != ToolCallStatus.failed) {
+        continue;
+      }
+      if (!_observedTerminalToolCallIds.add(entry.toolCallId)) continue;
+      final branchScope =
+          (entry.branchId != null && entry.branchId!.isNotEmpty)
+          ? HookBranchScope.sideBranch
+          : HookBranchScope.mainline;
+      unawaited(
+        pipeline.runToolCallObserved(
+          ToolCallObservedHookContext(
+            sessionId: nextState.id,
+            agentId: entry.agentId ?? _host.profile.id,
+            workspacePath: nextState.workspacePath,
+            toolCallId: entry.toolCallId,
+            title: entry.title,
+            status: entry.status.wireValue,
+            kind: entry.kind,
+            branchScope: branchScope,
+          ),
+        ),
+      );
     }
   }
 

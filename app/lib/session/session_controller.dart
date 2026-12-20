@@ -1075,6 +1075,10 @@ final class SessionController extends ChangeNotifier {
   Future<void> syncCompactionPolicy(Map<String, Object?> policyJson) =>
       _configCoordinator.syncCompactionPolicy(policyJson);
 
+  /// Pushes updated opt-in protocol `hookSubscriptions` into live Rust
+  /// `acpd-core` when user/workspace `hooks.json` changes (`ADR 0008 M3`).
+  Future<void> syncHookSubscriptions() => _rustBridge.syncHookSubscriptions();
+
   /// Updates an ACP session configuration option (`model`, `thought_level`,
   /// `speed`, `mode`, `collaboration_mode`).
   Future<bool> setConfigOption(

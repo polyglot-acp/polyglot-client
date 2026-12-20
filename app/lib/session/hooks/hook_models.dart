@@ -10,6 +10,13 @@ const int minHookTimeoutMs = 50;
 /// Maximum permitted wall-clock timeout for a protocol hook invocation (ms).
 const int maxHookTimeoutMs = 30000;
 
+/// Clamps [timeoutMs] into the ADR 0008 valid range `[50, 30000]`.
+int clampHookTimeoutMs(int timeoutMs) {
+  if (timeoutMs < minHookTimeoutMs) return minHookTimeoutMs;
+  if (timeoutMs > maxHookTimeoutMs) return maxHookTimeoutMs;
+  return timeoutMs;
+}
+
 /// Default wall-clock timeout for `before_prompt` protocol hooks (ms).
 const int defaultBeforePromptHookTimeoutMs = 2000;
 
@@ -78,12 +85,15 @@ enum HookAction {
 
   final String wireValue;
 
-  static HookAction fromWire(String? raw) {
+  static HookAction? tryFromWire(String? raw) {
     for (final value in values) {
       if (value.wireValue == raw) return value;
     }
-    return continueAction;
+    return null;
   }
+
+  static HookAction fromWire(String? raw) =>
+      tryFromWire(raw) ?? continueAction;
 }
 
 /// Opt-in subscription manifest advertised on `session.create` / `session.hydrate`
@@ -148,7 +158,11 @@ final class HostHookInvokePayload {
   final List<ContentBlock> blocks;
   final Map<String, Object?>? permission;
 
-  HostHookInvokePayload copyWith({String? prompt, List<ContentBlock>? blocks}) {
+  HostHookInvokePayload copyWith({
+    String? prompt,
+    List<ContentBlock>? blocks,
+    int? timeoutMs,
+  }) {
     return HostHookInvokePayload(
       invocationId: invocationId,
       event: event,
@@ -159,7 +173,7 @@ final class HostHookInvokePayload {
       branchId: branchId,
       branchScope: branchScope,
       mainlineEpoch: mainlineEpoch,
-      timeoutMs: timeoutMs,
+      timeoutMs: timeoutMs ?? this.timeoutMs,
       failurePolicy: failurePolicy,
       prompt: prompt ?? this.prompt,
       blocks: blocks ?? this.blocks,
@@ -308,6 +322,32 @@ final class AfterTurnHookContext {
   final HookBranchScope branchScope;
 }
 
+/// Host-direct async observer context fired when an observed tool call
+/// reaches a terminal state (`completed` / `failed` / `cancelled`) (`ADR 0008`).
+final class ToolCallObservedHookContext {
+  const ToolCallObservedHookContext({
+    required this.sessionId,
+    required this.agentId,
+    required this.workspacePath,
+    required this.toolCallId,
+    required this.title,
+    required this.status,
+    this.kind,
+    this.projectId,
+    this.branchScope = HookBranchScope.mainline,
+  });
+
+  final String sessionId;
+  final String agentId;
+  final String workspacePath;
+  final String toolCallId;
+  final String title;
+  final String status;
+  final String? kind;
+  final String? projectId;
+  final HookBranchScope branchScope;
+}
+
 /// Host-direct async observer context fired when a session ends or is deleted (`ADR 0008`).
 final class SessionEndHookContext {
   const SessionEndHookContext({
@@ -325,14 +365,18 @@ final class SessionEndHookContext {
   final HookBranchScope branchScope;
 }
 
-/// Uniform interface for built-in in-process plugins (M1/M2) and future
-/// declarative command/HTTP runners (M3) (`ADR 0008 §4`).
+/// Uniform interface for built-in in-process plugins (M1/M2) and declarative
+/// command/HTTP runners (M3) (`ADR 0008 §4`).
 abstract interface class LifecycleHookRunner {
   /// Stable runner identifier for diagnostics and settings toggles.
   String get id;
 
   /// Whether this runner is currently active.
   bool get enabled;
+
+  /// Whether this runner emits its own structured [HookExecutionRecord] events
+  /// so [SessionHookPipeline] does not duplicate diagnostic entries.
+  bool get emitsOwnDiagnostics;
 
   /// Opt-in `acpd-core` protocol hook subscriptions declared by this runner.
   List<HookSubscription> get protocolSubscriptions;
@@ -347,6 +391,8 @@ abstract interface class LifecycleHookRunner {
 
   Future<HostHookResultPayload?> onProtocolHook(HostHookInvokePayload invoke);
 
+  Future<void> onToolCallObserved(ToolCallObservedHookContext context);
+
   Future<void> onAfterTurn(AfterTurnHookContext context);
 
   Future<void> onSessionEnd(SessionEndHookContext context);
@@ -356,6 +402,9 @@ abstract interface class LifecycleHookRunner {
 abstract base class BaseLifecycleHookRunner implements LifecycleHookRunner {
   @override
   bool get enabled => true;
+
+  @override
+  bool get emitsOwnDiagnostics => false;
 
   @override
   List<HookSubscription> get protocolSubscriptions => const <HookSubscription>[];
@@ -374,6 +423,9 @@ abstract base class BaseLifecycleHookRunner implements LifecycleHookRunner {
   Future<HostHookResultPayload?> onProtocolHook(
     HostHookInvokePayload invoke,
   ) async => null;
+
+  @override
+  Future<void> onToolCallObserved(ToolCallObservedHookContext context) async {}
 
   @override
   Future<void> onAfterTurn(AfterTurnHookContext context) async {}

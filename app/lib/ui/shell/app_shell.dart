@@ -18,6 +18,7 @@ import '../../services/built_in_browser_service.dart';
 import '../../services/command_registry.dart';
 import '../../services/composer_history_service.dart';
 import '../../services/computer_use_service.dart';
+import '../../services/hooks_config_service.dart';
 import '../../services/hub_relay_service.dart';
 import '../../services/local_api_service.dart';
 import '../../services/pet_runtime_service.dart';
@@ -68,6 +69,7 @@ final class AppShell extends StatefulWidget {
     required this.agentRegistry,
     required this.logBuffer,
     this.skillsRegistry,
+    this.hooksConfigService,
     this.shellAssistant,
     this.inputHistory,
     this.browserService,
@@ -88,6 +90,7 @@ final class AppShell extends StatefulWidget {
   final AgentRegistry agentRegistry;
   final LogBuffer logBuffer;
   final SkillsRegistry? skillsRegistry;
+  final HooksConfigService? hooksConfigService;
   final ShellAssistantService? shellAssistant;
   final ComposerHistoryService? inputHistory;
   final BuiltInBrowserService? browserService;
@@ -1095,6 +1098,7 @@ final class _AppShellState extends State<AppShell> {
         settingsService: widget.settingsService,
         agentRegistry: widget.agentRegistry,
         skillsRegistry: _skillsRegistry,
+        hooksConfigService: widget.hooksConfigService,
         commandRegistry: widget.commandRegistry,
         sessionManager: widget.sessionManager,
         workspaceService: widget.workspaceService,

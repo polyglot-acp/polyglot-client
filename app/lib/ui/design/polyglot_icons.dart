@@ -41,6 +41,8 @@ abstract final class PolyglotIcons {
   static const IconData compact = Icons.compress_rounded;
   static const IconData speed = Icons.speed_rounded;
   static const IconData remoteNode = Icons.satellite_alt_rounded;
+  static const IconData delete = Icons.delete_outline_rounded;
+  static const IconData webhook = Icons.webhook_rounded;
 }
 
 /// Signature Aerospace Supernova-Compass emblem (vector CustomPainter, sharp at any DPI).

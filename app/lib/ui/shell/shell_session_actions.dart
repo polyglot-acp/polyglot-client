@@ -22,6 +22,7 @@ import '../../services/app_settings.dart';
 import '../../services/built_in_browser_service.dart';
 import '../../services/command_registry.dart';
 import '../../services/computer_use_service.dart';
+import '../../services/hooks_config_service.dart';
 import '../../services/hub_relay_service.dart';
 import '../../services/pet_runtime_service.dart';
 import '../../services/skills_registry.dart';
@@ -1008,6 +1009,7 @@ Future<void> openShellSettingsDialog({
   required SettingsService settingsService,
   required AgentRegistry agentRegistry,
   required SkillsRegistry skillsRegistry,
+  HooksConfigService? hooksConfigService,
   required CommandRegistry commandRegistry,
   required SessionManager sessionManager,
   required WorkspaceService workspaceService,
@@ -1036,6 +1038,7 @@ Future<void> openShellSettingsDialog({
   settingsService: settingsService,
   agentRegistry: agentRegistry,
   skillsRegistry: skillsRegistry,
+  hooksConfigService: hooksConfigService,
   commandRegistry: commandRegistry,
   browserService: browserService,
   computerUseService: computerUseService,
@@ -1056,6 +1059,8 @@ Future<void> openShellSettingsDialog({
       ?.observedNativeAutoCompactEnvVarFor(agentId),
   onCompactionPoliciesChanged: () =>
       sessionManager.syncCompactionPoliciesForAllSessions(),
+  onHooksChanged: () => sessionManager.syncHookSubscriptionsForAllSessions(),
+  onOpenHookFilePath: (path) => onOpenFileLink(FileLinkTarget(path: path)),
   workingDirectory: workspaceService.activeWorkspacePath,
   initialTab: initialTab,
 );

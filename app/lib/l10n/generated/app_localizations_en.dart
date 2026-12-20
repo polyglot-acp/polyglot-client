@@ -5271,4 +5271,166 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get usageAutoCompactSettingsRemove => 'Remove';
+
+  @override
+  String get settingsTabHooks => 'Hooks';
+
+  @override
+  String get settingsSubtitleHooks =>
+      'Built-in and custom lifecycle hooks, workspace trust, and redacted execution diagnostics.';
+
+  @override
+  String get hooksSectionBuiltinEyebrow => 'BUILT-IN PLUGINS';
+
+  @override
+  String get hooksSectionBuiltinTitle => 'Host-native lifecycle plugins';
+
+  @override
+  String get hooksSectionBuiltinDescription =>
+      'In-process plugins with direct read access to local session history and zero subprocess overhead.';
+
+  @override
+  String get hooksBuiltinDigestTitle => 'Recent session digest';
+
+  @override
+  String get hooksBuiltinDigestSubtitle =>
+      'Inject a bounded (8 KB) mainline summary from recent same-workspace sessions on SessionStart.';
+
+  @override
+  String get hooksSectionCustomEyebrow => 'DECLARATIVE CONFIG';
+
+  @override
+  String get hooksSectionCustomTitle => 'User hooks (hooks.json)';
+
+  @override
+  String get hooksSectionCustomDescription =>
+      'Run local commands or signed HTTP webhooks at session, prompt, permission, and tool boundaries.';
+
+  @override
+  String get hooksEmptyUserRules =>
+      'No custom hooks configured yet. Click Add Hook or open hooks.json to create one.';
+
+  @override
+  String get hooksActionAdd => 'Add hook';
+
+  @override
+  String get hooksActionReload => 'Reload';
+
+  @override
+  String get hooksActionOpenFile => 'Open hooks.json';
+
+  @override
+  String get hooksActionTest => 'Test';
+
+  @override
+  String get hooksActionEdit => 'Edit hook';
+
+  @override
+  String get hooksActionDelete => 'Delete hook';
+
+  @override
+  String get hooksActionClearLogs => 'Clear';
+
+  @override
+  String get hooksWorkspaceEyebrow => 'WORKSPACE HOOKS';
+
+  @override
+  String get hooksWorkspaceTrustedTitle =>
+      'Workspace .polyglot/hooks.json (Trusted)';
+
+  @override
+  String get hooksWorkspaceUntrustedTitle =>
+      'Workspace .polyglot/hooks.json (Approval Required)';
+
+  @override
+  String get hooksWorkspaceUntrustedWarning =>
+      'All repository hooks (local commands and HTTP webhooks) in this workspace are blocked until you review and trust this exact hooks.json revision.';
+
+  @override
+  String get hooksWorkspaceTrustAction => 'Trust workspace hooks';
+
+  @override
+  String get hooksWorkspaceRevokeAction => 'Revoke trust';
+
+  @override
+  String get hooksBadgeUntrusted => 'untrusted';
+
+  @override
+  String get hooksSectionDiagnosticsEyebrow => 'DIAGNOSTICS';
+
+  @override
+  String get hooksSectionDiagnosticsTitle => 'Recent hook executions';
+
+  @override
+  String get hooksSectionDiagnosticsDescription =>
+      'Redacted execution traces (also mirrored to the Log tab under [APP:hook]).';
+
+  @override
+  String get hooksDiagnosticsEmpty =>
+      'No hook executions recorded in this session yet.';
+
+  @override
+  String hooksRuleSaved(String name) {
+    return 'Saved hook \"$name\".';
+  }
+
+  @override
+  String get hooksReloadedNotice => 'Reloaded hooks.json configuration.';
+
+  @override
+  String get hooksEditorCreateTitle => 'Add lifecycle hook';
+
+  @override
+  String get hooksEditorEditTitle => 'Edit lifecycle hook';
+
+  @override
+  String get hooksEditorTypeHttp => 'HTTP Webhook';
+
+  @override
+  String get hooksEditorTypeCommand => 'Local Command';
+
+  @override
+  String get hooksEditorIdLabel => 'Hook ID';
+
+  @override
+  String get hooksEditorNameLabel => 'Display name';
+
+  @override
+  String get hooksEditorNameHint => 'Display name';
+
+  @override
+  String get hooksEditorEventsLabel => 'Trigger events';
+
+  @override
+  String get hooksEditorUrlLabel => 'Webhook URL';
+
+  @override
+  String get hooksEditorSecretEnvLabel => 'HMAC secret env var (optional)';
+
+  @override
+  String get hooksEditorCommandLabel => 'Command executable';
+
+  @override
+  String get hooksEditorArgsLabel => 'Arguments (space-separated)';
+
+  @override
+  String get hooksEditorTimeoutLabel => 'Timeout (ms, 50–30000)';
+
+  @override
+  String get hooksEditorFailurePolicyLabel => 'Failure policy';
+
+  @override
+  String get hooksEditorAgentFilterLabel => 'Agent filter (optional)';
+
+  @override
+  String get hooksEditorAgentFilterHint => 'e.g. agy, codex';
+
+  @override
+  String get hooksEditorWorkspaceGlobsLabel => 'Workspace globs (optional)';
+
+  @override
+  String get hooksEditorWorkspaceGlobsHint => 'e.g. **/polyglot*';
+
+  @override
+  String get hooksEditorSaveAction => 'Save hook';
 }
