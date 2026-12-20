@@ -353,9 +353,11 @@ final class _LandedBranchProvenance extends StatelessWidget {
         .where((b) => b.branchId == branchId)
         .firstOrNull;
     final agentId = branch?.agentProfileId ?? message.agentId;
-    final agentName = agentId != null
-        ? resolveTranscriptAgentName(agentRegistry, agentId)
-        : null;
+    final agentName = agentId == null
+        ? null
+        : (agentId.isEmpty
+              ? ''
+              : resolveTranscriptAgentName(agentRegistry, agentId));
     final rawTitle = branch?.title?.trim();
     final branchLabel = (rawTitle != null && rawTitle.isNotEmpty)
         ? (agentName != null && rawTitle != agentName

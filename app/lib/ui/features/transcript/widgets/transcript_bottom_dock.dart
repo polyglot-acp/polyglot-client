@@ -281,7 +281,9 @@ final class TranscriptBottomDock extends StatelessWidget {
 }
 
 /// Wraps [child] with Enter / Cmd+Enter / Esc permission shortcuts whenever
-/// [pending] is non-null and the composer text input is empty.
+/// [pending] is non-null. Enter / NumpadEnter (`allowOnce`) fires only when
+/// the composer text input is empty; Cmd/Ctrl+Enter (`allowAlways`) and Esc
+/// (`reject`/`cancel`) fire regardless of composer text.
 Widget wrapTranscriptPermissionShortcuts({
   required PendingPermission? pending,
   required TranscriptView view,

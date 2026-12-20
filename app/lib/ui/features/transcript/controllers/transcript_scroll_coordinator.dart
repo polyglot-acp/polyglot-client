@@ -26,6 +26,8 @@ final class TranscriptScrollCoordinator {
   /// paints the latest turn immediately without laying out every prior row.
   static const int bottomAnchorThreshold = 40;
 
+  /// Distance in logical pixels from `minScrollExtent` within which upward
+  /// scrolling automatically triggers older-history pagination.
   static const double autoLoadTopThresholdPx = 400.0;
 
   final bool Function() _isMountedCallback;
@@ -269,19 +271,26 @@ final class TranscriptScrollCoordinator {
     required bool smooth,
     required Duration Function() resolveSmoothDuration,
   }) {
-    if (_scrollScheduled) return;
+    if (_disposed || _scrollScheduled) return;
     _scrollScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scrollScheduled = false;
-      scrollToBottom(smooth: smooth, smoothDuration: resolveSmoothDuration());
+      scrollToBottom(
+        smooth: smooth,
+        resolveSmoothDuration: resolveSmoothDuration,
+      );
     });
   }
 
   /// Scrolls to the bottom smoothly (for discrete jumps) or immediately (for
   /// high-frequency streaming chunks).
+  ///
+  /// [resolveSmoothDuration] is invoked lazily only after confirming the scroll
+  /// view is mounted, attached, pinned, not paused by text selection, and needs
+  /// a smooth animation (`smooth && delta > 36`).
   void scrollToBottom({
     required bool smooth,
-    required Duration smoothDuration,
+    required Duration Function() resolveSmoothDuration,
   }) {
     if (_disposed ||
         !_isMountedCallback() ||
@@ -297,7 +306,7 @@ final class TranscriptScrollCoordinator {
       trackProgrammaticFuture(
         controller.animateTo(
           max,
-          duration: smoothDuration,
+          duration: resolveSmoothDuration(),
           curve: PolyglotMotion.easeOut,
         ),
       );
@@ -328,6 +337,8 @@ final class TranscriptScrollCoordinator {
     }
   }
 
+  /// Marks the coordinator disposed so pending post-frame/microtask callbacks
+  /// no-op safely, and releases the underlying [ScrollController].
   void dispose() {
     _disposed = true;
     controller.dispose();

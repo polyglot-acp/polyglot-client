@@ -1214,7 +1214,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
       workspacePath: workspacePath,
       isSessionBusy: isSessionBusy,
       activeGoal: activeGoal,
-      isActiveTurnGoalRun: _isActiveTurnGoalRun(entries),
+      isActiveTurnGoalRun:
+          activeGoal?.status == GoalStatus.complete &&
+          _isActiveTurnGoalRun(entries),
       agentRegistry: widget.agentRegistry,
       expandedEntryIds: _expandedEntryIds,
       selectedTextByEntryId: _selectedTextByEntryId,

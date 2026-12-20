@@ -19,19 +19,35 @@ import '../../markdown/markdown_perf_cache.dart';
 import '../../preview/image_lightbox_dialog.dart';
 import '../markdown_view.dart';
 
+/// Sealed display-row projection consumed by `TranscriptView`'s sliver lists.
+///
+/// Origin: ADR 0010 (Phase 2a) — groups consecutive landed branch replies with
+/// a shared `mergeGroupId` into a single [MergedGroupDisplayRow] while keeping
+/// regular transcript entries as [SingleEntryDisplayRow].
 sealed class TranscriptDisplayRow {
   const TranscriptDisplayRow();
 
+  /// Stable key identifier for this visual row (entry ID or `merge:<group>`).
   String get primaryId;
+
+  /// Index in `activeMainlineEntries` of the first entry represented by this row.
   int get firstEntryIndex;
+
+  /// All underlying transcript entry IDs contained in this display row.
   Iterable<String> get entryIds;
+
+  /// Whether this row renders the transcript entry with [id].
   bool containsEntryId(String id);
 }
 
+/// Display row wrapping a single mainline [TranscriptEntry].
 final class SingleEntryDisplayRow extends TranscriptDisplayRow {
   const SingleEntryDisplayRow({required this.entry, required this.entryIndex});
 
+  /// Underlying transcript entry rendered by this row.
   final TranscriptEntry entry;
+
+  /// Zero-based index of [entry] in `activeMainlineEntries`.
   final int entryIndex;
 
   @override
@@ -47,6 +63,8 @@ final class SingleEntryDisplayRow extends TranscriptDisplayRow {
   bool containsEntryId(String id) => entry.id == id;
 }
 
+/// Display row grouping consecutive landed branch [AssistantMessageEntry] items
+/// that share the same [mergeGroupId] for side-by-side or stacked comparison.
 final class MergedGroupDisplayRow extends TranscriptDisplayRow {
   const MergedGroupDisplayRow({
     required this.mergeGroupId,
@@ -54,7 +72,10 @@ final class MergedGroupDisplayRow extends TranscriptDisplayRow {
     required this.firstEntryIndex,
   });
 
+  /// Shared merge-group identifier across [messages].
   final String mergeGroupId;
+
+  /// Consecutive assistant messages belonging to [mergeGroupId].
   final List<AssistantMessageEntry> messages;
   @override
   final int firstEntryIndex;
