@@ -41,6 +41,7 @@ import '../markdown/markdown_perf_cache.dart';
 import '../preview/image_lightbox_dialog.dart';
 import '../question/question_prompt_card.dart';
 import '../settings/settings_primitives.dart';
+import '../usage/usage_widgets.dart';
 import 'anchor_side_branches_strip.dart';
 import 'ansi_text.dart';
 import 'branch_entries_view.dart';
@@ -113,6 +114,7 @@ final class TranscriptView extends StatefulWidget {
     this.onOpenSession,
     this.hostDeviceName,
     this.onReadingPositionChanged,
+    this.showTelemetryStatusBar = true,
   });
 
   final SessionController controller;
@@ -180,6 +182,7 @@ final class TranscriptView extends StatefulWidget {
   final String? hostDeviceName;
   final void Function(String? activeEntryId, bool atBottom)?
   onReadingPositionChanged;
+  final bool showTelemetryStatusBar;
 
   @override
   State<TranscriptView> createState() => _TranscriptViewState();
@@ -202,7 +205,8 @@ final class _TranscriptViewState extends State<TranscriptView> {
   final Set<String> _expandedEntryIds = <String>{};
   final TranscriptSelectionDelegate _selectionDelegate =
       TranscriptSelectionDelegate();
-  final ComposerAttachmentInbox _localAttachmentInbox = ComposerAttachmentInbox();
+  final ComposerAttachmentInbox _localAttachmentInbox =
+      ComposerAttachmentInbox();
   String _activeUnifiedSelectedText = '';
   bool _isDraggingSelection = false;
   String? _quoteHighlightEntryId;
@@ -444,7 +448,8 @@ final class _TranscriptViewState extends State<TranscriptView> {
           agentIds.add(aid);
         }
       }
-      final primary = _selectionDelegate.primarySelectedEntryMeta ?? metas.first;
+      final primary =
+          _selectionDelegate.primarySelectedEntryMeta ?? metas.first;
       final sourceEntryId = metas.first.entryId;
       final effectiveEndTurn =
           (startTurn != null && endTurn != null && endTurn > startTurn)
@@ -593,7 +598,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
     _pinnedToBottom = false;
     final entries = widget.controller.state.activeMainlineEntries;
     final rows = _buildDisplayRows(entries);
-    var targetRowIndex = rows.indexWhere((r) => r.containsEntryId(match.entryId));
+    var targetRowIndex = rows.indexWhere(
+      (r) => r.containsEntryId(match.entryId),
+    );
     if (targetRowIndex < 0) {
       targetRowIndex = match.entryIndex.clamp(0, math.max(0, rows.length - 1));
     }
@@ -1170,7 +1177,10 @@ final class _TranscriptViewState extends State<TranscriptView> {
                 ),
                 child: item,
               );
-              item = KeyedSubtree(key: _keyForEntry(row.primaryId), child: item);
+              item = KeyedSubtree(
+                key: _keyForEntry(row.primaryId),
+                child: item,
+              );
             }
             revealKey = ValueKey<String>('entry-${row.primaryId}');
             shouldReveal =
@@ -1296,8 +1306,8 @@ final class _TranscriptViewState extends State<TranscriptView> {
                             onSelectionTextChanged: (selected) {
                               _activeUnifiedSelectedText = selected;
                               if (selected.isNotEmpty) {
-                                final primary = _selectionDelegate
-                                    .primarySelectedEntryMeta;
+                                final primary =
+                                    _selectionDelegate.primarySelectedEntryMeta;
                                 if (primary != null) {
                                   _selectedTextByEntryId[primary.entryId] =
                                       selected;
@@ -1430,12 +1440,12 @@ final class _TranscriptViewState extends State<TranscriptView> {
                             ? ApprovalBar(
                                 pending: state.pendingPermission!,
                                 workspacePath: state.workspacePath,
-                                onSelectOption: (optionId) => widget.controller
-                                    .respondToPermission(
+                                onSelectOption: (optionId) =>
+                                    widget.controller.respondToPermission(
                                       PermissionSelected(optionId),
                                     ),
-                                onCancel: () => widget.controller
-                                    .respondToPermission(
+                                onCancel: () =>
+                                    widget.controller.respondToPermission(
                                       const PermissionCancelled(),
                                     ),
                                 onViewFullDiff: widget.onOpenDiffInReview,
@@ -1596,8 +1606,8 @@ final class _TranscriptViewState extends State<TranscriptView> {
                             ? widget.remoteShellTargetLabel
                             : null,
                         inputHistory: widget.inputHistory,
-                        onRunShellCommand:
-                            (cmd, {required sharedWithAgent}) => unawaited(
+                        onRunShellCommand: (cmd, {required sharedWithAgent}) =>
+                            unawaited(
                               widget.controller.runLocalShellCommand(
                                 cmd,
                                 sharedWithAgent: sharedWithAgent,
@@ -1613,11 +1623,15 @@ final class _TranscriptViewState extends State<TranscriptView> {
                             ? widget.onAbortRemoteFileTransfer
                             : null,
                         activeGoal: state.activeGoal,
-                        onControlGoal: (action) => unawaited(
-                          widget.controller.controlGoal(action),
-                        ),
+                        onControlGoal: (action) =>
+                            unawaited(widget.controller.controlGoal(action)),
                         contextUsed: state.usage.contextUsed,
                         contextSize: state.usage.contextSize,
+                        contextEffectiveLimit:
+                            state.usage.effectiveCompactLimit,
+                        contextUsagePendingRefresh:
+                            state.usage.contextUsagePendingRefresh,
+                        showContextMeter: !widget.showTelemetryStatusBar,
                         onOpenUsage: widget.onOpenUsage,
                         hasPendingPermission: pending != null,
                         hasPendingQuestion: state.pendingQuestion != null,
@@ -1644,9 +1658,8 @@ final class _TranscriptViewState extends State<TranscriptView> {
                             skillsRegistry: widget.skillsRegistry,
                           ),
                         ),
-                        onForceInterruptSteer: () => unawaited(
-                          widget.controller.forceInterruptSteer(),
-                        ),
+                        onForceInterruptSteer: () =>
+                            unawaited(widget.controller.forceInterruptSteer()),
                         onRemoveQueuedPrompt:
                             widget.controller.removeQueuedPrompt,
                         onClearQueuedPrompts:
@@ -1765,6 +1778,10 @@ final class _TranscriptViewState extends State<TranscriptView> {
     ),
     final ProviderHandoffEntry handoff => _ProviderHandoffDivider(
       entry: handoff,
+    ),
+    final CompactionEntry compaction => _CompactionBoundaryDivider(
+      key: ValueKey<String>(compaction.id),
+      entry: compaction,
     ),
     final LocalShellEntry shell => _LocalShellCard(
       key: ValueKey<String>(shell.id),
@@ -1951,7 +1968,11 @@ final class _TranscriptViewState extends State<TranscriptView> {
         promptIdx > 0 &&
         entries.take(promptIdx).any((e) => e is UserPromptEntry);
     var turnIndex = 0;
-    for (var i = 0; i <= (promptIdx >= 0 ? promptIdx : entries.length - 1); i++) {
+    for (
+      var i = 0;
+      i <= (promptIdx >= 0 ? promptIdx : entries.length - 1);
+      i++
+    ) {
       if (entries[i] is UserPromptEntry) turnIndex++;
     }
 
@@ -2094,7 +2115,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
     final firstLandedBy = messages.first.landedBy;
     final uniformLandedBy =
         firstLandedBy != null &&
-        messages.every((m) => m.landedBy == firstLandedBy)
+            messages.every((m) => m.landedBy == firstLandedBy)
         ? firstLandedBy
         : null;
 
@@ -2361,9 +2382,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
                                 (false, l10n.branchMergedViewStacked),
                               ],
                               onChanged: (next) => setState(
-                                () => _mergedGroupSideBySide[
-                                        group.mergeGroupId] =
-                                    next,
+                                () =>
+                                    _mergedGroupSideBySide[group.mergeGroupId] =
+                                        next,
                               ),
                             ),
                           ],
@@ -2422,7 +2443,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
     var hasNextTurn = false;
     for (var i = index + 1; i < entries.length; i++) {
       final next = entries[i];
-      if (next is UserPromptEntry || next is ProviderHandoffEntry) {
+      if (next is UserPromptEntry ||
+          next is ProviderHandoffEntry ||
+          next is CompactionEntry) {
         hasNextTurn = true;
         break;
       }
@@ -2498,10 +2521,9 @@ final class _TranscriptViewState extends State<TranscriptView> {
             ),
             onQuoteTurn: message.text.trim().isNotEmpty
                 ? () {
-                    final activeSel =
-                        _selectedTextByEntryId[message.id]?.trim();
-                    final text =
-                        (activeSel != null && activeSel.isNotEmpty)
+                    final activeSel = _selectedTextByEntryId[message.id]
+                        ?.trim();
+                    final text = (activeSel != null && activeSel.isNotEmpty)
                         ? activeSel
                         : _collectTurnAssistantText(
                             widget.controller.state.activeMainlineEntries,
@@ -2526,8 +2548,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
           )
         : null;
     final hasLandedTrace = message.landedTrace.isNotEmpty;
-    final hasMarkdownBody =
-        message.text.trim().isNotEmpty || !hasLandedTrace;
+    final hasMarkdownBody = message.text.trim().isNotEmpty || !hasLandedTrace;
     final landedTraceWidget = hasLandedTrace
         ? LandedTraceView(
             key: ValueKey<String>('landed-trace-${message.id}'),
@@ -2759,11 +2780,18 @@ final class _TranscriptViewState extends State<TranscriptView> {
     );
   }
 
-  String _collectTurnAssistantText(List<TranscriptEntry> entries, int endIndex) {
+  String _collectTurnAssistantText(
+    List<TranscriptEntry> entries,
+    int endIndex,
+  ) {
     var start = endIndex;
     for (var i = endIndex - 1; i >= 0; i--) {
       final e = entries[i];
-      if (e is UserPromptEntry || e is ProviderHandoffEntry) break;
+      if (e is UserPromptEntry ||
+          e is ProviderHandoffEntry ||
+          e is CompactionEntry) {
+        break;
+      }
       if (e is AssistantMessageEntry &&
           (e.turnUsage != null ||
               (e.turnDurationMs != null && e.turnDurationMs! > 0))) {
@@ -2805,10 +2833,7 @@ sealed class _TranscriptDisplayRow {
 }
 
 final class _SingleEntryDisplayRow extends _TranscriptDisplayRow {
-  const _SingleEntryDisplayRow({
-    required this.entry,
-    required this.entryIndex,
-  });
+  const _SingleEntryDisplayRow({required this.entry, required this.entryIndex});
 
   final TranscriptEntry entry;
   final int entryIndex;
@@ -2942,18 +2967,15 @@ void _openImageTarget(
       lower.startsWith('http://') ||
       lower.startsWith('https://') ||
       lower.startsWith('data:');
-  onOpenImageLightbox?.call(
-    [
-      LightboxImageItem(
-        displayName: lower.startsWith('data:')
-            ? 'image'
-            : targetPath.split(RegExp(r'[/\\]')).last,
-        path: isRemoteOrData ? null : targetPath,
-        url: isRemoteOrData ? targetPath : null,
-      ),
-    ],
-    initialIndex: 0,
-  );
+  onOpenImageLightbox?.call([
+    LightboxImageItem(
+      displayName: lower.startsWith('data:')
+          ? 'image'
+          : targetPath.split(RegExp(r'[/\\]')).last,
+      path: isRemoteOrData ? null : targetPath,
+      url: isRemoteOrData ? targetPath : null,
+    ),
+  ], initialIndex: 0);
 }
 
 String _formatClockTime(DateTime timestamp) {
@@ -3027,12 +3049,14 @@ final class _MemoizedMarkdownBodyState extends State<_MemoizedMarkdownBody> {
         widget.data.length >= _backgroundPrewarmThresholdChars &&
         MarkdownDocumentCache.shared.peek(widget.data) == null) {
       unawaited(
-        MarkdownDocumentCache.shared.prewarmAsync(widget.data).catchError(
-          (_, _) => const CachedMarkdownDocument(
-            sanitized: '',
-            segments: <CachedMarkdownSegment>[],
-          ),
-        ),
+        MarkdownDocumentCache.shared
+            .prewarmAsync(widget.data)
+            .catchError(
+              (_, _) => const CachedMarkdownDocument(
+                sanitized: '',
+                segments: <CachedMarkdownSegment>[],
+              ),
+            ),
       );
     }
   }
@@ -3193,19 +3217,16 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
     final initial = images.indexWhere(
       (a) => a.path == tapped.path && a.displayName == tapped.displayName,
     );
-    widget.onOpenImageLightbox?.call(
-      [
-        for (final img in images)
-          LightboxImageItem(
-            displayName: img.displayName,
-            path: DesktopWindow.resolveLocalPath(
-              img.path!,
-              workspacePath: widget.workspacePath,
-            ),
+    widget.onOpenImageLightbox?.call([
+      for (final img in images)
+        LightboxImageItem(
+          displayName: img.displayName,
+          path: DesktopWindow.resolveLocalPath(
+            img.path!,
+            workspacePath: widget.workspacePath,
           ),
-      ],
-      initialIndex: initial < 0 ? 0 : initial,
-    );
+        ),
+    ], initialIndex: initial < 0 ? 0 : initial);
   }
 
   void _handleOpenAttachmentImage(PromptAttachmentSummary tapped) {
@@ -3262,11 +3283,7 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(
-            Icons.subdirectory_arrow_right_rounded,
-            size: 11,
-            color: fg,
-          ),
+          Icon(Icons.subdirectory_arrow_right_rounded, size: 11, color: fg),
           const SizedBox(width: 3.5),
           Flexible(
             child: Text(
@@ -3578,10 +3595,7 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
           onTap: onTap,
           child: Container(
             height: thumb != null ? 30 : 24,
-            padding: EdgeInsets.only(
-              left: thumb != null ? 4 : 7,
-              right: 8,
-            ),
+            padding: EdgeInsets.only(left: thumb != null ? 4 : 7, right: 8),
             decoration: BoxDecoration(
               color: isDark ? colors.bgSubtle : colors.bgCanvas,
               borderRadius: BorderRadius.circular(6),
@@ -3639,9 +3653,7 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                 const SizedBox(width: 6),
                 Flexible(
                   child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: isQuote ? 240 : 180,
-                    ),
+                    constraints: BoxConstraints(maxWidth: isQuote ? 240 : 180),
                     child: Text(
                       att.displayName,
                       maxLines: 1,
@@ -3683,10 +3695,7 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                   const SizedBox(width: 5),
                   Text(
                     l10n.changesDeletedBadge,
-                    style: PolyglotTypography.mono(
-                      colors.textMuted,
-                      size: 9.5,
-                    ),
+                    style: PolyglotTypography.mono(colors.textMuted, size: 9.5),
                   ),
                 ],
                 if (canOpenImage && thumb != null) ...[
@@ -3695,10 +3704,7 @@ final class _UserPromptCardState extends State<_UserPromptCard> {
                     widget.onOpenFileLink != null
                         ? l10n.commonPreview
                         : l10n.transcriptImageLightbox,
-                    style: PolyglotTypography.mono(
-                      colors.textMuted,
-                      size: 9.5,
-                    ),
+                    style: PolyglotTypography.mono(colors.textMuted, size: 9.5),
                   ),
                 ],
               ],
@@ -4395,6 +4401,218 @@ final class _LocalShellCardState extends State<_LocalShellCard> {
   }
 }
 
+final class _CompactionBoundaryDivider extends StatefulWidget {
+  const _CompactionBoundaryDivider({super.key, required this.entry});
+
+  final CompactionEntry entry;
+
+  @override
+  State<_CompactionBoundaryDivider> createState() =>
+      _CompactionBoundaryDividerState();
+}
+
+final class _CompactionBoundaryDividerState
+    extends State<_CompactionBoundaryDivider> {
+  bool _expanded = false;
+  bool _summaryHovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final l10n = context.l10n;
+    final entry = widget.entry;
+    final isRunning = entry.status == CompactionStatus.inProgress;
+    final isFailed = entry.status == CompactionStatus.failed;
+    final isCancelled = entry.status == CompactionStatus.cancelled;
+    final accent = isFailed
+        ? colors.statusDanger
+        : (isRunning
+              ? colors.accentPrimary
+              : (isCancelled ? colors.textMuted : colors.accentSecondary));
+    final bg = isFailed
+        ? colors.statusDanger.withValues(alpha: 0.08)
+        : colors.bgSubtle.withValues(alpha: 0.72);
+    final hasSummary =
+        entry.summary != null && entry.summary!.trim().isNotEmpty;
+
+    final triggerLabel = switch (entry.trigger) {
+      CompactionTrigger.auto => l10n.compactionTriggerAuto,
+      CompactionTrigger.manual => l10n.compactionTriggerManual,
+      CompactionTrigger.idle => l10n.compactionTriggerIdle,
+      CompactionTrigger.unknown => '',
+    };
+    final statusLabel = switch (entry.status) {
+      CompactionStatus.inProgress => l10n.compactionStatusRunning,
+      CompactionStatus.completed => l10n.compactionStatusCompleted,
+      CompactionStatus.failed => l10n.compactionStatusFailed,
+      CompactionStatus.cancelled => l10n.compactionStatusCancelled,
+    };
+    final deltaLabel = (entry.tokensBefore != null && entry.tokensAfter != null)
+        ? '${formatCompactTokens(entry.tokensBefore!)} → ${formatCompactTokens(entry.tokensAfter!)}'
+        : (entry.tokensBefore != null && isRunning
+              ? '${formatCompactTokens(entry.tokensBefore!)} → …'
+              : null);
+
+    return SelectionContainer.disabled(
+      child: Container(
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                if (isRunning)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 3),
+                    child: StatusDot(color: accent, size: 6.5, pulsing: true),
+                  )
+                else
+                  Icon(
+                    isFailed ? PolyglotIcons.alert : PolyglotIcons.compact,
+                    size: 13.5,
+                    color: accent,
+                  ),
+                const SizedBox(width: 7),
+                Text(
+                  statusLabel,
+                  style: PolyglotTypography.uiLabel(
+                    isFailed ? colors.statusDanger : colors.textPrimary,
+                    size: 11.5,
+                    weight: FontWeight.w500,
+                  ),
+                ),
+                if (triggerLabel.isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  Text(
+                    '· $triggerLabel',
+                    style: PolyglotTypography.uiLabel(
+                      colors.textMuted,
+                      size: 11,
+                      weight: FontWeight.w400,
+                    ),
+                  ),
+                ],
+                if (deltaLabel != null) ...[
+                  const SizedBox(width: 8),
+                  Text(
+                    deltaLabel,
+                    style: PolyglotTypography.mono(
+                      colors.textSecondary,
+                      size: 10.5,
+                    ),
+                  ),
+                ],
+                const Spacer(),
+                if (hasSummary)
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    onEnter: (_) => setState(() => _summaryHovered = true),
+                    onExit: (_) => setState(() => _summaryHovered = false),
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => setState(() => _expanded = !_expanded),
+                      child: Stack(
+                        fit: StackFit.passthrough,
+                        children: [
+                          Positioned.fill(
+                            child: AnimatedOpacity(
+                              opacity: _summaryHovered ? 1.0 : 0.0,
+                              duration: PolyglotMotion.fast(context),
+                              curve: PolyglotMotion.easeOut,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: colors.bgHover,
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  _expanded
+                                      ? l10n.compactionHideSummary
+                                      : l10n.compactionShowSummary,
+                                  style: PolyglotTypography.uiLabel(
+                                    _summaryHovered
+                                        ? colors.textPrimary
+                                        : colors.textMuted,
+                                    size: 10.5,
+                                    weight: FontWeight.w500,
+                                  ),
+                                ),
+                                const SizedBox(width: 2),
+                                Icon(
+                                  _expanded
+                                      ? PolyglotIcons.chevronUp
+                                      : PolyglotIcons.chevronDown,
+                                  size: 13.5,
+                                  color: _summaryHovered
+                                      ? colors.textPrimary
+                                      : colors.textMuted,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            if (isFailed && entry.error != null && entry.error!.isNotEmpty) ...[
+              const SizedBox(height: 5),
+              Text(
+                entry.error!,
+                style: PolyglotTypography.body(colors.statusDanger, size: 11.5),
+              ),
+            ],
+            AnimatedSize(
+              duration: PolyglotMotion.normal(context),
+              curve: PolyglotMotion.easeOut,
+              alignment: Alignment.topCenter,
+              child: (_expanded && hasSummary)
+                  ? Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.bgElevated.withValues(alpha: 0.8),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: SelectableText(
+                          entry.summary!,
+                          style: PolyglotTypography.body(
+                            colors.textSecondary,
+                            size: 11.5,
+                          ),
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 final class _ProviderHandoffDivider extends StatelessWidget {
   const _ProviderHandoffDivider({required this.entry});
 
@@ -4680,9 +4898,7 @@ final class _ErrorBannerState extends State<_ErrorBanner> {
       decoration: BoxDecoration(
         color: colors.bgElevated,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: colors.statusDanger.withValues(alpha: 0.55),
-        ),
+        border: Border.all(color: colors.statusDanger.withValues(alpha: 0.55)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

@@ -3208,5 +3208,158 @@
     }
   },
   "branchToolPeekSessionLabel": "Target session",
-  "turnGraphResetUserConfirmBody": "This prompt and all subsequent mainline turns and derived branches will be detached (soft tombstone), and the prompt text will be restored into the composer for editing. You can restore everything with Undo reset."
+  "turnGraphResetUserConfirmBody": "This prompt and all subsequent mainline turns and derived branches will be detached (soft tombstone), and the prompt text will be restored into the composer for editing. You can restore everything with Undo reset.",
+  "settingsTelemetryStatusBarTitle": "Bottom telemetry status bar",
+  "settingsTelemetryStatusBarSubtitle": "Show workspace, context budget, cache hit rate, live TPS, and Compact controls along the bottom edge.",
+  "statusBarNoWorkspace": "No workspace",
+  "statusBarSelectWorkspace": "Select workspace",
+  "statusBarCompacting": "Compacting…",
+  "statusBarCompactAction": "Compact",
+  "statusBarCompactTooltipRunning": "Compaction in progress…",
+  "statusBarCompactTooltipReady": "Compact conversation context now",
+  "statusBarCompactTooltipBusy": "Wait for active turn to finish before compacting",
+  "statusBarCacheLabel": "Cache {value}",
+  "@statusBarCacheLabel": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "compactionStatusRunning": "Compacting context…",
+  "compactionStatusCompleted": "Context compacted",
+  "compactionStatusFailed": "Compaction failed",
+  "compactionStatusCancelled": "Compaction cancelled",
+  "compactionTriggerAuto": "Auto",
+  "compactionTriggerManual": "Manual",
+  "compactionTriggerIdle": "Idle",
+  "compactionShowSummary": "Summary",
+  "compactionHideSummary": "Hide summary",
+  "usageAutoCompactTitle": "Auto-compact limit",
+  "usageAutoCompactSubtitleModel": "Saved per model ({model}). Automatically summarizes older turns once reached.",
+  "@usageAutoCompactSubtitleModel": {
+    "placeholders": {
+      "model": {
+        "type": "String"
+      }
+    }
+  },
+  "usageAutoCompactPresetCustom": "Custom",
+  "usageAutoCompactPresetCustomActive": "Custom · {value}",
+  "@usageAutoCompactPresetCustomActive": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "statusBarCompactedPendingRefresh": "Compacted · refreshes on next turn",
+  "usageAutoCompactCustomHint": "e.g. 180k, 0.5m, or 35%",
+  "usageAutoCompactCustomApply": "Apply",
+  "usageAutoCompactCustomInvalid": "Enter tokens (≥ 4k, e.g. 180k) or percentage (5%–99%)",
+  "usageAutoCompactNativeBadge": "Native support",
+  "usageAutoCompactNativeTooltip": "{provider} honors this threshold via {envVar} on fresh connections; post-turn auto-compaction applies immediately.",
+  "@usageAutoCompactNativeTooltip": {
+    "placeholders": {
+      "provider": {
+        "type": "String"
+      },
+      "envVar": {
+        "type": "String"
+      }
+    }
+  },
+  "statusBarTooltipBudget": "Auto-compact budget: {used} / {limit} ({pct}%)",
+  "@statusBarTooltipBudget": {
+    "placeholders": {
+      "used": { "type": "String" },
+      "limit": { "type": "String" },
+      "pct": { "type": "String" }
+    }
+  },
+  "statusBarTooltipBudgetPending": "Auto-compact budget: {limit}",
+  "@statusBarTooltipBudgetPending": {
+    "placeholders": {
+      "limit": { "type": "String" }
+    }
+  },
+  "statusBarTooltipCapacity": "Model capacity: {used} / {capacity} ({pct}%)",
+  "@statusBarTooltipCapacity": {
+    "placeholders": {
+      "used": { "type": "String" },
+      "capacity": { "type": "String" },
+      "pct": { "type": "String" }
+    }
+  },
+  "statusBarTooltipCapacityPending": "Model capacity: {capacity}",
+  "@statusBarTooltipCapacityPending": {
+    "placeholders": {
+      "capacity": { "type": "String" }
+    }
+  },
+  "statusBarTooltipAwaitingUsage": "Context window: awaiting usage report",
+  "statusBarTooltipCost": "Session cost: {currency} {amount}",
+  "@statusBarTooltipCost": {
+    "placeholders": {
+      "currency": { "type": "String" },
+      "amount": { "type": "String" }
+    }
+  },
+  "statusBarTooltipOpenUsage": "Click to open Usage panel",
+  "statusBarTooltipCacheLastTurn": "Last turn cache hit: {pct}%",
+  "@statusBarTooltipCacheLastTurn": {
+    "placeholders": {
+      "pct": { "type": "String" }
+    }
+  },
+  "statusBarTooltipCacheSession": "Session cache hit: {pct}% ({cached} / {prompt})",
+  "@statusBarTooltipCacheSession": {
+    "placeholders": {
+      "pct": { "type": "String" },
+      "cached": { "type": "String" },
+      "prompt": { "type": "String" }
+    }
+  },
+  "statusBarTooltipCacheUnavailable": "Prompt cache hit rate: not reported by provider yet",
+  "statusBarTooltipTpsLive": "Live streaming estimate (excluding tool-call pauses)",
+  "statusBarTooltipTpsSettled": "Last turn decode throughput (excluding TTFT & tool waits)",
+  "statusBarTooltipTpsAwaiting": "Output throughput: awaiting generation turn",
+  "statusBarTooltipTtft": "TTFT: {duration}",
+  "@statusBarTooltipTtft": {
+    "placeholders": {
+      "duration": { "type": "String" }
+    }
+  },
+  "statusBarTooltipGenTime": "Generation time: {duration}",
+  "@statusBarTooltipGenTime": {
+    "placeholders": {
+      "duration": { "type": "String" }
+    }
+  },
+  "compactPopoverTitle": "Compact conversation context?",
+  "compactPopoverSubtitle": "Summarizes earlier turns to free context window. Optional focus instructions guide what to preserve.",
+  "compactPopoverInstructionsHint": "Optional focus (e.g. keep API contracts and open TODOs)",
+  "compactPopoverConfirm": "Compact now",
+  "usageContextBudgetLabel": "Context budget",
+  "usageContextWindowLabel": "Context window",
+  "usageAwaitingPrompt": "{model} · awaiting prompt",
+  "@usageAwaitingPrompt": {
+    "placeholders": {
+      "model": { "type": "String" }
+    }
+  },
+  "usageNoTokensYet": "No tokens recorded yet",
+  "usageMetricCacheHit": "Cache hit",
+  "usageMetricLiveTps": "Live TPS",
+  "usageMetricTps": "TPS",
+  "usageMetricTtft": "TTFT",
+  "usageAutoCompactRemoteHint": "Managed by remote node",
+  "usageAutoCompactManageAction": "Manage in Settings",
+  "usageAutoCompactModeNative": "Provider native",
+  "usageAutoCompactModeCustom": "Custom budget",
+  "usageAutoCompactSettingsHeading": "AUTO-COMPACT BUDGETS",
+  "usageAutoCompactSettingsSubtitle": "Configure per-model context ceilings. Switching back to Provider native preserves your saved custom threshold; native env overrides apply on the next fresh connection while post-turn compaction enforces immediately.",
+  "usageAutoCompactSettingsEmpty": "No per-model budgets configured yet. All models use provider native defaults.",
+  "usageAutoCompactSettingsAddModel": "Add model budget",
+  "usageAutoCompactSettingsRemove": "Remove"
 }

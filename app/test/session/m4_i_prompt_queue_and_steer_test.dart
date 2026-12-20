@@ -19,6 +19,7 @@ import 'package:polyglot/ui/design/glow_layer.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/composer/composer_bar.dart';
 import 'package:polyglot/ui/features/composer/markdown_text_controller.dart';
+import 'package:polyglot/ui/features/composer/prompt_queue_tray.dart';
 import 'package:polyglot/ui/features/transcript/transcript_view.dart';
 
 import '../helpers/fake_acpd_engine_bridge.dart';
@@ -1163,6 +1164,47 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 60));
         expect(pos.pixels, lessThan(offsetAfterUp - 10));
+      },
+    );
+
+    testWidgets(
+      'BackgroundTasksStrip ellipsizes long command labels within narrow width without overflowing',
+      (tester) async {
+        const longCmd =
+            r'$isoDir = Join-Path $env:TEMP "example-preview"; '
+            r'New-Item -ItemType Directory -Force -Path $isoDir | Out-Null; '
+            r'Start-Process -FilePath "C:\example\demo\app.exe" -Wait --verbose';
+        await tester.pumpWidget(
+          _wrapComposer(
+            const Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 340,
+                child: BackgroundTasksStrip(
+                  tasks: [
+                    BackgroundTaskItem(
+                      id: 'bg-long-1',
+                      title: longCmd,
+                      kind: BackgroundTaskKind.daemon,
+                      status: 'running',
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        final pillRect = tester.getRect(
+          find.byKey(const ValueKey<String>('bg-task-bg-long-1')),
+        );
+        expect(pillRect.width, lessThanOrEqualTo(340.0));
+        final textWidget = tester.widget<Text>(find.textContaining(r'$isoDir'));
+        expect(textWidget.maxLines, 1);
+        expect(textWidget.overflow, TextOverflow.ellipsis);
+        expect(find.byType(Tooltip), findsOneWidget);
       },
     );
   });

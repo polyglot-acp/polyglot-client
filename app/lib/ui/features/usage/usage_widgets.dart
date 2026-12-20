@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:acp/acp.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -5,11 +7,149 @@ import '../../../agents/agent_adapter.dart';
 import '../../../agents/agent_quota.dart';
 import '../../../agents/agent_registry.dart';
 import '../../../l10n/l10n.dart';
+import '../../../services/app_settings.dart';
 import '../../../session/transcript_models.dart';
 import '../../design/aerospace_icons.dart';
 import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import '../../design/provider_icon.dart';
+import '../settings/settings_primitives.dart';
+import '../transcript/turn_stats_footer.dart';
+
+/// Opens a lightweight confirmation popover/dialog with an optional focus
+/// instructions input before triggering irreversible session compaction
+/// (`ADR 0009 v2`).
+Future<void> showCompactConfirmPopover(
+  BuildContext context, {
+  required void Function({String? instructions}) onConfirm,
+}) async {
+  final result = await showDialog<String?>(
+    context: context,
+    barrierColor: Colors.black.withValues(alpha: 0.28),
+    builder: (_) => const _CompactConfirmDialog(),
+  );
+  if (result != null) {
+    onConfirm(instructions: result.isEmpty ? null : result);
+  }
+}
+
+final class _CompactConfirmDialog extends StatefulWidget {
+  const _CompactConfirmDialog();
+
+  @override
+  State<_CompactConfirmDialog> createState() => _CompactConfirmDialogState();
+}
+
+final class _CompactConfirmDialogState extends State<_CompactConfirmDialog> {
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    Navigator.of(context).pop(_controller.text.trim());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final l10n = context.l10n;
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Container(
+          key: const ValueKey<String>('compact-confirm-popover'),
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: colors.bgElevated,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: colors.borderSubtle.withValues(alpha: 0.7),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.22),
+                blurRadius: 24,
+                offset: const Offset(0, 10),
+              ),
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    PolyglotIcons.compact,
+                    size: 16,
+                    color: colors.accentPrimary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      l10n.compactPopoverTitle,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 13.5,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                l10n.compactPopoverSubtitle,
+                style: PolyglotTypography.uiLabel(
+                  colors.textMuted,
+                  size: 12,
+                  weight: FontWeight.w400,
+                ).copyWith(height: 1.42),
+              ),
+              const SizedBox(height: 12),
+              SettingsTextField(
+                key: const ValueKey<String>('compact-popover-instructions'),
+                controller: _controller,
+                hintText: l10n.compactPopoverInstructionsHint,
+                showClear: true,
+                onSubmitted: (_) => _submit(),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  SettingsButton(
+                    key: const ValueKey<String>('compact-popover-cancel'),
+                    label: l10n.commonCancel,
+                    variant: SettingsButtonVariant.quiet,
+                    compact: true,
+                    onTap: () => Navigator.of(context).pop(null),
+                  ),
+                  const SizedBox(width: 8),
+                  SettingsButton(
+                    key: const ValueKey<String>('compact-popover-confirm'),
+                    label: l10n.compactPopoverConfirm,
+                    icon: PolyglotIcons.compact,
+                    variant: SettingsButtonVariant.primary,
+                    compact: true,
+                    onTap: _submit,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 /// Compact human-readable token formatter (`840`, `14.2k`, `200k`, `1.2M`).
 String formatCompactTokens(int count) {
@@ -42,11 +182,7 @@ Color quotaRemainingColor(PolyglotColors colors, double remainingFraction) {
 
 /// Single subscription rate-limit bar (`5-hour limit`, `Weekly limit`, etc.).
 final class QuotaBucketRow extends StatelessWidget {
-  const QuotaBucketRow({
-    super.key,
-    required this.bucket,
-    this.now,
-  });
+  const QuotaBucketRow({super.key, required this.bucket, this.now});
 
   final AgentQuotaBucket bucket;
   final DateTime? now;
@@ -168,7 +304,8 @@ final class ProviderQuotaCard extends StatelessWidget {
     final effectiveNow = now ?? DateTime.now();
     final effectiveTier = snapshot?.tierLabel ?? tierLabel;
     final metaParts = <String>[
-      if (snapshot != null) formatQuotaUpdatedAt(snapshot!.fetchedAt, effectiveNow),
+      if (snapshot != null)
+        formatQuotaUpdatedAt(snapshot!.fetchedAt, effectiveNow),
       if (!compact &&
           snapshot?.accountEmail != null &&
           snapshot!.accountEmail!.isNotEmpty)
@@ -225,7 +362,8 @@ final class ProviderQuotaCard extends StatelessWidget {
                             ),
                           ),
                         ),
-                        if (effectiveTier != null && effectiveTier.isNotEmpty) ...[
+                        if (effectiveTier != null &&
+                            effectiveTier.isNotEmpty) ...[
                           const SizedBox(width: 7),
                           Container(
                             padding: const EdgeInsets.symmetric(
@@ -552,6 +690,659 @@ final class _QuotaRefreshChipState extends State<_QuotaRefreshChip> {
   }
 }
 
+/// Per-model auto-compaction budget controls rendered inside `Usage` (`ADR 0004`, `ADR 0009`).
+String _formatCompactionPolicyBudget(ModelCompactionPolicy policy) {
+  if (policy.budgetTokens != null && policy.budgetTokens! > 0) {
+    return formatCompactTokens(policy.budgetTokens!);
+  }
+  if (policy.budgetPercent != null) {
+    return '${policy.budgetPercent}%';
+  }
+  return '';
+}
+
+/// Compact, read-only Auto-Compact summary card shown inside the Right Context
+/// Panel `Usage` tab (`ADR 0009 v2`), with a one-click jump to `Settings → Usage`.
+final class _ActiveAutoCompactSummaryCard extends StatelessWidget {
+  const _ActiveAutoCompactSummaryCard({
+    required this.settingsService,
+    required this.agentId,
+    required this.providerName,
+    this.modelId,
+    this.modelLabel,
+    this.isRemoteMirror = false,
+    this.nativeAutoCompactEnvVar,
+    this.onManageInSettings,
+  });
+
+  final SettingsService settingsService;
+  final String agentId;
+  final String providerName;
+  final String? modelId;
+  final String? modelLabel;
+  final bool isRemoteMirror;
+  final String? nativeAutoCompactEnvVar;
+  final VoidCallback? onManageInSettings;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final l10n = context.l10n;
+    final displayModel = (modelLabel?.trim().isNotEmpty ?? false)
+        ? modelLabel!.trim()
+        : ((modelId?.trim().isNotEmpty ?? false)
+              ? modelId!.trim()
+              : providerName);
+
+    return ListenableBuilder(
+      listenable: settingsService,
+      builder: (context, _) {
+        final policy = isRemoteMirror
+            ? ModelCompactionPolicy.nativeDefault
+            : settingsService.settings.compactionPolicyFor(
+                agentId: agentId,
+                modelId: modelId,
+              );
+        final modeLabel = isRemoteMirror
+            ? l10n.usageAutoCompactRemoteHint
+            : (policy.enabled && policy.hasConfiguredBudget
+                  ? l10n.usageAutoCompactPresetCustomActive(
+                      _formatCompactionPolicyBudget(policy),
+                    )
+                  : l10n.usageAutoCompactModeNative);
+
+        return Container(
+          key: const ValueKey<String>('active-auto-compact-summary-card'),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: colors.bgElevated,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          l10n.usageAutoCompactTitle,
+                          style: PolyglotTypography.uiLabel(
+                            colors.textPrimary,
+                            size: 12,
+                            weight: FontWeight.w600,
+                          ),
+                        ),
+                        if (!isRemoteMirror &&
+                            nativeAutoCompactEnvVar != null &&
+                            nativeAutoCompactEnvVar!.isNotEmpty)
+                          Tooltip(
+                            message: l10n.usageAutoCompactNativeTooltip(
+                              providerName,
+                              nativeAutoCompactEnvVar!,
+                            ),
+                            child: SettingsStatusBadge(
+                              label: l10n.usageAutoCompactNativeBadge,
+                              tone: SettingsTone.accent,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  SettingsStatusBadge(
+                    label: modeLabel,
+                    tone:
+                        (!isRemoteMirror &&
+                            policy.enabled &&
+                            policy.hasConfiguredBudget)
+                        ? SettingsTone.accent
+                        : SettingsTone.neutral,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 5),
+              Text(
+                isRemoteMirror
+                    ? '$providerName · $displayModel'
+                    : l10n.usageAutoCompactSubtitleModel(displayModel),
+                style: PolyglotTypography.uiLabel(
+                  colors.textMuted,
+                  size: 11,
+                  weight: FontWeight.w400,
+                ).copyWith(height: 1.38),
+              ),
+              if (!isRemoteMirror && onManageInSettings != null) ...[
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: SettingsButton(
+                    key: const ValueKey<String>('usage-manage-compaction-btn'),
+                    label: l10n.usageAutoCompactManageAction,
+                    icon: PolyglotIcons.settings,
+                    variant: SettingsButtonVariant.quiet,
+                    compact: true,
+                    onTap: onManageInSettings,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Centralized per-model auto-compaction management section hosted inside
+/// `Settings → Usage` (`ADR 0009 v2`).
+final class AutoCompactionSettingsSection extends StatefulWidget {
+  const AutoCompactionSettingsSection({
+    super.key,
+    required this.settingsService,
+    required this.agentRegistry,
+    this.nativeAutoCompactEnvVarFor,
+    this.onPoliciesChanged,
+  });
+
+  final SettingsService settingsService;
+  final AgentRegistry agentRegistry;
+  final String? Function(String agentId)? nativeAutoCompactEnvVarFor;
+  final VoidCallback? onPoliciesChanged;
+
+  @override
+  State<AutoCompactionSettingsSection> createState() =>
+      _AutoCompactionSettingsSectionState();
+}
+
+final class _AutoCompactionSettingsSectionState
+    extends State<AutoCompactionSettingsSection> {
+  static const List<({String label, int? tokens, int? percent})> _presets = [
+    (label: '25%', tokens: null, percent: 25),
+    (label: '50%', tokens: null, percent: 50),
+    (label: '75%', tokens: null, percent: 75),
+    (label: '200k', tokens: 200000, percent: null),
+  ];
+
+  String? _editingKey;
+  final TextEditingController _customController = TextEditingController();
+  String? _customError;
+
+  @override
+  void dispose() {
+    _customController.dispose();
+    super.dispose();
+  }
+
+  List<({String agentId, String agentName, String modelId, String modelLabel})>
+  _discoverKnownModels() {
+    final out =
+        <
+          ({
+            String agentId,
+            String agentName,
+            String modelId,
+            String modelLabel,
+          })
+        >[];
+    final seen = <String>{};
+    for (final adapter in widget.agentRegistry.adapters) {
+      final caps = widget.agentRegistry.capabilitiesFor(adapter.id);
+      if (caps == null) continue;
+      for (final opt in caps.configOptions) {
+        final isModel =
+            opt.category?.toLowerCase() == 'model' ||
+            opt.id.toLowerCase() == 'model';
+        if (!isModel) continue;
+        for (final choice in opt.options) {
+          final key = AppSettings.compactionModelKey(adapter.id, choice.value);
+          if (seen.add(key)) {
+            out.add((
+              agentId: adapter.id,
+              agentName: adapter.profile.name,
+              modelId: choice.value,
+              modelLabel: choice.name.trim().isNotEmpty
+                  ? choice.name.trim()
+                  : choice.value,
+            ));
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  Future<void> _saveModelPolicy({
+    required String agentId,
+    required String modelId,
+    required ModelCompactionPolicy policy,
+  }) async {
+    await widget.settingsService.update(
+      (cur) => cur.withModelCompactionPolicy(
+        agentId: agentId,
+        modelId: modelId,
+        policy: policy,
+      ),
+    );
+    widget.onPoliciesChanged?.call();
+  }
+
+  Future<void> _removePolicyKey(String key) async {
+    if (_editingKey == key) {
+      setState(() {
+        _editingKey = null;
+        _customError = null;
+        _customController.clear();
+      });
+    }
+    await widget.settingsService.update(
+      (cur) => cur.withoutModelCompactionPolicy(key),
+    );
+    widget.onPoliciesChanged?.call();
+  }
+
+  Future<void> _submitCustomFor({
+    required String agentId,
+    required String modelId,
+    required AppLocalizations l10n,
+  }) async {
+    final parsed = ModelCompactionPolicy.parseCustomBudget(
+      _customController.text,
+    );
+    if (parsed == null) {
+      setState(() => _customError = l10n.usageAutoCompactCustomInvalid);
+      return;
+    }
+    setState(() {
+      _customError = null;
+      _editingKey = null;
+      _customController.clear();
+    });
+    await _saveModelPolicy(
+      agentId: agentId,
+      modelId: modelId,
+      policy: ModelCompactionPolicy(
+        enabled: true,
+        budgetTokens: parsed.tokens,
+        budgetPercent: parsed.percent,
+        forwardNativeEnv: true,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final l10n = context.l10n;
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        widget.settingsService,
+        widget.agentRegistry,
+      ]),
+      builder: (context, _) {
+        final policies = widget.settingsService.settings.modelCompactionPolicies;
+        final knownModels = _discoverKnownModels();
+        final unconfiguredModels = knownModels
+            .where(
+              (m) => !policies.containsKey(
+                AppSettings.compactionModelKey(m.agentId, m.modelId),
+              ),
+            )
+            .toList(growable: false);
+        final modelLabelByKey = <String, String>{
+          for (final m in knownModels)
+            AppSettings.compactionModelKey(m.agentId, m.modelId):
+                '${m.agentName} · ${m.modelLabel}',
+        };
+        final sortedKeys = policies.keys.toList()..sort();
+
+        return Column(
+          key: const ValueKey<String>('settings-auto-compaction-section'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Text(
+                  l10n.usageAutoCompactSettingsHeading,
+                  style: PolyglotTypography.uiLabel(
+                    colors.textMuted,
+                    size: 10.5,
+                    weight: FontWeight.w600,
+                  ).copyWith(letterSpacing: 0.7),
+                ),
+                const Spacer(),
+                if (unconfiguredModels.isNotEmpty)
+                  PopupMenuButton<
+                    ({
+                      String agentId,
+                      String agentName,
+                      String modelId,
+                      String modelLabel,
+                    })
+                  >(
+                    tooltip: l10n.usageAutoCompactSettingsAddModel,
+                    onSelected: (picked) {
+                      unawaited(
+                        _saveModelPolicy(
+                          agentId: picked.agentId,
+                          modelId: picked.modelId,
+                          policy: const ModelCompactionPolicy(
+                            enabled: true,
+                            budgetPercent: 50,
+                            forwardNativeEnv: true,
+                          ),
+                        ),
+                      );
+                    },
+                    itemBuilder: (ctx) => [
+                      for (final m in unconfiguredModels)
+                        PopupMenuItem(
+                          value: m,
+                          child: Text(
+                            '${m.agentName} · ${m.modelLabel}',
+                            style: PolyglotTypography.uiLabel(
+                              colors.textPrimary,
+                              size: 12,
+                            ),
+                          ),
+                        ),
+                    ],
+                    child: IgnorePointer(
+                      child: SettingsButton(
+                        key: const ValueKey<String>(
+                          'settings-add-compaction-model-btn',
+                        ),
+                        label: l10n.usageAutoCompactSettingsAddModel,
+                        icon: PolyglotIcons.newSession,
+                        variant: SettingsButtonVariant.quiet,
+                        compact: true,
+                        onTap: () {},
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              l10n.usageAutoCompactSettingsSubtitle,
+              style: PolyglotTypography.uiLabel(
+                colors.textMuted,
+                size: 11.5,
+                weight: FontWeight.w400,
+              ).copyWith(height: 1.4),
+            ),
+            const SizedBox(height: 12),
+            if (sortedKeys.isEmpty)
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: colors.bgElevated,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  l10n.usageAutoCompactSettingsEmpty,
+                  style: PolyglotTypography.uiLabel(
+                    colors.textMuted,
+                    size: 11.5,
+                  ),
+                ),
+              )
+            else
+              for (var i = 0; i < sortedKeys.length; i++) ...[
+                if (i > 0) const SizedBox(height: 10),
+                _buildPolicyRow(
+                  context,
+                  colors: colors,
+                  l10n: l10n,
+                  keyStr: sortedKeys[i],
+                  policy: policies[sortedKeys[i]]!,
+                  displayLabel: modelLabelByKey[sortedKeys[i]],
+                ),
+              ],
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildPolicyRow(
+    BuildContext context, {
+    required PolyglotColors colors,
+    required AppLocalizations l10n,
+    required String keyStr,
+    required ModelCompactionPolicy policy,
+    String? displayLabel,
+  }) {
+    final parts = AppSettings.parseCompactionModelKey(keyStr);
+    final agentId = parts.agentId;
+    final modelId = parts.modelId;
+    final adapter = widget.agentRegistry.adapterById(agentId);
+    final providerName = adapter?.profile.name ?? agentId;
+    final title =
+        displayLabel ??
+        (modelId != null ? '$providerName · $modelId' : providerName);
+    final nativeEnvVar = widget.nativeAutoCompactEnvVarFor?.call(agentId);
+    final isEditingCustom = _editingKey == keyStr;
+    final matchesPreset = _presets.any(
+      (p) => policy.budgetTokens == p.tokens && policy.budgetPercent == p.percent,
+    );
+    final customLabel = (policy.hasConfiguredBudget && !matchesPreset)
+        ? l10n.usageAutoCompactPresetCustomActive(
+            _formatCompactionPolicyBudget(policy),
+          )
+        : l10n.usageAutoCompactPresetCustom;
+
+    return Container(
+      key: ValueKey<String>('compaction-policy-row-$keyStr'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colors.bgElevated,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      title,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 12.5,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                    if (nativeEnvVar != null && nativeEnvVar.isNotEmpty)
+                      Tooltip(
+                        message: l10n.usageAutoCompactNativeTooltip(
+                          providerName,
+                          nativeEnvVar,
+                        ),
+                        child: SettingsStatusBadge(
+                          label: l10n.usageAutoCompactNativeBadge,
+                          tone: SettingsTone.accent,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              SettingsStatusBadge(
+                label: (policy.enabled && policy.hasConfiguredBudget)
+                    ? l10n.usageAutoCompactModeCustom
+                    : l10n.usageAutoCompactModeNative,
+                tone: (policy.enabled && policy.hasConfiguredBudget)
+                    ? SettingsTone.accent
+                    : SettingsTone.neutral,
+              ),
+              const SizedBox(width: 8),
+              SettingsToggleSwitch(
+                value: policy.enabled,
+                onChanged: modelId == null
+                    ? null
+                    : (val) {
+                        if (!val) {
+                          // Preserve saved custom threshold when switching back to Provider native.
+                          unawaited(
+                            _saveModelPolicy(
+                              agentId: agentId,
+                              modelId: modelId,
+                              policy: policy.copyWith(enabled: false),
+                            ),
+                          );
+                          return;
+                        }
+                        unawaited(
+                          _saveModelPolicy(
+                            agentId: agentId,
+                            modelId: modelId,
+                            policy: policy.hasConfiguredBudget
+                                ? policy.copyWith(enabled: true)
+                                : policy.copyWith(
+                                    enabled: true,
+                                    budgetPercent: 50,
+                                    clearBudgetTokens: true,
+                                  ),
+                          ),
+                        );
+                      },
+              ),
+              const SizedBox(width: 6),
+              SettingsButton(
+                label: l10n.usageAutoCompactSettingsRemove,
+                variant: SettingsButtonVariant.quiet,
+                compact: true,
+                onTap: () => unawaited(_removePolicyKey(keyStr)),
+              ),
+            ],
+          ),
+          if (modelId != null) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final preset in _presets)
+                  SettingsFilterChip(
+                    label: preset.label,
+                    mono: true,
+                    selected:
+                        policy.enabled &&
+                        policy.budgetTokens == preset.tokens &&
+                        policy.budgetPercent == preset.percent,
+                    onTap: () {
+                      setState(() {
+                        if (_editingKey == keyStr) _editingKey = null;
+                        _customError = null;
+                      });
+                      unawaited(
+                        _saveModelPolicy(
+                          agentId: agentId,
+                          modelId: modelId,
+                          policy: ModelCompactionPolicy(
+                            enabled: true,
+                            budgetTokens: preset.tokens,
+                            budgetPercent: preset.percent,
+                            forwardNativeEnv: true,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                SettingsFilterChip(
+                  label: customLabel,
+                  mono: false,
+                  selected:
+                      (policy.enabled &&
+                          policy.hasConfiguredBudget &&
+                          !matchesPreset) ||
+                      isEditingCustom,
+                  onTap: () {
+                    setState(() {
+                      if (isEditingCustom) {
+                        _editingKey = null;
+                        _customError = null;
+                      } else {
+                        _editingKey = keyStr;
+                        _customError = null;
+                        _customController.text = _formatCompactionPolicyBudget(
+                          policy,
+                        );
+                      }
+                    });
+                  },
+                ),
+              ],
+            ),
+            if (isEditingCustom) ...[
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: SettingsTextField(
+                      controller: _customController,
+                      mono: true,
+                      hintText: l10n.usageAutoCompactCustomHint,
+                      showClear: true,
+                      onChanged: (_) {
+                        if (_customError != null) {
+                          setState(() => _customError = null);
+                        }
+                      },
+                      onSubmitted: (_) => unawaited(
+                        _submitCustomFor(
+                          agentId: agentId,
+                          modelId: modelId,
+                          l10n: l10n,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  SettingsButton(
+                    label: l10n.usageAutoCompactCustomApply,
+                    variant: SettingsButtonVariant.secondary,
+                    compact: true,
+                    onTap: () => unawaited(
+                      _submitCustomFor(
+                        agentId: agentId,
+                        modelId: modelId,
+                        l10n: l10n,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (_customError != null) ...[
+                const SizedBox(height: 5),
+                Text(
+                  _customError!,
+                  style: PolyglotTypography.uiLabel(
+                    colors.statusDanger,
+                    size: 10.5,
+                  ),
+                ),
+              ],
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 /// Accessible aerospace semantic colors for last-turn token makeup categories
 /// across both Dark ("Deep Field") and Light ("Flight Manual") themes.
 abstract final class TokenMakeupColors {
@@ -608,7 +1399,8 @@ final class _TokenMakeupBreakdown {
     int nonNeg(int? v) => (v == null || v <= 0) ? 0 : v;
 
     final rawInput = nonNeg(turn.inputTokens);
-    final cached = nonNeg(turn.cachedReadTokens) + nonNeg(turn.cachedWriteTokens);
+    final cached =
+        nonNeg(turn.cachedReadTokens) + nonNeg(turn.cachedWriteTokens);
     final thought = nonNeg(turn.thoughtTokens);
     final output = nonNeg(turn.outputTokens);
     final reportedTotal = nonNeg(turn.totalTokens);
@@ -686,11 +1478,43 @@ final class _TokenMakeupBreakdown {
 
   String contextTooltip({
     required int contextUsed,
-    required int contextSize,
+    required int effectiveDenominator,
+    required int rawContextSize,
     required double fraction,
-  }) =>
-      'Context: ${formatCompactTokens(contextUsed)} / ${formatCompactTokens(contextSize)} (${(fraction * 100).round()}%)\n'
-      '${segments.map(segmentTooltip).join('\n')}';
+    required bool hasBudget,
+    required bool pendingRefresh,
+    required AppLocalizations l10n,
+  }) {
+    final usedText = pendingRefresh ? '--' : formatCompactTokens(contextUsed);
+    final denomText = formatCompactTokens(effectiveDenominator);
+    final pctText = '${(fraction * 100).round()}';
+    final lines = <String>[
+      if (pendingRefresh) l10n.statusBarCompactedPendingRefresh,
+      if (hasBudget)
+        pendingRefresh
+            ? l10n.statusBarTooltipBudgetPending(denomText)
+            : l10n.statusBarTooltipBudget(usedText, denomText, pctText)
+      else if (pendingRefresh && rawContextSize > 0)
+        l10n.statusBarTooltipCapacityPending(
+          formatCompactTokens(rawContextSize),
+        )
+      else if (!pendingRefresh)
+        l10n.statusBarTooltipCapacity(usedText, denomText, pctText),
+      if (hasBudget && rawContextSize > 0)
+        pendingRefresh
+            ? l10n.statusBarTooltipCapacityPending(
+                formatCompactTokens(rawContextSize),
+              )
+            : l10n.statusBarTooltipCapacity(
+                usedText,
+                formatCompactTokens(rawContextSize),
+                ((contextUsed / rawContextSize).clamp(0.0, 1.0) * 100)
+                    .toStringAsFixed(1),
+              ),
+      ...segments.map(segmentTooltip),
+    ];
+    return lines.join('\n');
+  }
 }
 
 /// Current session context window and last-turn token breakdown card shown in
@@ -700,22 +1524,29 @@ final class SessionTokenUsageCard extends StatelessWidget {
     super.key,
     required this.usage,
     this.activeModelLabel,
+    this.isBusy = false,
+    this.onCompact,
   });
 
   final SessionUsage usage;
   final String? activeModelLabel;
+  final bool isBusy;
+  final void Function({String? instructions})? onCompact;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
     final isDark = context.isDark;
-    final hasContext = usage.contextSize > 0;
-    final fraction = hasContext
-        ? (usage.contextUsed / usage.contextSize).clamp(0.0, 1.0)
-        : 0.0;
-    final fillColor = fraction >= 0.9
-        ? colors.statusDanger
-        : (fraction >= 0.7 ? colors.accentSecondary : colors.statusOk);
+    final l10n = context.l10n;
+    final denom = usage.effectiveDenominator;
+    final hasContext = usage.hasContextWindow;
+    final pendingRefresh = usage.contextUsagePendingRefresh;
+    final fraction = usage.effectiveFraction;
+    final fillColor = pendingRefresh
+        ? colors.statusOk
+        : (fraction >= 0.9
+              ? colors.statusDanger
+              : (fraction >= 0.7 ? colors.accentSecondary : colors.statusOk));
     final TokenUsage? turn = usage.lastTurnUsage;
     final makeup = _TokenMakeupBreakdown.fromTurn(turn, isDark: isDark);
 
@@ -743,6 +1574,7 @@ final class SessionTokenUsageCard extends StatelessWidget {
                       ? ClipRRect(
                           borderRadius: BorderRadius.circular(99),
                           child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               for (final seg in makeup.segments)
                                 Expanded(
@@ -765,12 +1597,16 @@ final class SessionTokenUsageCard extends StatelessWidget {
         ),
       );
 
-      if (!makeup.hasSegments) return bar;
+      if (!hasContext) return bar;
       return Tooltip(
         message: makeup.contextTooltip(
           contextUsed: usage.contextUsed,
-          contextSize: usage.contextSize,
+          effectiveDenominator: denom,
+          rawContextSize: usage.contextSize,
           fraction: fraction,
+          hasBudget: usage.hasEffectiveCompactLimit,
+          pendingRefresh: pendingRefresh,
+          l10n: l10n,
         ),
         waitDuration: const Duration(milliseconds: 250),
         child: bar,
@@ -810,7 +1646,9 @@ final class SessionTokenUsageCard extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      'Context window',
+                      usage.hasEffectiveCompactLimit
+                          ? l10n.usageContextBudgetLabel
+                          : l10n.usageContextWindowLabel,
                       style: PolyglotTypography.uiLabel(
                         colors.textPrimary,
                         size: 12.5,
@@ -819,11 +1657,17 @@ final class SessionTokenUsageCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 1),
                     Text(
-                      hasContext
-                          ? '${formatCompactTokens(usage.contextUsed)} / ${formatCompactTokens(usage.contextSize)} tokens'
-                          : (activeModelLabel != null
-                                ? '$activeModelLabel · awaiting prompt'
-                                : 'No tokens recorded yet'),
+                      pendingRefresh
+                          ? '${l10n.statusBarCompactedPendingRefresh}'
+                                '${hasContext ? ' · ${formatCompactTokens(denom)}' : ''}'
+                          : (hasContext
+                                ? '${formatCompactTokens(usage.contextUsed)} / ${formatCompactTokens(denom)}'
+                                      '${usage.hasEffectiveCompactLimit && usage.contextSize > 0 ? ' (${formatCompactTokens(usage.contextSize)})' : ''}'
+                                : (activeModelLabel != null
+                                      ? l10n.usageAwaitingPrompt(
+                                          activeModelLabel!,
+                                        )
+                                      : l10n.usageNoTokensYet)),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: PolyglotTypography.mono(
@@ -837,9 +1681,9 @@ final class SessionTokenUsageCard extends StatelessWidget {
               if (hasContext) ...[
                 const SizedBox(width: 8),
                 Text(
-                  '${(fraction * 100).round()}%',
+                  usage.formattedPercentLabel,
                   style: PolyglotTypography.mono(
-                    fillColor,
+                    pendingRefresh ? colors.textMuted : fillColor,
                     size: 12.5,
                     weight: FontWeight.w600,
                   ),
@@ -850,6 +1694,60 @@ final class SessionTokenUsageCard extends StatelessWidget {
           if (hasContext) ...[
             const SizedBox(height: 10),
             buildContextProgressBar(),
+          ],
+          if (usage.displayTps != null ||
+              usage.displayCacheHitRatio != null ||
+              usage.lastTurnTtftMs != null ||
+              onCompact != null) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (usage.displayCacheHitRatio != null)
+                  _TokenMetricPill(
+                    dotColor: TokenMakeupColors.cached(isDark),
+                    label: l10n.usageMetricCacheHit,
+                    value: '${(usage.displayCacheHitRatio! * 100).round()}%',
+                  ),
+                if (usage.displayTps != null)
+                  _TokenMetricPill(
+                    dotColor: colors.accentPrimary,
+                    label: usage.isLiveTpsEstimate
+                        ? l10n.usageMetricLiveTps
+                        : l10n.usageMetricTps,
+                    value:
+                        '${usage.isLiveTpsEstimate ? '~' : ''}${usage.displayTps!.toStringAsFixed(1)}/s',
+                  ),
+                if (usage.lastTurnTtftMs != null)
+                  _TokenMetricPill(
+                    label: l10n.usageMetricTtft,
+                    value: formatTurnDuration(usage.lastTurnTtftMs!),
+                  ),
+                if (onCompact != null)
+                  SettingsButton(
+                    label: usage.compactionInProgress
+                        ? l10n.statusBarCompacting
+                        : l10n.statusBarCompactAction,
+                    icon: PolyglotIcons.compact,
+                    variant: SettingsButtonVariant.quiet,
+                    compact: true,
+                    loading: usage.compactionInProgress,
+                    tooltip: usage.compactionInProgress
+                        ? l10n.statusBarCompactTooltipRunning
+                        : (isBusy
+                              ? l10n.statusBarCompactTooltipBusy
+                              : l10n.statusBarCompactTooltipReady),
+                    onTap: (!isBusy && !usage.compactionInProgress)
+                        ? () => showCompactConfirmPopover(
+                            context,
+                            onConfirm: onCompact!,
+                          )
+                        : null,
+                  ),
+              ],
+            ),
           ],
           if (turn != null) ...[
             const SizedBox(height: 12),
@@ -1103,11 +2001,19 @@ final class ContextUsageTab extends StatelessWidget {
     super.key,
     required this.agentRegistry,
     this.session,
+    this.settingsService,
+    this.isRemoteMirror = false,
+    this.nativeAutoCompactEnvVarFor,
+    this.onCompact,
     this.onOpenAllUsage,
   });
 
   final AgentRegistry? agentRegistry;
   final SessionSnapshot? session;
+  final SettingsService? settingsService;
+  final bool isRemoteMirror;
+  final String? Function(String agentId)? nativeAutoCompactEnvVarFor;
+  final void Function({String? instructions})? onCompact;
   final VoidCallback? onOpenAllUsage;
 
   @override
@@ -1145,7 +2051,26 @@ final class ContextUsageTab extends StatelessWidget {
             SessionTokenUsageCard(
               usage: session?.usage ?? const SessionUsage(),
               activeModelLabel: activeModelLabel,
+              isBusy: session?.isBusy ?? false,
+              onCompact: session != null ? onCompact : null,
             ),
+            if (settingsService != null) ...[
+              const SizedBox(height: 14),
+              _ActiveAutoCompactSummaryCard(
+                settingsService: settingsService!,
+                agentId: activeAgentId,
+                providerName: adapter?.profile.name ?? activeAgentId,
+                modelId:
+                    session?.modelConfigOption?.currentValue ??
+                    session?.models?.currentModelId,
+                modelLabel: activeModelLabel,
+                isRemoteMirror: isRemoteMirror,
+                nativeAutoCompactEnvVar: nativeAutoCompactEnvVarFor?.call(
+                  activeAgentId,
+                ),
+                onManageInSettings: onOpenAllUsage,
+              ),
+            ],
             if (adapter != null) ...[
               const SizedBox(height: 18),
               Text(

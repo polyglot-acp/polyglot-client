@@ -72,6 +72,7 @@ final class ContextPanel extends StatefulWidget {
     this.remoteNodeId,
     this.remoteNodeName,
     this.commandRegistry,
+    this.nativeAutoCompactEnvVarFor,
     this.onOpenAllUsage,
     this.onOpenBrowserSettings,
     this.showLogTab = false,
@@ -107,7 +108,11 @@ final class ContextPanel extends StatefulWidget {
   final FilePreviewRequest? previewRequest;
   final int previewRequestRevision;
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
-  final void Function(String pathOrUrl, {Uint8List? bytes, String? displayName})?
+  final void Function(
+    String pathOrUrl, {
+    Uint8List? bytes,
+    String? displayName,
+  })?
   onOpenImageLightbox;
   final AppSettings? settings;
   final SettingsService? settingsService;
@@ -117,6 +122,7 @@ final class ContextPanel extends StatefulWidget {
   final String? remoteNodeId;
   final String? remoteNodeName;
   final CommandRegistry? commandRegistry;
+  final String? Function(String agentId)? nativeAutoCompactEnvVarFor;
   final VoidCallback? onOpenAllUsage;
   final VoidCallback? onOpenBrowserSettings;
 
@@ -283,7 +289,8 @@ final class _ContextPanelState extends State<ContextPanel> {
         _focusSwitcherKey.currentContext?.findRenderObject() as RenderBox?;
     if (triggerBox == null) return;
 
-    final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final overlay =
+        Overlay.of(context).context.findRenderObject()! as RenderBox;
     final topLeft = triggerBox.localToGlobal(Offset.zero, ancestor: overlay);
     final triggerRect = topLeft & triggerBox.size;
     final screenSize = overlay.size;
@@ -300,16 +307,24 @@ final class _ContextPanelState extends State<ContextPanel> {
     final mod = isMac ? '⌘' : 'Ctrl+';
 
     final reviewShortcut =
-        widget.commandRegistry?.effectiveShortcut('view.open_review')?.platformLabel ??
+        widget.commandRegistry
+            ?.effectiveShortcut('view.open_review')
+            ?.platformLabel ??
         '${mod}1';
     final planShortcut =
-        widget.commandRegistry?.effectiveShortcut('view.open_plan')?.platformLabel ??
+        widget.commandRegistry
+            ?.effectiveShortcut('view.open_plan')
+            ?.platformLabel ??
         '${mod}2';
     final changesShortcut =
-        widget.commandRegistry?.effectiveShortcut('view.open_changes')?.platformLabel ??
+        widget.commandRegistry
+            ?.effectiveShortcut('view.open_changes')
+            ?.platformLabel ??
         '${mod}3';
     final usageShortcut =
-        widget.commandRegistry?.effectiveShortcut('view.open_usage')?.platformLabel ??
+        widget.commandRegistry
+            ?.effectiveShortcut('view.open_usage')
+            ?.platformLabel ??
         '${mod}4';
     final browserShortcut =
         widget.commandRegistry
@@ -322,7 +337,9 @@ final class _ContextPanelState extends State<ContextPanel> {
             ?.platformLabel ??
         (isMac ? '⇧⌘G' : 'Ctrl+Shift+G');
     final logShortcut =
-        widget.commandRegistry?.effectiveShortcut('view.open_log')?.platformLabel ??
+        widget.commandRegistry
+            ?.effectiveShortcut('view.open_log')
+            ?.platformLabel ??
         (isMac ? '⌘⇧L' : 'Ctrl+Shift+L');
     final l10n = context.l10n;
 
@@ -383,9 +400,9 @@ final class _ContextPanelState extends State<ContextPanel> {
                         badge: reviewBadge,
                         shortcut: reviewShortcut,
                         selected: widget.activeTab == ContextPanelTab.review,
-                        onTap: () => Navigator.of(
-                          dialogContext,
-                        ).pop(ContextPanelTab.review),
+                        onTap: () =>
+                            Navigator.of(dialogContext)
+                                .pop(ContextPanelTab.review),
                       ),
                       _SwitcherRow(
                         tab: ContextPanelTab.plan,
@@ -395,24 +412,27 @@ final class _ContextPanelState extends State<ContextPanel> {
                             : null,
                         shortcut: planShortcut,
                         selected: widget.activeTab == ContextPanelTab.plan,
-                        onTap: () => Navigator.of(
-                          dialogContext,
-                        ).pop(ContextPanelTab.plan),
+                        onTap: () =>
+                            Navigator.of(dialogContext)
+                                .pop(ContextPanelTab.plan),
                       ),
                       _SwitcherRow(
                         tab: ContextPanelTab.graph,
                         label: l10n.turnGraphTabTitle,
                         badge:
                             widget.activeSession != null &&
-                                widget.activeSession!.state.sideBranches
+                                widget
+                                    .activeSession!
+                                    .state
+                                    .sideBranches
                                     .isNotEmpty
                             ? '${widget.activeSession!.state.sideBranches.where((SideBranch b) => b.status == SideBranchStatus.active).length}'
                             : null,
                         shortcut: graphShortcut,
                         selected: widget.activeTab == ContextPanelTab.graph,
-                        onTap: () => Navigator.of(
-                          dialogContext,
-                        ).pop(ContextPanelTab.graph),
+                        onTap: () =>
+                            Navigator.of(dialogContext)
+                                .pop(ContextPanelTab.graph),
                       ),
                       _SwitcherRow(
                         tab: ContextPanelTab.changes,
@@ -420,9 +440,9 @@ final class _ContextPanelState extends State<ContextPanel> {
                         badge: changeCount > 0 ? '$changeCount' : null,
                         shortcut: changesShortcut,
                         selected: widget.activeTab == ContextPanelTab.changes,
-                        onTap: () => Navigator.of(
-                          dialogContext,
-                        ).pop(ContextPanelTab.changes),
+                        onTap: () =>
+                            Navigator.of(dialogContext)
+                                .pop(ContextPanelTab.changes),
                       ),
                       if (widget.browserService != null &&
                           widget.settingsService != null)
@@ -438,9 +458,9 @@ final class _ContextPanelState extends State<ContextPanel> {
                               : null,
                           shortcut: browserShortcut,
                           selected: widget.activeTab == ContextPanelTab.browser,
-                          onTap: () => Navigator.of(
-                            dialogContext,
-                          ).pop(ContextPanelTab.browser),
+                          onTap: () =>
+                              Navigator.of(dialogContext)
+                                  .pop(ContextPanelTab.browser),
                         ),
                       _SwitcherRow(
                         tab: ContextPanelTab.usage,
@@ -448,9 +468,9 @@ final class _ContextPanelState extends State<ContextPanel> {
                         badge: usageBadge,
                         shortcut: usageShortcut,
                         selected: widget.activeTab == ContextPanelTab.usage,
-                        onTap: () => Navigator.of(
-                          dialogContext,
-                        ).pop(ContextPanelTab.usage),
+                        onTap: () =>
+                            Navigator.of(dialogContext)
+                                .pop(ContextPanelTab.usage),
                       ),
                       if (widget.showLogTab)
                         _SwitcherRow(
@@ -459,9 +479,9 @@ final class _ContextPanelState extends State<ContextPanel> {
                           badge: logCount > 0 ? '$logCount' : null,
                           shortcut: logShortcut,
                           selected: widget.activeTab == ContextPanelTab.log,
-                          onTap: () => Navigator.of(
-                            dialogContext,
-                          ).pop(ContextPanelTab.log),
+                          onTap: () =>
+                              Navigator.of(dialogContext)
+                                  .pop(ContextPanelTab.log),
                         ),
                     ],
                   ),
@@ -588,8 +608,8 @@ final class _ContextPanelState extends State<ContextPanel> {
     final activeAgentId =
         state?.agentProfileId ?? widget.agentRegistry?.defaultAgentId ?? 'agy';
     final activeQuota = widget.agentRegistry?.quotaFor(activeAgentId);
-    final String? usageBadge = usage.contextSize > 0
-        ? '${((usage.contextUsed / usage.contextSize).clamp(0.0, 1.0) * 100).round()}%'
+    final String? usageBadge = usage.hasContextWindow
+        ? usage.formattedPercentLabel
         : (activeQuota != null &&
                   activeQuota.groups.isNotEmpty &&
                   activeQuota.groups.first.buckets.isNotEmpty
@@ -726,10 +746,7 @@ final class _ContextPanelState extends State<ContextPanel> {
                     key: const ValueKey<String>('qj-graph'),
                     tooltip: l10n.turnGraphTabTitle,
                     compact: compact,
-                    icon: ForkBranchGlyph(
-                      size: 13.5,
-                      color: colors.textMuted,
-                    ),
+                    icon: ForkBranchGlyph(size: 13.5, color: colors.textMuted),
                     trailing:
                         state.sideBranches.any(
                           (b) => b.status == SideBranchStatus.active,
@@ -796,10 +813,9 @@ final class _ContextPanelState extends State<ContextPanel> {
                         ? l10n.contextPanelUsageBadge(usageBadge)
                         : l10n.contextPanelUsageTooltip,
                     compact: compact,
-                    icon: usage.contextSize > 0
+                    icon: usage.hasContextWindow
                         ? OrbitalContextRing(
-                            fraction: (usage.contextUsed / usage.contextSize)
-                                .clamp(0.0, 1.0),
+                            fraction: usage.effectiveFraction,
                             size: 13.5,
                           )
                         : Icon(
@@ -887,87 +903,95 @@ final class _ContextPanelState extends State<ContextPanel> {
                   ),
                   ContextPanelTab.graph =>
                     widget.mainlineReadingPosition != null
-                    ? ValueListenableBuilder<({String? entryId, bool atBottom})>(
-                        valueListenable: widget.mainlineReadingPosition!,
-                        builder: (context, pos, _) => TurnGraphTab(
-                          key: ValueKey<String>(
-                            'turn-graph-${widget.activeSession?.state.id ?? 'none'}',
+                        ? ValueListenableBuilder<
+                            ({String? entryId, bool atBottom})
+                          >(
+                            valueListenable: widget.mainlineReadingPosition!,
+                            builder: (context, pos, _) => TurnGraphTab(
+                              key: ValueKey<String>(
+                                'turn-graph-${widget.activeSession?.state.id ?? 'none'}',
+                              ),
+                              session: widget.activeSession,
+                              agentRegistry: widget.agentRegistry,
+                              remoteAgents: widget.remoteAgents,
+                              settings: widget.settings,
+                              onSavedBroadcastTargetsChanged:
+                                  widget.settingsService != null
+                                  ? (slots) => unawaited(
+                                      widget.settingsService!
+                                          .setSavedBroadcastTargets(slots),
+                                    )
+                                  : null,
+                              requireBranchBypassConsent:
+                                  !(widget
+                                          .settings
+                                          ?.branchBypassConsentDismissed ??
+                                      false),
+                              onDismissBranchBypassConsent:
+                                  widget.settingsService != null
+                                  ? () => unawaited(
+                                      widget.settingsService!
+                                          .setBranchBypassConsentDismissed(
+                                            true,
+                                          ),
+                                    )
+                                  : null,
+                              focusedBranchId: widget.focusedBranchId,
+                              focusRevision: widget.branchFocusRevision,
+                              activeMainlineEntryId: pos.entryId,
+                              transcriptAtBottom: pos.atBottom,
+                              onSelectEntry: widget.onSelectEntry,
+                              onRequestFork: widget.onRequestFork,
+                              onPrefillComposer: widget.onPrefillComposer,
+                              onOpenTurnGraph: widget.onOpenTurnGraph,
+                              onOpenFileLink: widget.onOpenFileLink,
+                              onOpenDiffInReview: widget.onInspectDiff,
+                              onOpenImage: widget.onOpenImageLightbox != null
+                                  ? (pathOrUrl) =>
+                                        widget.onOpenImageLightbox!(pathOrUrl)
+                                  : null,
+                            ),
+                          )
+                        : TurnGraphTab(
+                            key: ValueKey<String>(
+                              'turn-graph-${widget.activeSession?.state.id ?? 'none'}',
+                            ),
+                            session: widget.activeSession,
+                            agentRegistry: widget.agentRegistry,
+                            remoteAgents: widget.remoteAgents,
+                            settings: widget.settings,
+                            onSavedBroadcastTargetsChanged:
+                                widget.settingsService != null
+                                ? (slots) => unawaited(
+                                    widget.settingsService!
+                                        .setSavedBroadcastTargets(slots),
+                                  )
+                                : null,
+                            requireBranchBypassConsent:
+                                !(widget
+                                        .settings
+                                        ?.branchBypassConsentDismissed ??
+                                    false),
+                            onDismissBranchBypassConsent:
+                                widget.settingsService != null
+                                ? () => unawaited(
+                                    widget.settingsService!
+                                        .setBranchBypassConsentDismissed(true),
+                                  )
+                                : null,
+                            focusedBranchId: widget.focusedBranchId,
+                            focusRevision: widget.branchFocusRevision,
+                            onSelectEntry: widget.onSelectEntry,
+                            onRequestFork: widget.onRequestFork,
+                            onPrefillComposer: widget.onPrefillComposer,
+                            onOpenTurnGraph: widget.onOpenTurnGraph,
+                            onOpenFileLink: widget.onOpenFileLink,
+                            onOpenDiffInReview: widget.onInspectDiff,
+                            onOpenImage: widget.onOpenImageLightbox != null
+                                ? (pathOrUrl) =>
+                                      widget.onOpenImageLightbox!(pathOrUrl)
+                                : null,
                           ),
-                          session: widget.activeSession,
-                          agentRegistry: widget.agentRegistry,
-                          remoteAgents: widget.remoteAgents,
-                          settings: widget.settings,
-                          onSavedBroadcastTargetsChanged:
-                              widget.settingsService != null
-                              ? (slots) => unawaited(
-                                  widget.settingsService!
-                                      .setSavedBroadcastTargets(slots),
-                                )
-                              : null,
-                          requireBranchBypassConsent:
-                              !(widget.settings?.branchBypassConsentDismissed ??
-                                  false),
-                          onDismissBranchBypassConsent:
-                              widget.settingsService != null
-                              ? () => unawaited(
-                                  widget.settingsService!
-                                      .setBranchBypassConsentDismissed(true),
-                                )
-                              : null,
-                          focusedBranchId: widget.focusedBranchId,
-                          focusRevision: widget.branchFocusRevision,
-                          activeMainlineEntryId: pos.entryId,
-                          transcriptAtBottom: pos.atBottom,
-                          onSelectEntry: widget.onSelectEntry,
-                          onRequestFork: widget.onRequestFork,
-                          onPrefillComposer: widget.onPrefillComposer,
-                          onOpenTurnGraph: widget.onOpenTurnGraph,
-                          onOpenFileLink: widget.onOpenFileLink,
-                          onOpenDiffInReview: widget.onInspectDiff,
-                          onOpenImage: widget.onOpenImageLightbox != null
-                              ? (pathOrUrl) =>
-                                    widget.onOpenImageLightbox!(pathOrUrl)
-                              : null,
-                        ),
-                      )
-                    : TurnGraphTab(
-                        key: ValueKey<String>(
-                          'turn-graph-${widget.activeSession?.state.id ?? 'none'}',
-                        ),
-                        session: widget.activeSession,
-                        agentRegistry: widget.agentRegistry,
-                        remoteAgents: widget.remoteAgents,
-                        settings: widget.settings,
-                        onSavedBroadcastTargetsChanged:
-                            widget.settingsService != null
-                            ? (slots) => unawaited(
-                                widget.settingsService!
-                                    .setSavedBroadcastTargets(slots),
-                              )
-                            : null,
-                        requireBranchBypassConsent:
-                            !(widget.settings?.branchBypassConsentDismissed ??
-                                false),
-                        onDismissBranchBypassConsent:
-                            widget.settingsService != null
-                            ? () => unawaited(
-                                widget.settingsService!
-                                    .setBranchBypassConsentDismissed(true),
-                              )
-                            : null,
-                        focusedBranchId: widget.focusedBranchId,
-                        focusRevision: widget.branchFocusRevision,
-                        onSelectEntry: widget.onSelectEntry,
-                        onRequestFork: widget.onRequestFork,
-                        onPrefillComposer: widget.onPrefillComposer,
-                        onOpenTurnGraph: widget.onOpenTurnGraph,
-                        onOpenFileLink: widget.onOpenFileLink,
-                        onOpenDiffInReview: widget.onInspectDiff,
-                        onOpenImage: widget.onOpenImageLightbox != null
-                            ? (pathOrUrl) =>
-                                  widget.onOpenImageLightbox!(pathOrUrl)
-                            : null,
-                      ),
                   ContextPanelTab.changes => ChangesTab(
                     changes: changes,
                     workspacePath: state?.workspacePath,
@@ -986,6 +1010,18 @@ final class _ContextPanelState extends State<ContextPanel> {
                   ContextPanelTab.usage => ContextUsageTab(
                     agentRegistry: widget.agentRegistry,
                     session: state,
+                    settingsService: widget.settingsService,
+                    isRemoteMirror:
+                        widget.activeSession?.isRemoteMirror ?? false,
+                    nativeAutoCompactEnvVarFor:
+                        widget.nativeAutoCompactEnvVarFor,
+                    onCompact: widget.activeSession != null
+                        ? ({instructions}) => unawaited(
+                            widget.activeSession!.compactSession(
+                              instructions: instructions,
+                            ),
+                          )
+                        : null,
                     onOpenAllUsage: widget.onOpenAllUsage,
                   ),
                   ContextPanelTab.log => LogTab(
@@ -1048,10 +1084,7 @@ final class _ContextPanelState extends State<ContextPanel> {
 Widget _tabIcon(ContextPanelTab tab, Color color, double size) => switch (tab) {
   ContextPanelTab.review => Icon(PolyglotIcons.diff, size: size, color: color),
   ContextPanelTab.plan => PlanRouteIcon(color: color, size: size),
-  ContextPanelTab.graph => ForkBranchGlyph(
-    size: size,
-    color: color,
-  ),
+  ContextPanelTab.graph => ForkBranchGlyph(size: size, color: color),
   ContextPanelTab.changes => Icon(
     PolyglotIcons.changes,
     size: size,
@@ -1062,11 +1095,7 @@ Widget _tabIcon(ContextPanelTab tab, Color color, double size) => switch (tab) {
     size: size,
     color: color,
   ),
-  ContextPanelTab.usage => Icon(
-    PolyglotIcons.usage,
-    size: size,
-    color: color,
-  ),
+  ContextPanelTab.usage => Icon(PolyglotIcons.usage, size: size, color: color),
   ContextPanelTab.log => Icon(PolyglotIcons.terminal, size: size, color: color),
 };
 

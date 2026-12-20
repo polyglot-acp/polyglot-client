@@ -22,8 +22,11 @@ enum LocalePreference {
 
   static LocalePreference fromWire(String? value) => switch (value) {
     'en' => LocalePreference.en,
-    'zh' || 'zh-Hans' || 'zh_Hans' || 'zh-CN' || 'zh_CN' =>
-      LocalePreference.zhHans,
+    'zh' ||
+    'zh-Hans' ||
+    'zh_Hans' ||
+    'zh-CN' ||
+    'zh_CN' => LocalePreference.zhHans,
     _ => LocalePreference.system,
   };
 }
@@ -600,8 +603,7 @@ final class BroadcastTargetSlot {
   });
 
   factory BroadcastTargetSlot.fromJson(Map<String, Object?> json) {
-    final rawAgent =
-        (json['agentId'] ?? json['agentProfileId']) as String?;
+    final rawAgent = (json['agentId'] ?? json['agentProfileId']) as String?;
     final agentId = rawAgent?.trim() ?? '';
     final modelId = (json['modelId'] as String?)?.trim();
     final modelName = (json['modelName'] as String?)?.trim();
@@ -684,6 +686,134 @@ final class BroadcastTargetSlot {
 
   @override
   int get hashCode => Object.hash(agentId, modelId, modelName, thoughtLevel);
+}
+
+/// Per-model auto-compaction ceiling policy (`ADR 0004`, `ADR 0009`).
+///
+/// Keyed in [AppSettings.modelCompactionPolicies] by canonical `agentId::modelId`
+/// (with optional `agentId` fallback) so 1M-context models and 200k-context
+/// models maintain independent compaction budgets.
+final class ModelCompactionPolicy {
+  const ModelCompactionPolicy({
+    this.enabled = false,
+    this.budgetTokens,
+    this.budgetPercent,
+    this.forwardNativeEnv = true,
+  });
+
+  factory ModelCompactionPolicy.fromJson(Map<String, Object?> json) =>
+      ModelCompactionPolicy(
+        enabled: json['enabled'] == true,
+        budgetTokens: json['budgetTokens'] is num
+            ? (json['budgetTokens']! as num).round()
+            : null,
+        budgetPercent: json['budgetPercent'] is num
+            ? (json['budgetPercent']! as num).round().clamp(1, 99)
+            : null,
+        forwardNativeEnv: json['forwardNativeEnv'] is bool
+            ? json['forwardNativeEnv']! as bool
+            : true,
+      );
+
+  static const ModelCompactionPolicy nativeDefault = ModelCompactionPolicy();
+
+  final bool enabled;
+  final int? budgetTokens;
+  final int? budgetPercent;
+  final bool forwardNativeEnv;
+
+  bool get isNativeDefault =>
+      !enabled && budgetTokens == null && budgetPercent == null;
+
+  bool get hasConfiguredBudget =>
+      (budgetTokens != null && budgetTokens! > 0) ||
+      (budgetPercent != null && budgetPercent! >= 1 && budgetPercent! <= 99);
+
+  ModelCompactionPolicy copyWith({
+    bool? enabled,
+    int? budgetTokens,
+    bool clearBudgetTokens = false,
+    int? budgetPercent,
+    bool clearBudgetPercent = false,
+    bool? forwardNativeEnv,
+  }) => ModelCompactionPolicy(
+    enabled: enabled ?? this.enabled,
+    budgetTokens: clearBudgetTokens
+        ? null
+        : (budgetTokens ?? this.budgetTokens),
+    budgetPercent: clearBudgetPercent
+        ? null
+        : (budgetPercent ?? this.budgetPercent),
+    forwardNativeEnv: forwardNativeEnv ?? this.forwardNativeEnv,
+  );
+
+  /// Parses flexible custom user budget strings such as `"25%"`, `"180k"`,
+  /// `"0.5m"`, `"256,000"`, or `"200000"`. Returns `null` when invalid.
+  static ({int? tokens, int? percent})? parseCustomBudget(String raw) {
+    final trimmed = raw.trim().replaceAll(',', '').replaceAll('_', '');
+    if (trimmed.isEmpty) return null;
+    if (trimmed.endsWith('%')) {
+      final numPart = trimmed.substring(0, trimmed.length - 1).trim();
+      final parsed = double.tryParse(numPart);
+      if (parsed == null || parsed.isNaN || !parsed.isFinite) return null;
+      final pct = parsed.round();
+      if (pct < 5 || pct > 99) return null;
+      return (tokens: null, percent: pct);
+    }
+    final lower = trimmed.toLowerCase();
+    var multiplier = 1.0;
+    var numPart = lower;
+    if (lower.endsWith('k')) {
+      multiplier = 1000.0;
+      numPart = lower.substring(0, lower.length - 1).trim();
+    } else if (lower.endsWith('m')) {
+      multiplier = 1000000.0;
+      numPart = lower.substring(0, lower.length - 1).trim();
+    }
+    final parsed = double.tryParse(numPart);
+    if (parsed == null || parsed.isNaN || !parsed.isFinite || parsed <= 0) {
+      return null;
+    }
+    final tokens = (parsed * multiplier).round();
+    if (tokens < 4000 || tokens > 10000000) return null;
+    return (tokens: tokens, percent: null);
+  }
+
+  /// Wire payload consumed by Rust `acpd-core` (`ADR 0004`).
+  ///
+  /// When [enabled] is `false` (Native default), omits budget limits and
+  /// disables native env forwarding so the provider uses its own ceiling.
+  Map<String, Object?> toCompactionPolicyJson() => <String, Object?>{
+    'postTurnAutoCompact': enabled,
+    if (enabled && budgetTokens != null && budgetTokens! > 0)
+      'budgetTokens': budgetTokens,
+    if (enabled &&
+        budgetPercent != null &&
+        budgetPercent! >= 1 &&
+        budgetPercent! <= 99)
+      'budgetPercent': budgetPercent,
+    'forwardNativeEnv': enabled && forwardNativeEnv,
+  };
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'enabled': enabled,
+    if (budgetTokens != null) 'budgetTokens': budgetTokens,
+    if (budgetPercent != null) 'budgetPercent': budgetPercent,
+    'forwardNativeEnv': forwardNativeEnv,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ModelCompactionPolicy &&
+          enabled == other.enabled &&
+          budgetTokens == other.budgetTokens &&
+          budgetPercent == other.budgetPercent &&
+          forwardNativeEnv == other.forwardNativeEnv;
+
+  @override
+  int get hashCode =>
+      Object.hash(enabled, budgetTokens, budgetPercent, forwardNativeEnv);
 }
 
 final class AppSettings {
@@ -804,6 +934,8 @@ final class AppSettings {
     this.computerUsePauseOnMouseMove = true,
     this.computerUseMcpEnabled = true,
     this.computerUseBlockedApps = defaultComputerUseBlockedApps,
+    this.showTelemetryStatusBar = true,
+    this.modelCompactionPolicies = const <String, ModelCompactionPolicy>{},
   }) : proxyMode =
            proxyMode ??
            (proxyEnabled ? AppProxyMode.custom : AppProxyMode.inherit);
@@ -994,8 +1126,7 @@ final class AppSettings {
       savedBroadcastTargets: List<BroadcastTargetSlot>.unmodifiable(
         parsedBroadcastTargets,
       ),
-      branchBypassConsentDismissed:
-          rawBranchBypassConsentDismissed is bool
+      branchBypassConsentDismissed: rawBranchBypassConsentDismissed is bool
           ? rawBranchBypassConsentDismissed
           : false,
       hubRelayEnabled: rawHubRelayEnabled is bool ? rawHubRelayEnabled : false,
@@ -1062,8 +1193,7 @@ final class AppSettings {
       preferredReviewIncludeSummary: revSummary is bool ? revSummary : true,
       preferredReviewIncludeDiffs: revDiffs is bool ? revDiffs : true,
       preferredReviewIncludeTerminal: revTerm is bool ? revTerm : false,
-      preferredReviewPrompt:
-          revPrompt is String && revPrompt.trim().isNotEmpty
+      preferredReviewPrompt: revPrompt is String && revPrompt.trim().isNotEmpty
           ? revPrompt.trim()
           : null,
       openFileLinksInPreview: openInPreview is bool ? openInPreview : true,
@@ -1236,7 +1366,8 @@ final class AppSettings {
       petPackPath: json['petPackPath'] is String
           ? (json['petPackPath']! as String).trim()
           : '',
-      petPreset: json['petPreset'] is String &&
+      petPreset:
+          json['petPreset'] is String &&
               (json['petPreset']! as String).trim().isNotEmpty
           ? (json['petPreset']! as String).trim().toLowerCase()
           : 'balanced',
@@ -1256,9 +1387,10 @@ final class AppSettings {
           ? (json['petWindowY']! as num).round()
           : null,
       petScale: json['petScale'] is num
-          ? (json['petScale']! as num)
-                .toDouble()
-                .clamp(minPetScale, maxPetScale)
+          ? (json['petScale']! as num).toDouble().clamp(
+              minPetScale,
+              maxPetScale,
+            )
           : 1.0,
       petAlwaysOnTop: json['petAlwaysOnTop'] is bool
           ? json['petAlwaysOnTop']! as bool
@@ -1332,7 +1464,31 @@ final class AppSettings {
                 .where((s) => s.isNotEmpty)
                 .toList(growable: false)
           : defaultComputerUseBlockedApps,
+      showTelemetryStatusBar: json['showTelemetryStatusBar'] is bool
+          ? json['showTelemetryStatusBar']! as bool
+          : true,
+      modelCompactionPolicies: _parseModelCompactionPolicies(
+        json['modelCompactionPolicies'],
+      ),
     );
+  }
+
+  static Map<String, ModelCompactionPolicy> _parseModelCompactionPolicies(
+    Object? raw,
+  ) {
+    if (raw is! Map<Object?, Object?>) {
+      return const <String, ModelCompactionPolicy>{};
+    }
+    final out = <String, ModelCompactionPolicy>{};
+    for (final MapEntry(:key, :value) in raw.entries) {
+      if (key is! String || value is! Map<Object?, Object?>) continue;
+      final normKey = key.trim().toLowerCase();
+      if (normKey.isEmpty) continue;
+      out[normKey] = ModelCompactionPolicy.fromJson(
+        value.cast<String, Object?>(),
+      );
+    }
+    return Map<String, ModelCompactionPolicy>.unmodifiable(out);
   }
 
   /// Optional per-agent executable path overrides keyed by agent profile ID.
@@ -1759,6 +1915,101 @@ final class AppSettings {
   /// Sensitive application names blocked from Computer Use inspection/input.
   final List<String> computerUseBlockedApps;
 
+  /// Whether the full-width bottom KDE-style telemetry status bar is visible (`ADR 0009`).
+  final bool showTelemetryStatusBar;
+
+  /// Per-model auto-compaction policies keyed strictly by `agentId::modelId` (`ADR 0009 v2`).
+  final Map<String, ModelCompactionPolicy> modelCompactionPolicies;
+
+  /// Builds the canonical storage key for a provider/model compaction budget.
+  static String compactionModelKey(String agentId, [String? modelId]) {
+    final normAgent = agentId.trim().toLowerCase();
+    final normModel = modelId?.trim().toLowerCase() ?? '';
+    return normModel.isNotEmpty ? '$normAgent::$normModel' : normAgent;
+  }
+
+  /// Splits a canonical `agentId::modelId` compaction key into its parts.
+  static ({String agentId, String? modelId}) parseCompactionModelKey(
+    String key,
+  ) {
+    final idx = key.indexOf('::');
+    if (idx < 0) {
+      return (agentId: key.trim(), modelId: null);
+    }
+    final agentId = key.substring(0, idx).trim();
+    final modelId = key.substring(idx + 2).trim();
+    return (agentId: agentId, modelId: modelId.isEmpty ? null : modelId);
+  }
+
+  /// Resolves the exact per-model compaction policy for `(agentId, modelId)`.
+  ///
+  /// Never falls back from a specific `agentId::modelId` to a bare `agentId`
+  /// entry so policies saved for one model never leak across sibling models.
+  ModelCompactionPolicy compactionPolicyFor({
+    required String agentId,
+    String? modelId,
+  }) {
+    final normModel = modelId?.trim() ?? '';
+    if (normModel.isEmpty) {
+      return ModelCompactionPolicy.nativeDefault;
+    }
+    final exactKey = compactionModelKey(agentId, normModel);
+    return modelCompactionPolicies[exactKey] ??
+        ModelCompactionPolicy.nativeDefault;
+  }
+
+  /// Returns a copy with [policy] saved under `agentId::modelId` (preserving
+  /// disabled entries that remember a custom threshold so re-enabling restores it).
+  AppSettings withModelCompactionPolicy({
+    required String agentId,
+    String? modelId,
+    required ModelCompactionPolicy policy,
+  }) {
+    final normModel = modelId?.trim() ?? '';
+    if (normModel.isEmpty) return this;
+    final key = compactionModelKey(agentId, normModel);
+    final next = Map<String, ModelCompactionPolicy>.from(
+      modelCompactionPolicies,
+    );
+    if (policy.isNativeDefault) {
+      next.remove(key);
+    } else {
+      next[key] = policy;
+    }
+    return copyWith(
+      modelCompactionPolicies: Map<String, ModelCompactionPolicy>.unmodifiable(
+        next,
+      ),
+    );
+  }
+
+  /// Returns a copy with the saved model policy at [key] removed.
+  AppSettings withoutModelCompactionPolicy(String key) {
+    if (!modelCompactionPolicies.containsKey(key)) return this;
+    final next = Map<String, ModelCompactionPolicy>.from(
+      modelCompactionPolicies,
+    )..remove(key);
+    return copyWith(
+      modelCompactionPolicies: Map<String, ModelCompactionPolicy>.unmodifiable(
+        next,
+      ),
+    );
+  }
+
+  /// Serializes the active dual-track compaction policy for `acpd-core` (`ADR 0004`).
+  Map<String, Object?> toCompactionPolicyJson({
+    String? agentId,
+    String? modelId,
+  }) {
+    if (agentId != null && agentId.trim().isNotEmpty) {
+      return compactionPolicyFor(
+        agentId: agentId,
+        modelId: modelId,
+      ).toCompactionPolicyJson();
+    }
+    return ModelCompactionPolicy.nativeDefault.toCompactionPolicyJson();
+  }
+
   /// Active command template resolved from [externalEditorPreset] and custom override.
   String get effectiveExternalEditorCommand {
     if (externalEditorPreset == ExternalEditorPreset.custom) {
@@ -1770,10 +2021,10 @@ final class AppSettings {
   /// Display name shown on `Open in <Editor>` buttons.
   String get externalEditorLabel =>
       externalEditorPreset == ExternalEditorPreset.system
-          ? 'Open'
-          : (externalEditorPreset == ExternalEditorPreset.custom
-                ? 'Editor'
-                : externalEditorPreset.label);
+      ? 'Open'
+      : (externalEditorPreset == ExternalEditorPreset.custom
+            ? 'Editor'
+            : externalEditorPreset.label);
 
   /// Returns the configured executable path override for [agentId], if any.
   String? executableOverrideFor(String agentId) =>
@@ -1919,6 +2170,8 @@ final class AppSettings {
     bool? computerUsePauseOnMouseMove,
     bool? computerUseMcpEnabled,
     List<String>? computerUseBlockedApps,
+    bool? showTelemetryStatusBar,
+    Map<String, ModelCompactionPolicy>? modelCompactionPolicies,
   }) => AppSettings(
     agentExecutablePaths: agentExecutablePaths ?? this.agentExecutablePaths,
     defaultWorkspace: clearDefaultWorkspace
@@ -1933,11 +2186,8 @@ final class AppSettings {
         crossSessionSendEnabled ?? this.crossSessionSendEnabled,
     crossSessionSendPolicy:
         crossSessionSendPolicy ?? this.crossSessionSendPolicy,
-    crossSessionMaxDepth:
-        (crossSessionMaxDepth ?? this.crossSessionMaxDepth).clamp(
-          1,
-          maxCrossSessionMaxDepth,
-        ),
+    crossSessionMaxDepth: (crossSessionMaxDepth ?? this.crossSessionMaxDepth)
+        .clamp(1, maxCrossSessionMaxDepth),
     broadcastSingleRoundDefault:
         broadcastSingleRoundDefault ?? this.broadcastSingleRoundDefault,
     defaultBranchReturnPolicy:
@@ -2014,10 +2264,8 @@ final class AppSettings {
     quickPromptTargetMode: quickPromptTargetMode ?? this.quickPromptTargetMode,
     busySubmitBehavior: busySubmitBehavior ?? this.busySubmitBehavior,
     persistPromptQueue: persistPromptQueue ?? this.persistPromptQueue,
-    webChipPresetsEnabled:
-        webChipPresetsEnabled ?? this.webChipPresetsEnabled,
-    webChipIconPreference:
-        webChipIconPreference ?? this.webChipIconPreference,
+    webChipPresetsEnabled: webChipPresetsEnabled ?? this.webChipPresetsEnabled,
+    webChipIconPreference: webChipIconPreference ?? this.webChipIconPreference,
     disabledWebChipPlugins:
         disabledWebChipPlugins ?? this.disabledWebChipPlugins,
     customWebChipRules: customWebChipRules ?? this.customWebChipRules,
@@ -2026,8 +2274,7 @@ final class AppSettings {
     webChipLiveFetchEnabled:
         webChipLiveFetchEnabled ?? this.webChipLiveFetchEnabled,
     webChipUseLocalGhCli: webChipUseLocalGhCli ?? this.webChipUseLocalGhCli,
-    builtInBrowserEnabled:
-        builtInBrowserEnabled ?? this.builtInBrowserEnabled,
+    builtInBrowserEnabled: builtInBrowserEnabled ?? this.builtInBrowserEnabled,
     openWebLinksInBuiltInBrowser:
         openWebLinksInBuiltInBrowser ?? this.openWebLinksInBuiltInBrowser,
     browserImportConsentGranted:
@@ -2044,8 +2291,7 @@ final class AppSettings {
     chromeDevToolsAutoConnect:
         chromeDevToolsAutoConnect ?? this.chromeDevToolsAutoConnect,
     builtInBrowserCdpPort: builtInBrowserCdpPort ?? this.builtInBrowserCdpPort,
-    browserBlockedDomains:
-        browserBlockedDomains ?? this.browserBlockedDomains,
+    browserBlockedDomains: browserBlockedDomains ?? this.browserBlockedDomains,
     proxyMode:
         proxyMode ??
         (proxyEnabled != null
@@ -2096,10 +2342,13 @@ final class AppSettings {
         computerUseRequireApproval ?? this.computerUseRequireApproval,
     computerUsePauseOnMouseMove:
         computerUsePauseOnMouseMove ?? this.computerUsePauseOnMouseMove,
-    computerUseMcpEnabled:
-        computerUseMcpEnabled ?? this.computerUseMcpEnabled,
+    computerUseMcpEnabled: computerUseMcpEnabled ?? this.computerUseMcpEnabled,
     computerUseBlockedApps:
         computerUseBlockedApps ?? this.computerUseBlockedApps,
+    showTelemetryStatusBar:
+        showTelemetryStatusBar ?? this.showTelemetryStatusBar,
+    modelCompactionPolicies:
+        modelCompactionPolicies ?? this.modelCompactionPolicies,
   );
 
   Map<String, Object?> toJson() => <String, Object?>{
@@ -2235,6 +2484,12 @@ final class AppSettings {
     'computerUsePauseOnMouseMove': computerUsePauseOnMouseMove,
     'computerUseMcpEnabled': computerUseMcpEnabled,
     'computerUseBlockedApps': computerUseBlockedApps,
+    'showTelemetryStatusBar': showTelemetryStatusBar,
+    if (modelCompactionPolicies.isNotEmpty)
+      'modelCompactionPolicies': <String, Object?>{
+        for (final MapEntry(:key, :value) in modelCompactionPolicies.entries)
+          key: value.toJson(),
+      },
   };
 }
 
@@ -2451,17 +2706,15 @@ final class SettingsService extends ChangeNotifier {
     ),
   );
 
-  Future<void> setOpenFileLinksInPreview(bool enabled) => update(
-    (current) => current.copyWith(openFileLinksInPreview: enabled),
-  );
+  Future<void> setOpenFileLinksInPreview(bool enabled) =>
+      update((current) => current.copyWith(openFileLinksInPreview: enabled));
 
   Future<void> setDefaultMarkdownPreviewPluginId(String pluginId) => update(
     (current) => current.copyWith(defaultMarkdownPreviewPluginId: pluginId),
   );
 
-  Future<void> setExternalEditorPreset(ExternalEditorPreset preset) => update(
-    (current) => current.copyWith(externalEditorPreset: preset),
-  );
+  Future<void> setExternalEditorPreset(ExternalEditorPreset preset) =>
+      update((current) => current.copyWith(externalEditorPreset: preset));
 
   Future<void> setExternalEditorCustomCommand(String? command) {
     final trimmed = command?.trim();
@@ -2472,9 +2725,8 @@ final class SettingsService extends ChangeNotifier {
     );
   }
 
-  Future<void> setShowImageThumbnails(bool enabled) => update(
-    (current) => current.copyWith(showImageThumbnails: enabled),
-  );
+  Future<void> setShowImageThumbnails(bool enabled) =>
+      update((current) => current.copyWith(showImageThumbnails: enabled));
 
   Future<void> setSkillSourceEnabled(String sourceId, bool enabled) => update((
     current,
@@ -2492,9 +2744,8 @@ final class SettingsService extends ChangeNotifier {
 
   /// Toggles opt-in projection of `~/.polyglot/skills` into `~/.agents/skills`
   /// and installed native provider skill directories.
-  Future<void> setSyncHubSkillsToProviders(bool enabled) => update(
-    (current) => current.copyWith(syncHubSkillsToProviders: enabled),
-  );
+  Future<void> setSyncHubSkillsToProviders(bool enabled) =>
+      update((current) => current.copyWith(syncHubSkillsToProviders: enabled));
 
   /// Updates the display language preference (`system`, `en`, `zh-Hans`).
   Future<void> setLocalePreference(LocalePreference preference) =>
@@ -2550,60 +2801,55 @@ final class SettingsService extends ChangeNotifier {
 
   /// Resets the global Quick-Prompt hotkey to `Alt+Space` / `⌥Space`.
   Future<void> resetQuickPromptHotkey() => update(
-    (current) => current.copyWith(
-      quickPromptHotkey: DefaultShortcuts.quickPrompt,
-    ),
+    (current) =>
+        current.copyWith(quickPromptHotkey: DefaultShortcuts.quickPrompt),
   );
 
   /// Updates the default target thread mode when opening Quick-Prompt.
   Future<void> setQuickPromptTargetMode(QuickPromptTargetMode mode) =>
       update((current) => current.copyWith(quickPromptTargetMode: mode));
 
-  Future<void> setBusySubmitBehavior(BusySubmitBehavior behavior) => update(
-    (current) => current.copyWith(busySubmitBehavior: behavior),
-  );
+  Future<void> setBusySubmitBehavior(BusySubmitBehavior behavior) =>
+      update((current) => current.copyWith(busySubmitBehavior: behavior));
 
-  Future<void> setPersistPromptQueue(bool enabled) => update(
-    (current) => current.copyWith(persistPromptQueue: enabled),
-  );
+  Future<void> setPersistPromptQueue(bool enabled) =>
+      update((current) => current.copyWith(persistPromptQueue: enabled));
 
-  Future<void> setWebChipPresetsEnabled(bool enabled) => update(
-    (current) => current.copyWith(webChipPresetsEnabled: enabled),
-  );
+  Future<void> setWebChipPresetsEnabled(bool enabled) =>
+      update((current) => current.copyWith(webChipPresetsEnabled: enabled));
 
   Future<void> setWebChipIconPreference(WebChipIconPreference preference) =>
       update((current) => current.copyWith(webChipIconPreference: preference));
 
-  Future<void> setWebChipPluginEnabled(String pluginId, bool enabled) => update(
-    (current) {
-      final next = Set<String>.of(current.disabledWebChipPlugins);
-      if (enabled) {
-        next.remove(pluginId);
-      } else {
-        next.add(pluginId);
-      }
-      return current.copyWith(
-        disabledWebChipPlugins: List<String>.unmodifiable(
-          next.toList()..sort(),
-        ),
-      );
-    },
-  );
+  Future<void> setWebChipPluginEnabled(String pluginId, bool enabled) =>
+      update((current) {
+        final next = Set<String>.of(current.disabledWebChipPlugins);
+        if (enabled) {
+          next.remove(pluginId);
+        } else {
+          next.add(pluginId);
+        }
+        return current.copyWith(
+          disabledWebChipPlugins: List<String>.unmodifiable(
+            next.toList()..sort(),
+          ),
+        );
+      });
 
-  Future<void> upsertCustomWebChipRule(WebChipCustomRuleConfig rule) => update(
-    (current) {
-      final list = List<WebChipCustomRuleConfig>.of(current.customWebChipRules);
-      final idx = list.indexWhere((r) => r.id == rule.id);
-      if (idx >= 0) {
-        list[idx] = rule;
-      } else {
-        list.add(rule);
-      }
-      return current.copyWith(
-        customWebChipRules: List<WebChipCustomRuleConfig>.unmodifiable(list),
-      );
-    },
-  );
+  Future<void> upsertCustomWebChipRule(WebChipCustomRuleConfig rule) => update((
+    current,
+  ) {
+    final list = List<WebChipCustomRuleConfig>.of(current.customWebChipRules);
+    final idx = list.indexWhere((r) => r.id == rule.id);
+    if (idx >= 0) {
+      list[idx] = rule;
+    } else {
+      list.add(rule);
+    }
+    return current.copyWith(
+      customWebChipRules: List<WebChipCustomRuleConfig>.unmodifiable(list),
+    );
+  });
 
   Future<void> removeCustomWebChipRule(String ruleId) => update(
     (current) => current.copyWith(
@@ -2674,9 +2920,8 @@ final class SettingsService extends ChangeNotifier {
     (current) => current.copyWith(interactiveWebChipsEnabled: enabled),
   );
 
-  Future<void> setWebChipLiveFetchEnabled(bool enabled) => update(
-    (current) => current.copyWith(webChipLiveFetchEnabled: enabled),
-  );
+  Future<void> setWebChipLiveFetchEnabled(bool enabled) =>
+      update((current) => current.copyWith(webChipLiveFetchEnabled: enabled));
 
   Future<void> setWebChipUseLocalGhCli(bool enabled) =>
       update((current) => current.copyWith(webChipUseLocalGhCli: enabled));
@@ -2720,14 +2965,12 @@ final class SettingsService extends ChangeNotifier {
   Future<void> setBrowserMcpProvider(BrowserMcpProvider provider) =>
       update((current) => current.copyWith(browserMcpProvider: provider));
 
-  Future<void> setChromeDevToolsAutoConnect(bool enabled) => update(
-    (current) => current.copyWith(chromeDevToolsAutoConnect: enabled),
-  );
+  Future<void> setChromeDevToolsAutoConnect(bool enabled) =>
+      update((current) => current.copyWith(chromeDevToolsAutoConnect: enabled));
 
   Future<void> setBuiltInBrowserCdpPort(int port) => update(
-    (current) => current.copyWith(
-      builtInBrowserCdpPort: port.clamp(1024, 65535),
-    ),
+    (current) =>
+        current.copyWith(builtInBrowserCdpPort: port.clamp(1024, 65535)),
   );
 
   Future<void> setBrowserBlockedDomains(List<String> domains) => update(
@@ -2750,9 +2993,8 @@ final class SettingsService extends ChangeNotifier {
   Future<void> setProxyUrl(String url) =>
       update((current) => current.copyWith(proxyUrl: url.trim()));
 
-  Future<void> setProxyApplyToBuiltInBrowser(bool apply) => update(
-    (current) => current.copyWith(proxyApplyToBuiltInBrowser: apply),
-  );
+  Future<void> setProxyApplyToBuiltInBrowser(bool apply) =>
+      update((current) => current.copyWith(proxyApplyToBuiltInBrowser: apply));
 
   Future<void> setBuiltInBrowserProxyBypassDomains(List<String> domains) =>
       update((current) {
@@ -2783,9 +3025,8 @@ final class SettingsService extends ChangeNotifier {
     (current) => current.copyWith(computerUseCustomCommand: command.trim()),
   );
 
-  Future<void> setComputerUseCustomArgs(String args) => update(
-    (current) => current.copyWith(computerUseCustomArgs: args.trim()),
-  );
+  Future<void> setComputerUseCustomArgs(String args) =>
+      update((current) => current.copyWith(computerUseCustomArgs: args.trim()));
 
   Future<void> setComputerUseCuaMode(CuaConnectionMode mode) =>
       update((current) => current.copyWith(computerUseCuaMode: mode));
@@ -2965,13 +3206,11 @@ final class SettingsService extends ChangeNotifier {
     return current.copyWith(petRecentPacks: next);
   });
 
-  Future<void> setPetWindowPosition(int x, int y) => update(
-    (current) => current.copyWith(petWindowX: x, petWindowY: y),
-  );
+  Future<void> setPetWindowPosition(int x, int y) =>
+      update((current) => current.copyWith(petWindowX: x, petWindowY: y));
 
-  Future<void> clearPetWindowPosition() => update(
-    (current) => current.copyWith(clearPetWindowPosition: true),
-  );
+  Future<void> clearPetWindowPosition() =>
+      update((current) => current.copyWith(clearPetWindowPosition: true));
 
   Future<void> setHubRelayConfig({
     bool? enabled,

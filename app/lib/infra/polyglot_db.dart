@@ -248,7 +248,9 @@ CREATE TABLE IF NOT EXISTS session_provider_sessions (
       }
       final entryCols = _db.select('PRAGMA table_info(transcript_entries);');
       if (!entryCols.any((row) => row['name'] == 'branch_id')) {
-        _db.execute('ALTER TABLE transcript_entries ADD COLUMN branch_id TEXT;');
+        _db.execute(
+          'ALTER TABLE transcript_entries ADD COLUMN branch_id TEXT;',
+        );
       }
       if (!entryCols.any((row) => row['name'] == 'detached')) {
         _db.execute(
@@ -260,7 +262,9 @@ CREATE TABLE IF NOT EXISTS session_provider_sessions (
           'ALTER TABLE transcript_entries ADD COLUMN detached_at_epoch INTEGER;',
         );
       }
-      final affCols = _db.select('PRAGMA table_info(session_provider_sessions);');
+      final affCols = _db.select(
+        'PRAGMA table_info(session_provider_sessions);',
+      );
       if (!affCols.any((row) => row['name'] == 'branch_id')) {
         _db.execute(
           'ALTER TABLE session_provider_sessions ADD COLUMN branch_id TEXT;',
@@ -316,11 +320,14 @@ CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search_fts USING fts5(
   void _backfillFtsIfNeeded() {
     if (!_fts5Available || _closed) return;
     final sessionCount =
-        (_db.select('SELECT COUNT(*) AS c FROM sessions;').first['c'] as int?) ??
+        (_db.select('SELECT COUNT(*) AS c FROM sessions;').first['c']
+            as int?) ??
         0;
     if (sessionCount == 0) return;
     final ftsCount =
-        (_db.select('SELECT COUNT(*) AS c FROM transcript_search_fts;').first['c']
+        (_db
+                .select('SELECT COUNT(*) AS c FROM transcript_search_fts;')
+                .first['c']
             as int?) ??
         0;
     if (ftsCount > 0) return;
@@ -342,7 +349,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search_fts USING fts5(
         }
         final entryRows = _db.select(
           'SELECT id, session_id, kind, payload_json FROM transcript_entries '
-          "WHERE kind IN ('user', 'assistant') AND detached = 0 AND branch_id IS NULL;",
+          "WHERE kind IN ('user', 'assistant', 'compaction') AND detached = 0 AND branch_id IS NULL;",
         );
         for (final row in entryRows) {
           final text = _extractSearchableText(
@@ -368,10 +375,18 @@ CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search_fts USING fts5(
   }
 
   static String? _extractSearchableText(String kind, String payloadJson) {
-    if (kind != 'user' && kind != 'assistant') return null;
+    if (kind != 'user' && kind != 'assistant' && kind != 'compaction') {
+      return null;
+    }
     try {
       final decoded = jsonDecode(payloadJson);
       if (decoded is Map<Object?, Object?>) {
+        if (kind == 'compaction') {
+          final summary = (decoded['summary'] as String?)?.trim() ?? '';
+          final error = (decoded['error'] as String?)?.trim() ?? '';
+          final combined = '$summary $error'.trim();
+          return combined.isNotEmpty ? combined : null;
+        }
         final text = decoded['text'];
         if (text is String) {
           final trimmed = text.trim();
@@ -402,12 +417,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search_fts USING fts5(
     final cmdJson = jsonEncode(
       snapshot.availableCommands.map((c) => c.toJson()).toList(growable: false),
     );
-    final usageJson = jsonEncode(<String, Object?>{
-      'contextUsed': snapshot.usage.contextUsed,
-      'contextSize': snapshot.usage.contextSize,
-      if (snapshot.usage.lastTurnUsage != null)
-        'lastTurnUsage': snapshot.usage.lastTurnUsage!.toJson(),
-    });
+    final usageJson = jsonEncode(snapshot.usage.toJson());
     final activeGoalJson =
         snapshot.activeGoal != null &&
             snapshot.activeGoal!.status != GoalStatus.idle
@@ -415,7 +425,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS transcript_search_fts USING fts5(
         : null;
     final queuedPromptsJson = persistQueue && snapshot.queuedPrompts.isNotEmpty
         ? jsonEncode(
-            snapshot.queuedPrompts.map((q) => q.toJson()).toList(growable: false),
+            snapshot.queuedPrompts
+                .map((q) => q.toJson())
+                .toList(growable: false),
           )
         : null;
 
@@ -508,10 +520,9 @@ ON CONFLICT(id) DO UPDATE SET
       if (snapshot.entriesLoaded && !snapshot.hasMoreBefore) {
         final currEntries = snapshot.entries;
         if (track == null) {
-          _db.execute(
-            'DELETE FROM transcript_entries WHERE session_id = ?;',
-            [snapshot.id],
-          );
+          _db.execute('DELETE FROM transcript_entries WHERE session_id = ?;', [
+            snapshot.id,
+          ]);
           if (currEntries.isNotEmpty) {
             final insertEntry = _db.prepare('''
 INSERT OR REPLACE INTO transcript_entries (
@@ -870,6 +881,12 @@ INSERT INTO session_provider_sessions (
       final t = entry.text.trim();
       return t.isNotEmpty ? (kind: 'assistant', text: t) : null;
     }
+    if (entry is CompactionEntry) {
+      final summary = entry.summary?.trim() ?? '';
+      final error = entry.error?.trim() ?? '';
+      final combined = '$summary $error'.trim();
+      return combined.isNotEmpty ? (kind: 'compaction', text: combined) : null;
+    }
     return null;
   }
 
@@ -909,15 +926,17 @@ INSERT INTO session_provider_sessions (
           aid.isNotEmpty &&
           acpId != null &&
           acpId.isNotEmpty) {
-        bySession.putIfAbsent(sid, () => <String, ProviderSessionAffinity>{})[aid] =
-            ProviderSessionAffinity(
-              acpSessionId: acpId,
-              syncedEntryCount: ar['synced_entry_count'] as int? ?? 0,
-              branchId: ar['branch_id'] as String?,
-              mainlineEpoch: ar['mainline_epoch'] as int? ?? 0,
-              syncedUpToEntryId: ar['synced_up_to_entry_id'] as String?,
-              invalidated: (ar['invalidated'] as int? ?? 0) != 0,
-            );
+        bySession.putIfAbsent(
+          sid,
+          () => <String, ProviderSessionAffinity>{},
+        )[aid] = ProviderSessionAffinity(
+          acpSessionId: acpId,
+          syncedEntryCount: ar['synced_entry_count'] as int? ?? 0,
+          branchId: ar['branch_id'] as String?,
+          mainlineEpoch: ar['mainline_epoch'] as int? ?? 0,
+          syncedUpToEntryId: ar['synced_up_to_entry_id'] as String?,
+          invalidated: (ar['invalidated'] as int? ?? 0) != 0,
+        );
       }
     }
     return bySession;
@@ -961,8 +980,7 @@ ORDER BY s.pinned DESC, s.updated_at_ms DESC;
             : offset + batchSize;
         final batch = untitledIds.sublist(offset, end);
         final placeholders = List<String>.filled(batch.length, '?').join(',');
-        final firstUserRows = _db.select(
-          '''
+        final firstUserRows = _db.select('''
 SELECT te.session_id, te.payload_json
 FROM transcript_entries te
 INNER JOIN (
@@ -971,9 +989,7 @@ INNER JOIN (
   WHERE kind = 'user' AND detached = 0 AND branch_id IS NULL AND session_id IN ($placeholders)
   GROUP BY session_id
 ) firsts ON te.session_id = firsts.session_id AND te.seq = firsts.min_seq;
-''',
-          batch,
-        );
+''', batch);
         for (final r in firstUserRows) {
           final sid = r['session_id'] as String;
           final text = _extractSearchableText(
@@ -1059,7 +1075,9 @@ INNER JOIN (
           if (e is UserPromptEntry && !e.detached && e.branchId == null) {
             final line = e.text.trim().split(RegExp(r'\r?\n')).first.trim();
             if (line.isNotEmpty) {
-              trackTitle = line.length <= 72 ? line : '${line.substring(0, 72)}…';
+              trackTitle = line.length <= 72
+                  ? line
+                  : '${line.substring(0, 72)}…';
               break;
             }
           }
@@ -1174,7 +1192,9 @@ INNER JOIN (
       _persistedTracks[sessionId] = _PersistedSessionTrack(
         entries: List<TranscriptEntry>.of(snap.entries, growable: false),
         title: snap.displayTitle.trim(),
-        providerSessionsKey: _providerSessionsFingerprint(snap.providerSessions),
+        providerSessionsKey: _providerSessionsFingerprint(
+          snap.providerSessions,
+        ),
       );
       result.add(snap);
     }
@@ -1212,17 +1232,14 @@ INNER JOIN (
       (m) => QueuedPromptItem.fromJson(m),
     );
     final mainlineEpoch = row['mainline_epoch'] as int? ?? 0;
-    final sideBranches = _decodeList(
-      row['side_branches_json'] as String?,
-      (m) {
-        final branch = SideBranch.fromJson(m);
-        // Cold-restored sessions have no live branch turn processes after
-        // restart; normalize orphaned `running` turns back to `idle`.
-        return branch.turnStatus == BranchTurnStatus.running
-            ? branch.copyWith(turnStatus: BranchTurnStatus.idle)
-            : branch;
-      },
-    );
+    final sideBranches = _decodeList(row['side_branches_json'] as String?, (m) {
+      final branch = SideBranch.fromJson(m);
+      // Cold-restored sessions have no live branch turn processes after
+      // restart; normalize orphaned `running` turns back to `idle`.
+      return branch.turnStatus == BranchTurnStatus.running
+          ? branch.copyWith(turnStatus: BranchTurnStatus.idle)
+          : branch;
+    });
     final branchHandles = _decodeList(
       row['branch_handles_json'] as String?,
       (m) => BranchHandle.fromJson(m),
@@ -1232,9 +1249,7 @@ INNER JOIN (
     final activeAgentId = row['active_agent_id'] as String;
     final activeAcpSessionId = row['acp_session_id'] as String?;
 
-    final providerSessions = <String, ProviderSessionAffinity>{
-      ...?affinities,
-    };
+    final providerSessions = <String, ProviderSessionAffinity>{...?affinities};
     if (activeAcpSessionId != null &&
         activeAcpSessionId.isNotEmpty &&
         !providerSessions.containsKey(activeAgentId)) {
@@ -1288,10 +1303,10 @@ INNER JOIN (
   /// Updates the pinned flag for [sessionId].
   void setSessionPinned(String sessionId, bool pinned) {
     if (_closed) return;
-    _db.execute(
-      'UPDATE sessions SET pinned = ? WHERE id = ?;',
-      [pinned ? 1 : 0, sessionId],
-    );
+    _db.execute('UPDATE sessions SET pinned = ? WHERE id = ?;', [
+      pinned ? 1 : 0,
+      sessionId,
+    ]);
   }
 
   /// Updates the display title for [sessionId] and refreshes its FTS5 title row.
@@ -1337,10 +1352,9 @@ INNER JOIN (
     _persistedTracks.remove(sessionId);
     _db.execute('DELETE FROM sessions WHERE id = ?;', [sessionId]);
     if (_fts5Available) {
-      _db.execute(
-        'DELETE FROM transcript_search_fts WHERE session_id = ?;',
-        [sessionId],
-      );
+      _db.execute('DELETE FROM transcript_search_fts WHERE session_id = ?;', [
+        sessionId,
+      ]);
     }
   }
 
@@ -1364,7 +1378,7 @@ INNER JOIN (
       final likePattern =
           '%${trimmed.replaceAll('%', r'\%').replaceAll('_', r'\_')}%';
       final whereParts = <String>[
-        "e.kind IN ('user', 'assistant')",
+        "e.kind IN ('user', 'assistant', 'compaction')",
         if (!includeDetached) 'e.detached = 0',
         if (normalizedScope == 'branch' &&
             cleanBranchId != null &&
@@ -1382,8 +1396,7 @@ INNER JOIN (
         likePattern,
         limit * 3,
       ];
-      final scopedRows = _db.select(
-        '''
+      final scopedRows = _db.select('''
 SELECT
   e.session_id,
   e.id AS entry_id,
@@ -1398,9 +1411,7 @@ JOIN sessions s ON s.id = e.session_id
 WHERE ${whereParts.join(' AND ')}
 ORDER BY s.updated_at_ms DESC, e.seq DESC
 LIMIT ?;
-''',
-        sqlArgs,
-      );
+''', sqlArgs);
       final merged = <String, TranscriptSearchHit>{};
       for (final row in scopedRows) {
         final sid = row['session_id'] as String;
@@ -1477,7 +1488,7 @@ SELECT
   s.updated_at_ms
 FROM transcript_entries e
 JOIN sessions s ON s.id = e.session_id
-WHERE e.detached = 1 AND e.kind IN ('user', 'assistant')
+WHERE e.detached = 1 AND e.kind IN ('user', 'assistant', 'compaction')
   AND e.payload_json LIKE ? ESCAPE '\\'
 ORDER BY s.updated_at_ms DESC
 LIMIT ?;
@@ -1491,13 +1502,12 @@ LIMIT ?;
       for (final row in detachedRows) {
         final sid = row['session_id'] as String;
         if (merged.containsKey(sid)) continue;
-        String text = '';
-        try {
-          final decoded = jsonDecode((row['payload_json'] as String?) ?? '{}');
-          if (decoded is Map<Object?, Object?>) {
-            text = (decoded['text'] as String?) ?? '';
-          }
-        } catch (_) {}
+        final text =
+            _extractSearchableText(
+              (row['entry_kind'] as String?) ?? 'assistant',
+              (row['payload_json'] as String?) ?? '{}',
+            ) ??
+            '';
         if (!text.toLowerCase().contains(trimmed.toLowerCase())) continue;
         final rawTitle = (row['title'] as String?)?.trim();
         merged[sid] = TranscriptSearchHit(
@@ -1517,7 +1527,8 @@ LIMIT ?;
       return merged.values.toList(growable: false);
     }
 
-    final likePattern = '%${trimmed.replaceAll('%', r'\%').replaceAll('_', r'\_')}%';
+    final likePattern =
+        '%${trimmed.replaceAll('%', r'\%').replaceAll('_', r'\_')}%';
     final rows = _db.select(
       '''
 SELECT
@@ -1634,7 +1645,9 @@ ON CONFLICT(id) DO UPDATE SET
   void deleteCustomAgentProfile(String id) {
     if (_closed) return;
     _db.execute('DELETE FROM agent_profiles WHERE id = ?;', [id]);
-    _db.execute('DELETE FROM agent_capabilities_cache WHERE agent_id = ?;', [id]);
+    _db.execute('DELETE FROM agent_capabilities_cache WHERE agent_id = ?;', [
+      id,
+    ]);
     _db.execute('DELETE FROM agent_quota_cache WHERE agent_id = ?;', [id]);
   }
 
@@ -1891,7 +1904,9 @@ ON CONFLICT(agent_id) DO UPDATE SET
               'title': title,
               'kind': ?kind,
               'status': status.wireValue,
-              'locations': locations.map((l) => l.toJson()).toList(growable: false),
+              'locations': locations
+                  .map((l) => l.toJson())
+                  .toList(growable: false),
               'content': content.map((c) => c.toJson()).toList(growable: false),
               if (_isJsonSafe(rawInput)) 'rawInput': rawInput,
               if (_isJsonSafe(rawOutput)) 'rawOutput': rawOutput,
@@ -1939,6 +1954,25 @@ ON CONFLICT(agent_id) DO UPDATE SET
               'sharedWithAgent': sharedWithAgent,
               'contextDelivered': contextDelivered,
               'durationMs': ?durationMs,
+            },
+          ),
+        CompactionEntry(
+          :final status,
+          :final trigger,
+          :final summary,
+          :final tokensBefore,
+          :final tokensAfter,
+          :final error,
+        ) =>
+          _SerializedEntry(
+            kind: 'compaction',
+            payload: <String, Object?>{
+              'status': status.wireValue,
+              'trigger': trigger.wireValue,
+              'summary': ?summary,
+              'tokensBefore': ?tokensBefore,
+              'tokensAfter': ?tokensAfter,
+              'error': ?error,
             },
           ),
       };
@@ -2033,7 +2067,8 @@ ON CONFLICT(agent_id) DO UPDATE SET
                   : null),
         summaryOfBranchId: payload['summaryOfBranchId'] as String?,
         landedBy: BranchLandedBy.tryFromWire(payload['landedBy'] as String?),
-        mergeGroupId: (payload['mergeGroupId'] as String?)?.trim().isNotEmpty == true
+        mergeGroupId:
+            (payload['mergeGroupId'] as String?)?.trim().isNotEmpty == true
             ? (payload['mergeGroupId']! as String).trim()
             : null,
         landedTrace: _deserializeLandedTrace(
@@ -2056,13 +2091,17 @@ ON CONFLICT(agent_id) DO UPDATE SET
         locations: (payload['locations'] is List<Object?>)
             ? (payload['locations']! as List<Object?>)
                   .whereType<Map<Object?, Object?>>()
-                  .map((m) => ToolCallLocation.fromJson(m.cast<String, Object?>()))
+                  .map(
+                    (m) => ToolCallLocation.fromJson(m.cast<String, Object?>()),
+                  )
                   .toList(growable: false)
             : const [],
         content: (payload['content'] is List<Object?>)
             ? (payload['content']! as List<Object?>)
                   .whereType<Map<Object?, Object?>>()
-                  .map((m) => ToolCallContent.fromJson(m.cast<String, Object?>()))
+                  .map(
+                    (m) => ToolCallContent.fromJson(m.cast<String, Object?>()),
+                  )
                   .toList(growable: false)
             : const [],
         rawInput: payload['rawInput'],
@@ -2096,6 +2135,26 @@ ON CONFLICT(agent_id) DO UPDATE SET
         sharedWithAgent: (payload['sharedWithAgent'] as bool?) ?? true,
         contextDelivered: (payload['contextDelivered'] as bool?) ?? false,
         durationMs: (payload['durationMs'] as num?)?.toInt(),
+        branchId: branchId,
+        detached: detached,
+        detachedAtEpoch: detachedAtEpoch,
+      ),
+      'compaction' => CompactionEntry(
+        id: id,
+        timestamp: ts,
+        // Cold-restored sessions are never actively compacting; settle any
+        // orphaned `in_progress` row so it does not spin forever after restart.
+        status: switch (CompactionStatus.fromWire(
+          payload['status'] as String?,
+        )) {
+          CompactionStatus.inProgress => CompactionStatus.cancelled,
+          final other => other,
+        },
+        trigger: CompactionTrigger.fromWire(payload['trigger'] as String?),
+        summary: payload['summary'] as String?,
+        tokensBefore: (payload['tokensBefore'] as num?)?.toInt(),
+        tokensAfter: (payload['tokensAfter'] as num?)?.toInt(),
+        error: payload['error'] as String?,
         branchId: branchId,
         detached: detached,
         detachedAtEpoch: detachedAtEpoch,
@@ -2204,9 +2263,8 @@ ON CONFLICT(agent_id) DO UPDATE SET
                 ? (m['content']! as List<Object?>)
                       .whereType<Map<Object?, Object?>>()
                       .map(
-                        (c) => ToolCallContent.fromJson(
-                          c.cast<String, Object?>(),
-                        ),
+                        (c) =>
+                            ToolCallContent.fromJson(c.cast<String, Object?>()),
                       )
                       .toList(growable: false)
                 : const [],
@@ -2302,13 +2360,13 @@ ON CONFLICT(agent_id) DO UPDATE SET
     try {
       final decoded = jsonDecode(raw);
       if (decoded is Map<Object?, Object?>) {
-        final lastRaw = decoded['lastTurnUsage'];
-        return SessionUsage(
-          contextUsed: (decoded['contextUsed'] as int?) ?? 0,
-          contextSize: (decoded['contextSize'] as int?) ?? 0,
-          lastTurnUsage: lastRaw is Map<Object?, Object?>
-              ? TokenUsage.fromJson(lastRaw.cast<String, Object?>())
-              : null,
+        final usage = SessionUsage.fromJson(decoded.cast<String, Object?>());
+        // Cold-restored sessions are never mid-compaction, mid-stream, or pending
+        // a transient post-compaction refresh from a prior process lifecycle.
+        return usage.copyWith(
+          compactionInProgress: false,
+          contextUsagePendingRefresh: false,
+          clearLiveTps: true,
         );
       }
     } catch (_) {}

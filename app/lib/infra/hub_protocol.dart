@@ -32,8 +32,10 @@ abstract final class HubMessageType {
   static const String nodeMcpCall = 'node.mcp.call';
 
   static const String sessionCreate = 'session.create';
+  static const String sessionUpdate = 'session.update';
   static const String sessionConfigSet = 'session.config.set';
   static const String sessionSwitchProvider = 'session.switch_provider';
+  static const String sessionCompact = 'session.compact';
   static const String sessionMainlineReset = 'session.mainline.reset';
   static const String sessionMainlineResetResult =
       'session.mainline.reset.result';

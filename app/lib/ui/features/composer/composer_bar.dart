@@ -110,6 +110,9 @@ final class ComposerBar extends StatefulWidget {
     this.onControlGoal,
     this.contextUsed = 0,
     this.contextSize = 0,
+    this.contextEffectiveLimit,
+    this.contextUsagePendingRefresh = false,
+    this.showContextMeter = true,
     this.onOpenUsage,
     this.hasPendingPermission = false,
     this.hasPendingQuestion = false,
@@ -268,6 +271,9 @@ final class ComposerBar extends StatefulWidget {
   final ValueChanged<String>? onControlGoal;
   final int contextUsed;
   final int contextSize;
+  final int? contextEffectiveLimit;
+  final bool contextUsagePendingRefresh;
+  final bool showContextMeter;
   final VoidCallback? onOpenUsage;
   final bool hasPendingPermission;
   final bool hasPendingQuestion;
@@ -3871,7 +3877,10 @@ final class _ComposerBarState extends State<ComposerBar> {
                   hasThoughtLevel: hasThoughtLevel,
                   hasModes: hasModes,
                   includeWorkspace: false,
-                  includeContextMeter: widget.contextSize > 0,
+                  includeContextMeter:
+                      widget.showContextMeter &&
+                      ((widget.contextEffectiveLimit ?? 0) > 0 ||
+                          widget.contextSize > 0),
                 ),
               ],
             ),
@@ -5097,12 +5106,22 @@ final class _ComposerBarState extends State<ComposerBar> {
     PolyglotColors colors, {
     bool showLabel = true,
   }) {
-    final fraction = widget.contextSize > 0
-        ? (widget.contextUsed / widget.contextSize).clamp(0.0, 1.0)
+    final denom =
+        (widget.contextEffectiveLimit != null &&
+            widget.contextEffectiveLimit! > 0)
+        ? widget.contextEffectiveLimit!
+        : widget.contextSize;
+    final pendingRefresh = widget.contextUsagePendingRefresh;
+    final fraction = (denom > 0 && !pendingRefresh)
+        ? (widget.contextUsed / denom).clamp(0.0, 1.0)
         : 0.0;
-    final pct = (fraction * 100).toStringAsFixed(fraction < 0.1 ? 1 : 0);
-    final usedText = _formatTokenCount(widget.contextUsed);
-    final totalText = _formatTokenCount(widget.contextSize);
+    final pct = pendingRefresh
+        ? '--'
+        : (fraction * 100).toStringAsFixed(fraction < 0.1 ? 1 : 0);
+    final usedText = pendingRefresh
+        ? '--'
+        : _formatTokenCount(widget.contextUsed);
+    final totalText = _formatTokenCount(denom);
     final child = Padding(
       padding: showLabel
           ? const EdgeInsets.symmetric(horizontal: 5, vertical: 3)
@@ -5126,11 +5145,43 @@ final class _ComposerBarState extends State<ComposerBar> {
       ),
     );
     final l10n = context.l10n;
+    final hasBudget =
+        widget.contextEffectiveLimit != null &&
+        widget.contextEffectiveLimit! > 0 &&
+        (widget.contextSize <= 0 ||
+            widget.contextEffectiveLimit! < widget.contextSize);
+    final tooltipLines = <String>[
+      if (pendingRefresh) l10n.statusBarCompactedPendingRefresh,
+      if (hasBudget)
+        pendingRefresh
+            ? l10n.statusBarTooltipBudgetPending(totalText)
+            : l10n.statusBarTooltipBudget(usedText, totalText, pct)
+      else if (pendingRefresh && widget.contextSize > 0)
+        l10n.statusBarTooltipCapacityPending(
+          _formatTokenCount(widget.contextSize),
+        )
+      else if (!pendingRefresh)
+        widget.onOpenUsage != null
+            ? l10n.composerContextTooltipClickable(usedText, totalText, pct)
+            : l10n.composerContextTooltip(usedText, totalText, pct),
+      if (hasBudget && widget.contextSize > 0)
+        pendingRefresh
+            ? l10n.statusBarTooltipCapacityPending(
+                _formatTokenCount(widget.contextSize),
+              )
+            : l10n.statusBarTooltipCapacity(
+                usedText,
+                _formatTokenCount(widget.contextSize),
+                ((widget.contextUsed / widget.contextSize).clamp(0.0, 1.0) *
+                        100)
+                    .toStringAsFixed(1),
+              ),
+      if ((hasBudget || pendingRefresh) && widget.onOpenUsage != null)
+        l10n.statusBarTooltipOpenUsage,
+    ];
     return _GhostInlineTrigger(
       onTap: widget.onOpenUsage,
-      tooltip: widget.onOpenUsage != null
-          ? l10n.composerContextTooltipClickable(usedText, totalText, pct)
-          : l10n.composerContextTooltip(usedText, totalText, pct),
+      tooltip: tooltipLines.join('\n'),
       padding: EdgeInsets.zero,
       child: child,
     );

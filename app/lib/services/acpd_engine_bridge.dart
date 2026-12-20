@@ -16,11 +16,9 @@ import 'acpd_ffi_service.dart';
 /// (`acpd_engine_*`), routing session snapshots, 16 ms coalesced deltas, and
 /// interactive approvals to local [SessionController]s and [RelayHostHandler].
 final class AcpdEngineBridge {
-  AcpdEngineBridge({
-    required AcpdFfiService ffiService,
-    this.agentRegistry,
-  }) : _isAvailableCheck = (() => ffiService.isAvailable),
-       _sendRawEnvelope = ffiService.sendEngineEnvelope {
+  AcpdEngineBridge({required AcpdFfiService ffiService, this.agentRegistry})
+    : _isAvailableCheck = (() => ffiService.isAvailable),
+      _sendRawEnvelope = ffiService.sendEngineEnvelope {
     if (ffiService.isAvailable) {
       _eventSub = ffiService.engineEvents.listen(_handleEngineEvent);
       if (agentRegistry != null) {
@@ -59,6 +57,8 @@ final class AcpdEngineBridge {
   final Map<String, Map<String, Object?>> _activeApprovalPayloadsById =
       <String, Map<String, Object?>>{};
   final Map<String, bool> _agentNativeSteer = <String, bool>{};
+  final Map<String, String?> _agentNativeAutoCompactEnvVar =
+      <String, String?>{};
   final StreamController<Map<String, Object?>> _rawEvents =
       StreamController<Map<String, Object?>>.broadcast();
   bool _disposed = false;
@@ -73,6 +73,11 @@ final class AcpdEngineBridge {
   /// Latest observed `supportsNativeSteer` capability from Rust `node.inventory`
   /// for [agentId], or `null` if not yet observed.
   bool? observedNativeSteerFor(String agentId) => _agentNativeSteer[agentId];
+
+  /// Latest observed provider-native auto-compact env var advertised by Rust
+  /// `acpd-core` `AgentDescriptor` (`ADR 0004`/`ADR 0009`).
+  String? observedNativeAutoCompactEnvVarFor(String agentId) =>
+      _agentNativeAutoCompactEnvVar[agentId];
 
   /// Latest pending approval ID emitted by Rust for [sessionId], if any.
   String? activeApprovalIdFor(String sessionId) =>
@@ -253,7 +258,9 @@ final class AcpdEngineBridge {
       return await completer.future.timeout(timeout);
     } on TimeoutException {
       _rpcWaiters.remove(id);
-      throw TimeoutException('Timed out awaiting Rust acpd response for "$type".');
+      throw TimeoutException(
+        'Timed out awaiting Rust acpd response for "$type".',
+      );
     }
   }
 
@@ -269,6 +276,7 @@ final class AcpdEngineBridge {
     bool bypassPermissions = false,
     List<ConfigOption> configOptions = const [],
     List<AvailableCommand> availableCommands = const [],
+    Map<String, Object?>? compactionPolicy,
   }) => sendRpc('session.create', <String, Object?>{
     'sessionId': sessionId,
     'agentId': agentId,
@@ -279,11 +287,14 @@ final class AcpdEngineBridge {
     if (envOverrides.isNotEmpty) 'envOverrides': envOverrides,
     'bypassPermissions': bypassPermissions,
     if (configOptions.isNotEmpty)
-      'configOptions': configOptions.map((c) => c.toJson()).toList(growable: false),
+      'configOptions': configOptions
+          .map((c) => c.toJson())
+          .toList(growable: false),
     if (availableCommands.isNotEmpty)
       'availableCommands': availableCommands
           .map((c) => c.toJson())
           .toList(growable: false),
+    'compactionPolicy': ?compactionPolicy,
   });
 
   /// Hydrates a cold-restored SQLite [SessionSnapshot] into stateless Rust
@@ -296,6 +307,7 @@ final class AcpdEngineBridge {
     List<Map<String, Object?>> mcpServers = const [],
     Object? systemPrompt,
     Map<String, String> envOverrides = const {},
+    Map<String, Object?>? compactionPolicy,
   }) {
     final affinities = <String, Object?>{
       for (final entry in snapshot.providerSessions.entries)
@@ -364,6 +376,10 @@ final class AcpdEngineBridge {
       if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
       'systemPrompt': ?systemPrompt,
       if (envOverrides.isNotEmpty) 'envOverrides': envOverrides,
+      if (snapshot.usage.contextSize > 0 ||
+          snapshot.usage.contextUsed > 0 ||
+          snapshot.usage.effectiveCompactLimit != null)
+        'usage': snapshot.usage.toJson(),
       'bypassPermissions': snapshot.bypassPermissions,
       if (snapshot.queuedPrompts.isNotEmpty)
         'queuedPrompts': snapshot.queuedPrompts
@@ -373,7 +389,10 @@ final class AcpdEngineBridge {
                 'text': q.text,
                 if (q.attachments.isNotEmpty)
                   'attachments': q.attachments
-                      .map((a) => PromptAttachmentSummary.fromAttachment(a).toJson())
+                      .map(
+                        (a) =>
+                            PromptAttachmentSummary.fromAttachment(a).toJson(),
+                      )
                       .toList(growable: false),
                 'workflowModeName': ?q.workflowModeName,
                 'sourceSessionId': ?q.sourceSessionId,
@@ -398,6 +417,7 @@ final class AcpdEngineBridge {
         'createdAt': snapshot.createdAt!.toUtc().toIso8601String(),
       if (snapshot.updatedAt != null)
         'updatedAt': snapshot.updatedAt!.toUtc().toIso8601String(),
+      'compactionPolicy': ?compactionPolicy,
     });
   }
 
@@ -509,6 +529,7 @@ final class AcpdEngineBridge {
     Object? systemPrompt,
     Map<String, String>? envOverrides,
     bool? bypassPermissions,
+    Map<String, Object?>? compactionPolicy,
   }) => sendRpc('session.update', <String, Object?>{
     'sessionId': sessionId,
     'title': ?title,
@@ -518,6 +539,19 @@ final class AcpdEngineBridge {
     'systemPrompt': ?systemPrompt,
     'envOverrides': ?envOverrides,
     'bypassPermissions': ?bypassPermissions,
+    'compactionPolicy': ?compactionPolicy,
+  });
+
+  /// Requests unified manual session compaction via `session.compact` (`ADR 0004`).
+  Future<Map<String, Object?>> compactSession({
+    required String sessionId,
+    String? instructions,
+    String trigger = 'manual',
+  }) => sendRpc('session.compact', <String, Object?>{
+    'sessionId': sessionId,
+    if (instructions != null && instructions.trim().isNotEmpty)
+      'instructions': instructions.trim(),
+    'trigger': trigger,
   });
 
   Future<Map<String, Object?>> switchProvider({
@@ -529,6 +563,7 @@ final class AcpdEngineBridge {
     List<Map<String, Object?>>? mcpServers,
     Object? systemPrompt,
     Map<String, String>? envOverrides,
+    Map<String, Object?>? compactionPolicy,
   }) => sendRpc('session.switch_provider', <String, Object?>{
     'sessionId': sessionId,
     'targetAgentId': targetAgentId,
@@ -538,6 +573,7 @@ final class AcpdEngineBridge {
     'mcpServers': ?mcpServers,
     'systemPrompt': ?systemPrompt,
     'envOverrides': ?envOverrides,
+    'compactionPolicy': ?compactionPolicy,
   });
 
   /// Resets the session's linear mainline to [anchorEntryId] via
@@ -559,11 +595,10 @@ final class AcpdEngineBridge {
 
   /// Reverts the most recent `session.mainline.reset` operation via
   /// `session.mainline.undo_reset` (ADR 0007).
-  Future<Map<String, Object?>> undoMainlineReset({
-    required String sessionId,
-  }) => sendRpc('session.mainline.undo_reset', <String, Object?>{
-    'sessionId': sessionId,
-  });
+  Future<Map<String, Object?>> undoMainlineReset({required String sessionId}) =>
+      sendRpc('session.mainline.undo_reset', <String, Object?>{
+        'sessionId': sessionId,
+      });
 
   /// Invokes `session.branch.dispose` so `acpd-core` closes and (when
   /// advertised via `sessionCapabilities.delete`) deletes the upstream
@@ -661,23 +696,19 @@ final class AcpdEngineBridge {
     BranchLandedBy? landedBy,
     String? mergeGroupId,
     bool skipSummarization = false,
-  }) => sendRpc(
-    'session.branch.land',
-    <String, Object?>{
-      'sessionId': sessionId,
-      'branchId': branchId,
-      'summaryText': ?summaryText,
-      'directInsertMaxChars': ?directInsertMaxChars,
-      'disposeUpstream': disposeUpstream,
-      if (switchAdopted) 'switchAdopted': true,
-      'replaceSummaryEntryId': ?replaceSummaryEntryId,
-      if (landedBy != null) 'landedBy': landedBy.wireValue,
-      if (mergeGroupId != null && mergeGroupId.isNotEmpty)
-        'mergeGroupId': mergeGroupId,
-      if (skipSummarization) 'skipSummarization': true,
-    },
-    timeout: const Duration(seconds: 45),
-  );
+  }) => sendRpc('session.branch.land', <String, Object?>{
+    'sessionId': sessionId,
+    'branchId': branchId,
+    'summaryText': ?summaryText,
+    'directInsertMaxChars': ?directInsertMaxChars,
+    'disposeUpstream': disposeUpstream,
+    if (switchAdopted) 'switchAdopted': true,
+    'replaceSummaryEntryId': ?replaceSummaryEntryId,
+    if (landedBy != null) 'landedBy': landedBy.wireValue,
+    if (mergeGroupId != null && mergeGroupId.isNotEmpty)
+      'mergeGroupId': mergeGroupId,
+    if (skipSummarization) 'skipSummarization': true,
+  }, timeout: const Duration(seconds: 45));
 
   /// Atomically lands multiple side branches in caller order via
   /// `session.branch.land_batch` (ADR 0007).
@@ -691,23 +722,19 @@ final class AcpdEngineBridge {
     BranchLandedBy? landedBy,
     String? mergeGroupId,
     bool skipSummarization = false,
-  }) => sendRpc(
-    'session.branch.land_batch',
-    <String, Object?>{
-      'sessionId': sessionId,
-      'branchIds': branchIds,
-      if (switchAdopted) 'switchAdopted': true,
-      if (summaryTexts != null && summaryTexts.isNotEmpty)
-        'summaryTexts': summaryTexts,
-      'directInsertMaxChars': ?directInsertMaxChars,
-      'disposeUpstream': disposeUpstream,
-      if (landedBy != null) 'landedBy': landedBy.wireValue,
-      if (mergeGroupId != null && mergeGroupId.isNotEmpty)
-        'mergeGroupId': mergeGroupId,
-      if (skipSummarization) 'skipSummarization': true,
-    },
-    timeout: const Duration(seconds: 60),
-  );
+  }) => sendRpc('session.branch.land_batch', <String, Object?>{
+    'sessionId': sessionId,
+    'branchIds': branchIds,
+    if (switchAdopted) 'switchAdopted': true,
+    if (summaryTexts != null && summaryTexts.isNotEmpty)
+      'summaryTexts': summaryTexts,
+    'directInsertMaxChars': ?directInsertMaxChars,
+    'disposeUpstream': disposeUpstream,
+    if (landedBy != null) 'landedBy': landedBy.wireValue,
+    if (mergeGroupId != null && mergeGroupId.isNotEmpty)
+      'mergeGroupId': mergeGroupId,
+    if (skipSummarization) 'skipSummarization': true,
+  }, timeout: const Duration(seconds: 60));
 
   /// Cancels an in-flight turn on a single side branch via `session.branch.cancel`.
   Future<Map<String, Object?>> cancelBranch({
@@ -860,18 +887,14 @@ final class AcpdEngineBridge {
     bool includeModelConfigProbe = false,
     Map<String, String> envOverrides = const {},
     Duration timeout = const Duration(seconds: 25),
-  }) => sendRpc(
-    'provider.probe',
-    <String, Object?>{
-      'providerId': providerId,
-      if (workingDirectory != null && workingDirectory.isNotEmpty)
-        'workingDirectory': workingDirectory,
-      'includeSessionProbe': includeSessionProbe,
-      if (includeModelConfigProbe) 'includeModelConfigProbe': true,
-      if (envOverrides.isNotEmpty) 'envOverrides': envOverrides,
-    },
-    timeout: timeout,
-  );
+  }) => sendRpc('provider.probe', <String, Object?>{
+    'providerId': providerId,
+    if (workingDirectory != null && workingDirectory.isNotEmpty)
+      'workingDirectory': workingDirectory,
+    'includeSessionProbe': includeSessionProbe,
+    if (includeModelConfigProbe) 'includeModelConfigProbe': true,
+    if (envOverrides.isNotEmpty) 'envOverrides': envOverrides,
+  }, timeout: timeout);
 
   /// Runs ACP `authenticate` on a registered provider inside Rust `acpd-core`
   /// (`provider.auth`), forwarding live stderr lines and URL/form elicitations.
@@ -938,18 +961,14 @@ final class AcpdEngineBridge {
       });
     }
     try {
-      return await sendRpc(
-        'provider.auth',
-        <String, Object?>{
-          'providerId': providerId,
-          'methodId': methodId,
-          if (workingDirectory != null && workingDirectory.isNotEmpty)
-            'workingDirectory': workingDirectory,
-          'meta': ?meta,
-          if (logoutFirst) 'logoutFirst': true,
-        },
-        timeout: timeout,
-      );
+      return await sendRpc('provider.auth', <String, Object?>{
+        'providerId': providerId,
+        'methodId': methodId,
+        if (workingDirectory != null && workingDirectory.isNotEmpty)
+          'workingDirectory': workingDirectory,
+        'meta': ?meta,
+        if (logoutFirst) 'logoutFirst': true,
+      }, timeout: timeout);
     } finally {
       await sub?.cancel();
     }
@@ -968,15 +987,11 @@ final class AcpdEngineBridge {
     required String providerId,
     String? workingDirectory,
     Duration timeout = const Duration(seconds: 25),
-  }) => sendRpc(
-    'provider.logout',
-    <String, Object?>{
-      'providerId': providerId,
-      if (workingDirectory != null && workingDirectory.isNotEmpty)
-        'workingDirectory': workingDirectory,
-    },
-    timeout: timeout,
-  );
+  }) => sendRpc('provider.logout', <String, Object?>{
+    'providerId': providerId,
+    if (workingDirectory != null && workingDirectory.isNotEmpty)
+      'workingDirectory': workingDirectory,
+  }, timeout: timeout);
 
   /// Runs a short-lived ACP provider query (`provider.query`) such as Grok
   /// billing extension RPCs or Codex one-shot `/status` prompt inspection.
@@ -987,19 +1002,15 @@ final class AcpdEngineBridge {
     List<String> optionalExtensionMethods = const [],
     String? promptText,
     Duration timeout = const Duration(seconds: 35),
-  }) => sendRpc(
-    'provider.query',
-    <String, Object?>{
-      'providerId': providerId,
-      if (workingDirectory != null && workingDirectory.isNotEmpty)
-        'workingDirectory': workingDirectory,
-      if (extensionMethods.isNotEmpty) 'extensionMethods': extensionMethods,
-      if (optionalExtensionMethods.isNotEmpty)
-        'optionalExtensionMethods': optionalExtensionMethods,
-      if (promptText != null && promptText.isNotEmpty) 'promptText': promptText,
-    },
-    timeout: timeout,
-  );
+  }) => sendRpc('provider.query', <String, Object?>{
+    'providerId': providerId,
+    if (workingDirectory != null && workingDirectory.isNotEmpty)
+      'workingDirectory': workingDirectory,
+    if (extensionMethods.isNotEmpty) 'extensionMethods': extensionMethods,
+    if (optionalExtensionMethods.isNotEmpty)
+      'optionalExtensionMethods': optionalExtensionMethods,
+    if (promptText != null && promptText.isNotEmpty) 'promptText': promptText,
+  }, timeout: timeout);
 
   void _handleEngineEvent(Map<String, Object?> env) {
     if (_disposed) return;
@@ -1014,16 +1025,21 @@ final class AcpdEngineBridge {
         ? rawPayload.map((k, v) => MapEntry(k.toString(), v))
         : const <String, Object?>{};
 
-    if (type == 'node.inventory') {
+    if (type == 'node.inventory' || type == 'node.register') {
       final rawAgents = payload['agents'];
       if (rawAgents is List) {
         for (final rawAgent in rawAgents) {
           if (rawAgent is! Map) continue;
           final aid = rawAgent['id'] as String?;
+          if (aid == null || aid.isEmpty) continue;
           final nativeSteer = rawAgent['supportsNativeSteer'];
-          if (aid != null && aid.isNotEmpty && nativeSteer is bool) {
+          if (nativeSteer is bool) {
             _agentNativeSteer[aid] = nativeSteer;
           }
+          final envVar = (rawAgent['nativeAutoCompactEnvVar'] as String?)
+              ?.trim();
+          _agentNativeAutoCompactEnvVar[aid] =
+              (envVar != null && envVar.isNotEmpty) ? envVar : null;
         }
       }
     }

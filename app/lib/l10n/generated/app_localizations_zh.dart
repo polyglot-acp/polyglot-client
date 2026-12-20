@@ -4805,4 +4805,234 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get turnGraphResetUserConfirmBody =>
       '此条提问及其后的所有主线轮次与派生分支将被软标记为已分离，并将提问原文回填到输入框方便修改重发；随时可通过「撤销回退」恢复。';
+
+  @override
+  String get settingsTelemetryStatusBarTitle => '底部遥测状态栏';
+
+  @override
+  String get settingsTelemetryStatusBarSubtitle =>
+      '在窗口底边显示工作区、上下文预算、缓存命中率、实时吞吐与一键压缩入口。';
+
+  @override
+  String get statusBarNoWorkspace => '未选择工作区';
+
+  @override
+  String get statusBarSelectWorkspace => '选择工作区';
+
+  @override
+  String get statusBarCompacting => '压缩中…';
+
+  @override
+  String get statusBarCompactAction => '压缩';
+
+  @override
+  String get statusBarCompactTooltipRunning => '正在压缩上下文…';
+
+  @override
+  String get statusBarCompactTooltipReady => '立即压缩当前对话上下文';
+
+  @override
+  String get statusBarCompactTooltipBusy => '请等待当前轮次完成后再压缩';
+
+  @override
+  String statusBarCacheLabel(String value) {
+    return '缓存 $value';
+  }
+
+  @override
+  String get compactionStatusRunning => '正在压缩上下文…';
+
+  @override
+  String get compactionStatusCompleted => '已压缩上下文';
+
+  @override
+  String get compactionStatusFailed => '上下文压缩失败';
+
+  @override
+  String get compactionStatusCancelled => '已取消上下文压缩';
+
+  @override
+  String get compactionTriggerAuto => '自动';
+
+  @override
+  String get compactionTriggerManual => '手动';
+
+  @override
+  String get compactionTriggerIdle => '空闲';
+
+  @override
+  String get compactionShowSummary => '查看摘要';
+
+  @override
+  String get compactionHideSummary => '收起摘要';
+
+  @override
+  String get usageAutoCompactTitle => '自动压缩上限';
+
+  @override
+  String usageAutoCompactSubtitleModel(String model) {
+    return '按模型独立保存（$model），达到上限时自动摘要较早轮次。';
+  }
+
+  @override
+  String get usageAutoCompactPresetCustom => '自定义';
+
+  @override
+  String usageAutoCompactPresetCustomActive(String value) {
+    return '自定义 · $value';
+  }
+
+  @override
+  String get statusBarCompactedPendingRefresh => '已压缩，下一轮自动刷新占用';
+
+  @override
+  String get usageAutoCompactCustomHint => '如 180k、0.5m 或 35%';
+
+  @override
+  String get usageAutoCompactCustomApply => '应用';
+
+  @override
+  String get usageAutoCompactCustomInvalid =>
+      '请输入 Token 数（≥ 4k，如 180k）或百分比（5%–99%）';
+
+  @override
+  String get usageAutoCompactNativeBadge => '原生支持';
+
+  @override
+  String usageAutoCompactNativeTooltip(String provider, String envVar) {
+    return '$provider 在下次新建连接时通过 $envVar 原生生效该上限；回合末自动压缩立即生效。';
+  }
+
+  @override
+  String statusBarTooltipBudget(String used, String limit, String pct) {
+    return '自动压缩预算：$used / $limit（$pct%）';
+  }
+
+  @override
+  String statusBarTooltipBudgetPending(String limit) {
+    return '自动压缩预算：$limit';
+  }
+
+  @override
+  String statusBarTooltipCapacity(String used, String capacity, String pct) {
+    return '模型窗口容量：$used / $capacity（$pct%）';
+  }
+
+  @override
+  String statusBarTooltipCapacityPending(String capacity) {
+    return '模型窗口容量：$capacity';
+  }
+
+  @override
+  String get statusBarTooltipAwaitingUsage => '上下文窗口：等待首轮用量上报';
+
+  @override
+  String statusBarTooltipCost(String currency, String amount) {
+    return '本次会话费用：$currency $amount';
+  }
+
+  @override
+  String get statusBarTooltipOpenUsage => '点击打开用量面板';
+
+  @override
+  String statusBarTooltipCacheLastTurn(String pct) {
+    return '上一轮缓存命中：$pct%';
+  }
+
+  @override
+  String statusBarTooltipCacheSession(
+    String pct,
+    String cached,
+    String prompt,
+  ) {
+    return '会话累计缓存命中：$pct%（$cached / $prompt）';
+  }
+
+  @override
+  String get statusBarTooltipCacheUnavailable => '缓存命中率：当前模型尚未上报';
+
+  @override
+  String get statusBarTooltipTpsLive => '实时流式生成估算（已剔除工具调用停顿）';
+
+  @override
+  String get statusBarTooltipTpsSettled => '上一轮生成吞吐（已剔除首字与工具等待）';
+
+  @override
+  String get statusBarTooltipTpsAwaiting => '生成吞吐：等待首轮生成';
+
+  @override
+  String statusBarTooltipTtft(String duration) {
+    return '首字延迟：$duration';
+  }
+
+  @override
+  String statusBarTooltipGenTime(String duration) {
+    return '纯生成耗时：$duration';
+  }
+
+  @override
+  String get compactPopoverTitle => '压缩当前对话上下文？';
+
+  @override
+  String get compactPopoverSubtitle => '将较早轮次摘要以释放上下文窗口，可选填写保留重点指导模型。';
+
+  @override
+  String get compactPopoverInstructionsHint => '可选保留重点（如：保留接口契约与未完成待办）';
+
+  @override
+  String get compactPopoverConfirm => '立即压缩';
+
+  @override
+  String get usageContextBudgetLabel => '上下文预算';
+
+  @override
+  String get usageContextWindowLabel => '上下文窗口';
+
+  @override
+  String usageAwaitingPrompt(String model) {
+    return '$model · 等待提问';
+  }
+
+  @override
+  String get usageNoTokensYet => '暂无 Token 记录';
+
+  @override
+  String get usageMetricCacheHit => '缓存命中';
+
+  @override
+  String get usageMetricLiveTps => '实时吞吐';
+
+  @override
+  String get usageMetricTps => '吞吐';
+
+  @override
+  String get usageMetricTtft => '首字';
+
+  @override
+  String get usageAutoCompactRemoteHint => '由远端节点托管';
+
+  @override
+  String get usageAutoCompactManageAction => '在设置中管理';
+
+  @override
+  String get usageAutoCompactModeNative => '厂商默认';
+
+  @override
+  String get usageAutoCompactModeCustom => '自定义预算';
+
+  @override
+  String get usageAutoCompactSettingsHeading => '自动压缩预算';
+
+  @override
+  String get usageAutoCompactSettingsSubtitle =>
+      '按模型独立设置上下文上限。切回「厂商默认」会保留上次填写的自定义阈值；原生环境变量上限在下次新建连接时生效，回合末自动压缩立即生效。';
+
+  @override
+  String get usageAutoCompactSettingsEmpty => '尚未配置任何模型专属预算，所有模型均使用厂商默认策略。';
+
+  @override
+  String get usageAutoCompactSettingsAddModel => '添加模型预算';
+
+  @override
+  String get usageAutoCompactSettingsRemove => '移除';
 }
