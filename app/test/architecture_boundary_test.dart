@@ -83,7 +83,6 @@ const Map<String, int> _legacyMonolithLineCeilings = <String, int>{
   'ui/features/transcript/anchor_side_branches_strip.dart': 1600,
   'ui/features/transcript/markdown_view.dart': 2550,
   'ui/features/transcript/tool_call_row.dart': 2150,
-  'ui/features/transcript/transcript_view.dart': 5200,
   'ui/features/transcript/web_chip_interactive_card.dart': 1900,
   'ui/features/usage/usage_widgets.dart': 2250,
   'ui/shell/app_shell.dart': 4450,
