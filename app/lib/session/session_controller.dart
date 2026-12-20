@@ -52,8 +52,7 @@ export 'session_ports.dart'
 ///
 /// Origin: ADR 0003 / ADR 0006 / ADR 0010 (Phase 2b) — thin facade composing
 /// `session/runtime/*` collaborators over [SessionSnapshot].
-final class SessionController extends ChangeNotifier
-    implements SessionRuntimeHost {
+final class SessionController extends ChangeNotifier {
   SessionController({
     required String id,
     required AgentProfile profile,
@@ -229,18 +228,19 @@ final class SessionController extends ChangeNotifier
     required String? preferredThoughtLevel,
     required String? preferredModeId,
   }) {
+    final host = _SessionControllerHost(this);
     _configCoordinator = SessionConfigCoordinator(
-      this,
+      host,
       preferredModelId: preferredModelId,
       preferredThoughtLevel: preferredThoughtLevel,
       preferredModeId: preferredModeId,
     );
-    _localShell = SessionLocalShellRunner(this);
-    _mainlineReset = SessionMainlineResetHelper(this);
-    _branchOrchestrator = SessionBranchOrchestrator(this);
-    _branchLifecycle = SessionBranchLifecycle(this);
-    _rustBridge = SessionRustRuntimeBridge(this);
-    _promptDispatcher = SessionPromptDispatcher(this);
+    _localShell = SessionLocalShellRunner(host);
+    _mainlineReset = SessionMainlineResetHelper(host);
+    _branchOrchestrator = SessionBranchOrchestrator(host);
+    _branchLifecycle = SessionBranchLifecycle(host);
+    _rustBridge = SessionRustRuntimeBridge(host);
+    _promptDispatcher = SessionPromptDispatcher(host);
   }
 
   /// Coalescing window before flushing rapid streaming deltas to SQLite.
@@ -264,45 +264,26 @@ final class SessionController extends ChangeNotifier
   DateTime _lastActivityAt;
   String? _executableOverride;
 
-  @override
   final bool autoCancelPermissions;
-  @override
   final ValueChanged<PermissionRequest>? onPermissionRequested;
-  @override
   final LiveCapabilitiesCallback? onLiveCapabilities;
-  @override
   final VoidCallback? onMetadataChanged;
   final PolyglotDatabase? database;
-  @override
   final PolyglotPlanMcpServer? planMcpServer;
-  @override
   final PolyglotBrowserMcpServer? browserMcpServer;
-  @override
   final bool Function()? shouldAttachBrowserMcp;
-  @override
   final Future<List<Map<String, Object?>>> Function()? extraBrowserMcpConfigs;
-  @override
   final PolyglotComputerUseMcpServer? computerUseMcpServer;
-  @override
   final bool Function()? shouldAttachComputerUseMcp;
-  @override
   final PolyglotLocalApiServer? localApiServer;
-  @override
   final bool Function()? shouldAttachLocalApiMcp;
-  @override
   final bool Function()? shouldEnableAutonomousBranching;
-  @override
   final AgentRegistry? agentRegistry;
-  @override
   final String? Function(String agentId)? executableOverrideFor;
   final bool Function()? shouldPersistQueue;
-  @override
   final SkillCatalogPort? defaultSkillsRegistry;
-  @override
   final ShellAssistantPort? shellAssistant;
-  @override
   final AgentStateEventBus eventBus;
-  @override
   final ProcessRunner processRunner;
   final DateTime Function() _clock;
 
@@ -321,31 +302,17 @@ final class SessionController extends ChangeNotifier
   Timer? _persistDebounceTimer;
   bool? _observedSupportsNativeSteer;
 
-  // ── SessionRuntimeHost & public state getters ─────────────────────────────
+  // ── Public state getters ──────────────────────────────────────────────────
 
   /// Whether a `resetMainline` operation can currently be undone.
   bool get canUndoMainlineReset => _mainlineReset.canUndoMainlineReset;
 
   /// Whether this controller mirrors a session hosted on a remote Relay Node.
-  @override
   bool get isRemoteMirror => _remoteDelegate != null;
 
   /// Whether this controller executes via embedded Rust `acpd-ffi` Surface 2.
-  @override
   bool get isRustEngineBacked =>
       _acpdEngine != null && _acpdEngine.isAvailable && _remoteDelegate == null;
-
-  @override
-  bool get isDisposed => _disposed;
-
-  @override
-  bool get isRustSessionRegistered => _rustBridge.isRegistered;
-
-  @override
-  RemoteSessionDelegate? get remoteDelegate => _remoteDelegate;
-
-  @override
-  AcpdSessionBridgePort? get acpdEngine => _acpdEngine;
 
   /// Latest Hub Protocol v1 sequence number observed from Rust `AcpdEngine`.
   int get lastRustSeq => _rustBridge.lastRustSeq;
@@ -374,37 +341,12 @@ final class SessionController extends ChangeNotifier
   int get pendingShellContextCount => _localShell.pendingShellContextCount;
 
   /// Active ACP agent profile for this session.
-  @override
   AgentProfile get profile => _profile;
-  @override
-  set profile(AgentProfile value) => _profile = value;
 
   /// Executable override currently bound for [profile].
-  @override
   String? get executableOverride => _executableOverride;
-  @override
-  set executableOverride(String? value) => _executableOverride = value;
-
-  @override
-  String? get preferredModelId => _configCoordinator.preferredModelId;
-  @override
-  set preferredModelId(String? value) =>
-      _configCoordinator.preferredModelId = value;
-
-  @override
-  String? get preferredThoughtLevel => _configCoordinator.preferredThoughtLevel;
-  @override
-  set preferredThoughtLevel(String? value) =>
-      _configCoordinator.preferredThoughtLevel = value;
-
-  @override
-  String? get preferredModeId => _configCoordinator.preferredModeId;
-  @override
-  set preferredModeId(String? value) =>
-      _configCoordinator.preferredModeId = value;
 
   /// Current immutable snapshot of this session.
-  @override
   SessionSnapshot get state => _state;
 
   /// Active cross-session delegation chain for the currently executing turn
@@ -442,7 +384,7 @@ final class SessionController extends ChangeNotifier
   Future<bool> disconnectIdleForMemory() async {
     if (!isEligibleForIdleReap) return false;
     _rustBridge.disconnectForIdle();
-    updateState(_state.copyWith(isColdRestored: true), persist: false);
+    _updateState(_state.copyWith(isColdRestored: true), persist: false);
     return true;
   }
 
@@ -478,7 +420,6 @@ final class SessionController extends ChangeNotifier
   /// Hydrates transcript entries from SQLite on demand when this controller
   /// was cold-restored as a lightweight header summary at startup (`O(1)` no-op
   /// once already loaded).
-  @override
   void ensureEntriesLoaded({bool tailOnly = false}) {
     if (_disposed) return;
     if (_state.entriesLoaded) {
@@ -617,19 +558,13 @@ final class SessionController extends ChangeNotifier
     }
   }
 
-  // ── SessionRuntimeHost primitives & persistence ───────────────────────────
+  // ── Internal state & persistence primitives ───────────────────────────────
 
-  @override
-  DateTime now() => _clock();
+  String _nextEntryId() => '${_state.id}-entry-${++_entryCounter}';
 
-  @override
-  String nextEntryId() => '${_state.id}-entry-${++_entryCounter}';
+  String _nextQueueId() => '${_state.id}-queue-${++_queueCounter}';
 
-  @override
-  String nextQueueId() => '${_state.id}-queue-${++_queueCounter}';
-
-  @override
-  String resolveEffectiveCwd() {
+  String _resolveEffectiveCwd() {
     if (_state.hasWorkspace) return _state.workspacePath;
     final scratchPath = AppPaths.resolve().scratchWorkspaceDirPath;
     try {
@@ -643,40 +578,35 @@ final class SessionController extends ChangeNotifier
     }
   }
 
-  @override
-  void setRawState(SessionSnapshot next) {
+  void _setRawState(SessionSnapshot next) {
     _state = next;
   }
 
-  @override
-  void notifyStateChanged() {
+  void _notifyStateChanged() {
     if (!_disposed) {
       notifyListeners();
     }
   }
 
-  @override
-  void updateState(SessionSnapshot next, {bool persist = true}) {
+  void _updateState(SessionSnapshot next, {bool persist = true}) {
     _state = next;
     _lastActivityAt = _clock();
-    if (persist) persistNow();
+    if (persist) _persistNow();
     if (!_disposed) {
       notifyListeners();
     }
   }
 
-  @override
-  void schedulePersist() {
+  void _schedulePersist() {
     if (_disposed || database == null) return;
     _persistDebounceTimer?.cancel();
     _persistDebounceTimer = Timer(_persistDebounceWindow, () {
       _persistDebounceTimer = null;
-      if (!_disposed) persistNow();
+      if (!_disposed) _persistNow();
     });
   }
 
-  @override
-  void persistNow() {
+  void _persistNow() {
     _persistDebounceTimer?.cancel();
     _persistDebounceTimer = null;
     try {
@@ -693,10 +623,9 @@ final class SessionController extends ChangeNotifier
 
   /// Applies a live execution plan update pushed directly from Polyglot's
   /// built-in loopback MCP `polyglot_plan:update_plan` tool.
-  @override
   void applyExternalPlan(List<PlanEntry> entries) {
     if (_disposed || entries.isEmpty) return;
-    updateState(
+    _updateState(
       _state.copyWith(
         plan: List<PlanEntry>.unmodifiable(entries),
         updatedAt: _clock(),
@@ -707,7 +636,7 @@ final class SessionController extends ChangeNotifier
   /// Pins or unpins this session in the sidebar & SQLite.
   void setPinned(bool pinned) {
     if (_state.pinned == pinned || _disposed) return;
-    updateState(_state.copyWith(pinned: pinned), persist: false);
+    _updateState(_state.copyWith(pinned: pinned), persist: false);
     onMetadataChanged?.call();
     database?.setSessionPinned(_state.id, pinned);
     if (isRustEngineBacked && _rustBridge.isRegistered) {
@@ -722,7 +651,7 @@ final class SessionController extends ChangeNotifier
     if (_disposed) return;
     final trimmed = title.trim();
     final currentNow = _clock();
-    updateState(
+    _updateState(
       _state.copyWith(
         title: trimmed.isEmpty ? null : trimmed,
         clearTitle: trimmed.isEmpty,
@@ -750,7 +679,7 @@ final class SessionController extends ChangeNotifier
     final normalized = workspacePath.trim();
     if (_state.workspacePath == normalized) return;
     final currentNow = _clock();
-    updateState(
+    _updateState(
       _state.copyWith(workspacePath: normalized, updatedAt: currentNow),
       persist: false,
     );
@@ -772,7 +701,6 @@ final class SessionController extends ChangeNotifier
   // ── Delegated Rust bridge & local shell operations ────────────────────────
 
   /// Ensures this session is registered/hydrated in embedded Rust `AcpdEngine`.
-  @override
   Future<void> ensureRustEngineHydrated({bool forceReconnect = false}) =>
       _rustBridge.ensureHydrated(forceReconnect: forceReconnect);
 
@@ -781,27 +709,12 @@ final class SessionController extends ChangeNotifier
   Future<void> connect({bool manualRetry = false}) =>
       _rustBridge.connect(manualRetry: manualRetry);
 
-  @override
-  Future<RustRuntimeOverrides> collectRustRuntimeOverrides() =>
-      _rustBridge.collectRustRuntimeOverrides();
-
-  @override
-  void reportEngineUnavailable() => _rustBridge.reportEngineUnavailable();
-
-  @override
-  void applyRustApplyResult(HubSessionApplyResult res) =>
-      _rustBridge.applyRustApplyResult(res);
-
-  @override
-  void onTurnSettledFromRust() => _promptDispatcher.onTurnSettledFromRust();
-
   /// Requests termination of an in-flight inline `!cmd` / `!!cmd` process.
   bool cancelLocalShellCommand(String entryId) =>
       _localShell.cancelLocalShellCommand(entryId);
 
   /// Probes the local filesystem for every unique file path referenced by
   /// [SessionSnapshot.touchedFiles] and [SessionSnapshot.allDiffs].
-  @override
   Future<void> refreshTouchedFileStatuses() =>
       _localShell.refreshTouchedFileStatuses();
 
@@ -816,14 +729,6 @@ final class SessionController extends ChangeNotifier
     sharedWithAgent: sharedWithAgent,
     timeout: timeout,
   );
-
-  @override
-  List<LocalShellEntry> takePendingShellContext() =>
-      _localShell.takePendingShellContext();
-
-  @override
-  void restorePendingShellContext(List<LocalShellEntry> entries) =>
-      _localShell.restorePendingShellContext(entries);
 
   // ── Delegated prompt, queue, steer, goal, switch, compaction, approvals ───
 
@@ -907,7 +812,8 @@ final class SessionController extends ChangeNotifier
     String text, {
     List<ComposerAttachment> attachments = const [],
     SkillCatalogPort? skillsRegistry,
-    Duration cancelSettleTimeout = const Duration(seconds: 4),
+    Duration cancelSettleTimeout =
+        SessionPromptDispatcher.defaultCancelSettleTimeout,
     String? senderDeviceName,
     bool forceInterrupt = false,
   }) => _promptDispatcher.instantSendPrompt(
@@ -960,7 +866,6 @@ final class SessionController extends ChangeNotifier
       _promptDispatcher.compactSession(instructions: instructions);
 
   /// Resolves an active `session/request_permission` prompt.
-  @override
   void respondToPermission(PermissionOutcome outcome) =>
       _promptDispatcher.respondToPermission(outcome);
 
@@ -992,22 +897,11 @@ final class SessionController extends ChangeNotifier
       _mainlineReset.undoLastMainlineReset();
 
   /// Collects branch-safe MCP server configs and proxy env overrides.
-  @override
   Future<BranchRuntimeOverrides> collectBranchRuntimeOverrides({
     bool readOnly = true,
   }) => _branchOrchestrator.collectBranchRuntimeOverrides(readOnly: readOnly);
 
-  @override
-  String buildMainlineBranchSystemInstruction() =>
-      _branchOrchestrator.buildMainlineBranchSystemInstruction();
-
-  @override
-  Future<void> ensureTargetProfilesRegistered(
-    Iterable<String> agentProfileIds,
-  ) => _branchOrchestrator.ensureTargetProfilesRegistered(agentProfileIds);
-
   /// Triggers terminal upstream disposal for a side branch (ADR 0007).
-  @override
   Future<void> disposeBranch({
     required String branchId,
     String? agentProfileId,
@@ -1163,17 +1057,7 @@ final class SessionController extends ChangeNotifier
 
   // ── Delegated config & compaction policy coordination ─────────────────────
 
-  @override
-  Map<String, Object?>? resolvedCompactionPolicyJson({
-    String? modelIdOverride,
-    bool allowFallbackToState = true,
-  }) => _configCoordinator.resolvedCompactionPolicyJson(
-    modelIdOverride: modelIdOverride,
-    allowFallbackToState: allowFallbackToState,
-  );
-
   /// Syncs the active model's compaction policy into Rust `acpd-core` (`ADR 0009 v2`).
-  @override
   Future<void> syncActiveCompactionPolicy({
     String? modelIdOverride,
     bool allowColdHydrate = false,
@@ -1199,7 +1083,6 @@ final class SessionController extends ChangeNotifier
   );
 
   /// Switches the active model.
-  @override
   Future<void> selectModel(
     String modelId, {
     AgentCapabilityProfile? cachedCapabilities,
@@ -1217,19 +1100,13 @@ final class SessionController extends ChangeNotifier
       _configCoordinator.setFastMode(enabled);
 
   /// Toggles Codex's separate `collaboration_mode` (`Default` vs `Plan`).
-  @override
   Future<void> setCollaborationPlanMode(bool enabled) =>
       _configCoordinator.setCollaborationPlanMode(enabled);
 
   /// Switches the active execution mode (`default`, `accept-edits`,
   /// `bypass-permissions`, `plan`, ...).
-  @override
   Future<void> selectMode(String modeId) =>
       _configCoordinator.selectMode(modeId);
-
-  @override
-  Future<void> applyPreferredDefaults() =>
-      _configCoordinator.applyPreferredDefaults();
 
   // ── Teardown ──────────────────────────────────────────────────────────────
 
@@ -1237,7 +1114,7 @@ final class SessionController extends ChangeNotifier
   Future<void> close() async {
     if (_disposed) return;
     if (_persistDebounceTimer != null) {
-      persistNow();
+      _persistNow();
     }
     _disposed = true;
     _localShell.dispose();
@@ -1254,4 +1131,254 @@ final class SessionController extends ChangeNotifier
     unawaited(close());
     super.dispose();
   }
+}
+
+/// Private adapter exposing [SessionRuntimeHost] to `session/runtime/*`
+/// collaborators without widening [SessionController]'s public API.
+final class _SessionControllerHost implements SessionRuntimeHost {
+  _SessionControllerHost(this._c);
+
+  final SessionController _c;
+
+  @override
+  SessionSnapshot get state => _c._state;
+
+  @override
+  void setRawState(SessionSnapshot next) => _c._setRawState(next);
+
+  @override
+  void updateState(SessionSnapshot next, {bool persist = true}) =>
+      _c._updateState(next, persist: persist);
+
+  @override
+  void persistNow() => _c._persistNow();
+
+  @override
+  void schedulePersist() => _c._schedulePersist();
+
+  @override
+  void notifyStateChanged() => _c._notifyStateChanged();
+
+  @override
+  AgentProfile get profile => _c._profile;
+  @override
+  set profile(AgentProfile value) => _c._profile = value;
+
+  @override
+  String? get executableOverride => _c._executableOverride;
+  @override
+  set executableOverride(String? value) => _c._executableOverride = value;
+
+  @override
+  bool get isDisposed => _c._disposed;
+
+  @override
+  bool get isRemoteMirror => _c.isRemoteMirror;
+
+  @override
+  bool get isRustEngineBacked => _c.isRustEngineBacked;
+
+  @override
+  bool get isRustSessionRegistered => _c._rustBridge.isRegistered;
+
+  @override
+  RemoteSessionDelegate? get remoteDelegate => _c._remoteDelegate;
+
+  @override
+  AcpdSessionBridgePort? get acpdEngine => _c._acpdEngine;
+
+  @override
+  ProcessRunner get processRunner => _c.processRunner;
+
+  @override
+  AgentStateEventBus get eventBus => _c.eventBus;
+
+  @override
+  AgentRegistry? get agentRegistry => _c.agentRegistry;
+
+  @override
+  String? Function(String agentId)? get executableOverrideFor =>
+      _c.executableOverrideFor;
+
+  @override
+  SkillCatalogPort? get defaultSkillsRegistry => _c.defaultSkillsRegistry;
+
+  @override
+  ShellAssistantPort? get shellAssistant => _c.shellAssistant;
+
+  @override
+  PolyglotPlanMcpServer? get planMcpServer => _c.planMcpServer;
+
+  @override
+  PolyglotBrowserMcpServer? get browserMcpServer => _c.browserMcpServer;
+
+  @override
+  bool Function()? get shouldAttachBrowserMcp => _c.shouldAttachBrowserMcp;
+
+  @override
+  Future<List<Map<String, Object?>>> Function()? get extraBrowserMcpConfigs =>
+      _c.extraBrowserMcpConfigs;
+
+  @override
+  PolyglotComputerUseMcpServer? get computerUseMcpServer =>
+      _c.computerUseMcpServer;
+
+  @override
+  bool Function()? get shouldAttachComputerUseMcp =>
+      _c.shouldAttachComputerUseMcp;
+
+  @override
+  PolyglotLocalApiServer? get localApiServer => _c.localApiServer;
+
+  @override
+  bool Function()? get shouldAttachLocalApiMcp => _c.shouldAttachLocalApiMcp;
+
+  @override
+  bool Function()? get shouldEnableAutonomousBranching =>
+      _c.shouldEnableAutonomousBranching;
+
+  @override
+  bool get autoCancelPermissions => _c.autoCancelPermissions;
+
+  @override
+  ValueChanged<PermissionRequest>? get onPermissionRequested =>
+      _c.onPermissionRequested;
+
+  @override
+  LiveCapabilitiesCallback? get onLiveCapabilities => _c.onLiveCapabilities;
+
+  @override
+  VoidCallback? get onMetadataChanged => _c.onMetadataChanged;
+
+  @override
+  String? get preferredModelId => _c._configCoordinator.preferredModelId;
+  @override
+  set preferredModelId(String? value) =>
+      _c._configCoordinator.preferredModelId = value;
+
+  @override
+  String? get preferredThoughtLevel =>
+      _c._configCoordinator.preferredThoughtLevel;
+  @override
+  set preferredThoughtLevel(String? value) =>
+      _c._configCoordinator.preferredThoughtLevel = value;
+
+  @override
+  String? get preferredModeId => _c._configCoordinator.preferredModeId;
+  @override
+  set preferredModeId(String? value) =>
+      _c._configCoordinator.preferredModeId = value;
+
+  @override
+  DateTime now() => _c._clock();
+
+  @override
+  String nextEntryId() => _c._nextEntryId();
+
+  @override
+  String nextQueueId() => _c._nextQueueId();
+
+  @override
+  String resolveEffectiveCwd() => _c._resolveEffectiveCwd();
+
+  @override
+  void ensureEntriesLoaded({bool tailOnly = false}) =>
+      _c.ensureEntriesLoaded(tailOnly: tailOnly);
+
+  @override
+  Future<void> ensureRustEngineHydrated({bool forceReconnect = false}) =>
+      _c.ensureRustEngineHydrated(forceReconnect: forceReconnect);
+
+  @override
+  Future<RustRuntimeOverrides> collectRustRuntimeOverrides() =>
+      _c._rustBridge.collectRustRuntimeOverrides();
+
+  @override
+  Future<BranchRuntimeOverrides> collectBranchRuntimeOverrides({
+    bool readOnly = true,
+  }) => _c.collectBranchRuntimeOverrides(readOnly: readOnly);
+
+  @override
+  String buildMainlineBranchSystemInstruction() =>
+      _c._branchOrchestrator.buildMainlineBranchSystemInstruction();
+
+  @override
+  Future<void> ensureTargetProfilesRegistered(
+    Iterable<String> agentProfileIds,
+  ) => _c._branchOrchestrator.ensureTargetProfilesRegistered(agentProfileIds);
+
+  @override
+  void reportEngineUnavailable() => _c._rustBridge.reportEngineUnavailable();
+
+  @override
+  void applyRustApplyResult(HubSessionApplyResult res) =>
+      _c._rustBridge.applyRustApplyResult(res);
+
+  @override
+  void applyExternalPlan(List<PlanEntry> entries) =>
+      _c.applyExternalPlan(entries);
+
+  @override
+  Future<void> refreshTouchedFileStatuses() => _c.refreshTouchedFileStatuses();
+
+  @override
+  void onTurnSettledFromRust() => _c._promptDispatcher.onTurnSettledFromRust();
+
+  @override
+  Map<String, Object?>? resolvedCompactionPolicyJson({
+    String? modelIdOverride,
+    bool allowFallbackToState = true,
+  }) => _c._configCoordinator.resolvedCompactionPolicyJson(
+    modelIdOverride: modelIdOverride,
+    allowFallbackToState: allowFallbackToState,
+  );
+
+  @override
+  Future<void> syncActiveCompactionPolicy({
+    String? modelIdOverride,
+    bool allowColdHydrate = false,
+  }) => _c.syncActiveCompactionPolicy(
+    modelIdOverride: modelIdOverride,
+    allowColdHydrate: allowColdHydrate,
+  );
+
+  @override
+  Future<void> applyPreferredDefaults() =>
+      _c._configCoordinator.applyPreferredDefaults();
+
+  @override
+  Future<void> selectModel(
+    String modelId, {
+    AgentCapabilityProfile? cachedCapabilities,
+  }) => _c.selectModel(modelId, cachedCapabilities: cachedCapabilities);
+
+  @override
+  Future<void> selectMode(String modeId) => _c.selectMode(modeId);
+
+  @override
+  Future<void> setCollaborationPlanMode(bool enabled) =>
+      _c.setCollaborationPlanMode(enabled);
+
+  @override
+  void respondToPermission(PermissionOutcome outcome) =>
+      _c.respondToPermission(outcome);
+
+  @override
+  List<LocalShellEntry> takePendingShellContext() =>
+      _c._localShell.takePendingShellContext();
+
+  @override
+  void restorePendingShellContext(List<LocalShellEntry> entries) =>
+      _c._localShell.restorePendingShellContext(entries);
+
+  @override
+  Future<void> disposeBranch({
+    required String branchId,
+    String? agentProfileId,
+    required BranchDisposalReason reason,
+  }) => _c.disposeBranch(
+    branchId: branchId,
+    agentProfileId: agentProfileId,
+    reason: reason,
+  );
 }

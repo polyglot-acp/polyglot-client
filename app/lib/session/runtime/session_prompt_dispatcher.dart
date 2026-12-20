@@ -26,6 +26,9 @@ import 'session_runtime_host.dart';
 final class SessionPromptDispatcher {
   SessionPromptDispatcher(this._host);
 
+  /// Default wait window before escalating a cancelled turn to hard settle.
+  static const Duration defaultCancelSettleTimeout = Duration(seconds: 4);
+
   final SessionRuntimeHost _host;
 
   Completer<void>? _activeTurnSettled;
@@ -293,7 +296,7 @@ final class SessionPromptDispatcher {
               restoreModeAfterTurn = restoreVal;
             }
           }
-          final nativelyAdvertisesPlan = state.availableCommands.any(
+          final nativelyAdvertisesPlan = _host.state.availableCommands.any(
             (c) => c.name.toLowerCase() == 'plan',
           );
           wireText = nativelyAdvertisesPlan ? '/plan $args' : args;
@@ -683,7 +686,7 @@ final class SessionPromptDispatcher {
     String text, {
     List<ComposerAttachment> attachments = const [],
     SkillCatalogPort? skillsRegistry,
-    Duration cancelSettleTimeout = const Duration(seconds: 4),
+    Duration cancelSettleTimeout = defaultCancelSettleTimeout,
     String? senderDeviceName,
     bool forceInterrupt = false,
   }) async {
@@ -771,25 +774,28 @@ final class SessionPromptDispatcher {
       // Fall back to slash dispatch if provider lacks native AIR goal RPC.
     }
 
-    final state = _host.state;
     if (norm == 'clear') {
-      final wasBusy = state.isBusy;
+      final wasBusy = _host.state.isBusy;
       if (wasBusy) cancelTurn();
-      _host.updateState(state.copyWith(clearActiveGoal: true));
+      final current = _host.state;
+      _host.updateState(current.copyWith(clearActiveGoal: true));
       if (!wasBusy &&
-          state.availableCommands.any((c) => c.name.toLowerCase() == 'goal') &&
+          _host.state.availableCommands.any(
+            (c) => c.name.toLowerCase() == 'goal',
+          ) &&
           _host.profile.providerKind != AgentProviderKind.antigravity) {
         unawaited(sendPrompt('/goal clear'));
       }
       return;
     }
     if (norm == 'pause') {
-      final wasBusy = state.isBusy;
+      final wasBusy = _host.state.isBusy;
       if (wasBusy) cancelTurn();
+      final current = _host.state;
       _host.updateState(
-        state.copyWith(
+        current.copyWith(
           activeGoal:
-              (state.activeGoal ??
+              (current.activeGoal ??
                       const GoalSnapshot(status: GoalStatus.paused))
                   .copyWith(status: GoalStatus.paused),
         ),
@@ -801,18 +807,20 @@ final class SessionPromptDispatcher {
       return;
     }
     if (norm == 'resume') {
+      final current = _host.state;
       _host.updateState(
-        state.copyWith(
+        current.copyWith(
           activeGoal:
-              (state.activeGoal ??
+              (current.activeGoal ??
                       const GoalSnapshot(status: GoalStatus.active))
                   .copyWith(status: GoalStatus.active),
         ),
       );
-      if (!state.isBusy) {
+      final afterResume = _host.state;
+      if (!afterResume.isBusy) {
         final goalPrompt =
             _host.profile.providerKind == AgentProviderKind.antigravity
-            ? '/goal Continue working on: ${state.activeGoal?.objective ?? 'the active goal'}'
+            ? '/goal Continue working on: ${afterResume.activeGoal?.objective ?? 'the active goal'}'
             : '/goal resume';
         unawaited(sendPrompt(goalPrompt));
       }
@@ -1153,6 +1161,7 @@ final class SessionPromptDispatcher {
         if (url != null && url.trim().isNotEmpty) {
           await PlatformBrowser.openUrl(url);
         }
+        if (_host.isDisposed) return;
         final remote = _host.remoteDelegate;
         if (remote != null) {
           remote.onRespondToQuestion?.call(
@@ -1160,14 +1169,15 @@ final class SessionPromptDispatcher {
           );
           return;
         }
-        final aid = _host.acpdEngine?.activeApprovalIdFor(state.id);
+        final latestState = _host.state;
+        final aid = _host.acpdEngine?.activeApprovalIdFor(latestState.id);
         _host.applyRustApplyResult(
-          HubSessionMapper.applyApprovalResolved(state),
+          HubSessionMapper.applyApprovalResolved(latestState),
         );
         if (_host.isRustEngineBacked && aid != null && aid.isNotEmpty) {
           await _host.acpdEngine!.decideApproval(
             approvalId: aid,
-            sessionId: state.id,
+            sessionId: latestState.id,
             outcome: const <String, Object?>{'kind': 'elicitation_accept'},
           );
         }
