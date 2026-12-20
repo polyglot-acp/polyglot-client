@@ -92,7 +92,7 @@ final RegExp _directiveBlockPattern = RegExp(
 final RegExp _quotedUriPattern = RegExp(r'''['"]([^'"]+)['"]''');
 
 final RegExp _forbiddenWidgetPackagePattern = RegExp(
-  r'''^package:(?:flutter/(?:material|widgets|cupertino)\.dart|material_ui/.*|cupertino_ui/.*)$''',
+  r'''^package:(?:flutter/(?:material|widgets|cupertino)\.dart|material_ui/.*|cupertino_ui/.*|polyglot_ui_kit/.*)$''',
 );
 
 /// Strips `//` line comments, nested `/* ... */` block comments, and the body
@@ -515,6 +515,12 @@ import '../services/fake_inside_string.dart';
       expect(
         _forbiddenWidgetPackagePattern.hasMatch(
           'package:cupertino_ui/cupertino_ui.dart',
+        ),
+        isTrue,
+      );
+      expect(
+        _forbiddenWidgetPackagePattern.hasMatch(
+          'package:polyglot_ui_kit/polyglot_ui_kit.dart',
         ),
         isTrue,
       );

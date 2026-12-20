@@ -1011,7 +1011,7 @@ final class _KeplerSimulationState extends ChangeNotifier {
       text: TextSpan(
         text: text,
         style: TextStyle(
-          fontFamily: PolyglotTypography.monoFamily,
+          fontFamily: PolyglotTypography.packagedMonoFamily,
           fontSize: fontSize,
           fontWeight: fontWeight,
           letterSpacing: 0.75,

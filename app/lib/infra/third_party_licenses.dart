@@ -14,19 +14,20 @@ void registerPolyglotThirdPartyLicenses() {
     const entries = <({List<String> packages, String assetPath})>[
       (
         packages: <String>['Newsreader (Font)'],
-        assetPath: 'assets/fonts/OFL-Newsreader.txt',
+        assetPath: 'packages/polyglot_ui_kit/assets/fonts/OFL-Newsreader.txt',
       ),
       (
         packages: <String>['IBM Plex Sans (Font)'],
-        assetPath: 'assets/fonts/OFL-IBMPlexSans.txt',
+        assetPath: 'packages/polyglot_ui_kit/assets/fonts/OFL-IBMPlexSans.txt',
       ),
       (
         packages: <String>['JetBrains Mono (Font)'],
-        assetPath: 'assets/fonts/OFL-JetBrainsMono.txt',
+        assetPath: 'packages/polyglot_ui_kit/assets/fonts/OFL-JetBrainsMono.txt',
       ),
       (
         packages: <String>['Catppuccin Icons for VSCode'],
-        assetPath: 'assets/icons/catppuccin/LICENSE',
+        assetPath:
+            'packages/polyglot_ui_kit/assets/icons/catppuccin/LICENSE',
       ),
       (
         packages: <String>['@lobehub/icons'],

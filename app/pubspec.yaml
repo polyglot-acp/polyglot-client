@@ -32,6 +32,8 @@ dependencies:
     path: ../packages/acp
   polyglot_core:
     path: ../packages/polyglot_core
+  polyglot_ui_kit:
+    path: ../packages/polyglot_ui_kit
   flutter:
     sdk: flutter
   flutter_localizations:
@@ -82,56 +84,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/icons/providers/
-    - assets/icons/catppuccin/LICENSE
-    - assets/icons/catppuccin/mocha/
-    - assets/icons/catppuccin/latte/
-    - assets/fonts/OFL-IBMPlexSans.txt
-    - assets/fonts/OFL-Newsreader.txt
-    - assets/fonts/OFL-JetBrainsMono.txt
     - assets/licenses/CEF-LICENSE.txt
-  fonts:
-    - family: Newsreader
-      fonts:
-        - asset: assets/fonts/Newsreader-400.ttf
-          weight: 400
-        - asset: assets/fonts/Newsreader-400Italic.ttf
-          weight: 400
-          style: italic
-        - asset: assets/fonts/Newsreader-500.ttf
-          weight: 500
-        - asset: assets/fonts/Newsreader-600.ttf
-          weight: 600
-    - family: IBMPlexSans
-      fonts:
-        - asset: assets/fonts/IBMPlexSans-400.ttf
-          weight: 400
-        - asset: assets/fonts/IBMPlexSans-400Italic.ttf
-          weight: 400
-          style: italic
-        - asset: assets/fonts/IBMPlexSans-500.ttf
-          weight: 500
-        - asset: assets/fonts/IBMPlexSans-500Italic.ttf
-          weight: 500
-          style: italic
-        - asset: assets/fonts/IBMPlexSans-600.ttf
-          weight: 600
-        - asset: assets/fonts/IBMPlexSans-600Italic.ttf
-          weight: 600
-          style: italic
-        - asset: assets/fonts/IBMPlexSans-700.ttf
-          weight: 700
-    - family: JetBrainsMono
-      fonts:
-        - asset: assets/fonts/JetBrainsMono-400.ttf
-          weight: 400
-        - asset: assets/fonts/JetBrainsMono-400Italic.ttf
-          weight: 400
-          style: italic
-        - asset: assets/fonts/JetBrainsMono-500.ttf
-          weight: 500
-        - asset: assets/fonts/JetBrainsMono-500Italic.ttf
-          weight: 500
-          style: italic
 
   # To add assets to your application, add an assets section, like this:
   # assets:
