@@ -83,7 +83,6 @@ const Map<String, int> _legacyMonolithLineCeilings = <String, int>{
   'ui/features/transcript/tool_call_row.dart': 2150,
   'ui/features/transcript/web_chip_interactive_card.dart': 1900,
   'ui/features/usage/usage_widgets.dart': 2250,
-  'ui/shell/app_shell.dart': 4450,
   'ui/shell/sidebar_panel.dart': 3200,
 };
 
@@ -111,7 +110,7 @@ String _extractDirectivePreamble(String source) {
     // Line comment `// ...`
     if (ch == 0x2F /* / */ && i + 1 < n && source.codeUnitAt(i + 1) == 0x2F) {
       i += 2;
-      while (i < n && source.codeUnitAt(i) != 0x0A /* \n */) {
+      while (i < n && source.codeUnitAt(i) != 0x0A /* \n */ ) {
         i++;
       }
       continue;
@@ -142,7 +141,7 @@ String _extractDirectivePreamble(String source) {
     }
     // String literal (preserve quotes only at braceDepth == 0 so URIs remain intact;
     // inside declarations/bodies we have already stopped at `{`).
-    if (ch == 0x27 /* ' */ || ch == 0x22 /* " */) {
+    if (ch == 0x27 /* ' */ || ch == 0x22 /* " */ ) {
       final isTriple =
           i + 2 < n &&
           source.codeUnitAt(i + 1) == ch &&
@@ -199,12 +198,12 @@ String _extractDirectivePreamble(String source) {
       }
       continue;
     }
-    if (ch == 0x7B /* { */) {
+    if (ch == 0x7B /* { */ ) {
       braceDepth++;
       i++;
       continue;
     }
-    if (ch == 0x7D /* } */) {
+    if (ch == 0x7D /* } */ ) {
       if (braceDepth > 0) braceDepth--;
       i++;
       continue;
@@ -349,52 +348,49 @@ void main() {
       );
     });
 
-    test(
-      'forbids Flutter widget/material/cupertino imports outside ui/ (shrink-only baseline)',
-      () {
-        final observedViolations = <String>{};
+    test('forbids Flutter widget/material/cupertino imports outside ui/ (shrink-only baseline)', () {
+      final observedViolations = <String>{};
 
-        for (final file in sourceFiles) {
-          final srcRel = _toRelativePosix(libDir, file.path);
-          final srcLayer = srcRel.split('/').first;
-          if (srcLayer == 'ui' || !_layerRank.containsKey(srcLayer)) {
-            continue;
-          }
-
-          for (final uri in _extractDirectiveUris(file.readAsStringSync())) {
-            if (_forbiddenWidgetPackagePattern.hasMatch(uri)) {
-              observedViolations.add('$srcRel -> $uri');
-            }
-          }
+      for (final file in sourceFiles) {
+        final srcRel = _toRelativePosix(libDir, file.path);
+        final srcLayer = srcRel.split('/').first;
+        if (srcLayer == 'ui' || !_layerRank.containsKey(srcLayer)) {
+          continue;
         }
 
-        final newViolations =
-            observedViolations
-                .difference(_legacyNonUiWidgetImportBaseline)
-                .toList()
-              ..sort();
-        final staleBaseline =
-            _legacyNonUiWidgetImportBaseline
-                .difference(observedViolations)
-                .toList()
-              ..sort();
+        for (final uri in _extractDirectiveUris(file.readAsStringSync())) {
+          if (_forbiddenWidgetPackagePattern.hasMatch(uri)) {
+            observedViolations.add('$srcRel -> $uri');
+          }
+        }
+      }
 
-        expect(
-          newViolations,
-          isEmpty,
-          reason:
-              'Non-UI layers must remain headless and must not import Flutter widget libraries:\n'
-              '${newViolations.join('\n')}',
-        );
-        expect(
-          staleBaseline,
-          isEmpty,
-          reason:
-              'Resolved non-UI widget imports must be removed from _legacyNonUiWidgetImportBaseline:\n'
-              '${staleBaseline.join('\n')}',
-        );
-      },
-    );
+      final newViolations =
+          observedViolations
+              .difference(_legacyNonUiWidgetImportBaseline)
+              .toList()
+            ..sort();
+      final staleBaseline =
+          _legacyNonUiWidgetImportBaseline
+              .difference(observedViolations)
+              .toList()
+            ..sort();
+
+      expect(
+        newViolations,
+        isEmpty,
+        reason:
+            'Non-UI layers must remain headless and must not import Flutter widget libraries:\n'
+            '${newViolations.join('\n')}',
+      );
+      expect(
+        staleBaseline,
+        isEmpty,
+        reason:
+            'Resolved non-UI widget imports must be removed from _legacyNonUiWidgetImportBaseline:\n'
+            '${staleBaseline.join('\n')}',
+      );
+    });
 
     test('forbids direct ui/ imports of polyglot_db.dart', () {
       final observedUiDb = <String>{};
