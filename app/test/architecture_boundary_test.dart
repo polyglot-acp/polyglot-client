@@ -68,7 +68,6 @@ const Map<String, int> _legacyMonolithLineCeilings = <String, int>{
   'ui/design/web_chip_presets.dart': 2900,
   'ui/design/web_chip_site_theme.dart': 2750,
   'ui/features/browser/docked_browser_tab.dart': 2150,
-  'ui/features/composer/composer_bar.dart': 6650,
   'ui/features/composer/composer_focus_dialog.dart': 1800,
   'ui/features/composer/composer_overlays.dart': 2550,
   'ui/features/graph/turn_graph_tab.dart': 3550,
