@@ -161,12 +161,12 @@ Rather than blocking all feature work until legacy debt reaches zero, enforce im
 
 ### 6. Phased Execution Plan
 
-#### Phase 0: Guardrails, Charter & Ratchet Baselines (Highest ROI, Zero Runtime Risk)
+#### Phase 0: Guardrails, Charter & Ratchet Baselines (Completed — PR #18)
 - Land `app/test/architecture_boundary_test.dart` with the 12 + 5 shrink-only baseline.
 - Enable `flutter analyze --fatal-infos` and leak-prevention lints in `app/analysis_options.yaml` + `.github/workflows/ci.yml`.
 - Add top-level layer boundary `README.md` files (`infra/`, `agents/`, `session/`, `services/`, `ui/`) and align `AGENTS.md`, `docs/architecture.md`, and `CONTRIBUTING.md` with the relaxed `polyglot-acpd` charter.
 
-#### Phase 1: Zero Out Layer Violations (12 Upward + 5 UI -> DB)
+#### Phase 1: Zero Out Layer Violations (Completed — PR #18)
 - **Relocate mislayered foundational/persistence modules & decouple `infra/`:**
   - Move `acpd_ffi_service.dart` from `services/` down to `infra/` (pure native FFI bootstrap depending only on `packages/acp` and `infra/log_buffer.dart`).
   - Move `polyglot_db.dart` from `infra/` into `session/` so SQLite persistence can directly serialize `session/` and `agents/` domain entities without maintaining duplicate 2,400-LOC storage-row DTO layers; extract shared read-model DTOs (`PolyglotStorageStats`, `TranscriptSearchHit`) into `infra/storage_models.dart` and expose `AgentCatalogStore` in `agents/agent_ports.dart`.
@@ -176,25 +176,26 @@ Rather than blocking all feature work until legacy debt reaches zero, enforce im
 - **Remove 5 UI -> `polyglot_db.dart` imports:** Route transcript search, palette queries, sidebar metadata, and settings DB utilities through `SessionManager` / `services/` and `infra/storage_models.dart`.
 - Delete every cleared entry from the boundary test allowlist until the baseline reaches **0**.
 
-#### Phase 2: Peel-the-Onion Decomposition of Core Monoliths
+#### Phase 2: Peel-the-Onion Decomposition of Core Monoliths (Completed — PRs #19–#22)
 Follow strict refactoring hygiene: **every decomposition PR is purely mechanical (zero intentional behavior changes)** so existing unit/widget tests act as a regression shield, and proceed from outer leaves inward (independent sub-widgets -> menus/pickers -> pure presentation -> coordinators):
 
-1. **Pilot — `ui/features/transcript/transcript_view.dart` (5,150 LOC):**
+1. **Pilot — `ui/features/transcript/transcript_view.dart` (5,168 -> 1,399 LOC, PR #19):**
    - Step 1 (outer peel): Move the 10 already-independent bottom-of-file widgets (~2,370 LOC) into focused files (`user_prompt_card.dart`, `error_banner.dart`, `local_shell_card.dart`, `compaction_divider.dart`, `transcript_entry_primitives.dart`).
    - Step 2: Extract `merged_branch_group_card.dart` and `assistant_message_card.dart`.
    - Step 3: Extract `TranscriptScrollCoordinator` and `TranscriptSearchCoordinator`.
-2. **Domain Hub — `session/session_controller.dart` (5,540 LOC):**
+2. **Domain Hub — `session/session_controller.dart` (5,715 -> 1,384 LOC, PR #20):**
    - Step 1: Move `SessionManager` and `RemoteSessionDelegate` to their own files.
    - Step 2: Compose `SessionController` (thin facade holding `SessionSnapshot`) over domain delegates: `SessionBranchOrchestrator` (ADR 0007 side-branch ops), `SessionRustRuntimeBridge` (hydration/event reduction/MCP collection), `SessionMainlineResetHelper`, and persistence/pagination coordinator.
-3. **Authoring Surface — `ui/features/composer/composer_bar.dart` (6,554 LOC):**
+3. **Authoring Surface — `ui/features/composer/composer_bar.dart` (6,595 -> 1,486 LOC, PR #21):**
    - Step 1: Extract trailing widgets (`_SearchableWorkspaceMenuBody`, `_GhostInlineTrigger`, menu primitives).
    - Step 2: Extract `composer_pickers.dart` (`_showModelMenu`, `_showModeMenu`, `_showAttachMenu`, `_showThoughtLevelMenu`).
    - Step 3: Extract `ComposerAttachmentCoordinator`, `ComposerPopoverCoordinator`, and presentational toolbar/action-button widgets.
-4. **Root Shell — `ui/shell/app_shell.dart` (4,289 LOC):**
-   - Extract shell layout/resize chrome, global shortcut bindings, and feature-tab wiring into dedicated coordinators/widgets.
+4. **Root Shell — `ui/shell/app_shell.dart` (4,374 -> 1,450 LOC, PR #22):**
+   - Extract shell layout/resize chrome, Quick-Prompt coordination, global shortcut bindings, session/preview actions, and feature-pane builders into dedicated coordinators/widgets.
 
-#### Phase 3: Long-Tail Cleanup & ADR 0006 Alignment
-- Apply the same decomposition rules opportunistically when modifying secondary large files (`turn_graph_tab.dart`, `settings_dialog.dart`, `sidebar_panel.dart`, `app_settings.dart`, `web_chip_yaml_plugin.dart`).
+#### Phase 3: Touch-Driven Long-Tail Retirement (Ongoing — Boy Scout Rule)
+- Do **not** launch speculative sweeps of unrelated files in `_legacyMonolithLineCeilings`; the CI ratchet guarantees they cannot grow past their ceilings.
+- Whenever a feature or bugfix substantially touches a secondary large file (`turn_graph_tab.dart`, `settings_dialog.dart`, `sidebar_panel.dart`, `app_settings.dart`, `web_chip_yaml_plugin.dart`, etc.) or approaches its ceiling, decompose it below `1,500` LOC along natural boundaries (keeping `README.md` indexes accurate) and remove it from `_legacyMonolithLineCeilings` in the same PR.
 - Keep heavy preview/diff/search viewports (`code_diff_preview_plugin.dart`, `diff_view.dart`) behind clean abstract interfaces so future Rust FFI engine plugins (ADR 0006) drop in cleanly.
 
 ---
