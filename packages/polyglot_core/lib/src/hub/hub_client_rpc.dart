@@ -1,0 +1,781 @@
+part of 'hub_client_transport.dart';
+
+bool _isRetryableTransferError(Object err) {
+  if (err is HubRelayCancelledException) return false;
+  if (err is HubRelayException) {
+    final code = err.statusCode;
+    return code == 408 ||
+        code == 429 ||
+        code == 502 ||
+        code == 503 ||
+        code == 504;
+  }
+  return false;
+}
+
+Future<void> _delayWithCancellation(
+  Duration duration,
+  HubRelayCancellationToken? cancelToken,
+) {
+  if (cancelToken?.isCancelled == true) {
+    return Future<void>.error(const HubRelayCancelledException());
+  }
+  if (cancelToken == null) {
+    return Future<void>.delayed(duration);
+  }
+  final completer = Completer<void>();
+  late final Timer timer;
+  void onCancel() {
+    timer.cancel();
+    cancelToken.removeListener(onCancel);
+    if (!completer.isCompleted) {
+      completer.completeError(const HubRelayCancelledException());
+    }
+  }
+
+  timer = Timer(duration, () {
+    cancelToken.removeListener(onCancel);
+    if (!completer.isCompleted) {
+      completer.complete();
+    }
+  });
+  cancelToken.addListener(onCancel);
+  return completer.future;
+}
+
+String _remoteFileCacheKey(
+  String nodeId,
+  String path,
+  String? workspacePath,
+) => '$nodeId|${workspacePath?.trim() ?? ''}|${path.trim()}';
+
+/// Canonical host-free Hub Protocol v1 client RPCs on [HubClientTransport]
+/// (ADR 0011).
+extension HubClientTransportRpc on HubClientTransport {
+  // ---------------------------------------------------------------------------
+  // Canonical Host-Free Client RPCs
+  // ---------------------------------------------------------------------------
+
+  /// Subscribes to live snapshots, deltas, and approvals for a remote session.
+  void subscribeRemoteSession(
+    String nodeId,
+    String sessionId, {
+    int? fromSeq,
+  }) {
+    final conn = requireConnection();
+    conn.send(
+      HubEnvelope(
+        type: HubMessageType.sessionSubscribe,
+        nodeId: nodeId,
+        payload: <String, Object?>{
+          'nodeId': nodeId,
+          'sessionId': sessionId,
+          'fromSeq': ?fromSeq,
+        },
+      ),
+    );
+  }
+
+  /// Unsubscribes from a remote session.
+  void unsubscribeRemoteSession(String nodeId, String sessionId) {
+    sendIfOpen(
+      HubEnvelope(
+        type: HubMessageType.sessionUnsubscribe,
+        nodeId: nodeId,
+        payload: <String, Object?>{'nodeId': nodeId, 'sessionId': sessionId},
+      ),
+    );
+  }
+
+  /// Sends a prompt to a remote session on [nodeId] with a stable
+  /// `clientMessageId` for weak-network retry idempotency.
+  void sendRemotePrompt({
+    required String nodeId,
+    required String sessionId,
+    required String prompt,
+    String dispatchMode = 'normal',
+    List<Map<String, Object?>> attachments = const <Map<String, Object?>>[],
+    String? senderDeviceName,
+    Map<String, String>? configOverrides,
+    Map<String, String>? restoreConfigAfterTurn,
+    bool forceInterrupt = false,
+    String? clientMessageId,
+  }) {
+    final conn = requireConnection();
+    final trimmed = prompt.trim();
+    if (trimmed.isEmpty && attachments.isEmpty && !forceInterrupt) return;
+    final pending = _promptIdempotency.register(
+      nodeId: nodeId,
+      sessionId: sessionId,
+      prompt: trimmed,
+      dispatchMode: dispatchMode,
+      explicitClientMessageId: clientMessageId,
+    );
+    final deviceName = (senderDeviceName != null && senderDeviceName.isNotEmpty)
+        ? senderDeviceName
+        : (_resolveConfig()?.localDeviceName ?? '');
+    conn.send(
+      HubEnvelope(
+        type: HubMessageType.promptSend,
+        nodeId: nodeId,
+        payload: <String, Object?>{
+          'nodeId': nodeId,
+          'sessionId': sessionId,
+          'prompt': trimmed,
+          if (attachments.isNotEmpty) 'attachments': attachments,
+          'dispatchMode': dispatchMode,
+          'clientMessageId': pending.clientMessageId,
+          if (deviceName.isNotEmpty) 'senderDeviceName': deviceName,
+          if (configOverrides != null && configOverrides.isNotEmpty)
+            'configOverrides': configOverrides,
+          if (restoreConfigAfterTurn != null &&
+              restoreConfigAfterTurn.isNotEmpty)
+            'restoreConfigAfterTurn': restoreConfigAfterTurn,
+          if (forceInterrupt) 'forceInterrupt': true,
+        },
+      ),
+    );
+  }
+
+  /// Cancels the active turn on a remote session.
+  void cancelRemoteTurn({required String nodeId, required String sessionId}) {
+    sendIfOpen(
+      HubEnvelope(
+        type: HubMessageType.promptCancel,
+        nodeId: nodeId,
+        payload: <String, Object?>{'nodeId': nodeId, 'sessionId': sessionId},
+      ),
+    );
+  }
+
+  /// Sends a `prompt.queue.control` RPC (`pause`, `resume`, `clear`, `remove`,
+  /// `update`) for a remote session on [nodeId].
+  Future<void> controlRemoteQueue({
+    required String nodeId,
+    required String sessionId,
+    required String action,
+    String? itemId,
+    String? text,
+    String? workflowModeName,
+    String? pauseReason,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.promptQueueControl,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'action': action,
+        if (itemId != null && itemId.isNotEmpty) 'itemId': itemId,
+        'text': ?text,
+        'workflowModeName': ?workflowModeName,
+        if (pauseReason != null && pauseReason.isNotEmpty)
+          'pauseReason': pauseReason,
+      },
+    );
+    await sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out updating remote prompt queue.',
+    );
+  }
+
+  /// Submits a single-winner decision for a remote pending approval.
+  void decideRemoteApproval({
+    required String approvalId,
+    required HubApprovalOutcome outcome,
+    String? nodeId,
+    String? sessionId,
+  }) {
+    final conn = requireConnection();
+    conn.send(
+      HubEnvelope(
+        type: HubMessageType.approvalDecide,
+        nodeId: nodeId,
+        payload: <String, Object?>{
+          'approvalId': approvalId,
+          if (nodeId != null && nodeId.isNotEmpty) 'nodeId': nodeId,
+          if (sessionId != null && sessionId.isNotEmpty) 'sessionId': sessionId,
+          'outcome': outcome.toJson(),
+        },
+      ),
+    );
+  }
+
+  /// Sends a cross-device `session.create` request to [nodeId] and awaits the
+  /// newly created remote [HubRemoteSession] header.
+  Future<HubRemoteSession> createRemoteSession({
+    required String nodeId,
+    String? projectId,
+    String? workspacePath,
+    String? agentId,
+    String? title,
+    String? modelId,
+    String? thoughtLevel,
+    String? modeId,
+    bool select = false,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionCreate,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        if (projectId != null && projectId.isNotEmpty) 'projectId': projectId,
+        if (workspacePath != null && workspacePath.isNotEmpty)
+          'workspacePath': workspacePath,
+        if (agentId != null && agentId.isNotEmpty) 'agentId': agentId,
+        if (title != null && title.isNotEmpty) 'title': title,
+        if (modelId != null && modelId.isNotEmpty) 'modelId': modelId,
+        if (thoughtLevel != null && thoughtLevel.isNotEmpty)
+          'thoughtLevel': thoughtLevel,
+        if (modeId != null && modeId.isNotEmpty) 'modeId': modeId,
+        'select': select,
+      },
+    );
+    final ackPayload = await sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out creating remote session.',
+    );
+    final rawSession = ackPayload['session'];
+    if (rawSession is! Map) {
+      throw const HubRelayException(
+        'Remote node did not return created session metadata.',
+      );
+    }
+    final created = HubRemoteSession.fromJson(
+      rawSession.map((k, v) => MapEntry(k.toString(), v)),
+      fallbackNodeId: nodeId,
+    );
+    upsertKnownRemoteSession(nodeId, created);
+    return created;
+  }
+
+  /// Sends a `session.config.set` request (`model`, `thought_level`, `mode`,
+  /// or any ACP config option ID) to a remote session on [nodeId].
+  Future<void> setRemoteSessionConfig({
+    required String nodeId,
+    required String sessionId,
+    required String configId,
+    required String value,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionConfigSet,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'configId': configId,
+        'value': value,
+      },
+    );
+    await sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out updating remote session config.',
+    );
+  }
+
+  /// Sends a `session.compact` request to compact a remote session on [nodeId].
+  Future<void> compactRemoteSession({
+    required String nodeId,
+    required String sessionId,
+    String? instructions,
+    String trigger = 'manual',
+  }) async {
+    final trimmed = instructions?.trim();
+    final env = HubEnvelope(
+      type: HubMessageType.sessionCompact,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        if (trimmed != null && trimmed.isNotEmpty) 'instructions': trimmed,
+        'trigger': trigger,
+      },
+    );
+    await sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out starting remote session compaction.',
+    );
+  }
+
+  /// Requests an in-thread ACP provider handoff on a remote session on [nodeId].
+  Future<HubRemoteSession?> switchRemoteSessionProvider({
+    required String nodeId,
+    required String sessionId,
+    required String targetAgentId,
+    String? targetModelId,
+    String? targetThoughtLevel,
+    String? targetModeId,
+    String? summaryNote,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionSwitchProvider,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'targetAgentId': targetAgentId,
+        if (targetModelId != null && targetModelId.trim().isNotEmpty)
+          'targetModelId': targetModelId.trim(),
+        if (targetThoughtLevel != null && targetThoughtLevel.trim().isNotEmpty)
+          'targetThoughtLevel': targetThoughtLevel.trim(),
+        if (targetModeId != null && targetModeId.trim().isNotEmpty)
+          'targetModeId': targetModeId.trim(),
+        if (summaryNote != null && summaryNote.trim().isNotEmpty)
+          'summaryNote': summaryNote.trim(),
+      },
+    );
+    final ackPayload = await sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out switching remote session provider.',
+    );
+    final rawSession = ackPayload['session'];
+    if (rawSession is Map) {
+      final updated = HubRemoteSession.fromJson(
+        rawSession.map((k, v) => MapEntry(k.toString(), v)),
+        fallbackNodeId: nodeId,
+      );
+      upsertKnownRemoteSession(nodeId, updated);
+      return updated;
+    }
+    return null;
+  }
+
+  /// Requests an older reverse-chronological page of transcript entries for a
+  /// remote session via `session.entries.page`.
+  Future<RemoteSessionEntriesPage> fetchRemoteSessionEntriesPage({
+    required String nodeId,
+    required String sessionId,
+    int? beforeSeq,
+    int limit = 60,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.sessionEntriesPage,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'beforeSeq': ?beforeSeq,
+        'limit': limit.clamp(1, 200),
+      },
+    );
+    final ackPayload = await sendCorrelatedRpc(
+      env,
+      timeoutMessage: 'Timed out loading earlier remote messages.',
+    );
+    final rawList = ackPayload['entries'];
+    final rawEntries = <Map<String, Object?>>[];
+    final parsedEntries = <HubRemoteTranscriptEntry>[];
+    if (rawList is List) {
+      for (final item in rawList) {
+        if (item is Map) {
+          final map = item.map((k, v) => MapEntry(k.toString(), v));
+          rawEntries.add(map);
+          parsedEntries.add(HubRemoteTranscriptEntry.fromJson(map));
+        }
+      }
+    }
+    final oldestSeq = ackPayload['oldestSeq'] is num
+        ? (ackPayload['oldestSeq']! as num).toInt()
+        : null;
+    final totalEntryCount = ackPayload['totalEntryCount'] is num
+        ? (ackPayload['totalEntryCount']! as num).toInt()
+        : null;
+    return RemoteSessionEntriesPage(
+      entries: List<HubRemoteTranscriptEntry>.unmodifiable(parsedEntries),
+      rawEntries: List<Map<String, Object?>>.unmodifiable(rawEntries),
+      hasMoreBefore: ackPayload['hasMoreBefore'] == true,
+      oldestSeq: oldestSeq,
+      totalEntryCount: totalEntryCount,
+    );
+  }
+
+  /// Uploads local file/image bytes to a remote peer node via the canonical
+  /// `node.file.transfer.*` chunked relay protocol (`init` -> HTTP `PUT chunks`
+  /// with quadratic retry & resume -> `commit`), returning the staged remote
+  /// file metadata.
+  Future<HubFileTransferResultFile> uploadFileToRemoteNode({
+    required String nodeId,
+    required String filename,
+    required List<int> bytes,
+    String? mimeType,
+    String? sessionId,
+    String? workspacePath,
+    String? transferId,
+    void Function(int percent)? onProgress,
+    HubRelayCancellationToken? cancelToken,
+    HubClientConnectionConfig? config,
+  }) async {
+    if (bytes.length > HubClientTransport.maxUploadFileBytes) {
+      final mb = (HubClientTransport.maxUploadFileBytes / (1024 * 1024)).toStringAsFixed(0);
+      throw HubRelayException(
+        'File "$filename" exceeds the $mb MB upload limit.',
+      );
+    }
+    if (cancelToken?.isCancelled == true) {
+      throw const HubRelayCancelledException();
+    }
+    requireConnection();
+    final effectiveConfig = config ?? _resolveConfig();
+    if (effectiveConfig == null || !effectiveConfig.hasPairing) {
+      throw const HubRelayException('Relay Hub is not paired yet.');
+    }
+    final baseUri = parseHubBaseUri(effectiveConfig.serverUrl);
+    final token = effectiveConfig.token;
+
+    final effectiveTransferId =
+        (transferId != null && transferId.trim().isNotEmpty)
+        ? transferId.trim()
+        : generateHubTransferId();
+    onProgress?.call(0);
+
+    final initPayload = await sendCorrelatedRpc(
+      HubEnvelope(
+        type: HubMessageType.nodeFileTransferInit,
+        nodeId: nodeId,
+        payload: <String, Object?>{
+          'nodeId': nodeId,
+          'transferId': effectiveTransferId,
+          'filename': filename.trim().isEmpty ? 'attachment.bin' : filename,
+          'byteSize': bytes.length,
+          if (mimeType != null && mimeType.trim().isNotEmpty)
+            'mimeType': mimeType.trim(),
+          if (sessionId != null && sessionId.trim().isNotEmpty)
+            'sessionId': sessionId.trim(),
+          if (workspacePath != null && workspacePath.trim().isNotEmpty)
+            'workspacePath': workspacePath.trim(),
+          'targetScope': 'staging',
+          'preferredTransport': 'relay_chunked',
+        },
+      ),
+      timeoutMessage: 'Timed out initializing remote file transfer.',
+    );
+    final init = HubFileTransferInitResult.fromJson(initPayload);
+    if (cancelToken?.isCancelled == true) {
+      throw const HubRelayCancelledException();
+    }
+    if (init.alreadyCommitted && init.file != null) {
+      onProgress?.call(100);
+      return init.file!;
+    }
+    if (bytes.length > init.maxBytes) {
+      final mb = (init.maxBytes / (1024 * 1024)).toStringAsFixed(0);
+      throw HubRelayException(
+        'File "$filename" exceeds remote node limit ($mb MB).',
+      );
+    }
+
+    final chunkSize =
+        (init.chunkSize > 0 ? init.chunkSize : HubClientTransport.defaultUploadChunkBytes).clamp(
+          16 * 1024,
+          HubClientTransport.maxUploadChunkBytes,
+        );
+    var offset = init.resumeOffset.clamp(0, bytes.length);
+    if (bytes.isNotEmpty && offset > 0) {
+      onProgress?.call(((offset * 100) ~/ bytes.length).clamp(0, 99));
+    }
+
+    while (offset < bytes.length) {
+      if (cancelToken?.isCancelled == true) {
+        throw const HubRelayCancelledException();
+      }
+      final end = (offset + chunkSize).clamp(offset, bytes.length);
+      final slice = bytes.sublist(offset, end);
+      final isLast = end >= bytes.length;
+
+      var attempt = 0;
+      late HubFileTransferChunkResult chunkAck;
+      while (true) {
+        try {
+          chunkAck = await _client.uploadFileTransferChunk(
+            baseUri: baseUri,
+            token: token,
+            nodeId: nodeId,
+            transferId: effectiveTransferId,
+            offset: offset,
+            chunkBytes: slice,
+            isLast: isLast,
+            cancelToken: cancelToken,
+          );
+          break;
+        } catch (err) {
+          if (attempt >= HubClientTransport.maxUploadChunkRetries ||
+              !_isRetryableTransferError(err)) {
+            rethrow;
+          }
+          attempt += 1;
+          final delayMs = 300 * attempt * attempt;
+          await _delayWithCancellation(
+            Duration(milliseconds: delayMs),
+            cancelToken,
+          );
+          if (cancelToken?.isCancelled == true) {
+            throw const HubRelayCancelledException();
+          }
+        }
+      }
+      offset = chunkAck.receivedOffset > end ? chunkAck.receivedOffset : end;
+      onProgress?.call(((offset * 100) ~/ bytes.length).clamp(0, 99));
+    }
+
+    if (cancelToken?.isCancelled == true) {
+      throw const HubRelayCancelledException();
+    }
+
+    final commitPayload = await sendCorrelatedRpc(
+      HubEnvelope(
+        type: HubMessageType.nodeFileTransferCommit,
+        nodeId: nodeId,
+        payload: <String, Object?>{
+          'nodeId': nodeId,
+          'transferId': effectiveTransferId,
+        },
+      ),
+      timeoutMessage: 'Timed out committing remote file transfer.',
+    );
+    final rawFile = commitPayload['file'];
+    if (rawFile is! Map) {
+      throw const HubRelayException(
+        'Remote node did not return staged file metadata on commit.',
+      );
+    }
+    onProgress?.call(100);
+    return HubFileTransferResultFile.fromJson(
+      rawFile.map((k, v) => MapEntry(k.toString(), v)),
+    );
+  }
+
+  /// Best-effort cancellation notification for an aborted remote file transfer.
+  Future<void> abortRemoteFileTransfer({
+    required String nodeId,
+    required String transferId,
+    String? reason,
+  }) async {
+    if (!isConnected || transferId.trim().isEmpty) return;
+    try {
+      await sendCorrelatedRpc(
+        HubEnvelope(
+          type: HubMessageType.nodeFileTransferAbort,
+          nodeId: nodeId,
+          payload: <String, Object?>{
+            'nodeId': nodeId,
+            'transferId': transferId.trim(),
+            if (reason != null && reason.trim().isNotEmpty)
+              'reason': reason.trim(),
+          },
+        ),
+        timeoutMessage: 'Timed out aborting remote file transfer.',
+      );
+    } catch (_) {
+      // Best-effort cleanup.
+    }
+  }
+
+  /// Executes an inline `!` / `!!` shell command on remote [nodeId] inside
+  /// [sessionId] (L1 remote terminal execution).
+  Future<void> runRemoteShellCommand({
+    required String nodeId,
+    required String sessionId,
+    required String command,
+    required bool sharedWithAgent,
+    String? workspacePath,
+  }) async {
+    final trimmed = command.trim();
+    if (trimmed.isEmpty) return;
+    final env = HubEnvelope(
+      type: HubMessageType.sessionShell,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'sessionId': sessionId,
+        'command': trimmed,
+        'sharedWithAgent': sharedWithAgent,
+        if (workspacePath != null && workspacePath.isNotEmpty)
+          'workspacePath': workspacePath,
+      },
+    );
+    await sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 70),
+      timeoutMessage: 'Timed out waiting for remote shell command.',
+    );
+  }
+
+  /// Fetches lightweight skill & slash-command summaries on demand from remote
+  /// [nodeId] via `node.skills.list`.
+  Future<
+    ({
+      List<HubRemoteSkillSummary> skills,
+      List<HubRemoteCommandSummary> commands,
+    })
+  >
+  listRemoteSkillsRaw({
+    required String nodeId,
+    String? workspacePath,
+    String? agentId,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.nodeSkillsList,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        if (workspacePath != null && workspacePath.isNotEmpty)
+          'workspacePath': workspacePath,
+        if (agentId != null && agentId.isNotEmpty) 'agentId': agentId,
+      },
+    );
+    final ack = await sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 10),
+      timeoutMessage: 'Timed out loading remote skills.',
+    );
+    final skills = <HubRemoteSkillSummary>[];
+    final rawSkills = ack['skills'];
+    if (rawSkills is List) {
+      for (final raw in rawSkills) {
+        if (raw is Map) {
+          final parsed = HubRemoteSkillSummary.fromJson(
+            raw.map((k, v) => MapEntry(k.toString(), v)),
+          );
+          if (parsed.slug.isNotEmpty) skills.add(parsed);
+        }
+      }
+    }
+    final commands = <HubRemoteCommandSummary>[];
+    final rawCommands = ack['commands'];
+    if (rawCommands is List) {
+      for (final raw in rawCommands) {
+        if (raw is Map) {
+          final parsed = HubRemoteCommandSummary.fromJson(
+            raw.map((k, v) => MapEntry(k.toString(), v)),
+          );
+          if (parsed.name.isNotEmpty) commands.add(parsed);
+        }
+      }
+    }
+    return (
+      skills: List<HubRemoteSkillSummary>.unmodifiable(skills),
+      commands: List<HubRemoteCommandSummary>.unmodifiable(commands),
+    );
+  }
+
+  /// Reads a raw previewable artifact from remote [nodeId] via `node.file.read`.
+  Future<HubRemoteFileReadResult> readRemoteFile({
+    required String nodeId,
+    required String path,
+    String? workspacePath,
+    int maxBytes = 6 * 1024 * 1024,
+    bool forceRefresh = false,
+  }) async {
+    final cacheKey = _remoteFileCacheKey(nodeId, path, workspacePath);
+    if (!forceRefresh) {
+      final cached = _remoteFileCache.remove(cacheKey);
+      if (cached != null) {
+        _remoteFileCache[cacheKey] = cached;
+        return cached;
+      }
+    }
+    final env = HubEnvelope(
+      type: HubMessageType.nodeFileRead,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'path': path,
+        if (workspacePath != null && workspacePath.isNotEmpty)
+          'workspacePath': workspacePath,
+        'maxBytes': maxBytes.clamp(1024, hardMaxRemoteFileReadBytes),
+      },
+    );
+    final ack = await sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 20),
+      timeoutMessage: 'Timed out reading remote file: $path',
+    );
+    final rawFile = ack['file'];
+    if (rawFile is! Map) {
+      throw const HubRelayException(
+        'Remote node returned an invalid file payload.',
+      );
+    }
+    final result = HubRemoteFileReadResult.fromJson(
+      rawFile.map((k, v) => MapEntry(k.toString(), v)),
+    );
+    if (result.exists && result.error == null) {
+      _remoteFileCache.remove(cacheKey);
+      _remoteFileCache[cacheKey] = result;
+      while (_remoteFileCache.length > maxRemoteFileCacheEntries) {
+        _remoteFileCache.remove(_remoteFileCache.keys.first);
+      }
+    }
+    return result;
+  }
+
+  /// Writes updated UTF-8 text content to a remote file on [nodeId] via
+  /// `node.file.write` and invalidates the local read cache entry.
+  Future<void> writeRemoteFile({
+    required String nodeId,
+    required String path,
+    required String text,
+    String? workspacePath,
+  }) async {
+    final env = HubEnvelope(
+      type: HubMessageType.nodeFileWrite,
+      nodeId: nodeId,
+      payload: <String, Object?>{
+        'nodeId': nodeId,
+        'path': path,
+        if (workspacePath != null && workspacePath.isNotEmpty)
+          'workspacePath': workspacePath,
+        'text': text,
+      },
+    );
+    await sendCorrelatedRpc(
+      env,
+      timeout: const Duration(seconds: 15),
+      timeoutMessage: 'Timed out saving remote file: $path',
+    );
+    _remoteFileCache.remove(_remoteFileCacheKey(nodeId, path, workspacePath));
+  }
+
+  /// Sends a cross-device `orchestration.send_to_session` request to
+  /// [targetNodeId] and awaits its `orchestration.send_to_session.result`.
+  Future<Map<String, Object?>> dispatchToRemoteSession({
+    required String targetNodeId,
+    required String prompt,
+    String? callerNodeId,
+    String? sessionId,
+    String? projectId,
+    String? workspacePath,
+    String? agentId,
+    String? title,
+    bool waitForTurn = false,
+    int timeoutSec = 30,
+    List<String> delegationChain = const <String>[],
+  }) async {
+    final effectiveCaller = (callerNodeId != null && callerNodeId.isNotEmpty)
+        ? callerNodeId
+        : (_resolveConfig()?.localNodeId ?? '');
+    final env = HubEnvelope(
+      type: HubMessageType.sendToSession,
+      nodeId: targetNodeId,
+      payload: <String, Object?>{
+        if (effectiveCaller.isNotEmpty) 'callerNodeId': effectiveCaller,
+        'targetNodeId': targetNodeId,
+        if (sessionId != null && sessionId.isNotEmpty) 'sessionId': sessionId,
+        if (projectId != null && projectId.isNotEmpty) 'projectId': projectId,
+        if (workspacePath != null && workspacePath.isNotEmpty)
+          'workspacePath': workspacePath,
+        if (agentId != null && agentId.isNotEmpty) 'agentId': agentId,
+        if (title != null && title.isNotEmpty) 'title': title,
+        'prompt': prompt,
+        'waitForTurn': waitForTurn,
+        'timeoutSec': timeoutSec,
+        if (delegationChain.isNotEmpty) 'delegationChain': delegationChain,
+      },
+    );
+    return sendDispatchRpc(
+      env,
+      timeout: Duration(seconds: (timeoutSec + 10).clamp(15, 300)),
+      timeoutMessage: 'Timed out waiting for remote dispatch result.',
+    );
+  }
+}

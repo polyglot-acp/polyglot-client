@@ -30,6 +30,8 @@ environment:
 dependencies:
   acp:
     path: ../packages/acp
+  polyglot_core:
+    path: ../packages/polyglot_core
   flutter:
     sdk: flutter
   flutter_localizations:

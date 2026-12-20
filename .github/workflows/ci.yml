@@ -208,6 +208,12 @@ jobs:
           dart pub get
           dart analyze --fatal-infos
           dart test
+      - name: Analyze and test packages/polyglot_core
+        working-directory: packages/polyglot_core
+        run: |
+          dart pub get
+          dart analyze --fatal-infos
+          dart test
       - run: flutter pub get
       - run: flutter analyze --fatal-infos
       - name: Test (only if tests exist)

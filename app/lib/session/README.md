@@ -15,4 +15,4 @@ Unified, widget-independent session state and orchestration layer serving local 
 
 ## Upstream / Downstream Map
 - **Upstream callers:** `app/lib/services/`, `app/lib/ui/`, and `app/lib/app.dart`.
-- **Downstream callees:** `packages/acp`, `app/lib/infra/`, `app/lib/agents/`, and narrow injected ports from `services/`.
+- **Downstream callees:** `packages/acp`, `packages/polyglot_core`, `app/lib/infra/`, `app/lib/agents/`, and narrow injected ports from `services/`.

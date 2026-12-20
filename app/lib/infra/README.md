@@ -4,7 +4,7 @@ Lowest layer inside `app/lib/` owning local persistence, transport codecs, loopb
 
 ## Domain Scope
 - Local infrastructure utilities (`storage_models.dart`, JSON store, app paths, rolling logs, diagnostics bundles) and `acpd-ffi` native runtime bootstrap (`acpd_ffi_service.dart`).
-- Wire protocol and sync primitives (`hub_protocol.dart`, `hub_sync.dart`).
+- Wire protocol and sync compatibility shims (`hub_protocol.dart`, `hub_sync.dart`, `http_client_factory.dart`) re-exporting `packages/polyglot_core`.
 - Loopback MCP and local HTTP control servers (`127.0.0.1:0`).
 - Desktop system adapters (process execution, Git worktree inspection, file preview loaders, CEF/CDP browser engines, Computer Use engines, Quick Prompt IPC, window/clipboard/notification bridges).
 
@@ -18,4 +18,4 @@ Lowest layer inside `app/lib/` owning local persistence, transport codecs, loopb
 
 ## Upstream / Downstream Map
 - **Upstream callers:** `app/lib/agents/`, `app/lib/session/`, `app/lib/services/`, `app/lib/ui/` (window/preview/protocol helpers), and composition root `app/lib/app.dart`.
-- **Downstream callees:** `packages/acp`, peer `app/lib/agents/` metadata (`diagnostics_bundle.dart`), Dart/OS APIs, local HTTP/IPC sockets, and native plugins.
+- **Downstream callees:** `packages/acp`, `packages/polyglot_core`, peer `app/lib/agents/` metadata (`diagnostics_bundle.dart`), Dart/OS APIs, local HTTP/IPC sockets, and native plugins.

@@ -4,7 +4,7 @@ Pure-Dart local package bridging `polyglot-acpd` (`acpd-ffi`) into the Dart host
 
 ## Domain Scope
 - Native C-ABI FFI bindings (`acpd_ffi_bindings.dart`) and listener runtime (`acpd_ffi_runtime.dart`).
-- Minimal shared protocol value types (`protocol_types.dart`, `session_updates.dart`) and JSON codec helpers (`json_helpers.dart`) re-exported via `acp.dart`.
+- Minimal shared protocol value types (`protocol_types.dart`, `session_updates.dart`) and JSON codec helpers (`json_helpers.dart`) re-exported via `acp.dart` and the FFI-free `models.dart` barrel.
 
 ## Exclusion Boundaries (Must NOT Enter)
 - **No Flutter dependency:** Never import `package:flutter/*`.
@@ -12,5 +12,5 @@ Pure-Dart local package bridging `polyglot-acpd` (`acpd-ffi`) into the Dart host
 - **No disk persistence or OS shell utilities:** Loopback servers and desktop integrations belong in `app/lib/infra/`, and primary `PolyglotDatabase` SQLite persistence lives in `app/lib/session/polyglot_db.dart`.
 
 ## Upstream / Downstream Map
-- **Upstream callers:** `app/lib/infra/`, `app/lib/agents/`, `app/lib/session/`, `app/lib/services/`, and shared DTO consumers in `app/lib/ui/`.
+- **Upstream callers:** `packages/polyglot_core` (via FFI-free `models.dart`), `app/lib/infra/`, `app/lib/agents/`, `app/lib/session/`, `app/lib/services/`, and shared DTO consumers in `app/lib/ui/`.
 - **Downstream callees:** Native `acpd_ffi` shared library (`polyglot-acpd`) via `dart:ffi`.
