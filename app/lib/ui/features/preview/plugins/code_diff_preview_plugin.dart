@@ -686,7 +686,7 @@ final class _CodeDiffPreviewViewState extends State<_CodeDiffPreviewView> {
         );
       },
       style: CodeEditorStyle(
-        fontFamily: 'JetBrainsMono',
+        fontFamily: PolyglotTypography.packagedMonoFamily,
         fontSize: 12.0,
         fontHeight: 1.55,
         textColor: colors.textPrimary,

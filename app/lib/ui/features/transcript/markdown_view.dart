@@ -323,7 +323,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
           height: 1.78,
         );
         final latinStyle = baseStyle.copyWith(
-          fontFamily: PolyglotTypography.uiFamily,
+          fontFamily: PolyglotTypography.packagedUiFamily,
           fontFamilyFallback: PolyglotTypography.cjkEmphasisFallback,
           fontStyle: FontStyle.italic,
           color: emphasisColor,
@@ -345,7 +345,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
             }
             if (!MarkdownPreprocessing.cjkCharPattern.hasMatch(text)) {
               final mergedLatin = (span.style ?? latinStyle).copyWith(
-                fontFamily: PolyglotTypography.uiFamily,
+                fontFamily: PolyglotTypography.packagedUiFamily,
                 fontStyle: FontStyle.italic,
                 color: emphasisColor,
               );
@@ -367,7 +367,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
                   TextSpan(
                     text: text.substring(cursor, m.start),
                     style: (span.style ?? latinStyle).copyWith(
-                      fontFamily: PolyglotTypography.uiFamily,
+                      fontFamily: PolyglotTypography.packagedUiFamily,
                       fontStyle: FontStyle.italic,
                       color: emphasisColor,
                     ),
@@ -397,7 +397,7 @@ final class PolyglotMarkdownView extends StatelessWidget {
                 TextSpan(
                   text: text.substring(cursor),
                   style: (span.style ?? latinStyle).copyWith(
-                    fontFamily: PolyglotTypography.uiFamily,
+                    fontFamily: PolyglotTypography.packagedUiFamily,
                     fontStyle: FontStyle.italic,
                     color: emphasisColor,
                   ),

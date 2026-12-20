@@ -539,6 +539,13 @@ packages:
       relative: true
     source: path
     version: "0.1.0"
+  polyglot_ui_kit:
+    dependency: "direct main"
+    description:
+      path: "../packages/polyglot_ui_kit"
+      relative: true
+    source: path
+    version: "0.1.0"
   process:
     dependency: transitive
     description:

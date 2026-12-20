@@ -21,7 +21,10 @@ flowchart BT
     AGENTS["agents (Provider UI hooks · Quota · Attachments · Custom API env)"] --> SESSION
     CORE --> SERVICES["services (AcpdEngineBridge · HubRelayService · Workspace · Browser · CU · Skills · Shell)"]
     SESSION --> SERVICES
-    SERVICES --> UI["ui (Aerospace theme · Shell · Features)"]
+    BRIDGE --> UIKIT["packages/polyglot_ui_kit (Aerospace Theme · Primitives · Markdown · ANSI · Selection)"]
+    CORE --> UIKIT
+    UIKIT --> UI["ui (Desktop Shell · Features · Shims)"]
+    SERVICES --> UI
 ```
 
 | Layer | Path | Responsibility | Must not |
@@ -29,6 +32,7 @@ flowchart BT
 | Rust ACP Runtime | `polyglot-acpd` (`acpd-ffi`) | Subprocess supervision (Job Objects / pgid), raw ACP JSON-RPC 2.0, `providers/*.yaml`, deterministic `SessionReducer`, 16 ms `DeltaCoalescer`, in-memory `fromSeq`/`clientMessageId` sync, 3-tier cold resume (`session.hydrate`), FIFO prompt queue | Own disk SQLite or depend on Flutter / Desktop plugins |
 | FFI Bridge & DTOs | `packages/acp/` | `AcpdFfiBindings`, `AcpdFfiRuntime` (`NativeCallable.listener`), and minimal shared UI DTOs (`ConfigOption`, `ContentBlock`, `PermissionRequest`, `ElicitationRequest`, `PlanEntry`, `TokenUsage`, `GoalSnapshot`) via `acp.dart` and FFI-free `models.dart` | Import Flutter or duplicate ACP reduction |
 | Pure-Dart Core | `packages/polyglot_core/` | Desktop-free Hub Protocol v1 wire DTOs & REST/WS client (`hub_protocol_types.dart`, `hub_relay_client.dart`), host-free `HubClientTransport` (`hub_client_transport.dart`, `hub_client_rpc.dart`), `HubSync`, `PolyglotHttpClient`, and shared domain/hook models & crypto (ADR 0011) | Import Flutter, desktop plugins, FFI, or `app/` |
+| Shared UI Kit | `packages/polyglot_ui_kit/` | Cross-platform Aerospace theme tokens (`PolyglotColors`, `PolyglotTypography`, `buildPolyglotTheme`), icons/primitives, bundled OFL fonts & Catppuccin SVG assets, `PolyglotCodeHighlight`, Markdown cards & `PolyglotSimpleMarkdown`, `AnsiText`, and `TranscriptSelection` (ADR 0011) | Import desktop native plugins, FFI, `sqlite3`, or `app/` |
 | Infra | `app/lib/infra/` | `AcpdFfiService` native FFI bootstrap, `storage_models.dart`, `hub_protocol.dart`, `hub_sync.dart` (`SessionSyncTracker`, `PromptIdempotencyTracker`), `process_runner.dart` (for local shell/git/browser/CU), loopback MCP/Local API servers, `GitWorktreeInspector`, `FilePreviewLoader`, paths, JSON settings store, rolling logs | Know about `session/`, `services/`, or UI |
 | Agents | `app/lib/agents/` | External provider customization layer: `AgentRegistry`, zero-token `AgentQuotaFetcher`, `ComposerAttachment` multimodal block encoding, `agent_ports.dart`, Antigravity custom API env builder, auth wizard helpers | Import `session/`, `services/`, or duplicate raw ACP wire parsing |
 | Session | `app/lib/session/` | Thin unified `SessionController` ViewModel (local via `acpd-ffi` + remote via `HubRelayService`), `PolyglotDatabase` WAL SQLite + FTS5 (`polyglot_db.dart`), `session_ports.dart`, `skill_models.dart`, immutable `SessionSnapshot` & `TranscriptEntry` models, `SessionManager`, `PendingQuestionPrompt`, `GoalPromptFormat`, `AgentStateEventBus` | Import `services/`, widgets, or speak raw ACP |

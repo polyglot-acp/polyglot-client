@@ -912,7 +912,7 @@ final class _WebChipInteractiveCardState extends State<WebChipInteractiveCard> {
                   overflow: TextOverflow.ellipsis,
                   style: theme.serifTitle
                       ? TextStyle(
-                          fontFamily: 'Newsreader',
+                          fontFamily: PolyglotTypography.packagedDisplayFamily,
                           fontFamilyFallback: const ['Georgia', 'Times New Roman', 'serif'],
                           fontSize: 15,
                           fontWeight: FontWeight.w600,

@@ -1,0 +1,205 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
+
+void main() {
+  group('Aerospace theme & typography', () {
+    test('builds dark and light themes for every AccentPreset', () {
+      for (final preset in AccentPreset.all) {
+        final dark = buildPolyglotTheme(
+          brightness: Brightness.dark,
+          accentId: preset.id,
+        );
+        final light = buildPolyglotTheme(
+          brightness: Brightness.light,
+          accentId: preset.id,
+        );
+        final darkColors = dark.extension<PolyglotColors>()!;
+        final lightColors = light.extension<PolyglotColors>()!;
+        expect(darkColors.accentPrimary, preset.darkColor);
+        expect(lightColors.accentPrimary, preset.lightColor);
+      }
+      expect(PolyglotTypography.uiFamily, 'IBMPlexSans');
+      expect(PolyglotTypography.displayFamily, 'Newsreader');
+      expect(PolyglotTypography.monoFamily, 'JetBrainsMono');
+      expect(
+        PolyglotTypography.packagedUiFamily,
+        'packages/polyglot_ui_kit/IBMPlexSans',
+      );
+      final bodyStyle = PolyglotTypography.body(Colors.white);
+      expect(bodyStyle.fontFamily, PolyglotTypography.packagedUiFamily);
+      expect(
+        bodyStyle.fontFamilyFallback!.every(
+          (f) => !f.startsWith('packages/'),
+        ),
+        isTrue,
+      );
+      expect(
+        bodyStyle
+            .copyWith(fontFamily: PolyglotTypography.cjkEmphasisFamily)
+            .fontFamily,
+        PolyglotTypography.cjkEmphasisFamily,
+      );
+    });
+
+    test('CatppuccinFileIconResolver maps filenames and extensions', () {
+      expect(CatppuccinFileIconResolver.resolveIconName('pubspec.yaml'), 'dart');
+      expect(CatppuccinFileIconResolver.resolveIconName('main.rs'), 'rust');
+      expect(
+        CatppuccinFileIconResolver.assetPathFor('lib/app.dart', isDark: true),
+        'assets/icons/catppuccin/mocha/dart.svg',
+      );
+      expect(
+        CatppuccinFileIconResolver.assetPathFor('lib/app.dart', isDark: false),
+        'assets/icons/catppuccin/latte/dart.svg',
+      );
+      expect(CatppuccinFileIconResolver.assetPackage, 'polyglot_ui_kit');
+    });
+  });
+
+  group('Shared UI widgets', () {
+    testWidgets(
+      'PolyglotSimpleMarkdown renders CJK emphasis, LaTeX, code fence, and unclosed streaming HTML safely',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'supernova',
+            ),
+            home: const Scaffold(
+              body: SingleChildScrollView(
+                child: PolyglotSimpleMarkdown(
+                  data:
+                      '# Heading\n\n*星夜测试* `inline_code` \$x^2\$\n\n```dart\nfinal x = 42;\n```\n\n```html\n<div>streaming',
+                  isStreaming: true,
+                  selectable: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(PolyglotSimpleMarkdown), findsOneWidget);
+        // Both the closed dart fence and the unclosed streaming html fence
+        // render via MarkdownCodeCard without prematurely mounting HTML.
+        expect(find.byType(MarkdownCodeCard), findsNWidgets(2));
+        expect(find.byType(MarkdownHtmlBlock), findsNothing);
+        expect(find.textContaining('Heading'), findsOneWidget);
+        expect(find.textContaining('<cjk-em>'), findsNothing);
+
+        final spans = <TextSpan>[];
+        void collect(InlineSpan span) {
+          if (span is TextSpan) {
+            spans.add(span);
+            span.children?.forEach(collect);
+          }
+        }
+
+        for (final rt in tester.widgetList<RichText>(
+          find.byWidgetPredicate((w) => w is RichText),
+        )) {
+          collect(rt.text);
+        }
+        final cjkSpan = spans.firstWhere(
+          (s) => (s.text ?? '').contains('星夜测试'),
+        );
+        expect(cjkSpan.style?.fontStyle, FontStyle.normal);
+        expect(cjkSpan.style?.fontFamily, PolyglotTypography.cjkEmphasisFamily);
+      },
+    );
+
+    testWidgets('MarkdownHtmlBlock resolves quoted packaged mono font family', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildPolyglotTheme(
+            brightness: Brightness.dark,
+            accentId: 'supernova',
+          ),
+          home: const Scaffold(
+            body: MarkdownHtmlBlock(html: '<p>Run <code>dart test</code></p>'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final spans = <TextSpan>[];
+      void collect(InlineSpan span) {
+        if (span is TextSpan) {
+          spans.add(span);
+          span.children?.forEach(collect);
+        }
+      }
+
+      for (final rt in tester.widgetList<RichText>(find.byType(RichText))) {
+        collect(rt.text);
+      }
+      final codeSpan = spans.firstWhere(
+        (s) => (s.text ?? '').contains('dart test'),
+      );
+      expect(codeSpan.style?.fontFamily, PolyglotTypography.packagedMonoFamily);
+    });
+
+    testWidgets('AnsiText parses SGR escape sequences cleanly', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildPolyglotTheme(
+            brightness: Brightness.dark,
+            accentId: 'orbit',
+          ),
+          home: const Scaffold(
+            body: AnsiText(data: '\x1B[32mPASS\x1B[0m build complete'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('PASS build complete', findRichText: true), findsOneWidget);
+    });
+
+    testWidgets('PolyglotFileIcon renders in minimal and catppuccin modes', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildPolyglotTheme(
+            brightness: Brightness.light,
+            accentId: 'kapton',
+          ),
+          home: const Scaffold(
+            body: Row(
+              children: [
+                PolyglotFileIcon(filePath: 'main.dart', themeIdOverride: 'minimal'),
+                PolyglotFileIcon(filePath: 'main.dart'),
+                PolyglotFolderIcon(themeIdOverride: 'minimal'),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(PolyglotFileIcon), findsNWidgets(2));
+      expect(find.byType(PolyglotFolderIcon), findsOneWidget);
+    });
+
+    test('registerPolyglotUiKitLicenses registers OFL fonts and Catppuccin icons', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      registerPolyglotUiKitLicenses();
+
+      final packages = <String>{};
+      await for (final entry in LicenseRegistry.licenses) {
+        packages.addAll(entry.packages);
+      }
+
+      expect(packages, contains('Newsreader (Font)'));
+      expect(packages, contains('IBM Plex Sans (Font)'));
+      expect(packages, contains('JetBrains Mono (Font)'));
+      expect(packages, contains('Catppuccin Icons for VSCode'));
+    });
+  });
+}

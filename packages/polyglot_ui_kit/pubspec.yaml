@@ -1,0 +1,83 @@
+name: polyglot_ui_kit
+description: Shared Aerospace design system, Markdown, syntax highlight, and transcript UI primitives for Polyglot clients (zero desktop plugins or FFI).
+publish_to: none
+version: 0.1.0
+
+environment:
+  sdk: ^3.14.2
+  flutter: ">=3.24.0"
+
+dependencies:
+  acp:
+    path: ../acp
+  polyglot_core:
+    path: ../polyglot_core
+  flutter:
+    sdk: flutter
+  diff_view: ^0.4.0
+  flutter_svg: ^2.0.17
+  flutter_widget_from_html_core: ^0.17.4
+  gpt_markdown: ^1.4.1
+  material_ui: ^1.1.0
+  mermaid_flutter: ^0.8.0
+  path: ^1.9.1
+  re_editor: ^0.10.0
+  re_highlight: ^0.0.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/icons/catppuccin/LICENSE
+    - assets/icons/catppuccin/mocha/
+    - assets/icons/catppuccin/latte/
+    - assets/fonts/OFL-IBMPlexSans.txt
+    - assets/fonts/OFL-Newsreader.txt
+    - assets/fonts/OFL-JetBrainsMono.txt
+  fonts:
+    - family: Newsreader
+      fonts:
+        - asset: assets/fonts/Newsreader-400.ttf
+          weight: 400
+        - asset: assets/fonts/Newsreader-400Italic.ttf
+          weight: 400
+          style: italic
+        - asset: assets/fonts/Newsreader-500.ttf
+          weight: 500
+        - asset: assets/fonts/Newsreader-600.ttf
+          weight: 600
+    - family: IBMPlexSans
+      fonts:
+        - asset: assets/fonts/IBMPlexSans-400.ttf
+          weight: 400
+        - asset: assets/fonts/IBMPlexSans-400Italic.ttf
+          weight: 400
+          style: italic
+        - asset: assets/fonts/IBMPlexSans-500.ttf
+          weight: 500
+        - asset: assets/fonts/IBMPlexSans-500Italic.ttf
+          weight: 500
+          style: italic
+        - asset: assets/fonts/IBMPlexSans-600.ttf
+          weight: 600
+        - asset: assets/fonts/IBMPlexSans-600Italic.ttf
+          weight: 600
+          style: italic
+        - asset: assets/fonts/IBMPlexSans-700.ttf
+          weight: 700
+    - family: JetBrainsMono
+      fonts:
+        - asset: assets/fonts/JetBrainsMono-400.ttf
+          weight: 400
+        - asset: assets/fonts/JetBrainsMono-400Italic.ttf
+          weight: 400
+          style: italic
+        - asset: assets/fonts/JetBrainsMono-500.ttf
+          weight: 500
+        - asset: assets/fonts/JetBrainsMono-500Italic.ttf
+          weight: 500
+          style: italic
