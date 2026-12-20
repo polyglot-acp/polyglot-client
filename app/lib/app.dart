@@ -24,6 +24,7 @@ import 'services/built_in_browser_service.dart';
 import 'services/command_registry.dart';
 import 'services/composer_history_service.dart';
 import 'services/computer_use_service.dart';
+import 'services/hooks_config_service.dart';
 import 'services/hub_relay_service.dart';
 import 'services/local_api_service.dart';
 import 'services/pet_runtime_service.dart';
@@ -83,6 +84,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late final PetRuntimeService _petRuntimeService;
   late final HubRelayService _hubRelayService;
   late final SessionManager _sessionManager;
+  late final HooksConfigService _hooksConfigService;
   late final CommandRegistry _commandRegistry;
   late final SkillsRegistry _skillsRegistry;
   late final ShellAssistantService _shellAssistantService;
@@ -101,6 +103,14 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   void _syncWebChipRegistry() {
     _webChipRegistry.syncFromSettings(_settingsService.settings);
     WebChipPresetRegistry.shared.syncFromSettings(_settingsService.settings);
+  }
+
+  void _syncHooksActiveWorkspace() {
+    unawaited(
+      _hooksConfigService.setActiveWorkspace(
+        _workspaceService.activeWorkspacePath,
+      ),
+    );
   }
 
   void _syncWebChipYamlPlugins() {
@@ -280,6 +290,23 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       defaultSkillsRegistry: _skillsRegistry,
       shellAssistant: _shellAssistantService,
     );
+    _hooksConfigService = HooksConfigService(
+      userConfigFilePath: _paths.hooksConfigFilePath,
+      trustStoreFilePath: _paths.hookTrustStoreFilePath,
+      pipeline: _sessionManager.hookPipeline,
+      builtinRunners: _sessionManager.hookPipeline.runners,
+      logBuffer: _logBuffer,
+      baseEnvironment: DesktopShellEnvironment.loadedShellEnv,
+      onPipelineSynced: _sessionManager.syncHookSubscriptionsForAllSessions,
+    );
+    _workspaceService.addListener(_syncHooksActiveWorkspace);
+    if (attachRollingLogs) {
+      unawaited(
+        _hooksConfigService.load(
+          workspacePath: _workspaceService.activeWorkspacePath,
+        ),
+      );
+    }
     _petRuntimeService = PetRuntimeService(
       settingsService: _settingsService,
       eventBus: _eventBus,
@@ -430,6 +457,8 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _petRuntimeService.dispose();
     _hubRelayService.dispose();
     unawaited(_sessionManager.closeAll());
+    _workspaceService.removeListener(_syncHooksActiveWorkspace);
+    _hooksConfigService.dispose();
     _sessionManager.dispose();
     unawaited(_planMcpServer.close());
     unawaited(_browserMcpServer.close());
@@ -506,6 +535,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
           agentRegistry: _agentRegistry,
           logBuffer: _logBuffer,
           skillsRegistry: _skillsRegistry,
+          hooksConfigService: _hooksConfigService,
           shellAssistant: _shellAssistantService,
           inputHistory: _composerHistoryService,
           browserService: _browserService,

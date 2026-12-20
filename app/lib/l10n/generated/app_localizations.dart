@@ -8921,6 +8921,222 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Remove'**
   String get usageAutoCompactSettingsRemove;
+
+  /// No description provided for @settingsTabHooks.
+  ///
+  /// In en, this message translates to:
+  /// **'Hooks'**
+  String get settingsTabHooks;
+
+  /// No description provided for @settingsSubtitleHooks.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in and custom lifecycle hooks, workspace trust, and redacted execution diagnostics.'**
+  String get settingsSubtitleHooks;
+
+  /// No description provided for @hooksSectionBuiltinEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'BUILT-IN PLUGINS'**
+  String get hooksSectionBuiltinEyebrow;
+
+  /// No description provided for @hooksSectionBuiltinTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Host-native lifecycle plugins'**
+  String get hooksSectionBuiltinTitle;
+
+  /// No description provided for @hooksSectionBuiltinDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'In-process plugins with direct read access to local session history and zero subprocess overhead.'**
+  String get hooksSectionBuiltinDescription;
+
+  /// No description provided for @hooksBuiltinDigestTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Recent session digest'**
+  String get hooksBuiltinDigestTitle;
+
+  /// No description provided for @hooksBuiltinDigestSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Inject a bounded (8 KB) mainline summary from recent same-workspace sessions on SessionStart.'**
+  String get hooksBuiltinDigestSubtitle;
+
+  /// No description provided for @hooksSectionCustomEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'DECLARATIVE CONFIG'**
+  String get hooksSectionCustomEyebrow;
+
+  /// No description provided for @hooksSectionCustomTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'User hooks (hooks.json)'**
+  String get hooksSectionCustomTitle;
+
+  /// No description provided for @hooksSectionCustomDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Run local commands or signed HTTP webhooks at session, prompt, permission, and tool boundaries.'**
+  String get hooksSectionCustomDescription;
+
+  /// No description provided for @hooksEmptyUserRules.
+  ///
+  /// In en, this message translates to:
+  /// **'No custom hooks configured yet. Click Add Hook or open hooks.json to create one.'**
+  String get hooksEmptyUserRules;
+
+  /// No description provided for @hooksActionAdd.
+  ///
+  /// In en, this message translates to:
+  /// **'Add hook'**
+  String get hooksActionAdd;
+
+  /// No description provided for @hooksActionReload.
+  ///
+  /// In en, this message translates to:
+  /// **'Reload'**
+  String get hooksActionReload;
+
+  /// No description provided for @hooksActionOpenFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Open hooks.json'**
+  String get hooksActionOpenFile;
+
+  /// No description provided for @hooksActionTest.
+  ///
+  /// In en, this message translates to:
+  /// **'Test'**
+  String get hooksActionTest;
+
+  /// No description provided for @hooksActionEdit.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit hook'**
+  String get hooksActionEdit;
+
+  /// No description provided for @hooksActionDelete.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete hook'**
+  String get hooksActionDelete;
+
+  /// No description provided for @hooksActionClearLogs.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get hooksActionClearLogs;
+
+  /// No description provided for @hooksWorkspaceEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'WORKSPACE HOOKS'**
+  String get hooksWorkspaceEyebrow;
+
+  /// No description provided for @hooksWorkspaceTrustedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace .polyglot/hooks.json (Trusted)'**
+  String get hooksWorkspaceTrustedTitle;
+
+  /// No description provided for @hooksWorkspaceUntrustedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace .polyglot/hooks.json (Approval Required)'**
+  String get hooksWorkspaceUntrustedTitle;
+
+  /// No description provided for @hooksWorkspaceUntrustedWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'All repository hooks (local commands and HTTP webhooks) in this workspace are blocked until you review and trust this exact hooks.json revision.'**
+  String get hooksWorkspaceUntrustedWarning;
+
+  /// No description provided for @hooksWorkspaceTrustAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Trust workspace hooks'**
+  String get hooksWorkspaceTrustAction;
+
+  /// No description provided for @hooksWorkspaceRevokeAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Revoke trust'**
+  String get hooksWorkspaceRevokeAction;
+
+  /// No description provided for @hooksBadgeUntrusted.
+  ///
+  /// In en, this message translates to:
+  /// **'untrusted'**
+  String get hooksBadgeUntrusted;
+
+  /// No description provided for @hooksSectionDiagnosticsEyebrow.
+  ///
+  /// In en, this message translates to:
+  /// **'DIAGNOSTICS'**
+  String get hooksSectionDiagnosticsEyebrow;
+
+  /// No description provided for @hooksSectionDiagnosticsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Recent hook executions'**
+  String get hooksSectionDiagnosticsTitle;
+
+  /// No description provided for @hooksSectionDiagnosticsDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Redacted execution traces (also mirrored to the Log tab under [APP:hook]).'**
+  String get hooksSectionDiagnosticsDescription;
+
+  /// No description provided for @hooksDiagnosticsEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No hook executions recorded in this session yet.'**
+  String get hooksDiagnosticsEmpty;
+
+  /// No description provided for @hooksRuleSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved hook \"{name}\".'**
+  String hooksRuleSaved(String name);
+
+  /// No description provided for @hooksReloadedNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Reloaded hooks.json configuration.'**
+  String get hooksReloadedNotice;
+
+  /// No description provided for @hooksEditorCreateTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Add lifecycle hook'**
+  String get hooksEditorCreateTitle;
+
+  /// No description provided for @hooksEditorEditTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit lifecycle hook'**
+  String get hooksEditorEditTitle;
+
+  /// No description provided for @hooksEditorNameHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Display name'**
+  String get hooksEditorNameHint;
+
+  /// No description provided for @hooksEditorEventsLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Trigger events'**
+  String get hooksEditorEventsLabel;
+
+  /// No description provided for @hooksEditorSaveAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Save hook'**
+  String get hooksEditorSaveAction;
 }
 
 class _AppLocalizationsDelegate

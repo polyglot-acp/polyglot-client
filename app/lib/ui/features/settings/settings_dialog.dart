@@ -12,6 +12,7 @@ import '../../../services/app_settings.dart';
 import '../../../services/built_in_browser_service.dart';
 import '../../../services/command_registry.dart';
 import '../../../services/computer_use_service.dart';
+import '../../../services/hooks_config_service.dart';
 import '../../../services/hub_relay_service.dart';
 import '../../../services/pet_runtime_service.dart';
 import '../../../services/skills_registry.dart';
@@ -31,6 +32,7 @@ import 'browser_settings_tab.dart';
 import 'computer_use_settings_tab.dart';
 import 'custom_agent_dialog.dart';
 import 'desktop_pet_settings_tab.dart';
+import 'hooks_settings_tab.dart';
 import 'network_settings_tab.dart';
 import 'relay_settings_tab.dart';
 import 'settings_primitives.dart';
@@ -43,6 +45,7 @@ enum SettingsTab {
   appearance,
   agents,
   skills,
+  hooks,
   shortcuts,
   webChips,
   browser,
@@ -66,6 +69,7 @@ final class SettingsDialog extends StatefulWidget {
     required this.settingsService,
     required this.agentRegistry,
     this.skillsRegistry,
+    this.hooksConfigService,
     this.commandRegistry,
     this.browserService,
     this.computerUseService,
@@ -83,6 +87,8 @@ final class SettingsDialog extends StatefulWidget {
     this.onCreateRemoteSession,
     this.nativeAutoCompactEnvVarFor,
     this.onCompactionPoliciesChanged,
+    this.onHooksChanged,
+    this.onOpenHookFilePath,
     this.workingDirectory,
     this.initialTab = SettingsTab.appearance,
   });
@@ -90,6 +96,7 @@ final class SettingsDialog extends StatefulWidget {
   final SettingsService settingsService;
   final AgentRegistry agentRegistry;
   final SkillsRegistry? skillsRegistry;
+  final HooksConfigService? hooksConfigService;
   final CommandRegistry? commandRegistry;
   final BuiltInBrowserService? browserService;
   final ComputerUseService? computerUseService;
@@ -112,6 +119,8 @@ final class SettingsDialog extends StatefulWidget {
   onCreateRemoteSession;
   final String? Function(String agentId)? nativeAutoCompactEnvVarFor;
   final VoidCallback? onCompactionPoliciesChanged;
+  final VoidCallback? onHooksChanged;
+  final ValueChanged<String>? onOpenHookFilePath;
   final String? workingDirectory;
   final SettingsTab initialTab;
 
@@ -120,6 +129,7 @@ final class SettingsDialog extends StatefulWidget {
     required SettingsService settingsService,
     required AgentRegistry agentRegistry,
     SkillsRegistry? skillsRegistry,
+    HooksConfigService? hooksConfigService,
     CommandRegistry? commandRegistry,
     BuiltInBrowserService? browserService,
     ComputerUseService? computerUseService,
@@ -143,6 +153,8 @@ final class SettingsDialog extends StatefulWidget {
     onCreateRemoteSession,
     String? Function(String agentId)? nativeAutoCompactEnvVarFor,
     VoidCallback? onCompactionPoliciesChanged,
+    VoidCallback? onHooksChanged,
+    ValueChanged<String>? onOpenHookFilePath,
     String? workingDirectory,
     SettingsTab initialTab = SettingsTab.appearance,
   }) {
@@ -157,6 +169,7 @@ final class SettingsDialog extends StatefulWidget {
         settingsService: settingsService,
         agentRegistry: agentRegistry,
         skillsRegistry: skillsRegistry,
+        hooksConfigService: hooksConfigService,
         commandRegistry: commandRegistry,
         browserService: browserService,
         computerUseService: computerUseService,
@@ -174,6 +187,8 @@ final class SettingsDialog extends StatefulWidget {
         onCreateRemoteSession: onCreateRemoteSession,
         nativeAutoCompactEnvVarFor: nativeAutoCompactEnvVarFor,
         onCompactionPoliciesChanged: onCompactionPoliciesChanged,
+        onHooksChanged: onHooksChanged,
+        onOpenHookFilePath: onOpenHookFilePath,
         workingDirectory: workingDirectory,
         initialTab: initialTab,
       ),
@@ -248,6 +263,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
     if (oldWidget.settingsService != widget.settingsService ||
         oldWidget.agentRegistry != widget.agentRegistry ||
         oldWidget.skillsRegistry != widget.skillsRegistry ||
+        oldWidget.hooksConfigService != widget.hooksConfigService ||
         oldWidget.browserService != widget.browserService ||
         oldWidget.computerUseService != widget.computerUseService ||
         oldWidget.petRuntimeService != widget.petRuntimeService ||
@@ -262,6 +278,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
       widget.agentRegistry,
       ?_webChipRegistry,
       ?widget.skillsRegistry,
+      ?widget.hooksConfigService,
       ?widget.browserService,
       ?widget.computerUseService,
       ?widget.petRuntimeService,
@@ -517,6 +534,19 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                       () => _activeTab = SettingsTab.skills,
                                     ),
                                   ),
+                                if (widget.hooksConfigService != null)
+                                  _NavRailItem(
+                                    icon: Icons.webhook_rounded,
+                                    label: l10n.settingsTabHooks,
+                                    badgeCount: widget
+                                        .hooksConfigService!
+                                        .allDeclarativeRules
+                                        .length,
+                                    selected: _activeTab == SettingsTab.hooks,
+                                    onTap: () => setState(
+                                      () => _activeTab = SettingsTab.hooks,
+                                    ),
+                                  ),
                                 _NavRailItem(
                                   icon: Icons.data_usage_rounded,
                                   label: l10n.settingsTabUsage,
@@ -719,6 +749,18 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                               : null,
                                         )
                                       : const SizedBox.shrink(),
+                                SettingsTab.hooks =>
+                                  widget.hooksConfigService != null
+                                      ? HooksSettingsTab(
+                                          settingsService:
+                                              widget.settingsService,
+                                          hooksConfigService:
+                                              widget.hooksConfigService!,
+                                          onHooksChanged: widget.onHooksChanged,
+                                          onOpenFilePath:
+                                              widget.onOpenHookFilePath,
+                                        )
+                                      : const SizedBox.shrink(),
                                 SettingsTab.shortcuts =>
                                   widget.commandRegistry != null
                                       ? ShortcutsSettingsTab(
@@ -855,6 +897,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
     ),
     SettingsTab.agents => (l10n.settingsTabAgents, l10n.settingsSubtitleAgents),
     SettingsTab.skills => (l10n.settingsTabSkills, l10n.settingsSubtitleSkills),
+    SettingsTab.hooks => (l10n.settingsTabHooks, l10n.settingsSubtitleHooks),
     SettingsTab.shortcuts => (
       l10n.settingsTabShortcuts,
       l10n.settingsSubtitleShortcuts,

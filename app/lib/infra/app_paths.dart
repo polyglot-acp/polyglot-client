@@ -61,6 +61,14 @@ final class AppPaths {
   /// and interactive card buttons.
   String get webChipPluginsDirPath => p.join(appDataDir, 'web_chip_plugins');
 
+  /// User-level declarative lifecycle hook configuration (`ADR 0008 M3`).
+  String get hooksConfigFilePath => p.join(appDataDir, 'hooks.json');
+
+  /// Persisted trust approvals (normalized workspace path -> SHA-256 content
+  /// digest) for repository-local `.polyglot/hooks.json` workspace hooks
+  /// (`ADR 0008 §4`).
+  String get hookTrustStoreFilePath => p.join(appDataDir, 'hook_trust.json');
+
   /// Ensures [appDataDir] exists on disk.
   Future<Directory> ensureAppDataDir() =>
       Directory(appDataDir).create(recursive: true);

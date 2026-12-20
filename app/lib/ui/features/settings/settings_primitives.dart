@@ -808,6 +808,7 @@ final class SettingsTextField extends StatefulWidget {
     this.label,
     this.leadingIcon,
     this.mono = false,
+    this.readOnly = false,
     this.obscureText = false,
     this.showClear = false,
     this.onChanged,
@@ -821,6 +822,7 @@ final class SettingsTextField extends StatefulWidget {
   final String? label;
   final IconData? leadingIcon;
   final bool mono;
+  final bool readOnly;
   final bool obscureText;
   final bool showClear;
   final ValueChanged<String>? onChanged;
@@ -924,6 +926,7 @@ final class _SettingsTextFieldState extends State<SettingsTextField> {
             child: TextField(
               controller: widget.controller,
               focusNode: _focusNode,
+              readOnly: widget.readOnly,
               obscureText: widget.obscureText,
               onTap: widget.onTap,
               onChanged: widget.onChanged,

@@ -5035,4 +5035,118 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get usageAutoCompactSettingsRemove => '移除';
+
+  @override
+  String get settingsTabHooks => '生命周期钩子';
+
+  @override
+  String get settingsSubtitleHooks =>
+      '管理内置与自定义 hooks.json 生命周期钩子、工作区信任授权与脱敏执行诊断。';
+
+  @override
+  String get hooksSectionBuiltinEyebrow => '内置插件';
+
+  @override
+  String get hooksSectionBuiltinTitle => '宿主原生生命周期插件';
+
+  @override
+  String get hooksSectionBuiltinDescription => '进程内直连本地会话数据库，零子进程开销。';
+
+  @override
+  String get hooksBuiltinDigestTitle => '最近会话摘要注入';
+
+  @override
+  String get hooksBuiltinDigestSubtitle => '新建会话时自动注入同工作区最近主线会话摘要（8 KB 上限）。';
+
+  @override
+  String get hooksSectionCustomEyebrow => '声明式配置';
+
+  @override
+  String get hooksSectionCustomTitle => '用户自定义钩子（hooks.json）';
+
+  @override
+  String get hooksSectionCustomDescription =>
+      '在会话启停、提问前、权限审批与工具完成边界触发本地命令或带签名的 HTTP Webhook。';
+
+  @override
+  String get hooksEmptyUserRules => '尚未配置自定义钩子，可点击「添加钩子」或直接打开 hooks.json 编辑。';
+
+  @override
+  String get hooksActionAdd => '添加钩子';
+
+  @override
+  String get hooksActionReload => '重新加载';
+
+  @override
+  String get hooksActionOpenFile => '打开 hooks.json';
+
+  @override
+  String get hooksActionTest => '测试';
+
+  @override
+  String get hooksActionEdit => '编辑钩子';
+
+  @override
+  String get hooksActionDelete => '删除钩子';
+
+  @override
+  String get hooksActionClearLogs => '清空';
+
+  @override
+  String get hooksWorkspaceEyebrow => '工作区钩子';
+
+  @override
+  String get hooksWorkspaceTrustedTitle => '工作区 .polyglot/hooks.json（已信任）';
+
+  @override
+  String get hooksWorkspaceUntrustedTitle => '工作区 .polyglot/hooks.json（需授权）';
+
+  @override
+  String get hooksWorkspaceUntrustedWarning =>
+      '该仓库声明的所有工作区钩子（本地命令与 HTTP Webhook）在您审阅并信任当前 hooks.json 内容指纹前均不会自动执行。';
+
+  @override
+  String get hooksWorkspaceTrustAction => '信任此工作区钩子';
+
+  @override
+  String get hooksWorkspaceRevokeAction => '撤销信任';
+
+  @override
+  String get hooksBadgeUntrusted => '未信任';
+
+  @override
+  String get hooksSectionDiagnosticsEyebrow => '诊断记录';
+
+  @override
+  String get hooksSectionDiagnosticsTitle => '近期钩子执行日志';
+
+  @override
+  String get hooksSectionDiagnosticsDescription =>
+      '所有敏感信息已自动脱敏（同步写入日志面板 [APP:hook]）。';
+
+  @override
+  String get hooksDiagnosticsEmpty => '当前会话尚无钩子执行记录。';
+
+  @override
+  String hooksRuleSaved(String name) {
+    return '已保存钩子「$name」。';
+  }
+
+  @override
+  String get hooksReloadedNotice => '已重新加载 hooks.json 配置。';
+
+  @override
+  String get hooksEditorCreateTitle => '新增生命周期钩子';
+
+  @override
+  String get hooksEditorEditTitle => '编辑生命周期钩子';
+
+  @override
+  String get hooksEditorNameHint => '显示名称';
+
+  @override
+  String get hooksEditorEventsLabel => '触发事件';
+
+  @override
+  String get hooksEditorSaveAction => '保存钩子';
 }

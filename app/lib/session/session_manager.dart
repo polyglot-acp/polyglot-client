@@ -555,6 +555,15 @@ final class SessionManager extends ChangeNotifier {
     }
   }
 
+  /// Broadcasts updated opt-in protocol `hookSubscriptions` across all live
+  /// local sessions whenever `hooks.json` or workspace trust changes
+  /// (`ADR 0008 M3`).
+  void syncHookSubscriptionsForAllSessions() {
+    for (final session in List<SessionController>.of(_sessions)) {
+      unawaited(session.syncHookSubscriptions());
+    }
+  }
+
   /// Disconnects non-active background sessions that have remained idle longer
   /// than [idleDisconnectTimeout], reclaiming child ACP process RAM while
   /// keeping transcript history and provider affinities intact for Tier-1 resume.
