@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'http_client_factory.dart';
 import 'process_output_decoder.dart';
 
 /// Output captured from a short-lived command invocation.
@@ -116,6 +117,7 @@ abstract final class DesktopShellEnvironment {
     required String proxyUrl,
     AppProxyMode? mode,
   }) {
+    PolyglotHttpClient.defaultEnvironmentProvider = () => effectiveEnvironment;
     final trimmed = proxyUrl.trim();
     final resolvedMode =
         mode ?? (enabled ? AppProxyMode.custom : AppProxyMode.inherit);

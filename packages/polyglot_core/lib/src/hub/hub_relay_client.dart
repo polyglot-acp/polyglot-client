@@ -1,0 +1,350 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import '../http/polyglot_http_client.dart';
+import 'hub_protocol_types.dart';
+
+Map<String, Object?> _asJsonMap(Object? raw) {
+  if (raw is Map<String, Object?>) return raw;
+  if (raw is Map) {
+    return raw.map((key, value) => MapEntry(key.toString(), value));
+  }
+  return const <String, Object?>{};
+}
+
+List<Map<String, Object?>> _asJsonMapList(Object? raw) {
+  if (raw is! List) return const <Map<String, Object?>>[];
+  return raw.map(_asJsonMap).toList(growable: false);
+}
+
+String _asString(Object? raw, {String fallback = ''}) =>
+    raw is String ? raw : fallback;
+
+/// Active WebSocket connection to a `polyglot-server` Hub.
+final class HubWebSocketConnection {
+  HubWebSocketConnection._(this._socket) {
+    _socketSub = _socket.listen(
+      (raw) {
+        if (raw is! String) return;
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map) {
+            _incomingController.add(HubEnvelope.fromJson(_asJsonMap(decoded)));
+          }
+        } catch (err) {
+          _incomingController.addError(err);
+        }
+      },
+      onError: (Object err, StackTrace st) {
+        if (!_incomingController.isClosed) {
+          _incomingController.addError(err, st);
+        }
+      },
+      onDone: () {
+        _closed = true;
+        if (!_doneCompleter.isCompleted) {
+          _doneCompleter.complete();
+        }
+        unawaited(_incomingController.close());
+      },
+    );
+  }
+
+  final WebSocket _socket;
+  final StreamController<HubEnvelope> _incomingController =
+      StreamController<HubEnvelope>.broadcast();
+  final Completer<void> _doneCompleter = Completer<void>();
+  StreamSubscription<dynamic>? _socketSub;
+  bool _closed = false;
+
+  /// Stream of decoded incoming [HubEnvelope] frames.
+  Stream<HubEnvelope> get incoming => _incomingController.stream;
+
+  /// Completes when the underlying WebSocket closes.
+  Future<void> get done => _doneCompleter.future;
+
+  bool get isClosed => _closed || _socket.readyState != WebSocket.open;
+
+  void send(HubEnvelope envelope) {
+    if (isClosed) {
+      throw const HubRelayException('WebSocket connection is closed.');
+    }
+    _socket.add(jsonEncode(envelope.toJson()));
+  }
+
+  Future<void> close([
+    int code = WebSocketStatus.normalClosure,
+    String? reason,
+  ]) async {
+    _closed = true;
+    try {
+      await _socket.close(code, reason);
+    } catch (_) {
+      // Ignore close races on already-closed sockets.
+    }
+    await _socketSub?.cancel();
+    if (!_doneCompleter.isCompleted) {
+      _doneCompleter.complete();
+    }
+    if (!_incomingController.isClosed) {
+      await _incomingController.close();
+    }
+  }
+}
+
+/// Pure `dart:io` HTTP + WebSocket client for `polyglot-server` (Hub Protocol v1).
+final class HubRelayClient {
+  const HubRelayClient({
+    this.requestTimeout = const Duration(seconds: 12),
+    this.pingInterval = const Duration(seconds: 25),
+  });
+
+  final Duration requestTimeout;
+  final Duration? pingInterval;
+
+  HttpClient _createHttpClient(Uri uri) =>
+      PolyglotHttpClient.create(connectionTimeout: requestTimeout);
+
+  Future<HubHealthInfo> checkHealth(Uri baseUri) async {
+    final uri = resolveHubEndpoint(baseUri, '/v1/health');
+    final json = await _requestJson('GET', uri);
+    return HubHealthInfo.fromJson(json);
+  }
+
+  Future<HubPairResponse> pair(
+    Uri baseUri, {
+    required String pairingCode,
+    required String deviceName,
+    String role = 'dual',
+  }) async {
+    final uri = resolveHubEndpoint(baseUri, '/v1/pair');
+    final json = await _requestJson(
+      'POST',
+      uri,
+      body: <String, Object?>{
+        'pairingCode': pairingCode.trim(),
+        'deviceName': deviceName.trim(),
+        'role': role,
+      },
+    );
+    return HubPairResponse.fromJson(json);
+  }
+
+  Future<List<HubNodeInfo>> listNodes(
+    Uri baseUri, {
+    required String token,
+  }) async {
+    final uri = resolveHubEndpoint(baseUri, '/v1/nodes');
+    final json = await _requestJson('GET', uri, bearerToken: token);
+    return _asJsonMapList(json['nodes'])
+        .map(HubNodeInfo.fromJson)
+        .toList(growable: false);
+  }
+
+  /// Mints a new single-use pairing code for another device via
+  /// `POST /v1/pairing-codes` using an existing paired device's bearer token.
+  Future<HubPairingCodeResponse> mintPairingCode(
+    Uri baseUri, {
+    required String token,
+    int ttlSeconds = 600,
+    String? label,
+  }) async {
+    final uri = resolveHubEndpoint(baseUri, '/v1/pairing-codes');
+    final json = await _requestJson(
+      'POST',
+      uri,
+      bearerToken: token,
+      body: <String, Object?>{
+        'ttlSeconds': ttlSeconds,
+        if (label != null && label.trim().isNotEmpty) 'label': label.trim(),
+      },
+    );
+    return HubPairingCodeResponse.fromJson(json);
+  }
+
+  Future<HubWebSocketConnection> connectWebSocket(
+    Uri baseUri, {
+    required String token,
+    Duration? pingInterval,
+  }) async {
+    final wsUri = resolveHubEndpoint(baseUri, '/v1/ws', ws: true);
+    final httpClient = _createHttpClient(wsUri);
+    try {
+      final socket = await WebSocket.connect(
+        wsUri.toString(),
+        headers: <String, Object>{
+          HttpHeaders.authorizationHeader: 'Bearer $token',
+        },
+        customClient: httpClient,
+      ).timeout(requestTimeout);
+      final effectivePing = pingInterval ?? this.pingInterval;
+      if (effectivePing != null && effectivePing > Duration.zero) {
+        socket.pingInterval = effectivePing;
+      }
+      return HubWebSocketConnection._(socket);
+    } on TimeoutException {
+      httpClient.close(force: true);
+      throw HubRelayException('Timed out connecting to $wsUri');
+    } on SocketException catch (err) {
+      httpClient.close(force: true);
+      throw HubRelayException('Cannot reach $wsUri: ${err.message}');
+    } on WebSocketException catch (err) {
+      httpClient.close(force: true);
+      final statusCode =
+          err.httpStatusCode ?? _extractHttpStatusCode(err.message);
+      final statusSuffix = statusCode != null ? ' (HTTP $statusCode)' : '';
+      throw HubRelayException(
+        'WebSocket handshake failed$statusSuffix: ${err.message}',
+        statusCode: statusCode,
+      );
+    }
+  }
+
+  static int? _extractHttpStatusCode(String message) {
+    final match = RegExp(
+      r'HTTP status code:\s*(\d{3})',
+      caseSensitive: false,
+    ).firstMatch(message);
+    return match != null ? int.tryParse(match.group(1)!) : null;
+  }
+
+  /// Uploads a single raw binary chunk for `node.file.transfer.*` via
+  /// `PUT /v1/nodes/{nodeId}/transfers/{transferId}/chunks`.
+  Future<HubFileTransferChunkResult> uploadFileTransferChunk({
+    required Uri baseUri,
+    required String token,
+    required String nodeId,
+    required String transferId,
+    required int offset,
+    required List<int> chunkBytes,
+    bool isLast = false,
+    HubRelayCancellationToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled == true) {
+      throw const HubRelayCancelledException();
+    }
+    final query = <String, String>{
+      'offset': '$offset',
+      if (isLast) 'isLast': 'true',
+    };
+    final uri = baseUri.replace(
+      path:
+          '${baseUri.path.endsWith('/') ? baseUri.path.substring(0, baseUri.path.length - 1) : baseUri.path}'
+          '/v1/nodes/${Uri.encodeComponent(nodeId)}'
+          '/transfers/${Uri.encodeComponent(transferId)}/chunks',
+      queryParameters: query,
+    );
+    final client = _createHttpClient(uri);
+    void cancelListener() {
+      try {
+        client.close(force: true);
+      } catch (_) {}
+    }
+
+    cancelToken?.addListener(cancelListener);
+    try {
+      final req = await client.openUrl('PUT', uri).timeout(requestTimeout);
+      req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      req.headers.set(
+        HttpHeaders.contentTypeHeader,
+        'application/octet-stream',
+      );
+      if (token.isNotEmpty) {
+        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      }
+      req.contentLength = chunkBytes.length;
+      req.add(chunkBytes);
+      final resp = await req.close().timeout(requestTimeout);
+      final rawBody = await utf8.decoder
+          .bind(resp)
+          .join()
+          .timeout(requestTimeout);
+      if (cancelToken?.isCancelled == true) {
+        throw const HubRelayCancelledException();
+      }
+      Map<String, Object?> decoded = const <String, Object?>{};
+      if (rawBody.trim().isNotEmpty) {
+        decoded = _asJsonMap(jsonDecode(rawBody));
+      }
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        final message = _asString(
+          decoded['error'],
+          fallback: 'HTTP ${resp.statusCode} uploading chunk to ${uri.path}',
+        );
+        throw HubRelayException(message, statusCode: resp.statusCode);
+      }
+      return HubFileTransferChunkResult.fromJson(decoded);
+    } on HubRelayCancelledException {
+      rethrow;
+    } on TimeoutException {
+      if (cancelToken?.isCancelled == true) {
+        throw const HubRelayCancelledException();
+      }
+      throw HubRelayException(
+        'Uploading chunk to ${uri.path} timed out.',
+        statusCode: 408,
+      );
+    } on SocketException catch (err) {
+      if (cancelToken?.isCancelled == true) {
+        throw const HubRelayCancelledException();
+      }
+      throw HubRelayException(
+        'Cannot reach ${uri.authority}: ${err.message}',
+        statusCode: 503,
+      );
+    } catch (_) {
+      if (cancelToken?.isCancelled == true) {
+        throw const HubRelayCancelledException();
+      }
+      rethrow;
+    } finally {
+      cancelToken?.removeListener(cancelListener);
+      client.close(force: true);
+    }
+  }
+
+  Future<Map<String, Object?>> _requestJson(
+    String method,
+    Uri uri, {
+    String? bearerToken,
+    Map<String, Object?>? body,
+  }) async {
+    final client = _createHttpClient(uri);
+    try {
+      final req = await client.openUrl(method, uri).timeout(requestTimeout);
+      req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      if (bearerToken != null && bearerToken.isNotEmpty) {
+        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $bearerToken');
+      }
+      if (body != null) {
+        req.headers.contentType = ContentType.json;
+        req.write(jsonEncode(body));
+      }
+      final resp = await req.close().timeout(requestTimeout);
+      final rawBody = await utf8.decoder
+          .bind(resp)
+          .join()
+          .timeout(requestTimeout);
+      Map<String, Object?> decoded = const <String, Object?>{};
+      if (rawBody.trim().isNotEmpty) {
+        final parsed = jsonDecode(rawBody);
+        decoded = _asJsonMap(parsed);
+      }
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        final message = _asString(
+          decoded['error'],
+          fallback: 'HTTP ${resp.statusCode} from ${uri.path}',
+        );
+        throw HubRelayException(message, statusCode: resp.statusCode);
+      }
+      return decoded;
+    } on TimeoutException {
+      throw HubRelayException('Request to ${uri.path} timed out.');
+    } on SocketException catch (err) {
+      throw HubRelayException('Cannot reach ${uri.authority}: ${err.message}');
+    } finally {
+      client.close(force: true);
+    }
+  }
+}

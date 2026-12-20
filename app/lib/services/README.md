@@ -4,7 +4,7 @@ Headless application services coordinating host capabilities, persistence facade
 
 ## Domain Scope
 - `acpd-ffi` Hub Protocol v1 engine bridge (`acpd_engine_bridge.dart`, implementing `AcpdProviderBridgePort` and `AcpdSessionBridgePort`).
-- Remote Hub Relay client, C2C Desktop Host RPC handler, and mirror store (`relay/`).
+- Remote Hub Relay client (`hub_relay_service.dart`, composing `HubClientTransport` from `packages/polyglot_core`), C2C Desktop Host RPC handler, Turn Graph RPCs, and mirror store (`relay/`).
 - Host feature orchestration: Workspace/Git, Settings, Built-in Browser, Computer Use, Local API, Shell Assistant, Skills Registry, Web Chips (`web_chips/`), Pet Runtime (`pet/`), Command Registry, and Composer History.
 
 ## Target Subdomains (Incremental Move-on-Touch)
@@ -17,4 +17,4 @@ Headless application services coordinating host capabilities, persistence facade
 
 ## Upstream / Downstream Map
 - **Upstream callers:** `app/lib/ui/` and composition root `app/lib/app.dart`.
-- **Downstream callees:** `packages/acp`, `app/lib/infra/`, `app/lib/agents/`, and `app/lib/session/`.
+- **Downstream callees:** `packages/acp`, `packages/polyglot_core`, `app/lib/infra/`, `app/lib/agents/`, and `app/lib/session/`.

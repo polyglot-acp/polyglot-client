@@ -1,0 +1,736 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:polyglot_core/polyglot_core.dart';
+import 'package:test/test.dart';
+
+final class _FakeHubServer {
+  _FakeHubServer._(this._server);
+
+  final HttpServer _server;
+  final List<WebSocket> sockets = <WebSocket>[];
+  final List<HubEnvelope> received = <HubEnvelope>[];
+  final Map<String, List<int>> uploadedChunks = <String, List<int>>{};
+
+  bool rejectAuth = false;
+  bool respondHeartbeat = true;
+  bool failNextRpcWithError = false;
+  int failNextChunkUploadsWith503 = 0;
+  bool holdRpcReplies = false;
+  int connectCount = 0;
+  int nodesListCount = 0;
+
+  void Function(WebSocket socket, HubEnvelope env)? onEnvelope;
+  void Function()? onNodesListed;
+
+  Uri get baseUri => Uri.parse('http://127.0.0.1:${_server.port}');
+
+  static Future<_FakeHubServer> start() async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final hub = _FakeHubServer._(server);
+    unawaited(hub._serve());
+    return hub;
+  }
+
+  Future<void> _serve() async {
+    await for (final req in _server) {
+      final path = req.uri.path;
+      if (path == '/v1/health') {
+        await _sendJson(req.response, <String, Object?>{
+          'ok': true,
+          'service': 'polyglot-server',
+          'version': '0.1.0-test',
+          'protocolVersion': kHubProtocolVersion,
+          'onlineNodes': 1,
+        });
+        continue;
+      }
+      if (path == '/v1/pair' && req.method == 'POST') {
+        final body = await _readJson(req);
+        await _sendJson(req.response, <String, Object?>{
+          'deviceId': 'dev-mobile-1',
+          'deviceName': body['deviceName'] ?? 'Phone',
+          'role': body['role'] ?? 'client',
+          'token': 'tok-example-123',
+        });
+        continue;
+      }
+      if (rejectAuth) {
+        req.response.statusCode = HttpStatus.unauthorized;
+        await _sendJson(req.response, <String, Object?>{
+          'error': 'Invalid bearer token',
+        });
+        continue;
+      }
+      if (path == '/v1/nodes') {
+        nodesListCount++;
+        onNodesListed?.call();
+        await _sendJson(req.response, <String, Object?>{
+          'nodes': <Map<String, Object?>>[
+            <String, Object?>{
+              'nodeId': 'node-desktop-1',
+              'name': 'Workstation',
+              'kind': 'desktop',
+              'platform': 'windows',
+              'online': true,
+              'sessions': <Map<String, Object?>>[
+                <String, Object?>{
+                  'id': 'sess-1',
+                  'nodeId': 'node-desktop-1',
+                  'title': 'Existing session',
+                  'agentId': 'codex',
+                  'status': 'idle',
+                },
+              ],
+            },
+          ],
+        });
+        continue;
+      }
+      if (path == '/v1/pairing-codes' && req.method == 'POST') {
+        await _sendJson(req.response, <String, Object?>{
+          'pairingCode': 'PAIR-1234',
+          'label': 'Android',
+        });
+        continue;
+      }
+      if (path.contains('/transfers/') &&
+          path.endsWith('/chunks') &&
+          req.method == 'PUT') {
+        if (failNextChunkUploadsWith503 > 0) {
+          failNextChunkUploadsWith503--;
+          req.response.statusCode = HttpStatus.serviceUnavailable;
+          await _sendJson(req.response, const <String, Object?>{
+            'error': 'Temporary hub overload',
+          });
+          continue;
+        }
+        final transferId = path.split('/')[5];
+        final offset = int.tryParse(req.uri.queryParameters['offset'] ?? '0') ?? 0;
+        final builder = BytesBuilder();
+        await for (final chunk in req) {
+          builder.add(chunk);
+        }
+        final bytes = builder.takeBytes();
+        uploadedChunks.putIfAbsent(transferId, () => <int>[]).addAll(bytes);
+        await _sendJson(req.response, <String, Object?>{
+          'transferId': transferId,
+          'receivedOffset': offset + bytes.length,
+        });
+        continue;
+      }
+      if (path == '/v1/ws') {
+        connectCount++;
+        final socket = await WebSocketTransformer.upgrade(req);
+        sockets.add(socket);
+        socket.listen((raw) {
+          if (raw is! String) return;
+          final decoded = jsonDecode(raw) as Map<String, Object?>;
+          final env = HubEnvelope.fromJson(decoded);
+          received.add(env);
+          _handleWsFrame(socket, env);
+        });
+        continue;
+      }
+      req.response.statusCode = HttpStatus.notFound;
+      await req.response.close();
+    }
+  }
+
+  void _handleWsFrame(WebSocket socket, HubEnvelope env) {
+    if (onEnvelope != null) {
+      onEnvelope!(socket, env);
+    }
+    if (holdRpcReplies && env.type != HubMessageType.nodeHeartbeat) {
+      return;
+    }
+    if (failNextRpcWithError && env.type != HubMessageType.nodeHeartbeat) {
+      failNextRpcWithError = false;
+      sendTo(
+        socket,
+        HubEnvelope(
+          type: HubMessageType.error,
+          correlationId: env.id,
+          payload: const <String, Object?>{
+            'code': 'node_offline',
+            'message': 'Peer offline',
+          },
+        ),
+      );
+      return;
+    }
+    switch (env.type) {
+      case HubMessageType.nodeHeartbeat:
+        if (respondHeartbeat) {
+          sendTo(
+            socket,
+            HubEnvelope(
+              type: HubMessageType.nodeHeartbeat,
+              correlationId: env.id,
+              payload: const <String, Object?>{'ok': true},
+            ),
+          );
+        }
+      case HubMessageType.sessionCreate:
+        sendTo(
+          socket,
+          HubEnvelope(
+            type: HubMessageType.ack,
+            correlationId: env.id,
+            payload: <String, Object?>{
+              'session': <String, Object?>{
+                'id': 'sess-new',
+                'nodeId': env.nodeId ?? 'node-desktop-1',
+                'title': env.payload['title'] ?? 'New session',
+                'agentId': env.payload['agentId'] ?? 'codex',
+                'status': 'idle',
+              },
+            },
+          ),
+        );
+      case HubMessageType.sessionEntriesPage:
+        sendTo(
+          socket,
+          HubEnvelope(
+            type: HubMessageType.ack,
+            correlationId: env.id,
+            payload: <String, Object?>{
+              'entries': <Map<String, Object?>>[
+                <String, Object?>{
+                  'id': 'e-1',
+                  'type': 'user_prompt',
+                  'text': 'hello',
+                },
+              ],
+              'hasMoreBefore': true,
+              'oldestSeq': 10,
+              'totalEntryCount': 42,
+            },
+          ),
+        );
+      case HubMessageType.nodeFileRead:
+        sendTo(
+          socket,
+          HubEnvelope(
+            type: HubMessageType.ack,
+            correlationId: env.id,
+            payload: <String, Object?>{
+              'file': <String, Object?>{
+                'path': env.payload['path'],
+                'resolvedPath': env.payload['path'],
+                'exists': true,
+                'isBinary': false,
+                'mimeType': 'text/plain',
+                'text': 'content-v${received.length}',
+              },
+            },
+          ),
+        );
+      case HubMessageType.nodeFileWrite:
+        sendTo(
+          socket,
+          HubEnvelope(
+            type: HubMessageType.ack,
+            correlationId: env.id,
+            payload: const <String, Object?>{'ok': true},
+          ),
+        );
+      case HubMessageType.nodeFileTransferInit:
+        sendTo(
+          socket,
+          HubEnvelope(
+            type: HubMessageType.ack,
+            correlationId: env.id,
+            payload: <String, Object?>{
+              'transferId': env.payload['transferId'],
+              'chunkSize': 16 * 1024,
+              'maxBytes': 50 * 1024 * 1024,
+              'resumeOffset': 0,
+            },
+          ),
+        );
+      case HubMessageType.nodeFileTransferCommit:
+        final tid = env.payload['transferId'] as String? ?? '';
+        sendTo(
+          socket,
+          HubEnvelope(
+            type: HubMessageType.ack,
+            correlationId: env.id,
+            payload: <String, Object?>{
+              'file': <String, Object?>{
+                'resolvedPath': '/tmp/staged/$tid.txt',
+                'displayName': 'sample.txt',
+                'byteSize': uploadedChunks[tid]?.length ?? 0,
+                'isImage': false,
+              },
+            },
+          ),
+        );
+      case HubMessageType.nodeSkillsList:
+        sendTo(
+          socket,
+          HubEnvelope(
+            type: HubMessageType.ack,
+            correlationId: env.id,
+            payload: const <String, Object?>{
+              'skills': <Map<String, Object?>>[
+                <String, Object?>{
+                  'slug': 'seek-truth',
+                  'name': 'Seek Truth',
+                  'description': 'Engineering guardrail',
+                },
+              ],
+              'commands': <Map<String, Object?>>[
+                <String, Object?>{
+                  'name': 'compact',
+                  'description': 'Compact session',
+                },
+              ],
+            },
+          ),
+        );
+      case HubMessageType.sendToSession:
+        sendTo(
+          socket,
+          HubEnvelope(
+            type: HubMessageType.sendToSessionResult,
+            correlationId: env.id,
+            payload: const <String, Object?>{
+              'ok': true,
+              'sessionId': 'sess-1',
+            },
+          ),
+        );
+      default:
+        break;
+    }
+  }
+
+  void sendTo(WebSocket socket, HubEnvelope env) {
+    if (socket.readyState == WebSocket.open) {
+      socket.add(jsonEncode(env.toJson()));
+    }
+  }
+
+  Future<void> closeAllSockets() async {
+    for (final s in List<WebSocket>.of(sockets)) {
+      await s.close();
+    }
+    sockets.clear();
+  }
+
+  Future<void> close() async {
+    await closeAllSockets();
+    await _server.close(force: true);
+  }
+
+  static Future<Map<String, Object?>> _readJson(HttpRequest req) async {
+    final text = await utf8.decoder.bind(req).join();
+    if (text.trim().isEmpty) return const <String, Object?>{};
+    return (jsonDecode(text) as Map).cast<String, Object?>();
+  }
+
+  static Future<void> _sendJson(
+    HttpResponse res,
+    Map<String, Object?> payload,
+  ) async {
+    res.headers.contentType = ContentType.json;
+    res.write(jsonEncode(payload));
+    await res.close();
+  }
+}
+
+void main() {
+  group('HubClientTransport (pure-Dart host-free)', () {
+    late _FakeHubServer hub;
+
+    setUp(() async {
+      hub = await _FakeHubServer.start();
+    });
+
+    tearDown(() async {
+      await hub.close();
+    });
+
+    test('pairs, connects, lists nodes, executes correlated RPCs & file cache', () async {
+      final unhandled = <HubEnvelope>[];
+      final inventoryUpdates = <String>[];
+      final inventoryDone = Completer<void>();
+      final snapshotDone = Completer<void>();
+      late HubClientConnectionConfig currentConfig;
+
+      final transport = HubClientTransport(
+        configProvider: () => currentConfig,
+        onUnhandledEnvelope: (env) {
+          unhandled.add(env);
+          if (env.type == HubMessageType.sessionSnapshot &&
+              !snapshotDone.isCompleted) {
+            snapshotDone.complete();
+          }
+        },
+        onNodeInventorySessions: (nodeId, sessions) {
+          inventoryUpdates.add('$nodeId:${sessions.length}');
+          if (!inventoryDone.isCompleted) {
+            inventoryDone.complete();
+          }
+        },
+      );
+      addTearDown(transport.dispose);
+
+      final health = await transport.testConnection(hub.baseUri.toString());
+      expect(health.ok, isTrue);
+      expect(health.protocolVersion, kHubProtocolVersion);
+
+      final pair = await transport.pairWithCode(
+        serverUrl: hub.baseUri.toString(),
+        pairingCode: 'PAIR-CODE',
+        deviceName: 'Pixel PDA',
+        role: 'client',
+      );
+      expect(pair.deviceId, 'dev-mobile-1');
+
+      currentConfig = HubClientConnectionConfig(
+        serverUrl: hub.baseUri.toString(),
+        token: pair.token,
+        localNodeId: pair.deviceId,
+        localDeviceName: pair.deviceName,
+      );
+
+      await transport.connect();
+      expect(transport.isConnected, isTrue);
+      expect(transport.remoteNodes().map((n) => n.nodeId), ['node-desktop-1']);
+
+      final code = await transport.mintPairingCode(label: 'Tablet');
+      expect(code.pairingCode, 'PAIR-1234');
+
+      // Session create updates local node directory.
+      final created = await transport.createRemoteSession(
+        nodeId: 'node-desktop-1',
+        agentId: 'codex',
+        title: 'Mobile Task',
+      );
+      expect(created.id, 'sess-new');
+      expect(
+        transport.findKnownSessionHeader('node-desktop-1', 'sess-new')?.title,
+        'Mobile Task',
+      );
+
+      // Entries pagination.
+      final page = await transport.fetchRemoteSessionEntriesPage(
+        nodeId: 'node-desktop-1',
+        sessionId: 'sess-new',
+      );
+      expect(page.entries.length, 1);
+      expect(page.hasMoreBefore, isTrue);
+      expect(page.oldestSeq, 10);
+
+      // Remote skills raw listing.
+      final skillsRaw = await transport.listRemoteSkillsRaw(
+        nodeId: 'node-desktop-1',
+      );
+      expect(skillsRaw.skills.single.slug, 'seek-truth');
+      expect(skillsRaw.commands.single.name, 'compact');
+
+      // Remote file read caches result until writeRemoteFile invalidates it.
+      final firstRead = await transport.readRemoteFile(
+        nodeId: 'node-desktop-1',
+        path: 'README.md',
+      );
+      final cachedRead = await transport.readRemoteFile(
+        nodeId: 'node-desktop-1',
+        path: 'README.md',
+      );
+      expect(cachedRead.text, firstRead.text);
+
+      await transport.writeRemoteFile(
+        nodeId: 'node-desktop-1',
+        path: 'README.md',
+        text: 'updated',
+      );
+      final afterWriteRead = await transport.readRemoteFile(
+        nodeId: 'node-desktop-1',
+        path: 'README.md',
+      );
+      expect(afterWriteRead.text, isNot(firstRead.text));
+
+      // Chunked file upload.
+      final progress = <int>[];
+      final payloadBytes = List<int>.generate(24 * 1024, (i) => i % 251);
+      final staged = await transport.uploadFileToRemoteNode(
+        nodeId: 'node-desktop-1',
+        filename: 'sample.txt',
+        bytes: payloadBytes,
+        transferId: 'xfer_test_1',
+        onProgress: progress.add,
+      );
+      expect(staged.byteSize, payloadBytes.length);
+      expect(progress.first, 0);
+      expect(progress.last, 100);
+
+      // Cross-device dispatch RPC.
+      final dispatchRes = await transport.dispatchToRemoteSession(
+        targetNodeId: 'node-desktop-1',
+        prompt: 'run checks',
+      );
+      expect(dispatchRes['ok'], isTrue);
+
+      // Hub error rejects correlated RPC cleanly.
+      hub.failNextRpcWithError = true;
+      await expectLater(
+        transport.listRemoteSkillsRaw(nodeId: 'node-desktop-1'),
+        throwsA(
+          isA<HubRelayException>().having((e) => e.code, 'code', 'node_offline'),
+        ),
+      );
+
+      // Incoming node.inventory + unhandled session.snapshot dispatch cleanly.
+      final serverSocket = hub.sockets.single;
+      hub.sendTo(
+        serverSocket,
+        HubEnvelope(
+          type: HubMessageType.nodeInventory,
+          nodeId: 'node-desktop-1',
+          payload: const <String, Object?>{
+            'nodeId': 'node-desktop-1',
+            'sessions': <Map<String, Object?>>[
+              <String, Object?>{
+                'id': 'sess-9',
+                'nodeId': 'node-desktop-1',
+                'title': 'Updated',
+                'agentId': 'codex',
+                'status': 'running',
+              },
+            ],
+          },
+        ),
+      );
+      hub.sendTo(
+        serverSocket,
+        HubEnvelope(
+          type: HubMessageType.sessionSnapshot,
+          nodeId: 'node-desktop-1',
+          payload: const <String, Object?>{'sessionId': 'sess-9', 'seq': 3},
+        ),
+      );
+
+      await Future.wait(<Future<void>>[
+        inventoryDone.future.timeout(const Duration(seconds: 2)),
+        snapshotDone.future.timeout(const Duration(seconds: 2)),
+      ]);
+      expect(inventoryUpdates, contains('node-desktop-1:1'));
+      expect(unhandled.map((e) => e.type), contains(HubMessageType.sessionSnapshot));
+
+      await transport.disconnect(clearError: true);
+      expect(transport.connectionState, HubRelayConnectionState.disconnected);
+    });
+
+    test('reconnects automatically on unexpected drop and heartbeat timeout', () async {
+      final reconnected = Completer<void>();
+      final config = HubClientConnectionConfig(
+        serverUrl: hub.baseUri.toString(),
+        token: 'tok-1',
+        localNodeId: 'node-self',
+        registerAsNode: true,
+      );
+      final transport = HubClientTransport(
+        configProvider: () => config,
+        heartbeatInterval: const Duration(milliseconds: 40),
+        heartbeatTimeout: const Duration(milliseconds: 80),
+        initialReconnectDelay: const Duration(milliseconds: 30),
+        maxReconnectDelay: const Duration(milliseconds: 100),
+        onConnected: ({required config, required isAutoReconnect, required preserveMirrors}) {
+          if (isAutoReconnect && !reconnected.isCompleted) {
+            reconnected.complete();
+          }
+        },
+      );
+      addTearDown(transport.dispose);
+
+      await transport.connect();
+      transport.markRegisteredAsNode();
+      expect(hub.connectCount, 1);
+
+      // Stop answering heartbeats -> watchdog should close & auto-reconnect.
+      hub.respondHeartbeat = false;
+      await reconnected.future.timeout(const Duration(seconds: 3));
+      expect(hub.connectCount, greaterThanOrEqualTo(2));
+      expect(transport.isConnected, isTrue);
+    });
+
+    test('does not auto-reconnect on HTTP 401 auth failure', () async {
+      hub.rejectAuth = true;
+      final logs = <String>[];
+      final config = HubClientConnectionConfig(
+        serverUrl: hub.baseUri.toString(),
+        token: 'revoked-token',
+      );
+      final transport = HubClientTransport(
+        configProvider: () => config,
+        initialReconnectDelay: const Duration(milliseconds: 10),
+        maxReconnectDelay: const Duration(milliseconds: 20),
+        onLog: logs.add,
+      );
+      addTearDown(transport.dispose);
+
+      await transport.connect();
+      expect(transport.connectionState, HubRelayConnectionState.error);
+      expect(transport.lastError, contains('401'));
+      expect(
+        logs.any((l) => l.contains('Scheduling Relay Hub reconnect')),
+        isFalse,
+      );
+      expect(hub.connectCount, 0);
+    });
+
+    test('reconnects on unexpected server socket drop preserving callback order', () async {
+      final events = <String>[];
+      final reconnected = Completer<void>();
+      final config = HubClientConnectionConfig(
+        serverUrl: hub.baseUri.toString(),
+        token: 'tok-drop',
+      );
+      hub.onNodesListed = () => events.add('refreshNodes');
+      final transport = HubClientTransport(
+        configProvider: () => config,
+        initialReconnectDelay: const Duration(milliseconds: 20),
+        maxReconnectDelay: const Duration(milliseconds: 50),
+        onUnexpectedDisconnect: () => events.add('unexpectedDisconnect'),
+        onConnected: ({required config, required isAutoReconnect, required preserveMirrors}) {
+          events.add('onConnected:auto=$isAutoReconnect:preserve=$preserveMirrors');
+        },
+        onAfterConnectedRefresh: ({required isAutoReconnect, required preserveMirrors}) {
+          events.add('onAfterRefresh:auto=$isAutoReconnect:preserve=$preserveMirrors');
+          if (isAutoReconnect && !reconnected.isCompleted) {
+            reconnected.complete();
+          }
+        },
+      );
+      addTearDown(transport.dispose);
+
+      await transport.connect();
+      events.clear();
+
+      await hub.closeAllSockets();
+      await reconnected.future.timeout(const Duration(seconds: 3));
+      expect(
+        events,
+        equals(<String>[
+          'unexpectedDisconnect',
+          'onConnected:auto=true:preserve=true',
+          'refreshNodes',
+          'onAfterRefresh:auto=true:preserve=true',
+        ]),
+      );
+    });
+
+    test('fails pending RPC and dispatch waiters cleanly on disconnect and clears standalone config', () async {
+      final config = HubClientConnectionConfig(
+        serverUrl: hub.baseUri.toString(),
+        token: 'tok-standalone',
+      );
+      final transport = HubClientTransport(autoReconnect: false);
+      addTearDown(transport.dispose);
+
+      await transport.connect(config: config);
+      hub.holdRpcReplies = true;
+
+      final pendingRpc = transport.listRemoteSkillsRaw(nodeId: 'node-desktop-1');
+      final pendingDispatch = transport.dispatchToRemoteSession(
+        targetNodeId: 'node-desktop-1',
+        prompt: 'wait',
+      );
+
+      final rpcExpectation = expectLater(
+        pendingRpc,
+        throwsA(isA<HubRelayException>()),
+      );
+      final dispatchExpectation = expectLater(
+        pendingDispatch,
+        throwsA(isA<HubRelayException>()),
+      );
+
+      await transport.disconnect(clearError: true, clearConfig: true);
+      await Future.wait(<Future<void>>[rpcExpectation, dispatchExpectation]);
+
+      await expectLater(
+        transport.mintPairingCode(),
+        throwsA(isA<HubRelayException>()),
+      );
+    });
+
+    test('retries transient 503 chunk uploads and evicts remote file LRU cache', () async {
+      final config = HubClientConnectionConfig(
+        serverUrl: hub.baseUri.toString(),
+        token: 'tok-lru',
+      );
+      final transport = HubClientTransport(
+        configProvider: () => config,
+        maxRemoteFileCacheEntries: 2,
+      );
+      addTearDown(transport.dispose);
+      await transport.connect();
+
+      // Transient 503 on first chunk attempt succeeds on retry.
+      hub.failNextChunkUploadsWith503 = 1;
+      final staged = await transport.uploadFileToRemoteNode(
+        nodeId: 'node-desktop-1',
+        filename: 'retry.txt',
+        bytes: const <int>[1, 2, 3, 4],
+        transferId: 'xfer_retry_1',
+      );
+      expect(staged.byteSize, 4);
+
+      // LRU capacity 2: reading a, b, then c evicts a.
+      final a1 = await transport.readRemoteFile(nodeId: 'node-desktop-1', path: 'a.txt');
+      await transport.readRemoteFile(nodeId: 'node-desktop-1', path: 'b.txt');
+      await transport.readRemoteFile(nodeId: 'node-desktop-1', path: 'c.txt');
+      final a2 = await transport.readRemoteFile(nodeId: 'node-desktop-1', path: 'a.txt');
+      expect(a2.text, isNot(a1.text));
+    });
+
+    test('concurrent manual connect() closes stale attempt without leaking sockets', () async {
+      final config = HubClientConnectionConfig(
+        serverUrl: hub.baseUri.toString(),
+        token: 'tok-race',
+      );
+      final transport = HubClientTransport(
+        configProvider: () => config,
+        autoReconnect: false,
+      );
+      addTearDown(transport.dispose);
+
+      await Future.wait(<Future<void>>[
+        transport.connect(),
+        transport.connect(),
+      ]);
+      expect(transport.isConnected, isTrue);
+      final openSockets = hub.sockets
+          .where((s) => s.readyState == WebSocket.open)
+          .length;
+      expect(openSockets, lessThanOrEqualTo(1));
+    });
+
+    test('cancels upload immediately when HubRelayCancellationToken is triggered', () async {
+      final config = HubClientConnectionConfig(
+        serverUrl: hub.baseUri.toString(),
+        token: 'tok-1',
+      );
+      final transport = HubClientTransport(configProvider: () => config);
+      addTearDown(transport.dispose);
+      await transport.connect();
+
+      final token = HubRelayCancellationToken()..cancel();
+      await expectLater(
+        transport.uploadFileToRemoteNode(
+          nodeId: 'node-desktop-1',
+          filename: 'a.bin',
+          bytes: const <int>[1, 2, 3],
+          cancelToken: token,
+        ),
+        throwsA(isA<HubRelayCancelledException>()),
+      );
+    });
+  });
+}

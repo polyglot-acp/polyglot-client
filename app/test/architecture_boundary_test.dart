@@ -48,13 +48,11 @@ const Set<String> _legacyNonUiWidgetImportBaseline = <String>{
 const Map<String, int> _legacyMonolithLineCeilings = <String, int>{
   'agents/agent_adapter.dart': 1850,
   'infra/computer_use_engine.dart': 2350,
-  'infra/hub_protocol.dart': 1800,
   'infra/managed_cdp_browser.dart': 2300,
   'infra/polyglot_local_api_server.dart': 2450,
   'services/app_settings.dart': 3350,
   'services/built_in_browser_service.dart': 2150,
   'services/computer_use_service.dart': 1950,
-  'services/hub_relay_service.dart': 2750,
   'services/local_api_service.dart': 1900,
   'services/relay/relay_host_handler.dart': 1950,
   'services/shell_assistant_service.dart': 2000,
