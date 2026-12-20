@@ -5142,10 +5142,52 @@ class AppLocalizationsZh extends AppLocalizations {
   String get hooksEditorEditTitle => '编辑生命周期钩子';
 
   @override
+  String get hooksEditorTypeHttp => 'HTTP Webhook';
+
+  @override
+  String get hooksEditorTypeCommand => '本地命令';
+
+  @override
+  String get hooksEditorIdLabel => '钩子 ID';
+
+  @override
+  String get hooksEditorNameLabel => '显示名称';
+
+  @override
   String get hooksEditorNameHint => '显示名称';
 
   @override
   String get hooksEditorEventsLabel => '触发事件';
+
+  @override
+  String get hooksEditorUrlLabel => 'Webhook 地址';
+
+  @override
+  String get hooksEditorSecretEnvLabel => 'HMAC 密钥环境变量（可选）';
+
+  @override
+  String get hooksEditorCommandLabel => '可执行命令';
+
+  @override
+  String get hooksEditorArgsLabel => '命令参数（空格分隔）';
+
+  @override
+  String get hooksEditorTimeoutLabel => '超时（毫秒，50–30000）';
+
+  @override
+  String get hooksEditorFailurePolicyLabel => '失败策略';
+
+  @override
+  String get hooksEditorAgentFilterLabel => 'Agent 过滤（可选）';
+
+  @override
+  String get hooksEditorAgentFilterHint => '例如 agy, codex';
+
+  @override
+  String get hooksEditorWorkspaceGlobsLabel => '工作区路径通配（可选）';
+
+  @override
+  String get hooksEditorWorkspaceGlobsHint => '例如 **/polyglot*';
 
   @override
   String get hooksEditorSaveAction => '保存钩子';

@@ -9120,6 +9120,30 @@ abstract class AppLocalizations {
   /// **'Edit lifecycle hook'**
   String get hooksEditorEditTitle;
 
+  /// No description provided for @hooksEditorTypeHttp.
+  ///
+  /// In en, this message translates to:
+  /// **'HTTP Webhook'**
+  String get hooksEditorTypeHttp;
+
+  /// No description provided for @hooksEditorTypeCommand.
+  ///
+  /// In en, this message translates to:
+  /// **'Local Command'**
+  String get hooksEditorTypeCommand;
+
+  /// No description provided for @hooksEditorIdLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Hook ID'**
+  String get hooksEditorIdLabel;
+
+  /// No description provided for @hooksEditorNameLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Display name'**
+  String get hooksEditorNameLabel;
+
   /// No description provided for @hooksEditorNameHint.
   ///
   /// In en, this message translates to:
@@ -9131,6 +9155,66 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Trigger events'**
   String get hooksEditorEventsLabel;
+
+  /// No description provided for @hooksEditorUrlLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Webhook URL'**
+  String get hooksEditorUrlLabel;
+
+  /// No description provided for @hooksEditorSecretEnvLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'HMAC secret env var (optional)'**
+  String get hooksEditorSecretEnvLabel;
+
+  /// No description provided for @hooksEditorCommandLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Command executable'**
+  String get hooksEditorCommandLabel;
+
+  /// No description provided for @hooksEditorArgsLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Arguments (space-separated)'**
+  String get hooksEditorArgsLabel;
+
+  /// No description provided for @hooksEditorTimeoutLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Timeout (ms, 50–30000)'**
+  String get hooksEditorTimeoutLabel;
+
+  /// No description provided for @hooksEditorFailurePolicyLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Failure policy'**
+  String get hooksEditorFailurePolicyLabel;
+
+  /// No description provided for @hooksEditorAgentFilterLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Agent filter (optional)'**
+  String get hooksEditorAgentFilterLabel;
+
+  /// No description provided for @hooksEditorAgentFilterHint.
+  ///
+  /// In en, this message translates to:
+  /// **'e.g. agy, codex'**
+  String get hooksEditorAgentFilterHint;
+
+  /// No description provided for @hooksEditorWorkspaceGlobsLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace globs (optional)'**
+  String get hooksEditorWorkspaceGlobsLabel;
+
+  /// No description provided for @hooksEditorWorkspaceGlobsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'e.g. **/polyglot*'**
+  String get hooksEditorWorkspaceGlobsHint;
 
   /// No description provided for @hooksEditorSaveAction.
   ///

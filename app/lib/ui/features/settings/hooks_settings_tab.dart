@@ -8,6 +8,7 @@ import '../../../services/app_settings.dart';
 import '../../../services/hooks_config_service.dart';
 import '../../../session/hooks/hook_config_models.dart';
 import '../../../session/hooks/hook_models.dart';
+import '../../design/polyglot_icons.dart';
 import '../../design/polyglot_theme.dart';
 import 'settings_primitives.dart';
 
@@ -102,6 +103,7 @@ final class _HooksSettingsTabState extends State<HooksSettingsTab> {
   Future<void> _openEditor({HookRuleConfig? existing}) async {
     final saved = await showDialog<HookRuleConfig>(
       context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.36),
       builder: (_) => _HookRuleEditorDialog(existing: existing),
     );
     if (saved == null || !mounted) return;
@@ -274,21 +276,21 @@ final class _HooksSettingsTabState extends State<HooksSettingsTab> {
             children: [
               SettingsButton(
                 label: l10n.hooksActionOpenFile,
-                icon: Icons.description_outlined,
+                icon: PolyglotIcons.changes,
                 variant: SettingsButtonVariant.quiet,
                 compact: true,
                 onTap: _openUserHooksFile,
               ),
               SettingsButton(
                 label: l10n.hooksActionReload,
-                icon: Icons.refresh_rounded,
+                icon: PolyglotIcons.refresh,
                 variant: SettingsButtonVariant.secondary,
                 compact: true,
                 onTap: _reloadAll,
               ),
               SettingsButton(
                 label: l10n.hooksActionAdd,
-                icon: Icons.add_rounded,
+                icon: PolyglotIcons.newSession,
                 variant: SettingsButtonVariant.primary,
                 compact: true,
                 onTap: () => _openEditor(),
@@ -420,7 +422,7 @@ final class _HooksSettingsTabState extends State<HooksSettingsTab> {
         children: [
           SettingsButton(
             label: l10n.hooksActionOpenFile,
-            icon: Icons.open_in_new_rounded,
+            icon: PolyglotIcons.openInNew,
             variant: SettingsButtonVariant.quiet,
             compact: true,
             onTap: () => _openFile(snap.filePath),
@@ -435,7 +437,7 @@ final class _HooksSettingsTabState extends State<HooksSettingsTab> {
           else
             SettingsButton(
               label: l10n.hooksWorkspaceTrustAction,
-              icon: Icons.verified_user_outlined,
+              icon: PolyglotIcons.shield,
               variant: SettingsButtonVariant.primary,
               compact: true,
               onTap: _trustWorkspace,
@@ -581,13 +583,13 @@ final class _HooksSettingsTabState extends State<HooksSettingsTab> {
             if (editable) ...[
               const SizedBox(width: 4),
               SettingsIconButton(
-                icon: Icons.edit_outlined,
+                icon: PolyglotIcons.edit,
                 compact: true,
                 tooltip: l10n.hooksActionEdit,
                 onTap: () => _openEditor(existing: rule),
               ),
               SettingsIconButton(
-                icon: Icons.delete_outline_rounded,
+                icon: PolyglotIcons.delete,
                 compact: true,
                 danger: true,
                 tooltip: l10n.hooksActionDelete,
@@ -779,30 +781,61 @@ final class _HookRuleEditorDialogState extends State<_HookRuleEditorDialog> {
     final colors = context.colors;
     final l10n = context.l10n;
     return Dialog(
-      backgroundColor: colors.bgCanvas,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: colors.borderStrong),
-      ),
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      shadowColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520, maxHeight: 620),
-        child: Padding(
+        constraints: const BoxConstraints(maxWidth: 540, maxHeight: 660),
+        child: Container(
           padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: colors.bgElevated,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: colors.borderSubtle.withValues(alpha: 0.75),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.28),
+                blurRadius: 28,
+                offset: const Offset(0, 12),
+              ),
+            ],
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                widget.existing == null
-                    ? l10n.hooksEditorCreateTitle
-                    : l10n.hooksEditorEditTitle,
-                style: PolyglotTypography.uiLabel(
-                  colors.textPrimary,
-                  size: 14,
-                  weight: FontWeight.w600,
-                ),
+              Row(
+                children: [
+                  Icon(
+                    PolyglotIcons.webhook,
+                    size: 16,
+                    color: colors.accentPrimary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      widget.existing == null
+                          ? l10n.hooksEditorCreateTitle
+                          : l10n.hooksEditorEditTitle,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 14,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  SettingsIconButton(
+                    icon: PolyglotIcons.close,
+                    compact: true,
+                    tooltip: l10n.commonCancel,
+                    onTap: () => Navigator.of(context).pop(),
+                  ),
+                ],
               ),
-              const SizedBox(height: 12),
+              const SettingsCardDivider(verticalMargin: 12),
               if (_error != null) ...[
                 SettingsNoticeBanner(
                   message: _error!,
@@ -817,32 +850,36 @@ final class _HookRuleEditorDialogState extends State<_HookRuleEditorDialog> {
                     children: [
                       SettingsSegmentedControl<HookRuleType>(
                         value: _type,
-                        items: const [
-                          (HookRuleType.http, 'HTTP Webhook'),
-                          (HookRuleType.command, 'Local Command'),
+                        items: [
+                          (HookRuleType.http, l10n.hooksEditorTypeHttp),
+                          (HookRuleType.command, l10n.hooksEditorTypeCommand),
                         ],
                         onChanged: (v) => setState(() => _type = v),
                       ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 12),
                       Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Expanded(
                             child: SettingsTextField(
                               controller: _idCtrl,
+                              label: l10n.hooksEditorIdLabel,
                               hintText: 'my-hook-id',
+                              mono: true,
                               readOnly: widget.existing != null,
                             ),
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: 10),
                           Expanded(
                             child: SettingsTextField(
                               controller: _nameCtrl,
+                              label: l10n.hooksEditorNameLabel,
                               hintText: l10n.hooksEditorNameHint,
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 12),
                       Text(
                         l10n.hooksEditorEventsLabel,
                         style: PolyglotTypography.uiLabel(
@@ -870,72 +907,98 @@ final class _HookRuleEditorDialogState extends State<_HookRuleEditorDialog> {
                             ),
                         ],
                       ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 12),
                       if (_type == HookRuleType.http) ...[
                         SettingsTextField(
                           controller: _urlCtrl,
+                          label: l10n.hooksEditorUrlLabel,
                           hintText: 'https://hooks.example.com/polyglot/events',
                           mono: true,
                         ),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 10),
                         SettingsTextField(
                           controller: _secretEnvCtrl,
-                          hintText: 'POLYGLOT_HOOK_SECRET (optional HMAC env)',
+                          label: l10n.hooksEditorSecretEnvLabel,
+                          hintText: 'POLYGLOT_HOOK_SECRET',
                           mono: true,
                         ),
                       ] else ...[
                         SettingsTextField(
                           controller: _commandCtrl,
+                          label: l10n.hooksEditorCommandLabel,
                           hintText: 'python',
                           mono: true,
                         ),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 10),
                         SettingsTextField(
                           controller: _argsCtrl,
+                          label: l10n.hooksEditorArgsLabel,
                           hintText: 'scripts/hook.py --strict',
                           mono: true,
                         ),
                       ],
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 12),
                       Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
                           Expanded(
                             child: SettingsTextField(
                               controller: _timeoutCtrl,
-                              hintText: 'timeoutMs (50-30000)',
+                              label: l10n.hooksEditorTimeoutLabel,
+                              hintText: '5000',
                               mono: true,
                             ),
                           ),
-                          const SizedBox(width: 8),
+                          const SizedBox(width: 10),
                           Expanded(
-                            child: SettingsSegmentedControl<HookFailurePolicy>(
-                              value: _failurePolicy,
-                              items: const [
-                                (HookFailurePolicy.failOpen, 'fail_open'),
-                                (HookFailurePolicy.failClosed, 'fail_closed'),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  l10n.hooksEditorFailurePolicyLabel,
+                                  style: PolyglotTypography.uiLabel(
+                                    colors.textSecondary,
+                                    size: 11.5,
+                                    weight: FontWeight.w500,
+                                  ),
+                                ),
+                                const SizedBox(height: 5),
+                                SettingsSegmentedControl<HookFailurePolicy>(
+                                  value: _failurePolicy,
+                                  items: const [
+                                    (HookFailurePolicy.failOpen, 'fail_open'),
+                                    (
+                                      HookFailurePolicy.failClosed,
+                                      'fail_closed',
+                                    ),
+                                  ],
+                                  onChanged: (v) =>
+                                      setState(() => _failurePolicy = v),
+                                ),
                               ],
-                              onChanged: (v) =>
-                                  setState(() => _failurePolicy = v),
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 12),
                       SettingsTextField(
                         controller: _agentIdsCtrl,
-                        hintText: 'Agent filter (optional, e.g. agy, codex)',
+                        label: l10n.hooksEditorAgentFilterLabel,
+                        hintText: l10n.hooksEditorAgentFilterHint,
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 10),
                       SettingsTextField(
                         controller: _globsCtrl,
-                        hintText: 'Workspace globs (optional, e.g. **/polyglot*)',
+                        label: l10n.hooksEditorWorkspaceGlobsLabel,
+                        hintText: l10n.hooksEditorWorkspaceGlobsHint,
                         mono: true,
                       ),
                     ],
                   ),
                 ),
               ),
-              const SizedBox(height: 14),
+              const SettingsCardDivider(verticalMargin: 12),
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [

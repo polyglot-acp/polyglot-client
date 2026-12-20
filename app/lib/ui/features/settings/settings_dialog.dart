@@ -536,7 +536,7 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                                   ),
                                 if (widget.hooksConfigService != null)
                                   _NavRailItem(
-                                    icon: Icons.webhook_rounded,
+                                    icon: PolyglotIcons.webhook,
                                     label: l10n.settingsTabHooks,
                                     badgeCount: widget
                                         .hooksConfigService!

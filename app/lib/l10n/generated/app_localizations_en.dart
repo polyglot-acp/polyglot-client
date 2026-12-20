@@ -5384,10 +5384,52 @@ class AppLocalizationsEn extends AppLocalizations {
   String get hooksEditorEditTitle => 'Edit lifecycle hook';
 
   @override
+  String get hooksEditorTypeHttp => 'HTTP Webhook';
+
+  @override
+  String get hooksEditorTypeCommand => 'Local Command';
+
+  @override
+  String get hooksEditorIdLabel => 'Hook ID';
+
+  @override
+  String get hooksEditorNameLabel => 'Display name';
+
+  @override
   String get hooksEditorNameHint => 'Display name';
 
   @override
   String get hooksEditorEventsLabel => 'Trigger events';
+
+  @override
+  String get hooksEditorUrlLabel => 'Webhook URL';
+
+  @override
+  String get hooksEditorSecretEnvLabel => 'HMAC secret env var (optional)';
+
+  @override
+  String get hooksEditorCommandLabel => 'Command executable';
+
+  @override
+  String get hooksEditorArgsLabel => 'Arguments (space-separated)';
+
+  @override
+  String get hooksEditorTimeoutLabel => 'Timeout (ms, 50–30000)';
+
+  @override
+  String get hooksEditorFailurePolicyLabel => 'Failure policy';
+
+  @override
+  String get hooksEditorAgentFilterLabel => 'Agent filter (optional)';
+
+  @override
+  String get hooksEditorAgentFilterHint => 'e.g. agy, codex';
+
+  @override
+  String get hooksEditorWorkspaceGlobsLabel => 'Workspace globs (optional)';
+
+  @override
+  String get hooksEditorWorkspaceGlobsHint => 'e.g. **/polyglot*';
 
   @override
   String get hooksEditorSaveAction => 'Save hook';
