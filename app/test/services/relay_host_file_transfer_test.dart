@@ -7,13 +7,13 @@ import 'package:polyglot/agents/agent_registry.dart';
 import 'package:polyglot/infra/hub_protocol.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/log_buffer.dart';
-import 'package:polyglot/infra/polyglot_db.dart';
 import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/services/acpd_engine_bridge.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/relay/relay_host_handler.dart';
 import 'package:polyglot/services/workspace_service.dart';
 import 'package:polyglot/session/agent_state_event.dart';
+import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/session_controller.dart';
 
 final class _NoopProcessRunner implements ProcessRunner {

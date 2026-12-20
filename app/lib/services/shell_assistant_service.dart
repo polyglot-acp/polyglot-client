@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../infra/process_runner.dart';
+import '../session/session_ports.dart';
 
 /// A single styled UTF-16 range inside an inline `!` / `!!` shell command,
 /// produced directly by the user's real shell syntax-highlighting plugin
@@ -504,7 +505,7 @@ final class ShellCommandIndex {
 ///    aliases, functions, workspace/absolute/`~/` paths, `git` branches &
 ///    changed files, and `package.json` scripts.
 final class ShellAssistantService extends ChangeNotifier
-    implements ShellAssistantProvider {
+    implements ShellAssistantProvider, ShellAssistantPort {
   ShellAssistantService({
     ProcessRunner? processRunner,
     bool? enableZshBridge,
@@ -673,6 +674,7 @@ final class ShellAssistantService extends ChangeNotifier
   /// Returns `true` if [command] invokes any alias or function discovered from
   /// the user's `.zshrc`, or any non-path command word absent from `$PATH` and
   /// shell builtins (catching newly added or deferred `.zshrc` commands).
+  @override
   bool needsRcForCommand(String command) {
     if (_isWindows) return false;
     final words = extractCommandPositionWords(command);
@@ -695,6 +697,9 @@ final class ShellAssistantService extends ChangeNotifier
 
   /// Wraps [command] for `zsh -c` so `~/.zshrc` aliases and functions are
   /// expanded at parse time via `eval` (avoiding interactive TTY/prompt noise).
+  @override
+  String wrapZshRcCommand(String command) => buildZshRcCommand(command);
+
   static String buildZshRcCommand(String command) {
     final singleQuoted = "'${command.replaceAll("'", "'\\''")}'";
     return 'setopt aliases; [[ -f ~/.zshrc ]] && source ~/.zshrc >/dev/null 2>&1; eval -- $singleQuoted';

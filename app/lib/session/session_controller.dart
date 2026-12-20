@@ -17,19 +17,25 @@ import '../infra/log_buffer.dart';
 import '../infra/platform_browser.dart';
 import '../infra/polyglot_browser_mcp_server.dart';
 import '../infra/polyglot_cu_mcp_server.dart';
-import '../infra/polyglot_db.dart';
 import '../infra/polyglot_local_api_server.dart';
 import '../infra/polyglot_plan_mcp_server.dart';
 import '../infra/process_output_decoder.dart';
 import '../infra/process_runner.dart';
-import '../services/acpd_engine_bridge.dart';
-import '../services/shell_assistant_service.dart';
-import '../services/skills_registry.dart';
 import 'agent_state_event.dart';
 import 'hub_session_mapper.dart';
+import 'polyglot_db.dart';
+import 'session_ports.dart';
+import 'skill_models.dart';
 import 'slash_command_catalog.dart';
 import 'transcript_models.dart';
 import 'user_question.dart';
+
+export 'session_ports.dart'
+    show
+        PolyglotStorageStats,
+        TranscriptSearchHit,
+        kSearchHighlightEnd,
+        kSearchHighlightStart;
 
 /// Summary returned by [SessionController.resetMainline] describing the
 /// cascading tombstones applied and the newly advanced `mainlineEpoch`.
@@ -442,7 +448,7 @@ final class SessionController extends ChangeNotifier {
 
   AgentProfile _profile;
   final RemoteSessionDelegate? _remoteDelegate;
-  final AcpdEngineBridge? _acpdEngine;
+  final AcpdSessionBridgePort? _acpdEngine;
   bool _rustSessionRegistered = false;
   Future<void>? _rustSessionInitFuture;
   final SessionSyncTracker _rustSyncTracker = SessionSyncTracker();
@@ -468,8 +474,8 @@ final class SessionController extends ChangeNotifier {
   final AgentRegistry? agentRegistry;
   final String? Function(String agentId)? executableOverrideFor;
   final bool Function()? shouldPersistQueue;
-  final SkillsRegistry? defaultSkillsRegistry;
-  final ShellAssistantService? shellAssistant;
+  final SkillCatalogPort? defaultSkillsRegistry;
+  final ShellAssistantPort? shellAssistant;
   final AgentStateEventBus _eventBus;
   final ProcessRunner _processRunner;
   final DateTime Function() _clock;
@@ -1515,7 +1521,7 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     String text, {
     List<ComposerAttachment> attachments = const [],
     String? systemPrefix,
-    SkillsRegistry? skillsRegistry,
+    SkillCatalogPort? skillsRegistry,
     bool isSteered = false,
     String? sourceSessionId,
     String? sourceSessionTitle,
@@ -1591,7 +1597,7 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     String trimmed, {
     List<ComposerAttachment> attachments = const [],
     String? systemPrefix,
-    SkillsRegistry? skillsRegistry,
+    SkillCatalogPort? skillsRegistry,
     String dispatchMode = 'normal',
     String? workflowModeName,
     String? sourceSessionId,
@@ -1941,7 +1947,7 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
     String text, {
     List<ComposerAttachment> attachments = const [],
     String? workflowModeName,
-    SkillsRegistry? skillsRegistry,
+    SkillCatalogPort? skillsRegistry,
     String? sourceSessionId,
     String? sourceSessionTitle,
     List<String> delegationChain = const [],
@@ -2084,7 +2090,7 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
 
   /// Resumes a paused prompt queue inside Rust `AcpdEngine` (or on the owning
   /// remote Node for mirrored sessions).
-  Future<void> resumeQueue({SkillsRegistry? skillsRegistry}) =>
+  Future<void> resumeQueue({SkillCatalogPort? skillsRegistry}) =>
       _sendQueueControl(action: 'resume');
 
   /// Runs a local shell command directly from the composer (`!cmd` or `!!cmd`)
@@ -2171,7 +2177,7 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
         useRc = shellAssistant!.needsRcForCommand(command);
       }
       final effectiveCommand = useRc
-          ? ShellAssistantService.buildZshRcCommand(command)
+          ? shellAssistant!.wrapZshRcCommand(command)
           : command;
       args = <String>['-c', effectiveCommand];
     }
@@ -2360,7 +2366,7 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
   Future<void> instantSendPrompt(
     String text, {
     List<ComposerAttachment> attachments = const [],
-    SkillsRegistry? skillsRegistry,
+    SkillCatalogPort? skillsRegistry,
     Duration cancelSettleTimeout = const Duration(seconds: 4),
     String? senderDeviceName,
     bool forceInterrupt = false,
@@ -5161,9 +5167,9 @@ final class SessionManager extends ChangeNotifier {
   final bool Function()? shouldEnableAutonomousBranching;
   final String? Function(String agentId)? executableOverrideFor;
   final bool Function()? shouldPersistQueue;
-  final SkillsRegistry? defaultSkillsRegistry;
-  final ShellAssistantService? shellAssistant;
-  final AcpdEngineBridge? acpdEngineBridge;
+  final SkillCatalogPort? defaultSkillsRegistry;
+  final ShellAssistantPort? shellAssistant;
+  final AcpdSessionBridgePort? acpdEngineBridge;
 
   /// Background non-active sessions idle longer than this duration have their
   /// child ACP process disconnected (and Rust RAM evicted) to reclaim 150–400 MB

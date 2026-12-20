@@ -13,10 +13,10 @@
 ```mermaid
 flowchart BT
     ACPD["polyglot-acpd (Rust acpd-ffi)\nStateless-Disk ACP Compute Runtime"] --> BRIDGE["packages/acp (FFI Bridge + Shared DTOs)"]
-    INFRA["infra (polyglot_db · hub_protocol · hub_sync · MCP servers · process_runner)"] --> SESSION["session (Thin SessionController ViewModel + Models)"]
+    INFRA["infra (hub_protocol · hub_sync · acpd_ffi · MCP servers · process_runner)"] --> SESSION["session (Thin SessionController · PolyglotDatabase WAL SQLite · Models)"]
     BRIDGE --> SESSION
     AGENTS["agents (Provider UI hooks · Quota · Attachments · Custom API env)"] --> SESSION
-    SESSION --> SERVICES["services (AcpdFfiService · HubRelayService · Workspace · Browser · CU · Skills · Shell)"]
+    SESSION --> SERVICES["services (AcpdEngineBridge · HubRelayService · Workspace · Browser · CU · Skills · Shell)"]
     SERVICES --> UI["ui (Aerospace theme · Shell · Features)"]
 ```
 
@@ -24,13 +24,13 @@ flowchart BT
 | :--- | :--- | :--- | :--- |
 | Rust ACP Runtime | `polyglot-acpd` (`acpd-ffi`) | Subprocess supervision (Job Objects / pgid), raw ACP JSON-RPC 2.0, `providers/*.yaml`, deterministic `SessionReducer`, 16 ms `DeltaCoalescer`, in-memory `fromSeq`/`clientMessageId` sync, 3-tier cold resume (`session.hydrate`), FIFO prompt queue | Own disk SQLite or depend on Flutter / Desktop plugins |
 | FFI Bridge & DTOs | `packages/acp/` | `AcpdFfiBindings`, `AcpdFfiRuntime` (`NativeCallable.listener`), and minimal shared UI DTOs (`ConfigOption`, `ContentBlock`, `PermissionRequest`, `ElicitationRequest`, `PlanEntry`, `TokenUsage`, `GoalSnapshot`) | Import Flutter or duplicate ACP reduction |
-| Infra | `app/lib/infra/` | `PolyglotDatabase` WAL SQLite + FTS5 (`polyglot_db.dart`), `hub_protocol.dart`, `hub_sync.dart` (`SessionSyncTracker`, `PromptIdempotencyTracker`), `process_runner.dart` (for local shell/git/browser/CU), loopback MCP/Local API servers, `GitWorktreeInspector`, `FilePreviewLoader`, paths, JSON settings store, rolling logs | Know about UI |
-| Agents | `app/lib/agents/` | External provider customization layer: `AgentRegistry`, zero-token `AgentQuotaFetcher`, `ComposerAttachment` multimodal block encoding, Antigravity custom API env builder, auth wizard helpers | Duplicate raw ACP wire parsing |
-| Session | `app/lib/session/` | Thin unified `SessionController` ViewModel (local via `acpd-ffi` + remote via `HubRelayService`), immutable `SessionSnapshot` & `TranscriptEntry` models, `SessionManager`, `PendingQuestionPrompt`, `GoalPromptFormat`, `AgentStateEventBus` | Import widgets or speak raw ACP |
-| Services | `app/lib/services/` | `AcpdFfiService`, `HubRelayService` + `RelayMirrorStore` + `RelayHostHandler` (7 Desktop Host RPCs + direct envelope forwarding to `acpd-ffi`), `WorkspaceService`, `BuiltInBrowserService`, `ComputerUseService`, `ShellAssistantService`, `SkillsRegistry`, `PolyglotLocalApiService`, `CommandRegistry`, `SettingsService` | Import widgets |
+| Infra | `app/lib/infra/` | `AcpdFfiService` native FFI bootstrap, `storage_models.dart`, `hub_protocol.dart`, `hub_sync.dart` (`SessionSyncTracker`, `PromptIdempotencyTracker`), `process_runner.dart` (for local shell/git/browser/CU), loopback MCP/Local API servers, `GitWorktreeInspector`, `FilePreviewLoader`, paths, JSON settings store, rolling logs | Know about `session/`, `services/`, or UI |
+| Agents | `app/lib/agents/` | External provider customization layer: `AgentRegistry`, zero-token `AgentQuotaFetcher`, `ComposerAttachment` multimodal block encoding, `agent_ports.dart`, Antigravity custom API env builder, auth wizard helpers | Import `session/`, `services/`, or duplicate raw ACP wire parsing |
+| Session | `app/lib/session/` | Thin unified `SessionController` ViewModel (local via `acpd-ffi` + remote via `HubRelayService`), `PolyglotDatabase` WAL SQLite + FTS5 (`polyglot_db.dart`), `session_ports.dart`, `skill_models.dart`, immutable `SessionSnapshot` & `TranscriptEntry` models, `SessionManager`, `PendingQuestionPrompt`, `GoalPromptFormat`, `AgentStateEventBus` | Import `services/`, widgets, or speak raw ACP |
+| Services | `app/lib/services/` | `AcpdEngineBridge`, `HubRelayService` + `RelayMirrorStore` + `RelayHostHandler` (7 Desktop Host RPCs + direct envelope forwarding to `acpd-ffi`), `WorkspaceService`, `BuiltInBrowserService`, `ComputerUseService`, `ShellAssistantService`, `SkillsRegistry`, `PolyglotLocalApiService`, `CommandRegistry`, `SettingsService` | Import widgets |
 | UI | `app/lib/ui/` | `design/` → `shell/` → `features/` (transcript, markdown, composer, approvals, question card, review/preview, plan, changes, usage, settings, palette) | Speak ACP or SQLite directly |
 
-**Dependency rule:** a layer may only import layers below it.
+**Dependency rule:** a layer may only import layers below it. Enforced automatically by `app/test/architecture_boundary_test.dart` (see [ADR 0010](adr/0010-dart-client-governance-and-ui-decomposition.md) for UI feature-folder decomposition, BFF subdomain grouping, shrink-only monolith ceilings, and layer `README.md` boundaries).
 
 ## Key Runtime Flows
 

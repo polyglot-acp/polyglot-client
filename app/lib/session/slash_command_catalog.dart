@@ -2,8 +2,8 @@ import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
 
 import '../agents/agent_profile.dart';
-import '../services/skills_registry.dart';
 import 'goal_format.dart';
+import 'skill_models.dart';
 
 /// Visual sections in the grouped `/` slash command popover (Figma `05B`).
 enum SlashCommandSection {

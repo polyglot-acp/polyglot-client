@@ -1,7 +1,7 @@
 import 'dart:async';
 
+import '../infra/acpd_ffi_service.dart';
 import '../infra/process_runner.dart';
-import '../services/acpd_ffi_service.dart';
 import 'agent_profile.dart';
 
 /// Authentication readiness of a locally detected agent.

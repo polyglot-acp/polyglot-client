@@ -4,21 +4,26 @@ import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
 
 import '../agents/agent_adapter.dart';
+import '../agents/agent_ports.dart';
 import '../agents/agent_profile.dart';
 import '../agents/agent_registry.dart';
+import '../infra/acpd_ffi_service.dart';
 import '../infra/hub_protocol.dart';
 import '../infra/process_runner.dart';
 import '../session/hub_session_mapper.dart';
+import '../session/session_ports.dart';
 import '../session/transcript_models.dart';
-import 'acpd_ffi_service.dart';
 
 /// Typed Hub Protocol v1 client wrapping embedded Rust `acpd-ffi` Surface 2
 /// (`acpd_engine_*`), routing session snapshots, 16 ms coalesced deltas, and
 /// interactive approvals to local [SessionController]s and [RelayHostHandler].
-final class AcpdEngineBridge {
-  AcpdEngineBridge({required AcpdFfiService ffiService, this.agentRegistry})
-    : _isAvailableCheck = (() => ffiService.isAvailable),
-      _sendRawEnvelope = ffiService.sendEngineEnvelope {
+final class AcpdEngineBridge
+    implements AcpdProviderBridgePort, AcpdSessionBridgePort {
+  AcpdEngineBridge({
+    required AcpdFfiService ffiService,
+    this.agentRegistry,
+  }) : _isAvailableCheck = (() => ffiService.isAvailable),
+       _sendRawEnvelope = ffiService.sendEngineEnvelope {
     if (ffiService.isAvailable) {
       _eventSub = ffiService.engineEvents.listen(_handleEngineEvent);
       if (agentRegistry != null) {
@@ -64,6 +69,7 @@ final class AcpdEngineBridge {
   bool _disposed = false;
 
   /// Whether the embedded Rust `acpd_engine_*` runtime is live.
+  @override
   bool get isAvailable => !_disposed && _isAvailableCheck();
 
   /// Broadcast stream of all outbound Hub Protocol v1 envelopes emitted by Rust
@@ -72,14 +78,17 @@ final class AcpdEngineBridge {
 
   /// Latest observed `supportsNativeSteer` capability from Rust `node.inventory`
   /// for [agentId], or `null` if not yet observed.
+  @override
   bool? observedNativeSteerFor(String agentId) => _agentNativeSteer[agentId];
 
   /// Latest observed provider-native auto-compact env var advertised by Rust
   /// `acpd-core` `AgentDescriptor` (`ADR 0004`/`ADR 0009`).
+  @override
   String? observedNativeAutoCompactEnvVarFor(String agentId) =>
       _agentNativeAutoCompactEnvVar[agentId];
 
   /// Latest pending approval ID emitted by Rust for [sessionId], if any.
+  @override
   String? activeApprovalIdFor(String sessionId) =>
       _activeApprovalIdBySession[sessionId];
 
@@ -91,6 +100,7 @@ final class AcpdEngineBridge {
           .map((p) => Map<String, Object?>.of(p))
           .toList(growable: false);
 
+  @override
   void registerSessionListener(
     String sessionId,
     void Function(Map<String, Object?> envelope) listener,
@@ -98,6 +108,7 @@ final class AcpdEngineBridge {
     _sessionListeners[sessionId] = listener;
   }
 
+  @override
   void unregisterSessionListener(String sessionId) {
     _sessionListeners.remove(sessionId);
     final removedAid = _activeApprovalIdBySession.remove(sessionId);
@@ -142,6 +153,7 @@ final class AcpdEngineBridge {
 
   /// Registers or updates one [AgentProfile] inside Rust `AcpdEngine` and
   /// awaits confirmation.
+  @override
   Future<void> ensureProviderProfile(
     AgentProfile profile, {
     String? executableOverride,
@@ -265,6 +277,7 @@ final class AcpdEngineBridge {
   }
 
   /// Creates a new live session inside Rust `AcpdEngine`.
+  @override
   Future<Map<String, Object?>> createSession({
     required String sessionId,
     required String agentId,
@@ -299,6 +312,7 @@ final class AcpdEngineBridge {
 
   /// Hydrates a cold-restored SQLite [SessionSnapshot] into stateless Rust
   /// `AcpdEngine` with zero DB coupling inside Rust.
+  @override
   Future<Map<String, Object?>> hydrateSession(
     SessionSnapshot snapshot, {
     int initialSeq = 0,
@@ -423,6 +437,7 @@ final class AcpdEngineBridge {
 
   /// Sends a prompt (with optional multimodal [ContentBlock]s and per-turn
   /// standard ACP overrides) into Rust `AcpdEngine`.
+  @override
   Future<Map<String, Object?>> sendPrompt({
     required String sessionId,
     required String prompt,
@@ -473,12 +488,14 @@ final class AcpdEngineBridge {
     if (forceInterrupt) 'forceInterrupt': true,
   });
 
+  @override
   void cancelTurn(String sessionId) {
     sendFireAndForget('prompt.cancel', <String, Object?>{
       'sessionId': sessionId,
     });
   }
 
+  @override
   Future<Map<String, Object?>> controlQueue({
     required String sessionId,
     required String action,
@@ -498,6 +515,7 @@ final class AcpdEngineBridge {
     'pauseReason': ?pauseReason,
   });
 
+  @override
   Future<Map<String, Object?>> setConfigOption({
     required String sessionId,
     required String configId,
@@ -508,6 +526,7 @@ final class AcpdEngineBridge {
     'value': value,
   });
 
+  @override
   Future<Map<String, Object?>> controlGoal({
     required String sessionId,
     required String action,
@@ -520,6 +539,7 @@ final class AcpdEngineBridge {
     'tokenBudget': ?tokenBudget,
   });
 
+  @override
   Future<Map<String, Object?>> updateSession({
     required String sessionId,
     String? title,
@@ -543,6 +563,7 @@ final class AcpdEngineBridge {
   });
 
   /// Requests unified manual session compaction via `session.compact` (`ADR 0004`).
+  @override
   Future<Map<String, Object?>> compactSession({
     required String sessionId,
     String? instructions,
@@ -554,6 +575,7 @@ final class AcpdEngineBridge {
     'trigger': trigger,
   });
 
+  @override
   Future<Map<String, Object?>> switchProvider({
     required String sessionId,
     required String targetAgentId,
@@ -581,6 +603,7 @@ final class AcpdEngineBridge {
   /// entries and derived side branches while incrementing `mainlineEpoch`
   /// (ADR 0007). When [includeAnchor] is `true`, performs a closed-interval
   /// reset `[anchorEntryId, end]` (rejected by `acpd-core` on first turn `U_1`).
+  @override
   Future<Map<String, Object?>> resetMainline({
     required String sessionId,
     required String anchorEntryId,
@@ -595,14 +618,17 @@ final class AcpdEngineBridge {
 
   /// Reverts the most recent `session.mainline.reset` operation via
   /// `session.mainline.undo_reset` (ADR 0007).
-  Future<Map<String, Object?>> undoMainlineReset({required String sessionId}) =>
-      sendRpc('session.mainline.undo_reset', <String, Object?>{
-        'sessionId': sessionId,
-      });
+  @override
+  Future<Map<String, Object?>> undoMainlineReset({
+    required String sessionId,
+  }) => sendRpc('session.mainline.undo_reset', <String, Object?>{
+    'sessionId': sessionId,
+  });
 
   /// Invokes `session.branch.dispose` so `acpd-core` closes and (when
   /// advertised via `sessionCapabilities.delete`) deletes the upstream
   /// provider session for a terminal side branch (ADR 0007).
+  @override
   Future<Map<String, Object?>> disposeBranch({
     required String sessionId,
     required String branchId,
@@ -617,6 +643,7 @@ final class AcpdEngineBridge {
 
   /// Fans out a single prompt across one or more target models in parallel via
   /// `session.branch.broadcast` (ADR 0007 M2).
+  @override
   Future<Map<String, Object?>> broadcastBranches({
     required String sessionId,
     required String prompt,
@@ -651,6 +678,7 @@ final class AcpdEngineBridge {
   });
 
   /// Forks a side branch from [anchorEntryId] via `session.branch.fork` (ADR 0007 M2).
+  @override
   Future<Map<String, Object?>> forkBranch({
     required String sessionId,
     required String anchorEntryId,
@@ -685,6 +713,7 @@ final class AcpdEngineBridge {
   });
 
   /// Lands a side branch back onto canonical `main` via `session.branch.land` (ADR 0007 M2/M3).
+  @override
   Future<Map<String, Object?>> landBranch({
     required String sessionId,
     required String branchId,
@@ -712,6 +741,7 @@ final class AcpdEngineBridge {
 
   /// Atomically lands multiple side branches in caller order via
   /// `session.branch.land_batch` (ADR 0007).
+  @override
   Future<Map<String, Object?>> landBranchesBatch({
     required String sessionId,
     required List<String> branchIds,
@@ -737,6 +767,7 @@ final class AcpdEngineBridge {
   }, timeout: const Duration(seconds: 60));
 
   /// Cancels an in-flight turn on a single side branch via `session.branch.cancel`.
+  @override
   Future<Map<String, Object?>> cancelBranch({
     required String sessionId,
     required String branchId,
@@ -746,6 +777,7 @@ final class AcpdEngineBridge {
   });
 
   /// Soft-prunes a side branch and disposes its upstream handle via `session.branch.prune`.
+  @override
   Future<Map<String, Object?>> pruneBranch({
     required String sessionId,
     required String branchId,
@@ -758,6 +790,7 @@ final class AcpdEngineBridge {
 
   /// Pulls active mainline delta entries, sibling summary indices, and optional
   /// sibling peer entries on demand via `session.branch.peek` (ADR 0007 M2/M3).
+  @override
   Future<Map<String, Object?>> peekBranch({
     required String sessionId,
     String? branchId,
@@ -774,6 +807,7 @@ final class AcpdEngineBridge {
 
   /// Sends an interactive multi-turn follow-up prompt inside an existing side
   /// branch via `session.branch.send` (ADR 0007 M3).
+  @override
   Future<Map<String, Object?>> sendBranchPrompt({
     required String sessionId,
     required String branchId,
@@ -794,6 +828,7 @@ final class AcpdEngineBridge {
 
   /// Updates curated Turn Graph metadata (title, pinned, tags) on a side branch
   /// via `session.branch.update` (ADR 0007 M3).
+  @override
   Future<Map<String, Object?>> updateBranch({
     required String sessionId,
     required String branchId,
@@ -810,6 +845,7 @@ final class AcpdEngineBridge {
 
   /// Restores a previously pruned (`detached`) side branch via
   /// `session.branch.restore` (Undo prune, ADR 0007 M3).
+  @override
   Future<Map<String, Object?>> restoreBranch({
     required String sessionId,
     required String branchId,
@@ -818,6 +854,7 @@ final class AcpdEngineBridge {
     'branchId': branchId,
   });
 
+  @override
   Future<Map<String, Object?>> appendHostEntry({
     required String sessionId,
     required TranscriptEntry entry,
@@ -828,6 +865,7 @@ final class AcpdEngineBridge {
     'upsert': upsert,
   });
 
+  @override
   Future<Map<String, Object?>> decideApproval({
     required String approvalId,
     required String sessionId,
@@ -840,6 +878,7 @@ final class AcpdEngineBridge {
     'decidedByDeviceId': ?decidedByDeviceId,
   });
 
+  @override
   Future<Map<String, Object?>> subscribeSession(
     String sessionId, {
     int? fromSeq,
@@ -863,6 +902,7 @@ final class AcpdEngineBridge {
     'limit': ?limit,
   });
 
+  @override
   void disconnectSession(String sessionId, {bool evict = false}) {
     sendFireAndForget('session.disconnect', <String, Object?>{
       'sessionId': sessionId,
@@ -870,6 +910,7 @@ final class AcpdEngineBridge {
     });
   }
 
+  @override
   void deleteSession(String sessionId) {
     sendFireAndForget('session.delete', <String, Object?>{
       'sessionId': sessionId,
@@ -880,6 +921,7 @@ final class AcpdEngineBridge {
   /// returning `protocolVersion`, `agentInfo`, `agentCapabilities`,
   /// `authMethods`, and (when [includeSessionProbe] is `true`) `configOptions`,
   /// `tierName`, `commands`, and optional per-model `modelConfigOptions`.
+  @override
   Future<Map<String, Object?>> probeProvider({
     required String providerId,
     String? workingDirectory,
@@ -898,6 +940,7 @@ final class AcpdEngineBridge {
 
   /// Runs ACP `authenticate` on a registered provider inside Rust `acpd-core`
   /// (`provider.auth`), forwarding live stderr lines and URL/form elicitations.
+  @override
   Future<Map<String, Object?>> authenticateProvider({
     required String providerId,
     required String methodId,
@@ -975,6 +1018,7 @@ final class AcpdEngineBridge {
   }
 
   /// Aborts an in-flight `provider.auth` flow for [providerId].
+  @override
   void cancelProviderAuth(String providerId) {
     sendFireAndForget('provider.auth.cancel', <String, Object?>{
       'providerId': providerId,
@@ -983,6 +1027,7 @@ final class AcpdEngineBridge {
 
   /// Runs ACP `logout` on a registered provider inside Rust `acpd-core`
   /// (`provider.logout`).
+  @override
   Future<Map<String, Object?>> logoutProvider({
     required String providerId,
     String? workingDirectory,
@@ -995,6 +1040,7 @@ final class AcpdEngineBridge {
 
   /// Runs a short-lived ACP provider query (`provider.query`) such as Grok
   /// billing extension RPCs or Codex one-shot `/status` prompt inspection.
+  @override
   Future<Map<String, Object?>> queryProvider({
     required String providerId,
     String? workingDirectory,

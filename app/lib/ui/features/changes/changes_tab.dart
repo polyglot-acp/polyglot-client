@@ -307,7 +307,9 @@ final class _FileChangeRowState extends State<_FileChangeRow> {
                             onPressed: () => DesktopWindow.openInExternalEditor(
                               change.path,
                               workspacePath: widget.workspacePath,
-                              settings: widget.settings,
+                              editorCommandTemplate: widget
+                                  .settings
+                                  ?.effectiveExternalEditorCommand,
                             ),
                           ),
                         ],

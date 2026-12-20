@@ -3,7 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:polyglot/agents/agent_adapter.dart';
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/agents/composer_attachment.dart';
-import 'package:polyglot/infra/polyglot_db.dart';
+import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/transcript_models.dart';
 
 void main() {

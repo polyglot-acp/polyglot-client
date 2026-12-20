@@ -1,0 +1,21 @@
+# `app/lib/infra` — Host Infrastructure & System Adapters
+
+Lowest layer inside `app/lib/` owning local persistence, transport codecs, loopback control/MCP servers, and OS/desktop system integrations (see [ADR 0003](../../../docs/adr/0003-layering-and-state.md) and [ADR 0010](../../../docs/adr/0010-dart-client-governance-and-ui-decomposition.md)).
+
+## Domain Scope
+- Local infrastructure utilities (`storage_models.dart`, JSON store, app paths, rolling logs, diagnostics bundles) and `acpd-ffi` native runtime bootstrap (`acpd_ffi_service.dart`).
+- Wire protocol and sync primitives (`hub_protocol.dart`, `hub_sync.dart`).
+- Loopback MCP and local HTTP control servers (`127.0.0.1:0`).
+- Desktop system adapters (process execution, Git worktree inspection, file preview loaders, CEF/CDP browser engines, Computer Use engines, Quick Prompt IPC, window/clipboard/notification bridges).
+
+## Target Subdomains (Incremental Move-on-Touch)
+`storage/` · `browser/` · `computer_use/` · `mcp/` · `hub/` · `quick_prompt/` · `desktop/`
+
+## Exclusion Boundaries (Must NOT Enter)
+- **No upward imports:** Must not import `session/`, `services/`, or `ui/` (enforced at 0 violations by `app/test/architecture_boundary_test.dart`).
+- **No Flutter UI widgets:** Never import `package:flutter/widgets.dart`, `material.dart`, `cupertino.dart`, `package:material_ui/*`, or `package:cupertino_ui/*` (legacy exception `cef_browser_engine.dart` is locked shrink-only in `app/test/architecture_boundary_test.dart`).
+- **No ungrounded magic constants:** Timeouts, buffer bounds, retry budgets, and chunk sizes must be named constants with documented rationale.
+
+## Upstream / Downstream Map
+- **Upstream callers:** `app/lib/agents/`, `app/lib/session/`, `app/lib/services/`, `app/lib/ui/` (window/preview/protocol helpers), and composition root `app/lib/app.dart`.
+- **Downstream callees:** `packages/acp`, peer `app/lib/agents/` metadata (`diagnostics_bundle.dart`), Dart/OS APIs, local HTTP/IPC sockets, and native plugins.

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import 'package:polyglot/agents/agent_profile.dart';
+import 'package:polyglot/infra/acpd_ffi_service.dart';
 import 'package:polyglot/infra/app_paths.dart';
 import 'package:polyglot/infra/computer_use_engine.dart';
 import 'package:polyglot/infra/computer_use_safety.dart';
@@ -15,7 +16,6 @@ import 'package:polyglot/infra/polyglot_cu_mcp_server.dart';
 import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/infra/quick_prompt_hotkey.dart';
 import 'package:polyglot/services/acpd_engine_bridge.dart';
-import 'package:polyglot/services/acpd_ffi_service.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/computer_use_service.dart';
 import 'package:polyglot/session/agent_state_event.dart';

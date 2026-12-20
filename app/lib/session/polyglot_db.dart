@@ -6,45 +6,14 @@ import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 
 import '../agents/agent_adapter.dart';
+import '../agents/agent_ports.dart';
 import '../agents/agent_profile.dart';
 import '../agents/agent_quota.dart';
-import '../session/agent_state_event.dart';
-import '../session/transcript_models.dart';
+import '../infra/storage_models.dart';
+import 'agent_state_event.dart';
+import 'transcript_models.dart';
 
-/// Highlight delimiters used in [TranscriptSearchHit.snippet] returned by FTS5.
-const String kSearchHighlightStart = '\uE000';
-const String kSearchHighlightEnd = '\uE001';
-
-/// Single cross-session full-text search hit returned by [PolyglotDatabase.searchTranscripts].
-final class TranscriptSearchHit {
-  const TranscriptSearchHit({
-    required this.sessionId,
-    required this.sessionTitle,
-    required this.workspacePath,
-    required this.activeAgentId,
-    required this.entryKind,
-    required this.snippet,
-    required this.updatedAtMs,
-    this.entryId,
-    this.matchCount = 1,
-  });
-
-  final String sessionId;
-  final String sessionTitle;
-  final String workspacePath;
-  final String activeAgentId;
-
-  /// Matching entry ID, or `null` when the hit matched the session title.
-  final String? entryId;
-
-  /// `'title'`, `'user'`, or `'assistant'`.
-  final String entryKind;
-
-  /// Excerpt with matched tokens wrapped in [kSearchHighlightStart]..[kSearchHighlightEnd].
-  final String snippet;
-  final int updatedAtMs;
-  final int matchCount;
-}
+export '../infra/storage_models.dart';
 
 /// Indexed reverse-chronological page of persisted transcript entries returned
 /// by [PolyglotDatabase.loadSessionEntriesPage].
@@ -64,30 +33,13 @@ final class TranscriptEntryPage {
   final int? oldestSeq;
 }
 
-/// Developer-only storage telemetry surfaced strictly when `Developer diagnostics` is ON.
-final class PolyglotStorageStats {
-  const PolyglotStorageStats({
-    required this.agentCount,
-    required this.cachedModelCount,
-    required this.sessionCount,
-    required this.databasePath,
-    this.fileSizeBytes = 0,
-  });
-
-  final int agentCount;
-  final int cachedModelCount;
-  final int sessionCount;
-  final String databasePath;
-  final int fileSizeBytes;
-}
-
 /// WAL-mode SQLite persistence layer for Polyglot (`polyglot.db`).
 ///
 /// Stores sessions, cross-provider transcript turns, diffs, plans, custom ACP
 /// agent profiles, and per-agent cached capability schemas (`configOptions`,
 /// tier labels, slash commands) while keeping `settings.json` small and
 /// human-editable for UI preferences.
-final class PolyglotDatabase {
+final class PolyglotDatabase implements AgentCatalogStore {
   PolyglotDatabase._(this._db, this.path) {
     _configureAndMigrate();
   }
@@ -1612,6 +1564,7 @@ LIMIT ?;
   }
 
   /// Saves or updates a user-added custom ACP [AgentProfile].
+  @override
   void saveCustomAgentProfile(AgentProfile profile) {
     if (_closed) return;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
@@ -1642,6 +1595,7 @@ ON CONFLICT(id) DO UPDATE SET
   }
 
   /// Removes a custom ACP agent profile and its capability cache entry.
+  @override
   void deleteCustomAgentProfile(String id) {
     if (_closed) return;
     _db.execute('DELETE FROM agent_profiles WHERE id = ?;', [id]);
@@ -1652,6 +1606,7 @@ ON CONFLICT(id) DO UPDATE SET
   }
 
   /// Loads all custom ACP profiles stored in SQLite.
+  @override
   List<AgentProfile> loadCustomAgentProfiles() {
     if (_closed) return const [];
     final rows = _db.select(
@@ -1680,6 +1635,7 @@ ON CONFLICT(id) DO UPDATE SET
   }
 
   /// Saves a per-agent cached capability schema for instant startup pickers.
+  @override
   void saveCapabilityProfile(AgentCapabilityProfile profile) {
     if (_closed) return;
     final nowMs =
@@ -1698,6 +1654,7 @@ ON CONFLICT(agent_id) DO UPDATE SET
   }
 
   /// Loads all cached capability schemas keyed by agent ID.
+  @override
   Map<String, AgentCapabilityProfile> loadAllCapabilityProfiles() {
     if (_closed) return const {};
     final rows = _db.select('SELECT * FROM agent_capabilities_cache;');
@@ -1721,6 +1678,7 @@ ON CONFLICT(agent_id) DO UPDATE SET
   }
 
   /// Persists the latest subscription quota snapshot for one provider.
+  @override
   void saveQuotaSnapshot(AgentQuotaSnapshot snapshot) {
     if (_closed) return;
     _db.execute(
@@ -1740,6 +1698,7 @@ ON CONFLICT(agent_id) DO UPDATE SET
   }
 
   /// Loads all cached subscription quota snapshots keyed by agent ID.
+  @override
   Map<String, AgentQuotaSnapshot> loadAllQuotaSnapshots() {
     if (_closed) return const {};
     final rows = _db.select('SELECT * FROM agent_quota_cache;');
@@ -1763,6 +1722,7 @@ ON CONFLICT(agent_id) DO UPDATE SET
   }
 
   /// Reads storage statistics (surfaced strictly when Developer diagnostics is ON).
+  @override
   PolyglotStorageStats readStorageStats({required int totalAgentCount}) {
     if (_closed) {
       return PolyglotStorageStats(

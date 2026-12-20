@@ -9,11 +9,11 @@ import 'package:polyglot/agents/agent_registry.dart';
 import 'package:polyglot/infra/diagnostics_bundle.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/log_buffer.dart';
-import 'package:polyglot/infra/polyglot_db.dart';
 import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/infra/rolling_log_sink.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/session/agent_state_event.dart';
+import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_exporter.dart';
 import 'package:polyglot/session/transcript_models.dart';
@@ -187,7 +187,19 @@ LinuxPath: /home/bob/work
       final bundle = DiagnosticsBundleBuilder.build(
         logBuffer: logBuffer,
         agentRegistry: registry,
-        activeSession: snapshot,
+        activeSession: DiagnosticsSessionSummary(
+          id: snapshot.id,
+          agentProfileId: snapshot.agentProfileId,
+          modelLabel: snapshot.currentModelLabel ?? snapshot.currentModelId,
+          statusName: snapshot.status.name,
+          hasWorkspace: snapshot.hasWorkspace,
+          workspacePath: snapshot.workspacePath,
+          entryCount: snapshot.entries.length,
+          diffCount: snapshot.consolidatedDiffs.length,
+          planStepCount: snapshot.plan.length,
+          activeGoal: snapshot.activeGoal,
+          lastErrorMessage: snapshot.error?.message,
+        ),
         homeDirectory: r'C:\Users\alice',
       );
 

@@ -871,7 +871,7 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
                                 req.path,
                                 workspacePath: req.workspacePath,
                                 line: req.startLine,
-                                settings: widget.settings,
+                                editorCommandTemplate: widget.settings?.effectiveExternalEditorCommand,
                               ),
                             ),
                           )
@@ -884,7 +884,7 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
                                   req.path,
                                   workspacePath: req.workspacePath,
                                   line: req.startLine,
-                                  settings: widget.settings,
+                                  editorCommandTemplate: widget.settings?.effectiveExternalEditorCommand,
                                 ),
                               ),
                               padding: const EdgeInsets.symmetric(
@@ -1301,7 +1301,7 @@ final class _FilePreviewPaneState extends State<FilePreviewPane> {
                 req.path,
                 workspacePath: req.workspacePath,
                 line: req.startLine,
-                settings: widget.settings,
+                editorCommandTemplate: widget.settings?.effectiveExternalEditorCommand,
               ),
             ),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
