@@ -62,7 +62,6 @@ const Map<String, int> _legacyMonolithLineCeilings = <String, int>{
   'services/web_chip_yaml_plugin.dart': 3500,
   'session/hub_session_mapper.dart': 2100,
   'session/polyglot_db.dart': 2400,
-  'session/session_controller.dart': 5800,
   'session/transcript_models.dart': 3200,
   'ui/design/astrodynamics_plate.dart': 1800,
   'ui/design/atmosphere_backdrop.dart': 3400,
