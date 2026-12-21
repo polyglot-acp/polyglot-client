@@ -96,6 +96,7 @@ extension HubClientTransportRpc on HubClientTransport {
     String dispatchMode = 'normal',
     List<Map<String, Object?>> attachments = const <Map<String, Object?>>[],
     String? senderDeviceName,
+    String? workflowModeName,
     Map<String, String>? configOverrides,
     Map<String, String>? restoreConfigAfterTurn,
     bool forceInterrupt = false,
@@ -103,38 +104,32 @@ extension HubClientTransportRpc on HubClientTransport {
   }) {
     final conn = requireConnection();
     final trimmed = prompt.trim();
-    if (trimmed.isEmpty && attachments.isEmpty && !forceInterrupt) return;
+    final trimmedWorkflow = workflowModeName?.trim();
+    if (trimmed.isEmpty &&
+        attachments.isEmpty &&
+        (trimmedWorkflow == null || trimmedWorkflow.isEmpty) &&
+        !forceInterrupt) {
+      return;
+    }
+    final deviceName = (senderDeviceName != null && senderDeviceName.isNotEmpty)
+        ? senderDeviceName
+        : (_resolveConfig()?.localDeviceName ?? '');
     final pending = _promptIdempotency.register(
       nodeId: nodeId,
       sessionId: sessionId,
       prompt: trimmed,
       dispatchMode: dispatchMode,
+      attachments: attachments,
+      senderDeviceName: deviceName.isNotEmpty ? deviceName : null,
+      workflowModeName: trimmedWorkflow,
+      configOverrides: configOverrides,
+      restoreConfigAfterTurn: restoreConfigAfterTurn,
+      forceInterrupt: forceInterrupt,
       explicitClientMessageId: clientMessageId,
     );
-    final deviceName = (senderDeviceName != null && senderDeviceName.isNotEmpty)
-        ? senderDeviceName
-        : (_resolveConfig()?.localDeviceName ?? '');
-    conn.send(
-      HubEnvelope(
-        type: HubMessageType.promptSend,
-        nodeId: nodeId,
-        payload: <String, Object?>{
-          'nodeId': nodeId,
-          'sessionId': sessionId,
-          'prompt': trimmed,
-          if (attachments.isNotEmpty) 'attachments': attachments,
-          'dispatchMode': dispatchMode,
-          'clientMessageId': pending.clientMessageId,
-          if (deviceName.isNotEmpty) 'senderDeviceName': deviceName,
-          if (configOverrides != null && configOverrides.isNotEmpty)
-            'configOverrides': configOverrides,
-          if (restoreConfigAfterTurn != null &&
-              restoreConfigAfterTurn.isNotEmpty)
-            'restoreConfigAfterTurn': restoreConfigAfterTurn,
-          if (forceInterrupt) 'forceInterrupt': true,
-        },
-      ),
-    );
+    final env = _buildPromptSendEnvelope(pending);
+    _promptEnvelopeToCmid[env.id] = pending.clientMessageId;
+    conn.send(env);
   }
 
   /// Cancels the active turn on a remote session.

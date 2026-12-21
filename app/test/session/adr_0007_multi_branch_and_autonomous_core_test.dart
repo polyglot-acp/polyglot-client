@@ -944,6 +944,7 @@ void main() {
             required prompt,
             dispatchMode = 'normal',
             attachments = const <ComposerAttachment>[],
+            workflowModeName,
             configOverrides,
             restoreConfigAfterTurn,
             forceInterrupt = false,
@@ -1059,6 +1060,7 @@ void main() {
               _, {
               dispatchMode = 'normal',
               attachments = const <ComposerAttachment>[],
+              workflowModeName,
               configOverrides,
               restoreConfigAfterTurn,
               forceInterrupt = false,

@@ -67,6 +67,7 @@ final class RelayMirrorStore {
     required String prompt,
     String dispatchMode,
     List<ComposerAttachment> attachments,
+    String? workflowModeName,
     Map<String, String>? configOverrides,
     Map<String, String>? restoreConfigAfterTurn,
     bool forceInterrupt,
@@ -313,6 +314,7 @@ final class RelayMirrorStore {
           text, {
           String dispatchMode = 'normal',
           List<ComposerAttachment> attachments = const <ComposerAttachment>[],
+          String? workflowModeName,
           Map<String, String>? configOverrides,
           Map<String, String>? restoreConfigAfterTurn,
           bool forceInterrupt = false,
@@ -323,6 +325,7 @@ final class RelayMirrorStore {
             prompt: text,
             dispatchMode: dispatchMode,
             attachments: attachments,
+            workflowModeName: workflowModeName,
             configOverrides: configOverrides,
             restoreConfigAfterTurn: restoreConfigAfterTurn,
             forceInterrupt: forceInterrupt,

@@ -230,6 +230,7 @@ void main() {
             required prompt,
             dispatchMode = 'normal',
             attachments = const [],
+            workflowModeName,
             configOverrides,
             restoreConfigAfterTurn,
             forceInterrupt = false,

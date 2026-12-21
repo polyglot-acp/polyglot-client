@@ -3384,7 +3384,7 @@ void main() {
   test(
     'remote mirror controller sends quote attachments once without pre-serializing XML into prompt',
         () async {
-          final sent = <({String prompt, String dispatchMode, List<ComposerAttachment> attachments})>[];
+          final sent = <({String prompt, String dispatchMode, String? workflowModeName, List<ComposerAttachment> attachments})>[];
           final eventBus = AgentStateEventBus();
           addTearDown(() => unawaited(eventBus.dispose()));
 
@@ -3404,6 +3404,7 @@ void main() {
                 text, {
                 String dispatchMode = 'normal',
                 List<ComposerAttachment> attachments = const [],
+                String? workflowModeName,
                 Map<String, String>? configOverrides,
                 Map<String, String>? restoreConfigAfterTurn,
                 bool forceInterrupt = false,
@@ -3411,6 +3412,7 @@ void main() {
                 sent.add((
                   prompt: text,
                   dispatchMode: dispatchMode,
+                  workflowModeName: workflowModeName,
                   attachments: attachments,
                 ));
               },
@@ -3459,6 +3461,15 @@ void main() {
           expect(sent.last.prompt, isNot(contains('<polyglot_quote')));
           expect(sent.last.attachments, hasLength(1));
           expect(sent.last.attachments.single.kind, ComposerAttachmentKind.quote);
+
+          controller.enqueuePrompt(
+            'Run queued boost task',
+            workflowModeName: 'boost',
+          );
+          expect(sent, hasLength(3));
+          expect(sent.last.prompt, 'Run queued boost task');
+          expect(sent.last.dispatchMode, 'enqueue');
+          expect(sent.last.workflowModeName, 'boost');
         },
       );
 
@@ -3505,6 +3516,7 @@ void main() {
               required prompt,
               dispatchMode = 'normal',
               attachments = const [],
+              workflowModeName,
               configOverrides,
               restoreConfigAfterTurn,
               forceInterrupt = false,

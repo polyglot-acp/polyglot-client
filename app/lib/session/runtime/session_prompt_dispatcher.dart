@@ -558,13 +558,20 @@ final class SessionPromptDispatcher {
         attachments,
         remote,
       );
+      final effectiveWorkflowMode = workflowModeName?.trim();
       if (prepared.prompt.trim().isNotEmpty ||
-          prepared.attachments.isNotEmpty) {
+          prepared.attachments.isNotEmpty ||
+          (effectiveWorkflowMode != null && effectiveWorkflowMode.isNotEmpty)) {
         unawaited(
           remote.onSendPrompt(
             prepared.prompt,
             dispatchMode: 'enqueue',
             attachments: prepared.attachments,
+            workflowModeName:
+                (effectiveWorkflowMode != null &&
+                    effectiveWorkflowMode.isNotEmpty)
+                ? effectiveWorkflowMode
+                : null,
           ),
         );
       }

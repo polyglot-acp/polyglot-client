@@ -60,9 +60,11 @@ final class HubClientTransport {
     this.heartbeatTimeout = const Duration(seconds: 12),
     this.initialReconnectDelay = const Duration(seconds: 2),
     this.maxReconnectDelay = const Duration(seconds: 30),
+    this.promptRetryMaxAge = defaultPromptRetryMaxAge,
     this.autoReconnect = true,
     this.maxRemoteFileCacheEntries = 24,
     this.hardMaxRemoteFileReadBytes = 12 * 1024 * 1024,
+    DateTime Function()? clock,
     this.onStateChanged,
     this.onBeforeConnect,
     this.onConnected,
@@ -75,8 +77,12 @@ final class HubClientTransport {
     this.onUnhandledEnvelope,
     this.buildHeartbeatPayload,
     this.onLog,
-  }) : _client = client ?? const HubRelayClient();
+  }) : _client = client ?? const HubRelayClient(),
+       _promptIdempotency = PromptIdempotencyTracker(clock: clock);
 
+  /// Maximum age of an unacknowledged `prompt.send` still eligible for
+  /// automatic idempotent replay after an unexpected WebSocket reconnect.
+  static const Duration defaultPromptRetryMaxAge = Duration(minutes: 2);
   static const int maxUploadFileBytes = 50 * 1024 * 1024;
   static const int defaultUploadChunkBytes = 512 * 1024;
   static const int maxUploadChunkBytes = 2 * 1024 * 1024;
@@ -89,6 +95,7 @@ final class HubClientTransport {
   final Duration heartbeatTimeout;
   final Duration initialReconnectDelay;
   final Duration maxReconnectDelay;
+  final Duration promptRetryMaxAge;
   final bool autoReconnect;
   final int maxRemoteFileCacheEntries;
   final int hardMaxRemoteFileReadBytes;
@@ -116,8 +123,8 @@ final class HubClientTransport {
   final Map<String, Object?> Function(String nodeId)? buildHeartbeatPayload;
   final void Function(String message)? onLog;
 
-  final PromptIdempotencyTracker _promptIdempotency =
-      PromptIdempotencyTracker();
+  final PromptIdempotencyTracker _promptIdempotency;
+  final Map<String, String> _promptEnvelopeToCmid = <String, String>{};
   final LinkedHashMap<String, HubRemoteFileReadResult> _remoteFileCache =
       LinkedHashMap<String, HubRemoteFileReadResult>();
   final Map<String, Completer<Map<String, Object?>>> _dispatchWaiters =
@@ -156,6 +163,11 @@ final class HubClientTransport {
   String? get lastError => _lastError;
   HubHealthInfo? get lastHealth => _lastHealth;
   DateTime? get lastHeartbeatAckAt => _lastHeartbeatAckAt;
+
+  /// Unacknowledged remote prompts currently tracked for idempotent reconnect replay.
+  @visibleForTesting
+  List<PendingIdempotentPrompt> get pendingPromptRetries =>
+      _promptIdempotency.pendingRetries;
 
   /// All online Nodes reported by the Hub (including self when registered).
   List<HubNodeInfo> get allNodes => _nodes;
@@ -363,6 +375,9 @@ final class HubClientTransport {
             isAutoReconnect: isAutoReconnect,
             preserveMirrors: preserveMirrors,
           );
+          if (preserveMirrors && isConnected && attemptSeq == _connectAttemptSeq) {
+            _replayPendingIdempotentPrompts();
+          }
         }
       } on HubRelayException catch (err) {
         if (attemptSeq != _connectAttemptSeq || _disposed) return;
@@ -422,6 +437,7 @@ final class HubClientTransport {
     _connection = null;
     await conn?.close();
 
+    _promptEnvelopeToCmid.clear();
     if (!preserveMirrors) {
       _nodes = const <HubNodeInfo>[];
       _promptIdempotency.clear();
@@ -558,6 +574,10 @@ final class HubClientTransport {
           _promptIdempotency.acknowledge(ackCmid);
         }
         if (env.correlationId != null) {
+          final trackedCmid = _promptEnvelopeToCmid.remove(env.correlationId);
+          if (trackedCmid != null && trackedCmid.isNotEmpty) {
+            _promptIdempotency.acknowledge(trackedCmid);
+          }
           final waiter = _ackWaiters.remove(env.correlationId);
           if (waiter != null && !waiter.isCompleted) {
             waiter.complete(env.payload);
@@ -568,6 +588,10 @@ final class HubClientTransport {
         final code = env.payload['code'] as String?;
         _log('Hub error${code != null ? ' [$code]' : ''}: $msg');
         if (env.correlationId != null) {
+          final trackedCmid = _promptEnvelopeToCmid.remove(env.correlationId);
+          if (trackedCmid != null && trackedCmid.isNotEmpty) {
+            _promptIdempotency.acknowledge(trackedCmid);
+          }
           final dispatchWaiter = _dispatchWaiters.remove(env.correlationId);
           if (dispatchWaiter != null && !dispatchWaiter.isCompleted) {
             dispatchWaiter.completeError(HubRelayException(msg, code: code));
@@ -879,6 +903,7 @@ final class HubClientTransport {
     _stopHeartbeatTimers();
     _isRegisteredAsNode = false;
     _connection = null;
+    _promptEnvelopeToCmid.clear();
     final sub = _incomingSub;
     _incomingSub = null;
     if (sub != null) {
@@ -941,11 +966,58 @@ final class HubClientTransport {
     onLog?.call(message);
   }
 
+  HubEnvelope _buildPromptSendEnvelope(PendingIdempotentPrompt pending) =>
+      HubEnvelope(
+        type: HubMessageType.promptSend,
+        nodeId: pending.nodeId,
+        payload: <String, Object?>{
+          'nodeId': pending.nodeId,
+          'sessionId': pending.sessionId,
+          'prompt': pending.prompt,
+          if (pending.attachments.isNotEmpty)
+            'attachments': pending.attachments,
+          'dispatchMode': pending.dispatchMode,
+          'clientMessageId': pending.clientMessageId,
+          if (pending.senderDeviceName != null &&
+              pending.senderDeviceName!.isNotEmpty)
+            'senderDeviceName': pending.senderDeviceName,
+          if (pending.workflowModeName != null &&
+              pending.workflowModeName!.isNotEmpty)
+            'workflowModeName': pending.workflowModeName,
+          if (pending.configOverrides != null &&
+              pending.configOverrides!.isNotEmpty)
+            'configOverrides': pending.configOverrides,
+          if (pending.restoreConfigAfterTurn != null &&
+              pending.restoreConfigAfterTurn!.isNotEmpty)
+            'restoreConfigAfterTurn': pending.restoreConfigAfterTurn,
+          if (pending.forceInterrupt) 'forceInterrupt': true,
+        },
+      );
+
+  void _replayPendingIdempotentPrompts() {
+    final conn = _connection;
+    if (conn == null || conn.isClosed) return;
+    final pruned = _promptIdempotency.pruneExpired(promptRetryMaxAge);
+    if (pruned > 0) {
+      _log('Pruned $pruned expired unacknowledged remote prompt(s) on reconnect.');
+    }
+    final retries = _promptIdempotency.pendingRetries;
+    if (retries.isEmpty) return;
+    _log('Replaying ${retries.length} unacknowledged remote prompt(s) after reconnect.');
+    for (final pending in retries) {
+      if (_disposed || conn.isClosed) break;
+      final env = _buildPromptSendEnvelope(pending);
+      _promptEnvelopeToCmid[env.id] = pending.clientMessageId;
+      conn.send(env);
+    }
+  }
+
   /// Releases timers, caches, in-flight waiters, and underlying WebSocket.
   void dispose() {
     _disposed = true;
     _cancelReconnectTimer();
     _stopHeartbeatTimers();
+    _promptEnvelopeToCmid.clear();
     _promptIdempotency.clear();
     _remoteFileCache.clear();
     unawaited(_incomingSub?.cancel());

@@ -732,5 +732,168 @@ void main() {
         throwsA(isA<HubRelayCancelledException>()),
       );
     });
+
+    test('replays unacknowledged prompts with stable clientMessageId on auto-reconnect and retires on ack/error', () async {
+      final config = HubClientConnectionConfig(
+        serverUrl: hub.baseUri.toString(),
+        token: 'tok-prompt-retry',
+        localDeviceName: 'Phone Client',
+      );
+      var now = DateTime.utc(2026, 12, 21, 12, 0, 0);
+      final firstPromptReceived = Completer<HubEnvelope>();
+      final replayedPromptReceived = Completer<HubEnvelope>();
+      final errPromptReceived = Completer<HubEnvelope>();
+      final stalePromptReceived = Completer<HubEnvelope>();
+      final firstReconnectDone = Completer<void>();
+      final secondReconnectDone = Completer<void>();
+
+      var promptFramesSeen = 0;
+      hub.onEnvelope = (socket, env) {
+        if (env.type != HubMessageType.promptSend) return;
+        promptFramesSeen++;
+        if (env.payload['prompt'] == 'fail me') {
+          if (!errPromptReceived.isCompleted) errPromptReceived.complete(env);
+          hub.sendTo(
+            socket,
+            HubEnvelope(
+              type: HubMessageType.error,
+              correlationId: env.id,
+              payload: const <String, Object?>{
+                'code': 'session_not_found',
+                'message': 'missing session',
+              },
+            ),
+          );
+          return;
+        }
+        if (env.payload['prompt'] == 'stale prompt') {
+          if (!stalePromptReceived.isCompleted) {
+            stalePromptReceived.complete(env);
+          }
+          // Hold ack so the prompt remains pending until it expires before reconnect.
+          return;
+        }
+        if (promptFramesSeen == 1) {
+          // Simulate drop before ack returns for the first attempt.
+          if (!firstPromptReceived.isCompleted) {
+            firstPromptReceived.complete(env);
+          }
+          return;
+        }
+        // Second attempt (replayed after reconnect): Hub replies with
+        // correlation-only ack(duplicate_ignored) without clientMessageId.
+        if (!replayedPromptReceived.isCompleted) {
+          replayedPromptReceived.complete(env);
+        }
+        hub.sendTo(
+          socket,
+          HubEnvelope(
+            type: HubMessageType.ack,
+            nodeId: 'node-desktop-1',
+            correlationId: env.id,
+            payload: const <String, Object?>{
+              'ok': true,
+              'detail': 'duplicate_ignored',
+            },
+          ),
+        );
+      };
+
+      final errProcessed = Completer<void>();
+      var reconnectCount = 0;
+      final transport = HubClientTransport(
+        configProvider: () => config,
+        initialReconnectDelay: const Duration(milliseconds: 20),
+        maxReconnectDelay: const Duration(milliseconds: 40),
+        promptRetryMaxAge: const Duration(minutes: 2),
+        clock: () => now,
+        onLog: (msg) {
+          if (msg.contains('session_not_found') && !errProcessed.isCompleted) {
+            errProcessed.complete();
+          }
+        },
+        onAfterConnectedRefresh: ({required isAutoReconnect, required preserveMirrors}) {
+          if (!isAutoReconnect) return;
+          reconnectCount++;
+          if (reconnectCount == 1 && !firstReconnectDone.isCompleted) {
+            firstReconnectDone.complete();
+          } else if (reconnectCount == 2 && !secondReconnectDone.isCompleted) {
+            secondReconnectDone.complete();
+          }
+        },
+      );
+      addTearDown(transport.dispose);
+
+      await transport.connect();
+
+      // Send a prompt with workflowModeName & enqueue mode; no ack arrives before drop.
+      transport.sendRemotePrompt(
+        nodeId: 'node-desktop-1',
+        sessionId: 'sess-1',
+        prompt: 'queue this task',
+        dispatchMode: 'enqueue',
+        workflowModeName: 'boost',
+        configOverrides: const <String, String>{'mode': 'plan'},
+      );
+      final initialEnv = await firstPromptReceived.future.timeout(
+        const Duration(seconds: 3),
+      );
+      final cmid = initialEnv.payload['clientMessageId'] as String?;
+      expect(cmid, isNotNull);
+      expect(cmid, isNotEmpty);
+      expect(initialEnv.payload['workflowModeName'], 'boost');
+      expect(initialEnv.payload['dispatchMode'], 'enqueue');
+      expect(transport.pendingPromptRetries, hasLength(1));
+
+      // Also send a prompt that explicitly errors -> must NOT be replayed on reconnect.
+      transport.sendRemotePrompt(
+        nodeId: 'node-desktop-1',
+        sessionId: 'sess-missing',
+        prompt: 'fail me',
+      );
+      await errPromptReceived.future.timeout(const Duration(seconds: 3));
+      await errProcessed.future.timeout(const Duration(seconds: 3));
+      // Sync barrier on the same WebSocket guarantees _handleIncomingEnvelope finished retiring it.
+      await transport.listRemoteSkillsRaw(nodeId: 'node-desktop-1');
+      expect(transport.pendingPromptRetries, hasLength(1));
+
+      // Drop socket -> auto-reconnect should replay ONLY the unacked prompt with same clientMessageId.
+      await hub.closeAllSockets();
+      await firstReconnectDone.future.timeout(const Duration(seconds: 3));
+      final replayedEnv = await replayedPromptReceived.future.timeout(
+        const Duration(seconds: 3),
+      );
+      expect(replayedEnv.id, isNot(initialEnv.id));
+      expect(replayedEnv.payload['clientMessageId'], cmid);
+      expect(replayedEnv.payload['dispatchMode'], 'enqueue');
+      expect(replayedEnv.payload['workflowModeName'], 'boost');
+      expect(replayedEnv.payload['senderDeviceName'], 'Phone Client');
+      expect(replayedEnv.payload['configOverrides'], const <String, String>{'mode': 'plan'});
+
+      // Sync barrier on the same WebSocket guarantees the preceding duplicate_ignored ack was processed.
+      await transport.listRemoteSkillsRaw(nodeId: 'node-desktop-1');
+      expect(transport.pendingPromptRetries, isEmpty);
+
+      // Register an expired prompt and advance injected clock beyond promptRetryMaxAge.
+      transport.sendRemotePrompt(
+        nodeId: 'node-desktop-1',
+        sessionId: 'sess-1',
+        prompt: 'stale prompt',
+      );
+      await stalePromptReceived.future.timeout(const Duration(seconds: 3));
+      expect(transport.pendingPromptRetries, hasLength(1));
+      now = now.add(const Duration(minutes: 5));
+      final sentBeforeSecondReconnect = hub.received
+          .where((e) => e.type == HubMessageType.promptSend)
+          .length;
+
+      await hub.closeAllSockets();
+      await secondReconnectDone.future.timeout(const Duration(seconds: 3));
+      expect(transport.pendingPromptRetries, isEmpty);
+      final sentAfterSecondReconnect = hub.received
+          .where((e) => e.type == HubMessageType.promptSend)
+          .length;
+      expect(sentAfterSecondReconnect, sentBeforeSecondReconnect);
+    });
   });
 }
