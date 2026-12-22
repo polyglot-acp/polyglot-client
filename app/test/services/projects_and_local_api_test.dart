@@ -464,10 +464,103 @@ void main() {
             'polyglot_branch_fanout',
             'polyglot_branch_return',
             'polyglot_branch_peek',
+            'polyglot_set_cot_visibility',
             'polyglot_list_nodes',
           ]),
         );
-        expect(toolNames.length, 18);
+        expect(toolNames.length, 19);
+
+        // 2b. tools/call -> polyglot_set_cot_visibility (query, hide, restore, invalid)
+        final cotQuery = await _sendJson(
+          client,
+          'POST',
+          mcpUrl,
+          bearerToken: token,
+          payload: <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 20,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_set_cot_visibility',
+              'arguments': <String, Object?>{},
+            },
+          },
+        );
+        final cotQueryResult =
+            (cotQuery.body['result']! as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        expect(cotQueryResult['isError'], isFalse);
+        final cotQueryPayload =
+            (jsonDecode(
+                  ((cotQueryResult['content']! as List).first! as Map)['text']!
+                      as String,
+                )
+                as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        expect(cotQueryPayload['showChainOfThought'], isTrue);
+        expect(cotQueryPayload['changed'], isFalse);
+
+        final cotHide = await _sendJson(
+          client,
+          'POST',
+          mcpUrl,
+          bearerToken: token,
+          payload: <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 21,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_set_cot_visibility',
+              'arguments': <String, Object?>{'visible': false},
+            },
+          },
+        );
+        final cotHideResult =
+            (cotHide.body['result']! as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        expect(cotHideResult['isError'], isFalse);
+        expect(settingsService.settings.showChainOfThought, isFalse);
+
+        final cotShow = await _sendJson(
+          client,
+          'POST',
+          mcpUrl,
+          bearerToken: token,
+          payload: <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 22,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_set_cot_visibility',
+              'arguments': <String, Object?>{'visible': true},
+            },
+          },
+        );
+        final cotShowResult =
+            (cotShow.body['result']! as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        expect(cotShowResult['isError'], isFalse);
+        expect(settingsService.settings.showChainOfThought, isTrue);
+
+        final cotBad = await _sendJson(
+          client,
+          'POST',
+          mcpUrl,
+          bearerToken: token,
+          payload: <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 23,
+            'method': 'tools/call',
+            'params': <String, Object?>{
+              'name': 'polyglot_set_cot_visibility',
+              'arguments': <String, Object?>{'visible': 'yes'},
+            },
+          },
+        );
+        final cotBadResult =
+            (cotBad.body['result']! as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        expect(cotBadResult['isError'], isTrue);
 
         // 3. tools/call -> polyglot_add_folder + polyglot_create_session.
         final mcpDir = p.join(tempRoot.path, 'mcp_project');

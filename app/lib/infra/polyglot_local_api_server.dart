@@ -178,6 +178,10 @@ abstract interface class PolyglotLocalApiDelegate {
     bool includeSiblingSummaries = true,
     String? readBranchId,
   });
+
+  /// Queries or toggles the global UI chain-of-thought (`ThoughtEntry`) display
+  /// preference (`polyglot_set_cot_visibility`) without mutating stored history.
+  Future<LocalApiResponse> setChainOfThoughtVisibility({bool? visible});
 }
 
 /// Callback forwarding a Polyglot MCP tool call (`polyglot_*`) to a connected
@@ -1633,6 +1637,18 @@ final class PolyglotLocalApiServer {
                 : null,
           );
         }
+      case 'polyglot_set_cot_visibility':
+        final rawVisible = args['visible'];
+        if (rawVisible != null && rawVisible is! bool) {
+          resp = LocalApiResponse.error(
+            HttpStatus.badRequest,
+            'Argument "visible" must be a boolean when provided.',
+          );
+        } else {
+          resp = await delegate.setChainOfThoughtVisibility(
+            visible: rawVisible as bool?,
+          );
+        }
       default:
         return null;
     }
@@ -2329,6 +2345,27 @@ final class PolyglotLocalApiServer {
               'readBranchId': <String, Object?>{
                 'type': 'string',
                 'description': 'Optional sibling branchId to read full peer transcript entries on demand.',
+              },
+            },
+          },
+        },
+        <String, Object?>{
+          'name': 'polyglot_set_cot_visibility',
+          'description':
+              'Show or hide agent chain-of-thought (CoT) reasoning cards in the Polyglot UI (global display toggle; stored transcript history is never mutated). Omit "visible" to query the current state.',
+          'annotations': <String, Object?>{
+            'readOnlyHint': false,
+            'destructiveHint': false,
+            'idempotentHint': true,
+            'openWorldHint': false,
+          },
+          'inputSchema': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'visible': <String, Object?>{
+                'type': 'boolean',
+                'description':
+                    'When true, show agent thought cards; when false, hide them across transcripts, landed traces, and side branches. Omit to query the current setting.',
               },
             },
           },
