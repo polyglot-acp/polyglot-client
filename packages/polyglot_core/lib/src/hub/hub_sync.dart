@@ -114,6 +114,12 @@ final class PendingIdempotentPrompt {
     required this.prompt,
     required this.dispatchMode,
     required this.createdAt,
+    this.attachments = const <Map<String, Object?>>[],
+    this.senderDeviceName,
+    this.workflowModeName,
+    this.configOverrides,
+    this.restoreConfigAfterTurn,
+    this.forceInterrupt = false,
   });
 
   final String clientMessageId;
@@ -122,6 +128,12 @@ final class PendingIdempotentPrompt {
   final String prompt;
   final String dispatchMode;
   final DateTime createdAt;
+  final List<Map<String, Object?>> attachments;
+  final String? senderDeviceName;
+  final String? workflowModeName;
+  final Map<String, String>? configOverrides;
+  final Map<String, String>? restoreConfigAfterTurn;
+  final bool forceInterrupt;
 }
 
 /// Tracks unacknowledged outbound prompts with stable `clientMessageId` values so
@@ -141,12 +153,20 @@ final class PromptIdempotencyTracker {
     required String sessionId,
     required String prompt,
     String dispatchMode = 'normal',
+    List<Map<String, Object?>> attachments = const <Map<String, Object?>>[],
+    String? senderDeviceName,
+    String? workflowModeName,
+    Map<String, String>? configOverrides,
+    Map<String, String>? restoreConfigAfterTurn,
+    bool forceInterrupt = false,
     String? explicitClientMessageId,
   }) {
     final now = _clock().toUtc();
     final cmid =
         explicitClientMessageId ??
         'cmid_${now.microsecondsSinceEpoch}_${++_counter}';
+    final trimmedWorkflow = workflowModeName?.trim();
+    final trimmedDevice = senderDeviceName?.trim();
     final entry = PendingIdempotentPrompt(
       clientMessageId: cmid,
       nodeId: nodeId,
@@ -154,6 +174,25 @@ final class PromptIdempotencyTracker {
       prompt: prompt,
       dispatchMode: dispatchMode,
       createdAt: now,
+      attachments: attachments.isEmpty
+          ? const <Map<String, Object?>>[]
+          : List<Map<String, Object?>>.unmodifiable(
+              attachments.map((a) => Map<String, Object?>.unmodifiable(a)),
+            ),
+      senderDeviceName: (trimmedDevice != null && trimmedDevice.isNotEmpty)
+          ? trimmedDevice
+          : null,
+      workflowModeName: (trimmedWorkflow != null && trimmedWorkflow.isNotEmpty)
+          ? trimmedWorkflow
+          : null,
+      configOverrides: (configOverrides != null && configOverrides.isNotEmpty)
+          ? Map<String, String>.unmodifiable(configOverrides)
+          : null,
+      restoreConfigAfterTurn:
+          (restoreConfigAfterTurn != null && restoreConfigAfterTurn.isNotEmpty)
+          ? Map<String, String>.unmodifiable(restoreConfigAfterTurn)
+          : null,
+      forceInterrupt: forceInterrupt,
     );
     _inFlight[cmid] = entry;
     return entry;
@@ -162,6 +201,23 @@ final class PromptIdempotencyTracker {
   /// Marks [clientMessageId] delivered/acknowledged and removes it from retry tracking.
   bool acknowledge(String clientMessageId) =>
       _inFlight.remove(clientMessageId) != null;
+
+  /// Removes unacknowledged entries older than [maxAge] relative to the tracker
+  /// clock and returns the number of pruned entries.
+  int pruneExpired(Duration maxAge) {
+    if (maxAge <= Duration.zero || _inFlight.isEmpty) return 0;
+    final cutoff = _clock().toUtc().subtract(maxAge);
+    final expired = <String>[];
+    for (final entry in _inFlight.entries) {
+      if (entry.value.createdAt.isBefore(cutoff)) {
+        expired.add(entry.key);
+      }
+    }
+    for (final key in expired) {
+      _inFlight.remove(key);
+    }
+    return expired.length;
+  }
 
   /// Returns all unacknowledged prompts eligible for idempotent resend after reconnect.
   List<PendingIdempotentPrompt> get pendingRetries =>

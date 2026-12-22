@@ -145,6 +145,7 @@ void main() {
           required String prompt,
           String dispatchMode = 'normal',
           List<ComposerAttachment> attachments = const <ComposerAttachment>[],
+          String? workflowModeName,
           Map<String, String>? configOverrides,
           Map<String, String>? restoreConfigAfterTurn,
           bool forceInterrupt = false,

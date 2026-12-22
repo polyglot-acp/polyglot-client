@@ -361,6 +361,7 @@ void main() {
             _, {
             dispatchMode = 'normal',
             attachments = const <ComposerAttachment>[],
+            workflowModeName,
             configOverrides,
             restoreConfigAfterTurn,
             forceInterrupt = false,

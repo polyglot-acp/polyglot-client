@@ -62,6 +62,7 @@ final class RemoteSessionDelegate {
     String text, {
     String dispatchMode,
     List<ComposerAttachment> attachments,
+    String? workflowModeName,
     Map<String, String>? configOverrides,
     Map<String, String>? restoreConfigAfterTurn,
     bool forceInterrupt,
