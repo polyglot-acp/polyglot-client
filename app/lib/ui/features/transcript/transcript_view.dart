@@ -65,6 +65,7 @@ final class TranscriptView extends StatefulWidget {
     this.onOpenFileLink,
     this.onOpenImageLightbox,
     this.showImageThumbnails = true,
+    this.showChainOfThought = true,
     this.busySubmitBehavior = BusySubmitBehavior.enterQueuesCtrlEnterSteers,
     this.defaultBroadcastSingleRound = true,
     this.defaultBranchReturnPolicy = BranchReturnPolicy.direct,
@@ -127,6 +128,7 @@ final class TranscriptView extends StatefulWidget {
   final void Function(List<LightboxImageItem> items, {int initialIndex})?
   onOpenImageLightbox;
   final bool showImageThumbnails;
+  final bool showChainOfThought;
   final BusySubmitBehavior busySubmitBehavior;
   final bool defaultBroadcastSingleRound;
   final BranchReturnPolicy defaultBranchReturnPolicy;
@@ -227,12 +229,17 @@ final class _TranscriptViewState extends State<TranscriptView> {
   );
 
   static List<TranscriptDisplayRow> _buildDisplayRows(
-    List<TranscriptEntry> entries,
-  ) {
+    List<TranscriptEntry> entries, {
+    bool showChainOfThought = true,
+  }) {
     final rows = <TranscriptDisplayRow>[];
     var i = 0;
     while (i < entries.length) {
       final entry = entries[i];
+      if (!showChainOfThought && entry is ThoughtEntry) {
+        i++;
+        continue;
+      }
       final mg = entry is AssistantMessageEntry
           ? entry.mergeGroupId?.trim()
           : null;
@@ -272,7 +279,10 @@ final class _TranscriptViewState extends State<TranscriptView> {
     super.initState();
     _pendingForkAnchor = widget.externalForkAnchor;
     final entries = widget.controller.state.activeMainlineEntries;
-    final rows = _buildDisplayRows(entries);
+    final rows = _buildDisplayRows(
+      entries,
+      showChainOfThought: widget.showChainOfThought,
+    );
     _lastEntryCount = rows.length;
     _lastFirstEntryId = entries.isNotEmpty ? entries.first.id : null;
     _knownUpToIndex = rows.length;
@@ -293,7 +303,10 @@ final class _TranscriptViewState extends State<TranscriptView> {
       oldWidget.controller.removeListener(_onSessionChanged);
       widget.controller.addListener(_onSessionChanged);
       final entries = widget.controller.state.activeMainlineEntries;
-      final rows = _buildDisplayRows(entries);
+      final rows = _buildDisplayRows(
+        entries,
+        showChainOfThought: widget.showChainOfThought,
+      );
       _lastEntryCount = rows.length;
       _lastFirstEntryId = entries.isNotEmpty ? entries.first.id : null;
       _entryKeys.clear();
@@ -317,6 +330,20 @@ final class _TranscriptViewState extends State<TranscriptView> {
         _scrollCoordinator.scheduleJumpToBottom();
       }
       return;
+    }
+
+    if (oldWidget.showChainOfThought != widget.showChainOfThought) {
+      final entries = widget.controller.state.activeMainlineEntries;
+      final rows = _buildDisplayRows(
+        entries,
+        showChainOfThought: widget.showChainOfThought,
+      );
+      _lastEntryCount = rows.length;
+      _knownUpToIndex = rows.length;
+      _scrollCoordinator.clampAnchorTo(rows.length);
+      if (widget.isSearchOpen && _searchController.text.trim().isNotEmpty) {
+        _recomputeSearchMatches(scrollToActive: false);
+      }
     }
 
     if (oldWidget.externalForkRevision != widget.externalForkRevision &&
@@ -511,8 +538,11 @@ final class _TranscriptViewState extends State<TranscriptView> {
     bool resetIndex = false,
   }) {
     final entries = widget.controller.state.activeMainlineEntries;
+    final searchableEntries = widget.showChainOfThought
+        ? entries
+        : entries.where((e) => e is! ThoughtEntry).toList(growable: false);
     final target = _searchCoordinator.recompute(
-      entries: entries,
+      entries: searchableEntries,
       query: _searchController.text,
       preferredEntryId: preferredEntryId,
       resetIndex: resetIndex,
@@ -549,7 +579,10 @@ final class _TranscriptViewState extends State<TranscriptView> {
   void _scrollToMatch(InThreadMatch match) {
     _scrollCoordinator.pinnedToBottom = false;
     final entries = widget.controller.state.activeMainlineEntries;
-    final rows = _buildDisplayRows(entries);
+    final rows = _buildDisplayRows(
+      entries,
+      showChainOfThought: widget.showChainOfThought,
+    );
     var targetRowIndex = rows.indexWhere(
       (r) => r.containsEntryId(match.entryId),
     );
@@ -684,7 +717,10 @@ final class _TranscriptViewState extends State<TranscriptView> {
 
   void _onSessionChanged() {
     final entries = widget.controller.state.activeMainlineEntries;
-    final rows = _buildDisplayRows(entries);
+    final rows = _buildDisplayRows(
+      entries,
+      showChainOfThought: widget.showChainOfThought,
+    );
     final count = rows.length;
     final currentFirstId = entries.isNotEmpty ? entries.first.id : null;
     if (_lastEntryCount == 0 && count > 2) {
@@ -763,7 +799,10 @@ final class _TranscriptViewState extends State<TranscriptView> {
       builder: (context, _) {
         final state = widget.controller.state;
         final entries = state.activeMainlineEntries;
-        final displayRows = _buildDisplayRows(entries);
+        final displayRows = _buildDisplayRows(
+          entries,
+          showChainOfThought: widget.showChainOfThought,
+        );
         final error = state.error;
         final pending = state.pendingPermission;
 
@@ -815,6 +854,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
                   agentRegistry: widget.agentRegistry,
                   expandedEntryIds: _expandedEntryIds,
                   selectedTextByEntryId: _selectedTextByEntryId,
+                  showChainOfThought: widget.showChainOfThought,
                   sideBySide:
                       _mergedGroupSideBySide[group.mergeGroupId] ?? true,
                   onSideBySideChanged: (next) => setState(
@@ -903,6 +943,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
                                 _knownUpToIndex,
                                 _buildDisplayRows(
                                   widget.controller.state.activeMainlineEntries,
+                                  showChainOfThought: widget.showChainOfThought,
                                 ).length,
                               );
                               _revealedDynamicIds.clear();
@@ -1146,6 +1187,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       workspacePath: workspacePath,
       hostDeviceName: widget.hostDeviceName,
       showImageThumbnails: widget.showImageThumbnails,
+      showChainOfThought: widget.showChainOfThought,
       agentRegistry: widget.agentRegistry,
       onOpenFileLink: widget.onOpenFileLink,
       onOpenImageLightbox: widget.onOpenImageLightbox,
@@ -1220,6 +1262,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       agentRegistry: widget.agentRegistry,
       expandedEntryIds: _expandedEntryIds,
       selectedTextByEntryId: _selectedTextByEntryId,
+      showChainOfThought: widget.showChainOfThought,
       buildCopyText: () => _collectTurnAssistantText(
         widget.controller.state.activeMainlineEntries,
         index,

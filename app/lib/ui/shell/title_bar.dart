@@ -36,6 +36,8 @@ final class PolyglotTitleBar extends StatelessWidget {
     this.planProgress,
     this.onOpenPlan,
     this.onForkReview,
+    this.showChainOfThought = true,
+    this.onToggleChainOfThought,
     this.onOpenQuickPrompt,
     this.quickPromptShortcutLabel,
     this.sidebarShortcutLabel,
@@ -65,6 +67,8 @@ final class PolyglotTitleBar extends StatelessWidget {
   final PlanProgress? planProgress;
   final VoidCallback? onOpenPlan;
   final VoidCallback? onForkReview;
+  final bool showChainOfThought;
+  final VoidCallback? onToggleChainOfThought;
   final VoidCallback? onOpenQuickPrompt;
   final String? quickPromptShortcutLabel;
   final String? sidebarShortcutLabel;
@@ -112,6 +116,7 @@ final class PolyglotTitleBar extends StatelessWidget {
               (showWindowsCaptions ? 270.0 : 136.0) +
               (hasPlanPill ? 92.0 : 0.0) +
               (hasForkButton ? 114.0 : 0.0) +
+              (onToggleChainOfThought != null ? 34.0 : 0.0) +
               (onOpenQuickPrompt != null ? 34.0 : 0.0);
           final leftRailWidth = isMac ? 130.0 : 64.0;
           final symmetricClearance = rightRailWidth > leftRailWidth
@@ -182,6 +187,18 @@ final class PolyglotTitleBar extends StatelessWidget {
                       onTap: onOpenPlan!,
                     ),
                     const SizedBox(width: 6),
+                  ],
+                  if (onToggleChainOfThought != null) ...[
+                    PolyglotIconButton(
+                      key: const ValueKey<String>('titlebar-toggle-cot'),
+                      icon: Icons.psychology_outlined,
+                      tooltip: showChainOfThought
+                          ? l10n.toggleChainOfThoughtHideTooltip
+                          : l10n.toggleChainOfThoughtShowTooltip,
+                      active: showChainOfThought,
+                      onPressed: onToggleChainOfThought,
+                    ),
+                    const SizedBox(width: 4),
                   ],
                   if (onOpenQuickPrompt != null) ...[
                     PolyglotIconButton(

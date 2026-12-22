@@ -5040,6 +5040,22 @@ class AppLocalizationsEn extends AppLocalizations {
       'Show workspace, context budget, cache hit rate, live TPS, and Compact controls along the bottom edge.';
 
   @override
+  String get settingsShowChainOfThoughtTitle => 'Show chain of thought';
+
+  @override
+  String get settingsShowChainOfThoughtSubtitle =>
+      'Display model reasoning blocks in transcripts and side branches. Underlying traces stay stored when hidden.';
+
+  @override
+  String get toggleChainOfThoughtHideTooltip => 'Hide chain of thought';
+
+  @override
+  String get toggleChainOfThoughtShowTooltip => 'Show chain of thought';
+
+  @override
+  String get cmdToggleChainOfThought => 'Toggle Chain of Thought';
+
+  @override
   String get statusBarNoWorkspace => 'No workspace';
 
   @override

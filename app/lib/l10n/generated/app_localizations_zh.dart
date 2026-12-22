@@ -4814,6 +4814,22 @@ class AppLocalizationsZh extends AppLocalizations {
       '在窗口底边显示工作区、上下文预算、缓存命中率、实时吞吐与一键压缩入口。';
 
   @override
+  String get settingsShowChainOfThoughtTitle => '显示思维链（CoT）';
+
+  @override
+  String get settingsShowChainOfThoughtSubtitle =>
+      '在对话与侧分支中展示模型思考过程；关闭仅隐藏展示，历史记录仍完整保留。';
+
+  @override
+  String get toggleChainOfThoughtHideTooltip => '隐藏思维链（CoT）';
+
+  @override
+  String get toggleChainOfThoughtShowTooltip => '显示思维链（CoT）';
+
+  @override
+  String get cmdToggleChainOfThought => '切换思维链（CoT）显示';
+
+  @override
   String get statusBarNoWorkspace => '未选择工作区';
 
   @override

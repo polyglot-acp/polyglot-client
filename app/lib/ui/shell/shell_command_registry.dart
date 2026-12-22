@@ -140,6 +140,16 @@ void registerShellCommands({
       execute: onToggleContextPanel,
     ),
     AppCommand(
+      id: 'view.toggle_chain_of_thought',
+      title: l10n.cmdToggleChainOfThought,
+      category: l10n.cmdCatView,
+      searchAliases: 'toggle chain of thought cot reasoning thinking hide show',
+      execute: () {
+        final svc = settingsServiceProvider();
+        unawaited(svc.setShowChainOfThought(!svc.settings.showChainOfThought));
+      },
+    ),
+    AppCommand(
       id: 'view.open_review',
       title: l10n.cmdOpenReview,
       category: l10n.cmdCatView,

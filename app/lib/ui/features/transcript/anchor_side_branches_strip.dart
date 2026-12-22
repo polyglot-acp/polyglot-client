@@ -42,6 +42,7 @@ final class AnchorSideBranchesStrip extends StatefulWidget {
     required this.allEntries,
     this.workspacePath = '',
     this.agentRegistry,
+    this.showChainOfThought = true,
     this.onAdopt,
     this.onLandSelected,
     this.onPrune,
@@ -62,6 +63,7 @@ final class AnchorSideBranchesStrip extends StatefulWidget {
   final List<TranscriptEntry> allEntries;
   final String workspacePath;
   final AgentRegistry? agentRegistry;
+  final bool showChainOfThought;
   final FutureOr<void> Function(String branchId, {required bool switchAdopted})?
   onAdopt;
   final FutureOr<void> Function(List<String> branchIds)? onLandSelected;
@@ -1003,6 +1005,7 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
                     expandedThoughtIds: _expandedThoughtIds,
                     expandedToolIds: _expandedToolIds,
                     keyPrefix: 'branch',
+                    showChainOfThought: widget.showChainOfThought,
                     onOpenInTurnGraph: widget.onOpenInTurnGraph,
                     onOpenFileLink: widget.onOpenFileLink,
                     onOpenImage: widget.onOpenImage,

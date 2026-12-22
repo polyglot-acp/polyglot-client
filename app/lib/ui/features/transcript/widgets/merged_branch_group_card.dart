@@ -52,6 +52,7 @@ final class MergedBranchGroupCard extends StatelessWidget {
     required this.onEnqueueTurnQuote,
     required this.onOpenDiffInReview,
     this.agentRegistry,
+    this.showChainOfThought = true,
     this.onOpenTurnGraph,
     this.onOpenFileLink,
     this.onOpenImageLightbox,
@@ -73,6 +74,7 @@ final class MergedBranchGroupCard extends StatelessWidget {
   })
   onEnqueueTurnQuote;
   final ValueChanged<String> onOpenDiffInReview;
+  final bool showChainOfThought;
   final AgentRegistry? agentRegistry;
   final void Function(String? targetSessionId, String? targetBranchId)?
   onOpenTurnGraph;
@@ -201,7 +203,9 @@ final class MergedBranchGroupCard extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 8),
-            if (msg.landedTrace.isNotEmpty) ...[
+            if (showChainOfThought
+                ? msg.landedTrace.isNotEmpty
+                : msg.landedTrace.any((e) => e is! ThoughtEntry)) ...[
               LandedTraceView(
                 key: ValueKey<String>('landed-trace-${msg.id}'),
                 entries: msg.landedTrace,
@@ -211,6 +215,7 @@ final class MergedBranchGroupCard extends StatelessWidget {
                 keyPrefix: 'merged-landed-trace-${msg.id}',
                 sourceBranchId: sourceBranchId,
                 initialExpanded: cleanText.isEmpty,
+                showChainOfThought: showChainOfThought,
                 onOpenInTurnGraph: onOpenTurnGraph,
                 onOpenFileLink: onOpenFileLink,
                 onOpenImage: (urlOrPath) => openTranscriptImageTarget(
@@ -224,7 +229,10 @@ final class MergedBranchGroupCard extends StatelessWidget {
               ),
               if (cleanText.isNotEmpty) const SizedBox(height: 4),
             ],
-            if (cleanText.isNotEmpty || msg.landedTrace.isEmpty)
+            if (cleanText.isNotEmpty ||
+                (showChainOfThought
+                    ? msg.landedTrace.isEmpty
+                    : msg.landedTrace.every((e) => e is ThoughtEntry)))
               MemoizedMarkdownBody(
                 key: ValueKey<String>('merged-md-${msg.id}'),
                 data: msg.text,

@@ -51,6 +51,7 @@ final class TranscriptUserTurnBlock extends StatelessWidget {
     required this.prompt,
     required this.workspacePath,
     required this.showImageThumbnails,
+    this.showChainOfThought = true,
     required this.onJumpToEntry,
     required this.onForkFromPrompt,
     required this.onResetMainlineHere,
@@ -72,6 +73,7 @@ final class TranscriptUserTurnBlock extends StatelessWidget {
   final UserPromptEntry prompt;
   final String workspacePath;
   final bool showImageThumbnails;
+  final bool showChainOfThought;
   final String? hostDeviceName;
   final AgentRegistry? agentRegistry;
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
@@ -146,6 +148,7 @@ final class TranscriptUserTurnBlock extends StatelessWidget {
           allEntries: state.entries,
           workspacePath: workspacePath,
           agentRegistry: agentRegistry,
+          showChainOfThought: showChainOfThought,
           onAdopt: (branchId, {required switchAdopted}) async {
             await controller.landBranch(
               branchId: branchId,

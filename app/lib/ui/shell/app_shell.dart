@@ -1375,6 +1375,11 @@ final class _AppShellState extends State<AppShell> {
                               onToggleSidebar: _layout.toggleSidebar,
                               onToggleContextPanel: _layout.toggleContextPanel,
                               onOpenPalette: _togglePalette,
+                              onToggleChainOfThought: () => unawaited(
+                                widget.settingsService.setShowChainOfThought(
+                                  !settings.showChainOfThought,
+                                ),
+                              ),
                               onToggleQuickPromptMode:
                                   _quickPromptCoordinator.toggleQuickPromptMode,
                               onOpenPlanPanel: _openPlanPanel,

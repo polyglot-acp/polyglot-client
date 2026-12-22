@@ -38,6 +38,7 @@ final class AssistantMessageCard extends StatelessWidget {
     required this.onOpenDiffInReview,
     this.activeGoal,
     this.agentRegistry,
+    this.showChainOfThought = true,
     this.onOpenTurnGraph,
     this.onOpenFileLink,
     this.onOpenImageLightbox,
@@ -63,6 +64,7 @@ final class AssistantMessageCard extends StatelessWidget {
   final ValueChanged<String> onOpenDiffInReview;
   final GoalSnapshot? activeGoal;
   final AgentRegistry? agentRegistry;
+  final bool showChainOfThought;
   final void Function(String? targetSessionId, String? targetBranchId)?
   onOpenTurnGraph;
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
@@ -204,18 +206,24 @@ final class AssistantMessageCard extends StatelessWidget {
           )
         : null;
 
-    final hasLandedTrace = message.landedTrace.isNotEmpty;
+    final visibleLandedTrace = showChainOfThought
+        ? message.landedTrace
+        : message.landedTrace
+              .where((e) => e is! ThoughtEntry)
+              .toList(growable: false);
+    final hasLandedTrace = visibleLandedTrace.isNotEmpty;
     final hasMarkdownBody = message.text.trim().isNotEmpty || !hasLandedTrace;
     final landedTraceWidget = hasLandedTrace
         ? LandedTraceView(
             key: ValueKey<String>('landed-trace-${message.id}'),
-            entries: message.landedTrace,
+            entries: visibleLandedTrace,
             workspacePath: workspacePath,
             expandedThoughtIds: expandedEntryIds,
             expandedToolIds: expandedEntryIds,
             keyPrefix: 'landed-trace-${message.id}',
             sourceBranchId: landedBranchId,
             initialExpanded: message.text.trim().isEmpty,
+            showChainOfThought: showChainOfThought,
             onOpenInTurnGraph: onOpenTurnGraph,
             onOpenFileLink: onOpenFileLink,
             onOpenImage: (urlOrPath) => openTranscriptImageTarget(

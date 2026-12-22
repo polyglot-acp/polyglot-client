@@ -2270,6 +2270,42 @@ final class _SettingsDialogState extends State<SettingsDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
+                      l10n.settingsShowChainOfThoughtTitle,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textPrimary,
+                        size: 12.5,
+                        weight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      l10n.settingsShowChainOfThoughtSubtitle,
+                      style: PolyglotTypography.uiLabel(
+                        colors.textMuted,
+                        size: 11.5,
+                        weight: FontWeight.w400,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              SettingsToggleSwitch(
+                key: const ValueKey<String>('settings-show-cot-switch'),
+                value: settings.showChainOfThought,
+                onChanged: (v) =>
+                    unawaited(widget.settingsService.setShowChainOfThought(v)),
+              ),
+            ],
+          ),
+          const SettingsCardDivider(),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
                       l10n.settingsTelemetryStatusBarTitle,
                       style: PolyglotTypography.uiLabel(
                         colors.textPrimary,
