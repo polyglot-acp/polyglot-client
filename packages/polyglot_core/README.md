@@ -10,6 +10,8 @@ Pure-Dart, desktop-free package hosting Polyglot Hub Protocol v1, host-free `Hub
   - `hub_sync.dart` — Sequence monotonicity guard (`SessionSyncTracker`), prompt retry idempotency (`PromptIdempotencyTracker`, `PromptIdempotencyGuard`), and bounded replay ring (`DeltaReplayBuffer`).
   - `hub_mirror_models.dart` — `HubRelayConnectionState`, `RemoteSessionEntriesPage`, and `RemoteSessionMirror`.
   - `hub_client_transport.dart` + `hub_client_rpc.dart` — Host-free Relay Hub client transport managing WebSocket lifecycle, exponential backoff reconnect, heartbeat watchdog, correlated RPC waiters, node presence/inventory state, and canonical client RPCs.
+  - `streaming_delta_coalescer.dart` — Fixed-cadence streaming delta coalescer (`StreamingDeltaCoalescer`, `HubMirrorChangeEvent`, `kDefaultStreamingCoalesceWindow`) and canonical plan-step parser (`parsePlanSteps`) (ADR 0012).
+- **Security primitives (`src/security/`):** `WorkspacePathGuard` canonical symlink-safe workspace path confinement helper (ADR 0012).
 - **Shared domain models (`src/models/`):** `GoalPromptFormat` / `GoalOutcome`, `PendingQuestionPrompt` / `UserQuestion*`, and `AgentStateEvent` / `AgentStateEventBus`.
 - **Lifecycle hook schemas & crypto (`src/hooks/`):** `ProtocolHookEvent`, `HookSubscription`, `HostHookInvokePayload`, `HostHookResultPayload`, `LifecycleHookRunner`, `HookConfigDocument`, `HookRuleConfig`, `HookRuleMatcher`, `HookExecutionRecord`, `WorkspaceHookTrustEntry`, and pure-Dart `HookCrypto` (SHA-256 / HMAC-SHA256).
 
@@ -20,4 +22,4 @@ Pure-Dart, desktop-free package hosting Polyglot Hub Protocol v1, host-free `Hub
 
 ## Upstream / Downstream Map
 - **Upstream callers:** Desktop `app/` (`infra/`, `session/`, `services/`, `ui/`) and future Android/iOS `polyglot-mobile`.
-- **Downstream callees:** Dart SDK (`dart:async`, `dart:collection`, `dart:convert`, `dart:io`, `dart:math`, `dart:typed_data`), `package:acp/models.dart`, and `package:meta/meta.dart`.
+- **Downstream callees:** Dart SDK (`dart:async`, `dart:collection`, `dart:convert`, `dart:io`, `dart:math`, `dart:typed_data`), `package:acp/models.dart`, `package:meta/meta.dart`, and `package:path/path.dart`.

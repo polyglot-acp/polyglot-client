@@ -11,6 +11,8 @@ export 'src/hub/hub_mirror_models.dart';
 export 'src/hub/hub_protocol_types.dart';
 export 'src/hub/hub_relay_client.dart';
 export 'src/hub/hub_sync.dart';
+export 'src/hub/streaming_delta_coalescer.dart';
 export 'src/models/agent_state_event.dart';
 export 'src/models/goal_format.dart';
 export 'src/models/user_question.dart';
+export 'src/security/workspace_path_guard.dart';
