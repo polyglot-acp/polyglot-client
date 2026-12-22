@@ -48,6 +48,7 @@ final class SideBranchEntriesView extends StatelessWidget {
     required this.expandedThoughtIds,
     required this.expandedToolIds,
     this.keyPrefix = 'branch',
+    this.showChainOfThought = true,
     this.onThoughtExpandedChanged,
     this.onToolExpandedChanged,
     this.onOpenInTurnGraph,
@@ -65,6 +66,7 @@ final class SideBranchEntriesView extends StatelessWidget {
   final Set<String> expandedThoughtIds;
   final Set<String> expandedToolIds;
   final String keyPrefix;
+  final bool showChainOfThought;
   final void Function(String entryId, bool expanded)? onThoughtExpandedChanged;
   final void Function(String entryId, bool expanded)? onToolExpandedChanged;
   final void Function(String? targetSessionId, String? targetBranchId)?
@@ -108,7 +110,10 @@ final class SideBranchEntriesView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final segments = _segmentEntries(entries);
+    final visibleEntries = showChainOfThought
+        ? entries
+        : entries.where((e) => e is! ThoughtEntry).toList(growable: false);
+    final segments = _segmentEntries(visibleEntries);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -507,6 +512,7 @@ final class LandedTraceView extends StatelessWidget {
     required this.keyPrefix,
     this.sourceBranchId,
     this.initialExpanded = false,
+    this.showChainOfThought = true,
     this.onThoughtExpandedChanged,
     this.onToolExpandedChanged,
     this.onOpenInTurnGraph,
@@ -523,6 +529,7 @@ final class LandedTraceView extends StatelessWidget {
   final String keyPrefix;
   final String? sourceBranchId;
   final bool initialExpanded;
+  final bool showChainOfThought;
   final void Function(String entryId, bool expanded)? onThoughtExpandedChanged;
   final void Function(String entryId, bool expanded)? onToolExpandedChanged;
   final void Function(String? targetSessionId, String? targetBranchId)?
@@ -535,7 +542,10 @@ final class LandedTraceView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final traceEntries = entries
-        .where((e) => e is ThoughtEntry || e is ToolCallEntry)
+        .where(
+          (e) =>
+              (showChainOfThought && e is ThoughtEntry) || e is ToolCallEntry,
+        )
         .toList(growable: false);
     if (traceEntries.isEmpty) {
       return const SizedBox.shrink();

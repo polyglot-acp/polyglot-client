@@ -870,6 +870,7 @@ final class AppSettings implements AgentSettingsSnapshot {
     this.externalEditorPreset = ExternalEditorPreset.vscode,
     this.externalEditorCustomCommand,
     this.showImageThumbnails = true,
+    this.showChainOfThought = true,
     this.disabledSkillSources = const [],
     this.syncHubSkillsToProviders = false,
     this.localePreference = LocalePreference.system,
@@ -1072,6 +1073,7 @@ final class AppSettings implements AgentSettingsSnapshot {
     final extPreset = json['externalEditorPreset'];
     final extCustomCmd = json['externalEditorCustomCommand'];
     final showThumbnails = json['showImageThumbnails'];
+    final showCot = json['showChainOfThought'];
     final rawLocale = json['localePreference'];
     final rawQuickPromptEnabled = json['quickPromptEnabled'];
     final rawQuickPromptHotkey = json['quickPromptHotkey'];
@@ -1217,6 +1219,7 @@ final class AppSettings implements AgentSettingsSnapshot {
           ? extCustomCmd.trim()
           : null,
       showImageThumbnails: showThumbnails is bool ? showThumbnails : true,
+      showChainOfThought: showCot is bool ? showCot : true,
       disabledSkillSources: json['disabledSkillSources'] is List<Object?>
           ? (json['disabledSkillSources']! as List<Object?>)
                 .whereType<String>()
@@ -1682,6 +1685,11 @@ final class AppSettings implements AgentSettingsSnapshot {
   /// Whether image attachments render thumbnails & open in the centered lightbox.
   final bool showImageThumbnails;
 
+  /// Whether model reasoning (`ThoughtEntry` / CoT) blocks render in
+  /// transcripts and side branches. Pure display preference; underlying traces
+  /// remain persisted so toggling back on reveals historical thoughts.
+  final bool showChainOfThought;
+
   /// Optional list of federated skill source IDs (`antigravity`, `codex`,
   /// `grok`, `claude`, `agents`) explicitly disabled in `Settings -> Skills`.
   final List<String> disabledSkillSources;
@@ -2123,6 +2131,7 @@ final class AppSettings implements AgentSettingsSnapshot {
     String? externalEditorCustomCommand,
     bool clearExternalEditorCustomCommand = false,
     bool? showImageThumbnails,
+    bool? showChainOfThought,
     List<String>? disabledSkillSources,
     bool? syncHubSkillsToProviders,
     LocalePreference? localePreference,
@@ -2277,6 +2286,7 @@ final class AppSettings implements AgentSettingsSnapshot {
         ? null
         : (externalEditorCustomCommand ?? this.externalEditorCustomCommand),
     showImageThumbnails: showImageThumbnails ?? this.showImageThumbnails,
+    showChainOfThought: showChainOfThought ?? this.showChainOfThought,
     disabledSkillSources: disabledSkillSources ?? this.disabledSkillSources,
     syncHubSkillsToProviders:
         syncHubSkillsToProviders ?? this.syncHubSkillsToProviders,
@@ -2437,6 +2447,7 @@ final class AppSettings implements AgentSettingsSnapshot {
     'externalEditorPreset': externalEditorPreset.wireValue,
     'externalEditorCustomCommand': ?externalEditorCustomCommand,
     'showImageThumbnails': showImageThumbnails,
+    'showChainOfThought': showChainOfThought,
     'disabledSkillSources': disabledSkillSources,
     'syncHubSkillsToProviders': syncHubSkillsToProviders,
     'localePreference': localePreference.wireValue,
@@ -2754,6 +2765,11 @@ final class SettingsService extends ChangeNotifier
 
   Future<void> setShowImageThumbnails(bool enabled) =>
       update((current) => current.copyWith(showImageThumbnails: enabled));
+
+  /// Toggles visibility of model chain-of-thought (`ThoughtEntry`) blocks across
+  /// transcripts and side branches without altering stored entries.
+  Future<void> setShowChainOfThought(bool enabled) =>
+      update((current) => current.copyWith(showChainOfThought: enabled));
 
   Future<void> setSkillSourceEnabled(String sourceId, bool enabled) => update((
     current,

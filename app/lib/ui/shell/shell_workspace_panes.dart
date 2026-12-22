@@ -334,6 +334,7 @@ Widget buildShellCenterPane({
             onOpenFileLink: onOpenFileLink,
             onOpenImageLightbox: onOpenImageLightbox,
             showImageThumbnails: settings.showImageThumbnails,
+            showChainOfThought: settings.showChainOfThought,
             showTelemetryStatusBar: settings.showTelemetryStatusBar,
             busySubmitBehavior: settings.busySubmitBehavior,
             defaultBroadcastSingleRound: settings.broadcastSingleRoundDefault,

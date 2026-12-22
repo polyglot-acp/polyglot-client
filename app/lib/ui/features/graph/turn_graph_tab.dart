@@ -2350,6 +2350,8 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
                       expandedThoughtIds: _expandedInspectorThoughtIds,
                       expandedToolIds: _expandedInspectorToolIds,
                       keyPrefix: 'tg-inspector',
+                      showChainOfThought:
+                          widget.settings?.showChainOfThought ?? true,
                       onOpenInTurnGraph: (targetSessionId, targetBranchId) {
                         if (targetSessionId != null &&
                             targetSessionId.isNotEmpty &&

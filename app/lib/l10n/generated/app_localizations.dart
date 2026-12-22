@@ -8544,6 +8544,36 @@ abstract class AppLocalizations {
   /// **'Show workspace, context budget, cache hit rate, live TPS, and Compact controls along the bottom edge.'**
   String get settingsTelemetryStatusBarSubtitle;
 
+  /// No description provided for @settingsShowChainOfThoughtTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Show chain of thought'**
+  String get settingsShowChainOfThoughtTitle;
+
+  /// No description provided for @settingsShowChainOfThoughtSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Display model reasoning blocks in transcripts and side branches. Underlying traces stay stored when hidden.'**
+  String get settingsShowChainOfThoughtSubtitle;
+
+  /// No description provided for @toggleChainOfThoughtHideTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide chain of thought'**
+  String get toggleChainOfThoughtHideTooltip;
+
+  /// No description provided for @toggleChainOfThoughtShowTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Show chain of thought'**
+  String get toggleChainOfThoughtShowTooltip;
+
+  /// No description provided for @cmdToggleChainOfThought.
+  ///
+  /// In en, this message translates to:
+  /// **'Toggle Chain of Thought'**
+  String get cmdToggleChainOfThought;
+
   /// No description provided for @statusBarNoWorkspace.
   ///
   /// In en, this message translates to:
