@@ -1,12 +1,11 @@
 import 'package:acp/acp.dart';
+import 'package:polyglot_core/polyglot_core.dart';
 
 import '../agents/agent_adapter.dart';
 import '../agents/agent_error.dart';
 import '../agents/agent_profile.dart';
 import '../agents/composer_attachment.dart';
-import 'agent_state_event.dart';
 import 'transcript_models.dart';
-import 'user_question.dart';
 
 /// Result of applying a Hub Protocol v1 `session.snapshot` or `session.delta`
 /// batch onto an immutable [SessionSnapshot].
@@ -1006,11 +1005,13 @@ abstract final class HubSessionMapper {
               touchedFilesChanged = true;
             }
           }
-        case 'plan_replace':
-          if (op['entries'] is List) {
-            final plan = (op['entries']! as List)
-                .whereType<Map<Object?, Object?>>()
-                .map((m) => PlanEntry.fromJson(_toStringMap(m)))
+        case 'plan_replace' || 'plan_update':
+          final parsedSteps = StreamingDeltaCoalescer.parsePlanSteps(
+            op['entries'] ?? op['steps'] ?? op['plan'],
+          );
+          if (parsedSteps != null) {
+            final plan = parsedSteps
+                .map(PlanEntry.fromJson)
                 .toList(growable: false);
             state = state.copyWith(plan: List<PlanEntry>.unmodifiable(plan));
             schedulePersist = true;

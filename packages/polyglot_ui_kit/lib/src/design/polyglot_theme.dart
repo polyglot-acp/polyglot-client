@@ -442,9 +442,15 @@ abstract final class PolyglotMotion {
 }
 
 /// Builds a complete Material [ThemeData] backed by [PolyglotColors].
+///
+/// [splashFactory] defaults to [NoSplash.splashFactory] and [highlightColor]
+/// defaults to [Colors.transparent] to preserve crisp desktop surfaces while
+/// allowing mobile clients (ADR 0012) to opt into tactile ink feedback.
 ThemeData buildPolyglotTheme({
   required Brightness brightness,
   required String accentId,
+  InteractiveInkFeatureFactory? splashFactory,
+  Color? highlightColor,
 }) {
   final accent = AccentPreset.byId(accentId);
   final colors = brightness == Brightness.dark
@@ -485,8 +491,8 @@ ThemeData buildPolyglotTheme({
       color: colors.bgElevated,
       surfaceTintColor: Colors.transparent,
     ),
-    splashFactory: NoSplash.splashFactory,
-    highlightColor: Colors.transparent,
+    splashFactory: splashFactory ?? NoSplash.splashFactory,
+    highlightColor: highlightColor ?? Colors.transparent,
     hoverColor: colors.bgHover,
     textSelectionTheme: TextSelectionThemeData(
       cursorColor: colors.accentPrimary,

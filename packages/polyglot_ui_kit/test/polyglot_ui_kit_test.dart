@@ -43,6 +43,39 @@ void main() {
       );
     });
 
+    test('buildPolyglotTheme defaults to NoSplash and honors custom splashFactory and highlightColor', () {
+      final defaultDark = buildPolyglotTheme(
+        brightness: Brightness.dark,
+        accentId: 'supernova',
+      );
+      final defaultLight = buildPolyglotTheme(
+        brightness: Brightness.light,
+        accentId: 'supernova',
+      );
+      expect(defaultDark.splashFactory, NoSplash.splashFactory);
+      expect(defaultDark.highlightColor, Colors.transparent);
+      expect(defaultLight.splashFactory, NoSplash.splashFactory);
+      expect(defaultLight.highlightColor, Colors.transparent);
+
+      const customHighlight = Color(0x22F06428);
+      final mobileDark = buildPolyglotTheme(
+        brightness: Brightness.dark,
+        accentId: 'supernova',
+        splashFactory: InkRipple.splashFactory,
+        highlightColor: customHighlight,
+      );
+      final mobileLight = buildPolyglotTheme(
+        brightness: Brightness.light,
+        accentId: 'orbit',
+        splashFactory: InkRipple.splashFactory,
+        highlightColor: customHighlight,
+      );
+      expect(mobileDark.splashFactory, InkRipple.splashFactory);
+      expect(mobileDark.highlightColor, customHighlight);
+      expect(mobileLight.splashFactory, InkRipple.splashFactory);
+      expect(mobileLight.highlightColor, customHighlight);
+    });
+
     test('CatppuccinFileIconResolver maps filenames and extensions', () {
       expect(CatppuccinFileIconResolver.resolveIconName('pubspec.yaml'), 'dart');
       expect(CatppuccinFileIconResolver.resolveIconName('main.rs'), 'rust');
