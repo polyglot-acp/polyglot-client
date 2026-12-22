@@ -1833,4 +1833,27 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
             .toList(growable: false),
     });
   }
+
+  @override
+  Future<LocalApiResponse> setChainOfThoughtVisibility({bool? visible}) async {
+    final previous = settingsService.settings.showChainOfThought;
+    if (visible == null) {
+      return LocalApiResponse.ok(<String, Object?>{
+        'ok': true,
+        'showChainOfThought': previous,
+        'previous': previous,
+        'changed': false,
+      });
+    }
+    if (visible != previous) {
+      await settingsService.setShowChainOfThought(visible);
+    }
+    final current = settingsService.settings.showChainOfThought;
+    return LocalApiResponse.ok(<String, Object?>{
+      'ok': true,
+      'showChainOfThought': current,
+      'previous': previous,
+      'changed': current != previous,
+    });
+  }
 }
