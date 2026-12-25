@@ -1,5 +1,7 @@
 import 'package:acp/acp.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart'
+    show PolyglotSessionPortalTarget;
 
 import '../../../infra/desktop_window.dart';
 import '../../../infra/file_preview_loader.dart';
@@ -52,6 +54,7 @@ final class SideBranchEntriesView extends StatelessWidget {
     this.onThoughtExpandedChanged,
     this.onToolExpandedChanged,
     this.onOpenInTurnGraph,
+    this.onOpenSessionPortal,
     this.onOpenFileLink,
     this.onOpenImage,
     this.onOpenDiffInReview,
@@ -71,6 +74,7 @@ final class SideBranchEntriesView extends StatelessWidget {
   final void Function(String entryId, bool expanded)? onToolExpandedChanged;
   final void Function(String? targetSessionId, String? targetBranchId)?
   onOpenInTurnGraph;
+  final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
   final ValueChanged<String>? onOpenImage;
   final ValueChanged<String>? onOpenDiffInReview;
@@ -186,6 +190,7 @@ final class SideBranchEntriesView extends StatelessWidget {
                       (targetSessionId == null ? branch.branchId : null),
                 )
               : null,
+          onOpenSessionPortal: onOpenSessionPortal,
           onPreviewFile: onOpenFileLink != null
               ? (path) => onOpenFileLink!(
                   FileLinkTarget(
@@ -516,6 +521,7 @@ final class LandedTraceView extends StatelessWidget {
     this.onThoughtExpandedChanged,
     this.onToolExpandedChanged,
     this.onOpenInTurnGraph,
+    this.onOpenSessionPortal,
     this.onOpenFileLink,
     this.onOpenImage,
     this.onOpenDiffInReview,
@@ -534,6 +540,7 @@ final class LandedTraceView extends StatelessWidget {
   final void Function(String entryId, bool expanded)? onToolExpandedChanged;
   final void Function(String? targetSessionId, String? targetBranchId)?
   onOpenInTurnGraph;
+  final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
   final ValueChanged<String>? onOpenImage;
   final ValueChanged<String>? onOpenDiffInReview;
@@ -610,6 +617,7 @@ final class LandedTraceView extends StatelessWidget {
                       (targetSessionId == null ? sourceBranchId : null),
                 )
               : null,
+          onOpenSessionPortal: onOpenSessionPortal,
           onPreviewFile: onOpenFileLink != null
               ? (path) => onOpenFileLink!(
                   FileLinkTarget(

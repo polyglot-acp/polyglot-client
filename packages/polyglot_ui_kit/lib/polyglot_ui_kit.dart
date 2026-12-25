@@ -18,4 +18,7 @@ export 'src/markdown/markdown_perf_cache.dart';
 export 'src/markdown/markdown_theme.dart';
 export 'src/markdown/polyglot_simple_markdown.dart';
 export 'src/transcript/ansi_text.dart';
+export 'src/transcript/polyglot_tool_chip.dart';
+export 'src/transcript/polyglot_tool_models.dart';
+export 'src/transcript/polyglot_tool_presenter.dart';
 export 'src/transcript/transcript_selection.dart';

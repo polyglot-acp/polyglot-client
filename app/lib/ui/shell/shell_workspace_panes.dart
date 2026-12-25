@@ -401,6 +401,40 @@ Widget buildShellCenterPane({
                 onSelectRemoteSession(remoteHit.nodeId, remoteHit.sessionId);
               }
             },
+            onOpenSessionPortal: (target) {
+              final targetSessionId = target.sessionId?.trim();
+              final targetNodeId = target.nodeId?.trim();
+              if (targetNodeId != null &&
+                  targetNodeId.isNotEmpty &&
+                  targetSessionId != null &&
+                  targetSessionId.isNotEmpty) {
+                final remoteHit = remoteCoordinator.findRemoteSessionById(
+                  targetSessionId,
+                );
+                if (remoteHit?.nodeId == targetNodeId ||
+                    sessionManager.sessionById(targetSessionId) == null) {
+                  onSelectRemoteSession(targetNodeId, targetSessionId);
+                  return;
+                }
+              }
+              if (target.hasBranch) {
+                onOpenTurnGraph(targetSessionId, target.branchId);
+                return;
+              }
+              if (targetSessionId != null && targetSessionId.isNotEmpty) {
+                if (sessionManager.sessionById(targetSessionId) != null) {
+                  onClearActiveRemoteSession();
+                  sessionManager.selectSession(targetSessionId);
+                  return;
+                }
+                final remoteHit = remoteCoordinator.findRemoteSessionById(
+                  targetSessionId,
+                );
+                if (remoteHit != null) {
+                  onSelectRemoteSession(remoteHit.nodeId, remoteHit.sessionId);
+                }
+              }
+            },
             hostDeviceName: remoteCoordinator.hostDeviceNameFor(
               effectiveSession,
             ),

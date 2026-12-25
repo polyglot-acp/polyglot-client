@@ -4,20 +4,15 @@ import 'dart:convert';
 import 'package:acp/acp.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../../infra/desktop_window.dart';
 import '../../../l10n/l10n.dart';
 import '../../../session/transcript_models.dart';
-import '../../design/file_icon_theme.dart';
-import '../../design/polyglot_icons.dart';
-import '../../design/polyglot_theme.dart';
-import '../../design/primitives.dart';
 import '../../design/provider_icon.dart';
 import '../../design/web_chip_brand_icons.dart';
 import '../../design/web_chip_presets.dart';
 import '../review/diff_view.dart';
-import 'ansi_text.dart';
-import 'transcript_selection.dart';
 import 'web_chip_interactive_card.dart';
 
 /// Collapsible one-line tool summary row that expands into a calm, border-diet
@@ -33,6 +28,7 @@ final class ToolCallRow extends StatefulWidget {
     this.onOpenDiffInReview,
     this.onPreviewFile,
     this.onOpenTurnGraph,
+    this.onOpenSessionPortal,
   });
 
   final ToolCallEntry entry;
@@ -43,6 +39,7 @@ final class ToolCallRow extends StatefulWidget {
   final ValueChanged<String>? onPreviewFile;
   final void Function(String? targetSessionId, String? targetBranchId)?
   onOpenTurnGraph;
+  final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
 
   @override
   State<ToolCallRow> createState() => _ToolCallRowState();
@@ -94,16 +91,31 @@ final class _ToolCallRowState extends State<ToolCallRow> {
       ToolCallStatus.inProgress => colors.accentPrimary,
     };
     final branchDetails = _BranchToolCallDetails.extract(entry);
-    final scheduleDetails = branchDetails == null
+    final polyglotPresentation = PolyglotToolPresenter.present(
+      title: entry.title,
+      kind: entry.kind,
+      rawInput: entry.rawInput,
+      rawOutput: entry.rawOutput,
+      outputText: entry.outputText,
+      hasLocations: entry.locations.isNotEmpty,
+      hasDiffs: entry.diffs.isNotEmpty,
+    );
+    final scheduleDetails =
+        branchDetails == null && polyglotPresentation == null
         ? _ScheduleCallDetails.extract(entry)
         : null;
     final schedulePill = scheduleDetails?.headerPill(l10n);
+    final usePolyglotBadge =
+        branchDetails == null &&
+        scheduleDetails == null &&
+        polyglotPresentation != null;
     final kindTag =
         branchDetails?.badgeLabel(l10n) ??
         scheduleDetails?.badgeLabel(l10n) ??
         _kindLabel(entry, l10n);
     final (added, removed) = entry.diffDelta;
-    final searchDetails = branchDetails == null && scheduleDetails == null
+    final searchDetails =
+        branchDetails == null && scheduleDetails == null && !usePolyglotBadge
         ? _SearchCallDetails.extract(entry, l10n)
         : null;
     final expandable =
@@ -112,6 +124,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
         entry.commandPreview != null ||
         entry.outputText != null ||
         branchDetails != null ||
+        polyglotPresentation != null ||
         searchDetails != null ||
         scheduleDetails != null ||
         entry.rawInput != null;
@@ -123,6 +136,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
       l10n: l10n,
       workspacePath: widget.workspacePath,
       branchDetails: branchDetails,
+      polyglotPresentation: polyglotPresentation,
       searchDetails: searchDetails,
       scheduleDetails: scheduleDetails,
     );
@@ -155,7 +169,10 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                     ),
                   ),
                   const SizedBox(width: 7),
-                  if (kindTag != null) ...[
+                  if (usePolyglotBadge) ...[
+                    PolyglotToolBadge(presentation: polyglotPresentation),
+                    const SizedBox(width: 7),
+                  ] else if (kindTag != null) ...[
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 6,
@@ -285,6 +302,18 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                         ),
                       ),
                   ],
+                  if (polyglotPresentation != null &&
+                      polyglotPresentation.hasNavigablePortal &&
+                      widget.onOpenSessionPortal != null) ...[
+                    const SizedBox(width: 8),
+                    PolyglotToolPortalChip(
+                      key: ValueKey<String>('tool-row-portal-${entry.id}'),
+                      presentation: polyglotPresentation,
+                      onOpenPortal: widget.onOpenSessionPortal,
+                      compact: true,
+                      maxWidth: 190,
+                    ),
+                  ],
                   if (primaryFilePath != null &&
                       widget.onPreviewFile != null) ...[
                     const SizedBox(width: 8),
@@ -367,6 +396,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                       colors,
                       entry,
                       branchDetails: branchDetails,
+                      polyglotPresentation: polyglotPresentation,
                       searchDetails: searchDetails,
                       scheduleDetails: scheduleDetails,
                     ),
@@ -382,6 +412,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     PolyglotColors colors,
     ToolCallEntry entry, {
     _BranchToolCallDetails? branchDetails,
+    PolyglotToolPresentation? polyglotPresentation,
     _SearchCallDetails? searchDetails,
     _ScheduleCallDetails? scheduleDetails,
   }) {
@@ -394,6 +425,13 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     // 00. Structured ADR 0007 branch MCP tool summary
     if (branchDetails != null) {
       blocks.add(_buildBranchDetailsCard(colors, l10n, branchDetails));
+    } else if (polyglotPresentation != null) {
+      blocks.add(
+        PolyglotToolSummaryCard(
+          presentation: polyglotPresentation,
+          onOpenPortal: widget.onOpenSessionPortal,
+        ),
+      );
     }
 
     // 0. Structured schedule (Antigravity timer / cron wakeup) summary
@@ -604,10 +642,13 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     }
 
     // 4. Standalone output ONLY when not already shown inside the unified
-    //    terminal surface AND NOT redundant boilerplate on a successful file edit.
-    final suppressRedundantEditOutput =
-        entry.diffs.isNotEmpty && entry.status != ToolCallStatus.failed;
-    if (command == null && hasOutput && !suppressRedundantEditOutput) {
+    //    terminal surface AND NOT redundant boilerplate on a successful file
+    //    edit or quiet UI control cue.
+    final suppressRedundantOutput =
+        (entry.diffs.isNotEmpty ||
+            polyglotPresentation?.category == PolyglotToolCategory.uiControl) &&
+        entry.status != ToolCallStatus.failed;
+    if (command == null && hasOutput && !suppressRedundantOutput) {
       blocks.add(
         Container(
           decoration: BoxDecoration(
@@ -1397,6 +1438,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     required AppLocalizations l10n,
     required String workspacePath,
     _BranchToolCallDetails? branchDetails,
+    PolyglotToolPresentation? polyglotPresentation,
     _SearchCallDetails? searchDetails,
     _ScheduleCallDetails? scheduleDetails,
   }) {
@@ -1405,6 +1447,9 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     }
     if (scheduleDetails != null) {
       return scheduleDetails.headerSummary(l10n);
+    }
+    if (polyglotPresentation != null) {
+      return polyglotPresentation.headerLine;
     }
     if (entry.isEditKind && entry.diffs.length == 1) {
       return displayRelativePath(entry.diffs.first.path, workspacePath);
