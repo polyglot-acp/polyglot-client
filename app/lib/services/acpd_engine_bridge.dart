@@ -273,6 +273,23 @@ final class AcpdEngineBridge
       throw TimeoutException(
         'Timed out awaiting Rust acpd response for "$type".',
       );
+    } on HubRelayException catch (error) {
+      if (error.code == 'session_not_found') {
+        final sid = payload['sessionId'];
+        if (sid is String && sid.isNotEmpty) {
+          _sessionListeners[sid]?.call(<String, Object?>{
+            'version': kHubProtocolVersion,
+            'id': generateHubMessageId(),
+            'type': 'session.evicted',
+            'timestamp': DateTime.now().toUtc().toIso8601String(),
+            'payload': <String, Object?>{
+              'sessionId': sid,
+              'reason': 'session_not_found',
+            },
+          });
+        }
+      }
+      rethrow;
     }
   }
 

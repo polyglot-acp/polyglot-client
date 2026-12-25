@@ -21,6 +21,56 @@ import 'session_ports.dart';
 import 'skill_models.dart';
 import 'transcript_models.dart';
 
+/// Diagnostic record for a single host-side idle reap or cold-unload event (`ADR 0015`).
+final class SessionReapRecord {
+  const SessionReapRecord({
+    required this.timestamp,
+    required this.sessionId,
+    required this.action,
+    required this.reason,
+    required this.idleSeconds,
+  });
+
+  final DateTime timestamp;
+  final String sessionId;
+  final String action;
+  final String reason;
+  final int idleSeconds;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'timestamp': timestamp.toUtc().toIso8601String(),
+    'sessionId': sessionId,
+    'action': action,
+    'reason': reason,
+    'idleSeconds': idleSeconds,
+  };
+}
+
+/// Summary counts returned by [SessionManager.reapIdleSessions] (`ADR 0015`).
+final class SessionReapReport {
+  const SessionReapReport({
+    required this.reapedBackgroundCount,
+    required this.reapedActiveCount,
+    required this.reapedErrorCount,
+    required this.coldUnloadedCount,
+  });
+
+  final int reapedBackgroundCount;
+  final int reapedActiveCount;
+  final int reapedErrorCount;
+  final int coldUnloadedCount;
+
+  int get totalDisconnectedCount => reapedBackgroundCount + reapedActiveCount;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'reapedBackgroundCount': reapedBackgroundCount,
+    'reapedActiveCount': reapedActiveCount,
+    'reapedErrorCount': reapedErrorCount,
+    'coldUnloadedCount': coldUnloadedCount,
+    'totalDisconnectedCount': totalDisconnectedCount,
+  };
+}
+
 /// Manages live and cold-restored [SessionController] instances across workspaces.
 ///
 /// Origin: ADR 0003 / ADR 0010 (Phase 2b) — extracted from `session_controller.dart`
@@ -49,7 +99,9 @@ final class SessionManager extends ChangeNotifier {
     this.shellAssistant,
     this.acpdEngineBridge,
     this.idleDisconnectTimeout = defaultIdleDisconnectTimeout,
+    this.activeIdleDisconnectTimeout = defaultActiveIdleDisconnectTimeout,
     this.idleReapCheckInterval = defaultIdleReapCheckInterval,
+    this.maxHotLoadedSessions = defaultMaxHotLoadedSessions,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now,
        hookPipeline =
@@ -80,11 +132,26 @@ final class SessionManager extends ChangeNotifier {
     return SessionHookPipeline(runners: runners);
   }
 
-  /// Default idle duration before disconnecting a background local session.
-  static const Duration defaultIdleDisconnectTimeout = Duration(minutes: 15);
+  /// Prompt-cache-aligned idle duration before disconnecting a background local
+  /// session (`ADR 0015`: cleanly past 5–6 min implicit prompt-cache windows).
+  static const Duration defaultIdleDisconnectTimeout = Duration(minutes: 8);
 
-  /// Default cadence for checking background idle sessions when `>= 2` are live.
+  /// Prompt-cache-aligned idle duration before disconnecting the active
+  /// foreground tab's child process while keeping visible UI entries resident
+  /// (`ADR 0015`).
+  static const Duration defaultActiveIdleDisconnectTimeout = Duration(
+    minutes: 12,
+  );
+
+  /// Default cadence for checking idle sessions when `>= 1` local session is live.
   static const Duration defaultIdleReapCheckInterval = Duration(minutes: 1);
+
+  /// Maximum number of non-active sessions kept hydrated in Dart memory before
+  /// LRU cold-unloading back to SQLite (`ADR 0015`).
+  static const int defaultMaxHotLoadedSessions = 5;
+
+  /// Bounded ring capacity for diagnostic host reap records (`ADR 0015`).
+  static const int maxRecentReapRecords = 64;
 
   final ProcessRunner processRunner;
   final AgentStateEventBus eventBus;
@@ -111,13 +178,28 @@ final class SessionManager extends ChangeNotifier {
   final AcpdSessionBridgePort? acpdEngineBridge;
 
   /// Background non-active sessions idle longer than this duration have their
-  /// child ACP process disconnected (and Rust RAM evicted) to reclaim 150–400 MB
-  /// per idle background session while preserving instant Tier-1 resume.
-  /// Set to [Duration.zero] to disable automatic idle reaping.
+  /// child ACP process disconnected (and Rust RAM + Dart cold entries evicted)
+  /// to reclaim 400–550 MB per idle session while preserving instant Tier-1 resume.
+  /// Set to [Duration.zero] to disable automatic background idle reaping.
   final Duration idleDisconnectTimeout;
+
+  /// Active foreground tab idle duration before disconnecting only its child
+  /// ACP process while preserving visible UI transcript state (`ADR 0015`).
+  /// Set to [Duration.zero] to disable active-tab idle reaping.
+  final Duration activeIdleDisconnectTimeout;
   final Duration idleReapCheckInterval;
+
+  /// Maximum non-active sessions whose transcript entries remain hydrated in
+  /// Dart memory (`<= 0` disables LRU cold-unloading).
+  final int maxHotLoadedSessions;
   final DateTime Function() _clock;
   Timer? _idleReapTimer;
+
+  int _totalReapedBackgroundCount = 0;
+  int _totalReapedActiveCount = 0;
+  int _totalReapedErrorCount = 0;
+  int _totalColdUnloadedCount = 0;
+  final List<SessionReapRecord> _recentReaps = <SessionReapRecord>[];
 
   final List<SessionController> _sessions = <SessionController>[];
   final List<VoidCallback> _metadataListeners = <VoidCallback>[];
@@ -303,6 +385,9 @@ final class SessionManager extends ChangeNotifier {
       _activeSessionId = id;
     }
     database?.saveSession(controller.state);
+    if (select) {
+      enforceHotLoadedSessionLimit();
+    }
     _ensureIdleReapTimer();
     notifyListeners();
     return controller;
@@ -542,6 +627,7 @@ final class SessionManager extends ChangeNotifier {
         unawaited(selected.refreshTouchedFileStatuses());
       }
     }
+    enforceHotLoadedSessionLimit();
     _ensureIdleReapTimer();
     notifyListeners();
     return true;
@@ -564,45 +650,206 @@ final class SessionManager extends ChangeNotifier {
     }
   }
 
-  /// Disconnects non-active background sessions that have remained idle longer
-  /// than [idleDisconnectTimeout], reclaiming child ACP process RAM while
-  /// keeping transcript history and provider affinities intact for Tier-1 resume.
-  Future<int> reapIdleBackgroundSessions() async {
-    if (idleDisconnectTimeout <= Duration.zero) return 0;
-    final now = _clock();
-    var reaped = 0;
-    for (final session in List<SessionController>.of(_sessions)) {
+  /// Enforces [maxHotLoadedSessions] by cold-unloading the least recently active
+  /// non-active sessions back to SQLite (`ADR 0015`). Returns unloaded count.
+  int enforceHotLoadedSessionLimit() {
+    if (maxHotLoadedSessions <= 0) return 0;
+    final loadedBackground = <SessionController>[];
+    for (final session in _sessions) {
       if (session.state.id == _activeSessionId) continue;
-      if (!session.isEligibleForIdleReap) continue;
-      if (now.difference(session.lastActivityAt) < idleDisconnectTimeout) {
-        continue;
-      }
-      if (await session.disconnectIdleForMemory()) {
-        reaped += 1;
+      if (!session.state.entriesLoaded) continue;
+      loadedBackground.add(session);
+    }
+    if (loadedBackground.length <= maxHotLoadedSessions) return 0;
+    loadedBackground.sort(
+      (a, b) => a.lastActivityAt.compareTo(b.lastActivityAt),
+    );
+    final excess = loadedBackground.length - maxHotLoadedSessions;
+    var unloaded = 0;
+    final now = _clock();
+    for (var i = 0; i < loadedBackground.length && unloaded < excess; i++) {
+      final candidate = loadedBackground[i];
+      if (candidate.unloadColdEntriesForMemory()) {
+        unloaded += 1;
+        _totalColdUnloadedCount += 1;
+        _recordReap(
+          timestamp: now,
+          sessionId: candidate.state.id,
+          action: 'cold_unload',
+          reason: 'lru_hot_window',
+          idleSeconds: now.difference(candidate.lastActivityAt).inSeconds,
+        );
       }
     }
+    return unloaded;
+  }
+
+  void _recordReap({
+    required DateTime timestamp,
+    required String sessionId,
+    required String action,
+    required String reason,
+    required int idleSeconds,
+  }) {
+    if (_recentReaps.length >= maxRecentReapRecords) {
+      _recentReaps.removeAt(0);
+    }
+    _recentReaps.add(
+      SessionReapRecord(
+        timestamp: timestamp,
+        sessionId: sessionId,
+        action: action,
+        reason: reason,
+        idleSeconds: idleSeconds < 0 ? 0 : idleSeconds,
+      ),
+    );
+  }
+
+  /// Returns a point-in-time memory & lifecycle telemetry snapshot for
+  /// `GET /v1/health` and diagnostics (`ADR 0015`).
+  Map<String, Object?> memoryTelemetrySnapshot() {
+    var connectedCount = 0;
+    var loadedCount = 0;
+    var totalResidentEntries = 0;
+    for (final session in _sessions) {
+      if (session.isConnectedLocally) connectedCount += 1;
+      if (session.state.entriesLoaded) {
+        loadedCount += 1;
+        totalResidentEntries += session.state.entries.length;
+      }
+    }
+    return <String, Object?>{
+      'sessionCount': _sessions.length,
+      'connectedSessionCount': connectedCount,
+      'loadedSessionCount': loadedCount,
+      'totalResidentEntries': totalResidentEntries,
+      'maxHotLoadedSessions': maxHotLoadedSessions,
+      'idleDisconnectSeconds': idleDisconnectTimeout.inSeconds,
+      'activeIdleDisconnectSeconds': activeIdleDisconnectTimeout.inSeconds,
+      'reaper': <String, Object?>{
+        'reapedBackgroundCount': _totalReapedBackgroundCount,
+        'reapedActiveCount': _totalReapedActiveCount,
+        'reapedErrorCount': _totalReapedErrorCount,
+        'coldUnloadedCount': _totalColdUnloadedCount,
+        'recentReaps': _recentReaps
+            .map((r) => r.toJson())
+            .toList(growable: false),
+      },
+    };
+  }
+
+  /// Disconnects non-active background sessions idle longer than
+  /// [idleDisconnectTimeout] (and unloads their cold Dart entries), reclaiming
+  /// child ACP process RAM while keeping SQLite history intact for Tier-1 resume.
+  Future<int> reapIdleBackgroundSessions() async {
+    final report = await reapIdleSessions(
+      includeActive: false,
+      unloadCold: true,
+    );
+    return report.reapedBackgroundCount;
+  }
+
+  /// Unified host-side idle reaping & cold-unloading pass (`ADR 0015`).
+  ///
+  /// - Disconnects eligible background sessions idle `>= idleDisconnectTimeout`
+  ///   (and optionally unloads their Dart entries when [unloadCold] is `true`).
+  /// - When [includeActive] is `true`, disconnects an eligible active foreground
+  ///   tab idle `>= activeIdleDisconnectTimeout` while preserving visible UI
+  ///   entries (`unloadColdEntries: false`).
+  /// - When [forceEligibleNow] is `true`, ignores idle TTLs (used by explicit
+  ///   operator `POST /v1/sessions/reap-idle` sweeps) while still enforcing all
+  ///   active-turn/approval/goal safety checks.
+  Future<SessionReapReport> reapIdleSessions({
+    bool includeActive = true,
+    bool unloadCold = true,
+    bool forceEligibleNow = false,
+  }) async {
+    final now = _clock();
+    var reapedBackground = 0;
+    var reapedActive = 0;
+    var reapedError = 0;
+    var coldUnloaded = 0;
+
+    for (final session in List<SessionController>.of(_sessions)) {
+      final isActive = session.state.id == _activeSessionId;
+      if (isActive && !includeActive) continue;
+      if (!session.isEligibleForIdleReap) continue;
+
+      final threshold = isActive
+          ? activeIdleDisconnectTimeout
+          : idleDisconnectTimeout;
+      if (!forceEligibleNow) {
+        if (threshold <= Duration.zero) continue;
+        if (now.difference(session.lastActivityAt) < threshold) continue;
+      }
+
+      final wasError = session.state.status == SessionStatus.error;
+      final hadLoadedEntries = session.state.entriesLoaded;
+      final shouldUnload = !isActive && unloadCold;
+      final idleSecs = now.difference(session.lastActivityAt).inSeconds;
+
+      if (await session.disconnectIdleForMemory(
+        unloadColdEntries: shouldUnload,
+      )) {
+        if (isActive) {
+          reapedActive += 1;
+          _totalReapedActiveCount += 1;
+        } else {
+          reapedBackground += 1;
+          _totalReapedBackgroundCount += 1;
+        }
+        if (wasError) {
+          reapedError += 1;
+          _totalReapedErrorCount += 1;
+        }
+        if (shouldUnload && hadLoadedEntries && !session.state.entriesLoaded) {
+          coldUnloaded += 1;
+          _totalColdUnloadedCount += 1;
+        }
+        _recordReap(
+          timestamp: now,
+          sessionId: session.state.id,
+          action: isActive ? 'disconnect_active' : 'disconnect_background',
+          reason: forceEligibleNow
+              ? 'manual_reap'
+              : (wasError ? 'stale_error_session' : 'idle_ttl'),
+          idleSeconds: idleSecs,
+        );
+      }
+    }
+
+    if (unloadCold) {
+      coldUnloaded += enforceHotLoadedSessionLimit();
+    }
     _ensureIdleReapTimer();
-    return reaped;
+    return SessionReapReport(
+      reapedBackgroundCount: reapedBackground,
+      reapedActiveCount: reapedActive,
+      reapedErrorCount: reapedError,
+      coldUnloadedCount: coldUnloaded,
+    );
   }
 
   void _ensureIdleReapTimer() {
-    if (idleDisconnectTimeout <= Duration.zero ||
-        idleReapCheckInterval <= Duration.zero) {
+    final anyReapEnabled =
+        idleDisconnectTimeout > Duration.zero ||
+        activeIdleDisconnectTimeout > Duration.zero;
+    if (!anyReapEnabled || idleReapCheckInterval <= Duration.zero) {
       _idleReapTimer?.cancel();
       _idleReapTimer = null;
       return;
     }
-    var connectedCount = 0;
+    var hasConnected = false;
     for (final session in _sessions) {
       if (session.isConnectedLocally) {
-        connectedCount += 1;
-        if (connectedCount >= 2) break;
+        hasConnected = true;
+        break;
       }
     }
-    if (connectedCount >= 2) {
+    if (hasConnected) {
       _idleReapTimer ??= Timer.periodic(
         idleReapCheckInterval,
-        (_) => unawaited(reapIdleBackgroundSessions()),
+        (_) => unawaited(reapIdleSessions(includeActive: true)),
       );
     } else if (_idleReapTimer != null) {
       _idleReapTimer!.cancel();

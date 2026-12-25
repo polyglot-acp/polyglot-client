@@ -1210,5 +1210,66 @@ branch refs/heads/main
         expect(rebound.gitCommonDir, isNull);
       },
     );
+
+    test(
+      'ADR 0015: exposes GET /v1/health memory telemetry, POST /v1/sessions/reap-idle, and rejects non-object JSON or bogus project route',
+      () async {
+        final baseUrl = apiServer.baseUrl!;
+        final token = apiServer.authToken!;
+
+        final health = await _sendJson(
+          client,
+          'GET',
+          '$baseUrl/v1/health',
+          bearerToken: token,
+        );
+        expect(health.statusCode, HttpStatus.ok);
+        final mem = health.body['memory']! as Map<String, Object?>;
+        expect((mem['rssBytes']! as int), greaterThan(0));
+        expect(mem['sessionCount'], isA<int>());
+        expect(mem['reaper'], isA<Map<Object?, Object?>>());
+
+        // Valid POST /v1/sessions/reap-idle succeeds without duplicating health `memory`.
+        final reapOk = await _sendJson(
+          client,
+          'POST',
+          '$baseUrl/v1/sessions/reap-idle',
+          bearerToken: token,
+          payload: const <String, Object?>{
+            'includeActive': true,
+            'unloadCold': true,
+            'forceEligibleNow': true,
+          },
+        );
+        expect(reapOk.statusCode, HttpStatus.ok);
+        expect(reapOk.body['ok'], isTrue);
+        expect(reapOk.body['totalDisconnectedCount'], 0);
+        expect(reapOk.body.containsKey('memory'), isFalse);
+
+        // Non-object (`[]`) and syntactically malformed (`{bad`) JSON must return 400.
+        for (final invalidBody in const <String>['[]', '{bad']) {
+          final badReq = await client.openUrl(
+            'POST',
+            Uri.parse('$baseUrl/v1/sessions/reap-idle'),
+          );
+          badReq.headers.contentType = ContentType.json;
+          badReq.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+          badReq.write(invalidBody);
+          final badResp = await badReq.close();
+          await badResp.drain<void>();
+          expect(badResp.statusCode, HttpStatus.badRequest, reason: invalidBody);
+        }
+
+        // `/v1/projects/reap-idle` must NOT exist as a reap route.
+        final wrongRoute = await _sendJson(
+          client,
+          'POST',
+          '$baseUrl/v1/projects/reap-idle',
+          bearerToken: token,
+          payload: const <String, Object?>{},
+        );
+        expect(wrongRoute.statusCode, isNot(HttpStatus.ok));
+      },
+    );
   });
 }

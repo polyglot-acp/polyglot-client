@@ -157,6 +157,8 @@ final class WebChipLiveService extends ChangeNotifier {
   final ProcessRunner _processRunner;
   final Duration _cacheTtl;
 
+  static const int _maxLiveInfoCacheEntries = 256;
+
   final List<WebChipLiveEnricherPlugin> _plugins = [];
   final Map<String, WebChipLiveInfo> _cache = {};
   final Map<String, Future<WebChipLiveInfo>> _inFlight = {};
@@ -225,13 +227,27 @@ final class WebChipLiveService extends ChangeNotifier {
 
   /// Returns cached live metadata for [url] if present and fresh.
   WebChipLiveInfo? cachedFor(String url) {
-    final entry = _cache[url.trim()];
+    final key = url.trim();
+    final entry = _cache.remove(key);
     if (entry == null) return null;
     if (DateTime.now().difference(entry.fetchedAt) > _cacheTtl) {
-      _cache.remove(url.trim());
       return null;
     }
+    // Re-insert at tail to maintain LRU recency order.
+    _cache[key] = entry;
     return entry;
+  }
+
+  void _putLiveCache(String key, WebChipLiveInfo info) {
+    _cache.remove(key);
+    if (_cache.length >= _maxLiveInfoCacheEntries) {
+      final now = DateTime.now();
+      _cache.removeWhere((_, v) => now.difference(v.fetchedAt) > _cacheTtl);
+      while (_cache.length >= _maxLiveInfoCacheEntries) {
+        _cache.remove(_cache.keys.first);
+      }
+    }
+    _cache[key] = info;
   }
 
   void invalidate(String url) {
@@ -327,7 +343,7 @@ final class WebChipLiveService extends ChangeNotifier {
                   providerId: info.providerId,
                   error: info.error,
                 );
-          _cache[url] = withActions;
+          _putLiveCache(url, withActions);
           notifyListeners();
           return withActions;
         }
@@ -347,7 +363,7 @@ final class WebChipLiveService extends ChangeNotifier {
       fetchedAt: now,
       providerId: 'fallback',
     );
-    _cache[url] = fallback;
+    _putLiveCache(url, fallback);
     notifyListeners();
     return fallback;
   }
@@ -1252,9 +1268,27 @@ final class AuthenticatedWebPageEnricher extends WebChipLiveEnricherPlugin {
     );
   }
 
+  static const int _maxOriginCssCacheEntries = 256;
   static final Map<String, ({WebChipExtractedCssTokens tokens, DateTime at})>
   _originCssCache = {};
   static const Duration _cssCacheTtl = Duration(minutes: 30);
+
+  static void _putOriginCssCache(
+    String origin,
+    WebChipExtractedCssTokens tokens,
+    DateTime now,
+  ) {
+    _originCssCache.remove(origin);
+    _originCssCache[origin] = (tokens: tokens, at: now);
+    if (_originCssCache.length > _maxOriginCssCacheEntries) {
+      _originCssCache.removeWhere(
+        (_, entry) => now.difference(entry.at) >= _cssCacheTtl,
+      );
+      while (_originCssCache.length > _maxOriginCssCacheEntries) {
+        _originCssCache.remove(_originCssCache.keys.first);
+      }
+    }
+  }
 
   static Future<WebChipExtractedCssTokens?> _extractOrReuseCss({
     required Uri uri,
@@ -1273,9 +1307,16 @@ final class AuthenticatedWebPageEnricher extends WebChipLiveEnricherPlugin {
     }
 
     final origin = '${uri.scheme}://${uri.host.toLowerCase()}';
+    final now = DateTime.now();
     final cached = _originCssCache[origin];
-    if (cached != null && DateTime.now().difference(cached.at) < _cssCacheTtl) {
-      return cached.tokens;
+    if (cached != null) {
+      if (now.difference(cached.at) < _cssCacheTtl) {
+        // Touch LRU order.
+        _originCssCache.remove(origin);
+        _originCssCache[origin] = cached;
+        return cached.tokens;
+      }
+      _originCssCache.remove(origin);
     }
 
     var tokens = WebChipCssExtractor.extract(pageUri: uri, html: html);
@@ -1303,7 +1344,7 @@ final class AuthenticatedWebPageEnricher extends WebChipLiveEnricherPlugin {
     }
 
     if (tokens != null) {
-      _originCssCache[origin] = (tokens: tokens, at: DateTime.now());
+      _putOriginCssCache(origin, tokens, DateTime.now());
     }
     return tokens;
   }

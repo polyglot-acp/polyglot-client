@@ -303,6 +303,7 @@ final class SessionController extends ChangeNotifier {
   SessionSnapshot _state;
   int _entryCounter = 0;
   int _queueCounter = 0;
+  int _inFlightOperations = 0;
   bool _disposed = false;
   Timer? _persistDebounceTimer;
   bool? _observedSupportsNativeSteer;
@@ -329,18 +330,49 @@ final class SessionController extends ChangeNotifier {
   bool get isConnectedLocally =>
       _remoteDelegate == null && _rustBridge.isRegistered;
 
-  /// Whether this session is safe to disconnect during background idle memory
-  /// reaping without interrupting an active turn, approval, goal, or shell run.
+  bool get _hasActiveAuxiliaryWork =>
+      _state.usage.compactionInProgress ||
+      _state.hasPendingSteer ||
+      _state.activeBackgroundTasks.isNotEmpty ||
+      _state.sideBranches.any((b) => b.turnStatus == BranchTurnStatus.running);
+
+  /// Whether this session is safe to disconnect during idle memory reaping
+  /// without interrupting an active turn, approval, goal, side branch,
+  /// background task, compaction, steer, or shell run (`ADR 0015`: includes
+  /// both quiescent `idle` and stale `error` sessions).
   bool get isEligibleForIdleReap =>
       !_disposed &&
       isConnectedLocally &&
-      _state.status == SessionStatus.idle &&
+      !_rustBridge.isInitializing &&
+      _inFlightOperations == 0 &&
+      (_state.status == SessionStatus.idle ||
+          _state.status == SessionStatus.error) &&
       !_promptDispatcher.isPromptRpcInFlight &&
       _state.pendingPermission == null &&
       _state.pendingQuestion == null &&
       _state.queuedPrompts.isEmpty &&
+      !_hasActiveAuxiliaryWork &&
       !_localShell.hasRunningProcesses &&
       _state.activeGoal?.status != GoalStatus.active;
+
+  /// Whether in-memory transcript entries can be unloaded to a cold header
+  /// summary (`entriesLoaded: false`) backed by SQLite (`ADR 0015`).
+  bool get isEligibleForColdUnload =>
+      !_disposed &&
+      _remoteDelegate == null &&
+      !isConnectedLocally &&
+      !_rustBridge.isInitializing &&
+      _inFlightOperations == 0 &&
+      _state.entriesLoaded &&
+      (_state.status == SessionStatus.idle ||
+          _state.status == SessionStatus.error) &&
+      !_promptDispatcher.isPromptRpcInFlight &&
+      _state.pendingPermission == null &&
+      _state.pendingQuestion == null &&
+      !_hasActiveAuxiliaryWork &&
+      !_localShell.hasRunningProcesses &&
+      _state.activeGoal?.status != GoalStatus.active &&
+      (database != null || _state.entries.isEmpty);
 
   /// Number of completed `!cmd` shell executions queued for the next prompt.
   int get pendingShellContextCount => _localShell.pendingShellContextCount;
@@ -383,13 +415,60 @@ final class SessionController extends ChangeNotifier {
     _lastActivityAt = _clock();
   }
 
-  /// Tears down the live child ACP process and evicts cold Rust in-memory
-  /// transcript state while preserving Flutter [state], SQLite history, and
-  /// `providerSessions` for transparent Tier-1 `session/resume` on the next prompt.
-  Future<bool> disconnectIdleForMemory() async {
+  Future<T> _runGuardedOperation<T>(Future<T> Function() action) async {
+    touchActivity();
+    _inFlightOperations++;
+    try {
+      return await action();
+    } finally {
+      _inFlightOperations--;
+    }
+  }
+
+  /// Unloads in-memory entries to a cold header (`entriesLoaded: false`),
+  /// flushing dirty state and releasing `PolyglotDatabase._persistedTracks`
+  /// without mutating `_lastActivityAt` (`ADR 0015`).
+  bool unloadColdEntriesForMemory() {
+    if (!isEligibleForColdUnload) return false;
+    final db = database;
+    if (db != null) {
+      if (_persistDebounceTimer != null ||
+          (_state.entries.isNotEmpty && !db.hasPersistedTrack(_state.id))) {
+        _persistNow();
+      }
+      db.releaseSessionTrack(_state.id);
+    }
+    final persistedCount = db != null
+        ? db.countSessionEntries(_state.id)
+        : _state.entries.length;
+    _setRawState(
+      _state.copyWith(
+        entries: const <TranscriptEntry>[],
+        entriesLoaded: false,
+        persistedEntryCount: persistedCount,
+        totalEntryCount: persistedCount,
+        hasMoreBefore: persistedCount > 0,
+        clearOldestLoadedSeq: true,
+        loadingMoreBefore: false,
+        clearLoadMoreError: true,
+        isColdRestored: true,
+      ),
+    );
+    _notifyStateChanged();
+    return true;
+  }
+
+  /// Disconnects the child ACP process and evicts Rust state while preserving
+  /// SQLite history and `providerSessions` for Tier-1 `session/resume` (`ADR 0015`).
+  Future<bool> disconnectIdleForMemory({bool unloadColdEntries = false}) async {
     if (!isEligibleForIdleReap) return false;
     _rustBridge.disconnectForIdle();
-    _updateState(_state.copyWith(isColdRestored: true), persist: false);
+    if (unloadColdEntries && isEligibleForColdUnload) {
+      unloadColdEntriesForMemory();
+    } else {
+      _setRawState(_state.copyWith(isColdRestored: true));
+      _notifyStateChanged();
+    }
     return true;
   }
 
@@ -1132,6 +1211,7 @@ final class SessionController extends ChangeNotifier {
     _promptDispatcher.completeActiveTurnSettled();
     planMcpServer?.unregisterSession(_state.id);
     _rustBridge.close();
+    database?.releaseSessionTrack(_state.id);
     eventBus.removeSession(_state.id);
   }
 
@@ -1167,6 +1247,13 @@ final class _SessionControllerHost implements SessionRuntimeHost {
 
   @override
   void notifyStateChanged() => _c._notifyStateChanged();
+
+  @override
+  void touchActivity() => _c.touchActivity();
+
+  @override
+  Future<T> runGuardedOperation<T>(Future<T> Function() action) =>
+      _c._runGuardedOperation(action);
 
   @override
   AgentProfile get profile => _c._profile;

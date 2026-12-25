@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../agents/agent_adapter.dart';
 import '../../agents/agent_error.dart';
+import '../../infra/hub_protocol.dart';
 import '../../infra/hub_sync.dart';
 import '../../infra/polyglot_plan_mcp_server.dart';
 import '../../infra/process_runner.dart';
@@ -53,6 +54,9 @@ final class SessionRustRuntimeBridge {
 
   /// Whether this session currently holds a live session inside Rust `acpd-core`.
   bool get isRegistered => _rustSessionRegistered;
+
+  /// Whether a Rust session creation/hydration RPC is currently in flight.
+  bool get isInitializing => _rustSessionInitFuture != null;
 
   /// Latest Hub Protocol v1 sequence number observed from Rust `AcpdEngine`.
   int get lastRustSeq => _rustSyncTracker.lastSeq;
@@ -138,6 +142,7 @@ final class SessionRustRuntimeBridge {
             'Ensure acpd_ffi is bundled next to the executable and restart Polyglot.',
       );
     }
+    _host.touchActivity();
     _host.ensureEntriesLoaded();
     if (forceReconnect && _rustSessionRegistered) {
       _host.acpdEngine!.disconnectSession(_host.state.id);
@@ -440,6 +445,9 @@ final class SessionRustRuntimeBridge {
         }
         final rawOps = payload['ops'];
         if (rawOps is! List) return;
+        if (!_host.state.entriesLoaded) {
+          _host.ensureEntriesLoaded();
+        }
         final res = HubSessionMapper.applyDeltaOps(
           _host.state,
           rawOps,
@@ -536,6 +544,8 @@ final class SessionRustRuntimeBridge {
       case 'approval.resolved':
         final res = HubSessionMapper.applyApprovalResolved(_host.state);
         applyRustApplyResult(res);
+      case 'session.evicted':
+        _markEvictedFromRust();
       case 'session.branch.disposed':
         final branchId = payload['branchId'] as String?;
         final acpSessionId = payload['acpSessionId'] as String?;
@@ -576,6 +586,13 @@ final class SessionRustRuntimeBridge {
     }
   }
 
+  void _markEvictedFromRust() {
+    _rustSessionRegistered = false;
+    _rustSyncTracker.applySnapshot(0);
+    _host.setRawState(_host.state.copyWith(isColdRestored: true));
+    _host.notifyStateChanged();
+  }
+
   Future<void> _resyncRustSession({required int fromSeq}) async {
     final engine = _host.acpdEngine;
     if (_host.isDisposed || engine == null || !_rustSessionRegistered) return;
@@ -586,6 +603,14 @@ final class SessionRustRuntimeBridge {
       );
       if (!_host.isDisposed && reply['detail'] == 'up_to_date') {
         _rustSyncTracker.markUpToDate();
+      }
+    } on HubRelayException catch (error) {
+      if (!_host.isDisposed) {
+        if (error.code == 'session_not_found') {
+          _markEvictedFromRust();
+        } else {
+          _rustSyncTracker.markUpToDate();
+        }
       }
     } catch (_) {
       if (!_host.isDisposed) {

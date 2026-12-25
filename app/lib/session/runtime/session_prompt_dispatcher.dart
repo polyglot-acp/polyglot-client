@@ -184,6 +184,38 @@ final class SessionPromptDispatcher {
     Map<String, String>? configOverrides,
     Map<String, String>? restoreConfigAfterTurn,
     bool forceInterrupt = false,
+  }) => _host.runGuardedOperation(
+    () => _sendPromptViaRustEngineGuarded(
+      trimmed,
+      attachments: attachments,
+      systemPrefix: systemPrefix,
+      skillsRegistry: skillsRegistry,
+      dispatchMode: dispatchMode,
+      workflowModeName: workflowModeName,
+      sourceSessionId: sourceSessionId,
+      sourceSessionTitle: sourceSessionTitle,
+      delegationChain: delegationChain,
+      senderDeviceName: senderDeviceName,
+      configOverrides: configOverrides,
+      restoreConfigAfterTurn: restoreConfigAfterTurn,
+      forceInterrupt: forceInterrupt,
+    ),
+  );
+
+  Future<void> _sendPromptViaRustEngineGuarded(
+    String trimmed, {
+    List<ComposerAttachment> attachments = const [],
+    String? systemPrefix,
+    SkillCatalogPort? skillsRegistry,
+    String dispatchMode = 'normal',
+    String? workflowModeName,
+    String? sourceSessionId,
+    String? sourceSessionTitle,
+    List<String> delegationChain = const [],
+    String? senderDeviceName,
+    Map<String, String>? configOverrides,
+    Map<String, String>? restoreConfigAfterTurn,
+    bool forceInterrupt = false,
   }) async {
     if (_host.isDisposed || !_host.isRustEngineBacked) return;
     await _host.ensureRustEngineHydrated();
@@ -881,132 +913,134 @@ final class SessionPromptDispatcher {
     // Hydrate while `profile` still points to the previous provider so any
     // snapshot emitted during `session.hydrate` never poisons `targetProfile`'s
     // capabilities cache (#7).
-    await _host.ensureRustEngineHydrated();
-    if (_host.isDisposed) return;
-    await _host.acpdEngine!.ensureProviderProfile(
-      targetProfile,
-      executableOverride: executableOverride,
-    );
-    final runtime = await _host.collectRustRuntimeOverrides();
-    if (_host.isDisposed) return;
+    await _host.runGuardedOperation(() async {
+      await _host.ensureRustEngineHydrated();
+      if (_host.isDisposed) return;
+      await _host.acpdEngine!.ensureProviderProfile(
+        targetProfile,
+        executableOverride: executableOverride,
+      );
+      final runtime = await _host.collectRustRuntimeOverrides();
+      if (_host.isDisposed) return;
 
-    final validCaps =
-        (cachedCapabilities != null &&
-            cachedCapabilities.agentId == targetProfile.id)
-        ? cachedCapabilities
-        : null;
-    final rawBaseOptions = validCaps != null
-        ? validCaps.configOptionsForModel(targetModelId)
-        : const <ConfigOption>[];
-    final baseOptions = rawBaseOptions.isNotEmpty
-        ? AgentAdapterFactory.forProfile(
-            targetProfile,
-          ).normalizeConfigOptions(rawBaseOptions)
-        : const <ConfigOption>[];
-    final resolvedModelLabel = baseOptions.isNotEmpty
-        ? AgentAdapter.findOptionForSlot(
+      final validCaps =
+          (cachedCapabilities != null &&
+              cachedCapabilities.agentId == targetProfile.id)
+          ? cachedCapabilities
+          : null;
+      final rawBaseOptions = validCaps != null
+          ? validCaps.configOptionsForModel(targetModelId)
+          : const <ConfigOption>[];
+      final baseOptions = rawBaseOptions.isNotEmpty
+          ? AgentAdapterFactory.forProfile(
+              targetProfile,
+            ).normalizeConfigOptions(rawBaseOptions)
+          : const <ConfigOption>[];
+      final resolvedModelLabel = baseOptions.isNotEmpty
+          ? AgentAdapter.findOptionForSlot(
+              baseOptions,
+              AgentConfigSlot.model,
+            )?.currentLabel
+          : null;
+
+      final prevProfile = _host.profile;
+      final prevExecutableOverride = _host.executableOverride;
+      final prevModelId = _host.preferredModelId;
+      final prevThoughtLevel = _host.preferredThoughtLevel;
+      final prevModeId = _host.preferredModeId;
+
+      _host.profile = targetProfile;
+      _host.executableOverride = executableOverride;
+      _host.preferredModelId = targetModelId;
+      final desiredThought = targetThoughtLevel ?? _host.preferredThoughtLevel;
+      final desiredMode = _host.state.bypassPermissions
+          ? SessionSnapshot.bypassPermissionsModeId
+          : (targetModeId ?? _host.preferredModeId);
+      _host.preferredThoughtLevel = desiredThought;
+      _host.preferredModeId = desiredMode;
+
+      final resolvedTargetModelId =
+          targetModelId ??
+          AgentAdapter.findOptionForSlot(
             baseOptions,
             AgentConfigSlot.model,
-          )?.currentLabel
-        : null;
-
-    final prevProfile = _host.profile;
-    final prevExecutableOverride = _host.executableOverride;
-    final prevModelId = _host.preferredModelId;
-    final prevThoughtLevel = _host.preferredThoughtLevel;
-    final prevModeId = _host.preferredModeId;
-
-    _host.profile = targetProfile;
-    _host.executableOverride = executableOverride;
-    _host.preferredModelId = targetModelId;
-    final desiredThought = targetThoughtLevel ?? _host.preferredThoughtLevel;
-    final desiredMode = _host.state.bypassPermissions
-        ? SessionSnapshot.bypassPermissionsModeId
-        : (targetModeId ?? _host.preferredModeId);
-    _host.preferredThoughtLevel = desiredThought;
-    _host.preferredModeId = desiredMode;
-
-    final resolvedTargetModelId =
-        targetModelId ??
-        AgentAdapter.findOptionForSlot(
-          baseOptions,
-          AgentConfigSlot.model,
-        )?.currentValue;
-    try {
-      await _host.acpdEngine!.switchProvider(
-        sessionId: _host.state.id,
-        targetAgentId: targetProfile.id,
-        targetAgentName: targetProfile.name,
-        targetModelLabel: resolvedModelLabel,
-        mcpServers: runtime.mcpServers,
-        systemPrompt: runtime.systemPrompt,
-        envOverrides: runtime.envOverrides,
-        compactionPolicy: _host.resolvedCompactionPolicyJson(
-          modelIdOverride: resolvedTargetModelId,
-          allowFallbackToState: false,
+          )?.currentValue;
+      try {
+        await _host.acpdEngine!.switchProvider(
+          sessionId: _host.state.id,
+          targetAgentId: targetProfile.id,
+          targetAgentName: targetProfile.name,
+          targetModelLabel: resolvedModelLabel,
+          mcpServers: runtime.mcpServers,
+          systemPrompt: runtime.systemPrompt,
+          envOverrides: runtime.envOverrides,
+          compactionPolicy: _host.resolvedCompactionPolicyJson(
+            modelIdOverride: resolvedTargetModelId,
+            allowFallbackToState: false,
+          ),
+        );
+      } catch (_) {
+        _host.profile = prevProfile;
+        _host.executableOverride = prevExecutableOverride;
+        _host.preferredModelId = prevModelId;
+        _host.preferredThoughtLevel = prevThoughtLevel;
+        _host.preferredModeId = prevModeId;
+        rethrow;
+      }
+      if (_host.isDisposed) return;
+      final state = _host.state;
+      final rawAffinity = state.providerSessions[targetProfile.id];
+      final targetAffinity =
+          (rawAffinity != null &&
+              rawAffinity.isValidForEpoch(state.mainlineEpoch))
+          ? rawAffinity
+          : null;
+      final nextParticipants =
+          state.participatingAgentIds.contains(targetProfile.id)
+          ? state.participatingAgentIds
+          : List<String>.unmodifiable([
+              ...state.participatingAgentIds,
+              targetProfile.id,
+            ]);
+      // Only retain `state.configOptions` if a fresh snapshot for `targetProfile`
+      // already populated them during `switchProvider`; never carry over stale
+      // options from `prevProfile` (#7).
+      final hasFreshTargetConfig =
+          state.agentProfileId == targetProfile.id &&
+          state.configOptions.isNotEmpty;
+      final resolvedConfigOptions = baseOptions.isNotEmpty
+          ? baseOptions
+          : (hasFreshTargetConfig
+                ? state.configOptions
+                : const <ConfigOption>[]);
+      final resolvedCommands = validCaps != null && validCaps.commands.isNotEmpty
+          ? validCaps.commands
+          : (state.agentProfileId == targetProfile.id
+                ? state.availableCommands
+                : const <AvailableCommand>[]);
+      final resolvedTierLabel =
+          validCaps?.tierLabel ??
+          (state.agentProfileId == targetProfile.id
+              ? state.activeTierLabel
+              : null);
+      _host.updateState(
+        state.copyWith(
+          agentProfileId: targetProfile.id,
+          acpSessionId: targetAffinity?.acpSessionId,
+          clearAcpSessionId: targetAffinity == null,
+          isColdRestored: targetAffinity != null,
+          participatingAgentIds: nextParticipants,
+          clearModels: true,
+          clearModes: true,
+          configOptions: List<ConfigOption>.unmodifiable(resolvedConfigOptions),
+          availableCommands: List<AvailableCommand>.unmodifiable(
+            resolvedCommands,
+          ),
+          activeTierLabel: resolvedTierLabel,
+          clearActiveTierLabel: resolvedTierLabel == null,
         ),
       );
-    } catch (_) {
-      _host.profile = prevProfile;
-      _host.executableOverride = prevExecutableOverride;
-      _host.preferredModelId = prevModelId;
-      _host.preferredThoughtLevel = prevThoughtLevel;
-      _host.preferredModeId = prevModeId;
-      rethrow;
-    }
-    if (_host.isDisposed) return;
-    final state = _host.state;
-    final rawAffinity = state.providerSessions[targetProfile.id];
-    final targetAffinity =
-        (rawAffinity != null &&
-            rawAffinity.isValidForEpoch(state.mainlineEpoch))
-        ? rawAffinity
-        : null;
-    final nextParticipants =
-        state.participatingAgentIds.contains(targetProfile.id)
-        ? state.participatingAgentIds
-        : List<String>.unmodifiable([
-            ...state.participatingAgentIds,
-            targetProfile.id,
-          ]);
-    // Only retain `state.configOptions` if a fresh snapshot for `targetProfile`
-    // already populated them during `switchProvider`; never carry over stale
-    // options from `prevProfile` (#7).
-    final hasFreshTargetConfig =
-        state.agentProfileId == targetProfile.id &&
-        state.configOptions.isNotEmpty;
-    final resolvedConfigOptions = baseOptions.isNotEmpty
-        ? baseOptions
-        : (hasFreshTargetConfig
-              ? state.configOptions
-              : const <ConfigOption>[]);
-    final resolvedCommands = validCaps != null && validCaps.commands.isNotEmpty
-        ? validCaps.commands
-        : (state.agentProfileId == targetProfile.id
-              ? state.availableCommands
-              : const <AvailableCommand>[]);
-    final resolvedTierLabel =
-        validCaps?.tierLabel ??
-        (state.agentProfileId == targetProfile.id
-            ? state.activeTierLabel
-            : null);
-    _host.updateState(
-      state.copyWith(
-        agentProfileId: targetProfile.id,
-        acpSessionId: targetAffinity?.acpSessionId,
-        clearAcpSessionId: targetAffinity == null,
-        isColdRestored: targetAffinity != null,
-        participatingAgentIds: nextParticipants,
-        clearModels: true,
-        clearModes: true,
-        configOptions: List<ConfigOption>.unmodifiable(resolvedConfigOptions),
-        availableCommands: List<AvailableCommand>.unmodifiable(
-          resolvedCommands,
-        ),
-        activeTierLabel: resolvedTierLabel,
-        clearActiveTierLabel: resolvedTierLabel == null,
-      ),
-    );
+    });
   }
 
   /// Cancels the currently running turn via `prompt.cancel`.
@@ -1073,12 +1107,14 @@ final class SessionPromptDispatcher {
       return;
     }
     try {
-      await _host.ensureRustEngineHydrated();
-      if (_host.isDisposed) return;
-      await _host.acpdEngine!.compactSession(
-        sessionId: _host.state.id,
-        instructions: instructions,
-      );
+      await _host.runGuardedOperation(() async {
+        await _host.ensureRustEngineHydrated();
+        if (_host.isDisposed) return;
+        await _host.acpdEngine!.compactSession(
+          sessionId: _host.state.id,
+          instructions: instructions,
+        );
+      });
     } catch (error) {
       debugPrint('SessionController(Rust).compactSession failed: $error');
       final errText = error.toString();
