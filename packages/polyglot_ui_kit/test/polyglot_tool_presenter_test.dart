@@ -90,13 +90,13 @@ void main() {
         expect(agyExecute.portalTarget?.sessionId, 'sess_worker_42');
         expect(agyExecute.metadataChips, containsAll(<String>['queued', 'waited']));
 
-        // PascalCase call_mcp_tool wrapper
+        // PascalCase call_mcp_tool wrapper & lowercase `args` envelope
         final wrapped = PolyglotToolPresenter.present(
           title: 'call_mcp_tool',
           rawInput: const <String, Object?>{
             'ServerName': 'polyglot_app',
             'ToolName': 'polyglot_send_to_session',
-            'Arguments': <String, Object?>{'sessionId': 'sess_wrap_1'},
+            'args': <String, Object?>{'sessionId': 'sess_wrap_1'},
           },
         )!;
         expect(wrapped.canonicalToolName, 'polyglot_send_to_session');
@@ -217,6 +217,20 @@ void main() {
         // Never leaks raw JSON text as error detail.
         expect(failedNoReason.summary, 'Draft Task');
         expect(failedNoReason.hasNavigablePortal, isFalse);
+
+        // ACP transport-level failed status without JSON ok:false still suppresses dead portal.
+        final acpFailed = PolyglotToolPresenter.present(
+          title: 'MCP Tool polyglot_send_to_session',
+          kind: 'execute',
+          rawInput: const <String, Object?>{'sessionId': 'sess_missing_404'},
+          rawOutput: 'Permission rejected',
+          isFailed: true,
+        )!;
+        expect(acpFailed.isError, isTrue);
+        expect(acpFailed.title, 'Send to session · Failed');
+        expect(acpFailed.summary, 'Permission rejected');
+        expect(acpFailed.portalTarget, isNull);
+        expect(acpFailed.hasNavigablePortal, isFalse);
       },
     );
   });

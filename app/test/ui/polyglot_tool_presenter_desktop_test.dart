@@ -29,6 +29,7 @@ ToolCallEntry _toolEntry({
   required String id,
   required String title,
   String kind = 'other',
+  ToolCallStatus status = ToolCallStatus.completed,
   Object? rawInput,
   Object? rawOutput,
   List<ToolCallContent> content = const <ToolCallContent>[],
@@ -38,7 +39,7 @@ ToolCallEntry _toolEntry({
   toolCallId: 'call-$id',
   title: title,
   kind: kind,
-  status: ToolCallStatus.completed,
+  status: status,
   rawInput: rawInput,
   rawOutput: rawOutput,
   content: content,
@@ -307,6 +308,14 @@ void main() {
             ],
           ),
           _toolEntry(
+            id: 'tc-send-acp-failed',
+            title: 'MCP Tool polyglot_send_to_session',
+            kind: 'execute',
+            status: ToolCallStatus.failed,
+            rawInput: const <String, Object?>{'sessionId': 'sess_missing_404'},
+            rawOutput: 'Permission rejected',
+          ),
+          _toolEntry(
             id: 'tc-phone',
             title: 'polyglot_phone__pu_click',
             rawInput: const <String, Object?>{'x': 412, 'y': 880, 'label': 'Confirm'},
@@ -347,10 +356,14 @@ void main() {
         expect(find.text('Effort · Lower-bound rejected'), findsOneWidget);
         expect(find.textContaining('lower_bound_rejected'), findsOneWidget);
 
-        // Denied session portal surfaces error title, keeps output, and suppresses dead portal chip.
+        // Denied & ACP-failed session portals surface error titles and suppress dead portal chips.
         expect(find.text('Send to session · Denied'), findsOneWidget);
         expect(find.byKey(const ValueKey<String>('tool-row-portal-tc-send-denied')), findsNothing);
         expect(find.textContaining('cross_session_policy_denied'), findsAtLeastNWidgets(1));
+
+        expect(find.text('Send to session · Failed'), findsOneWidget);
+        expect(find.byKey(const ValueKey<String>('tool-row-portal-tc-send-acp-failed')), findsNothing);
+        expect(find.textContaining('Permission rejected'), findsAtLeastNWidgets(1));
 
         expect(find.text('PHONE'), findsOneWidget);
         expect(find.text('Tap · Confirm (412, 880)'), findsOneWidget);

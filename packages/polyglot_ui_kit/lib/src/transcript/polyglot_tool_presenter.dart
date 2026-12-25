@@ -62,7 +62,7 @@ abstract final class PolyglotToolPresenter {
   ];
   static const int _maxUnwrapDepth = 3;
   static const List<String> _envelopeKeys = <String>[
-    'arguments', 'input', 'params', 'result', 'structuredContent',
+    'arguments', 'args', 'input', 'params', 'result', 'structuredContent',
   ];
 
   static final RegExp _leadingPrefixPattern = RegExp(
@@ -88,6 +88,7 @@ abstract final class PolyglotToolPresenter {
     bool hasLocations = false,
     bool hasDiffs = false,
     bool hasCommand = false,
+    bool isFailed = false,
   }) {
     final kindLower = kind?.trim().toLowerCase();
     if ((kindLower != null && _excludedKinds.contains(kindLower)) ||
@@ -115,7 +116,12 @@ abstract final class PolyglotToolPresenter {
       if (outputText != null && outputText.trim().isNotEmpty)
         ..._unwrapMaps(outputText),
     ];
-    final errorState = _extractErrorState(outMaps, outputText: outputText);
+    final errorState = _extractErrorState(
+      outMaps,
+      rawOutput: rawOutput,
+      outputText: outputText,
+      isFailed: isFailed,
+    );
 
     if (_sessionPortalTools.contains(canonical)) {
       return _presentSessionPortal(
@@ -203,7 +209,9 @@ abstract final class PolyglotToolPresenter {
 
   static _ToolErrorState _extractErrorState(
     List<Map<Object?, Object?>> outMaps, {
+    Object? rawOutput,
     String? outputText,
+    bool isFailed = false,
   }) {
     final ok = outMaps.firstBool(const ['ok']);
     final mcpIsError = outMaps.firstBool(const ['isError', 'is_error']) == true;
@@ -211,7 +219,7 @@ abstract final class PolyglotToolPresenter {
       'reason', 'code', 'errorCode', 'error_code', 'error',
     ]);
     final denied = outMaps.firstBool(const ['denied']) == true;
-    final hasError = ok == false || mcpIsError || denied;
+    final hasError = isFailed || ok == false || mcpIsError || denied;
 
     String? detail = reason;
     if (detail == null && hasError) {
@@ -229,11 +237,16 @@ abstract final class PolyglotToolPresenter {
         }
         if (detail != null) break;
       }
+      final fallbackText =
+          (outputText != null && outputText.trim().isNotEmpty)
+          ? outputText.trim()
+          : (rawOutput is String && rawOutput.trim().isNotEmpty
+                ? rawOutput.trim()
+                : null);
       if (detail == null &&
-          outputText != null &&
-          outputText.trim().isNotEmpty &&
-          !outputText.trim().startsWith('{')) {
-        detail = _truncateSingleLine(outputText, 64);
+          fallbackText != null &&
+          !fallbackText.startsWith('{')) {
+        detail = _truncateSingleLine(fallbackText, 64);
       }
     }
     return _ToolErrorState(

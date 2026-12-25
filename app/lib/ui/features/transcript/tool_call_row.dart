@@ -94,6 +94,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
       hasLocations: entry.locations.isNotEmpty,
       hasDiffs: entry.diffs.isNotEmpty,
       hasCommand: entry.commandPreview != null,
+      isFailed: entry.status == ToolCallStatus.failed,
     );
     final isSemanticError =
         entry.status == ToolCallStatus.failed ||
