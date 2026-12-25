@@ -619,6 +619,9 @@ void _handleShellSessionPortal({
   hasLocalSession: (id) => sessionManager.sessionById(id) != null,
   isRemoteConnected: remoteCoordinator.isConnected,
   localNodeId: remoteCoordinator.localNodeId,
+  activeRemoteSession: remoteCoordinator.isConnected
+      ? remoteCoordinator.activeSession
+      : null,
   hasRemoteNode: (nodeId) =>
       remoteCoordinator.remoteNodes.any((node) => node.nodeId == nodeId),
   findRemoteSessionById: remoteCoordinator.findRemoteSessionById,
@@ -632,15 +635,15 @@ void _handleShellSessionPortal({
 /// connected Relay Hub remote sessions, and Turn Graph side branches.
 ///
 /// Guards remote routing against disconnected relays, self-node echoes
-/// (`targetNodeId == localNodeId`), and unknown peer node IDs so
-/// [RemoteShellCoordinator] state is never polluted. When a portal carries
-/// both a remote session and a branch ID, selects the remote session first
-/// and then opens the Turn Graph focused on that branch.
+/// (`targetNodeId == localNodeId`), and unknown peer node IDs. Supports
+/// remote+branch chaining and active remote mirror fallbacks when a remote
+/// session is outside the Relay Hub's 50-session inventory cache.
 void handleShellSessionPortalNavigation({
   required PolyglotSessionPortalTarget target,
   required bool Function(String sessionId) hasLocalSession,
   required bool isRemoteConnected,
   required String? localNodeId,
+  ({String nodeId, String sessionId})? activeRemoteSession,
   required bool Function(String nodeId) hasRemoteNode,
   required ({String nodeId, String sessionId})? Function(String sessionId)
   findRemoteSessionById,
@@ -650,65 +653,76 @@ void handleShellSessionPortalNavigation({
   required void Function([String? targetSessionId, String? targetBranchId])
   onOpenTurnGraph,
 }) {
-  final targetSessionId = target.sessionId?.trim();
-  final targetNodeId = target.nodeId?.trim();
-  final hasSession = targetSessionId != null && targetSessionId.isNotEmpty;
-  final hasNode = targetNodeId != null && targetNodeId.isNotEmpty;
-  final isSelfNode =
-      hasNode && localNodeId != null && targetNodeId == localNodeId;
+  final sessionId = target.sessionId?.trim();
+  final nodeId = target.nodeId?.trim();
+  final hasSession = sessionId != null && sessionId.isNotEmpty;
+  final hasNode = nodeId != null && nodeId.isNotEmpty;
+  final isSelfNode = hasNode && localNodeId != null && nodeId == localNodeId;
 
-  bool canRouteRemoteNode(String nodeId) =>
+  bool canRouteRemoteNode(String id) =>
       isRemoteConnected &&
-      (localNodeId == null || nodeId != localNodeId) &&
-      hasRemoteNode(nodeId);
+      (localNodeId == null || id != localNodeId) &&
+      hasRemoteNode(id);
 
-  if (hasNode && !isSelfNode && hasSession) {
-    if (canRouteRemoteNode(targetNodeId)) {
-      final remoteHit = findRemoteSessionById(targetSessionId);
-      if (remoteHit?.nodeId == targetNodeId ||
-          !hasLocalSession(targetSessionId)) {
-        onSelectRemoteSession(targetNodeId, targetSessionId);
-        if (target.hasBranch) {
-          onOpenTurnGraph(null, target.branchId);
-        }
-        return;
-      }
-    } else if (!hasLocalSession(targetSessionId)) {
-      // Offline/unknown remote peer node: do not pollute active remote state.
-      return;
-    }
-  }
-
-  if (target.hasBranch) {
-    if (hasSession) {
-      if (hasLocalSession(targetSessionId)) {
-        onClearActiveRemoteSession();
-        onOpenTurnGraph(targetSessionId, target.branchId);
-        return;
-      }
-      final remoteHit = findRemoteSessionById(targetSessionId);
-      if (remoteHit != null && canRouteRemoteNode(remoteHit.nodeId)) {
-        onSelectRemoteSession(remoteHit.nodeId, remoteHit.sessionId);
-        onOpenTurnGraph(null, target.branchId);
-        return;
-      }
-      return;
-    }
-    if (!hasNode || isSelfNode) {
+  // Branch-only target (no sessionId): open local Turn Graph unless bound to an
+  // external remote node.
+  if (!hasSession) {
+    if (target.hasBranch && (!hasNode || isSelfNode)) {
       onOpenTurnGraph(null, target.branchId);
     }
     return;
   }
 
-  if (hasSession) {
-    if (hasLocalSession(targetSessionId)) {
-      onClearActiveRemoteSession();
-      onSelectLocalSession(targetSessionId);
+  // Resolve destination once: explicit remote node -> local -> remote lookup ->
+  // active remote mirror fallback (for remote sessions beyond top-50 cache).
+  String? resolvedRemoteNodeId;
+  var resolvedLocal = false;
+  var alreadyActiveRemote = false;
+
+  if (hasNode && !isSelfNode) {
+    if (canRouteRemoteNode(nodeId)) {
+      final hit = findRemoteSessionById(sessionId);
+      if (hit?.nodeId == nodeId || !hasLocalSession(sessionId)) {
+        resolvedRemoteNodeId = nodeId;
+      } else {
+        resolvedLocal = true;
+      }
+    } else if (hasLocalSession(sessionId)) {
+      resolvedLocal = true;
+    } else {
       return;
     }
-    final remoteHit = findRemoteSessionById(targetSessionId);
-    if (remoteHit != null && canRouteRemoteNode(remoteHit.nodeId)) {
-      onSelectRemoteSession(remoteHit.nodeId, remoteHit.sessionId);
+  } else if (hasLocalSession(sessionId)) {
+    resolvedLocal = true;
+  } else if (activeRemoteSession != null &&
+      activeRemoteSession.sessionId == sessionId &&
+      canRouteRemoteNode(activeRemoteSession.nodeId)) {
+    alreadyActiveRemote = true;
+  } else {
+    final hit = findRemoteSessionById(sessionId);
+    if (hit != null && canRouteRemoteNode(hit.nodeId)) {
+      resolvedRemoteNodeId = hit.nodeId;
+    } else if (activeRemoteSession != null &&
+        canRouteRemoteNode(activeRemoteSession.nodeId)) {
+      resolvedRemoteNodeId = activeRemoteSession.nodeId;
+    }
+  }
+
+  if (resolvedLocal) {
+    onClearActiveRemoteSession();
+    if (target.hasBranch) {
+      onOpenTurnGraph(sessionId, target.branchId);
+    } else {
+      onSelectLocalSession(sessionId);
+    }
+  } else if (alreadyActiveRemote) {
+    if (target.hasBranch) {
+      onOpenTurnGraph(null, target.branchId);
+    }
+  } else if (resolvedRemoteNodeId != null) {
+    onSelectRemoteSession(resolvedRemoteNodeId, sessionId);
+    if (target.hasBranch) {
+      onOpenTurnGraph(null, target.branchId);
     }
   }
 }

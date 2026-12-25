@@ -31,16 +31,11 @@ enum PolyglotToolAccent {
 /// while preserving short IDs verbatim.
 String formatPolyglotShortId(String rawId) {
   final clean = rawId.trim();
-  if (clean.length <= 14) return clean;
-  return '${clean.substring(0, 13)}…';
+  return clean.length <= 14 ? clean : '${clean.substring(0, 13)}…';
 }
 
 /// Navigable session/node/branch destination extracted from a Polyglot
 /// session-portal MCP tool invocation (Wave 0 TD-004a).
-///
-/// Consumed by Desktop (`ToolCallRow` / `TranscriptView` / `TurnGraphTab`) and
-/// Mobile clients to route directly to the target local session, remote Hub
-/// node session, or side branch.
 @immutable
 final class PolyglotSessionPortalTarget {
   const PolyglotSessionPortalTarget({
@@ -51,27 +46,15 @@ final class PolyglotSessionPortalTarget {
     this.displayTitle,
   });
 
-  /// Full Polyglot session ID when resolved from arguments or tool output.
   final String? sessionId;
-
-  /// Remote Relay Hub node ID when targeting or originating from a remote peer.
   final String? nodeId;
-
-  /// Friendly human-readable remote node name when available.
   final String? nodeLabel;
-
-  /// Target side-branch ID for branch-scoped portals (`polyglot_branch_*` or
-  /// branch-scoped `polyglot_read_session`).
   final String? branchId;
-
-  /// Human-readable session or branch title when available.
   final String? displayTitle;
 
   bool get hasSession => sessionId != null && sessionId!.trim().isNotEmpty;
   bool get hasNode => nodeId != null && nodeId!.trim().isNotEmpty;
   bool get hasBranch => branchId != null && branchId!.trim().isNotEmpty;
-
-  /// Whether tapping this portal has enough identity to navigate cleanly.
   bool get isNavigable => hasSession || hasBranch;
 
   /// Friendly node label preferring [nodeLabel] over raw [nodeId].
@@ -79,8 +62,7 @@ final class PolyglotSessionPortalTarget {
     final cleanLabel = nodeLabel?.trim();
     if (cleanLabel != null && cleanLabel.isNotEmpty) return cleanLabel;
     final cleanId = nodeId?.trim();
-    if (cleanId != null && cleanId.isNotEmpty) return cleanId;
-    return null;
+    return (cleanId != null && cleanId.isNotEmpty) ? cleanId : null;
   }
 
   /// Compact display label preferring [displayTitle], falling back to a
@@ -113,10 +95,7 @@ final class PolyglotSessionPortalTarget {
 }
 
 /// Structured presentation model for a classified Polyglot built-in MCP tool
-/// call (Wave 0 TD-004a).
-///
-/// Produced by `PolyglotToolPresenter.present` and shared verbatim between
-/// Desktop and Mobile transcript renderers.
+/// call (Wave 0 TD-004a), shared verbatim between Desktop and Mobile.
 @immutable
 final class PolyglotToolPresentation {
   const PolyglotToolPresentation({
@@ -132,50 +111,34 @@ final class PolyglotToolPresentation {
     this.metadataChips = const <String>[],
   });
 
-  /// Canonical Polyglot MCP tool name (e.g. `polyglot_create_session`,
-  /// `polyglot_set_cot_visibility`, `pu_click`).
   final String canonicalToolName;
-
-  /// High-level semantic family.
   final PolyglotToolCategory category;
-
-  /// Short uppercase pill label (e.g. `SESSION`, `BRANCH`, `CTRL`, `PHONE`).
   final String badgeLabel;
-
-  /// Concise human-readable primary title or semantic cue.
   final String title;
-
-  /// Optional secondary detail (e.g. session title + node, tap coordinates,
-  /// target app name, or rejection reason).
   final String? summary;
-
-  /// Optional navigable destination for [PolyglotToolCategory.sessionPortal].
   final PolyglotSessionPortalTarget? portalTarget;
-
-  /// Subtle visual accent token selection.
   final PolyglotToolAccent accent;
-
-  /// Material [IconData] for this tool action.
   final IconData icon;
 
   /// Whether the tool's semantic result reported a rejection or error
-  /// (`ok: false`, `lower_bound_rejected`, `unsupported`), even when the
-  /// transport status was `completed`.
+  /// (`ok: false`, MCP `isError: true`, `lower_bound_rejected`, `unsupported`),
+  /// even when the ACP transport status was `completed`.
   final bool isError;
 
-  /// Optional concise detail pills rendered in expanded views.
   final List<String> metadataChips;
 
   /// Single-line headline combining [title] and [summary] when both are set.
   String get headerLine {
     final cleanSummary = summary?.trim();
-    if (cleanSummary == null || cleanSummary.isEmpty) return title;
-    return '$title · $cleanSummary';
+    return (cleanSummary == null || cleanSummary.isEmpty)
+        ? title
+        : '$title · $cleanSummary';
   }
 
   /// Whether this presentation exposes a navigable session/branch portal.
   bool get hasNavigablePortal =>
       category == PolyglotToolCategory.sessionPortal &&
+      !isError &&
       (portalTarget?.isNavigable ?? false);
 
   @override

@@ -5,7 +5,7 @@ Platform-agnostic Flutter presentation library shared across Polyglot Desktop (`
 ## Contents
 - `lib/src/design/` — Aerospace theme tokens (`PolyglotColors`, `AccentPreset`, `PolyglotTypography`, `PolyglotMotion`, `buildPolyglotTheme`), luminescence & scope (`PolyglotWindowScope`, `PolyglotGlowLayer`), icon registries (`PolyglotIcons`, `aerospace_icons.dart`, `file_icon_theme.dart`), atmosphere metadata (`atmosphere_registry.dart`), and shared primitives (`primitives.dart`).
 - `lib/src/markdown/` — Syntax highlighting bridge (`PolyglotCodeHighlight`), `GptMarkdown` Aerospace theme (`PolyglotMarkdownTheme`), preprocessing & bounded LRU caches (`MarkdownPreprocessing`, `LruCache`, `CodeHighlightSpanCache`), code/HTML/Mermaid cards (`MarkdownCodeCard`, `MarkdownHtmlBlock`, `MarkdownMermaidCard`), and the mobile-friendly `PolyglotSimpleMarkdown` renderer.
-- `lib/src/transcript/` — ANSI terminal text rendering (`AnsiText`) and cross-block transcript selection (`TranscriptSelectionScope`, `TranscriptEntrySelectionScope`, `TranscriptSelectionDelegate`, `SelectableInlineChip`).
+- `lib/src/transcript/` — ANSI terminal text rendering (`AnsiText`), cross-block transcript selection (`TranscriptSelectionScope`, `TranscriptEntrySelectionScope`, `TranscriptSelectionDelegate`, `SelectableInlineChip`), and shared built-in Polyglot MCP tool presentation (`PolyglotToolPresenter`, `PolyglotToolPresentation`, `PolyglotSessionPortalTarget`, `PolyglotToolBadge`, `PolyglotToolPortalChip`, `PolyglotToolSummaryCard`).
 - `lib/src/licenses/` — Bundled third-party OFL font & MIT Catppuccin icon license registration (`registerPolyglotUiKitLicenses`).
 - `assets/` — Canonical bundled `Newsreader`, `IBMPlexSans`, `JetBrainsMono` font families and MIT Catppuccin SVG file icons.
 

@@ -93,6 +93,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
       outputText: entry.outputText,
       hasLocations: entry.locations.isNotEmpty,
       hasDiffs: entry.diffs.isNotEmpty,
+      hasCommand: entry.commandPreview != null,
     );
     final isSemanticError =
         entry.status == ToolCallStatus.failed ||
@@ -329,7 +330,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                           branchDetails != null &&
                               (polyglotPresentation.portalTarget?.hasBranch ??
                                   false)
-                          ? 'Turn Graph'
+                          ? l10n.branchToolOpenGraphAction
                           : null,
                     ),
                   ],
@@ -1892,29 +1893,19 @@ final class _BranchToolCallDetails {
           : l10n.branchToolPeekTitle,
   };
 
-  String headerSummary(AppLocalizations l10n) {
-    switch (kind) {
-      case _BranchToolKind.fanout:
-        if (targets.isNotEmpty) {
-          return '${l10n.branchToolFanoutTitle} · ${targets.join(', ')}';
-        }
-        return l10n.branchToolFanoutTitle;
-      case _BranchToolKind.returnBranch:
-        if (summary != null && summary!.isNotEmpty) {
-          final flat = summary!.replaceAll(RegExp(r'\s+'), ' ').trim();
-          return '${l10n.branchToolReturnTitle} · $flat';
-        }
-        if (branchId != null && branchId!.isNotEmpty) {
-          return '${l10n.branchToolReturnTitle} · $branchId';
-        }
-        return l10n.branchToolReturnTitle;
-      case _BranchToolKind.peek:
-        if (readBranchId != null && readBranchId!.isNotEmpty) {
-          return l10n.branchToolPeekTargetLabel(readBranchId!);
-        }
-        return l10n.branchToolPeekTitle;
-    }
-  }
+  String headerSummary(AppLocalizations l10n) => switch (kind) {
+    _BranchToolKind.fanout => targets.isNotEmpty
+        ? '${l10n.branchToolFanoutTitle} · ${targets.join(', ')}'
+        : l10n.branchToolFanoutTitle,
+    _BranchToolKind.returnBranch => summary != null && summary!.isNotEmpty
+        ? '${l10n.branchToolReturnTitle} · ${summary!.replaceAll(RegExp(r'\s+'), ' ').trim()}'
+        : (branchId != null && branchId!.isNotEmpty
+              ? '${l10n.branchToolReturnTitle} · $branchId'
+              : l10n.branchToolReturnTitle),
+    _BranchToolKind.peek => readBranchId != null && readBranchId!.isNotEmpty
+        ? l10n.branchToolPeekTargetLabel(readBranchId!)
+        : l10n.branchToolPeekTitle,
+  };
 
   static final RegExp _fileExtensionPattern = RegExp(
     r'\.(json|ya?ml|toml|md|txt|dart|rs|ts|tsx|js|jsx|py|go|sh|ps1|xml|ini|cfg)\b',

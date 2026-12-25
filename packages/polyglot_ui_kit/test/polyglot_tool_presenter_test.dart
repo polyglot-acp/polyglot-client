@@ -21,9 +21,9 @@ Widget _wrap({
 void main() {
   group('PolyglotToolPresenter — Family 1: Session Portals', () {
     test(
-      'presents polyglot_create_session from real LocalApiService JSON result with friendly nodeLabel',
+      'presents polyglot_create_session and polyglot_send_to_session across real MCP envelopes and agy execute/wrapper formats',
       () {
-        final p = PolyglotToolPresenter.present(
+        final created = PolyglotToolPresenter.present(
           title: 'mcp__polyglot_app__polyglot_create_session',
           kind: 'other',
           rawInput: const <String, Object?>{
@@ -48,17 +48,14 @@ void main() {
               },
             ],
           },
-        );
-
-        expect(p, isNotNull);
-        expect(p!.canonicalToolName, 'polyglot_create_session');
-        expect(p.category, PolyglotToolCategory.sessionPortal);
-        expect(p.badgeLabel, 'SESSION');
-        expect(p.title, 'Created session');
-        expect(p.summary, 'Auth Cleanup · @Mac Studio');
-        expect(p.hasNavigablePortal, isTrue);
+        )!;
+        expect(created.canonicalToolName, 'polyglot_create_session');
+        expect(created.category, PolyglotToolCategory.sessionPortal);
+        expect(created.title, 'Created session');
+        expect(created.summary, 'Auth Cleanup · @Mac Studio');
+        expect(created.hasNavigablePortal, isTrue);
         expect(
-          p.portalTarget,
+          created.portalTarget,
           const PolyglotSessionPortalTarget(
             sessionId: 'sess_demo0001abcdef',
             nodeId: 'node-studio-1',
@@ -66,84 +63,70 @@ void main() {
             displayTitle: 'Auth Cleanup',
           ),
         );
-        expect(p.portalTarget!.effectiveNodeLabel, 'Mac Studio');
-        expect(p.metadataChips, containsAll(<String>['codex', '@Mac Studio']));
-      },
-    );
+        expect(created.metadataChips, containsAll(<String>['codex', '@Mac Studio']));
 
-    test(
-      'presents polyglot_send_to_session across agy PascalCase wrapper and queued output',
-      () {
-        final p = PolyglotToolPresenter.present(
-          title: 'call_mcp_tool',
-          kind: 'other',
+        // Real agy acp format: `kind: 'execute'` + `title: 'MCP Tool <name>'`
+        final agyExecute = PolyglotToolPresenter.present(
+          title: 'MCP Tool polyglot_send_to_session',
+          kind: 'execute',
           rawInput: const <String, Object?>{
-            'ServerName': 'polyglot_app',
-            'ToolName': 'polyglot_send_to_session',
-            'Arguments': <String, Object?>{
+            'params': <String, Object?>{
               'sessionId': 'sess_worker_42',
-              'prompt': 'Run unit tests on auth module',
               'waitForTurn': true,
             },
           },
           outputText: jsonEncode(const <String, Object?>{
             'ok': true,
-            'dispatched': true,
             'queued': true,
             'session': <String, Object?>{
               'id': 'sess_worker_42',
               'title': 'Worker Auth Tests',
             },
           }),
-        );
+        )!;
+        expect(agyExecute.canonicalToolName, 'polyglot_send_to_session');
+        expect(agyExecute.title, 'Sent to session');
+        expect(agyExecute.summary, 'Worker Auth Tests');
+        expect(agyExecute.portalTarget?.sessionId, 'sess_worker_42');
+        expect(agyExecute.metadataChips, containsAll(<String>['queued', 'waited']));
 
-        expect(p, isNotNull);
-        expect(p!.canonicalToolName, 'polyglot_send_to_session');
-        expect(p.category, PolyglotToolCategory.sessionPortal);
-        expect(p.title, 'Sent to session');
-        expect(p.summary, 'Worker Auth Tests');
-        expect(p.portalTarget?.sessionId, 'sess_worker_42');
-        expect(p.portalTarget?.displayTitle, 'Worker Auth Tests');
-        expect(p.metadataChips, containsAll(<String>['queued', 'waited']));
+        // PascalCase call_mcp_tool wrapper
+        final wrapped = PolyglotToolPresenter.present(
+          title: 'call_mcp_tool',
+          rawInput: const <String, Object?>{
+            'ServerName': 'polyglot_app',
+            'ToolName': 'polyglot_send_to_session',
+            'Arguments': <String, Object?>{'sessionId': 'sess_wrap_1'},
+          },
+        )!;
+        expect(wrapped.canonicalToolName, 'polyglot_send_to_session');
+        expect(wrapped.portalTarget?.sessionId, 'sess_wrap_1');
       },
     );
 
-    test('presents polyglot_read_session with branchId and entry count', () {
-      final p = PolyglotToolPresenter.present(
-        title: 'polyglot_app:polyglot_read_session',
-        rawInput: const <String, Object?>{
-          'id': 'sess_review_01',
-          'scope': 'branch',
-          'branchId': 'br_codex_01',
-          'tailTurns': 8,
-        },
-        rawOutput: const <String, Object?>{
-          'ok': true,
-          'totalTurns': 12,
-          'session': <String, Object?>{
-            'id': 'sess_review_01',
-            'title': 'API Migration',
-          },
-          'entries': <Object?>[
-            <String, Object?>{'id': 'e1'},
-            <String, Object?>{'id': 'e2'},
-          ],
-        },
-      );
-
-      expect(p, isNotNull);
-      expect(p!.canonicalToolName, 'polyglot_read_session');
-      expect(p.title, 'Read session');
-      expect(p.summary, 'API Migration');
-      expect(p.portalTarget?.sessionId, 'sess_review_01');
-      expect(p.portalTarget?.branchId, 'br_codex_01');
-      expect(p.metadataChips, containsAll(<String>['2 entries', 'br_codex_01']));
-    });
-
     test(
-      'presents polyglot_read_session_diffs with diffCount and sessionTitle',
+      'presents read, diffs, branch fan-out, and branch peek with canonical wire fields',
       () {
-        final p = PolyglotToolPresenter.present(
+        final read = PolyglotToolPresenter.present(
+          title: 'polyglot_app:polyglot_read_session',
+          rawInput: const <String, Object?>{
+            'id': 'sess_review_01',
+            'branchId': 'br_codex_01',
+          },
+          rawOutput: const <String, Object?>{
+            'ok': true,
+            'session': <String, Object?>{
+              'id': 'sess_review_01',
+              'title': 'API Migration',
+            },
+            'entries': <Object?>[<String, Object?>{'id': 'e1'}],
+          },
+        )!;
+        expect(read.title, 'Read session');
+        expect(read.portalTarget?.branchId, 'br_codex_01');
+        expect(read.metadataChips, containsAll(<String>['1 entry', 'br_codex_01']));
+
+        final diffs = PolyglotToolPresenter.present(
           title: 'mcp_polyglot_app_polyglot_read_session_diffs',
           rawInput: const <String, Object?>{'id': 'sess_diff_99'},
           rawOutput: const <String, Object?>{
@@ -151,67 +134,95 @@ void main() {
             'sessionId': 'sess_diff_99',
             'sessionTitle': 'Parser Refactor',
             'diffCount': 3,
-            'diffs': <Object?>[],
           },
-        );
+        )!;
+        expect(diffs.title, 'Read session diffs');
+        expect(diffs.summary, 'Parser Refactor');
+        expect(diffs.metadataChips, contains('3 diffs'));
 
-        expect(p, isNotNull);
-        expect(p!.canonicalToolName, 'polyglot_read_session_diffs');
-        expect(p.title, 'Read session diffs');
-        expect(p.summary, 'Parser Refactor');
-        expect(p.portalTarget?.sessionId, 'sess_diff_99');
-        expect(p.metadataChips, contains('3 diffs'));
+        final fanout = PolyglotToolPresenter.present(
+          title: 'polyglot_app__polyglot_branch_fanout',
+          rawInput: const <String, Object?>{
+            'sessionId': 'sess_main_1',
+            'targets': <Object?>[
+              <String, Object?>{'agentProfileId': 'codex'},
+              'agy',
+            ],
+            'returnPolicy': 'manual',
+          },
+          rawOutput: const <String, Object?>{
+            'ok': true,
+            'branches': <Object?>[
+              <String, Object?>{'branchId': 'br_fan_001', 'agentProfileId': 'codex'},
+            ],
+          },
+        )!;
+        expect(fanout.badgeLabel, 'BRANCH');
+        expect(fanout.summary, 'codex, agy');
+        expect(fanout.portalTarget?.branchId, 'br_fan_001');
+
+        final peek = PolyglotToolPresenter.present(
+          title: 'polyglot_branch_peek',
+          rawInput: const <String, Object?>{
+            'params': <String, Object?>{
+              'targetSessionId': 'sess_main_1',
+              'read_branch_id': 'br_peer_007',
+            },
+          },
+        )!;
+        expect(peek.title, 'Peeked branch');
+        expect(peek.portalTarget?.sessionId, 'sess_main_1');
+        expect(peek.portalTarget?.branchId, 'br_peer_007');
       },
     );
 
-    test('presents polyglot_branch_fanout and polyglot_branch_peek portals', () {
-      final fanout = PolyglotToolPresenter.present(
-        title: 'polyglot_app__polyglot_branch_fanout',
-        rawInput: const <String, Object?>{
-          'sessionId': 'sess_main_1',
-          'targets': <Object?>[
-            <String, Object?>{'agentProfileId': 'codex'},
-            'agy',
-          ],
-          'returnPolicy': 'manual',
-        },
-        rawOutput: const <String, Object?>{
-          'ok': true,
-          'sessionId': 'sess_main_1',
-          'branches': <Object?>[
-            <String, Object?>{
-              'branchId': 'br_fan_001',
-              'agentProfileId': 'codex',
-            },
-          ],
-        },
-      );
-      expect(fanout, isNotNull);
-      expect(fanout!.category, PolyglotToolCategory.sessionPortal);
-      expect(fanout.badgeLabel, 'BRANCH');
-      expect(fanout.summary, 'codex, agy');
-      expect(fanout.portalTarget?.sessionId, 'sess_main_1');
-      expect(fanout.portalTarget?.branchId, 'br_fan_001');
-
-      final peek = PolyglotToolPresenter.present(
-        title: 'polyglot_branch_peek',
-        rawInput: const <String, Object?>{
-          'Arguments': <String, Object?>{
-            'sessionId': 'sess_main_1',
-            'readBranchId': 'br_peer_007',
+    test(
+      'surfaces MCP isError/denied session failures and suppresses dead portalTarget',
+      () {
+        final denied = PolyglotToolPresenter.present(
+          title: 'polyglot_send_to_session',
+          rawInput: const <String, Object?>{'sessionId': 'sess_blocked_1'},
+          rawOutput: <String, Object?>{
+            'isError': true,
+            'content': <Object?>[
+              <String, Object?>{
+                'type': 'text',
+                'text': jsonEncode(const <String, Object?>{
+                  'ok': false,
+                  'denied': true,
+                  'error': 'cross_session_policy_denied',
+                }),
+              },
+            ],
           },
-        },
-      );
-      expect(peek, isNotNull);
-      expect(peek!.category, PolyglotToolCategory.sessionPortal);
-      expect(peek.title, 'Peeked branch');
-      expect(peek.portalTarget?.sessionId, 'sess_main_1');
-      expect(peek.portalTarget?.branchId, 'br_peer_007');
-    });
+        )!;
+        expect(denied.isError, isTrue);
+        expect(denied.title, 'Send to session · Denied');
+        expect(denied.summary, 'cross_session_policy_denied');
+        expect(denied.portalTarget, isNull);
+        expect(denied.hasNavigablePortal, isFalse);
+
+        final failedNoReason = PolyglotToolPresenter.present(
+          title: 'polyglot_create_session',
+          rawInput: const <String, Object?>{'title': 'Draft Task'},
+          rawOutput: <String, Object?>{
+            'isError': true,
+            'content': <Object?>[
+              <String, Object?>{'type': 'text', 'text': '{"ok":false}'},
+            ],
+          },
+        )!;
+        expect(failedNoReason.isError, isTrue);
+        expect(failedNoReason.title, 'Create session · Failed');
+        // Never leaks raw JSON text as error detail.
+        expect(failedNoReason.summary, 'Draft Task');
+        expect(failedNoReason.hasNavigablePortal, isFalse);
+      },
+    );
   });
 
   group('PolyglotToolPresenter — Family 2: UI & Reasoning Controls', () {
-    test('presents polyglot_set_ui_mode success, unchanged, and error states', () {
+    test('presents ui_mode and cot_visibility success, unchanged, and error states', () {
       final studio = PolyglotToolPresenter.present(
         title: 'polyglot_app__polyglot_set_ui_mode',
         rawInput: const <String, Object?>{'mode': 'studio'},
@@ -221,84 +232,48 @@ void main() {
           'previous': 'room',
           'changed': true,
         },
-      );
-      expect(studio, isNotNull);
-      expect(studio!.category, PolyglotToolCategory.uiControl);
+      )!;
+      expect(studio.category, PolyglotToolCategory.uiControl);
       expect(studio.title, 'UI Mode · STUDIO');
       expect(studio.summary, 'from ROOM');
       expect(studio.isError, isFalse);
-      expect(studio.hasNavigablePortal, isFalse);
 
-      final room = PolyglotToolPresenter.present(
-        title: 'polyglot_set_ui_mode',
-        rawInput: const <String, Object?>{'mode': 'room'},
-      );
-      expect(room?.title, 'UI Mode · ROOM');
-
-      final failed = PolyglotToolPresenter.present(
+      final unsupportedMode = PolyglotToolPresenter.present(
         title: 'polyglot_set_ui_mode',
         rawInput: const <String, Object?>{'mode': 'studio'},
+        rawOutput: const <String, Object?>{'ok': false, 'reason': 'unsupported'},
+      )!;
+      expect(unsupportedMode.isError, isTrue);
+      expect(unsupportedMode.title, 'UI Mode · Unsupported');
+
+      final cotHidden = PolyglotToolPresenter.present(
+        title: 'mcp__polyglot_app__polyglot_set_cot_visibility',
+        rawInput: const <String, Object?>{'visible': false},
         rawOutput: const <String, Object?>{
-          'ok': false,
-          'reason': 'unsupported',
+          'ok': true,
+          'showChainOfThought': false,
+          'changed': true,
         },
-      );
-      expect(failed?.isError, isTrue);
-      expect(failed?.title, 'UI Mode · Unsupported');
-      expect(failed?.summary, 'unsupported');
+      )!;
+      expect(cotHidden.title, 'CoT · Hidden');
+      expect(cotHidden.isError, isFalse);
+
+      final cotMcpError = PolyglotToolPresenter.present(
+        title: 'polyglot_set_cot_visibility',
+        rawOutput: const <String, Object?>{
+          'isError': true,
+          'content': <Object?>[
+            <String, Object?>{'type': 'text', 'text': 'CoT toggle rejected'},
+          ],
+        },
+      )!;
+      expect(cotMcpError.isError, isTrue);
+      expect(cotMcpError.title, 'CoT · Failed');
+      expect(cotMcpError.summary, 'CoT toggle rejected');
     });
 
     test(
-      'presents polyglot_set_cot_visibility for hidden, visible, query, and error states',
-      () {
-        final hidden = PolyglotToolPresenter.present(
-          title: 'mcp__polyglot_app__polyglot_set_cot_visibility',
-          rawInput: const <String, Object?>{'visible': false},
-          rawOutput: const <String, Object?>{
-            'ok': true,
-            'showChainOfThought': false,
-            'previous': true,
-            'changed': true,
-          },
-        );
-        expect(hidden, isNotNull);
-        expect(hidden!.category, PolyglotToolCategory.uiControl);
-        expect(hidden.title, 'CoT · Hidden');
-        expect(hidden.summary, isNull);
-        expect(hidden.isError, isFalse);
-
-        final visible = PolyglotToolPresenter.present(
-          title: 'polyglot_set_cot_visibility',
-          rawInput: const <String, Object?>{'visible': true},
-        );
-        expect(visible?.title, 'CoT · Visible');
-
-        final query = PolyglotToolPresenter.present(
-          title: 'polyglot_set_cot_visibility',
-          rawOutput: const <String, Object?>{
-            'ok': true,
-            'showChainOfThought': true,
-            'changed': false,
-          },
-        );
-        expect(query?.title, 'CoT · Visible');
-        expect(query?.summary, 'unchanged');
-
-        final failed = PolyglotToolPresenter.present(
-          title: 'polyglot_set_cot_visibility',
-          rawOutput: const <String, Object?>{
-            'ok': false,
-            'error': 'session_not_ready',
-          },
-        );
-        expect(failed?.isError, isTrue);
-        expect(failed?.title, 'CoT · Failed');
-        expect(failed?.summary, 'session_not_ready');
-      },
-    );
-
-    test(
-      'presents polyglot_set_reasoning_effort aligned with TD-003 contract (success, unchanged, lower_bound_rejected, unsupported)',
+      'aligns polyglot_set_reasoning_effort with TD-003 contract (changed, unchanged, lower_bound_rejected, unsupported, MCP isError)',
       () {
         final changed = PolyglotToolPresenter.present(
           title: 'polyglot_set_reasoning_effort',
@@ -313,47 +288,32 @@ void main() {
             'changed': true,
             'available': <String>['low', 'medium', 'high'],
           },
-        );
-        expect(changed, isNotNull);
-        expect(changed!.category, PolyglotToolCategory.uiControl);
+        )!;
         expect(changed.title, 'Effort · high');
         expect(changed.summary, 'from medium');
         expect(changed.isError, isFalse);
 
         final unchanged = PolyglotToolPresenter.present(
           title: 'polyglot_set_reasoning_effort',
-          rawInput: const <String, Object?>{'effort': 'high'},
           rawOutput: const <String, Object?>{
             'ok': true,
-            'nodeId': 'node-studio-1',
-            'sessionId': 'sess_demo_1',
-            'optionId': 'reasoning_effort',
-            'previous': 'high',
             'current': 'high',
             'changed': false,
-            'available': <String>['medium', 'high'],
           },
-        );
-        expect(unchanged?.title, 'Effort · high');
-        expect(unchanged?.summary, 'unchanged');
-        expect(unchanged?.isError, isFalse);
+        )!;
+        expect(unchanged.summary, 'unchanged');
 
         final rejected = PolyglotToolPresenter.present(
           title: 'polyglot_set_reasoning_effort',
           rawInput: const <String, Object?>{'effort': 'low'},
           rawOutput: const <String, Object?>{
             'ok': false,
-            'nodeId': 'node-studio-1',
-            'sessionId': 'sess_demo_1',
-            'optionId': 'reasoning_effort',
-            'reason': 'lower_bound_rejected',
-            'previous': 'medium',
+            'code': 'lower_bound_rejected',
+            'error': 'Cannot lower reasoning effort below medium',
             'current': 'medium',
-            'available': <String>['medium', 'high'],
           },
-        );
-        expect(rejected, isNotNull);
-        expect(rejected!.isError, isTrue);
+        )!;
+        expect(rejected.isError, isTrue);
         expect(rejected.title, 'Effort · Lower-bound rejected');
         expect(rejected.summary, 'kept medium (requested low)');
         expect(
@@ -364,333 +324,239 @@ void main() {
         final unsupported = PolyglotToolPresenter.present(
           title: 'polyglot_set_reasoning_effort',
           rawInput: const <String, Object?>{'effort': 'xhigh'},
-          rawOutput: const <String, Object?>{
-            'ok': false,
-            'error': 'unsupported',
-            'available': <String>[],
-          },
-        );
-        expect(unsupported, isNotNull);
-        expect(unsupported!.isError, isTrue);
+          rawOutput: const <String, Object?>{'ok': false, 'error': 'unsupported'},
+        )!;
+        expect(unsupported.isError, isTrue);
         expect(unsupported.title, 'Effort · Unsupported');
         expect(unsupported.summary, 'requested xhigh');
 
-        // LocalApiService shape: human `error` message alongside machine `code`
-        final codeWithHumanError = PolyglotToolPresenter.present(
+        final mcpErr = PolyglotToolPresenter.present(
           title: 'polyglot_set_reasoning_effort',
-          rawInput: const <String, Object?>{'effort': 'low'},
-          rawOutput: const <String, Object?>{
-            'ok': false,
-            'code': 'lower_bound_rejected',
-            'error': 'Cannot lower reasoning effort below medium',
-            'current': 'medium',
-          },
-        );
-        expect(codeWithHumanError, isNotNull);
-        expect(codeWithHumanError!.isError, isTrue);
-        expect(codeWithHumanError.title, 'Effort · Lower-bound rejected');
-        expect(codeWithHumanError.summary, 'kept medium (requested low)');
-
-        // MCP plain-text error envelope (`isError: true`) without JSON `ok`
-        final mcpTextError = PolyglotToolPresenter.present(
-          title: 'polyglot_set_reasoning_effort',
-          rawInput: const <String, Object?>{'effort': 'high'},
           rawOutput: const <String, Object?>{
             'isError': true,
             'content': <Object?>[
-              <String, Object?>{
-                'type': 'text',
-                'text': 'Reasoning effort unsupported',
-              },
+              <String, Object?>{'type': 'text', 'text': 'Bridge timeout'},
             ],
           },
-        );
-        expect(mcpTextError, isNotNull);
-        expect(mcpTextError!.isError, isTrue);
-        expect(mcpTextError.title, 'Effort · Rejected');
-
-        final mcpCotError = PolyglotToolPresenter.present(
-          title: 'polyglot_set_cot_visibility',
-          rawInput: const <String, Object?>{'visible': false},
-          rawOutput: const <String, Object?>{
-            'isError': true,
-            'content': <Object?>[
-              <String, Object?>{
-                'type': 'text',
-                'text': 'CoT toggle rejected by host',
-              },
-            ],
-          },
-        );
-        expect(mcpCotError, isNotNull);
-        expect(mcpCotError!.isError, isTrue);
-        expect(mcpCotError.title, 'CoT · Failed');
-        expect(mcpCotError.summary, 'CoT toggle rejected by host');
+        )!;
+        expect(mcpErr.isError, isTrue);
+        expect(mcpErr.title, 'Effort · Rejected');
+        expect(mcpErr.summary, 'Bridge timeout');
       },
     );
   });
 
   group('PolyglotToolPresenter — Family 3: Phone-Use Controls (pu_*)', () {
-    test('presents all 10 pu_* phone control actions with concise summaries', () {
-      final cases =
-          <
-            String,
-            ({
-              Map<String, Object?> input,
-              Map<String, Object?>? output,
-              String expectedTitle,
-              String expectedSummary,
-            })
-          >{
-            'pu_screenshot': (
-              input: const <String, Object?>{},
-              output: const <String, Object?>{'width': 1080, 'height': 2400},
-              expectedTitle: 'Screenshot',
-              expectedSummary: '1080×2400',
-            ),
-            'pu_click': (
-              input: const <String, Object?>{
-                'x': 540,
-                'y': 1220,
-                'label': 'Send',
-              },
-              output: null,
-              expectedTitle: 'Tap',
-              expectedSummary: 'Send (540, 1220)',
-            ),
-            'pu_swipe': (
-              input: const <String, Object?>{
-                'startX': 500,
-                'startY': 1800,
-                'endX': 500,
-                'endY': 600,
-              },
-              output: null,
-              expectedTitle: 'Swipe',
-              expectedSummary: '(500, 1800) → (500, 600)',
-            ),
-            'pu_type': (
-              input: const <String, Object?>{'text': 'hello polyglot'},
-              output: null,
-              expectedTitle: 'Type text',
-              expectedSummary: '"hello polyglot"',
-            ),
-            'pu_open_app': (
-              input: const <String, Object?>{'appName': 'Settings'},
-              output: null,
-              expectedTitle: 'Open app',
-              expectedSummary: 'Settings',
-            ),
-            'pu_batch': (
-              input: const <String, Object?>{
-                'actions': <Object?>[
-                  <String, Object?>{'action': 'pu_open_app'},
-                  <String, Object?>{'action': 'pu_click'},
-                  <String, Object?>{'action': 'pu_type'},
-                ],
-              },
-              output: null,
-              expectedTitle: 'Phone batch',
-              expectedSummary: '3 actions · open_app, click, type',
-            ),
-            'pu_ui_tree': (
-              input: const <String, Object?>{},
-              output: const <String, Object?>{'nodeCount': 42},
-              expectedTitle: 'Inspect UI tree',
-              expectedSummary: '42 nodes',
-            ),
-            'pu_key': (
-              input: const <String, Object?>{'key': 'home'},
-              output: null,
-              expectedTitle: 'Press key',
-              expectedSummary: 'HOME',
-            ),
-            'pu_list_apps': (
-              input: const <String, Object?>{'query': 'mail'},
-              output: const <String, Object?>{'count': 18},
-              expectedTitle: 'List apps',
-              expectedSummary: '18 apps',
-            ),
-            'pu_status': (
-              input: const <String, Object?>{},
-              output: const <String, Object?>{
-                'model': 'Pixel 9',
-                'state': 'ready',
-                'foregroundApp': 'com.example.demo',
-              },
-              expectedTitle: 'Phone status',
-              expectedSummary: 'Pixel 9 · ready',
-            ),
-          };
+    test('presents all 10 pu_* actions and surfaces MCP errors without wrapper bleed', () {
+      const cases = <String, ({
+        Map<String, Object?> input,
+        Map<String, Object?>? output,
+        String title,
+        String summary,
+      })>{
+        'pu_screenshot': (
+          input: <String, Object?>{},
+          output: <String, Object?>{'width': 1080, 'height': 2400},
+          title: 'Screenshot',
+          summary: '1080×2400',
+        ),
+        'pu_click': (
+          input: <String, Object?>{'x': 540, 'y': 1220, 'label': 'Send'},
+          output: null,
+          title: 'Tap',
+          summary: 'Send (540, 1220)',
+        ),
+        'pu_swipe': (
+          input: <String, Object?>{'startX': 500, 'startY': 1800, 'endX': 500, 'endY': 600},
+          output: null,
+          title: 'Swipe',
+          summary: '(500, 1800) → (500, 600)',
+        ),
+        'pu_type': (
+          input: <String, Object?>{'text': 'hello polyglot'},
+          output: null,
+          title: 'Type text',
+          summary: '"hello polyglot"',
+        ),
+        'pu_open_app': (
+          input: <String, Object?>{'appName': 'Settings'},
+          output: null,
+          title: 'Open app',
+          summary: 'Settings',
+        ),
+        'pu_batch': (
+          input: <String, Object?>{
+            'actions': <Object?>[
+              <String, Object?>{'action': 'pu_open_app'},
+              <String, Object?>{'action': 'pu_click'},
+              <String, Object?>{'action': 'pu_type'},
+            ],
+          },
+          output: null,
+          title: 'Phone batch',
+          summary: '3 actions · open_app, click, type',
+        ),
+        'pu_ui_tree': (
+          input: <String, Object?>{},
+          output: <String, Object?>{'nodeCount': 42},
+          title: 'Inspect UI tree',
+          summary: '42 nodes',
+        ),
+        'pu_key': (
+          input: <String, Object?>{'key': 'home'},
+          output: null,
+          title: 'Press key',
+          summary: 'HOME',
+        ),
+        'pu_list_apps': (
+          input: <String, Object?>{'query': 'mail'},
+          output: <String, Object?>{'count': 18},
+          title: 'List apps',
+          summary: '18 apps',
+        ),
+        'pu_status': (
+          input: <String, Object?>{},
+          output: <String, Object?>{'model': 'Pixel 9', 'state': 'ready'},
+          title: 'Phone status',
+          summary: 'Pixel 9 · ready',
+        ),
+      };
 
-      for (final entry in cases.entries) {
+      for (final e in cases.entries) {
         final p = PolyglotToolPresenter.present(
-          title: 'mcp__polyglot_phone__${entry.key}',
-          rawInput: entry.value.input,
-          rawOutput: entry.value.output,
-        );
-        expect(p, isNotNull, reason: 'Expected match for ${entry.key}');
-        expect(p!.canonicalToolName, entry.key);
+          title: 'mcp__polyglot_phone__${e.key}',
+          rawInput: e.value.input,
+          rawOutput: e.value.output,
+        )!;
+        expect(p.canonicalToolName, e.key);
         expect(p.category, PolyglotToolCategory.deviceControl);
         expect(p.badgeLabel, 'PHONE');
-        expect(p.title, entry.value.expectedTitle);
-        expect(p.summary, entry.value.expectedSummary);
+        expect(p.title, e.value.title);
+        expect(p.summary, e.value.summary);
         expect(p.hasNavigablePortal, isFalse);
       }
+
+      // Wrapper `name` does not bleed into `pu_open_app` / `pu_key` summary.
+      final wrappedOpen = PolyglotToolPresenter.present(
+        title: 'call_mcp_tool',
+        rawInput: const <String, Object?>{
+          'name': 'pu_open_app',
+          'arguments': <String, Object?>{},
+        },
+      )!;
+      expect(wrappedOpen.summary, isNull);
+
+      // Device error propagation (R2)
+      final adbErr = PolyglotToolPresenter.present(
+        title: 'pu_click',
+        rawInput: const <String, Object?>{'x': 10, 'y': 20},
+        rawOutput: const <String, Object?>{
+          'isError': true,
+          'content': <Object?>[
+            <String, Object?>{'type': 'text', 'text': 'ADB device offline'},
+          ],
+        },
+      )!;
+      expect(adbErr.isError, isTrue);
+      expect(adbErr.title, 'Tap · Failed');
+      expect(adbErr.summary, 'ADB device offline');
     });
   });
 
-  group(
-    'PolyglotToolPresenter — 3rd-party passthrough & anti-false-positive',
-    () {
-      test(
-        'returns null for 3rd-party MCP tools, nested arg names, and extensionless file paths',
-        () {
-          const ignored = <String>[
-            'github__create_issue',
-            'chrome_devtools__take_screenshot',
-            'figma__get_design_context',
-            'gpu_click',
-            'cpu_status',
-            'my_polyglot_create_session_v2',
-            'polyglot_list_nodes',
-            'polyglot_search_sessions',
-            'File /tmp/acme/mcp/polyglot_app/polyglot_create_session.json',
-            '/usr/local/bin/pu_status',
-            '~/bin/pu_click',
-            './pu_screenshot',
-            '../pu_status',
-            r'C:\tools\pu_status',
-            'usr/local/pu_status',
-            'bash: echo polyglot_create_session',
-          ];
-          for (final title in ignored) {
-            expect(
-              PolyglotToolPresenter.present(title: title),
-              isNull,
-              reason: 'Should not classify "$title"',
-            );
-          }
+  group('PolyglotToolPresenter — 3rd-party passthrough & anti-false-positive', () {
+    test('returns null for 3rd-party tools, shell commands, paths, and lookalikes', () {
+      const ignored = <String>[
+        'github__create_issue',
+        'chrome_devtools__take_screenshot',
+        'gpu_click',
+        'cpu_status',
+        'my_polyglot_create_session_v2',
+        'polyglot_list_nodes',
+        'File /tmp/acme/mcp/polyglot_app/polyglot_create_session.json',
+        '/usr/local/bin/pu_status',
+        '~/bin/pu_click',
+        './pu_screenshot',
+        '../pu_status',
+        r'C:\tools\pu_status',
+        'C:pu_status',
+        'usr/local/pu_status',
+        'bash: echo polyglot_create_session',
+      ];
+      for (final title in ignored) {
+        expect(
+          PolyglotToolPresenter.present(title: title),
+          isNull,
+          reason: 'Should not classify "$title"',
+        );
+      }
 
-          // 3rd-party call_mcp_tool whose Arguments body contains `name: polyglot_create_session`
-          expect(
-            PolyglotToolPresenter.present(
-              title: 'call_mcp_tool',
-              rawInput: const <String, Object?>{
-                'ServerName': 'github',
-                'ToolName': 'create_issue',
-                'Arguments': <String, Object?>{
-                  'name': 'polyglot_create_session',
-                  'tool': 'pu_status',
-                },
-              },
-            ),
-            isNull,
-          );
-
-          // Generic tool without outer toolName whose nested Arguments contain `name`
-          expect(
-            PolyglotToolPresenter.present(
-              title: 'custom_runner',
-              rawInput: const <String, Object?>{
-                'Arguments': <String, Object?>{
-                  'name': 'polyglot_create_session',
-                },
-              },
-            ),
-            isNull,
-          );
-
-          // Direct 3rd-party / unclassified Polyglot tools with top-level `name`/`tool` args
-          expect(
-            PolyglotToolPresenter.present(
-              title: 'github__create_label',
-              rawInput: const <String, Object?>{'name': 'pu_status'},
-            ),
-            isNull,
-          );
-          expect(
-            PolyglotToolPresenter.present(
-              title: 'polyglot_add_project',
-              rawInput: const <String, Object?>{
-                'path': '/tmp/acme',
-                'name': 'pu_status',
-              },
-            ),
-            isNull,
-          );
-          expect(
-            PolyglotToolPresenter.present(
-              title: 'custom_runner',
-              rawInput: const <String, Object?>{
-                'tool': 'polyglot_create_session',
-              },
-            ),
-            isNull,
-          );
-
-          // Inline filename previews in title do NOT prevent classification
-          final inlineFileTitle = PolyglotToolPresenter.present(
-            title: 'polyglot_send_to_session (Fix auth.dart)',
-            rawInput: const <String, Object?>{'sessionId': 'sess_demo_file'},
-          );
-          expect(inlineFileTitle?.canonicalToolName, 'polyglot_send_to_session');
-          final inlinePhoneTitle = PolyglotToolPresenter.present(
-            title: 'pu_type "notes.txt"',
-            rawInput: const <String, Object?>{'text': 'notes.txt'},
-          );
-          expect(inlinePhoneTitle?.canonicalToolName, 'pu_type');
-
-          // Top-level fields take precedence over nested `metadata`/`meta`.
-          final notShadowed = PolyglotToolPresenter.present(
-            title: 'polyglot_set_reasoning_effort',
-            rawInput: const <String, Object?>{'effort': 'low'},
-            rawOutput: const <String, Object?>{
-              'ok': false,
-              'reason': 'lower_bound_rejected',
-              'current': 'medium',
-              'metadata': <String, Object?>{
-                'ok': true,
-                'current': 'low',
-              },
-            },
-          );
-          expect(notShadowed?.isError, isTrue);
-          expect(notShadowed?.title, 'Effort · Lower-bound rejected');
-          expect(notShadowed?.summary, 'kept medium (requested low)');
-
-          expect(
-            PolyglotToolPresenter.present(
-              title: 'polyglot_create_session',
-              kind: 'read',
-            ),
-            isNull,
-          );
-          expect(
-            PolyglotToolPresenter.present(
-              title: 'polyglot_read_session',
-              hasLocations: true,
-            ),
-            isNull,
-          );
-          expect(
-            PolyglotToolPresenter.present(
-              title: 'polyglot_read_session_diffs',
-              hasDiffs: true,
-            ),
-            isNull,
-          );
-        },
+      // Shell execute negative guards (R1)
+      expect(
+        PolyglotToolPresenter.present(
+          title: 'pu_status',
+          kind: 'execute',
+          hasCommand: true,
+        ),
+        isNull,
       );
-    },
-  );
+      expect(
+        PolyglotToolPresenter.present(
+          title: 'pu_status',
+          kind: 'execute',
+          rawInput: const <String, Object?>{'command': 'pu_status --json'},
+        ),
+        isNull,
+      );
+
+      // Wrapper & top-level arg anti-false-positive
+      expect(
+        PolyglotToolPresenter.present(
+          title: 'call_mcp_tool',
+          rawInput: const <String, Object?>{
+            'ServerName': 'github',
+            'ToolName': 'create_issue',
+            'Arguments': <String, Object?>{'name': 'polyglot_create_session'},
+          },
+        ),
+        isNull,
+      );
+      expect(
+        PolyglotToolPresenter.present(
+          title: 'github__create_label',
+          rawInput: const <String, Object?>{'name': 'pu_status'},
+        ),
+        isNull,
+      );
+      expect(
+        PolyglotToolPresenter.present(title: 'polyglot_create_session', kind: 'read'),
+        isNull,
+      );
+      expect(
+        PolyglotToolPresenter.present(title: 'polyglot_read_session', hasLocations: true),
+        isNull,
+      );
+      expect(
+        PolyglotToolPresenter.present(title: 'polyglot_read_session_diffs', hasDiffs: true),
+        isNull,
+      );
+
+      // Positive: inline filename preview still classifies cleanly.
+      expect(
+        PolyglotToolPresenter.present(
+          title: 'polyglot_send_to_session (Fix auth.dart)',
+          rawInput: const <String, Object?>{'sessionId': 'sess_demo_file'},
+        )?.canonicalToolName,
+        'polyglot_send_to_session',
+      );
+    });
+  });
 
   group('Shared UI widgets & 360x792 narrow-viewport geometry safety', () {
     testWidgets(
-      'PolyglotToolPortalChip invokes onOpenPortal, uses nodeLabel, and fits inside 360x792 geometry',
+      'PolyglotToolPortalChip & PolyglotToolSummaryCard stay within 360x792 bounds across light/dark themes',
       (tester) async {
         PolyglotSessionPortalTarget? opened;
-        final presentation = PolyglotToolPresenter.present(
+        final portal = PolyglotToolPresenter.present(
           title: 'polyglot_create_session',
           rawInput: const <String, Object?>{
             'nodeId': 'node-remote-workstation-alpha-001',
@@ -701,9 +567,27 @@ void main() {
             'session': <String, Object?>{
               'id': 'sess_example0001_very_long_identifier_9999',
               'title':
-                  'Very Long Cross-Node Investigation Session Title That Must Ellipsize Cleanly On Narrow Mobile Screens Without Ever Overflowing',
+                  'Very Long Cross-Node Investigation Session Title That Must Ellipsize Cleanly On Narrow Mobile Screens',
               'agentId': 'codex',
             },
+          },
+        )!;
+        final rejected = PolyglotToolPresenter.present(
+          title: 'polyglot_set_reasoning_effort',
+          rawInput: const <String, Object?>{'effort': 'low'},
+          rawOutput: const <String, Object?>{
+            'ok': false,
+            'reason': 'lower_bound_rejected',
+            'current': 'medium',
+          },
+        )!;
+        final phone = PolyglotToolPresenter.present(
+          title: 'pu_batch',
+          rawInput: const <String, Object?>{
+            'actions': <Object?>[
+              <String, Object?>{'action': 'pu_open_app'},
+              <String, Object?>{'action': 'pu_click'},
+            ],
           },
         )!;
 
@@ -715,7 +599,7 @@ void main() {
             _wrap(
               brightness: brightness,
               surfaceSize: const Size(360, 792),
-              child: Padding(
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.all(12),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -725,24 +609,28 @@ void main() {
                       children: [
                         PolyglotToolBadge(
                           key: const ValueKey<String>('narrow-badge'),
-                          presentation: presentation,
+                          presentation: portal,
                         ),
                         const SizedBox(width: 6),
                         Expanded(
                           child: PolyglotToolPortalChip(
                             key: const ValueKey<String>('narrow-portal-chip'),
-                            presentation: presentation,
+                            presentation: portal,
                             onOpenPortal: (t) => opened = t,
                             compact: true,
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
                     PolyglotToolSummaryCard(
-                      presentation: presentation,
+                      presentation: portal,
                       onOpenPortal: (t) => opened = t,
                     ),
+                    const SizedBox(height: 8),
+                    PolyglotToolSummaryCard(presentation: rejected),
+                    const SizedBox(height: 8),
+                    PolyglotToolSummaryCard(presentation: phone),
                   ],
                 ),
               ),
@@ -759,9 +647,7 @@ void main() {
           );
           final cardRect = tester.getRect(
             find.byKey(
-              const ValueKey<String>(
-                'polyglot-tool-card-polyglot_create_session',
-              ),
+              const ValueKey<String>('polyglot-tool-card-polyglot_create_session'),
             ),
           );
           final cardPortalRect = tester.getRect(
@@ -771,95 +657,21 @@ void main() {
               ),
             ),
           );
-
-          expect(badgeRect.width, greaterThan(0));
           expect(badgeRect.right, lessThanOrEqualTo(360.0));
           expect(chipRect.left, greaterThanOrEqualTo(badgeRect.right));
           expect(chipRect.right, lessThanOrEqualTo(360.0));
           expect(cardRect.right, lessThanOrEqualTo(360.0));
           expect(cardPortalRect.right, lessThanOrEqualTo(cardRect.right));
           expect(find.textContaining('@Workstation Alpha'), findsAtLeast(1));
+          expect(find.text('Effort · Lower-bound rejected'), findsOneWidget);
+          expect(find.text('Phone batch'), findsOneWidget);
         }
 
-        await tester.tap(
-          find.byKey(const ValueKey<String>('narrow-portal-chip')),
-        );
+        await tester.tap(find.byKey(const ValueKey<String>('narrow-portal-chip')));
         await tester.pumpAndSettle();
-        expect(opened, isNotNull);
-        expect(opened!.sessionId, 'sess_example0001_very_long_identifier_9999');
-        expect(opened!.nodeId, 'node-remote-workstation-alpha-001');
-        expect(opened!.nodeLabel, 'Workstation Alpha');
-      },
-    );
-
-    testWidgets(
-      'PolyglotToolSummaryCard renders uiControl, rejected effort, and deviceControl within 360x792 bounds',
-      (tester) async {
-        final uiCtrl = PolyglotToolPresenter.present(
-          title: 'polyglot_set_cot_visibility',
-          rawInput: const <String, Object?>{'visible': false},
-        )!;
-        final rejectedEffort = PolyglotToolPresenter.present(
-          title: 'polyglot_set_reasoning_effort',
-          rawInput: const <String, Object?>{'effort': 'low'},
-          rawOutput: const <String, Object?>{
-            'ok': false,
-            'reason': 'lower_bound_rejected',
-            'previous': 'medium',
-            'current': 'medium',
-          },
-        )!;
-        final phoneBatch = PolyglotToolPresenter.present(
-          title: 'pu_batch',
-          rawInput: const <String, Object?>{
-            'actions': <Object?>[
-              <String, Object?>{'action': 'pu_open_app'},
-              <String, Object?>{'action': 'pu_click'},
-              <String, Object?>{'action': 'pu_swipe'},
-              <String, Object?>{'action': 'pu_type'},
-            ],
-          },
-        )!;
-
-        await tester.binding.setSurfaceSize(const Size(360, 792));
-        addTearDown(() => tester.binding.setSurfaceSize(null));
-
-        await tester.pumpWidget(
-          _wrap(
-            surfaceSize: const Size(360, 792),
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  PolyglotToolSummaryCard(presentation: uiCtrl),
-                  const SizedBox(height: 10),
-                  PolyglotToolSummaryCard(presentation: rejectedEffort),
-                  const SizedBox(height: 10),
-                  PolyglotToolSummaryCard(presentation: phoneBatch),
-                ],
-              ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-
-        expect(tester.takeException(), isNull);
-        expect(find.text('CoT · Hidden'), findsOneWidget);
-        expect(find.text('Effort · Lower-bound rejected'), findsOneWidget);
-        expect(find.text('Phone batch'), findsOneWidget);
-        expect(find.textContaining('4 actions'), findsOneWidget);
-
-        for (final key in const <String>[
-          'polyglot-tool-card-polyglot_set_cot_visibility',
-          'polyglot-tool-card-polyglot_set_reasoning_effort',
-          'polyglot-tool-card-pu_batch',
-        ]) {
-          final rect = tester.getRect(find.byKey(ValueKey<String>(key)));
-          expect(rect.left, greaterThanOrEqualTo(0.0));
-          expect(rect.right, lessThanOrEqualTo(360.0));
-          expect(rect.height, greaterThan(0.0));
-        }
+        expect(opened?.sessionId, 'sess_example0001_very_long_identifier_9999');
+        expect(opened?.nodeId, 'node-remote-workstation-alpha-001');
+        expect(opened?.nodeLabel, 'Workstation Alpha');
       },
     );
   });

@@ -1,8 +1,8 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 
-import 'polyglot_phone_tool_presenter.dart';
 import 'polyglot_tool_models.dart';
-import 'polyglot_tool_payload_reader.dart';
 
 /// Strictly classifies Polyglot-owned built-in MCP tool calls into crisp
 /// cross-platform presentation models while leaving 3rd-party MCP tools
@@ -16,13 +16,11 @@ abstract final class PolyglotToolPresenter {
     'polyglot_branch_fanout',
     'polyglot_branch_peek',
   };
-
   static const Set<String> _uiControlTools = <String>{
     'polyglot_set_ui_mode',
     'polyglot_set_cot_visibility',
     'polyglot_set_reasoning_effort',
   };
-
   static const Set<String> _deviceControlTools = <String>{
     'pu_screenshot',
     'pu_click',
@@ -35,52 +33,52 @@ abstract final class PolyglotToolPresenter {
     'pu_list_apps',
     'pu_status',
   };
-
   static const Set<String> _allCanonicalTools = <String>{
     ..._sessionPortalTools,
     ..._uiControlTools,
     ..._deviceControlTools,
   };
 
+  /// File/search tool kinds never represent Polyglot MCP tool invocations.
+  /// Intentionally excludes `'execute'` because `agy acp` emits real MCP calls
+  /// with `kind: 'execute'` (shell calls are filtered via [hasCommand] / shell
+  /// input keys instead).
   static const Set<String> _excludedKinds = <String>{
     'read',
     'edit',
     'delete',
     'move',
     'search',
-    'execute',
   };
-
   static const Set<String> _genericWrapperTitles = <String>{
     'call_mcp_tool',
     'use_mcp_tool',
-    'mcp_tool',
-    'mcp',
-    'tool',
   };
-
   static const List<String> _wrapperEnvelopeKeys = <String>[
-    'arguments',
-    'input',
-    'params',
-    'args',
-    'serverName',
-    'server_name',
+    'arguments', 'input', 'params', 'args', 'serverName', 'server_name',
+  ];
+  static const List<String> _shellCommandKeys = <String>[
+    'command', 'commandLine', 'cmd',
+  ];
+  static const int _maxUnwrapDepth = 3;
+  static const List<String> _envelopeKeys = <String>[
+    'arguments', 'input', 'params', 'result', 'structuredContent',
   ];
 
-  static final RegExp _fileExtensionPattern = RegExp(
-    r'\.(json|ya?ml|toml|md|txt|dart|rs|ts|tsx|js|jsx|py|go|sh|ps1|xml|ini|cfg|log)\b',
-  );
-  static final RegExp _windowsDrivePattern = RegExp(r'^[a-z]:');
-  static final RegExp _serverPrefixPattern = RegExp(r'^[a-z0-9_-]+$');
-  static final RegExp _mcpSeparatorPattern = RegExp(r'__|[:.]');
   static final RegExp _leadingPrefixPattern = RegExp(
-    r'^(?:tool|mcp)\s*[:\s]\s*',
+    r'^(?:(?:mcp\s+tool|tool|mcp)\s*[:\s]\s*)+',
   );
+  static final RegExp _qualifiedToolPattern = RegExp(
+    r'^(?:mcp__)?[a-z0-9_-]{2,}(?:__|[:./])([a-z0-9_]+)$',
+  );
+  static final RegExp _tokenBoundaryPattern = RegExp(r'[\s({]');
+  static final RegExp _trailingPunctPattern = RegExp(r'[:.,;]+$');
+  static final RegExp _whitespacePattern = RegExp(r'\s+');
+  static final RegExp _puPrefixPattern = RegExp(r'^pu_');
 
   /// Classifies a tool invocation into a [PolyglotToolPresentation] when it
   /// belongs to one of Polyglot's built-in MCP tool families, or returns
-  /// `null` for generic / 3rd-party tools so existing renderers remain intact.
+  /// `null` for generic / 3rd-party / shell / file tools.
   static PolyglotToolPresentation? present({
     required String title,
     String? kind,
@@ -89,137 +87,161 @@ abstract final class PolyglotToolPresenter {
     String? outputText,
     bool hasLocations = false,
     bool hasDiffs = false,
+    bool hasCommand = false,
   }) {
     final kindLower = kind?.trim().toLowerCase();
     if ((kindLower != null && _excludedKinds.contains(kindLower)) ||
         hasLocations ||
-        hasDiffs) {
+        hasDiffs ||
+        hasCommand) {
       return null;
     }
 
-    final lowerTitle = title.trim().toLowerCase();
-    if (lowerTitle.startsWith('file ')) {
+    final rootInput = _decodeJsonMap(rawInput);
+    if (rootInput != null &&
+        _firstStringInMap(rootInput, const ['toolName', 'tool_name']) == null &&
+        _firstStringInMap(rootInput, _shellCommandKeys) != null) {
       return null;
     }
 
-    final rootInput = PolyglotToolPayloadReader.decodeJsonMap(rawInput);
     final canonical =
         _extractCanonicalToolName(title) ??
         _extractCanonicalFromRootInput(rootInput, title: title);
     if (canonical == null) return null;
 
-    final inMaps = PolyglotToolPayloadReader.unwrapMaps(rawInput);
+    final inMaps = _unwrapMaps(rawInput);
     final outMaps = <Map<Object?, Object?>>[
-      ...PolyglotToolPayloadReader.unwrapMaps(rawOutput),
+      ..._unwrapMaps(rawOutput),
       if (outputText != null && outputText.trim().isNotEmpty)
-        ...PolyglotToolPayloadReader.unwrapMaps(outputText),
+        ..._unwrapMaps(outputText),
     ];
+    final errorState = _extractErrorState(outMaps, outputText: outputText);
 
     if (_sessionPortalTools.contains(canonical)) {
-      return _presentSessionPortal(canonical, inMaps: inMaps, outMaps: outMaps);
+      return _presentSessionPortal(
+        canonical,
+        inMaps: inMaps,
+        outMaps: outMaps,
+        error: errorState,
+      );
     }
     if (_uiControlTools.contains(canonical)) {
       return _presentUiControl(
         canonical,
         inMaps: inMaps,
         outMaps: outMaps,
-        outputText: outputText,
+        error: errorState,
       );
     }
     if (_deviceControlTools.contains(canonical)) {
-      return PolyglotPhoneToolPresenter.present(
+      return _presentPhoneControl(
         canonical,
         inMaps: inMaps,
         outMaps: outMaps,
+        error: errorState,
       );
     }
     return null;
   }
 
-  /// Formats a session or branch ID compactly for inline display.
-  static String shortId(String rawId) => formatPolyglotShortId(rawId);
-
-  /// Extracts a canonical tool name strictly from outer wrapper metadata
+  /// Extracts a canonical tool name from outer wrapper metadata
   /// (`toolName`/`tool_name`, or `name`/`tool` ONLY when [title] is empty or a
-  /// generic MCP wrapper AND [rootIn] carries an envelope key), never from
-  /// direct 3rd-party argument maps or nested payload bodies.
+  /// generic MCP wrapper AND [rootIn] carries an envelope key).
   static String? _extractCanonicalFromRootInput(
     Map<Object?, Object?>? rootIn, {
     required String title,
   }) {
     if (rootIn == null) return null;
-    final explicitTool = PolyglotToolPayloadReader.firstStringInMap(
-      rootIn,
-      const ['toolName', 'tool_name'],
-    );
+    final explicitTool = _firstStringInMap(rootIn, const [
+      'toolName', 'tool_name',
+    ]);
     if (explicitTool != null) return _extractCanonicalToolName(explicitTool);
 
     final cleanTitle = title.trim().toLowerCase();
-    final isGenericWrapper =
-        cleanTitle.isEmpty || _genericWrapperTitles.contains(cleanTitle);
-    if (!isGenericWrapper) return null;
-
-    final hasEnvelopeKey = _wrapperEnvelopeKeys.any(
-      (key) => PolyglotToolPayloadReader.lookupIgnoreCase(rootIn, key) != null,
-    );
-    if (!hasEnvelopeKey) return null;
-
-    final fallback = PolyglotToolPayloadReader.firstStringInMap(
-      rootIn,
-      const ['name', 'tool'],
-    );
+    if (cleanTitle.isNotEmpty && !_genericWrapperTitles.contains(cleanTitle)) {
+      return null;
+    }
+    if (!_wrapperEnvelopeKeys.any((k) => _lookupIgnoreCase(rootIn, k) != null)) {
+      return null;
+    }
+    final fallback = _firstStringInMap(rootIn, const ['name', 'tool']);
     return fallback != null ? _extractCanonicalToolName(fallback) : null;
   }
 
+  /// Positive allowlist identifier grammar: matches bare canonical names,
+  /// `<server>(__|[:./])<canonical>`, and `mcp_<server>_<canonical>` while
+  /// naturally rejecting file paths, drive letters (`C:`), and extensions.
   static String? _extractCanonicalToolName(String raw) {
-    var cleaned = raw.trim().toLowerCase();
-    if (cleaned.isEmpty || cleaned.startsWith('file ')) {
-      return null;
-    }
-    cleaned = cleaned.replaceFirst(_leadingPrefixPattern, '');
+    final cleaned = raw.trim().toLowerCase().replaceFirst(
+      _leadingPrefixPattern,
+      '',
+    );
     if (cleaned.isEmpty) return null;
 
-    final tokenEnd = cleaned.indexOf(RegExp(r'[\s({]'));
+    final tokenEnd = cleaned.indexOf(_tokenBoundaryPattern);
     final token = (tokenEnd > 0 ? cleaned.substring(0, tokenEnd) : cleaned)
-        .replaceFirst(RegExp(r'[:.,;]+$'), '');
-    if (token.isEmpty ||
-        token.startsWith('/') ||
-        token.startsWith('~') ||
-        token.startsWith('.') ||
-        token.contains('\\') ||
-        _windowsDrivePattern.hasMatch(token) ||
-        _fileExtensionPattern.hasMatch(token)) {
-      return null;
-    }
+        .replaceFirst(_trailingPunctPattern, '');
+    if (token.isEmpty) return null;
 
     if (_allCanonicalTools.contains(token)) return token;
 
-    if (token.contains('/')) {
-      final slashParts = token.split('/');
-      if (slashParts.length == 2 &&
-          _serverPrefixPattern.hasMatch(slashParts[0]) &&
-          _allCanonicalTools.contains(slashParts[1])) {
-        return slashParts[1];
-      }
-      return null;
+    final qualified = _qualifiedToolPattern.firstMatch(token)?.group(1);
+    if (qualified != null && _allCanonicalTools.contains(qualified)) {
+      return qualified;
     }
 
-    if (_mcpSeparatorPattern.hasMatch(token)) {
-      final segments = token
-          .split(_mcpSeparatorPattern)
-          .where((s) => s.isNotEmpty)
-          .toList(growable: false);
-      if (segments.isNotEmpty && _allCanonicalTools.contains(segments.last)) {
-        return segments.last;
-      }
-    }
-
-    if (token.startsWith('mcp_') || token.startsWith('mcp-')) {
+    if ((token.startsWith('mcp_') || token.startsWith('mcp-')) &&
+        !token.contains('/') &&
+        !token.contains('.') &&
+        !token.contains('\\')) {
       for (final tool in _allCanonicalTools) {
         if (token.endsWith('_$tool') || token.endsWith('-$tool')) return tool;
       }
     }
     return null;
+  }
+
+  static _ToolErrorState _extractErrorState(
+    List<Map<Object?, Object?>> outMaps, {
+    String? outputText,
+  }) {
+    final ok = outMaps.firstBool(const ['ok']);
+    final mcpIsError = outMaps.firstBool(const ['isError', 'is_error']) == true;
+    final reason = outMaps.firstString(const [
+      'reason', 'code', 'errorCode', 'error_code', 'error',
+    ]);
+    final denied = outMaps.firstBool(const ['denied']) == true;
+    final hasError = ok == false || mcpIsError || denied;
+
+    String? detail = reason;
+    if (detail == null && hasError) {
+      for (final map in outMaps) {
+        if (_lookupIgnoreCase(map, 'content') case final List<Object?> items) {
+          for (final item in items) {
+            if (item is Map<Object?, Object?>) {
+              final text = _firstStringInMap(item, const ['text']);
+              if (text != null && !text.startsWith('{')) {
+                detail = _truncateSingleLine(text, 64);
+                break;
+              }
+            }
+          }
+        }
+        if (detail != null) break;
+      }
+      if (detail == null &&
+          outputText != null &&
+          outputText.trim().isNotEmpty &&
+          !outputText.trim().startsWith('{')) {
+        detail = _truncateSingleLine(outputText, 64);
+      }
+    }
+    return _ToolErrorState(
+      hasError: hasError,
+      denied: denied || reason?.toLowerCase() == 'denied',
+      reasonLower: reason?.toLowerCase(),
+      detail: detail,
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -230,104 +252,69 @@ abstract final class PolyglotToolPresenter {
     String canonical, {
     required List<Map<Object?, Object?>> inMaps,
     required List<Map<Object?, Object?>> outMaps,
+    required _ToolErrorState error,
   }) {
-    const sessionWrapperKeys = <String>[
-      'session',
-      'targetSession',
-      'target_session',
-    ];
-    final outSessionMaps = outMaps.nestedObjects(sessionWrapperKeys);
-    final inSessionMaps = inMaps.nestedObjects(sessionWrapperKeys);
+    final outSession = _firstNestedMap(outMaps, 'session');
     final allMaps = <Map<Object?, Object?>>[...outMaps, ...inMaps];
-    final nodeMaps = allMaps.nestedObjects(const [
-      'node',
-      'targetNode',
-      'target_node',
-      'remoteNode',
-      'remote_node',
+    final nodeId = allMaps.firstString(const ['nodeId', 'node_id']);
+    final friendlyNodeName = allMaps.firstString(const [
+      'nodeName', 'node_name',
     ]);
-
-    final nodeId =
-        allMaps.firstString(const [
-          'nodeId',
-          'node_id',
-          'targetNodeId',
-          'target_node_id',
-          'remoteNodeId',
-          'remote_node_id',
-        ]) ??
-        nodeMaps.firstString(const ['nodeId', 'node_id', 'id']);
-
-    final friendlyNodeName =
-        allMaps.firstString(const [
-          'nodeName',
-          'node_name',
-          'targetNodeName',
-          'target_node_name',
-          'hostName',
-          'host_name',
-          'deviceName',
-          'device_name',
-        ]) ??
-        nodeMaps.firstString(const [
-          'displayName',
-          'display_name',
-          'name',
-          'label',
-        ]);
     final nodeLabel = friendlyNodeName ?? nodeId;
 
-    String? resolveSessionId({required bool allowGenericIdInArgs}) =>
-        outSessionMaps.firstString(const ['id', 'sessionId', 'session_id']) ??
+    String? sessionIdOf({required bool allowGenericIdInArgs}) =>
+        (outSession != null
+            ? _firstStringInMap(outSession, const ['id', 'sessionId'])
+            : null) ??
         outMaps.firstString(const [
-          'targetSessionId',
-          'target_session_id',
-          'sessionId',
-          'session_id',
+          'targetSessionId', 'sessionId', 'session_id',
         ]) ??
-        inSessionMaps.firstString(const ['id', 'sessionId', 'session_id']) ??
         inMaps.firstString(
           allowGenericIdInArgs
               ? const [
-                  'targetSessionId',
-                  'target_session_id',
-                  'sessionId',
-                  'session_id',
-                  'id',
+                  'targetSessionId', 'target_session_id',
+                  'sessionId', 'session_id', 'id',
                 ]
-              : const [
-                  'targetSessionId',
-                  'target_session_id',
-                  'sessionId',
-                  'session_id',
-                ],
+              : const ['targetSessionId', 'sessionId', 'session_id'],
         );
 
-    String? resolveSessionTitle() =>
-        outSessionMaps.firstString(const [
-          'title',
-          'displayTitle',
-          'display_title',
-        ]) ??
-        outMaps.firstString(const [
-          'sessionTitle',
-          'session_title',
-          'targetSessionTitle',
-          'target_session_title',
-        ]) ??
-        inSessionMaps.firstString(const ['title', 'displayTitle']) ??
-        inMaps.firstString(const ['sessionTitle', 'session_title', 'title']);
+    final displayTitle =
+        (outSession != null
+            ? _firstStringInMap(outSession, const ['title'])
+            : null) ??
+        outMaps.firstString(const ['sessionTitle', 'session_title']) ??
+        inMaps.firstString(const ['sessionTitle', 'title']);
 
-    PolyglotToolPresentation buildPortal({
-      required String badgeLabel,
+    String? labelFor(String? sid, [String? title]) =>
+        title ?? (sid != null ? formatPolyglotShortId(sid) : null);
+
+    PolyglotToolPresentation portal({
+      String badgeLabel = 'SESSION',
       required String title,
+      required String errorTitle,
       required IconData icon,
       required String? primary,
       required String? sessionId,
       String? branchId,
-      String? displayTitle,
+      String? targetTitle,
       List<String> extraChips = const <String>[],
     }) {
+      if (error.hasError) {
+        return PolyglotToolPresentation(
+          canonicalToolName: canonical,
+          category: PolyglotToolCategory.sessionPortal,
+          badgeLabel: badgeLabel,
+          title: error.denied ? '$errorTitle · Denied' : '$errorTitle · Failed',
+          summary: error.detail ?? primary,
+          accent: PolyglotToolAccent.primary,
+          icon: icon,
+          isError: true,
+          metadataChips: List<String>.unmodifiable(<String>[
+            ?error.detail,
+            if (nodeLabel != null) '@$nodeLabel',
+          ]),
+        );
+      }
       final cleanPrimary = primary?.trim();
       final cleanNode = nodeLabel?.trim();
       final summary = cleanPrimary != null && cleanPrimary.isNotEmpty
@@ -340,7 +327,7 @@ abstract final class PolyglotToolPresenter {
         nodeId: nodeId,
         nodeLabel: friendlyNodeName,
         branchId: branchId,
-        displayTitle: displayTitle,
+        displayTitle: targetTitle,
       );
       return PolyglotToolPresentation(
         canonicalToolName: canonical,
@@ -360,161 +347,136 @@ abstract final class PolyglotToolPresenter {
 
     switch (canonical) {
       case 'polyglot_create_session':
-        final sessionId = resolveSessionId(allowGenericIdInArgs: false);
-        final displayTitle = resolveSessionTitle();
+        final sid = sessionIdOf(allowGenericIdInArgs: false);
         final agentId =
-            outSessionMaps.firstString(const ['agentId']) ??
+            (outSession != null
+                ? _firstStringInMap(outSession, const ['agentId'])
+                : null) ??
             inMaps.firstString(const ['agentId', 'agent_id']);
-        return buildPortal(
-          badgeLabel: 'SESSION',
+        return portal(
           title: 'Created session',
+          errorTitle: 'Create session',
           icon: Icons.add_comment_outlined,
-          primary:
-              displayTitle ?? (sessionId != null ? shortId(sessionId) : null),
-          sessionId: sessionId,
-          displayTitle: displayTitle,
+          primary: labelFor(sid, displayTitle),
+          sessionId: sid,
+          targetTitle: displayTitle,
           extraChips: <String>[?agentId],
         );
 
       case 'polyglot_send_to_session':
-        final sessionId = resolveSessionId(allowGenericIdInArgs: true);
-        final displayTitle = resolveSessionTitle();
-        final queued = outMaps.firstBool(const ['queued']);
-        final waited = inMaps.firstBool(const ['waitForTurn', 'wait_for_turn']);
+        final sid = sessionIdOf(allowGenericIdInArgs: true);
         final prompt = inMaps.firstString(const ['prompt', 'message', 'text']);
-        return buildPortal(
-          badgeLabel: 'SESSION',
+        return portal(
           title: 'Sent to session',
+          errorTitle: 'Send to session',
           icon: Icons.send_rounded,
           primary:
-              displayTitle ??
-              (sessionId != null ? shortId(sessionId) : null) ??
-              (prompt != null
-                  ? PolyglotToolPayloadReader.truncateSingleLine(prompt, 42)
-                  : null),
-          sessionId: sessionId,
-          displayTitle: displayTitle,
+              labelFor(sid, displayTitle) ??
+              (prompt != null ? _truncateSingleLine(prompt, 42) : null),
+          sessionId: sid,
+          targetTitle: displayTitle,
           extraChips: <String>[
-            if (queued == true) 'queued',
-            if (waited == true) 'waited',
+            if (outMaps.firstBool(const ['queued']) == true) 'queued',
+            if (inMaps.firstBool(const ['waitForTurn', 'wait_for_turn']) == true)
+              'waited',
           ],
         );
 
       case 'polyglot_read_session':
-        final sessionId = resolveSessionId(allowGenericIdInArgs: true);
-        final displayTitle = resolveSessionTitle();
+        final sid = sessionIdOf(allowGenericIdInArgs: true);
         final branchId = allMaps.firstString(const ['branchId', 'branch_id']);
-        final totalTurns = outMaps.firstInt(const [
-          'totalTurns',
-          'total_turns',
-        ]);
-        final tailTurns = inMaps.firstInt(const ['tailTurns', 'tail_turns']);
         final entries = outMaps.firstList(const ['entries']);
-        return buildPortal(
-          badgeLabel: 'SESSION',
+        final totalTurns = outMaps.firstInt(const ['totalTurns']);
+        final tailTurns = inMaps.firstInt(const ['tailTurns']);
+        return portal(
           title: 'Read session',
+          errorTitle: 'Read session',
           icon: Icons.forum_outlined,
-          primary:
-              displayTitle ?? (sessionId != null ? shortId(sessionId) : null),
-          sessionId: sessionId,
+          primary: labelFor(sid, displayTitle),
+          sessionId: sid,
           branchId: branchId,
-          displayTitle: displayTitle,
+          targetTitle: displayTitle,
           extraChips: <String>[
             if (entries != null)
-              '${entries.length} ${entries.length == 1 ? 'entry' : 'entries'}'
+              _plural(entries.length, 'entry', 'entries')
             else if (totalTurns != null)
-              '$totalTurns ${totalTurns == 1 ? 'turn' : 'turns'}'
+              _plural(totalTurns, 'turn')
             else if (tailTurns != null)
-              'last $tailTurns ${tailTurns == 1 ? 'turn' : 'turns'}',
-            if (branchId != null) shortId(branchId),
+              'last ${_plural(tailTurns, 'turn')}',
+            if (branchId != null) formatPolyglotShortId(branchId),
           ],
         );
 
       case 'polyglot_read_session_diffs':
-        final sessionId = resolveSessionId(allowGenericIdInArgs: true);
-        final displayTitle = resolveSessionTitle();
+        final sid = sessionIdOf(allowGenericIdInArgs: true);
         final diffCount =
-            outMaps.firstInt(const ['diffCount', 'diff_count']) ??
+            outMaps.firstInt(const ['diffCount']) ??
             outMaps.firstList(const ['diffs'])?.length;
-        return buildPortal(
-          badgeLabel: 'SESSION',
+        return portal(
           title: 'Read session diffs',
+          errorTitle: 'Read session diffs',
           icon: Icons.difference_outlined,
-          primary:
-              displayTitle ?? (sessionId != null ? shortId(sessionId) : null),
-          sessionId: sessionId,
-          displayTitle: displayTitle,
-          extraChips: <String>[
-            if (diffCount != null)
-              '$diffCount ${diffCount == 1 ? 'diff' : 'diffs'}',
-          ],
+          primary: labelFor(sid, displayTitle),
+          sessionId: sid,
+          targetTitle: displayTitle,
+          extraChips: <String>[if (diffCount != null) _plural(diffCount, 'diff')],
         );
 
       case 'polyglot_branch_fanout':
-        final sessionId = resolveSessionId(allowGenericIdInArgs: true);
+        final sid = sessionIdOf(allowGenericIdInArgs: true);
         final targets = _extractFanoutTargets(inMaps);
         final branches = outMaps.firstList(const ['branches']);
-        var firstBranchId = allMaps.firstString(const [
-          'branchId',
-          'branch_id',
-        ]);
+        var firstBranchId = allMaps.firstString(const ['branchId', 'branch_id']);
         String? firstBranchTitle;
         if (branches != null &&
             branches.isNotEmpty &&
             branches.first is Map<Object?, Object?>) {
-          final firstMap = branches.first! as Map<Object?, Object?>;
-          firstBranchId ??= PolyglotToolPayloadReader.firstStringInMap(
-            firstMap,
-            const ['branchId', 'branch_id', 'id'],
-          );
-          firstBranchTitle = PolyglotToolPayloadReader.firstStringInMap(
-            firstMap,
-            const ['title', 'agentProfileId', 'agent_profile_id'],
-          );
+          final first = branches.first! as Map<Object?, Object?>;
+          firstBranchId ??= _firstStringInMap(first, const ['branchId', 'id']);
+          firstBranchTitle = _firstStringInMap(first, const [
+            'title', 'agentProfileId',
+          ]);
         }
         final policy = allMaps.firstString(const [
-          'returnPolicy',
-          'return_policy',
+          'returnPolicy', 'return_policy',
         ]);
-        return buildPortal(
+        return portal(
           badgeLabel: 'BRANCH',
           title: 'Branch fan-out',
+          errorTitle: 'Branch fan-out',
           icon: Icons.call_split_rounded,
           primary: targets.isNotEmpty
               ? targets.join(', ')
               : (branches != null && branches.isNotEmpty
-                    ? '${branches.length} ${branches.length == 1 ? 'branch' : 'branches'}'
-                    : (sessionId != null ? shortId(sessionId) : null)),
-          sessionId: sessionId,
+                    ? _plural(branches.length, 'branch', 'branches')
+                    : labelFor(sid)),
+          sessionId: sid,
           branchId: firstBranchId,
-          displayTitle: targets.isNotEmpty
-              ? targets.join(', ')
-              : firstBranchTitle,
+          targetTitle: targets.isNotEmpty ? targets.join(', ') : firstBranchTitle,
           extraChips: <String>[...targets, ?policy],
         );
 
       case 'polyglot_branch_peek':
       default:
-        final sessionId = resolveSessionId(allowGenericIdInArgs: true);
-        final branchId =
-            _extractPeekBranchId(inMaps, outMaps) ??
-            allMaps.firstString(const [
-              'branchId',
-              'branch_id',
-              'callerBranchId',
-              'caller_branch_id',
+        final sid = sessionIdOf(allowGenericIdInArgs: true);
+        final branchId = <Map<Object?, Object?>>[...inMaps, ...outMaps]
+            .firstString(const [
+              'readBranchId', 'read_branch_id',
+              'peerBranchId', 'branchId', 'branch_id',
             ]);
-        return buildPortal(
+        final shortBranch = branchId != null
+            ? formatPolyglotShortId(branchId)
+            : null;
+        return portal(
           badgeLabel: 'BRANCH',
           title: 'Peeked branch',
+          errorTitle: 'Peek branch',
           icon: Icons.visibility_outlined,
-          primary: branchId != null
-              ? shortId(branchId)
-              : (sessionId != null ? shortId(sessionId) : null),
-          sessionId: sessionId,
+          primary: shortBranch ?? labelFor(sid),
+          sessionId: sid,
           branchId: branchId,
-          displayTitle: branchId != null ? shortId(branchId) : null,
-          extraChips: <String>[if (branchId != null) shortId(branchId)],
+          targetTitle: shortBranch,
+          extraChips: <String>[?shortBranch],
         );
     }
   }
@@ -527,49 +489,11 @@ abstract final class PolyglotToolPresenter {
     String canonical, {
     required List<Map<Object?, Object?>> inMaps,
     required List<Map<Object?, Object?>> outMaps,
-    String? outputText,
+    required _ToolErrorState error,
   }) {
-    final ok = outMaps.firstBool(const ['ok']);
-    final mcpIsError = outMaps.firstBool(const ['isError', 'is_error']) == true;
-    final hasError = ok == false || mcpIsError;
     final changed = outMaps.firstBool(const ['changed']);
-    final reason = outMaps.firstString(const [
-      'reason',
-      'code',
-      'errorCode',
-      'error_code',
-      'error',
-    ]);
-    final reasonLower = reason?.toLowerCase();
 
-    String? extractErrorDetail() {
-      if (reason != null) return reason;
-      for (final map in outMaps) {
-        final content = PolyglotToolPayloadReader.lookupIgnoreCase(
-          map,
-          'content',
-        );
-        if (content is List<Object?>) {
-          for (final item in content) {
-            if (item is Map<Object?, Object?>) {
-              final text = PolyglotToolPayloadReader.firstStringInMap(
-                item,
-                const ['text'],
-              );
-              if (text != null) {
-                return PolyglotToolPayloadReader.truncateSingleLine(text, 64);
-              }
-            }
-          }
-        }
-      }
-      if (outputText != null && outputText.trim().isNotEmpty) {
-        return PolyglotToolPayloadReader.truncateSingleLine(outputText, 64);
-      }
-      return null;
-    }
-
-    PolyglotToolPresentation buildCtrl({
+    PolyglotToolPresentation ctrl({
       required String title,
       required IconData icon,
       String? summary,
@@ -589,119 +513,71 @@ abstract final class PolyglotToolPresenter {
 
     switch (canonical) {
       case 'polyglot_set_ui_mode':
-        final current = outMaps.firstString(const [
-          'current',
-          'uiMode',
-          'ui_mode',
-          'currentMode',
-          'current_mode',
-          'mode',
-          'value',
-        ]);
-        final requested = inMaps.firstString(const [
-          'mode',
-          'uiMode',
-          'ui_mode',
-          'value',
-        ]);
-        if (hasError) {
-          final status = reasonLower == 'unsupported'
+        final current = outMaps.firstString(const ['uiMode', 'current', 'mode']);
+        final requested = inMaps.firstString(const ['mode', 'uiMode']);
+        if (error.hasError) {
+          final status = error.reasonLower == 'unsupported'
               ? 'Unsupported'
               : 'Failed';
-          return buildCtrl(
+          return ctrl(
             title: 'UI Mode · $status',
             icon: Icons.view_quilt_outlined,
             summary:
-                extractErrorDetail() ??
+                error.detail ??
                 (requested != null ? 'requested $requested' : null),
             isError: true,
           );
         }
         final mode = current ?? requested;
-        final previous = outMaps.firstString(const [
-          'previous',
-          'previousMode',
-          'previous_mode',
-        ]);
-        final summary = changed == false
-            ? 'unchanged'
-            : (previous != null &&
-                      mode != null &&
-                      previous.toLowerCase() != mode.toLowerCase()
-                  ? 'from ${previous.toUpperCase()}'
-                  : null);
-        return buildCtrl(
+        final previous = outMaps.firstString(const ['previous']);
+        return ctrl(
           title: mode != null ? 'UI Mode · ${mode.toUpperCase()}' : 'UI Mode',
           icon: Icons.view_quilt_outlined,
-          summary: summary,
+          summary: changed == false
+              ? 'unchanged'
+              : (previous != null &&
+                        mode != null &&
+                        previous.toLowerCase() != mode.toLowerCase()
+                    ? 'from ${previous.toUpperCase()}'
+                    : null),
         );
 
       case 'polyglot_set_cot_visibility':
-        if (hasError) {
-          final status = reasonLower == 'unsupported'
+        if (error.hasError) {
+          final status = error.reasonLower == 'unsupported'
               ? 'Unsupported'
               : 'Failed';
-          return buildCtrl(
+          return ctrl(
             title: 'CoT · $status',
             icon: Icons.psychology_outlined,
-            summary: extractErrorDetail(),
+            summary: error.detail,
             isError: true,
           );
         }
         final visible =
-            outMaps.firstBool(const [
-              'showChainOfThought',
-              'show_chain_of_thought',
-              'current',
-              'visible',
-            ]) ??
-            inMaps.firstBool(const [
-              'visible',
-              'showChainOfThought',
-              'show_chain_of_thought',
-              'show',
-            ]);
-        final stateLabel = switch (visible) {
-          true => 'Visible',
-          false => 'Hidden',
-          null => 'Checked',
-        };
-        return buildCtrl(
-          title: 'CoT · $stateLabel',
+            outMaps.firstBool(const ['showChainOfThought', 'visible']) ??
+            inMaps.firstBool(const ['visible', 'showChainOfThought']);
+        return ctrl(
+          title: 'CoT · ${switch (visible) {
+            true => 'Visible',
+            false => 'Hidden',
+            null => 'Checked',
+          }}',
           icon: Icons.psychology_outlined,
           summary: changed == false ? 'unchanged' : null,
         );
 
       case 'polyglot_set_reasoning_effort':
       default:
-        // Aligned with TD-003 contract:
-        // `{ok, nodeId, sessionId, optionId, previous, current, changed, available}`
-        // plus error reasons `lower_bound_rejected` and `unsupported`.
-        final current = outMaps.firstString(const [
-          'current',
-          'reasoningEffort',
-          'reasoning_effort',
-          'effort',
-          'thoughtLevel',
-          'thought_level',
-          'level',
-          'value',
-        ]);
-        final requested = inMaps.firstString(const [
-          'effort',
-          'reasoningEffort',
-          'reasoning_effort',
-          'thoughtLevel',
-          'thought_level',
-          'level',
-          'value',
-        ]);
-        final isRejected =
-            hasError ||
-            reasonLower == 'lower_bound_rejected' ||
-            reasonLower == 'unsupported';
-        if (isRejected) {
-          final title = switch (reasonLower) {
+        // TD-003: `{ok, nodeId, sessionId, optionId, previous, current, changed, available}`
+        // plus rejection reasons `lower_bound_rejected` and `unsupported`.
+        final current = outMaps.firstString(const ['current', 'effort']);
+        final requested = inMaps.firstString(const ['effort']);
+        final isKnownReason =
+            error.reasonLower == 'lower_bound_rejected' ||
+            error.reasonLower == 'unsupported';
+        if (error.hasError || isKnownReason) {
+          final title = switch (error.reasonLower) {
             'lower_bound_rejected' => 'Effort · Lower-bound rejected',
             'unsupported' => 'Effort · Unsupported',
             _ => 'Effort · Rejected',
@@ -713,10 +589,12 @@ abstract final class PolyglotToolPresenter {
               ? 'kept $current (requested $requested)'
               : (current != null
                     ? 'kept $current'
-                    : (requested != null
-                          ? 'requested $requested'
-                          : extractErrorDetail()));
-          return buildCtrl(
+                    : (!isKnownReason && error.detail != null
+                          ? error.detail
+                          : (requested != null
+                                ? 'requested $requested'
+                                : error.detail)));
+          return ctrl(
             title: title,
             icon: Icons.tune_rounded,
             summary: summary,
@@ -730,41 +608,283 @@ abstract final class PolyglotToolPresenter {
           );
         }
         final effort = current ?? requested;
-        final previous = outMaps.firstString(const [
-          'previous',
-          'previousEffort',
-          'previous_effort',
-          'previousLevel',
-        ]);
-        final summary = changed == false
-            ? 'unchanged'
-            : (previous != null &&
-                      effort != null &&
-                      previous.toLowerCase() != effort.toLowerCase()
-                  ? 'from $previous'
-                  : null);
-        return buildCtrl(
+        final previous = outMaps.firstString(const ['previous']);
+        return ctrl(
           title: effort != null ? 'Effort · $effort' : 'Effort',
           icon: Icons.tune_rounded,
-          summary: summary,
+          summary: changed == false
+              ? 'unchanged'
+              : (previous != null &&
+                        effort != null &&
+                        previous.toLowerCase() != effort.toLowerCase()
+                    ? 'from $previous'
+                    : null),
         );
     }
   }
 
-  static List<String> _extractFanoutTargets(
-    List<Map<Object?, Object?>> inMaps,
+  // ---------------------------------------------------------------------------
+  // Family 3: Phone-Use Controls (`pu_*`)
+  // ---------------------------------------------------------------------------
+
+  static PolyglotToolPresentation _presentPhoneControl(
+    String canonical, {
+    required List<Map<Object?, Object?>> inMaps,
+    required List<Map<Object?, Object?>> outMaps,
+    required _ToolErrorState error,
+  }) {
+    final allMaps = <Map<Object?, Object?>>[...inMaps, ...outMaps];
+
+    PolyglotToolPresentation phone(
+      String title,
+      IconData icon, {
+      String? summary,
+      List<String> chips = const <String>[],
+    }) => PolyglotToolPresentation(
+      canonicalToolName: canonical,
+      category: PolyglotToolCategory.deviceControl,
+      badgeLabel: 'PHONE',
+      title: error.hasError ? '$title · Failed' : title,
+      summary: error.hasError ? (error.detail ?? summary) : summary,
+      accent: PolyglotToolAccent.secondary,
+      icon: icon,
+      isError: error.hasError,
+      metadataChips: List<String>.unmodifiable(
+        error.hasError ? <String>[?error.detail] : chips,
+      ),
+    );
+
+    switch (canonical) {
+      case 'pu_screenshot':
+        final w = outMaps.firstInt(const ['width', 'w']);
+        final h = outMaps.firstInt(const ['height', 'h']);
+        final dims = w != null && h != null ? '$w×$h' : null;
+        final device = allMaps.firstString(const ['device', 'deviceId']);
+        return phone(
+          'Screenshot',
+          Icons.screenshot_outlined,
+          summary: dims ?? device,
+          chips: <String>[?dims, if (device != null && device != dims) device],
+        );
+
+      case 'pu_click':
+        final x = inMaps.firstInt(const ['x']);
+        final y = inMaps.firstInt(const ['y']);
+        final label = inMaps.firstString(const ['label', 'text', 'element']);
+        final coords = x != null && y != null ? '($x, $y)' : null;
+        return phone(
+          inMaps.firstBool(const ['longPress', 'long_press']) == true
+              ? 'Long-press'
+              : (inMaps.firstBool(const ['doubleTap', 'double_tap']) == true
+                    ? 'Double-tap'
+                    : 'Tap'),
+          Icons.touch_app_outlined,
+          summary: label != null && coords != null
+              ? '${_truncateSingleLine(label, 28)} $coords'
+              : (label != null ? _truncateSingleLine(label, 36) : coords),
+          chips: <String>[?coords],
+        );
+
+      case 'pu_swipe':
+        final direction = inMaps.firstString(const ['direction']);
+        final x1 = inMaps.firstInt(const ['startX', 'start_x']);
+        final y1 = inMaps.firstInt(const ['startY', 'start_y']);
+        final x2 = inMaps.firstInt(const ['endX', 'end_x']);
+        final y2 = inMaps.firstInt(const ['endY', 'end_y']);
+        final vector = x1 != null && y1 != null && x2 != null && y2 != null
+            ? '($x1, $y1) → ($x2, $y2)'
+            : null;
+        return phone(
+          'Swipe',
+          Icons.swipe_outlined,
+          summary: direction ?? vector,
+          chips: <String>[if (direction != null && vector != null) vector],
+        );
+
+      case 'pu_type':
+        final text = inMaps.firstString(const ['text', 'input']);
+        return phone(
+          'Type text',
+          Icons.keyboard_outlined,
+          summary: text != null ? '"${_truncateSingleLine(text, 40)}"' : null,
+        );
+
+      case 'pu_open_app':
+        final app = allMaps.firstString(const [
+          'appName', 'app_name', 'app', 'packageName', 'package_name',
+        ]);
+        return phone(
+          'Open app',
+          Icons.apps_rounded,
+          summary: app != null ? _truncateSingleLine(app, 42) : null,
+        );
+
+      case 'pu_batch':
+        final actions = inMaps.firstList(const ['actions', 'steps']);
+        final count = actions?.length ?? outMaps.firstInt(const ['count']);
+        final names = <String>[
+          if (actions != null)
+            for (final item in actions)
+              if (item is Map<Object?, Object?>)
+                ?_firstStringInMap(
+                  item,
+                  const ['action', 'tool', 'op'],
+                )?.replaceFirst(_puPrefixPattern, ''),
+        ];
+        final countLabel = count != null ? _plural(count, 'action') : null;
+        final preview = names.isNotEmpty ? names.take(3).join(', ') : null;
+        return phone(
+          'Phone batch',
+          Icons.playlist_play_rounded,
+          summary: countLabel != null && preview != null
+              ? '$countLabel · $preview'
+              : (countLabel ?? preview),
+          chips: names.take(4).toList(growable: false),
+        );
+
+      case 'pu_ui_tree':
+        final nodeCount =
+            outMaps.firstInt(const ['nodeCount', 'node_count', 'count']) ??
+            outMaps.firstList(const ['nodes'])?.length;
+        final pkg = allMaps.firstString(const ['packageName', 'app']);
+        final countLabel = nodeCount != null ? _plural(nodeCount, 'node') : null;
+        return phone(
+          'Inspect UI tree',
+          Icons.account_tree_outlined,
+          summary: pkg ?? countLabel,
+          chips: <String>[if (pkg != null && countLabel != null) countLabel],
+        );
+
+      case 'pu_key':
+        final keyName = inMaps.firstString(const ['key', 'keyCode', 'key_code']);
+        return phone(
+          'Press key',
+          Icons.keyboard_command_key_rounded,
+          summary: keyName?.toUpperCase(),
+        );
+
+      case 'pu_list_apps':
+        final count =
+            outMaps.firstList(const ['apps', 'packages'])?.length ??
+            outMaps.firstInt(const ['count']);
+        final filter = inMaps.firstString(const ['query', 'filter']);
+        return phone(
+          'List apps',
+          Icons.grid_view_rounded,
+          summary: count != null
+              ? _plural(count, 'app')
+              : (filter != null ? 'filter: $filter' : null),
+          chips: <String>[
+            if (count != null && filter != null) 'filter: $filter',
+          ],
+        );
+
+      case 'pu_status':
+      default:
+        final model = outMaps.firstString(const ['model', 'deviceName']);
+        final state = outMaps.firstString(const ['state', 'status']);
+        final foreground = outMaps.firstString(const [
+          'foregroundApp', 'packageName',
+        ]);
+        final parts = <String>[
+          ?model,
+          ?state,
+          if (model == null && state == null) ?foreground,
+        ];
+        return phone(
+          'Phone status',
+          Icons.smartphone_outlined,
+          summary: parts.isNotEmpty ? parts.join(' · ') : null,
+          chips: <String>[
+            if (foreground != null && (model != null || state != null))
+              foreground,
+          ],
+        );
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Internal Payload Helpers (real ACP / MCP envelopes only)
+  // ---------------------------------------------------------------------------
+
+  static List<Map<Object?, Object?>> _unwrapMaps(Object? raw, {int depth = 0}) {
+    if (raw == null || depth > _maxUnwrapDepth) {
+      return const <Map<Object?, Object?>>[];
+    }
+    final root = _decodeJsonMap(raw);
+    if (root == null) return const <Map<Object?, Object?>>[];
+    return <Map<Object?, Object?>>[
+      for (final key in _envelopeKeys)
+        if (_lookupIgnoreCase(root, key) case final nested?)
+          ..._unwrapMaps(nested, depth: depth + 1),
+      if (_lookupIgnoreCase(root, 'content') case final List<Object?> items)
+        for (final item in items)
+          if (item is Map<Object?, Object?>)
+            if (_lookupIgnoreCase(item, 'text') case final String text)
+              if (text.trim().startsWith('{'))
+                ..._unwrapMaps(text, depth: depth + 1),
+      root,
+    ];
+  }
+
+  static Map<Object?, Object?>? _decodeJsonMap(Object? raw) {
+    if (raw is Map<Object?, Object?>) return raw;
+    if (raw is! String) return null;
+    final trimmed = raw.trim();
+    if (!trimmed.startsWith('{')) return null;
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map<Object?, Object?>) return decoded;
+    } catch (_) {}
+    return null;
+  }
+
+  static Map<Object?, Object?>? _firstNestedMap(
+    List<Map<Object?, Object?>> maps,
+    String key,
   ) {
+    for (final map in maps) {
+      if (_decodeJsonMap(_lookupIgnoreCase(map, key)) case final found?) {
+        return found;
+      }
+    }
+    return null;
+  }
+
+  static Object? _lookupIgnoreCase(Map<Object?, Object?> map, String key) {
+    if (map.containsKey(key)) return map[key];
+    final target = key.toLowerCase();
+    for (final e in map.entries) {
+      if (e.key is String && (e.key! as String).toLowerCase() == target) {
+        return e.value;
+      }
+    }
+    return null;
+  }
+
+  static String? _firstStringInMap(
+    Map<Object?, Object?> map,
+    List<String> keys,
+  ) {
+    for (final key in keys) {
+      if (_lookupIgnoreCase(map, key) case final String v
+          when v.trim().isNotEmpty) {
+        return v.trim();
+      }
+    }
+    return null;
+  }
+
+  static List<String> _extractFanoutTargets(List<Map<Object?, Object?>> maps) {
     final targets = <String>[];
-    final rawTargets = inMaps.firstValue(const ['targets']);
-    if (rawTargets is List<Object?>) {
-      for (final item in rawTargets) {
+    if (maps.firstValue(const ['targets']) case final List<Object?> raw) {
+      for (final item in raw) {
         if (item is String && item.trim().isNotEmpty) {
           targets.add(item.trim());
         } else if (item is Map<Object?, Object?>) {
-          final id = PolyglotToolPayloadReader.firstStringInMap(
-            item,
-            const ['agentProfileId', 'agent_profile_id', 'agentId', 'agent'],
-          );
+          final id = _firstStringInMap(item, const [
+            'agentProfileId', 'agent_profile_id', 'agentId',
+          ]);
           if (id != null) targets.add(id);
         }
       }
@@ -772,30 +892,89 @@ abstract final class PolyglotToolPresenter {
     return targets;
   }
 
-  static String? _extractPeekBranchId(
-    List<Map<Object?, Object?>> inMaps,
-    List<Map<Object?, Object?>> outMaps,
-  ) {
-    final direct = <Map<Object?, Object?>>[...inMaps, ...outMaps].firstString(
-      const [
-        'readBranchId',
-        'read_branch_id',
-        'targetBranchId',
-        'target_branch_id',
-        'peerBranchId',
-        'peer_branch_id',
-      ],
-    );
-    if (direct != null) return direct;
-    return outMaps
-        .nestedObjects(const [
-          'readBranch',
-          'read_branch',
-          'targetBranch',
-          'target_branch',
-          'peerBranch',
-          'peer_branch',
-        ])
-        .firstString(const ['branchId', 'branch_id', 'id']);
+  static String _plural(int count, String singular, [String? plural]) =>
+      '$count ${count == 1 ? singular : (plural ?? '${singular}s')}';
+
+  static String _truncateSingleLine(String text, int maxChars) {
+    final flat = text.replaceAll(_whitespacePattern, ' ').trim();
+    return flat.length <= maxChars ? flat : '${flat.substring(0, maxChars - 1)}…';
+  }
+}
+
+final class _ToolErrorState {
+  const _ToolErrorState({
+    required this.hasError,
+    required this.denied,
+    this.reasonLower,
+    this.detail,
+  });
+
+  final bool hasError;
+  final bool denied;
+  final String? reasonLower;
+  final String? detail;
+}
+
+extension _MapListLookup on List<Map<Object?, Object?>> {
+  String? firstString(List<String> keys) {
+    for (final map in this) {
+      if (PolyglotToolPresenter._firstStringInMap(map, keys) case final v?) {
+        return v;
+      }
+    }
+    return null;
+  }
+
+  Object? firstValue(List<String> keys) {
+    for (final map in this) {
+      for (final key in keys) {
+        if (PolyglotToolPresenter._lookupIgnoreCase(map, key) case final v?) {
+          return v;
+        }
+      }
+    }
+    return null;
+  }
+
+  bool? firstBool(List<String> keys) {
+    for (final map in this) {
+      for (final key in keys) {
+        final v = PolyglotToolPresenter._lookupIgnoreCase(map, key);
+        if (v is bool) return v;
+        if (v is String) {
+          final lower = v.trim().toLowerCase();
+          if (lower == 'true') return true;
+          if (lower == 'false') return false;
+        }
+      }
+    }
+    return null;
+  }
+
+  int? firstInt(List<String> keys) {
+    for (final map in this) {
+      for (final key in keys) {
+        final v = PolyglotToolPresenter._lookupIgnoreCase(map, key);
+        if (v is int) return v;
+        if (v is num) return v.round();
+        if (v is String) {
+          final parsed = num.tryParse(v.trim());
+          if (parsed != null) return parsed.round();
+        }
+      }
+    }
+    return null;
+  }
+
+  List<Object?>? firstList(List<String> keys) {
+    for (final map in this) {
+      for (final key in keys) {
+        if (PolyglotToolPresenter._lookupIgnoreCase(map, key)
+            case final List<Object?> list) {
+          return list;
+        }
+      }
+    }
+    return null;
   }
 }

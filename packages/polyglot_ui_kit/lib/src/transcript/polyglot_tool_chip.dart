@@ -39,11 +39,17 @@ import 'polyglot_tool_models.dart';
 }
 
 /// Compact semantic badge (`[icon] SESSION` / `CTRL` / `PHONE`) styled with
-/// [PolyglotColors] for collapsed tool-call rows across Desktop and Mobile.
+/// [PolyglotColors] for collapsed tool-call rows and cards across Desktop and
+/// Mobile.
 final class PolyglotToolBadge extends StatelessWidget {
-  const PolyglotToolBadge({super.key, required this.presentation});
+  const PolyglotToolBadge({
+    super.key,
+    required this.presentation,
+    this.showIcon = true,
+  });
 
   final PolyglotToolPresentation presentation;
+  final bool showIcon;
 
   @override
   Widget build(BuildContext context) {
@@ -62,13 +68,18 @@ final class PolyglotToolBadge extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(presentation.icon, size: 11, color: palette.foreground),
-          const SizedBox(width: 3.5),
+          if (showIcon) ...[
+            Icon(presentation.icon, size: 11, color: palette.foreground),
+            const SizedBox(width: 3.5),
+          ],
           Text(
             presentation.badgeLabel,
             maxLines: 1,
             softWrap: false,
-            style: PolyglotTypography.monoBadge(palette.foreground, size: 9.5),
+            style: PolyglotTypography.monoBadge(
+              palette.foreground,
+              size: showIcon ? 9.5 : 9,
+            ),
           ),
         ],
       ),
@@ -77,13 +88,7 @@ final class PolyglotToolBadge extends StatelessWidget {
 }
 
 /// Compact semantic chip for a Polyglot built-in MCP tool presentation
-/// (Wave 0 TD-004a).
-///
-/// Designed for both Desktop tool rows and narrow Mobile viewports (`360px`
-/// wide): text always flex-ellipsizes cleanly so long session titles or remote
-/// node names never overflow. When [presentation] carries a navigable
-/// [PolyglotSessionPortalTarget] and [onOpenPortal] is provided, tapping the
-/// chip navigates directly to that session/node/branch.
+/// (Wave 0 TD-004a). Flex-ellipsizes cleanly for `360px` narrow Mobile screens.
 final class PolyglotToolPortalChip extends StatelessWidget {
   const PolyglotToolPortalChip({
     super.key,
@@ -175,10 +180,9 @@ final class PolyglotToolPortalChip extends StatelessWidget {
         target.isNavigable) {
       final base = target.shortLabel;
       final nodeDisplay = target.effectiveNodeLabel;
-      if (nodeDisplay != null && !base.contains('@')) {
-        return '$base · @$nodeDisplay';
-      }
-      return base;
+      return (nodeDisplay != null && !base.contains('@'))
+          ? '$base · @$nodeDisplay'
+          : base;
     }
     return presentation.headerLine;
   }
@@ -186,10 +190,6 @@ final class PolyglotToolPortalChip extends StatelessWidget {
 
 /// Calm Aerospace summary card for expanded Polyglot MCP tool calls across
 /// Desktop and Mobile transcripts (Wave 0 TD-004a).
-///
-/// Renders semantic title, optional subtitle, clickable session portal chip,
-/// and wrapping metadata badges without raw JSON noise or narrow-viewport
-/// overflow.
 final class PolyglotToolSummaryCard extends StatelessWidget {
   const PolyglotToolSummaryCard({
     super.key,
@@ -247,25 +247,7 @@ final class PolyglotToolSummaryCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: palette.background,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(
-                    presentation.badgeLabel,
-                    maxLines: 1,
-                    softWrap: false,
-                    style: PolyglotTypography.monoBadge(
-                      palette.foreground,
-                      size: 9,
-                    ),
-                  ),
-                ),
+                PolyglotToolBadge(presentation: presentation, showIcon: false),
               ],
             ),
             if (presentation.summary != null &&
