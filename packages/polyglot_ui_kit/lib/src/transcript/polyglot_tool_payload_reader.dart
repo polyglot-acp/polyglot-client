@@ -8,6 +8,25 @@ abstract final class PolyglotToolPayloadReader {
 
   static final RegExp _whitespacePattern = RegExp(r'\s+');
 
+  static const List<String> _primaryNestedKeys = <String>[
+    'arguments',
+    'input',
+    'params',
+    'payload',
+    'args',
+    'data',
+    'result',
+    'response',
+    'output',
+    'structuredContent',
+    'structured_content',
+  ];
+
+  static const List<String> _secondaryNestedKeys = <String>['metadata', 'meta'];
+
+  /// Unwraps nested MCP/ACP payload envelopes (inner payload first, then root,
+  /// then trailing `metadata`/`meta` so nested metadata never shadows
+  /// top-level fields like `ok`, `sessionId`, or `reason`).
   static List<Map<Object?, Object?>> unwrapMaps(Object? raw, {int depth = 0}) {
     if (raw == null || depth > maxUnwrapDepth) {
       return const <Map<Object?, Object?>>[];
@@ -16,22 +35,7 @@ abstract final class PolyglotToolPayloadReader {
     if (root == null) return const <Map<Object?, Object?>>[];
 
     final ordered = <Map<Object?, Object?>>[];
-    const nestedKeys = <String>[
-      'arguments',
-      'input',
-      'params',
-      'payload',
-      'args',
-      'data',
-      'result',
-      'response',
-      'output',
-      'structuredContent',
-      'structured_content',
-      'metadata',
-      'meta',
-    ];
-    for (final key in nestedKeys) {
+    for (final key in _primaryNestedKeys) {
       final nested = lookupIgnoreCase(root, key);
       if (nested != null) {
         ordered.addAll(unwrapMaps(nested, depth: depth + 1));
@@ -49,16 +53,14 @@ abstract final class PolyglotToolPayloadReader {
       }
     }
     ordered.add(root);
+    for (final key in _secondaryNestedKeys) {
+      final nested = lookupIgnoreCase(root, key);
+      if (nested != null) {
+        ordered.addAll(unwrapMaps(nested, depth: depth + 1));
+      }
+    }
     return ordered;
   }
-
-  static List<Map<Object?, Object?>> extractNestedObjects(
-    List<Map<Object?, Object?>> maps,
-    List<String> keys,
-  ) => <Map<Object?, Object?>>[
-    for (final map in maps)
-      for (final key in keys) ?decodeJsonMap(lookupIgnoreCase(map, key)),
-  ];
 
   static Map<Object?, Object?>? decodeJsonMap(Object? raw) {
     if (raw is Map<Object?, Object?>) return raw;
@@ -100,37 +102,46 @@ abstract final class PolyglotToolPayloadReader {
     return null;
   }
 
-  static String? firstString(
-    List<Map<Object?, Object?>> maps,
-    List<String> keys,
-  ) {
-    for (final map in maps) {
-      final found = firstStringInMap(map, keys);
+  static String truncateSingleLine(String text, int maxChars) {
+    final flat = text.replaceAll(_whitespacePattern, ' ').trim();
+    if (flat.length <= maxChars) return flat;
+    return '${flat.substring(0, maxChars - 1)}…';
+  }
+}
+
+/// Concise case-insensitive lookup helpers over unwrapped payload maps.
+extension PolyglotMapListLookup on List<Map<Object?, Object?>> {
+  List<Map<Object?, Object?>> nestedObjects(List<String> keys) =>
+      <Map<Object?, Object?>>[
+        for (final map in this)
+          for (final key in keys)
+            ?PolyglotToolPayloadReader.decodeJsonMap(
+              PolyglotToolPayloadReader.lookupIgnoreCase(map, key),
+            ),
+      ];
+
+  String? firstString(List<String> keys) {
+    for (final map in this) {
+      final found = PolyglotToolPayloadReader.firstStringInMap(map, keys);
       if (found != null) return found;
     }
     return null;
   }
 
-  static Object? firstValue(
-    List<Map<Object?, Object?>> maps,
-    List<String> keys,
-  ) {
-    for (final map in maps) {
+  Object? firstValue(List<String> keys) {
+    for (final map in this) {
       for (final key in keys) {
-        final value = lookupIgnoreCase(map, key);
+        final value = PolyglotToolPayloadReader.lookupIgnoreCase(map, key);
         if (value != null) return value;
       }
     }
     return null;
   }
 
-  static bool? firstBool(
-    List<Map<Object?, Object?>> maps,
-    List<String> keys,
-  ) {
-    for (final map in maps) {
+  bool? firstBool(List<String> keys) {
+    for (final map in this) {
       for (final key in keys) {
-        final value = lookupIgnoreCase(map, key);
+        final value = PolyglotToolPayloadReader.lookupIgnoreCase(map, key);
         if (value is bool) return value;
         if (value is String) {
           final lower = value.trim().toLowerCase();
@@ -142,13 +153,10 @@ abstract final class PolyglotToolPayloadReader {
     return null;
   }
 
-  static int? firstInt(
-    List<Map<Object?, Object?>> maps,
-    List<String> keys,
-  ) {
-    for (final map in maps) {
+  int? firstInt(List<String> keys) {
+    for (final map in this) {
       for (final key in keys) {
-        final value = lookupIgnoreCase(map, key);
+        final value = PolyglotToolPayloadReader.lookupIgnoreCase(map, key);
         if (value is int) return value;
         if (value is num) return value.round();
         if (value is String) {
@@ -160,22 +168,13 @@ abstract final class PolyglotToolPayloadReader {
     return null;
   }
 
-  static List<Object?>? firstList(
-    List<Map<Object?, Object?>> maps,
-    List<String> keys,
-  ) {
-    for (final map in maps) {
+  List<Object?>? firstList(List<String> keys) {
+    for (final map in this) {
       for (final key in keys) {
-        final value = lookupIgnoreCase(map, key);
+        final value = PolyglotToolPayloadReader.lookupIgnoreCase(map, key);
         if (value is List<Object?>) return value;
       }
     }
     return null;
-  }
-
-  static String truncateSingleLine(String text, int maxChars) {
-    final flat = text.replaceAll(_whitespacePattern, ' ').trim();
-    if (flat.length <= maxChars) return flat;
-    return '${flat.substring(0, maxChars - 1)}…';
   }
 }

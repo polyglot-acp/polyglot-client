@@ -27,52 +27,6 @@ enum PolyglotToolAccent {
   subtle,
 }
 
-/// Semantic icon identifier for Polyglot built-in MCP tools.
-enum PolyglotToolIconKind {
-  sessionCreate,
-  sessionSend,
-  sessionRead,
-  sessionDiffs,
-  branchFanout,
-  branchPeek,
-  uiMode,
-  cotVisibility,
-  reasoningEffort,
-  phoneScreenshot,
-  phoneTap,
-  phoneSwipe,
-  phoneType,
-  phoneApp,
-  phoneBatch,
-  phoneUiTree,
-  phoneKey,
-  phoneApps,
-  phoneStatus;
-
-  /// Maps this semantic icon kind to its standard Material [IconData].
-  IconData get iconData => switch (this) {
-    PolyglotToolIconKind.sessionCreate => Icons.add_comment_outlined,
-    PolyglotToolIconKind.sessionSend => Icons.send_rounded,
-    PolyglotToolIconKind.sessionRead => Icons.forum_outlined,
-    PolyglotToolIconKind.sessionDiffs => Icons.difference_outlined,
-    PolyglotToolIconKind.branchFanout => Icons.call_split_rounded,
-    PolyglotToolIconKind.branchPeek => Icons.visibility_outlined,
-    PolyglotToolIconKind.uiMode => Icons.view_quilt_outlined,
-    PolyglotToolIconKind.cotVisibility => Icons.psychology_outlined,
-    PolyglotToolIconKind.reasoningEffort => Icons.tune_rounded,
-    PolyglotToolIconKind.phoneScreenshot => Icons.screenshot_outlined,
-    PolyglotToolIconKind.phoneTap => Icons.touch_app_outlined,
-    PolyglotToolIconKind.phoneSwipe => Icons.swipe_outlined,
-    PolyglotToolIconKind.phoneType => Icons.keyboard_outlined,
-    PolyglotToolIconKind.phoneApp => Icons.apps_rounded,
-    PolyglotToolIconKind.phoneBatch => Icons.playlist_play_rounded,
-    PolyglotToolIconKind.phoneUiTree => Icons.account_tree_outlined,
-    PolyglotToolIconKind.phoneKey => Icons.keyboard_command_key_rounded,
-    PolyglotToolIconKind.phoneApps => Icons.grid_view_rounded,
-    PolyglotToolIconKind.phoneStatus => Icons.smartphone_outlined,
-  };
-}
-
 /// Formats a Polyglot session or branch identifier compactly for inline display
 /// while preserving short IDs verbatim.
 String formatPolyglotShortId(String rawId) {
@@ -84,14 +38,15 @@ String formatPolyglotShortId(String rawId) {
 /// Navigable session/node/branch destination extracted from a Polyglot
 /// session-portal MCP tool invocation (Wave 0 TD-004a).
 ///
-/// Consumed by Desktop (`ToolCallRow` / `TranscriptView`) and Mobile clients
-/// to route directly to the target local session, remote Hub node session, or
-/// side branch.
+/// Consumed by Desktop (`ToolCallRow` / `TranscriptView` / `TurnGraphTab`) and
+/// Mobile clients to route directly to the target local session, remote Hub
+/// node session, or side branch.
 @immutable
 final class PolyglotSessionPortalTarget {
   const PolyglotSessionPortalTarget({
     this.sessionId,
     this.nodeId,
+    this.nodeLabel,
     this.branchId,
     this.displayTitle,
   });
@@ -101,6 +56,9 @@ final class PolyglotSessionPortalTarget {
 
   /// Remote Relay Hub node ID when targeting or originating from a remote peer.
   final String? nodeId;
+
+  /// Friendly human-readable remote node name when available.
+  final String? nodeLabel;
 
   /// Target side-branch ID for branch-scoped portals (`polyglot_branch_*` or
   /// branch-scoped `polyglot_read_session`).
@@ -115,6 +73,15 @@ final class PolyglotSessionPortalTarget {
 
   /// Whether tapping this portal has enough identity to navigate cleanly.
   bool get isNavigable => hasSession || hasBranch;
+
+  /// Friendly node label preferring [nodeLabel] over raw [nodeId].
+  String? get effectiveNodeLabel {
+    final cleanLabel = nodeLabel?.trim();
+    if (cleanLabel != null && cleanLabel.isNotEmpty) return cleanLabel;
+    final cleanId = nodeId?.trim();
+    if (cleanId != null && cleanId.isNotEmpty) return cleanId;
+    return null;
+  }
 
   /// Compact display label preferring [displayTitle], falling back to a
   /// shortened [sessionId] or [branchId].
@@ -131,16 +98,18 @@ final class PolyglotSessionPortalTarget {
       other is PolyglotSessionPortalTarget &&
       other.sessionId == sessionId &&
       other.nodeId == nodeId &&
+      other.nodeLabel == nodeLabel &&
       other.branchId == branchId &&
       other.displayTitle == displayTitle;
 
   @override
-  int get hashCode => Object.hash(sessionId, nodeId, branchId, displayTitle);
+  int get hashCode =>
+      Object.hash(sessionId, nodeId, nodeLabel, branchId, displayTitle);
 
   @override
   String toString() =>
       'PolyglotSessionPortalTarget(sessionId: $sessionId, nodeId: $nodeId, '
-      'branchId: $branchId, displayTitle: $displayTitle)';
+      'nodeLabel: $nodeLabel, branchId: $branchId, displayTitle: $displayTitle)';
 }
 
 /// Structured presentation model for a classified Polyglot built-in MCP tool
@@ -158,7 +127,8 @@ final class PolyglotToolPresentation {
     this.summary,
     this.portalTarget,
     required this.accent,
-    required this.iconKind,
+    required this.icon,
+    this.isError = false,
     this.metadataChips = const <String>[],
   });
 
@@ -176,7 +146,7 @@ final class PolyglotToolPresentation {
   final String title;
 
   /// Optional secondary detail (e.g. session title + node, tap coordinates,
-  /// target app name).
+  /// target app name, or rejection reason).
   final String? summary;
 
   /// Optional navigable destination for [PolyglotToolCategory.sessionPortal].
@@ -185,14 +155,16 @@ final class PolyglotToolPresentation {
   /// Subtle visual accent token selection.
   final PolyglotToolAccent accent;
 
-  /// Semantic icon identifier.
-  final PolyglotToolIconKind iconKind;
+  /// Material [IconData] for this tool action.
+  final IconData icon;
+
+  /// Whether the tool's semantic result reported a rejection or error
+  /// (`ok: false`, `lower_bound_rejected`, `unsupported`), even when the
+  /// transport status was `completed`.
+  final bool isError;
 
   /// Optional concise detail pills rendered in expanded views.
   final List<String> metadataChips;
-
-  /// Material [IconData] for [iconKind].
-  IconData get icon => iconKind.iconData;
 
   /// Single-line headline combining [title] and [summary] when both are set.
   String get headerLine {
@@ -216,7 +188,8 @@ final class PolyglotToolPresentation {
         summary != other.summary ||
         portalTarget != other.portalTarget ||
         accent != other.accent ||
-        iconKind != other.iconKind ||
+        icon != other.icon ||
+        isError != other.isError ||
         metadataChips.length != other.metadataChips.length) {
       return false;
     }
@@ -235,7 +208,8 @@ final class PolyglotToolPresentation {
     summary,
     portalTarget,
     accent,
-    iconKind,
+    icon,
+    isError,
     Object.hashAll(metadataChips),
   );
 }

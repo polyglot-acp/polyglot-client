@@ -1,3 +1,5 @@
+import 'package:material_ui/material_ui.dart';
+
 import 'polyglot_phone_tool_presenter.dart';
 import 'polyglot_tool_models.dart';
 import 'polyglot_tool_payload_reader.dart';
@@ -49,10 +51,29 @@ abstract final class PolyglotToolPresenter {
     'execute',
   };
 
+  static const Set<String> _genericWrapperTitles = <String>{
+    'call_mcp_tool',
+    'use_mcp_tool',
+    'mcp_tool',
+    'mcp',
+    'tool',
+  };
+
+  static const List<String> _wrapperEnvelopeKeys = <String>[
+    'arguments',
+    'input',
+    'params',
+    'args',
+    'serverName',
+    'server_name',
+  ];
+
   static final RegExp _fileExtensionPattern = RegExp(
     r'\.(json|ya?ml|toml|md|txt|dart|rs|ts|tsx|js|jsx|py|go|sh|ps1|xml|ini|cfg|log)\b',
   );
-  static final RegExp _mcpSeparatorPattern = RegExp(r'__|[:./\\]');
+  static final RegExp _windowsDrivePattern = RegExp(r'^[a-z]:');
+  static final RegExp _serverPrefixPattern = RegExp(r'^[a-z0-9_-]+$');
+  static final RegExp _mcpSeparatorPattern = RegExp(r'__|[:.]');
   static final RegExp _leadingPrefixPattern = RegExp(
     r'^(?:tool|mcp)\s*[:\s]\s*',
   );
@@ -77,17 +98,17 @@ abstract final class PolyglotToolPresenter {
     }
 
     final lowerTitle = title.trim().toLowerCase();
-    if (lowerTitle.startsWith('file ') ||
-        _fileExtensionPattern.hasMatch(lowerTitle)) {
+    if (lowerTitle.startsWith('file ')) {
       return null;
     }
 
-    final inMaps = PolyglotToolPayloadReader.unwrapMaps(rawInput);
+    final rootInput = PolyglotToolPayloadReader.decodeJsonMap(rawInput);
     final canonical =
         _extractCanonicalToolName(title) ??
-        _extractCanonicalFromInputMaps(inMaps);
+        _extractCanonicalFromRootInput(rootInput, title: title);
     if (canonical == null) return null;
 
+    final inMaps = PolyglotToolPayloadReader.unwrapMaps(rawInput);
     final outMaps = <Map<Object?, Object?>>[
       ...PolyglotToolPayloadReader.unwrapMaps(rawOutput),
       if (outputText != null && outputText.trim().isNotEmpty)
@@ -98,7 +119,12 @@ abstract final class PolyglotToolPresenter {
       return _presentSessionPortal(canonical, inMaps: inMaps, outMaps: outMaps);
     }
     if (_uiControlTools.contains(canonical)) {
-      return _presentUiControl(canonical, inMaps: inMaps, outMaps: outMaps);
+      return _presentUiControl(
+        canonical,
+        inMaps: inMaps,
+        outMaps: outMaps,
+        outputText: outputText,
+      );
     }
     if (_deviceControlTools.contains(canonical)) {
       return PolyglotPhoneToolPresenter.present(
@@ -113,23 +139,41 @@ abstract final class PolyglotToolPresenter {
   /// Formats a session or branch ID compactly for inline display.
   static String shortId(String rawId) => formatPolyglotShortId(rawId);
 
-  static String? _extractCanonicalFromInputMaps(
-    List<Map<Object?, Object?>> inMaps,
-  ) {
-    final rawName = PolyglotToolPayloadReader.firstString(inMaps, const [
-      'toolName',
-      'tool_name',
-      'name',
-      'tool',
-    ]);
-    return rawName != null ? _extractCanonicalToolName(rawName) : null;
+  /// Extracts a canonical tool name strictly from outer wrapper metadata
+  /// (`toolName`/`tool_name`, or `name`/`tool` ONLY when [title] is empty or a
+  /// generic MCP wrapper AND [rootIn] carries an envelope key), never from
+  /// direct 3rd-party argument maps or nested payload bodies.
+  static String? _extractCanonicalFromRootInput(
+    Map<Object?, Object?>? rootIn, {
+    required String title,
+  }) {
+    if (rootIn == null) return null;
+    final explicitTool = PolyglotToolPayloadReader.firstStringInMap(
+      rootIn,
+      const ['toolName', 'tool_name'],
+    );
+    if (explicitTool != null) return _extractCanonicalToolName(explicitTool);
+
+    final cleanTitle = title.trim().toLowerCase();
+    final isGenericWrapper =
+        cleanTitle.isEmpty || _genericWrapperTitles.contains(cleanTitle);
+    if (!isGenericWrapper) return null;
+
+    final hasEnvelopeKey = _wrapperEnvelopeKeys.any(
+      (key) => PolyglotToolPayloadReader.lookupIgnoreCase(rootIn, key) != null,
+    );
+    if (!hasEnvelopeKey) return null;
+
+    final fallback = PolyglotToolPayloadReader.firstStringInMap(
+      rootIn,
+      const ['name', 'tool'],
+    );
+    return fallback != null ? _extractCanonicalToolName(fallback) : null;
   }
 
   static String? _extractCanonicalToolName(String raw) {
     var cleaned = raw.trim().toLowerCase();
-    if (cleaned.isEmpty ||
-        cleaned.startsWith('file ') ||
-        _fileExtensionPattern.hasMatch(cleaned)) {
+    if (cleaned.isEmpty || cleaned.startsWith('file ')) {
       return null;
     }
     cleaned = cleaned.replaceFirst(_leadingPrefixPattern, '');
@@ -138,9 +182,27 @@ abstract final class PolyglotToolPresenter {
     final tokenEnd = cleaned.indexOf(RegExp(r'[\s({]'));
     final token = (tokenEnd > 0 ? cleaned.substring(0, tokenEnd) : cleaned)
         .replaceFirst(RegExp(r'[:.,;]+$'), '');
-    if (token.isEmpty) return null;
+    if (token.isEmpty ||
+        token.startsWith('/') ||
+        token.startsWith('~') ||
+        token.startsWith('.') ||
+        token.contains('\\') ||
+        _windowsDrivePattern.hasMatch(token) ||
+        _fileExtensionPattern.hasMatch(token)) {
+      return null;
+    }
 
     if (_allCanonicalTools.contains(token)) return token;
+
+    if (token.contains('/')) {
+      final slashParts = token.split('/');
+      if (slashParts.length == 2 &&
+          _serverPrefixPattern.hasMatch(slashParts[0]) &&
+          _allCanonicalTools.contains(slashParts[1])) {
+        return slashParts[1];
+      }
+      return null;
+    }
 
     if (_mcpSeparatorPattern.hasMatch(token)) {
       final segments = token
@@ -169,22 +231,24 @@ abstract final class PolyglotToolPresenter {
     required List<Map<Object?, Object?>> inMaps,
     required List<Map<Object?, Object?>> outMaps,
   }) {
-    final outSessionMaps = PolyglotToolPayloadReader.extractNestedObjects(
-      outMaps,
-      const ['session', 'targetSession', 'target_session'],
-    );
-    final inSessionMaps = PolyglotToolPayloadReader.extractNestedObjects(
-      inMaps,
-      const ['session', 'targetSession', 'target_session'],
-    );
+    const sessionWrapperKeys = <String>[
+      'session',
+      'targetSession',
+      'target_session',
+    ];
+    final outSessionMaps = outMaps.nestedObjects(sessionWrapperKeys);
+    final inSessionMaps = inMaps.nestedObjects(sessionWrapperKeys);
     final allMaps = <Map<Object?, Object?>>[...outMaps, ...inMaps];
-    final nodeMaps = PolyglotToolPayloadReader.extractNestedObjects(
-      allMaps,
-      const ['node', 'targetNode', 'target_node', 'remoteNode', 'remote_node'],
-    );
+    final nodeMaps = allMaps.nestedObjects(const [
+      'node',
+      'targetNode',
+      'target_node',
+      'remoteNode',
+      'remote_node',
+    ]);
 
     final nodeId =
-        PolyglotToolPayloadReader.firstString(allMaps, const [
+        allMaps.firstString(const [
           'nodeId',
           'node_id',
           'targetNodeId',
@@ -192,13 +256,10 @@ abstract final class PolyglotToolPresenter {
           'remoteNodeId',
           'remote_node_id',
         ]) ??
-        PolyglotToolPayloadReader.firstString(
-          nodeMaps,
-          const ['nodeId', 'node_id', 'id'],
-        );
+        nodeMaps.firstString(const ['nodeId', 'node_id', 'id']);
 
-    final nodeLabel =
-        PolyglotToolPayloadReader.firstString(allMaps, const [
+    final friendlyNodeName =
+        allMaps.firstString(const [
           'nodeName',
           'node_name',
           'targetNodeName',
@@ -208,29 +269,24 @@ abstract final class PolyglotToolPresenter {
           'deviceName',
           'device_name',
         ]) ??
-        PolyglotToolPayloadReader.firstString(
-          nodeMaps,
-          const ['displayName', 'display_name', 'name', 'label'],
-        ) ??
-        nodeId;
+        nodeMaps.firstString(const [
+          'displayName',
+          'display_name',
+          'name',
+          'label',
+        ]);
+    final nodeLabel = friendlyNodeName ?? nodeId;
 
     String? resolveSessionId({required bool allowGenericIdInArgs}) =>
-        PolyglotToolPayloadReader.firstString(
-          outSessionMaps,
-          const ['id', 'sessionId', 'session_id'],
-        ) ??
-        PolyglotToolPayloadReader.firstString(outMaps, const [
+        outSessionMaps.firstString(const ['id', 'sessionId', 'session_id']) ??
+        outMaps.firstString(const [
           'targetSessionId',
           'target_session_id',
           'sessionId',
           'session_id',
         ]) ??
-        PolyglotToolPayloadReader.firstString(
-          inSessionMaps,
-          const ['id', 'sessionId', 'session_id'],
-        ) ??
-        PolyglotToolPayloadReader.firstString(
-          inMaps,
+        inSessionMaps.firstString(const ['id', 'sessionId', 'session_id']) ??
+        inMaps.firstString(
           allowGenericIdInArgs
               ? const [
                   'targetSessionId',
@@ -248,34 +304,58 @@ abstract final class PolyglotToolPresenter {
         );
 
     String? resolveSessionTitle() =>
-        PolyglotToolPayloadReader.firstString(
-          outSessionMaps,
-          const ['title', 'displayTitle', 'display_title'],
-        ) ??
-        PolyglotToolPayloadReader.firstString(outMaps, const [
+        outSessionMaps.firstString(const [
+          'title',
+          'displayTitle',
+          'display_title',
+        ]) ??
+        outMaps.firstString(const [
           'sessionTitle',
           'session_title',
           'targetSessionTitle',
           'target_session_title',
         ]) ??
-        PolyglotToolPayloadReader.firstString(
-          inSessionMaps,
-          const ['title', 'displayTitle'],
-        ) ??
-        PolyglotToolPayloadReader.firstString(
-          inMaps,
-          const ['sessionTitle', 'session_title', 'title'],
-        );
+        inSessionMaps.firstString(const ['title', 'displayTitle']) ??
+        inMaps.firstString(const ['sessionTitle', 'session_title', 'title']);
 
-    String? composeSummary(String? primary) {
+    PolyglotToolPresentation buildPortal({
+      required String badgeLabel,
+      required String title,
+      required IconData icon,
+      required String? primary,
+      required String? sessionId,
+      String? branchId,
+      String? displayTitle,
+      List<String> extraChips = const <String>[],
+    }) {
       final cleanPrimary = primary?.trim();
       final cleanNode = nodeLabel?.trim();
-      if (cleanPrimary != null && cleanPrimary.isNotEmpty) {
-        return (cleanNode != null && cleanNode.isNotEmpty)
-            ? '$cleanPrimary · @$cleanNode'
-            : cleanPrimary;
-      }
-      return (cleanNode != null && cleanNode.isNotEmpty) ? '@$cleanNode' : null;
+      final summary = cleanPrimary != null && cleanPrimary.isNotEmpty
+          ? (cleanNode != null && cleanNode.isNotEmpty
+                ? '$cleanPrimary · @$cleanNode'
+                : cleanPrimary)
+          : (cleanNode != null && cleanNode.isNotEmpty ? '@$cleanNode' : null);
+      final target = PolyglotSessionPortalTarget(
+        sessionId: sessionId,
+        nodeId: nodeId,
+        nodeLabel: friendlyNodeName,
+        branchId: branchId,
+        displayTitle: displayTitle,
+      );
+      return PolyglotToolPresentation(
+        canonicalToolName: canonical,
+        category: PolyglotToolCategory.sessionPortal,
+        badgeLabel: badgeLabel,
+        title: title,
+        summary: summary,
+        portalTarget: target.isNavigable ? target : null,
+        accent: PolyglotToolAccent.primary,
+        icon: icon,
+        metadataChips: List<String>.unmodifiable(<String>[
+          ...extraChips,
+          if (cleanNode != null && cleanNode.isNotEmpty) '@$cleanNode',
+        ]),
+      );
     }
 
     switch (canonical) {
@@ -283,115 +363,63 @@ abstract final class PolyglotToolPresenter {
         final sessionId = resolveSessionId(allowGenericIdInArgs: false);
         final displayTitle = resolveSessionTitle();
         final agentId =
-            PolyglotToolPayloadReader.firstString(
-              outSessionMaps,
-              const ['agentId'],
-            ) ??
-            PolyglotToolPayloadReader.firstString(
-              inMaps,
-              const ['agentId', 'agent_id'],
-            );
-        final target = PolyglotSessionPortalTarget(
-          sessionId: sessionId,
-          nodeId: nodeId,
-          displayTitle: displayTitle,
-        );
-        return PolyglotToolPresentation(
-          canonicalToolName: canonical,
-          category: PolyglotToolCategory.sessionPortal,
+            outSessionMaps.firstString(const ['agentId']) ??
+            inMaps.firstString(const ['agentId', 'agent_id']);
+        return buildPortal(
           badgeLabel: 'SESSION',
           title: 'Created session',
-          summary: composeSummary(
-            displayTitle ?? (sessionId != null ? shortId(sessionId) : null),
-          ),
-          portalTarget: target.isNavigable ? target : null,
-          accent: PolyglotToolAccent.primary,
-          iconKind: PolyglotToolIconKind.sessionCreate,
-          metadataChips: List<String>.unmodifiable(<String>[
-            ?agentId,
-            if (nodeLabel != null) '@$nodeLabel',
-          ]),
+          icon: Icons.add_comment_outlined,
+          primary:
+              displayTitle ?? (sessionId != null ? shortId(sessionId) : null),
+          sessionId: sessionId,
+          displayTitle: displayTitle,
+          extraChips: <String>[?agentId],
         );
 
       case 'polyglot_send_to_session':
         final sessionId = resolveSessionId(allowGenericIdInArgs: true);
         final displayTitle = resolveSessionTitle();
-        final queued = PolyglotToolPayloadReader.firstBool(
-          outMaps,
-          const ['queued'],
-        );
-        final waited = PolyglotToolPayloadReader.firstBool(
-          inMaps,
-          const ['waitForTurn', 'wait_for_turn'],
-        );
-        final prompt = PolyglotToolPayloadReader.firstString(
-          inMaps,
-          const ['prompt', 'message', 'text'],
-        );
-        final target = PolyglotSessionPortalTarget(
-          sessionId: sessionId,
-          nodeId: nodeId,
-          displayTitle: displayTitle,
-        );
-        final primary =
-            displayTitle ??
-            (sessionId != null ? shortId(sessionId) : null) ??
-            (prompt != null
-                ? PolyglotToolPayloadReader.truncateSingleLine(prompt, 42)
-                : null);
-        return PolyglotToolPresentation(
-          canonicalToolName: canonical,
-          category: PolyglotToolCategory.sessionPortal,
+        final queued = outMaps.firstBool(const ['queued']);
+        final waited = inMaps.firstBool(const ['waitForTurn', 'wait_for_turn']);
+        final prompt = inMaps.firstString(const ['prompt', 'message', 'text']);
+        return buildPortal(
           badgeLabel: 'SESSION',
           title: 'Sent to session',
-          summary: composeSummary(primary),
-          portalTarget: target.isNavigable ? target : null,
-          accent: PolyglotToolAccent.primary,
-          iconKind: PolyglotToolIconKind.sessionSend,
-          metadataChips: List<String>.unmodifiable(<String>[
+          icon: Icons.send_rounded,
+          primary:
+              displayTitle ??
+              (sessionId != null ? shortId(sessionId) : null) ??
+              (prompt != null
+                  ? PolyglotToolPayloadReader.truncateSingleLine(prompt, 42)
+                  : null),
+          sessionId: sessionId,
+          displayTitle: displayTitle,
+          extraChips: <String>[
             if (queued == true) 'queued',
             if (waited == true) 'waited',
-            if (nodeLabel != null) '@$nodeLabel',
-          ]),
+          ],
         );
 
       case 'polyglot_read_session':
         final sessionId = resolveSessionId(allowGenericIdInArgs: true);
         final displayTitle = resolveSessionTitle();
-        final branchId = PolyglotToolPayloadReader.firstString(
-          allMaps,
-          const ['branchId', 'branch_id'],
-        );
-        final totalTurns = PolyglotToolPayloadReader.firstInt(
-          outMaps,
-          const ['totalTurns', 'total_turns'],
-        );
-        final tailTurns = PolyglotToolPayloadReader.firstInt(
-          inMaps,
-          const ['tailTurns', 'tail_turns'],
-        );
-        final entries = PolyglotToolPayloadReader.firstList(
-          outMaps,
-          const ['entries'],
-        );
-        final target = PolyglotSessionPortalTarget(
-          sessionId: sessionId,
-          nodeId: nodeId,
-          branchId: branchId,
-          displayTitle: displayTitle,
-        );
-        return PolyglotToolPresentation(
-          canonicalToolName: canonical,
-          category: PolyglotToolCategory.sessionPortal,
+        final branchId = allMaps.firstString(const ['branchId', 'branch_id']);
+        final totalTurns = outMaps.firstInt(const [
+          'totalTurns',
+          'total_turns',
+        ]);
+        final tailTurns = inMaps.firstInt(const ['tailTurns', 'tail_turns']);
+        final entries = outMaps.firstList(const ['entries']);
+        return buildPortal(
           badgeLabel: 'SESSION',
           title: 'Read session',
-          summary: composeSummary(
-            displayTitle ?? (sessionId != null ? shortId(sessionId) : null),
-          ),
-          portalTarget: target.isNavigable ? target : null,
-          accent: PolyglotToolAccent.primary,
-          iconKind: PolyglotToolIconKind.sessionRead,
-          metadataChips: List<String>.unmodifiable(<String>[
+          icon: Icons.forum_outlined,
+          primary:
+              displayTitle ?? (sessionId != null ? shortId(sessionId) : null),
+          sessionId: sessionId,
+          branchId: branchId,
+          displayTitle: displayTitle,
+          extraChips: <String>[
             if (entries != null)
               '${entries.length} ${entries.length == 1 ? 'entry' : 'entries'}'
             else if (totalTurns != null)
@@ -399,56 +427,37 @@ abstract final class PolyglotToolPresenter {
             else if (tailTurns != null)
               'last $tailTurns ${tailTurns == 1 ? 'turn' : 'turns'}',
             if (branchId != null) shortId(branchId),
-            if (nodeLabel != null) '@$nodeLabel',
-          ]),
+          ],
         );
 
       case 'polyglot_read_session_diffs':
         final sessionId = resolveSessionId(allowGenericIdInArgs: true);
         final displayTitle = resolveSessionTitle();
         final diffCount =
-            PolyglotToolPayloadReader.firstInt(
-              outMaps,
-              const ['diffCount', 'diff_count'],
-            ) ??
-            PolyglotToolPayloadReader.firstList(
-              outMaps,
-              const ['diffs'],
-            )?.length;
-        final target = PolyglotSessionPortalTarget(
-          sessionId: sessionId,
-          nodeId: nodeId,
-          displayTitle: displayTitle,
-        );
-        return PolyglotToolPresentation(
-          canonicalToolName: canonical,
-          category: PolyglotToolCategory.sessionPortal,
+            outMaps.firstInt(const ['diffCount', 'diff_count']) ??
+            outMaps.firstList(const ['diffs'])?.length;
+        return buildPortal(
           badgeLabel: 'SESSION',
           title: 'Read session diffs',
-          summary: composeSummary(
-            displayTitle ?? (sessionId != null ? shortId(sessionId) : null),
-          ),
-          portalTarget: target.isNavigable ? target : null,
-          accent: PolyglotToolAccent.primary,
-          iconKind: PolyglotToolIconKind.sessionDiffs,
-          metadataChips: List<String>.unmodifiable(<String>[
+          icon: Icons.difference_outlined,
+          primary:
+              displayTitle ?? (sessionId != null ? shortId(sessionId) : null),
+          sessionId: sessionId,
+          displayTitle: displayTitle,
+          extraChips: <String>[
             if (diffCount != null)
               '$diffCount ${diffCount == 1 ? 'diff' : 'diffs'}',
-            if (nodeLabel != null) '@$nodeLabel',
-          ]),
+          ],
         );
 
       case 'polyglot_branch_fanout':
         final sessionId = resolveSessionId(allowGenericIdInArgs: true);
         final targets = _extractFanoutTargets(inMaps);
-        final branches = PolyglotToolPayloadReader.firstList(
-          outMaps,
-          const ['branches'],
-        );
-        var firstBranchId = PolyglotToolPayloadReader.firstString(
-          allMaps,
-          const ['branchId', 'branch_id'],
-        );
+        final branches = outMaps.firstList(const ['branches']);
+        var firstBranchId = allMaps.firstString(const [
+          'branchId',
+          'branch_id',
+        ]);
         String? firstBranchTitle;
         if (branches != null &&
             branches.isNotEmpty &&
@@ -463,38 +472,25 @@ abstract final class PolyglotToolPresenter {
             const ['title', 'agentProfileId', 'agent_profile_id'],
           );
         }
-        final policy = PolyglotToolPayloadReader.firstString(
-          allMaps,
-          const ['returnPolicy', 'return_policy'],
-        );
-        final displayTitle = targets.isNotEmpty
-            ? targets.join(', ')
-            : firstBranchTitle;
-        final target = PolyglotSessionPortalTarget(
-          sessionId: sessionId,
-          nodeId: nodeId,
-          branchId: firstBranchId,
-          displayTitle: displayTitle,
-        );
-        final primary = targets.isNotEmpty
-            ? targets.join(', ')
-            : (branches != null && branches.isNotEmpty
-                  ? '${branches.length} ${branches.length == 1 ? 'branch' : 'branches'}'
-                  : (sessionId != null ? shortId(sessionId) : null));
-        return PolyglotToolPresentation(
-          canonicalToolName: canonical,
-          category: PolyglotToolCategory.sessionPortal,
+        final policy = allMaps.firstString(const [
+          'returnPolicy',
+          'return_policy',
+        ]);
+        return buildPortal(
           badgeLabel: 'BRANCH',
           title: 'Branch fan-out',
-          summary: composeSummary(primary),
-          portalTarget: target.isNavigable ? target : null,
-          accent: PolyglotToolAccent.primary,
-          iconKind: PolyglotToolIconKind.branchFanout,
-          metadataChips: List<String>.unmodifiable(<String>[
-            ...targets,
-            ?policy,
-            if (nodeLabel != null) '@$nodeLabel',
-          ]),
+          icon: Icons.call_split_rounded,
+          primary: targets.isNotEmpty
+              ? targets.join(', ')
+              : (branches != null && branches.isNotEmpty
+                    ? '${branches.length} ${branches.length == 1 ? 'branch' : 'branches'}'
+                    : (sessionId != null ? shortId(sessionId) : null)),
+          sessionId: sessionId,
+          branchId: firstBranchId,
+          displayTitle: targets.isNotEmpty
+              ? targets.join(', ')
+              : firstBranchTitle,
+          extraChips: <String>[...targets, ?policy],
         );
 
       case 'polyglot_branch_peek':
@@ -502,35 +498,23 @@ abstract final class PolyglotToolPresenter {
         final sessionId = resolveSessionId(allowGenericIdInArgs: true);
         final branchId =
             _extractPeekBranchId(inMaps, outMaps) ??
-            PolyglotToolPayloadReader.firstString(allMaps, const [
+            allMaps.firstString(const [
               'branchId',
               'branch_id',
               'callerBranchId',
               'caller_branch_id',
             ]);
-        final target = PolyglotSessionPortalTarget(
-          sessionId: sessionId,
-          nodeId: nodeId,
-          branchId: branchId,
-          displayTitle: branchId != null ? shortId(branchId) : null,
-        );
-        return PolyglotToolPresentation(
-          canonicalToolName: canonical,
-          category: PolyglotToolCategory.sessionPortal,
+        return buildPortal(
           badgeLabel: 'BRANCH',
           title: 'Peeked branch',
-          summary: composeSummary(
-            branchId != null
-                ? shortId(branchId)
-                : (sessionId != null ? shortId(sessionId) : null),
-          ),
-          portalTarget: target.isNavigable ? target : null,
-          accent: PolyglotToolAccent.primary,
-          iconKind: PolyglotToolIconKind.branchPeek,
-          metadataChips: List<String>.unmodifiable(<String>[
-            if (branchId != null) shortId(branchId),
-            if (nodeLabel != null) '@$nodeLabel',
-          ]),
+          icon: Icons.visibility_outlined,
+          primary: branchId != null
+              ? shortId(branchId)
+              : (sessionId != null ? shortId(sessionId) : null),
+          sessionId: sessionId,
+          branchId: branchId,
+          displayTitle: branchId != null ? shortId(branchId) : null,
+          extraChips: <String>[if (branchId != null) shortId(branchId)],
         );
     }
   }
@@ -543,11 +527,70 @@ abstract final class PolyglotToolPresenter {
     String canonical, {
     required List<Map<Object?, Object?>> inMaps,
     required List<Map<Object?, Object?>> outMaps,
+    String? outputText,
   }) {
-    final allMaps = <Map<Object?, Object?>>[...outMaps, ...inMaps];
+    final ok = outMaps.firstBool(const ['ok']);
+    final mcpIsError = outMaps.firstBool(const ['isError', 'is_error']) == true;
+    final hasError = ok == false || mcpIsError;
+    final changed = outMaps.firstBool(const ['changed']);
+    final reason = outMaps.firstString(const [
+      'reason',
+      'code',
+      'errorCode',
+      'error_code',
+      'error',
+    ]);
+    final reasonLower = reason?.toLowerCase();
+
+    String? extractErrorDetail() {
+      if (reason != null) return reason;
+      for (final map in outMaps) {
+        final content = PolyglotToolPayloadReader.lookupIgnoreCase(
+          map,
+          'content',
+        );
+        if (content is List<Object?>) {
+          for (final item in content) {
+            if (item is Map<Object?, Object?>) {
+              final text = PolyglotToolPayloadReader.firstStringInMap(
+                item,
+                const ['text'],
+              );
+              if (text != null) {
+                return PolyglotToolPayloadReader.truncateSingleLine(text, 64);
+              }
+            }
+          }
+        }
+      }
+      if (outputText != null && outputText.trim().isNotEmpty) {
+        return PolyglotToolPayloadReader.truncateSingleLine(outputText, 64);
+      }
+      return null;
+    }
+
+    PolyglotToolPresentation buildCtrl({
+      required String title,
+      required IconData icon,
+      String? summary,
+      bool isError = false,
+      List<String>? chips,
+    }) => PolyglotToolPresentation(
+      canonicalToolName: canonical,
+      category: PolyglotToolCategory.uiControl,
+      badgeLabel: 'CTRL',
+      title: title,
+      summary: summary,
+      accent: PolyglotToolAccent.subtle,
+      icon: icon,
+      isError: isError,
+      metadataChips: List<String>.unmodifiable(chips ?? <String>[?summary]),
+    );
+
     switch (canonical) {
       case 'polyglot_set_ui_mode':
-        final mode = PolyglotToolPayloadReader.firstString(allMaps, const [
+        final current = outMaps.firstString(const [
+          'current',
           'uiMode',
           'ui_mode',
           'currentMode',
@@ -555,65 +598,87 @@ abstract final class PolyglotToolPresenter {
           'mode',
           'value',
         ]);
-        final previous = PolyglotToolPayloadReader.firstString(
-          outMaps,
-          const ['previous', 'previousMode', 'previous_mode'],
-        );
-        final formattedMode = mode?.toUpperCase();
-        final summary =
-            previous != null &&
-                mode != null &&
-                previous.toLowerCase() != mode.toLowerCase()
-            ? 'from ${previous.toUpperCase()}'
-            : null;
-        return PolyglotToolPresentation(
-          canonicalToolName: canonical,
-          category: PolyglotToolCategory.uiControl,
-          badgeLabel: 'CTRL',
-          title: formattedMode != null ? 'UI Mode · $formattedMode' : 'UI Mode',
+        final requested = inMaps.firstString(const [
+          'mode',
+          'uiMode',
+          'ui_mode',
+          'value',
+        ]);
+        if (hasError) {
+          final status = reasonLower == 'unsupported'
+              ? 'Unsupported'
+              : 'Failed';
+          return buildCtrl(
+            title: 'UI Mode · $status',
+            icon: Icons.view_quilt_outlined,
+            summary:
+                extractErrorDetail() ??
+                (requested != null ? 'requested $requested' : null),
+            isError: true,
+          );
+        }
+        final mode = current ?? requested;
+        final previous = outMaps.firstString(const [
+          'previous',
+          'previousMode',
+          'previous_mode',
+        ]);
+        final summary = changed == false
+            ? 'unchanged'
+            : (previous != null &&
+                      mode != null &&
+                      previous.toLowerCase() != mode.toLowerCase()
+                  ? 'from ${previous.toUpperCase()}'
+                  : null);
+        return buildCtrl(
+          title: mode != null ? 'UI Mode · ${mode.toUpperCase()}' : 'UI Mode',
+          icon: Icons.view_quilt_outlined,
           summary: summary,
-          accent: PolyglotToolAccent.subtle,
-          iconKind: PolyglotToolIconKind.uiMode,
-          metadataChips: List<String>.unmodifiable(<String>[?summary]),
         );
 
       case 'polyglot_set_cot_visibility':
+        if (hasError) {
+          final status = reasonLower == 'unsupported'
+              ? 'Unsupported'
+              : 'Failed';
+          return buildCtrl(
+            title: 'CoT · $status',
+            icon: Icons.psychology_outlined,
+            summary: extractErrorDetail(),
+            isError: true,
+          );
+        }
         final visible =
-            PolyglotToolPayloadReader.firstBool(outMaps, const [
+            outMaps.firstBool(const [
               'showChainOfThought',
               'show_chain_of_thought',
+              'current',
               'visible',
             ]) ??
-            PolyglotToolPayloadReader.firstBool(inMaps, const [
+            inMaps.firstBool(const [
               'visible',
               'showChainOfThought',
               'show_chain_of_thought',
               'show',
             ]);
-        final changed = PolyglotToolPayloadReader.firstBool(
-          outMaps,
-          const ['changed'],
-        );
         final stateLabel = switch (visible) {
           true => 'Visible',
           false => 'Hidden',
           null => 'Checked',
         };
-        final summary = changed == false ? 'unchanged' : null;
-        return PolyglotToolPresentation(
-          canonicalToolName: canonical,
-          category: PolyglotToolCategory.uiControl,
-          badgeLabel: 'CTRL',
+        return buildCtrl(
           title: 'CoT · $stateLabel',
-          summary: summary,
-          accent: PolyglotToolAccent.subtle,
-          iconKind: PolyglotToolIconKind.cotVisibility,
-          metadataChips: List<String>.unmodifiable(<String>[?summary]),
+          icon: Icons.psychology_outlined,
+          summary: changed == false ? 'unchanged' : null,
         );
 
       case 'polyglot_set_reasoning_effort':
       default:
-        final effort = PolyglotToolPayloadReader.firstString(allMaps, const [
+        // Aligned with TD-003 contract:
+        // `{ok, nodeId, sessionId, optionId, previous, current, changed, available}`
+        // plus error reasons `lower_bound_rejected` and `unsupported`.
+        final current = outMaps.firstString(const [
+          'current',
           'reasoningEffort',
           'reasoning_effort',
           'effort',
@@ -622,27 +687,66 @@ abstract final class PolyglotToolPresenter {
           'level',
           'value',
         ]);
-        final previous = PolyglotToolPayloadReader.firstString(outMaps, const [
+        final requested = inMaps.firstString(const [
+          'effort',
+          'reasoningEffort',
+          'reasoning_effort',
+          'thoughtLevel',
+          'thought_level',
+          'level',
+          'value',
+        ]);
+        final isRejected =
+            hasError ||
+            reasonLower == 'lower_bound_rejected' ||
+            reasonLower == 'unsupported';
+        if (isRejected) {
+          final title = switch (reasonLower) {
+            'lower_bound_rejected' => 'Effort · Lower-bound rejected',
+            'unsupported' => 'Effort · Unsupported',
+            _ => 'Effort · Rejected',
+          };
+          final summary =
+              current != null &&
+                  requested != null &&
+                  current.toLowerCase() != requested.toLowerCase()
+              ? 'kept $current (requested $requested)'
+              : (current != null
+                    ? 'kept $current'
+                    : (requested != null
+                          ? 'requested $requested'
+                          : extractErrorDetail()));
+          return buildCtrl(
+            title: title,
+            icon: Icons.tune_rounded,
+            summary: summary,
+            isError: true,
+            chips: <String>[
+              if (current != null) 'kept $current',
+              if (requested != null &&
+                  requested.toLowerCase() != current?.toLowerCase())
+                'requested $requested',
+            ],
+          );
+        }
+        final effort = current ?? requested;
+        final previous = outMaps.firstString(const [
           'previous',
           'previousEffort',
           'previous_effort',
           'previousLevel',
         ]);
-        final summary =
-            previous != null &&
-                effort != null &&
-                previous.toLowerCase() != effort.toLowerCase()
-            ? 'from $previous'
-            : null;
-        return PolyglotToolPresentation(
-          canonicalToolName: canonical,
-          category: PolyglotToolCategory.uiControl,
-          badgeLabel: 'CTRL',
+        final summary = changed == false
+            ? 'unchanged'
+            : (previous != null &&
+                      effort != null &&
+                      previous.toLowerCase() != effort.toLowerCase()
+                  ? 'from $previous'
+                  : null);
+        return buildCtrl(
           title: effort != null ? 'Effort · $effort' : 'Effort',
+          icon: Icons.tune_rounded,
           summary: summary,
-          accent: PolyglotToolAccent.subtle,
-          iconKind: PolyglotToolIconKind.reasoningEffort,
-          metadataChips: List<String>.unmodifiable(<String>[?summary]),
         );
     }
   }
@@ -651,10 +755,7 @@ abstract final class PolyglotToolPresenter {
     List<Map<Object?, Object?>> inMaps,
   ) {
     final targets = <String>[];
-    final rawTargets = PolyglotToolPayloadReader.firstValue(
-      inMaps,
-      const ['targets'],
-    );
+    final rawTargets = inMaps.firstValue(const ['targets']);
     if (rawTargets is List<Object?>) {
       for (final item in rawTargets) {
         if (item is String && item.trim().isNotEmpty) {
@@ -675,8 +776,7 @@ abstract final class PolyglotToolPresenter {
     List<Map<Object?, Object?>> inMaps,
     List<Map<Object?, Object?>> outMaps,
   ) {
-    final direct = PolyglotToolPayloadReader.firstString(
-      <Map<Object?, Object?>>[...inMaps, ...outMaps],
+    final direct = <Map<Object?, Object?>>[...inMaps, ...outMaps].firstString(
       const [
         'readBranchId',
         'read_branch_id',
@@ -687,20 +787,15 @@ abstract final class PolyglotToolPresenter {
       ],
     );
     if (direct != null) return direct;
-    final nested = PolyglotToolPayloadReader.extractNestedObjects(
-      outMaps,
-      const [
-        'readBranch',
-        'read_branch',
-        'targetBranch',
-        'target_branch',
-        'peerBranch',
-        'peer_branch',
-      ],
-    );
-    return PolyglotToolPayloadReader.firstString(
-      nested,
-      const ['branchId', 'branch_id', 'id'],
-    );
+    return outMaps
+        .nestedObjects(const [
+          'readBranch',
+          'read_branch',
+          'targetBranch',
+          'target_branch',
+          'peerBranch',
+          'peer_branch',
+        ])
+        .firstString(const ['branchId', 'branch_id', 'id']);
   }
 }

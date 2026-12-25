@@ -10,31 +10,38 @@ import 'polyglot_tool_models.dart';
   PolyglotColors colors,
   PolyglotToolAccent accent, {
   required bool isDark,
-}) => switch (accent) {
-  PolyglotToolAccent.primary => (
-    foreground: colors.accentPrimary,
-    background: colors.accentPrimary.withValues(alpha: isDark ? 0.16 : 0.12),
-    border: colors.accentPrimary.withValues(alpha: isDark ? 0.34 : 0.24),
-  ),
-  PolyglotToolAccent.secondary => (
-    foreground: colors.accentSecondary,
-    background: colors.accentSecondary.withValues(alpha: isDark ? 0.16 : 0.12),
-    border: colors.accentSecondary.withValues(alpha: isDark ? 0.32 : 0.24),
-  ),
-  PolyglotToolAccent.subtle => (
-    foreground: colors.textSecondary,
-    background: colors.bgSubtle,
-    border: colors.borderSubtle.withValues(alpha: 0.75),
-  ),
-};
+  bool isError = false,
+}) {
+  if (isError) {
+    return (
+      foreground: colors.statusDanger,
+      background: colors.statusDanger.withValues(alpha: isDark ? 0.16 : 0.11),
+      border: colors.statusDanger.withValues(alpha: isDark ? 0.36 : 0.26),
+    );
+  }
+  return switch (accent) {
+    PolyglotToolAccent.primary => (
+      foreground: colors.accentPrimary,
+      background: colors.accentPrimary.withValues(alpha: isDark ? 0.16 : 0.12),
+      border: colors.accentPrimary.withValues(alpha: isDark ? 0.34 : 0.24),
+    ),
+    PolyglotToolAccent.secondary => (
+      foreground: colors.accentSecondary,
+      background: colors.accentSecondary.withValues(alpha: isDark ? 0.16 : 0.12),
+      border: colors.accentSecondary.withValues(alpha: isDark ? 0.32 : 0.24),
+    ),
+    PolyglotToolAccent.subtle => (
+      foreground: colors.textSecondary,
+      background: colors.bgSubtle,
+      border: colors.borderSubtle.withValues(alpha: 0.75),
+    ),
+  };
+}
 
 /// Compact semantic badge (`[icon] SESSION` / `CTRL` / `PHONE`) styled with
 /// [PolyglotColors] for collapsed tool-call rows across Desktop and Mobile.
 final class PolyglotToolBadge extends StatelessWidget {
-  const PolyglotToolBadge({
-    super.key,
-    required this.presentation,
-  });
+  const PolyglotToolBadge({super.key, required this.presentation});
 
   final PolyglotToolPresentation presentation;
 
@@ -44,6 +51,7 @@ final class PolyglotToolBadge extends StatelessWidget {
       context.colors,
       presentation.accent,
       isDark: context.isDark,
+      isError: presentation.isError,
     );
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -83,61 +91,29 @@ final class PolyglotToolPortalChip extends StatelessWidget {
     this.onOpenPortal,
     this.compact = false,
     this.maxWidth,
+    this.labelOverride,
   });
 
   final PolyglotToolPresentation presentation;
   final ValueChanged<PolyglotSessionPortalTarget>? onOpenPortal;
   final bool compact;
   final double? maxWidth;
+  final String? labelOverride;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final isDark = context.isDark;
     final palette = resolvePolyglotToolColors(
       colors,
       presentation.accent,
-      isDark: isDark,
+      isDark: context.isDark,
+      isError: presentation.isError,
     );
     final target = presentation.portalTarget;
     final interactive =
         presentation.hasNavigablePortal &&
         target != null &&
         onOpenPortal != null;
-
-    final label = _resolveChipLabel();
-    final content = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(
-          presentation.icon,
-          size: compact ? 11.5 : 12.5,
-          color: palette.foreground,
-        ),
-        const SizedBox(width: 5),
-        Flexible(
-          child: Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            softWrap: false,
-            style: PolyglotTypography.uiLabel(
-              interactive ? palette.foreground : colors.textSecondary,
-              size: compact ? 10.5 : 11,
-              weight: interactive ? FontWeight.w600 : FontWeight.w500,
-            ),
-          ),
-        ),
-        if (interactive) ...[
-          const SizedBox(width: 4),
-          Icon(
-            Icons.north_east_rounded,
-            size: compact ? 10.5 : 11.5,
-            color: palette.foreground,
-          ),
-        ],
-      ],
-    );
 
     final chip = PolyglotChip(
       onTap: interactive ? () => onOpenPortal!(target) : null,
@@ -146,30 +122,61 @@ final class PolyglotToolPortalChip extends StatelessWidget {
         vertical: compact ? 2.5 : 4,
       ),
       borderRadius: compact ? 5 : 7,
-      backgroundColor: interactive
-          ? colors.bgAccentSubtle
-          : palette.background,
+      backgroundColor: interactive ? colors.bgAccentSubtle : palette.background,
       borderColor: palette.border,
-      child: content,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            presentation.icon,
+            size: compact ? 11.5 : 12.5,
+            color: palette.foreground,
+          ),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              _resolveChipLabel(),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              softWrap: false,
+              style: PolyglotTypography.uiLabel(
+                interactive ? palette.foreground : colors.textSecondary,
+                size: compact ? 10.5 : 11,
+                weight: interactive ? FontWeight.w600 : FontWeight.w500,
+              ),
+            ),
+          ),
+          if (interactive) ...[
+            const SizedBox(width: 4),
+            Icon(
+              Icons.north_east_rounded,
+              size: compact ? 10.5 : 11.5,
+              color: palette.foreground,
+            ),
+          ],
+        ],
+      ),
     );
 
-    if (maxWidth != null) {
-      return ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: maxWidth!),
-        child: chip,
-      );
-    }
-    return chip;
+    return maxWidth != null
+        ? ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxWidth!),
+            child: chip,
+          )
+        : chip;
   }
 
   String _resolveChipLabel() {
+    final override = labelOverride?.trim();
+    if (override != null && override.isNotEmpty) return override;
     final target = presentation.portalTarget;
     if (presentation.category == PolyglotToolCategory.sessionPortal &&
         target != null &&
         target.isNavigable) {
       final base = target.shortLabel;
-      if (target.hasNode && !base.contains('@')) {
-        return '$base · @${target.nodeId}';
+      final nodeDisplay = target.effectiveNodeLabel;
+      if (nodeDisplay != null && !base.contains('@')) {
+        return '$base · @$nodeDisplay';
       }
       return base;
     }
@@ -196,11 +203,11 @@ final class PolyglotToolSummaryCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final isDark = context.isDark;
     final palette = resolvePolyglotToolColors(
       colors,
       presentation.accent,
-      isDark: isDark,
+      isDark: context.isDark,
+      isError: presentation.isError,
     );
     final showPortalChip =
         presentation.hasNavigablePortal && onOpenPortal != null;
@@ -223,11 +230,7 @@ final class PolyglotToolSummaryCard extends StatelessWidget {
             Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                Icon(
-                  presentation.icon,
-                  size: 13.5,
-                  color: palette.foreground,
-                ),
+                Icon(presentation.icon, size: 13.5, color: palette.foreground),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -235,7 +238,9 @@ final class PolyglotToolSummaryCard extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PolyglotTypography.uiLabel(
-                      colors.textPrimary,
+                      presentation.isError
+                          ? colors.statusDanger
+                          : colors.textPrimary,
                       size: 12,
                       weight: FontWeight.w600,
                     ),

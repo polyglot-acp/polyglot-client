@@ -8,8 +8,10 @@ import 'package:polyglot/l10n/generated/app_localizations.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
+import 'package:polyglot/ui/features/graph/turn_graph_tab.dart';
 import 'package:polyglot/ui/features/transcript/tool_call_row.dart';
 import 'package:polyglot/ui/features/transcript/transcript_view.dart';
+import 'package:polyglot/ui/shell/shell_workspace_panes.dart';
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../helpers/test_fakes.dart';
@@ -83,8 +85,9 @@ void main() {
         expect(openedTargets.single.nodeId, 'node-mac-01');
         expect(openedTargets.single.displayTitle, 'Worker Fix');
 
-        // Expanding the row reveals the shared PolyglotToolSummaryCard with its portal chip.
-        await tester.tap(find.text('Created session · Worker Fix · @node-mac-01'));
+        await tester.tap(
+          find.text('Created session · Worker Fix · @node-mac-01'),
+        );
         await tester.pumpAndSettle();
 
         final cardPortal = find.byKey(
@@ -102,14 +105,120 @@ void main() {
     );
 
     testWidgets(
-      'renders quiet semantic cues for UI/reasoning controls and suppresses raw JSON output dumps',
+      'ToolCallRow stays overflow-free at 240px and 360px narrow widths',
       (tester) async {
-        final rawJsonOutput = jsonEncode(const <String, Object?>{
+        final openedTargets = <PolyglotSessionPortalTarget>[];
+        final entry = ToolCallEntry(
+          id: 'tc-narrow-portal',
+          toolCallId: 'call-narrow-portal',
+          title: 'polyglot_create_session',
+          kind: 'other',
+          status: ToolCallStatus.completed,
+          rawInput: const <String, Object?>{
+            'nodeId': 'node-remote-studio-01',
+            'nodeName': 'Studio Host',
+          },
+          rawOutput: const <String, Object?>{
+            'ok': true,
+            'session': <String, Object?>{
+              'id': 'sess_very_long_target_identifier_001',
+              'title': 'Extremely Long Session Title For Narrow Column Audit',
+            },
+          },
+          timestamp: t0,
+        );
+
+        // 1. Narrow 240px inspector/branch column: hides inline chip to prevent overflow,
+        //    and reveals full-width portal chip inside expanded summary card.
+        await tester.pumpWidget(
+          _wrapApp(
+            Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 240,
+                child: ToolCallRow(
+                  entry: entry,
+                  workspacePath: '/tmp/acme/demo-app',
+                  onOpenSessionPortal: openedTargets.add,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const ValueKey<String>('tool-row-portal-tc-narrow-portal')),
+          findsNothing,
+        );
+        expect(
+          tester.getRect(find.byType(ToolCallRow)).right,
+          lessThanOrEqualTo(240.0),
+        );
+
+        await tester.tap(find.text('SESSION'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        final expandedPortal = find.byKey(
+          const ValueKey<String>(
+            'polyglot-tool-card-portal-polyglot_create_session',
+          ),
+        );
+        expect(expandedPortal, findsOneWidget);
+        expect(tester.getRect(expandedPortal).right, lessThanOrEqualTo(240.0));
+        await tester.tap(expandedPortal);
+        await tester.pumpAndSettle();
+        expect(openedTargets, hasLength(1));
+
+        // 2. 360px narrow viewport: inline portal chip stays visible, clickable, and inside bounds.
+        await tester.pumpWidget(
+          _wrapApp(
+            Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 360,
+                child: ToolCallRow(
+                  entry: entry,
+                  workspacePath: '/tmp/acme/demo-app',
+                  onOpenSessionPortal: openedTargets.add,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        final inlinePortal = find.byKey(
+          const ValueKey<String>('tool-row-portal-tc-narrow-portal'),
+        );
+        expect(inlinePortal, findsOneWidget);
+        expect(tester.getRect(inlinePortal).right, lessThanOrEqualTo(360.0));
+        await tester.tap(inlinePortal);
+        await tester.pumpAndSettle();
+        expect(openedTargets, hasLength(2));
+      },
+    );
+
+    testWidgets(
+      'suppresses raw JSON for successful UI controls but preserves error output for rejected reasoning effort',
+      (tester) async {
+        final rawSuccessJson = jsonEncode(const <String, Object?>{
           'ok': true,
           'showChainOfThought': false,
           'previous': true,
           'changed': true,
         });
+        final rawRejectedJson = jsonEncode(const <String, Object?>{
+          'ok': false,
+          'nodeId': 'node-1',
+          'sessionId': 'sess_1',
+          'optionId': 'reasoning_effort',
+          'reason': 'lower_bound_rejected',
+          'previous': 'medium',
+          'current': 'medium',
+          'available': <String>['medium', 'high'],
+        });
+
         final cotEntry = ToolCallEntry(
           id: 'tc-cot',
           toolCallId: 'call-cot',
@@ -117,28 +226,47 @@ void main() {
           kind: 'other',
           status: ToolCallStatus.completed,
           rawInput: const <String, Object?>{'visible': false},
-          rawOutput: rawJsonOutput,
+          rawOutput: rawSuccessJson,
           content: <ToolCallContent>[
-            ToolCallBlockContent(TextContent(rawJsonOutput)),
+            ToolCallBlockContent(TextContent(rawSuccessJson)),
           ],
           timestamp: t0,
         );
-        final uiModeEntry = ToolCallEntry(
-          id: 'tc-ui-mode',
-          toolCallId: 'call-ui-mode',
-          title: 'polyglot_set_ui_mode',
-          kind: 'other',
-          status: ToolCallStatus.completed,
-          rawInput: const <String, Object?>{'mode': 'studio'},
-          timestamp: t0,
-        );
-        final effortEntry = ToolCallEntry(
-          id: 'tc-effort',
-          toolCallId: 'call-effort',
+        final rejectedEffortEntry = ToolCallEntry(
+          id: 'tc-effort-rejected',
+          toolCallId: 'call-effort-rejected',
           title: 'polyglot_set_reasoning_effort',
           kind: 'other',
           status: ToolCallStatus.completed,
-          rawInput: const <String, Object?>{'effort': 'high'},
+          rawInput: const <String, Object?>{'effort': 'low'},
+          rawOutput: rawRejectedJson,
+          content: <ToolCallContent>[
+            ToolCallBlockContent(TextContent(rawRejectedJson)),
+          ],
+          timestamp: t0,
+        );
+
+        final mcpErrorCotEntry = ToolCallEntry(
+          id: 'tc-cot-mcp-error',
+          toolCallId: 'call-cot-mcp-error',
+          title: 'polyglot_set_cot_visibility',
+          kind: 'other',
+          status: ToolCallStatus.completed,
+          rawInput: const <String, Object?>{'visible': false},
+          rawOutput: const <String, Object?>{
+            'isError': true,
+            'content': <Object?>[
+              <String, Object?>{
+                'type': 'text',
+                'text': 'Reasoning visibility toggle unsupported',
+              },
+            ],
+          },
+          content: const <ToolCallContent>[
+            ToolCallBlockContent(
+              TextContent('Reasoning visibility toggle unsupported'),
+            ),
+          ],
           timestamp: t0,
         );
 
@@ -146,23 +274,27 @@ void main() {
           _wrapApp(
             SizedBox(
               width: 680,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ToolCallRow(
-                    entry: cotEntry,
-                    workspacePath: '/tmp/acme/demo-app',
-                    initialExpanded: true,
-                  ),
-                  ToolCallRow(
-                    entry: uiModeEntry,
-                    workspacePath: '/tmp/acme/demo-app',
-                  ),
-                  ToolCallRow(
-                    entry: effortEntry,
-                    workspacePath: '/tmp/acme/demo-app',
-                  ),
-                ],
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ToolCallRow(
+                      entry: cotEntry,
+                      workspacePath: '/tmp/acme/demo-app',
+                      initialExpanded: true,
+                    ),
+                    ToolCallRow(
+                      entry: rejectedEffortEntry,
+                      workspacePath: '/tmp/acme/demo-app',
+                      initialExpanded: true,
+                    ),
+                    ToolCallRow(
+                      entry: mcpErrorCotEntry,
+                      workspacePath: '/tmp/acme/demo-app',
+                      initialExpanded: true,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -170,10 +302,19 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('CoT · Hidden'), findsAtLeastNWidgets(1));
-        expect(find.text('UI Mode · STUDIO'), findsOneWidget);
-        expect(find.text('Effort · high'), findsOneWidget);
         // Raw JSON dump is suppressed for successful UI control cues.
         expect(find.textContaining('"showChainOfThought"'), findsNothing);
+
+        // Rejected TD-003 reasoning effort surfaces its error title AND keeps diagnostic output visible.
+        expect(find.text('Effort · Lower-bound rejected'), findsOneWidget);
+        expect(find.textContaining('lower_bound_rejected'), findsOneWidget);
+
+        // MCP isError: true plain-text error renders failed title & preserves output.
+        expect(find.text('CoT · Failed'), findsOneWidget);
+        expect(
+          find.textContaining('Reasoning visibility toggle unsupported'),
+          findsAtLeastNWidgets(1),
+        );
       },
     );
 
@@ -292,7 +433,6 @@ void main() {
         addTearDown(composer.dispose);
         addTearDown(focus.dispose);
 
-        // 1. Explicit onOpenSessionPortal receives full target (sessionId + nodeId).
         PolyglotSessionPortalTarget? directPortal;
         await tester.pumpWidget(
           _wrapApp(
@@ -322,7 +462,6 @@ void main() {
         expect(directPortal!.nodeId, 'node-remote-2');
         expect(directPortal!.displayTitle, 'Child Worker');
 
-        // 2. When onOpenSessionPortal is omitted, TranscriptView falls back to onOpenSession.
         String? fallbackOpenedSessionId;
         await tester.pumpWidget(
           _wrapApp(
@@ -343,6 +482,186 @@ void main() {
         await tester.tap(portalChip);
         await tester.pumpAndSettle();
         expect(fallbackOpenedSessionId, 'sess_child_77');
+      },
+    );
+
+    testWidgets(
+      'TurnGraphTab Branch Inspector forwards onOpenSessionPortal from side-branch tool rows',
+      (tester) async {
+        final bus = AgentStateEventBus();
+        addTearDown(bus.dispose);
+
+        final controller = SessionController.restored(
+          snapshot: SessionSnapshot(
+            id: 'sess-graph-1',
+            agentProfileId: 'codex',
+            workspacePath: '/tmp/acme/demo-app',
+            title: 'Graph Host',
+            entries: <TranscriptEntry>[
+              UserPromptEntry(id: 'u1', timestamp: t0, text: 'Fan out'),
+              ToolCallEntry(
+                id: 'tc-branch-portal',
+                toolCallId: 'call-branch-portal',
+                title: 'polyglot_create_session',
+                kind: 'other',
+                status: ToolCallStatus.completed,
+                branchId: 'br_inspect_1',
+                rawOutput: const <String, Object?>{
+                  'ok': true,
+                  'session': <String, Object?>{
+                    'id': 'sess_from_branch_99',
+                    'title': 'Spawned Helper',
+                  },
+                },
+                timestamp: t0.add(const Duration(seconds: 1)),
+              ),
+            ],
+            sideBranches: <SideBranch>[
+              SideBranch(
+                branchId: 'br_inspect_1',
+                anchorEntryId: 'u1',
+                agentProfileId: 'codex',
+                title: 'Inspector Branch',
+                status: SideBranchStatus.active,
+                mainlineEpoch: 0,
+                createdAt: t0,
+              ),
+            ],
+            entriesLoaded: true,
+            createdAt: t0,
+            updatedAt: t0,
+          ),
+          profile: const AgentProfile(
+            id: 'codex',
+            name: 'Codex',
+            command: 'codex-acp',
+            providerKind: AgentProviderKind.codex,
+          ),
+          processRunner: const NoopProcessRunner(executablePrefix: '/bin/'),
+          eventBus: bus,
+        );
+        addTearDown(controller.dispose);
+
+        PolyglotSessionPortalTarget? openedFromInspector;
+        await tester.pumpWidget(
+          _wrapApp(
+            SizedBox(
+              width: 480,
+              height: 700,
+              child: TurnGraphTab(
+                session: controller,
+                focusedBranchId: 'br_inspect_1',
+                focusRevision: 1,
+                onOpenSessionPortal: (target) => openedFromInspector = target,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final inspectorPortal = find.byKey(
+          const ValueKey<String>('tool-row-portal-tc-branch-portal'),
+        );
+        expect(inspectorPortal, findsOneWidget);
+        await tester.tap(inspectorPortal);
+        await tester.pumpAndSettle();
+
+        expect(openedFromInspector, isNotNull);
+        expect(openedFromInspector!.sessionId, 'sess_from_branch_99');
+        expect(openedFromInspector!.displayTitle, 'Spawned Helper');
+      },
+    );
+  });
+
+  group('Desktop shell session portal routing contract', () {
+    test(
+      'routes local, remote, remote+branch, and guards self-node and disconnected/unknown nodes',
+      () {
+        final events = <String>[];
+
+        void dispatch(
+          PolyglotSessionPortalTarget target, {
+          Set<String> localSessions = const <String>{'sess_local'},
+          bool connected = true,
+          String? localNodeId = 'node_self',
+          Set<String> remoteNodes = const <String>{'node_peer'},
+          Map<String, String> remoteSessions = const <String, String>{
+            'sess_remote': 'node_peer',
+          },
+        }) {
+          handleShellSessionPortalNavigation(
+            target: target,
+            hasLocalSession: localSessions.contains,
+            isRemoteConnected: connected,
+            localNodeId: localNodeId,
+            hasRemoteNode: remoteNodes.contains,
+            findRemoteSessionById: (id) {
+              final node = remoteSessions[id];
+              return node != null ? (nodeId: node, sessionId: id) : null;
+            },
+            onClearActiveRemoteSession: () => events.add('clearRemote'),
+            onSelectLocalSession: (id) => events.add('local:$id'),
+            onSelectRemoteSession: (nodeId, sessionId) =>
+                events.add('remote:$nodeId/$sessionId'),
+            onOpenTurnGraph: ([sessionId, branchId]) =>
+                events.add('graph:$sessionId/$branchId'),
+          );
+        }
+
+        // 1. Connected remote session WITH branchId selects remote AND opens Turn Graph.
+        dispatch(
+          const PolyglotSessionPortalTarget(
+            sessionId: 'sess_remote',
+            nodeId: 'node_peer',
+            branchId: 'br_42',
+          ),
+        );
+        expect(events, <String>[
+          'remote:node_peer/sess_remote',
+          'graph:null/br_42',
+        ]);
+
+        // 2. Self-node echo routes locally and NEVER calls onSelectRemoteSession.
+        events.clear();
+        dispatch(
+          const PolyglotSessionPortalTarget(
+            sessionId: 'sess_local',
+            nodeId: 'node_self',
+          ),
+        );
+        expect(events, <String>['clearRemote', 'local:sess_local']);
+
+        // 3. Disconnected relay refuses unknown remote target without polluting state.
+        events.clear();
+        dispatch(
+          const PolyglotSessionPortalTarget(
+            sessionId: 'sess_remote',
+            nodeId: 'node_peer',
+          ),
+          connected: false,
+        );
+        expect(events, isEmpty);
+
+        // 4. Unknown remote node refuses remote selection without polluting state.
+        events.clear();
+        dispatch(
+          const PolyglotSessionPortalTarget(
+            sessionId: 'sess_ghost',
+            nodeId: 'node_unknown',
+            branchId: 'br_99',
+          ),
+        );
+        expect(events, isEmpty);
+
+        // 5. Local session with branchId clears remote and opens Turn Graph.
+        events.clear();
+        dispatch(
+          const PolyglotSessionPortalTarget(
+            sessionId: 'sess_local',
+            branchId: 'br_local_1',
+          ),
+        );
+        expect(events, <String>['clearRemote', 'graph:sess_local/br_local_1']);
       },
     );
   });

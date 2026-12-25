@@ -1,134 +1,131 @@
+import 'package:material_ui/material_ui.dart';
+
 import 'polyglot_tool_models.dart';
 import 'polyglot_tool_payload_reader.dart';
 
 /// Internal presenter for Polyglot Phone-Use (`pu_*`) MCP control tools,
 /// delegated from `PolyglotToolPresenter`.
 abstract final class PolyglotPhoneToolPresenter {
+  static final RegExp _puPrefixPattern = RegExp(r'^pu_');
+
   static PolyglotToolPresentation present(
     String canonical, {
     required List<Map<Object?, Object?>> inMaps,
     required List<Map<Object?, Object?>> outMaps,
   }) {
     final allMaps = <Map<Object?, Object?>>[...inMaps, ...outMaps];
+
+    PolyglotToolPresentation phone(
+      String title,
+      IconData icon, {
+      String? summary,
+      List<String> chips = const <String>[],
+    }) => PolyglotToolPresentation(
+      canonicalToolName: canonical,
+      category: PolyglotToolCategory.deviceControl,
+      badgeLabel: 'PHONE',
+      title: title,
+      summary: summary,
+      accent: PolyglotToolAccent.secondary,
+      icon: icon,
+      metadataChips: List<String>.unmodifiable(chips),
+    );
+
     switch (canonical) {
       case 'pu_screenshot':
-        final width = PolyglotToolPayloadReader.firstInt(
-          outMaps,
-          const ['width', 'w'],
-        );
-        final height = PolyglotToolPayloadReader.firstInt(
-          outMaps,
-          const ['height', 'h'],
-        );
+        final width = outMaps.firstInt(const ['width', 'w']);
+        final height = outMaps.firstInt(const ['height', 'h']);
         final dims = width != null && height != null ? '$width×$height' : null;
-        final device = PolyglotToolPayloadReader.firstString(
-          allMaps,
-          const ['device', 'deviceId', 'serial'],
-        );
-        return PolyglotToolPresentation(
-          canonicalToolName: canonical,
-          category: PolyglotToolCategory.deviceControl,
-          badgeLabel: 'PHONE',
-          title: 'Screenshot',
+        final device = allMaps.firstString(const [
+          'device',
+          'deviceId',
+          'serial',
+        ]);
+        return phone(
+          'Screenshot',
+          Icons.screenshot_outlined,
           summary: dims ?? device,
-          accent: PolyglotToolAccent.secondary,
-          iconKind: PolyglotToolIconKind.phoneScreenshot,
-          metadataChips: List<String>.unmodifiable(<String>[
-            ?dims,
-            if (device != null && device != dims) device,
-          ]),
+          chips: <String>[?dims, if (device != null && device != dims) device],
         );
 
       case 'pu_click':
         final (x, y) = _extractCoords(inMaps);
-        final label = PolyglotToolPayloadReader.firstString(
-          inMaps,
-          const ['label', 'text', 'element', 'description', 'target'],
-        );
-        final longPress = PolyglotToolPayloadReader.firstBool(
-          inMaps,
-          const ['longPress', 'long_press'],
-        );
-        final doubleTap = PolyglotToolPayloadReader.firstBool(
-          inMaps,
-          const ['doubleTap', 'double_tap'],
-        );
-        final actionTitle = longPress == true
-            ? 'Long-press'
-            : (doubleTap == true ? 'Double-tap' : 'Tap');
+        final label = inMaps.firstString(const [
+          'label',
+          'text',
+          'element',
+          'description',
+          'target',
+        ]);
+        final longPress = inMaps.firstBool(const ['longPress', 'long_press']);
+        final doubleTap = inMaps.firstBool(const ['doubleTap', 'double_tap']);
         final coords = x != null && y != null ? '($x, $y)' : null;
         final summary = label != null && coords != null
             ? '${PolyglotToolPayloadReader.truncateSingleLine(label, 28)} $coords'
             : (label != null
                   ? PolyglotToolPayloadReader.truncateSingleLine(label, 36)
                   : coords);
-        return PolyglotToolPresentation(
-          canonicalToolName: canonical,
-          category: PolyglotToolCategory.deviceControl,
-          badgeLabel: 'PHONE',
-          title: actionTitle,
+        return phone(
+          longPress == true
+              ? 'Long-press'
+              : (doubleTap == true ? 'Double-tap' : 'Tap'),
+          Icons.touch_app_outlined,
           summary: summary,
-          accent: PolyglotToolAccent.secondary,
-          iconKind: PolyglotToolIconKind.phoneTap,
-          metadataChips: List<String>.unmodifiable(<String>[?coords]),
+          chips: <String>[?coords],
         );
 
       case 'pu_swipe':
-        final direction = PolyglotToolPayloadReader.firstString(
-          inMaps,
-          const ['direction', 'dir'],
-        );
-        final x1 = PolyglotToolPayloadReader.firstInt(
-          inMaps,
-          const ['startX', 'start_x', 'x1', 'fromX', 'from_x'],
-        );
-        final y1 = PolyglotToolPayloadReader.firstInt(
-          inMaps,
-          const ['startY', 'start_y', 'y1', 'fromY', 'from_y'],
-        );
-        final x2 = PolyglotToolPayloadReader.firstInt(
-          inMaps,
-          const ['endX', 'end_x', 'x2', 'toX', 'to_x'],
-        );
-        final y2 = PolyglotToolPayloadReader.firstInt(
-          inMaps,
-          const ['endY', 'end_y', 'y2', 'toY', 'to_y'],
-        );
+        final direction = inMaps.firstString(const ['direction', 'dir']);
+        final x1 = inMaps.firstInt(const [
+          'startX',
+          'start_x',
+          'x1',
+          'fromX',
+          'from_x',
+        ]);
+        final y1 = inMaps.firstInt(const [
+          'startY',
+          'start_y',
+          'y1',
+          'fromY',
+          'from_y',
+        ]);
+        final x2 = inMaps.firstInt(const [
+          'endX',
+          'end_x',
+          'x2',
+          'toX',
+          'to_x',
+        ]);
+        final y2 = inMaps.firstInt(const [
+          'endY',
+          'end_y',
+          'y2',
+          'toY',
+          'to_y',
+        ]);
         final vector = x1 != null && y1 != null && x2 != null && y2 != null
             ? '($x1, $y1) → ($x2, $y2)'
             : null;
-        return PolyglotToolPresentation(
-          canonicalToolName: canonical,
-          category: PolyglotToolCategory.deviceControl,
-          badgeLabel: 'PHONE',
-          title: 'Swipe',
+        return phone(
+          'Swipe',
+          Icons.swipe_outlined,
           summary: direction ?? vector,
-          accent: PolyglotToolAccent.secondary,
-          iconKind: PolyglotToolIconKind.phoneSwipe,
-          metadataChips: List<String>.unmodifiable(<String>[
-            if (direction != null && vector != null) vector,
-          ]),
+          chips: <String>[if (direction != null && vector != null) vector],
         );
 
       case 'pu_type':
-        final text = PolyglotToolPayloadReader.firstString(
-          inMaps,
-          const ['text', 'input', 'value'],
-        );
-        return PolyglotToolPresentation(
-          canonicalToolName: canonical,
-          category: PolyglotToolCategory.deviceControl,
-          badgeLabel: 'PHONE',
-          title: 'Type text',
+        final text = inMaps.firstString(const ['text', 'input', 'value']);
+        return phone(
+          'Type text',
+          Icons.keyboard_outlined,
           summary: text != null
               ? '"${PolyglotToolPayloadReader.truncateSingleLine(text, 40)}"'
               : null,
-          accent: PolyglotToolAccent.secondary,
-          iconKind: PolyglotToolIconKind.phoneType,
         );
 
       case 'pu_open_app':
-        final app = PolyglotToolPayloadReader.firstString(allMaps, const [
+        final app = allMaps.firstString(const [
           'appName',
           'app_name',
           'app',
@@ -139,29 +136,24 @@ abstract final class PolyglotPhoneToolPresenter {
           'bundle_id',
           'name',
         ]);
-        return PolyglotToolPresentation(
-          canonicalToolName: canonical,
-          category: PolyglotToolCategory.deviceControl,
-          badgeLabel: 'PHONE',
-          title: 'Open app',
+        return phone(
+          'Open app',
+          Icons.apps_rounded,
           summary: app != null
               ? PolyglotToolPayloadReader.truncateSingleLine(app, 42)
               : null,
-          accent: PolyglotToolAccent.secondary,
-          iconKind: PolyglotToolIconKind.phoneApp,
         );
 
       case 'pu_batch':
-        final actions = PolyglotToolPayloadReader.firstList(
-          inMaps,
-          const ['actions', 'steps', 'commands', 'ops'],
-        );
+        final actions = inMaps.firstList(const [
+          'actions',
+          'steps',
+          'commands',
+          'ops',
+        ]);
         final count =
             actions?.length ??
-            PolyglotToolPayloadReader.firstInt(
-              outMaps,
-              const ['completed', 'count', 'total'],
-            );
+            outMaps.firstInt(const ['completed', 'count', 'total']);
         final actionNames = <String>[
           if (actions != null)
             for (final item in actions)
@@ -169,7 +161,7 @@ abstract final class PolyglotPhoneToolPresenter {
                 ?PolyglotToolPayloadReader.firstStringInMap(
                   item,
                   const ['action', 'tool', 'type', 'op', 'name'],
-                )?.replaceFirst(RegExp(r'^pu_'), ''),
+                )?.replaceFirst(_puPrefixPattern, ''),
         ];
         final countLabel = count != null
             ? '$count ${count == 1 ? 'action' : 'actions'}'
@@ -177,105 +169,80 @@ abstract final class PolyglotPhoneToolPresenter {
         final preview = actionNames.isNotEmpty
             ? actionNames.take(3).join(', ')
             : null;
-        return PolyglotToolPresentation(
-          canonicalToolName: canonical,
-          category: PolyglotToolCategory.deviceControl,
-          badgeLabel: 'PHONE',
-          title: 'Phone batch',
+        return phone(
+          'Phone batch',
+          Icons.playlist_play_rounded,
           summary: countLabel != null && preview != null
               ? '$countLabel · $preview'
               : (countLabel ?? preview),
-          accent: PolyglotToolAccent.secondary,
-          iconKind: PolyglotToolIconKind.phoneBatch,
-          metadataChips: List<String>.unmodifiable(actionNames.take(4)),
+          chips: actionNames.take(4).toList(growable: false),
         );
 
       case 'pu_ui_tree':
         final nodeCount =
-            PolyglotToolPayloadReader.firstInt(
-              outMaps,
-              const ['nodeCount', 'node_count', 'count'],
-            ) ??
-            PolyglotToolPayloadReader.firstList(
-              outMaps,
-              const ['nodes', 'elements'],
-            )?.length;
-        final pkg = PolyglotToolPayloadReader.firstString(
-          allMaps,
-          const ['packageName', 'package_name', 'app', 'window'],
-        );
+            outMaps.firstInt(const ['nodeCount', 'node_count', 'count']) ??
+            outMaps.firstList(const ['nodes', 'elements'])?.length;
+        final pkg = allMaps.firstString(const [
+          'packageName',
+          'package_name',
+          'app',
+          'window',
+        ]);
         final countLabel = nodeCount != null
             ? '$nodeCount ${nodeCount == 1 ? 'node' : 'nodes'}'
             : null;
-        return PolyglotToolPresentation(
-          canonicalToolName: canonical,
-          category: PolyglotToolCategory.deviceControl,
-          badgeLabel: 'PHONE',
-          title: 'Inspect UI tree',
+        return phone(
+          'Inspect UI tree',
+          Icons.account_tree_outlined,
           summary: pkg ?? countLabel,
-          accent: PolyglotToolAccent.secondary,
-          iconKind: PolyglotToolIconKind.phoneUiTree,
-          metadataChips: List<String>.unmodifiable(<String>[
-            if (pkg != null && countLabel != null) countLabel,
-          ]),
+          chips: <String>[if (pkg != null && countLabel != null) countLabel],
         );
 
       case 'pu_key':
-        final keyName = PolyglotToolPayloadReader.firstString(
-          inMaps,
-          const ['key', 'keycode', 'keyCode', 'key_code', 'action', 'name'],
-        );
-        return PolyglotToolPresentation(
-          canonicalToolName: canonical,
-          category: PolyglotToolCategory.deviceControl,
-          badgeLabel: 'PHONE',
-          title: 'Press key',
+        final keyName = inMaps.firstString(const [
+          'key',
+          'keycode',
+          'keyCode',
+          'key_code',
+          'action',
+          'name',
+        ]);
+        return phone(
+          'Press key',
+          Icons.keyboard_command_key_rounded,
           summary: keyName?.toUpperCase(),
-          accent: PolyglotToolAccent.secondary,
-          iconKind: PolyglotToolIconKind.phoneKey,
         );
 
       case 'pu_list_apps':
-        final apps = PolyglotToolPayloadReader.firstList(
-          outMaps,
-          const ['apps', 'packages'],
-        );
         final count =
-            apps?.length ??
-            PolyglotToolPayloadReader.firstInt(
-              outMaps,
-              const ['count', 'total'],
-            );
-        final filter = PolyglotToolPayloadReader.firstString(
-          inMaps,
-          const ['query', 'filter', 'search'],
-        );
-        return PolyglotToolPresentation(
-          canonicalToolName: canonical,
-          category: PolyglotToolCategory.deviceControl,
-          badgeLabel: 'PHONE',
-          title: 'List apps',
+            outMaps.firstList(const ['apps', 'packages'])?.length ??
+            outMaps.firstInt(const ['count', 'total']);
+        final filter = inMaps.firstString(const ['query', 'filter', 'search']);
+        return phone(
+          'List apps',
+          Icons.grid_view_rounded,
           summary: count != null
               ? '$count ${count == 1 ? 'app' : 'apps'}'
               : (filter != null ? 'filter: $filter' : null),
-          accent: PolyglotToolAccent.secondary,
-          iconKind: PolyglotToolIconKind.phoneApps,
-          metadataChips: List<String>.unmodifiable(<String>[
+          chips: <String>[
             if (count != null && filter != null) 'filter: $filter',
-          ]),
+          ],
         );
 
       case 'pu_status':
       default:
-        final model = PolyglotToolPayloadReader.firstString(
-          outMaps,
-          const ['model', 'deviceName', 'device_name', 'device'],
-        );
-        final state = PolyglotToolPayloadReader.firstString(
-          outMaps,
-          const ['state', 'status', 'connectionState'],
-        );
-        final foreground = PolyglotToolPayloadReader.firstString(outMaps, const [
+        final model = outMaps.firstString(const [
+          'model',
+          'deviceName',
+          'device_name',
+          'device',
+        ]);
+        final state = outMaps.firstString(const [
+          'state',
+          'status',
+          'connectionState',
+        ]);
+        final foreground = outMaps.firstString(const [
           'foregroundApp',
           'foreground_app',
           'currentApp',
@@ -286,33 +253,28 @@ abstract final class PolyglotPhoneToolPresenter {
           ?state,
           if (model == null && state == null && foreground != null) foreground,
         ];
-        return PolyglotToolPresentation(
-          canonicalToolName: canonical,
-          category: PolyglotToolCategory.deviceControl,
-          badgeLabel: 'PHONE',
-          title: 'Phone status',
+        return phone(
+          'Phone status',
+          Icons.smartphone_outlined,
           summary: parts.isNotEmpty ? parts.join(' · ') : null,
-          accent: PolyglotToolAccent.secondary,
-          iconKind: PolyglotToolIconKind.phoneStatus,
-          metadataChips: List<String>.unmodifiable(<String>[
+          chips: <String>[
             if (foreground != null && (model != null || state != null))
               foreground,
-          ]),
+          ],
         );
     }
   }
 
   static (int?, int?) _extractCoords(List<Map<Object?, Object?>> maps) {
-    final x = PolyglotToolPayloadReader.firstInt(maps, const ['x']);
-    final y = PolyglotToolPayloadReader.firstInt(maps, const ['y']);
+    final x = maps.firstInt(const ['x']);
+    final y = maps.firstInt(const ['y']);
     if (x != null && y != null) return (x, y);
-    final pointMaps = PolyglotToolPayloadReader.extractNestedObjects(
-      maps,
-      const ['point', 'coordinate', 'coordinates', 'position'],
-    );
-    return (
-      PolyglotToolPayloadReader.firstInt(pointMaps, const ['x']),
-      PolyglotToolPayloadReader.firstInt(pointMaps, const ['y']),
-    );
+    final pointMaps = maps.nestedObjects(const [
+      'point',
+      'coordinate',
+      'coordinates',
+      'position',
+    ]);
+    return (pointMaps.firstInt(const ['x']), pointMaps.firstInt(const ['y']));
   }
 }

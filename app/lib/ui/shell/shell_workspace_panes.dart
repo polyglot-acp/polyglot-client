@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart'
+    show PolyglotSessionPortalTarget;
 
 import '../../agents/agent_registry.dart';
 import '../../agents/composer_attachment.dart';
@@ -401,40 +403,14 @@ Widget buildShellCenterPane({
                 onSelectRemoteSession(remoteHit.nodeId, remoteHit.sessionId);
               }
             },
-            onOpenSessionPortal: (target) {
-              final targetSessionId = target.sessionId?.trim();
-              final targetNodeId = target.nodeId?.trim();
-              if (targetNodeId != null &&
-                  targetNodeId.isNotEmpty &&
-                  targetSessionId != null &&
-                  targetSessionId.isNotEmpty) {
-                final remoteHit = remoteCoordinator.findRemoteSessionById(
-                  targetSessionId,
-                );
-                if (remoteHit?.nodeId == targetNodeId ||
-                    sessionManager.sessionById(targetSessionId) == null) {
-                  onSelectRemoteSession(targetNodeId, targetSessionId);
-                  return;
-                }
-              }
-              if (target.hasBranch) {
-                onOpenTurnGraph(targetSessionId, target.branchId);
-                return;
-              }
-              if (targetSessionId != null && targetSessionId.isNotEmpty) {
-                if (sessionManager.sessionById(targetSessionId) != null) {
-                  onClearActiveRemoteSession();
-                  sessionManager.selectSession(targetSessionId);
-                  return;
-                }
-                final remoteHit = remoteCoordinator.findRemoteSessionById(
-                  targetSessionId,
-                );
-                if (remoteHit != null) {
-                  onSelectRemoteSession(remoteHit.nodeId, remoteHit.sessionId);
-                }
-              }
-            },
+            onOpenSessionPortal: (target) => _handleShellSessionPortal(
+              target: target,
+              sessionManager: sessionManager,
+              remoteCoordinator: remoteCoordinator,
+              onClearActiveRemoteSession: onClearActiveRemoteSession,
+              onSelectRemoteSession: onSelectRemoteSession,
+              onOpenTurnGraph: onOpenTurnGraph,
+            ),
             hostDeviceName: remoteCoordinator.hostDeviceNameFor(
               effectiveSession,
             ),
@@ -560,6 +536,8 @@ Widget buildShellContextPanel({
   required ValueChanged<String> onPrefillComposer,
   required void Function([String? targetSessionId, String? targetBranchId])
   onOpenTurnGraph,
+  required VoidCallback onClearActiveRemoteSession,
+  required void Function(String nodeId, String sessionId) onSelectRemoteSession,
   required ValueChanged<String> onInspectDiff,
   required ValueChanged<FileLinkTarget> onOpenFileLink,
   required void Function(
@@ -593,6 +571,14 @@ Widget buildShellContextPanel({
     onRequestFork: onRequestFork,
     onPrefillComposer: onPrefillComposer,
     onOpenTurnGraph: onOpenTurnGraph,
+    onOpenSessionPortal: (target) => _handleShellSessionPortal(
+      target: target,
+      sessionManager: sessionManager,
+      remoteCoordinator: remoteCoordinator,
+      onClearActiveRemoteSession: onClearActiveRemoteSession,
+      onSelectRemoteSession: onSelectRemoteSession,
+      onOpenTurnGraph: onOpenTurnGraph,
+    ),
     remoteAgents: effectiveSession != null && effectiveSession.isRemoteMirror
         ? (remoteCoordinator.activeNode?.agents ?? const <HubRemoteAgent>[])
         : const <HubRemoteAgent>[],
@@ -618,4 +604,111 @@ Widget buildShellContextPanel({
     isResizing: layout.draggingContextPanelWidth != null,
     elevatedOverlay: metrics.floatPanels,
   );
+}
+
+void _handleShellSessionPortal({
+  required PolyglotSessionPortalTarget target,
+  required SessionManager sessionManager,
+  required RemoteShellCoordinator remoteCoordinator,
+  required VoidCallback onClearActiveRemoteSession,
+  required void Function(String nodeId, String sessionId) onSelectRemoteSession,
+  required void Function([String? targetSessionId, String? targetBranchId])
+  onOpenTurnGraph,
+}) => handleShellSessionPortalNavigation(
+  target: target,
+  hasLocalSession: (id) => sessionManager.sessionById(id) != null,
+  isRemoteConnected: remoteCoordinator.isConnected,
+  localNodeId: remoteCoordinator.localNodeId,
+  hasRemoteNode: (nodeId) =>
+      remoteCoordinator.remoteNodes.any((node) => node.nodeId == nodeId),
+  findRemoteSessionById: remoteCoordinator.findRemoteSessionById,
+  onClearActiveRemoteSession: onClearActiveRemoteSession,
+  onSelectLocalSession: sessionManager.selectSession,
+  onSelectRemoteSession: onSelectRemoteSession,
+  onOpenTurnGraph: onOpenTurnGraph,
+);
+
+/// Routes a tapped [PolyglotSessionPortalTarget] across local sessions,
+/// connected Relay Hub remote sessions, and Turn Graph side branches.
+///
+/// Guards remote routing against disconnected relays, self-node echoes
+/// (`targetNodeId == localNodeId`), and unknown peer node IDs so
+/// [RemoteShellCoordinator] state is never polluted. When a portal carries
+/// both a remote session and a branch ID, selects the remote session first
+/// and then opens the Turn Graph focused on that branch.
+void handleShellSessionPortalNavigation({
+  required PolyglotSessionPortalTarget target,
+  required bool Function(String sessionId) hasLocalSession,
+  required bool isRemoteConnected,
+  required String? localNodeId,
+  required bool Function(String nodeId) hasRemoteNode,
+  required ({String nodeId, String sessionId})? Function(String sessionId)
+  findRemoteSessionById,
+  required VoidCallback onClearActiveRemoteSession,
+  required ValueChanged<String> onSelectLocalSession,
+  required void Function(String nodeId, String sessionId) onSelectRemoteSession,
+  required void Function([String? targetSessionId, String? targetBranchId])
+  onOpenTurnGraph,
+}) {
+  final targetSessionId = target.sessionId?.trim();
+  final targetNodeId = target.nodeId?.trim();
+  final hasSession = targetSessionId != null && targetSessionId.isNotEmpty;
+  final hasNode = targetNodeId != null && targetNodeId.isNotEmpty;
+  final isSelfNode =
+      hasNode && localNodeId != null && targetNodeId == localNodeId;
+
+  bool canRouteRemoteNode(String nodeId) =>
+      isRemoteConnected &&
+      (localNodeId == null || nodeId != localNodeId) &&
+      hasRemoteNode(nodeId);
+
+  if (hasNode && !isSelfNode && hasSession) {
+    if (canRouteRemoteNode(targetNodeId)) {
+      final remoteHit = findRemoteSessionById(targetSessionId);
+      if (remoteHit?.nodeId == targetNodeId ||
+          !hasLocalSession(targetSessionId)) {
+        onSelectRemoteSession(targetNodeId, targetSessionId);
+        if (target.hasBranch) {
+          onOpenTurnGraph(null, target.branchId);
+        }
+        return;
+      }
+    } else if (!hasLocalSession(targetSessionId)) {
+      // Offline/unknown remote peer node: do not pollute active remote state.
+      return;
+    }
+  }
+
+  if (target.hasBranch) {
+    if (hasSession) {
+      if (hasLocalSession(targetSessionId)) {
+        onClearActiveRemoteSession();
+        onOpenTurnGraph(targetSessionId, target.branchId);
+        return;
+      }
+      final remoteHit = findRemoteSessionById(targetSessionId);
+      if (remoteHit != null && canRouteRemoteNode(remoteHit.nodeId)) {
+        onSelectRemoteSession(remoteHit.nodeId, remoteHit.sessionId);
+        onOpenTurnGraph(null, target.branchId);
+        return;
+      }
+      return;
+    }
+    if (!hasNode || isSelfNode) {
+      onOpenTurnGraph(null, target.branchId);
+    }
+    return;
+  }
+
+  if (hasSession) {
+    if (hasLocalSession(targetSessionId)) {
+      onClearActiveRemoteSession();
+      onSelectLocalSession(targetSessionId);
+      return;
+    }
+    final remoteHit = findRemoteSessionById(targetSessionId);
+    if (remoteHit != null && canRouteRemoteNode(remoteHit.nodeId)) {
+      onSelectRemoteSession(remoteHit.nodeId, remoteHit.sessionId);
+    }
+  }
 }
