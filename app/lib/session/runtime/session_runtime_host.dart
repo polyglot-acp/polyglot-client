@@ -58,6 +58,13 @@ abstract interface class SessionRuntimeHost {
   /// Notifies `ChangeNotifier` listeners when not disposed.
   void notifyStateChanged();
 
+  /// Refreshes the session activity timestamp without mutating snapshot state.
+  void touchActivity();
+
+  /// Pins the session against concurrent idle reaping and cold entry unloading
+  /// while an async lifecycle/dispatch operation is in flight (`ADR 0015`).
+  Future<T> runGuardedOperation<T>(Future<T> Function() action);
+
   /// Active ACP agent profile for this session.
   AgentProfile get profile;
   set profile(AgentProfile value);

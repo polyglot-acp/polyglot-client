@@ -8,7 +8,7 @@ import '../../services/command_registry.dart';
 /// Bridges framework-free [ShortcutDescriptor]s in `services/` with Flutter's
 /// [LogicalKeyboardKey], [SingleActivator], and live [KeyDownEvent] recording.
 abstract final class ShortcutKeyBridge {
-  static final Map<String, LogicalKeyboardKey> _keyIdToLogical =
+  static const Map<String, LogicalKeyboardKey> _keyIdToLogical =
       <String, LogicalKeyboardKey>{
         'a': LogicalKeyboardKey.keyA,
         'b': LogicalKeyboardKey.keyB,

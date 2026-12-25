@@ -1322,6 +1322,17 @@ INNER JOIN (
     );
   }
 
+  /// Releases the in-memory diff-sync entry cache for [sessionId] (`ADR 0015`).
+  void releaseSessionTrack(String sessionId) => _persistedTracks.remove(sessionId);
+
+  /// Whether [sessionId] currently retains an in-memory persisted track cache.
+  bool hasPersistedTrack(String sessionId) => _persistedTracks.containsKey(sessionId);
+
+  /// Returns exact persisted transcript entry count for [sessionId] in SQLite.
+  int countSessionEntries(String sessionId) => _closed
+      ? 0
+      : (_db.select('SELECT COUNT(*) AS c FROM transcript_entries WHERE session_id = ?;', [sessionId]).first['c'] as int? ?? 0);
+
   /// Permanently removes [sessionId] and its cascaded transcript entries.
   void deleteSession(String sessionId) {
     if (_closed) return;

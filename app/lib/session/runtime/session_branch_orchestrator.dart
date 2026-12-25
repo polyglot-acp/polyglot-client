@@ -231,60 +231,62 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
         .toList(growable: false);
 
     if (_host.isRustEngineBacked) {
-      await _host.ensureRustEngineHydrated();
-      if (_host.isDisposed) return const <SideBranch>[];
-      await ensureTargetProfilesRegistered(
-        targets.map((t) => t.agentProfileId),
-      );
-      final allReadOnly = targets.every(
-        (t) =>
-            !(t.worktreePath != null &&
-                t.worktreePath!.trim().isNotEmpty &&
-                t.bypassPermissions),
-      );
-      final runtime = await collectBranchRuntimeOverrides(
-        readOnly: allReadOnly,
-      );
-      if (_host.isDisposed) return const <SideBranch>[];
-      List<Map<String, Object?>>? encodedBlocks;
-      if (attachments.isNotEmpty) {
-        final adapter = AgentAdapterFactory.forProfile(_host.profile);
-        final built = await adapter.buildPromptBlocks(
-          text: prompt.trim(),
-          attachments: attachments,
-          capabilities: const PromptCapabilities(
-            image: true,
-            audio: true,
-            embeddedContext: true,
-          ),
+      return _host.runGuardedOperation(() async {
+        await _host.ensureRustEngineHydrated();
+        if (_host.isDisposed) return const <SideBranch>[];
+        await ensureTargetProfilesRegistered(
+          targets.map((t) => t.agentProfileId),
         );
-        encodedBlocks = built.map((b) => b.toJson()).toList(growable: false);
-      }
-      final res = await _host.acpdEngine!.broadcastBranches(
-        sessionId: _host.state.id,
-        prompt: prompt,
-        targets: targets,
-        anchorEntryId: anchorEntryId,
-        autoLand: effectiveAutoLand,
-        returnPolicy: effectivePolicy,
-        maxRounds: maxRounds,
-        fanoutDepth: fanoutDepth,
-        directInsertMaxChars: directInsertMaxChars,
-        blocks: encodedBlocks,
-        attachments: attSummaries.isNotEmpty
-            ? attSummaries.map((a) => a.toJson()).toList(growable: false)
-            : null,
-        mcpServers: runtime.mcpServers,
-        envOverrides: runtime.envOverrides,
-      );
-      final rawBranches = res['branches'];
-      if (rawBranches is List) {
-        return rawBranches
-            .whereType<Map<Object?, Object?>>()
-            .map(SideBranch.fromJson)
-            .toList(growable: false);
-      }
-      return const <SideBranch>[];
+        final allReadOnly = targets.every(
+          (t) =>
+              !(t.worktreePath != null &&
+                  t.worktreePath!.trim().isNotEmpty &&
+                  t.bypassPermissions),
+        );
+        final runtime = await collectBranchRuntimeOverrides(
+          readOnly: allReadOnly,
+        );
+        if (_host.isDisposed) return const <SideBranch>[];
+        List<Map<String, Object?>>? encodedBlocks;
+        if (attachments.isNotEmpty) {
+          final adapter = AgentAdapterFactory.forProfile(_host.profile);
+          final built = await adapter.buildPromptBlocks(
+            text: prompt.trim(),
+            attachments: attachments,
+            capabilities: const PromptCapabilities(
+              image: true,
+              audio: true,
+              embeddedContext: true,
+            ),
+          );
+          encodedBlocks = built.map((b) => b.toJson()).toList(growable: false);
+        }
+        final res = await _host.acpdEngine!.broadcastBranches(
+          sessionId: _host.state.id,
+          prompt: prompt,
+          targets: targets,
+          anchorEntryId: anchorEntryId,
+          autoLand: effectiveAutoLand,
+          returnPolicy: effectivePolicy,
+          maxRounds: maxRounds,
+          fanoutDepth: fanoutDepth,
+          directInsertMaxChars: directInsertMaxChars,
+          blocks: encodedBlocks,
+          attachments: attSummaries.isNotEmpty
+              ? attSummaries.map((a) => a.toJson()).toList(growable: false)
+              : null,
+          mcpServers: runtime.mcpServers,
+          envOverrides: runtime.envOverrides,
+        );
+        final rawBranches = res['branches'];
+        if (rawBranches is List) {
+          return rawBranches
+              .whereType<Map<Object?, Object?>>()
+              .map(SideBranch.fromJson)
+              .toList(growable: false);
+        }
+        return const <SideBranch>[];
+      });
     }
 
     // Local / offline fallback (also exercised by contract tests without FFI):
@@ -401,40 +403,44 @@ You can orchestrate isolated side branches on this session using the Polyglot MC
 
     _host.ensureEntriesLoaded();
     if (_host.isRustEngineBacked) {
-      await _host.ensureRustEngineHydrated();
-      if (_host.isDisposed) return null;
-      await ensureTargetProfilesRegistered(<String>[agentProfileId]);
-      final isReadOnly =
-          !(worktreePath != null &&
-              worktreePath.trim().isNotEmpty &&
-              bypassPermissions);
-      final runtime = await collectBranchRuntimeOverrides(readOnly: isReadOnly);
-      if (_host.isDisposed) return null;
-      final res = await _host.acpdEngine!.forkBranch(
-        sessionId: _host.state.id,
-        anchorEntryId: anchorEntryId,
-        agentProfileId: agentProfileId,
-        prompt: effectivePrompt,
-        title: title,
-        worktreePath: worktreePath,
-        bypassPermissions: bypassPermissions,
-        autoLand: effectiveAutoLand,
-        returnPolicy: effectivePolicy,
-        configOverrides: configOverrides,
-        fanoutDepth: fanoutDepth,
-        mcpServers: runtime.mcpServers,
-        envOverrides: runtime.envOverrides,
-      );
-      final rawBranch = res['branch'];
-      if (rawBranch is Map<Object?, Object?>) {
-        return SideBranch.fromJson(rawBranch);
-      }
-      final rawBranches = res['branches'];
-      if (rawBranches is List && rawBranches.isNotEmpty) {
-        final first = rawBranches.first;
-        if (first is Map<Object?, Object?>) return SideBranch.fromJson(first);
-      }
-      return null;
+      return _host.runGuardedOperation(() async {
+        await _host.ensureRustEngineHydrated();
+        if (_host.isDisposed) return null;
+        await ensureTargetProfilesRegistered(<String>[agentProfileId]);
+        final isReadOnly =
+            !(worktreePath != null &&
+                worktreePath.trim().isNotEmpty &&
+                bypassPermissions);
+        final runtime = await collectBranchRuntimeOverrides(
+          readOnly: isReadOnly,
+        );
+        if (_host.isDisposed) return null;
+        final res = await _host.acpdEngine!.forkBranch(
+          sessionId: _host.state.id,
+          anchorEntryId: anchorEntryId,
+          agentProfileId: agentProfileId,
+          prompt: effectivePrompt,
+          title: title,
+          worktreePath: worktreePath,
+          bypassPermissions: bypassPermissions,
+          autoLand: effectiveAutoLand,
+          returnPolicy: effectivePolicy,
+          configOverrides: configOverrides,
+          fanoutDepth: fanoutDepth,
+          mcpServers: runtime.mcpServers,
+          envOverrides: runtime.envOverrides,
+        );
+        final rawBranch = res['branch'];
+        if (rawBranch is Map<Object?, Object?>) {
+          return SideBranch.fromJson(rawBranch);
+        }
+        final rawBranches = res['branches'];
+        if (rawBranches is List && rawBranches.isNotEmpty) {
+          final first = rawBranches.first;
+          if (first is Map<Object?, Object?>) return SideBranch.fromJson(first);
+        }
+        return null;
+      });
     }
 
     // Local / offline fallback:

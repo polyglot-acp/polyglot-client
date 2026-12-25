@@ -84,6 +84,105 @@ const Map<String, int> _legacyMonolithLineCeilings = <String, int>{
   'ui/shell/sidebar_panel.dart': 3200,
 };
 
+/// Shrink-only allowlist of static mutable Map/LinkedHashMap/Set fields in `app/lib/`
+/// (`ADR 0015` unbounded cache gate).
+///
+/// Entries listed here are either bounded caches (enforcing explicit max size +
+/// eviction) or immutable-after-init lookup tables. Adding any new unbounded
+/// `static final Map`/`LinkedHashMap`/`Set` fails CI immediately.
+const Set<String> _allowedStaticMutableCollections = <String>{
+  'services/web_chip_live_service.dart:_originCssCache',
+  'ui/design/shortcut_key_bridge.dart:_logicalToKeyId',
+  'ui/design/shortcut_key_bridge.dart:_modifierOnlyKeys',
+  'ui/design/website_favicon.dart:_cache',
+  'ui/design/website_favicon.dart:_inFlight',
+};
+
+final RegExp _staticMutableCollectionPattern = RegExp(
+  r'\bstatic\s+final\s+(?:'
+  r'(?:LinkedHashMap|HashMap|Map|LinkedHashSet|HashSet|Set)\s*<[^;]*?>\s+([A-Za-z_][A-Za-z0-9_]*)\s*='
+  r'|([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:<[^;]*?>\s*\{|(?:LinkedHashMap|HashMap|Map|LinkedHashSet|HashSet|Set)\b)'
+  r')',
+  multiLine: true,
+);
+
+/// Strips line comments (`//`), nested block comments (`/* ... */`), and string
+/// literals from Dart source so static regex checks never match comments or
+/// embedded code samples.
+String _stripCommentsAndStrings(String source) {
+  final out = StringBuffer();
+  var i = 0;
+  final n = source.length;
+  while (i < n) {
+    final ch = source.codeUnitAt(i);
+    if (ch == 0x2F && i + 1 < n && source.codeUnitAt(i + 1) == 0x2F) {
+      i += 2;
+      while (i < n && source.codeUnitAt(i) != 0x0A) {
+        i++;
+      }
+      continue;
+    }
+    if (ch == 0x2F && i + 1 < n && source.codeUnitAt(i + 1) == 0x2A) {
+      var depth = 1;
+      i += 2;
+      while (i < n && depth > 0) {
+        if (source.codeUnitAt(i) == 0x2F &&
+            i + 1 < n &&
+            source.codeUnitAt(i + 1) == 0x2A) {
+          depth++;
+          i += 2;
+        } else if (source.codeUnitAt(i) == 0x2A &&
+            i + 1 < n &&
+            source.codeUnitAt(i + 1) == 0x2F) {
+          depth--;
+          i += 2;
+        } else {
+          if (source.codeUnitAt(i) == 0x0A) out.writeCharCode(0x0A);
+          i++;
+        }
+      }
+      continue;
+    }
+    if (ch == 0x27 || ch == 0x22) {
+      final isTriple =
+          i + 2 < n &&
+          source.codeUnitAt(i + 1) == ch &&
+          source.codeUnitAt(i + 2) == ch;
+      final isRaw = i > 0 && source.codeUnitAt(i - 1) == 0x72;
+      i += isTriple ? 3 : 1;
+      out.writeCharCode(0x20);
+      while (i < n) {
+        final cur = source.codeUnitAt(i);
+        if (!isRaw && cur == 0x5C && i + 1 < n) {
+          i += 2;
+          continue;
+        }
+        if (isTriple) {
+          if (i + 2 < n &&
+              cur == ch &&
+              source.codeUnitAt(i + 1) == ch &&
+              source.codeUnitAt(i + 2) == ch) {
+            i += 3;
+            break;
+          }
+          if (cur == 0x0A) out.writeCharCode(0x0A);
+          i++;
+        } else {
+          if (cur == ch) {
+            i++;
+            break;
+          }
+          i++;
+        }
+      }
+      continue;
+    }
+    out.writeCharCode(ch);
+    i++;
+  }
+  return out.toString();
+}
+
 final RegExp _directiveBlockPattern = RegExp(
   r'''(?:^|\n)\s*(?:import|export|part(?!\s+of\b))\s+[^;]*;''',
   multiLine: true,
@@ -472,6 +571,43 @@ void main() {
         reason:
             'Decomposed or removed monoliths must be deleted from _legacyMonolithLineCeilings:\n'
             '${staleBaseline.join('\n')}',
+      );
+    });
+
+    test('ADR 0015: zero new unbounded static mutable Map/Set caches in app/lib/', () {
+      final observed = <String>{};
+      for (final file in sourceFiles) {
+        final rel = _toRelativePosix(libDir, file.path);
+        final source = _stripCommentsAndStrings(file.readAsStringSync());
+        for (final match in _staticMutableCollectionPattern.allMatches(source)) {
+          final fieldName = match.group(1) ?? match.group(2);
+          if (fieldName != null) {
+            observed.add('$rel:$fieldName');
+          }
+        }
+      }
+
+      final disallowed =
+          observed.difference(_allowedStaticMutableCollections).toList()
+            ..sort();
+      final staleAllowlist =
+          _allowedStaticMutableCollections.difference(observed).toList()
+            ..sort();
+
+      expect(
+        disallowed,
+        isEmpty,
+        reason:
+            'ADR 0015 forbids new unbounded static final Map/LinkedHashMap/Set fields in app/lib/. '
+            'Use a bounded LruCache or explicitly bounded collection and register if justified:\n'
+            '${disallowed.join('\n')}',
+      );
+      expect(
+        staleAllowlist,
+        isEmpty,
+        reason:
+            'Removed static mutable collections must be deleted from _allowedStaticMutableCollections:\n'
+            '${staleAllowlist.join('\n')}',
       );
     });
     test('directive parser catches multi-line, conditional, part, and normalized package URIs', () {

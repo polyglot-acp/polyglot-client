@@ -1856,4 +1856,25 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       'changed': current != previous,
     });
   }
+
+  @override
+  Map<String, Object?> healthMemoryMetrics() =>
+      _sessions.memoryTelemetrySnapshot();
+
+  @override
+  Future<LocalApiResponse> reapIdleSessions({
+    bool includeActive = false,
+    bool unloadCold = true,
+    bool forceEligibleNow = true,
+  }) async {
+    final report = await _sessions.reapIdleSessions(
+      includeActive: includeActive,
+      unloadCold: unloadCold,
+      forceEligibleNow: forceEligibleNow,
+    );
+    return LocalApiResponse.ok(<String, Object?>{
+      'ok': true,
+      ...report.toJson(),
+    });
+  }
 }

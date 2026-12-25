@@ -93,6 +93,8 @@ final class _WireParityRegistry {
     'provider.query',
     'session.hydrate',
     'session.disconnect',
+    'session.evicted',
+    'engine.lagged',
     'session.delete',
     'session.entry.append',
     'session.goal.control',
@@ -643,6 +645,10 @@ final class FakeAcpdEngineBridge {
         emitAck(corrId, {'detail': 'session_hydrated', 'sessionId': sid});
       case 'session.subscribe':
         final sid = payload['sessionId'] as String? ?? '';
+        if (!sessions.containsKey(sid)) {
+          emitError(corrId, 'session_not_found', 'Session not found: $sid');
+          return;
+        }
         emitSnapshot(sid, correlationId: corrId);
       case 'session.unsubscribe':
         emitAck(corrId, const {'detail': 'unsubscribed'});

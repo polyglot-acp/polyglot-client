@@ -182,6 +182,16 @@ abstract interface class PolyglotLocalApiDelegate {
   /// Queries or toggles the global UI chain-of-thought (`ThoughtEntry`) display
   /// preference (`polyglot_set_cot_visibility`) without mutating stored history.
   Future<LocalApiResponse> setChainOfThoughtVisibility({bool? visible});
+
+  /// Returns host memory & session lifecycle telemetry for `GET /v1/health` (`ADR 0015`).
+  Map<String, Object?> healthMemoryMetrics() => const <String, Object?>{};
+
+  /// Reaps eligible idle local sessions without touching SQLite history (`ADR 0015`).
+  Future<LocalApiResponse> reapIdleSessions({
+    bool includeActive = false,
+    bool unloadCold = true,
+    bool forceEligibleNow = true,
+  }) async => LocalApiResponse.error(HttpStatus.notImplemented, 'Unsupported');
 }
 
 /// Callback forwarding a Polyglot MCP tool call (`polyglot_*`) to a connected
@@ -494,9 +504,13 @@ final class PolyglotLocalApiServer {
   ) async {
     final raw = await utf8.decoder.bind(request).join();
     if (raw.trim().isEmpty) return const <String, Object?>{};
-    final decoded = jsonDecode(raw);
-    if (decoded is! Map<Object?, Object?>) return null;
-    return decoded.cast<String, Object?>();
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<Object?, Object?>) return null;
+      return decoded.cast<String, Object?>();
+    } on FormatException {
+      return null;
+    }
   }
 
   Future<void> _handleRestRequest(
@@ -520,10 +534,15 @@ final class PolyglotLocalApiServer {
         'app': 'polyglot',
         'version': delegate.appVersion,
         'pid': pid,
+        'memory': <String, Object?>{
+          'rssBytes': ProcessInfo.currentRss,
+          ...delegate.healthMemoryMetrics(),
+        },
         'endpoints': const <String, String>{
           'rest': '/v1',
           'projects': '/v1/projects',
           'sessions': '/v1/sessions',
+          'reapIdle': '/v1/sessions/reap-idle',
           'mcp': '/mcp',
         },
       });
@@ -856,6 +875,29 @@ final class PolyglotLocalApiServer {
           resp.body,
           statusCode: resp.statusCode,
         );
+        return;
+      }
+
+      if (restSegments.length == 2 && restSegments[1] == 'reap-idle') {
+        if (method != 'POST') {
+          await _writeJson(request.response, const <String, Object?>{'ok': false, 'error': 'Method not allowed'}, statusCode: HttpStatus.methodNotAllowed);
+          return;
+        }
+        final body = await _readOptionalJsonBody(request);
+        if (body == null) {
+          await _writeJson(
+            request.response,
+            const <String, Object?>{'ok': false, 'error': 'Expected JSON object body'},
+            statusCode: HttpStatus.badRequest,
+          );
+          return;
+        }
+        final resp = await delegate.reapIdleSessions(
+          includeActive: body['includeActive'] == true,
+          unloadCold: body['unloadCold'] != false,
+          forceEligibleNow: body['forceEligibleNow'] != false,
+        );
+        await _writeJson(request.response, resp.body, statusCode: resp.statusCode);
         return;
       }
 
