@@ -6,7 +6,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/infra/json_store.dart';
-import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/l10n/l10n.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/workspace_service.dart';
@@ -18,32 +17,7 @@ import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/shell/project_folder_dialog.dart';
 import 'package:polyglot/ui/shell/sidebar_panel.dart';
 
-final class _StubProcessRunner implements ProcessRunner {
-  const _StubProcessRunner();
-
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const <String>[],
-  }) async => null;
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) => throw UnimplementedError();
-}
+import '../helpers/test_fakes.dart';
 
 void main() {
   late Directory tempRoot;
@@ -69,7 +43,7 @@ void main() {
     db = PolyglotDatabase.inMemory();
     eventBus = AgentStateEventBus();
     manager = SessionManager(
-      processRunner: const _StubProcessRunner(),
+      processRunner: const NoopProcessRunner(),
       eventBus: eventBus,
       database: db,
     );

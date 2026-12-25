@@ -7,7 +7,6 @@ import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/agents/agent_registry.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/polyglot_local_api_server.dart';
-import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/local_api_service.dart';
 import 'package:polyglot/services/workspace_service.dart';
@@ -17,31 +16,7 @@ import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
 
 import '../helpers/fake_acpd_engine_bridge.dart';
-
-final class _StubProcessRunner implements ProcessRunner {
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const <String>[],
-  }) async => '/fake/bin/$command';
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) => throw UnsupportedError('Pure-Dart ACP subprocess spawn is retired');
-}
+import '../helpers/test_fakes.dart';
 
 String _extractWireText(Map<String, Object?> payload) {
   final rawBlocks = payload['blocks'];
@@ -117,7 +92,7 @@ void main() {
     late AgentRegistry agentRegistry;
     late PolyglotDatabase db;
     late AgentStateEventBus eventBus;
-    late _StubProcessRunner processRunner;
+    late NoopProcessRunner processRunner;
     late FakeAcpdEngineBridge fakeEngine;
     late bool autoCompletePrompts;
     late List<String> receivedPrompts;
@@ -153,7 +128,7 @@ void main() {
 
       db = PolyglotDatabase.inMemory();
       eventBus = AgentStateEventBus();
-      processRunner = _StubProcessRunner();
+      processRunner = const NoopProcessRunner(executablePrefix: '/fake/bin/');
       autoCompletePrompts = true;
       receivedPrompts = <String>[];
       var entrySeq = 0;

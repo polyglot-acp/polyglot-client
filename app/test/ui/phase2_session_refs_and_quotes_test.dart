@@ -32,32 +32,7 @@ import 'package:polyglot/ui/features/transcript/transcript_view.dart';
 import 'package:polyglot/ui/shell/app_shell.dart';
 import 'package:polyglot/ui/shell/sidebar_panel.dart';
 
-final class _NoopProcessRunner implements ProcessRunner {
-  const _NoopProcessRunner();
-
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const <String>[],
-  }) async => null;
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) => throw UnimplementedError();
-}
+import '../helpers/test_fakes.dart';
 
 void main() {
   testWidgets(
@@ -167,7 +142,7 @@ void main() {
       final db = PolyglotDatabase.inMemory();
       final eventBus = AgentStateEventBus();
       final manager = SessionManager(
-        processRunner: const _NoopProcessRunner(),
+        processRunner: const NoopProcessRunner(),
         eventBus: eventBus,
         database: db,
       );
@@ -300,7 +275,7 @@ void main() {
       db = PolyglotDatabase.inMemory();
       eventBus = AgentStateEventBus();
       manager = SessionManager(
-        processRunner: const _NoopProcessRunner(),
+        processRunner: const NoopProcessRunner(),
         eventBus: eventBus,
         database: db,
       );
@@ -384,7 +359,7 @@ void main() {
       final db = PolyglotDatabase.inMemory();
       final eventBus = AgentStateEventBus();
       final manager = SessionManager(
-        processRunner: const _NoopProcessRunner(),
+        processRunner: const NoopProcessRunner(),
         eventBus: eventBus,
         database: db,
       );
@@ -541,12 +516,12 @@ void main() {
       db = PolyglotDatabase.inMemory();
       eventBus = AgentStateEventBus();
       manager = SessionManager(
-        processRunner: const _NoopProcessRunner(),
+        processRunner: const NoopProcessRunner(),
         eventBus: eventBus,
         database: db,
       );
       agentRegistry = AgentRegistry(
-        processRunner: const _NoopProcessRunner(),
+        processRunner: const NoopProcessRunner(),
         settingsService: settingsService,
       );
       commandRegistry = CommandRegistry();
@@ -867,7 +842,7 @@ void main() {
       final db = PolyglotDatabase.inMemory();
       final eventBus = AgentStateEventBus();
       final manager = SessionManager(
-        processRunner: const _NoopProcessRunner(),
+        processRunner: const NoopProcessRunner(),
         eventBus: eventBus,
         database: db,
       );
@@ -1186,7 +1161,7 @@ final class _StreamingFakeManagedProcess implements ManagedProcess {
   }
 }
 
-final class _StreamingFakeProcessRunner extends _NoopProcessRunner {
+final class _StreamingFakeProcessRunner extends NoopProcessRunner {
   Map<String, String>? lastEnv;
   _StreamingFakeManagedProcess? lastProc;
 
@@ -1204,7 +1179,15 @@ final class _StreamingFakeProcessRunner extends _NoopProcessRunner {
   }
 }
 
-final class _ShellFakeProcessRunner extends _NoopProcessRunner {
+final class _ShellFakeProcessRunner extends NoopProcessRunner {
+  @override
+  Future<ManagedProcess> start(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+  }) => throw UnimplementedError();
+
   @override
   Future<CommandOutput> run(
     String executable,

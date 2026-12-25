@@ -9,7 +9,6 @@ import 'package:polyglot/agents/agent_registry.dart';
 import 'package:polyglot/infra/app_paths.dart';
 import 'package:polyglot/infra/computer_use_engine.dart';
 import 'package:polyglot/infra/json_store.dart';
-import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/l10n/l10n.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/built_in_browser_service.dart';
@@ -24,32 +23,7 @@ import 'package:polyglot/ui/features/settings/settings_dialog.dart';
 import 'package:polyglot/ui/features/transcript/tool_call_row.dart';
 import 'package:polyglot/ui/shell/project_folder_dialog.dart';
 
-final class _NoopProcessRunner implements ProcessRunner {
-  const _NoopProcessRunner();
-
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const <String>[],
-  }) async => null;
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) => throw UnimplementedError();
-}
+import '../helpers/test_fakes.dart';
 
 void main() {
   group('ARB localization completeness & parity', () {
@@ -143,7 +117,7 @@ void main() {
           store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
         );
         final db = PolyglotDatabase.inMemory();
-        const runner = _NoopProcessRunner();
+        const runner = NoopProcessRunner();
         final registry = AgentRegistry(
           settingsService: settingsService,
           database: db,

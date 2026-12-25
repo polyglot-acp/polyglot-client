@@ -23,6 +23,7 @@ import 'package:polyglot/ui/features/composer/prompt_queue_tray.dart';
 import 'package:polyglot/ui/features/transcript/transcript_view.dart';
 
 import '../helpers/fake_acpd_engine_bridge.dart';
+import '../helpers/test_fakes.dart';
 
 /// Manual Hub Protocol v1 engine harness giving tests step-by-step control
 /// over turn completion, streaming chunks, permissions, steering, and MCP args.
@@ -288,32 +289,44 @@ void main() {
       addTearDown(harness.dispose);
 
       final firstTurn = controller.sendPrompt('Turn 1');
-      await Future<void>.delayed(const Duration(milliseconds: 25));
+      await waitUntilCondition(
+        () => controller.state.isBusy && harness.pendingPrompts.isNotEmpty,
+      );
       expect(controller.state.isBusy, isTrue);
       expect(harness.pendingPrompts.single, 'Turn 1');
 
       controller.enqueuePrompt('Turn 2');
       controller.enqueuePrompt('Turn 3');
-      await Future<void>.delayed(const Duration(milliseconds: 25));
+      await waitUntilCondition(() => controller.state.queuedPromptCount == 2);
       expect(controller.state.queuedPromptCount, 2);
 
       harness.sendAssistantChunk('Reply 1');
       harness.completeLatestPrompt(stopReason: 'end_turn');
       await firstTurn;
-      await Future<void>.delayed(const Duration(milliseconds: 35));
+      await waitUntilCondition(
+        () =>
+            controller.state.queuedPromptCount == 1 &&
+            harness.pendingPrompts.length == 1 &&
+            harness.pendingPrompts.single == 'Turn 2',
+      );
 
       expect(controller.state.queuedPromptCount, 1);
       expect(harness.pendingPrompts.single, 'Turn 2');
 
       harness.sendAssistantChunk('Reply 2');
       harness.completeLatestPrompt(stopReason: 'end_turn');
-      await Future<void>.delayed(const Duration(milliseconds: 35));
+      await waitUntilCondition(
+        () =>
+            controller.state.queuedPromptCount == 0 &&
+            harness.pendingPrompts.length == 1 &&
+            harness.pendingPrompts.single == 'Turn 3',
+      );
 
       expect(controller.state.queuedPromptCount, 0);
       expect(harness.pendingPrompts.single, 'Turn 3');
 
       harness.completeLatestPrompt(stopReason: 'end_turn');
-      await Future<void>.delayed(const Duration(milliseconds: 25));
+      await waitUntilCondition(() => !controller.state.isBusy);
       expect(controller.state.isBusy, isFalse);
 
       await controller.close();
@@ -325,12 +338,16 @@ void main() {
       addTearDown(harness.dispose);
 
       final turn1 = controller.sendPrompt('Long task');
-      await Future<void>.delayed(const Duration(milliseconds: 25));
+      await waitUntilCondition(() => controller.state.isBusy);
       controller.enqueuePrompt('Queued after cancel');
-      await Future<void>.delayed(const Duration(milliseconds: 25));
+      await waitUntilCondition(() => controller.state.queuedPromptCount == 1);
 
       harness.sendPermissionRequest(99);
-      await Future<void>.delayed(const Duration(milliseconds: 25));
+      await waitUntilCondition(
+        () =>
+            controller.state.pendingPermission != null &&
+            controller.state.isQueuePaused,
+      );
       expect(controller.state.pendingPermission, isNotNull);
       expect(controller.state.isQueuePaused, isTrue);
       expect(
@@ -341,7 +358,11 @@ void main() {
       controller.cancelTurn();
       harness.completeLatestPrompt(stopReason: 'cancelled');
       await turn1;
-      await Future<void>.delayed(const Duration(milliseconds: 35));
+      await waitUntilCondition(
+        () =>
+            controller.state.queuePauseReason ==
+            PromptQueuePauseReason.cancelled,
+      );
 
       expect(controller.state.isQueuePaused, isTrue);
       expect(
@@ -352,15 +373,23 @@ void main() {
       expect(harness.pendingPrompts, isEmpty);
 
       final resumed = controller.resumeQueue();
-      await Future<void>.delayed(const Duration(milliseconds: 25));
+      await waitUntilCondition(
+        () =>
+            !controller.state.isQueuePaused &&
+            harness.pendingPrompts.isNotEmpty,
+      );
       expect(controller.state.isQueuePaused, isFalse);
       expect(harness.pendingPrompts.single, 'Queued after cancel');
 
       controller.enqueuePrompt('After error');
-      await Future<void>.delayed(const Duration(milliseconds: 25));
+      await waitUntilCondition(() => controller.state.queuedPromptCount == 1);
       harness.failLatestPrompt('Upstream failure');
       await resumed;
-      await Future<void>.delayed(const Duration(milliseconds: 25));
+      await waitUntilCondition(
+        () =>
+            controller.state.isQueuePaused &&
+            controller.state.queuePauseReason == PromptQueuePauseReason.error,
+      );
 
       expect(controller.state.isQueuePaused, isTrue);
       expect(controller.state.queuePauseReason, PromptQueuePauseReason.error);
@@ -375,13 +404,17 @@ void main() {
       addTearDown(harness.dispose);
 
       final turn1 = controller.sendPrompt('Start refactor');
-      await Future<void>.delayed(const Duration(milliseconds: 25));
+      await waitUntilCondition(() => controller.state.isBusy);
       expect(controller.supportsNativeSteer, isFalse);
       controller.setObservedSupportsNativeSteer(true);
       expect(controller.supportsNativeSteer, isTrue);
 
       await controller.instantSendPrompt('Also preserve public API');
-      await Future<void>.delayed(const Duration(milliseconds: 25));
+      await waitUntilCondition(
+        () =>
+            harness.steeredPrompts.isNotEmpty &&
+            controller.state.entries.whereType<UserPromptEntry>().last.isSteered,
+      );
       expect(harness.cancelCount, 0);
       expect(harness.steeredPrompts.single, 'Also preserve public API');
       expect(
@@ -736,12 +769,16 @@ void main() {
         await session.connect();
 
         harness.sendPermissionRequest('perm-1');
-        await Future<void>.delayed(const Duration(milliseconds: 30));
+        await waitUntilCondition(() => session.state.pendingPermission != null);
         expect(session.state.pendingPermission, isNotNull);
         expect(harness.approvalOutcomes.containsKey('perm-1'), isFalse);
 
         await session.selectMode(SessionSnapshot.bypassPermissionsModeId);
-        await Future<void>.delayed(const Duration(milliseconds: 30));
+        await waitUntilCondition(
+          () =>
+              session.state.pendingPermission == null &&
+              harness.approvalOutcomes.containsKey('perm-1'),
+        );
         expect(session.state.bypassPermissions, isTrue);
         expect(
           session.state.currentModeId,
@@ -755,14 +792,16 @@ void main() {
         expect(harness.approvalOutcomes.containsKey('perm-1'), isTrue);
 
         harness.sendPermissionRequest('perm-2');
-        await Future<void>.delayed(const Duration(milliseconds: 30));
+        await waitUntilCondition(
+          () => harness.approvalOutcomes.containsKey('perm-2'),
+        );
         expect(session.state.pendingPermission, isNull);
         expect(harness.approvalOutcomes.containsKey('perm-2'), isTrue);
 
         await session.selectMode('default');
         expect(session.state.bypassPermissions, isFalse);
         harness.sendPermissionRequest('perm-3');
-        await Future<void>.delayed(const Duration(milliseconds: 30));
+        await waitUntilCondition(() => session.state.pendingPermission != null);
         expect(session.state.pendingPermission, isNotNull);
         expect(harness.approvalOutcomes.containsKey('perm-3'), isFalse);
       },
@@ -845,7 +884,7 @@ void main() {
         });
 
         final turn1 = controller.sendPrompt('turn 1');
-        await Future<void>.delayed(const Duration(milliseconds: 40));
+        await waitUntilCondition(() => harness.promptMcpCalls.length == 1);
         expect(harness.promptMcpCalls, hasLength(1));
         expect(harness.promptMcpCalls.first, isEmpty);
         harness.completeLatestPrompt();
@@ -853,7 +892,7 @@ void main() {
 
         attachBrowser = true;
         final turn2 = controller.sendPrompt('turn 2');
-        await Future<void>.delayed(const Duration(milliseconds: 40));
+        await waitUntilCondition(() => harness.promptMcpCalls.length == 2);
         expect(harness.promptMcpCalls, hasLength(2));
         expect(
           harness.promptMcpCalls.last.map((m) => m['name']),
@@ -908,7 +947,7 @@ void main() {
         });
 
         final turn1 = controller.sendPrompt('working turn');
-        await Future<void>.delayed(const Duration(milliseconds: 40));
+        await waitUntilCondition(() => controller.state.isBusy);
         expect(controller.state.isBusy, isTrue);
 
         await controller.selectModel('gemini-4-carbon');
@@ -945,7 +984,7 @@ void main() {
         });
 
         final turn1 = controller.sendPrompt('run sensitive task');
-        await Future<void>.delayed(const Duration(milliseconds: 40));
+        await waitUntilCondition(() => controller.state.isBusy);
         expect(controller.state.isBusy, isTrue);
         expect(controller.state.pendingPermission, isNull);
 
@@ -953,7 +992,7 @@ void main() {
         expect(controller.state.bypassPermissions, isTrue);
 
         harness.sendPermissionRequest(99);
-        await Future<void>.delayed(const Duration(milliseconds: 40));
+        await waitUntilCondition(() => harness.approvalOutcomes[99] != null);
         expect(controller.state.pendingPermission, isNull);
         expect(harness.approvalOutcomes[99], isNotNull);
 

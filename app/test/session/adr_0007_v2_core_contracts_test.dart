@@ -9,7 +9,6 @@ import 'package:polyglot/agents/agent_registry.dart';
 import 'package:polyglot/agents/composer_attachment.dart';
 import 'package:polyglot/infra/hub_protocol.dart';
 import 'package:polyglot/infra/json_store.dart';
-import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/services/acpd_engine_bridge.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/local_api_service.dart';
@@ -22,30 +21,7 @@ import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/session/turn_graph_layout.dart';
 
-final class _NoopProcessRunner implements ProcessRunner {
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const <String>[],
-  }) async => '/bin/$command';
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) => throw UnsupportedError('Not used in unit tests');
-}
+import '../helpers/test_fakes.dart';
 
 AgentProfile _agyProfile() => const AgentProfile(
   id: 'agy',
@@ -234,7 +210,7 @@ void main() {
         final ctrl = SessionController.restored(
           snapshot: snapshot,
           profile: _codexProfile(),
-          processRunner: _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(executablePrefix: '/fake/bin/'),
           eventBus: bus,
           database: db,
         );
@@ -499,7 +475,7 @@ void main() {
         final ctrl = SessionController.restored(
           snapshot: snapshot,
           profile: _codexProfile(),
-          processRunner: _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(executablePrefix: '/fake/bin/'),
           eventBus: bus,
         );
         addTearDown(ctrl.dispose);
@@ -787,7 +763,7 @@ void main() {
             updatedAt: t0,
           ),
           profile: _codexProfile(),
-          processRunner: _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(executablePrefix: '/fake/bin/'),
           eventBus: bus,
         );
         addTearDown(offlineCtrl.dispose);
@@ -836,7 +812,7 @@ void main() {
         );
         await settings.load();
         final workspace = WorkspaceService(settingsService: settings);
-        final runner = _NoopProcessRunner();
+        final runner = const NoopProcessRunner(executablePrefix: '/fake/bin/');
         final registry = AgentRegistry(
           processRunner: runner,
           settingsService: settings,
@@ -993,7 +969,7 @@ void main() {
           ),
           profile: _agyProfile(),
           acpdEngine: bridge,
-          processRunner: _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(executablePrefix: '/fake/bin/'),
           eventBus: bus,
           onLiveCapabilities: ({
             required agentId,
@@ -1079,7 +1055,7 @@ void main() {
         );
         await settings.load();
         final registry = AgentRegistry(
-          processRunner: _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(executablePrefix: '/fake/bin/'),
           settingsService: settings,
         );
         final mirrorStore = RelayMirrorStore(

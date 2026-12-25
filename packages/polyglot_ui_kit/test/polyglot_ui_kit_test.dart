@@ -234,5 +234,79 @@ void main() {
       expect(packages, contains('JetBrains Mono (Font)'));
       expect(packages, contains('Catppuccin Icons for VSCode'));
     });
+
+    testWidgets(
+      'mobile narrow viewport gate (360x792) renders shared Markdown, code cards, ANSI logs, and icons with zero overflow',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 792);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'supernova',
+              splashFactory: InkRipple.splashFactory,
+            ),
+            home: const Scaffold(
+              body: SafeArea(
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          PolyglotFileIcon(filePath: 'lib/src/hub_client_transport.dart'),
+                          SizedBox(width: 8),
+                          PolyglotFolderIcon(themeIdOverride: 'minimal'),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'packages/polyglot_core/lib/src/hub/streaming_delta_coalescer.dart',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                      SizedBox(height: 12),
+                      PolyglotSimpleMarkdown(
+                        data:
+                            '## Mobile Geometry Gate\n\n'
+                            '*窄屏布局检查* with long identifier `streaming_delta_coalescer_with_extended_name`\n\n'
+                            '```dart\n'
+                            'final extremelyLongCodeLineForHorizontalScrollVerification = "https://gateway.example/v1/sessions/example0001/stream";\n'
+                            '```',
+                        selectable: false,
+                      ),
+                      SizedBox(height: 12),
+                      AnsiText(
+                        data: '\x1B[32mPASS\x1B[0m narrow-viewport smoke check complete',
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        final mdRect = tester.getRect(find.byType(PolyglotSimpleMarkdown));
+        final codeRect = tester.getRect(find.byType(MarkdownCodeCard));
+        final ansiRect = tester.getRect(find.byType(AnsiText));
+        expect(mdRect.left, greaterThanOrEqualTo(0));
+        expect(mdRect.right, lessThanOrEqualTo(360));
+        expect(codeRect.right, lessThanOrEqualTo(360));
+        expect(ansiRect.right, lessThanOrEqualTo(360));
+        expect(ansiRect.bottom, lessThanOrEqualTo(792));
+      },
+    );
   });
 }

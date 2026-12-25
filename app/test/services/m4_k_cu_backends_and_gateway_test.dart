@@ -11,17 +11,17 @@ import 'package:polyglot/agents/agent_adapter.dart';
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/infra/app_paths.dart';
 import 'package:polyglot/infra/computer_use_engine.dart';
-import 'package:polyglot/infra/computer_use_safety.dart';
 import 'package:polyglot/infra/cu_backend_presets.dart';
 import 'package:polyglot/infra/cu_stdio_mcp_proxy.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/polyglot_cu_mcp_server.dart';
 import 'package:polyglot/infra/process_runner.dart';
-import 'package:polyglot/infra/quick_prompt_hotkey.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/computer_use_service.dart';
 import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/settings/computer_use_settings_tab.dart';
+
+import '../helpers/test_fakes.dart';
 
 /// Tiny valid 1x1 PNG encoded as base64 for inline MCP image assertions.
 const String _tinyPngBase64 =
@@ -193,83 +193,6 @@ final class _FakeStdioMcpProcess implements ManagedProcess {
     }
   }
 }
-
-final class _FakeOverlayBridge implements ComputerUseOverlayBridge {
-  bool visible = false;
-  int showCount = 0;
-  int hideCount = 0;
-
-  @override
-  Future<void> show({int colorArgb = 0xFFF06428}) async {
-    visible = true;
-    showCount++;
-  }
-
-  @override
-  Future<void> hide() async {
-    visible = false;
-    hideCount++;
-  }
-}
-
-final class _FakeGlobalHotkeyBackend implements GlobalHotkeyBackend {
-  final Map<int, String> active = <int, String>{};
-  final Map<int, void Function(int)> listeners = <int, void Function(int)>{};
-  int _nextId = 1;
-  int _nextListener = 1;
-
-  @override
-  bool get isSupported => true;
-
-  @override
-  bool isValidAccelerator(String accelerator) => accelerator.isNotEmpty;
-
-  @override
-  int? registerGlobal(String accelerator, {String? description}) {
-    final id = _nextId++;
-    active[id] = accelerator;
-    return id;
-  }
-
-  @override
-  bool unregisterById(int id) => active.remove(id) != null;
-
-  @override
-  int addActivatedListener(void Function(int shortcutId) listener) {
-    final id = _nextListener++;
-    listeners[id] = listener;
-    return id;
-  }
-
-  @override
-  void removeListener(int listenerId) {
-    listeners.remove(listenerId);
-  }
-}
-
-final class _PassthroughHttpOverrides extends HttpOverrides {}
-
-Future<Map<String, Object?>> _postMcp(
-  int port,
-  String token,
-  Map<String, Object?> body,
-) => HttpOverrides.runWithHttpOverrides(() async {
-  final client = HttpClient();
-  try {
-    final req = await client.postUrl(Uri.parse('http://127.0.0.1:$port/mcp'));
-    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-    req.headers.contentType = ContentType.json;
-    req.write(jsonEncode(body));
-    final resp = await req.close();
-    final raw = await utf8.decoder.bind(resp).join();
-    return <String, Object?>{
-      'statusCode': resp.statusCode,
-      'body': jsonDecode(raw),
-    };
-  } finally {
-    client.close(force: true);
-  }
-}, _PassthroughHttpOverrides());
 
 void main() {
   group('M4-K Follow-Up PR C — 3 First-Class Presets & Detection', () {
@@ -697,8 +620,8 @@ void main() {
           },
         );
 
-        final overlay = _FakeOverlayBridge();
-        final hotkeys = _FakeGlobalHotkeyBackend();
+        final overlay = FakeOverlayBridge();
+        final hotkeys = FakeGlobalHotkeyBackend();
         final cuService = ComputerUseService(
           settingsService: settingsService,
           paths: AppPaths(appDataDir: tmp.path),
@@ -721,7 +644,7 @@ void main() {
         // 1a. While Computer Use is disabled, tools/list stays at the 11 base
         //     tools with ZERO eager spawns.
         await settingsService.setComputerUseEnabled(false);
-        final disabledListResp = await _postMcp(
+        final disabledListResp = await postMcpJson(
           mcp.port!,
           mcp.authToken!,
           const {
@@ -730,6 +653,7 @@ void main() {
             'method': 'tools/list',
             'params': <String, Object?>{},
           },
+          statusKey: 'statusCode',
         );
         final disabledNames =
             (((disabledListResp['body']! as Map<String, Object?>)['result']!
@@ -759,12 +683,12 @@ void main() {
         // 1b. Once enabled, tools/list lazily discovers Terminator once and
         //     exposes native backend tools with raw schemas through the gateway.
         await settingsService.setComputerUseEnabled(true);
-        final listResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+        final listResp = await postMcpJson(mcp.port!, mcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 11,
           'method': 'tools/list',
           'params': <String, Object?>{},
-        });
+        }, statusKey: 'statusCode');
         final listedNames =
             (((listResp['body']! as Map<String, Object?>)['result']!
                         as Map<String, Object?>)['tools']!
@@ -784,7 +708,7 @@ void main() {
         expect(cuService.isExternalBackendConnected, isTrue);
 
         // 2. First active call reuses the warm Terminator proxy & wraps XPIA guard!
-        final treeResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+        final treeResp = await postMcpJson(mcp.port!, mcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 2,
           'method': 'tools/call',
@@ -792,7 +716,7 @@ void main() {
             'name': 'cu_ui_tree',
             'arguments': <String, Object?>{'windowTitle': 'Notepad'},
           },
-        });
+        }, statusKey: 'statusCode');
         expect(startCount, 1);
         expect(cuService.isExternalBackendConnected, isTrue);
         final treeText =
@@ -806,7 +730,7 @@ void main() {
         expect(treeText, contains('btn_save'));
 
         // 3. cu_screenshot emits an inline MCP image block + clean JSON text!
-        final shotResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+        final shotResp = await postMcpJson(mcp.port!, mcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 3,
           'method': 'tools/call',
@@ -814,7 +738,7 @@ void main() {
             'name': 'cu_screenshot',
             'arguments': <String, Object?>{},
           },
-        });
+        }, statusKey: 'statusCode');
         final shotContent =
             (((shotResp['body']! as Map<String, Object?>)['result']!
                         as Map<String, Object?>)['content']!
@@ -830,7 +754,7 @@ void main() {
         expect(overlay.visible, isFalse);
 
         // 4. Semantic element click, Unicode type, hotkey, scroll, focus, and cu_backend_call!
-        await _postMcp(mcp.port!, mcp.authToken!, const {
+        await postMcpJson(mcp.port!, mcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 4,
           'method': 'tools/call',
@@ -838,8 +762,8 @@ void main() {
             'name': 'cu_click',
             'arguments': <String, Object?>{'elementId': 'role:Button|name:Save'},
           },
-        });
-        await _postMcp(mcp.port!, mcp.authToken!, const {
+        }, statusKey: 'statusCode');
+        await postMcpJson(mcp.port!, mcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 5,
           'method': 'tools/call',
@@ -850,8 +774,8 @@ void main() {
               'text': '你好 Polyglot',
             },
           },
-        });
-        await _postMcp(mcp.port!, mcp.authToken!, const {
+        }, statusKey: 'statusCode');
+        await postMcpJson(mcp.port!, mcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 6,
           'method': 'tools/call',
@@ -859,8 +783,8 @@ void main() {
             'name': 'cu_hotkey',
             'arguments': <String, Object?>{'keys': 'Ctrl+S'},
           },
-        });
-        await _postMcp(mcp.port!, mcp.authToken!, const {
+        }, statusKey: 'statusCode');
+        await postMcpJson(mcp.port!, mcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 7,
           'method': 'tools/call',
@@ -868,8 +792,8 @@ void main() {
             'name': 'cu_scroll',
             'arguments': <String, Object?>{'deltaY': 5},
           },
-        });
-        await _postMcp(mcp.port!, mcp.authToken!, const {
+        }, statusKey: 'statusCode');
+        await postMcpJson(mcp.port!, mcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 8,
           'method': 'tools/call',
@@ -877,8 +801,8 @@ void main() {
             'name': 'cu_focus_window',
             'arguments': <String, Object?>{'windowTitle': 'Notepad'},
           },
-        });
-        final extResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+        }, statusKey: 'statusCode');
+        final extResp = await postMcpJson(mcp.port!, mcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 9,
           'method': 'tools/call',
@@ -889,7 +813,7 @@ void main() {
               'arguments': <String, Object?>{'depth': 2},
             },
           },
-        });
+        }, statusKey: 'statusCode');
         expect(jsonEncode(extResp['body']), contains('UNTRUSTED DESKTOP UI DATA'));
         expect(startCount, 1); // Reused single warm child process!
         expect(
@@ -963,8 +887,8 @@ void main() {
             platformOverride: 'windows',
             windowsHelperPathOverride: helperExe.path,
           ),
-          overlayBridge: _FakeOverlayBridge(),
-          killSwitchHotkeyBackend: _FakeGlobalHotkeyBackend(),
+          overlayBridge: FakeOverlayBridge(),
+          killSwitchHotkeyBackend: FakeGlobalHotkeyBackend(),
           approvalHandler: (req) async {
             approvalRequests.add(req.action);
             return allowApproval;
@@ -1203,8 +1127,8 @@ void main() {
           return const CommandOutput(exitCode: 0, stdout: '', stderr: '');
         });
 
-        final overlay = _FakeOverlayBridge();
-        final hotkeys = _FakeGlobalHotkeyBackend();
+        final overlay = FakeOverlayBridge();
+        final hotkeys = FakeGlobalHotkeyBackend();
         final cuService = ComputerUseService(
           settingsService: settingsService,
           paths: AppPaths(appDataDir: tmp.path),
@@ -1534,8 +1458,8 @@ void main() {
             platformOverride: 'windows',
             windowsHelperPathOverride: p.join(tmp.path, 'missing_helper.exe'),
           ),
-          overlayBridge: _FakeOverlayBridge(),
-          killSwitchHotkeyBackend: _FakeGlobalHotkeyBackend(),
+          overlayBridge: FakeOverlayBridge(),
+          killSwitchHotkeyBackend: FakeGlobalHotkeyBackend(),
           isMacOverride: false,
         );
         addTearDown(cuService.dispose);
@@ -1630,8 +1554,8 @@ void main() {
             platformOverride: 'windows',
             windowsHelperPathOverride: p.join(tmp.path, 'missing_helper.exe'),
           ),
-          overlayBridge: _FakeOverlayBridge(),
-          killSwitchHotkeyBackend: _FakeGlobalHotkeyBackend(),
+          overlayBridge: FakeOverlayBridge(),
+          killSwitchHotkeyBackend: FakeGlobalHotkeyBackend(),
           isMacOverride: false,
         );
         addTearDown(cuService.dispose);
@@ -2010,8 +1934,8 @@ void main() {
             processRunner: runner,
             platformOverride: 'macos',
           ),
-          overlayBridge: _FakeOverlayBridge(),
-          killSwitchHotkeyBackend: _FakeGlobalHotkeyBackend(),
+          overlayBridge: FakeOverlayBridge(),
+          killSwitchHotkeyBackend: FakeGlobalHotkeyBackend(),
           approvalHandler: (req) async {
             approvalActions.add(req.action);
             return approveCalls;
@@ -2025,7 +1949,7 @@ void main() {
         addTearDown(mcp.close);
 
         // 1. cu_list_windows returns real PIDs & filters 1Password cleanly.
-        final listWinResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+        final listWinResp = await postMcpJson(mcp.port!, mcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 1,
           'method': 'tools/call',
@@ -2033,7 +1957,7 @@ void main() {
             'name': 'cu_list_windows',
             'arguments': <String, Object?>{},
           },
-        });
+        }, statusKey: 'statusCode');
         final listWinText =
             ((((listWinResp['body']! as Map<String, Object?>)['result']!
                             as Map<String, Object?>)['content']!
@@ -2051,12 +1975,12 @@ void main() {
         expect(wins[1]['pid'], 19084);
 
         // 2. tools/list exposes native Peekaboo tools with original schemas!
-        final toolsListResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+        final toolsListResp = await postMcpJson(mcp.port!, mcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 2,
           'method': 'tools/list',
           'params': <String, Object?>{},
-        });
+        }, statusKey: 'statusCode');
         final tools =
             (((toolsListResp['body']! as Map<String, Object?>)['result']!
                         as Map<String, Object?>)['tools']!
@@ -2072,7 +1996,7 @@ void main() {
         expect(inspectProps.containsKey('window_id'), isTrue);
 
         // 3. Read-only native tool runs without approval prompt & wraps XPIA!
-        final nativeInspect = await _postMcp(mcp.port!, mcp.authToken!, const {
+        final nativeInspect = await postMcpJson(mcp.port!, mcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 3,
           'method': 'tools/call',
@@ -2080,14 +2004,14 @@ void main() {
             'name': 'cu_peekaboo_inspect_ui',
             'arguments': <String, Object?>{'app_target': 'polyglot'},
           },
-        });
+        }, statusKey: 'statusCode');
         expect(approvalActions, isEmpty);
         final inspectBody = jsonEncode(nativeInspect['body']);
         expect(inspectBody, contains('UNTRUSTED DESKTOP UI DATA'));
         expect(inspectBody, contains('peekaboo:inspect_ui'));
 
         // 4. Sensitive-app target argument is blocked on native tools too!
-        final blockedNative = await _postMcp(mcp.port!, mcp.authToken!, const {
+        final blockedNative = await postMcpJson(mcp.port!, mcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 4,
           'method': 'tools/call',
@@ -2095,7 +2019,7 @@ void main() {
             'name': 'cu_peekaboo_inspect_ui',
             'arguments': <String, Object?>{'app_target': '1Password'},
           },
-        });
+        }, statusKey: 'statusCode');
         expect(
           jsonEncode(blockedNative['body']),
           contains('blockedByDenylist'),
@@ -2103,7 +2027,7 @@ void main() {
 
         // 5. Mutating native tool enforces approvalHandler!
         approveCalls = false;
-        final deniedClick = await _postMcp(mcp.port!, mcp.authToken!, const {
+        final deniedClick = await postMcpJson(mcp.port!, mcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 5,
           'method': 'tools/call',
@@ -2111,12 +2035,12 @@ void main() {
             'name': 'cu_peekaboo_click',
             'arguments': <String, Object?>{'coords': '100,200'},
           },
-        });
+        }, statusKey: 'statusCode');
         expect(approvalActions, const <String>['cu_backend_call']);
         expect(jsonEncode(deniedClick['body']), contains('deniedByUser'));
 
         // 6. cu_screenshot passes format='data' and returns inline image block!
-        final shotResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+        final shotResp = await postMcpJson(mcp.port!, mcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 6,
           'method': 'tools/call',
@@ -2124,7 +2048,7 @@ void main() {
             'name': 'cu_screenshot',
             'arguments': <String, Object?>{'windowTitle': 'polyglot'},
           },
-        });
+        }, statusKey: 'statusCode');
         final shotBlocks =
             (((shotResp['body']! as Map<String, Object?>)['result']!
                         as Map<String, Object?>)['content']!
@@ -2451,8 +2375,8 @@ void main() {
             platformOverride: 'windows',
             windowsHelperPathOverride: p.join(tmp.path, 'missing_helper.exe'),
           ),
-          overlayBridge: _FakeOverlayBridge(),
-          killSwitchHotkeyBackend: _FakeGlobalHotkeyBackend(),
+          overlayBridge: FakeOverlayBridge(),
+          killSwitchHotkeyBackend: FakeGlobalHotkeyBackend(),
           isMacOverride: false,
         );
         addTearDown(cuService.dispose);
@@ -2461,12 +2385,12 @@ void main() {
         await mcp.ensureStarted();
         addTearDown(mcp.close);
 
-        final listResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+        final listResp = await postMcpJson(mcp.port!, mcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 1,
           'method': 'tools/list',
           'params': <String, Object?>{},
-        });
+        }, statusKey: 'statusCode');
         final listedNames =
             (((listResp['body']! as Map<String, Object?>)['result']!
                         as Map<String, Object?>)['tools']!
@@ -2634,8 +2558,8 @@ void main() {
           paths: AppPaths(appDataDir: tmp.path),
           processRunner: runner,
           engine: engine,
-          overlayBridge: _FakeOverlayBridge(),
-          killSwitchHotkeyBackend: _FakeGlobalHotkeyBackend(),
+          overlayBridge: FakeOverlayBridge(),
+          killSwitchHotkeyBackend: FakeGlobalHotkeyBackend(),
           isMacOverride: false,
         );
         addTearDown(cuService.dispose);
@@ -2644,7 +2568,7 @@ void main() {
         await mcp.ensureStarted();
         addTearDown(mcp.close);
 
-        final shotResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+        final shotResp = await postMcpJson(mcp.port!, mcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 42,
           'method': 'tools/call',
@@ -2652,7 +2576,7 @@ void main() {
             'name': 'cu_screenshot',
             'arguments': <String, Object?>{},
           },
-        });
+        }, statusKey: 'statusCode');
         final blocks =
             (((shotResp['body']! as Map<String, Object?>)['result']!
                         as Map<String, Object?>)['content']!

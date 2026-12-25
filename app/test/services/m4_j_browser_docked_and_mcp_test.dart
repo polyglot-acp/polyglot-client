@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -12,7 +13,6 @@ import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/log_buffer.dart';
 import 'package:polyglot/infra/managed_cdp_browser.dart';
 import 'package:polyglot/infra/polyglot_browser_mcp_server.dart';
-import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/l10n/l10n.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/built_in_browser_service.dart';
@@ -21,36 +21,7 @@ import 'package:polyglot/ui/features/browser/docked_browser_tab.dart';
 import 'package:polyglot/ui/features/settings/browser_settings_tab.dart';
 import 'package:polyglot/ui/shell/context_panel.dart';
 
-final class _PassthroughHttpOverrides extends HttpOverrides {}
-
-final class _FakeRunner implements ProcessRunner {
-  _FakeRunner({this.npxPath});
-
-  final String? npxPath;
-
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const [],
-  }) async => command == 'npx' ? npxPath : null;
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) => throw UnimplementedError();
-}
+import '../helpers/test_fakes.dart';
 
 final class _FakePopupBackend implements BuiltInBrowserBackend {
   final List<String> openedPopupUrls = <String>[];
@@ -241,7 +212,9 @@ void main() {
         final service = BuiltInBrowserService(
           settingsService: settings,
           paths: AppPaths(appDataDir: tmp.path),
-          processRunner: _FakeRunner(npxPath: r'C:\nodejs\npx.cmd'),
+          processRunner: const NoopProcessRunner(
+            foundPaths: <String, String?>{'npx': r'C:\nodejs\npx.cmd'},
+          ),
           profileImporter: ChromiumProfileImporter(
             customUserDataDirs: const {},
             customExecutablePaths: const {},
@@ -469,7 +442,11 @@ void main() {
         expect(engine.activeTabId, 'tab-1');
 
         // Screencast frame received & acknowledged.
-        await Future<void>.delayed(const Duration(milliseconds: 120));
+        await waitUntilCondition(
+          () =>
+              engine.frameNotifier.value != null &&
+              pageMethods.contains('Page.screencastFrameAck'),
+        );
         expect(engine.frameNotifier.value, isNotNull);
         expect(engine.frameNotifier.value!.bytes, [0xFF, 0xD8, 0xFF, 0xD9]);
         expect(pageMethods, contains('Page.screencastFrameAck'));
@@ -524,7 +501,7 @@ void main() {
           settingsService: settings,
           paths: AppPaths(appDataDir: tmp.path),
           backend: popup,
-          processRunner: _FakeRunner(),
+          processRunner: const NoopProcessRunner(),
           profileImporter: ChromiumProfileImporter(
             customUserDataDirs: const {},
             customExecutablePaths: const {},
@@ -644,7 +621,9 @@ void main() {
 
         // 7. Auto-cookie sync harvests cookies from docked controller cleanly.
         service.notifyDockedStateChanged(pageFinished: true);
-        await Future<void>.delayed(const Duration(milliseconds: 650));
+        await waitUntilCondition(
+          () => service.authenticatedDomains.contains('github.com'),
+        );
         expect(service.authenticatedDomains, contains('github.com'));
       },
     );
@@ -667,7 +646,9 @@ void main() {
         final browserService = BuiltInBrowserService(
           settingsService: settings,
           paths: AppPaths(appDataDir: tmp.path),
-          processRunner: _FakeRunner(npxPath: r'C:\nodejs\npx.cmd'),
+          processRunner: const NoopProcessRunner(
+            foundPaths: <String, String?>{'npx': r'C:\nodejs\npx.cmd'},
+          ),
           profileImporter: ChromiumProfileImporter(
             customUserDataDirs: const {},
             customExecutablePaths: const {},
@@ -1014,7 +995,11 @@ void main() {
           externalEndpointUrl: 'http://127.0.0.1:${cdpServer.port}',
         );
 
-        await Future<void>.delayed(const Duration(milliseconds: 25));
+        await waitUntilCondition(
+          () =>
+              lastScreencastParams != null &&
+              engine.frameNotifier.value != null,
+        );
         expect(lastScreencastParams?['format'], 'jpeg');
         expect(lastScreencastParams?['quality'], 90);
         expect(lastScreencastParams?['maxWidth'], 1350);
@@ -1023,7 +1008,9 @@ void main() {
         expect(engine.frameNotifier.value?.isLossless, isFalse);
 
         // After idle settle debounce, engine upgrades frame to lossless PNG.
-        await Future<void>.delayed(const Duration(milliseconds: 110));
+        await waitUntilCondition(
+          () => engine.frameNotifier.value?.isLossless == true,
+        );
         expect(engine.frameNotifier.value?.bytes, fakePng);
         expect(engine.frameNotifier.value?.isLossless, isTrue);
         expect(engine.frameNotifier.value?.deviceWidth, 900);
@@ -1035,7 +1022,7 @@ void main() {
           y: 180,
           fireAndForget: true,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 30));
+        await waitUntilCondition(() => dispatchedMouseEvents.isNotEmpty);
         expect(dispatchedMouseEvents, hasLength(1));
         expect(dispatchedMouseEvents.first['type'], 'mouseMoved');
         expect(dispatchedMouseEvents.first['x'], 240);
@@ -1076,7 +1063,7 @@ void main() {
           coalescer.scheduleMove(x: i * 10.0, y: i * 5.0);
         }
         expect(moves, [(0.0, 0.0)]);
-        await Future<void>.delayed(const Duration(milliseconds: 35));
+        await waitUntilCondition(() => moves.length >= 2);
         expect(moves, [(0.0, 0.0), (190.0, 95.0)]);
 
         // flushMoveNow delivers latest move synchronously before click
@@ -1090,7 +1077,7 @@ void main() {
           coalescer.scheduleWheel(x: 100, y: 100, deltaX: 2.0, deltaY: 30.0);
         }
         expect(wheels, [(2.0, 30.0)]);
-        await Future<void>.delayed(const Duration(milliseconds: 35));
+        await waitUntilCondition(() => wheels.length >= 2);
         expect(wheels, [(2.0, 30.0), (8.0, 120.0)]);
       },
     );
@@ -1394,19 +1381,21 @@ void main() {
           externalEndpointUrl: 'http://127.0.0.1:${cdpServer.port}',
         );
 
-        await Future<void>.delayed(const Duration(milliseconds: 35));
+        await waitUntilCondition(() => receivedSessionId == 42);
         expect(receivedSessionId, 42);
         // Ack is deferred until the renderer decodes and calls ackScreencastFrame!
         expect(ackedSessions, isEmpty);
         engine.ackScreencastFrame(receivedSessionId);
-        await Future<void>.delayed(const Duration(milliseconds: 25));
+        await waitUntilCondition(() => ackedSessions.isNotEmpty);
         expect(ackedSessions, const <int>[42]);
 
         // Initial preview uses fast JPEG (not PNG), and no follow-up PNG
-        // settle capture fires even after waiting > 300ms.
+        // settle capture fires because settleFrameDelay == Duration.zero.
         expect(screenshotCalls, hasLength(1));
         expect(screenshotCalls.first['format'], 'jpeg');
-        await Future<void>.delayed(const Duration(milliseconds: 320));
+        final settleBarrier = Completer<void>();
+        Timer(const Duration(milliseconds: 50), settleBarrier.complete);
+        await settleBarrier.future;
         expect(screenshotCalls, hasLength(1));
 
         // Fire-and-forget text & key dispatch return immediately without RPC replies.
@@ -1419,7 +1408,9 @@ void main() {
           text: '\r',
           fireAndForget: true,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 25));
+        await waitUntilCondition(
+          () => insertedTexts.isNotEmpty && dispatchedKeys.isNotEmpty,
+        );
         expect(insertedTexts, const <String>['secret!@#']);
         expect(dispatchedKeys, hasLength(1));
         expect(dispatchedKeys.first['type'], 'keyDown');
@@ -1453,7 +1444,7 @@ void main() {
           browserService = BuiltInBrowserService(
             settingsService: settingsService,
             paths: AppPaths(appDataDir: tmp.path),
-            processRunner: _FakeRunner(),
+            processRunner: const NoopProcessRunner(),
           );
           await HttpOverrides.runWithHttpOverrides(() async {
             final server = await HttpServer.bind(
@@ -1558,8 +1549,10 @@ void main() {
             await browserService.cdpEngine.ensureRunning(
               externalEndpointUrl: 'http://127.0.0.1:${server.port}',
             );
-            await Future<void>.delayed(const Duration(milliseconds: 60));
-          }, _PassthroughHttpOverrides());
+            await waitUntilCondition(
+              () => browserService.cdpEngine.frameNotifier.value != null,
+            );
+          }, PassthroughHttpOverrides());
         });
         addTearDown(browserService.dispose);
         expect(browserService.cdpEngine.isRunning, isTrue);
@@ -1586,21 +1579,16 @@ void main() {
             ),
           ),
         );
-        await tester.runAsync(() async {
-          final deadline = DateTime.now().add(const Duration(seconds: 3));
-          while (DateTime.now().isBefore(deadline)) {
-            await Future<void>.delayed(const Duration(milliseconds: 25));
-            if (find.byType(RawImage).evaluate().isNotEmpty) break;
-          }
-        });
-        await tester.pump();
-        if (find.byType(RawImage).evaluate().isEmpty) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 200)),
-          );
+        for (var i = 0; i < 40; i++) {
           await tester.pump();
-          await tester.pump();
+          if (find.byType(RawImage).evaluate().isNotEmpty) break;
+          await tester.runAsync(() async {
+            final c = Completer<void>();
+            Timer(const Duration(milliseconds: 15), c.complete);
+            await c.future;
+          });
         }
+        await tester.pump();
 
         expect(find.byType(RawImage), findsOneWidget);
 
@@ -1643,19 +1631,19 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         await tester.pump();
 
-        await tester.runAsync(() async {
-          final deadline = DateTime.now().add(const Duration(seconds: 3));
-          while (DateTime.now().isBefore(deadline) &&
-              (insertedTexts.length < 2 ||
-                  !dispatchedKeys.any(
-                    (k) =>
-                        k['type'] == 'keyDown' &&
-                        k['key'] == 'Enter' &&
-                        k['text'] == '\r',
-                  ))) {
-            await Future<void>.delayed(const Duration(milliseconds: 20));
-          }
-        });
+        await tester.runAsync(
+          () => waitUntilCondition(
+            () =>
+                insertedTexts.length >= 2 &&
+                dispatchedKeys.any(
+                  (k) =>
+                      k['type'] == 'keyDown' &&
+                      k['key'] == 'Enter' &&
+                      k['text'] == '\r',
+                ),
+            timeout: const Duration(seconds: 3),
+          ),
+        );
         expect(insertedTexts, const <String>['octocat@github.com', '你好']);
         expect(
           dispatchedKeys.any(
@@ -1784,7 +1772,13 @@ void main() {
           'http://127.0.0.1:${cdpServer.port}',
         );
         expect(endpoint, 'http://127.0.0.1:${cdpServer.port}');
-        await Future<void>.delayed(const Duration(milliseconds: 80));
+        await waitUntilCondition(
+          () =>
+              activatedTargets.contains('tab-1') &&
+              bringToFrontCount >= 1 &&
+              startScreencastCount >= 1 &&
+              engine.frameNotifier.value != null,
+        );
 
         expect(activatedTargets, contains('tab-1'));
         expect(bringToFrontCount, greaterThanOrEqualTo(1));
@@ -1819,7 +1813,12 @@ void main() {
             },
           }),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 120));
+        await waitUntilCondition(
+          () =>
+              closedTargets.contains('chrome-help-1') &&
+              startScreencastCount >= 2 &&
+              engine.frameNotifier.value!.revision > initialRevision,
+        );
 
         expect(engine.tabs.map((t) => t.id), ['tab-1']);
         expect(engine.activeTabId, 'tab-1');
@@ -1844,7 +1843,11 @@ void main() {
             },
           }),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 120));
+        await waitUntilCondition(
+          () =>
+              activatedTargets.length > beforeExtActivations &&
+              startScreencastCount > beforeExtStarts,
+        );
 
         expect(closedTargets, ['chrome-help-1']);
         expect(activatedTargets.length, greaterThan(beforeExtActivations));
@@ -1866,7 +1869,9 @@ void main() {
             },
           }),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 40));
+        await waitUntilCondition(
+          () => engine.tabs.any((t) => t.id == 'chrome-help-2'),
+        );
         browserSocket!.add(
           jsonEncode({
             'method': 'Target.targetInfoChanged',
@@ -1880,7 +1885,11 @@ void main() {
             },
           }),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 120));
+        await waitUntilCondition(
+          () =>
+              closedTargets.contains('chrome-help-2') &&
+              engine.tabs.length == 1,
+        );
 
         expect(engine.tabs.map((t) => t.id), ['tab-1']);
         expect(engine.activeTabId, 'tab-1');
@@ -1889,7 +1898,7 @@ void main() {
         // 4. Re-selecting the already-active tab refreshes screencast cleanly.
         final beforeReselect = startScreencastCount;
         expect(await engine.selectTab('tab-1'), isTrue);
-        await Future<void>.delayed(const Duration(milliseconds: 80));
+        await waitUntilCondition(() => startScreencastCount > beforeReselect);
         expect(startScreencastCount, greaterThan(beforeReselect));
       },
     );
@@ -1981,7 +1990,7 @@ void main() {
         await engine.ensureRunning(
           externalEndpointUrl: 'http://127.0.0.1:${cdpServer.port}',
         );
-        await Future<void>.delayed(const Duration(milliseconds: 60));
+        await waitUntilCondition(() => browserSocket != null);
 
         browserSocket!.add(
           jsonEncode({
@@ -1996,7 +2005,9 @@ void main() {
             },
           }),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        final extFlush = Completer<void>();
+        Timer(const Duration(milliseconds: 40), extFlush.complete);
+        await extFlush.future;
 
         expect(browserMethods, isNot(contains('Target.closeTarget')));
         expect(browserMethods, isNot(contains('Target.activateTarget')));
@@ -2110,7 +2121,9 @@ void main() {
         await engine.attachManagedEndpointForTesting(
           'http://127.0.0.1:${cdpServer.port}',
         );
-        await Future<void>.delayed(const Duration(milliseconds: 60));
+        await waitUntilCondition(
+          () => browserSocket != null && pageSocket != null,
+        );
 
         // 1. Simulate Chrome finishing an unreachable navigation with
         //    location.href == chrome-error://chromewebdata/
@@ -2142,7 +2155,9 @@ void main() {
             },
           }),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        final errFlush = Completer<void>();
+        Timer(const Duration(milliseconds: 40), errFlush.complete);
+        await errFlush.future;
 
         expect(engine.currentUrl, attemptedUrl);
         expect(engine.activeTab?.title, 'rmqnext.console.aliyun.com');

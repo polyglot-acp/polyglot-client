@@ -14,42 +14,7 @@ import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/session/polyglot_db.dart';
 
-final class _StubProcessRunner implements ProcessRunner {
-  _StubProcessRunner({
-    this.foundExecutables = const {},
-    this.stdoutByExecutable = const {},
-  });
-
-  final Map<String, String> foundExecutables;
-  final Map<String, String> stdoutByExecutable;
-
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const [],
-  }) async => foundExecutables[command];
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => CommandOutput(
-    exitCode: 0,
-    stdout: stdoutByExecutable[executable] ?? '1.5.25',
-    stderr: '',
-  );
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) => throw UnimplementedError();
-}
+import '../helpers/test_fakes.dart';
 
 void main() {
   group('AgentAdapter unification', () {
@@ -187,7 +152,7 @@ void main() {
             environment: {'USERPROFILE': tempDir.path, 'HOME': tempDir.path},
           );
           final det = await adapter.detect(
-            _StubProcessRunner(foundExecutables: {'npx': r'C:\nodejs\npx.cmd'}),
+            NoopProcessRunner(runOutput: const CommandOutput(exitCode: 0, stdout: '1.5.25', stderr: ''), foundPaths: {'npx': r'C:\nodejs\npx.cmd'}),
           );
           expect(det.installed, isTrue);
           expect(det.authStatus, equals(AgentAuthStatus.signedIn));
@@ -255,8 +220,8 @@ void main() {
           final authFile = File(p.join(grokDir.path, 'auth.json'))
             ..writeAsStringSync('{}');
 
-          final runner = _StubProcessRunner(
-            foundExecutables: {'grok': r'C:\npm\grok.cmd'},
+          final runner = NoopProcessRunner(runOutput: const CommandOutput(exitCode: 0, stdout: '1.5.25', stderr: ''), 
+            foundPaths: {'grok': r'C:\npm\grok.cmd'},
             stdoutByExecutable: {
               r'C:\npm\grok.cmd': 'grok 1.0.104 (c886b8920efa)',
             },
@@ -402,7 +367,7 @@ void main() {
             store: JsonStore(filePath: p.join(tempDir.path, 'settings.json')),
           );
           final registry = AgentRegistry(
-            processRunner: _StubProcessRunner(),
+            processRunner: NoopProcessRunner(runOutput: const CommandOutput(exitCode: 0, stdout: '1.5.25', stderr: ''), ),
             settingsService: settings,
             database: db,
           );
@@ -455,7 +420,7 @@ void main() {
             ),
           );
           final reloaded = AgentRegistry(
-            processRunner: _StubProcessRunner(),
+            processRunner: NoopProcessRunner(runOutput: const CommandOutput(exitCode: 0, stdout: '1.5.25', stderr: ''), ),
             settingsService: settings,
             database: db,
           );

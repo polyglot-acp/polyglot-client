@@ -45,7 +45,10 @@ void main() {
           ),
         );
         if (!upstream.existsSync()) {
-          // Independent CI checkout without sibling polyglot-acpd repo.
+          markTestSkipped(
+            'Sibling polyglot-acpd checkout not present at ${upstream.path}; '
+            'vendored golden fixture integrity is validated independently.',
+          );
           return;
         }
         expect(
@@ -392,6 +395,52 @@ void main() {
         expect(encoded['invocationId'], 'hk_golden_001');
         expect(encoded['sessionId'], 'sess-golden-1');
         expect(encoded['action'], 'continue');
+      },
+    );
+
+    test(
+      'pinned golden compaction request and compaction/usage delta match contract',
+      () {
+        final cases = _loadGoldenCases();
+        expect(cases.length, greaterThanOrEqualTo(48));
+
+        final compactReq = HubEnvelope.fromJson(
+          cases['session_compact_manual']!,
+        );
+        expect(compactReq.type, HubMessageType.sessionCompact);
+        expect(compactReq.payload['sessionId'], 'sess-golden-1');
+        expect(compactReq.payload['trigger'], 'manual');
+        expect(
+          compactReq.payload['instructions'],
+          'Keep open TODOs and protocol decisions.',
+        );
+
+        final compactDelta = HubEnvelope.fromJson(
+          cases['session_delta_compaction_and_usage']!,
+        );
+        expect(compactDelta.type, HubMessageType.sessionDelta);
+        final ops = (compactDelta.payload['ops']! as List<Object?>)
+            .whereType<Map<Object?, Object?>>()
+            .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
+            .toList(growable: false);
+        const initial = SessionSnapshot(
+          id: 'sess-golden-1',
+          agentProfileId: 'agy',
+          workspacePath: '/repo',
+          entriesLoaded: true,
+        );
+        final applied = HubSessionMapper.applyDeltaOps(initial, ops);
+        final compaction = applied.state.entries
+            .whereType<CompactionEntry>()
+            .single;
+        expect(compaction.id, 'compact_1');
+        expect(compaction.status, CompactionStatus.completed);
+        expect(compaction.trigger, CompactionTrigger.manual);
+        expect(compaction.tokensBefore, 180000);
+        expect(compaction.tokensAfter, 24000);
+        expect(applied.state.usage.contextUsed, 24000);
+        expect(applied.state.usage.contextSize, 1000000);
+        expect(applied.state.usage.compactionInProgress, isFalse);
       },
     );
   });

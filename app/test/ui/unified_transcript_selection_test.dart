@@ -7,7 +7,6 @@ import 'package:polyglot/agents/agent_adapter.dart';
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/agents/composer_attachment.dart';
 import 'package:polyglot/infra/desktop_window.dart';
-import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/l10n/l10n.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/polyglot_db.dart';
@@ -18,32 +17,7 @@ import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/transcript/markdown_view.dart';
 import 'package:polyglot/ui/features/transcript/transcript_view.dart';
 
-final class _NoopProcessRunner implements ProcessRunner {
-  const _NoopProcessRunner();
-
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const <String>[],
-  }) async => null;
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) => throw UnimplementedError();
-}
+import '../helpers/test_fakes.dart';
 
 Future<void> _mouseDragSelect(
   WidgetTester tester,
@@ -204,7 +178,7 @@ void main() {
       final db = PolyglotDatabase.inMemory();
       final eventBus = AgentStateEventBus();
       final manager = SessionManager(
-        processRunner: const _NoopProcessRunner(),
+        processRunner: const NoopProcessRunner(),
         eventBus: eventBus,
         database: db,
       );
@@ -491,7 +465,7 @@ void main() {
       final db = PolyglotDatabase.inMemory();
       final eventBus = AgentStateEventBus();
       final manager = SessionManager(
-        processRunner: const _NoopProcessRunner(),
+        processRunner: const NoopProcessRunner(),
         eventBus: eventBus,
         database: db,
       );
@@ -613,7 +587,7 @@ void main() {
       final db = PolyglotDatabase.inMemory();
       final eventBus = AgentStateEventBus();
       final manager = SessionManager(
-        processRunner: const _NoopProcessRunner(),
+        processRunner: const NoopProcessRunner(),
         eventBus: eventBus,
         database: db,
       );

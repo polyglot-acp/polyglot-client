@@ -6,7 +6,6 @@ import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/agents/agent_registry.dart';
 import 'package:polyglot/infra/json_store.dart';
-import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/polyglot_db.dart';
@@ -14,36 +13,7 @@ import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
 
 import '../helpers/fake_acpd_engine_bridge.dart';
-
-final class _NoopProcessRunner implements ProcessRunner {
-  int startCount = 0;
-
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const [],
-  }) async => '/fake/$command';
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '1.5.25', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) {
-    startCount++;
-    throw UnsupportedError('Pure-Dart ACP subprocess spawn is retired');
-  }
-}
+import '../helpers/test_fakes.dart';
 
 String _extractWireText(Map<String, Object?> payload) {
   final rawBlocks = payload['blocks'];
@@ -208,7 +178,7 @@ void main() {
       'Tier 1 cold restore sends 0 engine RPCs; first prompt hydrates providerAffinities and resumes acpSessionId',
       () async {
         seedColdSession();
-        final runner = _NoopProcessRunner();
+        final runner = CountingProcessRunner();
         final scripted = _ScriptedRustFlowEngine();
         final registry = AgentRegistry(
           processRunner: runner,
@@ -252,7 +222,7 @@ void main() {
       'cold hydration preserves existing SQLite transcript without duplicating entries across turns',
       () async {
         seedColdSession();
-        final runner = _NoopProcessRunner();
+        final runner = CountingProcessRunner();
         final scripted = _ScriptedRustFlowEngine();
         final registry = AgentRegistry(
           processRunner: runner,
@@ -295,7 +265,7 @@ void main() {
       'cold hydration supplies structured handoffSummary to Rust for Tier-3 fallback while keeping transcript clean',
       () async {
         seedColdSession();
-        final runner = _NoopProcessRunner();
+        final runner = CountingProcessRunner();
         final scripted = _ScriptedRustFlowEngine();
         final registry = AgentRegistry(
           processRunner: runner,
@@ -338,7 +308,7 @@ void main() {
     test(
       'in-thread switchProvider relay & 1-click forkForReview hand off seamlessly across providers',
       () async {
-        final runner = _NoopProcessRunner();
+        final runner = CountingProcessRunner();
         final scripted = _ScriptedRustFlowEngine();
         final registry = AgentRegistry(
           processRunner: runner,
@@ -418,7 +388,7 @@ void main() {
     test(
       'folderless session passes a valid scratch cwd to Rust session.create and persists hasWorkspace == false',
       () async {
-        final runner = _NoopProcessRunner();
+        final runner = CountingProcessRunner();
         final scripted = _ScriptedRustFlowEngine();
         final registry = AgentRegistry(
           processRunner: runner,
@@ -467,7 +437,7 @@ void main() {
     test(
       'pending provider handoff banner updates when switching models and disappears when reverting to origin provider',
       () async {
-        final runner = _NoopProcessRunner();
+        final runner = CountingProcessRunner();
         final scripted = _ScriptedRustFlowEngine();
         final registry = AgentRegistry(
           processRunner: runner,
@@ -533,7 +503,7 @@ void main() {
     test(
       'per-provider session affinity tracks each provider session across round-trip switches and SQLite persistence',
       () async {
-        final runner = _NoopProcessRunner();
+        final runner = CountingProcessRunner();
         final scripted = _ScriptedRustFlowEngine();
         final registry = AgentRegistry(
           processRunner: runner,

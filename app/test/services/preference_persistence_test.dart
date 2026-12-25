@@ -9,7 +9,6 @@ import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/agents/agent_registry.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/log_buffer.dart';
-import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/l10n/l10n.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/command_registry.dart';
@@ -23,32 +22,7 @@ import 'package:polyglot/ui/features/empty/empty_state_view.dart';
 import 'package:polyglot/ui/features/settings/settings_dialog.dart';
 import 'package:polyglot/ui/shell/app_shell.dart';
 
-final class _NoopProcessRunner implements ProcessRunner {
-  const _NoopProcessRunner();
-
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const <String>[],
-  }) async => null;
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) => throw UnimplementedError();
-}
+import '../helpers/test_fakes.dart';
 
 void main() {
   group('Per-agent preference persistence (AppSettings & SettingsService)', () {
@@ -228,7 +202,7 @@ void main() {
         final db2 = PolyglotDatabase.open(dbPath);
         final eventBus = AgentStateEventBus();
         final manager = SessionManager(
-          processRunner: const _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(),
           eventBus: eventBus,
           database: db2,
         );
@@ -263,7 +237,7 @@ void main() {
         final db = PolyglotDatabase.inMemory();
         final eventBus = AgentStateEventBus();
         final manager = SessionManager(
-          processRunner: const _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(),
           eventBus: eventBus,
           database: db,
         );
@@ -318,7 +292,7 @@ void main() {
         final registry = AgentRegistry(
           settingsService: settingsService,
           database: db,
-          processRunner: const _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(),
         );
         addTearDown(() {
           registry.dispose();
@@ -408,11 +382,11 @@ void main() {
         final registry = AgentRegistry(
           settingsService: settingsService,
           database: db,
-          processRunner: const _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(),
         );
         final eventBus = AgentStateEventBus();
         final sessionManager = SessionManager(
-          processRunner: const _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(),
           database: db,
           eventBus: eventBus,
         );

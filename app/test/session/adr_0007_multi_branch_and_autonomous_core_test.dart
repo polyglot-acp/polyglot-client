@@ -11,7 +11,6 @@ import 'package:polyglot/infra/hub_protocol.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/log_buffer.dart';
 import 'package:polyglot/infra/polyglot_local_api_server.dart';
-import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/local_api_service.dart';
 import 'package:polyglot/services/relay/relay_host_handler.dart';
@@ -25,30 +24,7 @@ import 'package:polyglot/session/transcript_exporter.dart';
 import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/session/turn_graph_layout.dart';
 
-final class _NoopProcessRunner implements ProcessRunner {
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const <String>[],
-  }) async => '/bin/$command';
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) => throw UnsupportedError('Not used in unit tests');
-}
+import '../helpers/test_fakes.dart';
 
 AgentProfile _codexProfile() => const AgentProfile(
   id: 'codex',
@@ -172,7 +148,7 @@ void main() {
         final ctrl = SessionController.restored(
           snapshot: snapshot,
           profile: _codexProfile(),
-          processRunner: _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(executablePrefix: '/fake/bin/'),
           eventBus: bus,
         );
         addTearDown(ctrl.dispose);
@@ -686,7 +662,7 @@ void main() {
           BranchReturnPolicy.agentDecided,
         );
         final workspace = WorkspaceService(settingsService: settings);
-        final runner = _NoopProcessRunner();
+        final runner = const NoopProcessRunner(executablePrefix: '/fake/bin/');
         final registry = AgentRegistry(
           processRunner: runner,
           settingsService: settings,
@@ -850,7 +826,7 @@ void main() {
         );
         await settings.load();
         final workspace = WorkspaceService(settingsService: settings);
-        final runner = _NoopProcessRunner();
+        final runner = const NoopProcessRunner(executablePrefix: '/fake/bin/');
         final logBuffer = LogBuffer();
         final registry = AgentRegistry(
           processRunner: runner,
@@ -1016,7 +992,7 @@ void main() {
         );
         await settings.load();
         final workspace = WorkspaceService(settingsService: settings);
-        final runner = _NoopProcessRunner();
+        final runner = const NoopProcessRunner(executablePrefix: '/fake/bin/');
         final registry = AgentRegistry(
           processRunner: runner,
           settingsService: settings,

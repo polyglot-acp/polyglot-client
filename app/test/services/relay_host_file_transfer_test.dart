@@ -7,7 +7,6 @@ import 'package:polyglot/agents/agent_registry.dart';
 import 'package:polyglot/infra/hub_protocol.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/log_buffer.dart';
-import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/services/acpd_engine_bridge.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/relay/relay_host_handler.dart';
@@ -16,30 +15,7 @@ import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/session_controller.dart';
 
-final class _NoopProcessRunner implements ProcessRunner {
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const <String>[],
-  }) async => null;
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) async => throw UnsupportedError('Not used in unit tests');
-}
+import '../helpers/test_fakes.dart';
 
 void main() {
   group('RelayHostHandler node.file.transfer.* forwarding', () {
@@ -63,7 +39,7 @@ void main() {
       );
       await settings.load();
       workspace = WorkspaceService(settingsService: settings);
-      final runner = _NoopProcessRunner();
+      final runner = const NoopProcessRunner();
       final logBuffer = LogBuffer();
       registry = AgentRegistry(
         processRunner: runner,
