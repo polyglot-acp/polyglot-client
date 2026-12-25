@@ -5,6 +5,8 @@ import 'dart:ui';
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart'
+    show PolyglotSessionPortalTarget;
 
 import '../../agents/agent_registry.dart';
 import '../../infra/desktop_window.dart';
@@ -58,6 +60,7 @@ final class ContextPanel extends StatefulWidget {
     this.onRequestFork,
     this.onPrefillComposer,
     this.onOpenTurnGraph,
+    this.onOpenSessionPortal,
     this.remoteAgents = const <HubRemoteAgent>[],
     this.onInspectDiff,
     this.previewRequest,
@@ -103,6 +106,7 @@ final class ContextPanel extends StatefulWidget {
   final ValueChanged<String>? onPrefillComposer;
   final void Function(String? targetSessionId, String? targetBranchId)?
   onOpenTurnGraph;
+  final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
   final List<HubRemoteAgent> remoteAgents;
   final ValueChanged<String>? onInspectDiff;
   final FilePreviewRequest? previewRequest;
@@ -901,97 +905,64 @@ final class _ContextPanelState extends State<ContextPanel> {
                     entries: plan,
                     progress: progress,
                   ),
-                  ContextPanelTab.graph =>
-                    widget.mainlineReadingPosition != null
+                  ContextPanelTab.graph => () {
+                    TurnGraphTab buildGraph({
+                      String? entryId,
+                      bool atBottom = true,
+                    }) => TurnGraphTab(
+                      key: ValueKey<String>(
+                        'turn-graph-${widget.activeSession?.state.id ?? 'none'}',
+                      ),
+                      session: widget.activeSession,
+                      agentRegistry: widget.agentRegistry,
+                      remoteAgents: widget.remoteAgents,
+                      settings: widget.settings,
+                      onSavedBroadcastTargetsChanged:
+                          widget.settingsService != null
+                          ? (slots) => unawaited(
+                              widget.settingsService!.setSavedBroadcastTargets(
+                                slots,
+                              ),
+                            )
+                          : null,
+                      requireBranchBypassConsent:
+                          !(widget.settings?.branchBypassConsentDismissed ??
+                              false),
+                      onDismissBranchBypassConsent:
+                          widget.settingsService != null
+                          ? () => unawaited(
+                              widget.settingsService!
+                                  .setBranchBypassConsentDismissed(true),
+                            )
+                          : null,
+                      focusedBranchId: widget.focusedBranchId,
+                      focusRevision: widget.branchFocusRevision,
+                      activeMainlineEntryId: entryId,
+                      transcriptAtBottom: atBottom,
+                      onSelectEntry: widget.onSelectEntry,
+                      onRequestFork: widget.onRequestFork,
+                      onPrefillComposer: widget.onPrefillComposer,
+                      onOpenTurnGraph: widget.onOpenTurnGraph,
+                      onOpenSessionPortal: widget.onOpenSessionPortal,
+                      onOpenFileLink: widget.onOpenFileLink,
+                      onOpenDiffInReview: widget.onInspectDiff,
+                      onOpenImage: widget.onOpenImageLightbox != null
+                          ? (pathOrUrl) =>
+                                widget.onOpenImageLightbox!(pathOrUrl)
+                          : null,
+                    );
+                    return widget.mainlineReadingPosition != null
                         ? ValueListenableBuilder<
                             ({String? entryId, bool atBottom})
                           >(
                             valueListenable: widget.mainlineReadingPosition!,
-                            builder: (context, pos, _) => TurnGraphTab(
-                              key: ValueKey<String>(
-                                'turn-graph-${widget.activeSession?.state.id ?? 'none'}',
-                              ),
-                              session: widget.activeSession,
-                              agentRegistry: widget.agentRegistry,
-                              remoteAgents: widget.remoteAgents,
-                              settings: widget.settings,
-                              onSavedBroadcastTargetsChanged:
-                                  widget.settingsService != null
-                                  ? (slots) => unawaited(
-                                      widget.settingsService!
-                                          .setSavedBroadcastTargets(slots),
-                                    )
-                                  : null,
-                              requireBranchBypassConsent:
-                                  !(widget
-                                          .settings
-                                          ?.branchBypassConsentDismissed ??
-                                      false),
-                              onDismissBranchBypassConsent:
-                                  widget.settingsService != null
-                                  ? () => unawaited(
-                                      widget.settingsService!
-                                          .setBranchBypassConsentDismissed(
-                                            true,
-                                          ),
-                                    )
-                                  : null,
-                              focusedBranchId: widget.focusedBranchId,
-                              focusRevision: widget.branchFocusRevision,
-                              activeMainlineEntryId: pos.entryId,
-                              transcriptAtBottom: pos.atBottom,
-                              onSelectEntry: widget.onSelectEntry,
-                              onRequestFork: widget.onRequestFork,
-                              onPrefillComposer: widget.onPrefillComposer,
-                              onOpenTurnGraph: widget.onOpenTurnGraph,
-                              onOpenFileLink: widget.onOpenFileLink,
-                              onOpenDiffInReview: widget.onInspectDiff,
-                              onOpenImage: widget.onOpenImageLightbox != null
-                                  ? (pathOrUrl) =>
-                                        widget.onOpenImageLightbox!(pathOrUrl)
-                                  : null,
+                            builder: (context, pos, _) => buildGraph(
+                              entryId: pos.entryId,
+                              atBottom: pos.atBottom,
                             ),
                           )
-                        : TurnGraphTab(
-                            key: ValueKey<String>(
-                              'turn-graph-${widget.activeSession?.state.id ?? 'none'}',
-                            ),
-                            session: widget.activeSession,
-                            agentRegistry: widget.agentRegistry,
-                            remoteAgents: widget.remoteAgents,
-                            settings: widget.settings,
-                            onSavedBroadcastTargetsChanged:
-                                widget.settingsService != null
-                                ? (slots) => unawaited(
-                                    widget.settingsService!
-                                        .setSavedBroadcastTargets(slots),
-                                  )
-                                : null,
-                            requireBranchBypassConsent:
-                                !(widget
-                                        .settings
-                                        ?.branchBypassConsentDismissed ??
-                                    false),
-                            onDismissBranchBypassConsent:
-                                widget.settingsService != null
-                                ? () => unawaited(
-                                    widget.settingsService!
-                                        .setBranchBypassConsentDismissed(true),
-                                  )
-                                : null,
-                            focusedBranchId: widget.focusedBranchId,
-                            focusRevision: widget.branchFocusRevision,
-                            onSelectEntry: widget.onSelectEntry,
-                            onRequestFork: widget.onRequestFork,
-                            onPrefillComposer: widget.onPrefillComposer,
-                            onOpenTurnGraph: widget.onOpenTurnGraph,
-                            onOpenFileLink: widget.onOpenFileLink,
-                            onOpenDiffInReview: widget.onInspectDiff,
-                            onOpenImage: widget.onOpenImageLightbox != null
-                                ? (pathOrUrl) =>
-                                      widget.onOpenImageLightbox!(pathOrUrl)
-                                : null,
-                          ),
+                        : buildGraph();
+                  }(),
                   ContextPanelTab.changes => ChangesTab(
                     changes: changes,
                     workspacePath: state?.workspacePath,

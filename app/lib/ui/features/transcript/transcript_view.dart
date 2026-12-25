@@ -3,6 +3,8 @@ import 'dart:math' as math;
 
 import 'package:acp/acp.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart'
+    show PolyglotSessionPortalTarget;
 
 import '../../../agents/agent_registry.dart';
 import '../../../agents/composer_attachment.dart';
@@ -100,6 +102,7 @@ final class TranscriptView extends StatefulWidget {
     this.onAbortRemoteFileTransfer,
     this.inputHistory,
     this.onOpenSession,
+    this.onOpenSessionPortal,
     this.hostDeviceName,
     this.onReadingPositionChanged,
     this.showTelemetryStatusBar = true,
@@ -164,6 +167,7 @@ final class TranscriptView extends StatefulWidget {
   final RemoteFileTransferAborter? onAbortRemoteFileTransfer;
   final ComposerHistoryService? inputHistory;
   final ValueChanged<String>? onOpenSession;
+  final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
 
   /// Friendly name of the host device owning this session (local desktop name
   /// or remote peer Node name), used to label per-prompt device origins only
@@ -195,6 +199,23 @@ final class _TranscriptViewState extends State<TranscriptView> {
       ComposerAttachmentInbox();
   String _activeUnifiedSelectedText = '';
   bool _isDraggingSelection = false;
+  ValueChanged<PolyglotSessionPortalTarget>?
+  get _effectiveSessionPortalHandler {
+    if (widget.onOpenSessionPortal != null) return widget.onOpenSessionPortal;
+    if (widget.onOpenSession == null && widget.onOpenTurnGraph == null) {
+      return null;
+    }
+    return (target) {
+      if (target.hasBranch && widget.onOpenTurnGraph != null) {
+        widget.onOpenTurnGraph!(target.sessionId, target.branchId);
+        return;
+      }
+      if (target.hasSession && widget.onOpenSession != null) {
+        widget.onOpenSession!(target.sessionId!);
+      }
+    };
+  }
+
   String? _quoteHighlightEntryId;
   Timer? _quoteHighlightTimer;
   int _quoteAttachmentCounter = 0;
@@ -863,6 +884,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
                   onEnqueueTurnQuote: _enqueueTurnQuote,
                   onOpenDiffInReview: widget.onOpenDiffInReview,
                   onOpenTurnGraph: widget.onOpenTurnGraph,
+                  onOpenSessionPortal: _effectiveSessionPortalHandler,
                   onOpenFileLink: widget.onOpenFileLink,
                   onOpenImageLightbox: widget.onOpenImageLightbox,
                   remoteFileLoader: widget.remoteFileLoader,
@@ -1198,6 +1220,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       onForkFromPrompt: () => _startInlineForkFromPrompt(entries, prompt),
       onResetMainlineHere: () => unawaited(_resetMainlineFromPromptCard(prompt)),
       onOpenTurnGraph: widget.onOpenTurnGraph,
+      onOpenSessionPortal: _effectiveSessionPortalHandler,
       onEnqueueTurnQuote: _enqueueTurnQuote,
       onOpenDiffInReview: widget.onOpenDiffInReview,
     ),
@@ -1270,6 +1293,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       onEnqueueTurnQuote: _enqueueTurnQuote,
       onOpenDiffInReview: widget.onOpenDiffInReview,
       onOpenTurnGraph: widget.onOpenTurnGraph,
+      onOpenSessionPortal: _effectiveSessionPortalHandler,
       onOpenFileLink: widget.onOpenFileLink,
       onOpenImageLightbox: widget.onOpenImageLightbox,
       remoteFileLoader: widget.remoteFileLoader,
@@ -1288,6 +1312,7 @@ final class _TranscriptViewState extends State<TranscriptView> {
       },
       onOpenDiffInReview: widget.onOpenDiffInReview,
       onOpenTurnGraph: widget.onOpenTurnGraph,
+      onOpenSessionPortal: _effectiveSessionPortalHandler,
       onPreviewFile: widget.onOpenFileLink != null
           ? (path) => widget.onOpenFileLink!(
               FileLinkTarget(

@@ -1341,6 +1341,10 @@ final class _AppShellState extends State<AppShell> {
                             onRequestFork: _requestInlineFork,
                             onPrefillComposer: _prefillComposer,
                             onOpenTurnGraph: _openTurnGraph,
+                            onClearActiveRemoteSession:
+                                _clearActiveRemoteSession,
+                            onSelectRemoteSession: (nodeId, sessionId) =>
+                                _selectRemoteSession(nodeId, sessionId),
                             onInspectDiff: _openDiffInReview,
                             onOpenFileLink: _openFileLink,
                             onOpenImageLightbox: _openSingleImageLightbox,

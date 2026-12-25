@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:acp/acp.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart'
+    show PolyglotSessionPortalTarget;
 
 import '../../../agents/agent_registry.dart';
 import '../../../infra/desktop_window.dart';
@@ -51,6 +53,7 @@ final class AnchorSideBranchesStrip extends StatefulWidget {
     this.onPeerPeek,
     this.onSendFollowup,
     this.onOpenInTurnGraph,
+    this.onOpenSessionPortal,
     this.onOpenFileLink,
     this.onOpenImage,
     this.onOpenDiffInReview,
@@ -74,6 +77,7 @@ final class AnchorSideBranchesStrip extends StatefulWidget {
   final void Function(String branchId, String prompt)? onSendFollowup;
   final void Function(String? targetSessionId, String? targetBranchId)?
   onOpenInTurnGraph;
+  final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
   final ValueChanged<String>? onOpenImage;
   final ValueChanged<String>? onOpenDiffInReview;
@@ -1007,6 +1011,7 @@ final class _AnchorSideBranchesStripState extends State<AnchorSideBranchesStrip>
                     keyPrefix: 'branch',
                     showChainOfThought: widget.showChainOfThought,
                     onOpenInTurnGraph: widget.onOpenInTurnGraph,
+                    onOpenSessionPortal: widget.onOpenSessionPortal,
                     onOpenFileLink: widget.onOpenFileLink,
                     onOpenImage: widget.onOpenImage,
                     onOpenDiffInReview: widget.onOpenDiffInReview,

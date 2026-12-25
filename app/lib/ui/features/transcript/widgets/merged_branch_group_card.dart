@@ -1,4 +1,6 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart'
+    show PolyglotSessionPortalTarget;
 
 import '../../../../agents/agent_registry.dart';
 import '../../../../infra/desktop_window.dart';
@@ -54,6 +56,7 @@ final class MergedBranchGroupCard extends StatelessWidget {
     this.agentRegistry,
     this.showChainOfThought = true,
     this.onOpenTurnGraph,
+    this.onOpenSessionPortal,
     this.onOpenFileLink,
     this.onOpenImageLightbox,
     this.remoteFileLoader,
@@ -78,6 +81,7 @@ final class MergedBranchGroupCard extends StatelessWidget {
   final AgentRegistry? agentRegistry;
   final void Function(String? targetSessionId, String? targetBranchId)?
   onOpenTurnGraph;
+  final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
   final void Function(List<LightboxImageItem> items, {int initialIndex})?
   onOpenImageLightbox;
@@ -217,6 +221,7 @@ final class MergedBranchGroupCard extends StatelessWidget {
                 initialExpanded: cleanText.isEmpty,
                 showChainOfThought: showChainOfThought,
                 onOpenInTurnGraph: onOpenTurnGraph,
+                onOpenSessionPortal: onOpenSessionPortal,
                 onOpenFileLink: onOpenFileLink,
                 onOpenImage: (urlOrPath) => openTranscriptImageTarget(
                   urlOrPath,

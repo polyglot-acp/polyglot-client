@@ -5,6 +5,8 @@ import 'dart:ui' as ui;
 import 'package:acp/acp.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart'
+    show PolyglotSessionPortalTarget;
 
 import '../../../agents/agent_profile.dart';
 import '../../../agents/agent_registry.dart';
@@ -95,6 +97,7 @@ final class TurnGraphTab extends StatefulWidget {
     this.onRequestFork,
     this.onPrefillComposer,
     this.onOpenTurnGraph,
+    this.onOpenSessionPortal,
     this.onQuoteEntry,
     this.onOpenFileLink,
     this.onOpenImage,
@@ -118,6 +121,7 @@ final class TurnGraphTab extends StatefulWidget {
   final ValueChanged<String>? onPrefillComposer;
   final void Function(String? targetSessionId, String? targetBranchId)?
   onOpenTurnGraph;
+  final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
   final void Function(AssistantMessageEntry message, String quotedText)?
   onQuoteEntry;
   final ValueChanged<FileLinkTarget>? onOpenFileLink;
@@ -2367,6 +2371,7 @@ final class _TurnGraphTabState extends State<TurnGraphTab> {
                           setState(() => _checkedOutBranchId = targetBranchId);
                         }
                       },
+                      onOpenSessionPortal: widget.onOpenSessionPortal,
                       onOpenFileLink: widget.onOpenFileLink,
                       onOpenImage: widget.onOpenImage,
                       onOpenDiffInReview: widget.onOpenDiffInReview,

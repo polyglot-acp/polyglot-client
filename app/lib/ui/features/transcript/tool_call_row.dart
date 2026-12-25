@@ -4,20 +4,15 @@ import 'dart:convert';
 import 'package:acp/acp.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart';
 
 import '../../../infra/desktop_window.dart';
 import '../../../l10n/l10n.dart';
 import '../../../session/transcript_models.dart';
-import '../../design/file_icon_theme.dart';
-import '../../design/polyglot_icons.dart';
-import '../../design/polyglot_theme.dart';
-import '../../design/primitives.dart';
 import '../../design/provider_icon.dart';
 import '../../design/web_chip_brand_icons.dart';
 import '../../design/web_chip_presets.dart';
 import '../review/diff_view.dart';
-import 'ansi_text.dart';
-import 'transcript_selection.dart';
 import 'web_chip_interactive_card.dart';
 
 /// Collapsible one-line tool summary row that expands into a calm, border-diet
@@ -33,6 +28,7 @@ final class ToolCallRow extends StatefulWidget {
     this.onOpenDiffInReview,
     this.onPreviewFile,
     this.onOpenTurnGraph,
+    this.onOpenSessionPortal,
   });
 
   final ToolCallEntry entry;
@@ -43,6 +39,7 @@ final class ToolCallRow extends StatefulWidget {
   final ValueChanged<String>? onPreviewFile;
   final void Function(String? targetSessionId, String? targetBranchId)?
   onOpenTurnGraph;
+  final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
 
   @override
   State<ToolCallRow> createState() => _ToolCallRowState();
@@ -87,23 +84,44 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     final l10n = context.l10n;
     final isDark = context.isDark;
     final entry = widget.entry;
+    final branchDetails = _BranchToolCallDetails.extract(entry);
+    final polyglotPresentation = PolyglotToolPresenter.present(
+      title: entry.title,
+      kind: entry.kind,
+      rawInput: entry.rawInput,
+      rawOutput: entry.rawOutput,
+      outputText: entry.outputText,
+      hasLocations: entry.locations.isNotEmpty,
+      hasDiffs: entry.diffs.isNotEmpty,
+      hasCommand: entry.commandPreview != null,
+      isFailed: entry.status == ToolCallStatus.failed,
+    );
+    final isSemanticError =
+        entry.status == ToolCallStatus.failed ||
+        (polyglotPresentation?.isError ?? false);
     final statusColor = switch (entry.status) {
-      ToolCallStatus.completed => colors.statusOk,
+      ToolCallStatus.completed =>
+        isSemanticError ? colors.statusDanger : colors.statusOk,
       ToolCallStatus.failed => colors.statusDanger,
       ToolCallStatus.pending ||
       ToolCallStatus.inProgress => colors.accentPrimary,
     };
-    final branchDetails = _BranchToolCallDetails.extract(entry);
-    final scheduleDetails = branchDetails == null
+    final scheduleDetails =
+        branchDetails == null && polyglotPresentation == null
         ? _ScheduleCallDetails.extract(entry)
         : null;
     final schedulePill = scheduleDetails?.headerPill(l10n);
+    final usePolyglotBadge =
+        branchDetails == null &&
+        scheduleDetails == null &&
+        polyglotPresentation != null;
     final kindTag =
         branchDetails?.badgeLabel(l10n) ??
         scheduleDetails?.badgeLabel(l10n) ??
         _kindLabel(entry, l10n);
     final (added, removed) = entry.diffDelta;
-    final searchDetails = branchDetails == null && scheduleDetails == null
+    final searchDetails =
+        branchDetails == null && scheduleDetails == null && !usePolyglotBadge
         ? _SearchCallDetails.extract(entry, l10n)
         : null;
     final expandable =
@@ -112,6 +130,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
         entry.commandPreview != null ||
         entry.outputText != null ||
         branchDetails != null ||
+        polyglotPresentation != null ||
         searchDetails != null ||
         scheduleDetails != null ||
         entry.rawInput != null;
@@ -123,6 +142,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
       l10n: l10n,
       workspacePath: widget.workspacePath,
       branchDetails: branchDetails,
+      polyglotPresentation: polyglotPresentation,
       searchDetails: searchDetails,
       scheduleDetails: scheduleDetails,
     );
@@ -139,9 +159,20 @@ final class _ToolCallRowState extends State<ToolCallRow> {
               behavior: HitTestBehavior.opaque,
               onTap: expandable ? _toggleExpanded : null,
               child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 2.5),
-              child: Row(
-                children: [
+                padding: const EdgeInsets.symmetric(vertical: 2.5),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final maxRowWidth = constraints.maxWidth;
+                    final portalMaxWidth = maxRowWidth.isFinite
+                        ? (maxRowWidth - 210.0).clamp(0.0, 190.0)
+                        : 190.0;
+                    final showInlinePortal =
+                        polyglotPresentation != null &&
+                        polyglotPresentation.hasNavigablePortal &&
+                        widget.onOpenSessionPortal != null &&
+                        portalMaxWidth >= 70.0;
+                    return Row(
+                      children: [
                   SizedBox(
                     width: 12,
                     child: Center(
@@ -155,7 +186,10 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                     ),
                   ),
                   const SizedBox(width: 7),
-                  if (kindTag != null) ...[
+                  if (usePolyglotBadge) ...[
+                    PolyglotToolBadge(presentation: polyglotPresentation),
+                    const SizedBox(width: 7),
+                  ] else if (kindTag != null) ...[
                     Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 6,
@@ -218,7 +252,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: PolyglotTypography.mono(
-                        entry.status == ToolCallStatus.failed
+                        isSemanticError
                             ? colors.statusDanger
                             : colors.textSecondary,
                         size: 11.5,
@@ -285,6 +319,22 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                         ),
                       ),
                   ],
+                  if (showInlinePortal) ...[
+                    const SizedBox(width: 8),
+                    PolyglotToolPortalChip(
+                      key: ValueKey<String>('tool-row-portal-${entry.id}'),
+                      presentation: polyglotPresentation,
+                      onOpenPortal: widget.onOpenSessionPortal,
+                      compact: true,
+                      maxWidth: portalMaxWidth,
+                      labelOverride:
+                          branchDetails != null &&
+                              (polyglotPresentation.portalTarget?.hasBranch ??
+                                  false)
+                          ? l10n.branchToolOpenGraphAction
+                          : null,
+                    ),
+                  ],
                   if (primaryFilePath != null &&
                       widget.onPreviewFile != null) ...[
                     const SizedBox(width: 8),
@@ -338,7 +388,9 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                       ),
                     ),
                   ],
-                ],
+                    ],
+                  );
+                },
               ),
             ),
           ),
@@ -367,6 +419,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                       colors,
                       entry,
                       branchDetails: branchDetails,
+                      polyglotPresentation: polyglotPresentation,
                       searchDetails: searchDetails,
                       scheduleDetails: scheduleDetails,
                     ),
@@ -382,6 +435,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     PolyglotColors colors,
     ToolCallEntry entry, {
     _BranchToolCallDetails? branchDetails,
+    PolyglotToolPresentation? polyglotPresentation,
     _SearchCallDetails? searchDetails,
     _ScheduleCallDetails? scheduleDetails,
   }) {
@@ -394,6 +448,13 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     // 00. Structured ADR 0007 branch MCP tool summary
     if (branchDetails != null) {
       blocks.add(_buildBranchDetailsCard(colors, l10n, branchDetails));
+    } else if (polyglotPresentation != null) {
+      blocks.add(
+        PolyglotToolSummaryCard(
+          presentation: polyglotPresentation,
+          onOpenPortal: widget.onOpenSessionPortal,
+        ),
+      );
     }
 
     // 0. Structured schedule (Antigravity timer / cron wakeup) summary
@@ -604,10 +665,17 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     }
 
     // 4. Standalone output ONLY when not already shown inside the unified
-    //    terminal surface AND NOT redundant boilerplate on a successful file edit.
-    final suppressRedundantEditOutput =
-        entry.diffs.isNotEmpty && entry.status != ToolCallStatus.failed;
-    if (command == null && hasOutput && !suppressRedundantEditOutput) {
+    //    terminal surface AND NOT redundant boilerplate on a successful file
+    //    edit or quiet UI control cue.
+    final isSemanticError =
+        entry.status == ToolCallStatus.failed ||
+        (polyglotPresentation?.isError ?? false);
+    final suppressRedundantOutput =
+        (entry.diffs.isNotEmpty ||
+            (polyglotPresentation?.category == PolyglotToolCategory.uiControl &&
+                !polyglotPresentation!.isError)) &&
+        entry.status != ToolCallStatus.failed;
+    if (command == null && hasOutput && !suppressRedundantOutput) {
       blocks.add(
         Container(
           decoration: BoxDecoration(
@@ -623,11 +691,11 @@ final class _ToolCallRowState extends State<ToolCallRow> {
                 child: Row(
                   children: [
                     Text(
-                      entry.status == ToolCallStatus.failed
+                      isSemanticError
                           ? l10n.toolErrorOutputBadge
                           : l10n.toolOutputBadge,
                       style: PolyglotTypography.monoBadge(
-                        entry.status == ToolCallStatus.failed
+                        isSemanticError
                             ? colors.statusDanger
                             : colors.textMuted,
                         size: 9.5,
@@ -1397,6 +1465,7 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     required AppLocalizations l10n,
     required String workspacePath,
     _BranchToolCallDetails? branchDetails,
+    PolyglotToolPresentation? polyglotPresentation,
     _SearchCallDetails? searchDetails,
     _ScheduleCallDetails? scheduleDetails,
   }) {
@@ -1405,6 +1474,9 @@ final class _ToolCallRowState extends State<ToolCallRow> {
     }
     if (scheduleDetails != null) {
       return scheduleDetails.headerSummary(l10n);
+    }
+    if (polyglotPresentation != null) {
+      return polyglotPresentation.headerLine;
     }
     if (entry.isEditKind && entry.diffs.length == 1) {
       return displayRelativePath(entry.diffs.first.path, workspacePath);
@@ -1822,44 +1894,30 @@ final class _BranchToolCallDetails {
           : l10n.branchToolPeekTitle,
   };
 
-  String headerSummary(AppLocalizations l10n) {
-    switch (kind) {
-      case _BranchToolKind.fanout:
-        if (targets.isNotEmpty) {
-          return '${l10n.branchToolFanoutTitle} · ${targets.join(', ')}';
-        }
-        return l10n.branchToolFanoutTitle;
-      case _BranchToolKind.returnBranch:
-        if (summary != null && summary!.isNotEmpty) {
-          final flat = summary!.replaceAll(RegExp(r'\s+'), ' ').trim();
-          return '${l10n.branchToolReturnTitle} · $flat';
-        }
-        if (branchId != null && branchId!.isNotEmpty) {
-          return '${l10n.branchToolReturnTitle} · $branchId';
-        }
-        return l10n.branchToolReturnTitle;
-      case _BranchToolKind.peek:
-        if (readBranchId != null && readBranchId!.isNotEmpty) {
-          return l10n.branchToolPeekTargetLabel(readBranchId!);
-        }
-        return l10n.branchToolPeekTitle;
-    }
-  }
+  String headerSummary(AppLocalizations l10n) => switch (kind) {
+    _BranchToolKind.fanout => targets.isNotEmpty
+        ? '${l10n.branchToolFanoutTitle} · ${targets.join(', ')}'
+        : l10n.branchToolFanoutTitle,
+    _BranchToolKind.returnBranch => summary != null && summary!.isNotEmpty
+        ? '${l10n.branchToolReturnTitle} · ${summary!.replaceAll(RegExp(r'\s+'), ' ').trim()}'
+        : (branchId != null && branchId!.isNotEmpty
+              ? '${l10n.branchToolReturnTitle} · $branchId'
+              : l10n.branchToolReturnTitle),
+    _BranchToolKind.peek => readBranchId != null && readBranchId!.isNotEmpty
+        ? l10n.branchToolPeekTargetLabel(readBranchId!)
+        : l10n.branchToolPeekTitle,
+  };
 
   static final RegExp _fileExtensionPattern = RegExp(
     r'\.(json|ya?ml|toml|md|txt|dart|rs|ts|tsx|js|jsx|py|go|sh|ps1|xml|ini|cfg)\b',
   );
 
-  /// Looks up [key] in [map], trying an exact match first and falling back to
-  /// case-insensitive string key matching (e.g., `agy acp` sends PascalCase
-  /// `"Arguments"` instead of `"arguments"`).
   static Object? _lookupIgnoreCase(Map<Object?, Object?> map, String key) {
     if (map.containsKey(key)) return map[key];
     final target = key.toLowerCase();
-    for (final entry in map.entries) {
-      final k = entry.key;
-      if (k is String && k.toLowerCase() == target) {
-        return entry.value;
+    for (final e in map.entries) {
+      if (e.key is String && (e.key! as String).toLowerCase() == target) {
+        return e.value;
       }
     }
     return null;
@@ -1867,75 +1925,47 @@ final class _BranchToolCallDetails {
 
   /// Deep-unwraps MCP / ACP tool payloads (`arguments`, `input`, `params`,
   /// `payload`, `args`, `data`, `result`, and MCP `content[].text` JSON blocks,
-  /// matched case-insensitively to support PascalCase wrappers such as
-  /// `agy acp`'s `"Arguments"`), returning inner maps before outer wrapper maps
+  /// matched case-insensitively) returning inner maps before outer wrappers
   /// (ADR 0007 v2 `#11`).
   static List<Map<Object?, Object?>> _unwrapMaps(Object? raw, {int depth = 0}) {
     if (raw == null || depth > 4) return const <Map<Object?, Object?>>[];
     final root = _ScheduleCallDetails._decodeJsonMap(raw);
     if (root == null) return const <Map<Object?, Object?>>[];
-
-    final ordered = <Map<Object?, Object?>>[];
-    const nestedKeys = <String>[
-      'arguments',
-      'input',
-      'params',
-      'payload',
-      'args',
-      'data',
-      'result',
+    final ordered = <Map<Object?, Object?>>[
+      for (final k in const ['arguments', 'input', 'params', 'payload', 'args', 'data', 'result'])
+        if (_lookupIgnoreCase(root, k) case final nested?)
+          ..._unwrapMaps(nested, depth: depth + 1),
+      if (_lookupIgnoreCase(root, 'content') case final List<Object?> content)
+        for (final item in content)
+          if (item is Map<Object?, Object?>)
+            if (_lookupIgnoreCase(item, 'text') case final String text)
+              if (text.trim().startsWith('{'))
+                ..._unwrapMaps(text, depth: depth + 1),
+      root,
     ];
-    for (final k in nestedKeys) {
-      final nested = _lookupIgnoreCase(root, k);
-      if (nested != null) {
-        ordered.addAll(_unwrapMaps(nested, depth: depth + 1));
-      }
-    }
-    final content = _lookupIgnoreCase(root, 'content');
-    if (content is List<Object?>) {
-      for (final item in content) {
-        if (item is Map<Object?, Object?>) {
-          final text = _lookupIgnoreCase(item, 'text');
-          if (text is String && text.trim().startsWith('{')) {
-            ordered.addAll(_unwrapMaps(text, depth: depth + 1));
-          }
-        }
-      }
-    }
-    ordered.add(root);
     return ordered;
   }
 
-  static String? _firstStringIgnoreCase(
-    Map<Object?, Object?> map,
-    List<String> keys,
-  ) {
+  static String? _firstStringIgnoreCase(Map<Object?, Object?> map, List<String> keys) {
     for (final k in keys) {
-      final v = _lookupIgnoreCase(map, k);
-      if (v is String && v.trim().isNotEmpty) return v.trim();
+      if (_lookupIgnoreCase(map, k) case final String v when v.trim().isNotEmpty) {
+        return v.trim();
+      }
     }
     return null;
   }
 
-  static String? _firstStringAcross(
-    List<Map<Object?, Object?>> maps,
-    List<String> keys,
-  ) {
+  static String? _firstStringAcross(List<Map<Object?, Object?>> maps, List<String> keys) {
     for (final map in maps) {
-      final found = _firstStringIgnoreCase(map, keys);
-      if (found != null) return found;
+      if (_firstStringIgnoreCase(map, keys) case final found?) return found;
     }
     return null;
   }
 
-  static Object? _firstValueAcross(
-    List<Map<Object?, Object?>> maps,
-    List<String> keys,
-  ) {
+  static Object? _firstValueAcross(List<Map<Object?, Object?>> maps, List<String> keys) {
     for (final map in maps) {
       for (final k in keys) {
-        final v = _lookupIgnoreCase(map, k);
-        if (v != null) return v;
+        if (_lookupIgnoreCase(map, k) case final v?) return v;
       }
     }
     return null;

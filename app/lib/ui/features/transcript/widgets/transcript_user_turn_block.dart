@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart'
+    show PolyglotSessionPortalTarget;
 
 import '../../../../agents/agent_registry.dart';
 import '../../../../infra/desktop_window.dart';
@@ -65,6 +67,7 @@ final class TranscriptUserTurnBlock extends StatelessWidget {
     this.onOpenSession,
     this.existingSessionIds,
     this.onOpenTurnGraph,
+    this.onOpenSessionPortal,
   });
 
   final SessionController controller;
@@ -87,6 +90,7 @@ final class TranscriptUserTurnBlock extends StatelessWidget {
   final VoidCallback onResetMainlineHere;
   final void Function(String? targetSessionId, String? targetBranchId)?
   onOpenTurnGraph;
+  final ValueChanged<PolyglotSessionPortalTarget>? onOpenSessionPortal;
   final void Function({
     required AssistantMessageEntry message,
     required String quotedText,
@@ -172,6 +176,7 @@ final class TranscriptUserTurnBlock extends StatelessWidget {
             controller.sendBranchPrompt(branchId: branchId, prompt: text),
           ),
           onOpenInTurnGraph: onOpenTurnGraph,
+          onOpenSessionPortal: onOpenSessionPortal,
           onQuoteBranchEntry: (msg, text) => onEnqueueTurnQuote(
             message: msg,
             quotedText: text,

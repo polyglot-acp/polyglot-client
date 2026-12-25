@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_ui_kit/polyglot_ui_kit.dart'
+    show PolyglotSessionPortalTarget;
 
 import '../../agents/agent_registry.dart';
 import '../../agents/composer_attachment.dart';
@@ -401,6 +403,14 @@ Widget buildShellCenterPane({
                 onSelectRemoteSession(remoteHit.nodeId, remoteHit.sessionId);
               }
             },
+            onOpenSessionPortal: (target) => _handleShellSessionPortal(
+              target: target,
+              sessionManager: sessionManager,
+              remoteCoordinator: remoteCoordinator,
+              onClearActiveRemoteSession: onClearActiveRemoteSession,
+              onSelectRemoteSession: onSelectRemoteSession,
+              onOpenTurnGraph: onOpenTurnGraph,
+            ),
             hostDeviceName: remoteCoordinator.hostDeviceNameFor(
               effectiveSession,
             ),
@@ -526,6 +536,8 @@ Widget buildShellContextPanel({
   required ValueChanged<String> onPrefillComposer,
   required void Function([String? targetSessionId, String? targetBranchId])
   onOpenTurnGraph,
+  required VoidCallback onClearActiveRemoteSession,
+  required void Function(String nodeId, String sessionId) onSelectRemoteSession,
   required ValueChanged<String> onInspectDiff,
   required ValueChanged<FileLinkTarget> onOpenFileLink,
   required void Function(
@@ -559,6 +571,14 @@ Widget buildShellContextPanel({
     onRequestFork: onRequestFork,
     onPrefillComposer: onPrefillComposer,
     onOpenTurnGraph: onOpenTurnGraph,
+    onOpenSessionPortal: (target) => _handleShellSessionPortal(
+      target: target,
+      sessionManager: sessionManager,
+      remoteCoordinator: remoteCoordinator,
+      onClearActiveRemoteSession: onClearActiveRemoteSession,
+      onSelectRemoteSession: onSelectRemoteSession,
+      onOpenTurnGraph: onOpenTurnGraph,
+    ),
     remoteAgents: effectiveSession != null && effectiveSession.isRemoteMirror
         ? (remoteCoordinator.activeNode?.agents ?? const <HubRemoteAgent>[])
         : const <HubRemoteAgent>[],
@@ -584,4 +604,125 @@ Widget buildShellContextPanel({
     isResizing: layout.draggingContextPanelWidth != null,
     elevatedOverlay: metrics.floatPanels,
   );
+}
+
+void _handleShellSessionPortal({
+  required PolyglotSessionPortalTarget target,
+  required SessionManager sessionManager,
+  required RemoteShellCoordinator remoteCoordinator,
+  required VoidCallback onClearActiveRemoteSession,
+  required void Function(String nodeId, String sessionId) onSelectRemoteSession,
+  required void Function([String? targetSessionId, String? targetBranchId])
+  onOpenTurnGraph,
+}) => handleShellSessionPortalNavigation(
+  target: target,
+  hasLocalSession: (id) => sessionManager.sessionById(id) != null,
+  isRemoteConnected: remoteCoordinator.isConnected,
+  localNodeId: remoteCoordinator.localNodeId,
+  activeRemoteSession: remoteCoordinator.isConnected
+      ? remoteCoordinator.activeSession
+      : null,
+  hasRemoteNode: (nodeId) =>
+      remoteCoordinator.remoteNodes.any((node) => node.nodeId == nodeId),
+  findRemoteSessionById: remoteCoordinator.findRemoteSessionById,
+  onClearActiveRemoteSession: onClearActiveRemoteSession,
+  onSelectLocalSession: sessionManager.selectSession,
+  onSelectRemoteSession: onSelectRemoteSession,
+  onOpenTurnGraph: onOpenTurnGraph,
+);
+
+/// Routes a tapped [PolyglotSessionPortalTarget] across local sessions,
+/// connected Relay Hub remote sessions, and Turn Graph side branches.
+///
+/// Guards remote routing against disconnected relays, self-node echoes
+/// (`targetNodeId == localNodeId`), and unknown peer node IDs. Supports
+/// remote+branch chaining and active remote mirror fallbacks when a remote
+/// session is outside the Relay Hub's 50-session inventory cache.
+void handleShellSessionPortalNavigation({
+  required PolyglotSessionPortalTarget target,
+  required bool Function(String sessionId) hasLocalSession,
+  required bool isRemoteConnected,
+  required String? localNodeId,
+  ({String nodeId, String sessionId})? activeRemoteSession,
+  required bool Function(String nodeId) hasRemoteNode,
+  required ({String nodeId, String sessionId})? Function(String sessionId)
+  findRemoteSessionById,
+  required VoidCallback onClearActiveRemoteSession,
+  required ValueChanged<String> onSelectLocalSession,
+  required void Function(String nodeId, String sessionId) onSelectRemoteSession,
+  required void Function([String? targetSessionId, String? targetBranchId])
+  onOpenTurnGraph,
+}) {
+  final sessionId = target.sessionId?.trim();
+  final nodeId = target.nodeId?.trim();
+  final hasSession = sessionId != null && sessionId.isNotEmpty;
+  final hasNode = nodeId != null && nodeId.isNotEmpty;
+  final isSelfNode = hasNode && localNodeId != null && nodeId == localNodeId;
+
+  bool canRouteRemoteNode(String id) =>
+      isRemoteConnected &&
+      (localNodeId == null || id != localNodeId) &&
+      hasRemoteNode(id);
+
+  // Branch-only target (no sessionId): open local Turn Graph unless bound to an
+  // external remote node.
+  if (!hasSession) {
+    if (target.hasBranch && (!hasNode || isSelfNode)) {
+      onOpenTurnGraph(null, target.branchId);
+    }
+    return;
+  }
+
+  // Resolve destination once: explicit remote node -> local -> remote lookup ->
+  // active remote mirror fallback (for remote sessions beyond top-50 cache).
+  String? resolvedRemoteNodeId;
+  var resolvedLocal = false;
+  var alreadyActiveRemote = false;
+
+  if (hasNode && !isSelfNode) {
+    if (canRouteRemoteNode(nodeId)) {
+      final hit = findRemoteSessionById(sessionId);
+      if (hit?.nodeId == nodeId || !hasLocalSession(sessionId)) {
+        resolvedRemoteNodeId = nodeId;
+      } else {
+        resolvedLocal = true;
+      }
+    } else if (hasLocalSession(sessionId)) {
+      resolvedLocal = true;
+    } else {
+      return;
+    }
+  } else if (hasLocalSession(sessionId)) {
+    resolvedLocal = true;
+  } else if (activeRemoteSession != null &&
+      activeRemoteSession.sessionId == sessionId &&
+      canRouteRemoteNode(activeRemoteSession.nodeId)) {
+    alreadyActiveRemote = true;
+  } else {
+    final hit = findRemoteSessionById(sessionId);
+    if (hit != null && canRouteRemoteNode(hit.nodeId)) {
+      resolvedRemoteNodeId = hit.nodeId;
+    } else if (activeRemoteSession != null &&
+        canRouteRemoteNode(activeRemoteSession.nodeId)) {
+      resolvedRemoteNodeId = activeRemoteSession.nodeId;
+    }
+  }
+
+  if (resolvedLocal) {
+    onClearActiveRemoteSession();
+    if (target.hasBranch) {
+      onOpenTurnGraph(sessionId, target.branchId);
+    } else {
+      onSelectLocalSession(sessionId);
+    }
+  } else if (alreadyActiveRemote) {
+    if (target.hasBranch) {
+      onOpenTurnGraph(null, target.branchId);
+    }
+  } else if (resolvedRemoteNodeId != null) {
+    onSelectRemoteSession(resolvedRemoteNodeId, sessionId);
+    if (target.hasBranch) {
+      onOpenTurnGraph(null, target.branchId);
+    }
+  }
 }
