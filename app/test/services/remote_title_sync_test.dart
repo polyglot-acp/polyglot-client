@@ -3,7 +3,6 @@ import 'package:polyglot/agents/agent_profile.dart';
 import 'package:polyglot/agents/agent_registry.dart';
 import 'package:polyglot/infra/hub_protocol.dart';
 import 'package:polyglot/infra/json_store.dart';
-import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/relay/relay_mirror_store.dart';
 import 'package:polyglot/session/agent_state_event.dart';
@@ -11,30 +10,7 @@ import 'package:polyglot/session/hub_session_mapper.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
 
-final class _NoopProcessRunner implements ProcessRunner {
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const <String>[],
-  }) async => '/fake/bin/$command';
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '1.0.0', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) => throw UnsupportedError('Not used');
-}
+import '../helpers/test_fakes.dart';
 
 void main() {
   group('Remote title generation & placeholder parity', () {
@@ -85,7 +61,7 @@ void main() {
           ),
           workspacePath: '/workspace/demo',
           eventBus: AgentStateEventBus(),
-          processRunner: _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(executablePrefix: '/fake/bin/'),
           initialTitle: 'Untitled session',
         );
         addTearDown(ctrl.dispose);
@@ -120,7 +96,7 @@ void main() {
       'RelayMirrorStore derives fallback title on first user_prompt and upgrades on title_update',
       () {
         final registry = AgentRegistry(
-          processRunner: _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(executablePrefix: '/fake/bin/'),
           settingsService: SettingsService(
             store: JsonStore(filePath: '/tmp/nonexistent_title_settings.json'),
           ),

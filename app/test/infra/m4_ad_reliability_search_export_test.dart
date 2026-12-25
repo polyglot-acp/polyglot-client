@@ -20,31 +20,7 @@ import 'package:polyglot/session/transcript_models.dart';
 import 'package:polyglot/ui/features/transcript/transcript_search_bar.dart';
 
 import '../helpers/fake_acpd_engine_bridge.dart';
-
-final class _NoopProcessRunner implements ProcessRunner {
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const [],
-  }) async => '/mock/bin/$command';
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '2.0.0', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) => throw UnimplementedError();
-}
+import '../helpers/test_fakes.dart';
 
 void main() {
   group('M4-A: RollingFileLogSink & LogBuffer', () {
@@ -141,7 +117,7 @@ LinuxPath: /home/bob/work
         tag: 'codex',
       );
 
-      final runner = _NoopProcessRunner();
+      final runner = const NoopProcessRunner(executablePrefix: '/mock/bin/', runOutput: CommandOutput(exitCode: 0, stdout: '2.0.0', stderr: ''));
       final registry = AgentRegistry(
         processRunner: runner,
         settingsService: settingsService,
@@ -345,7 +321,7 @@ LinuxPath: /home/bob/work
       final db = PolyglotDatabase.inMemory();
       addTearDown(db.close);
 
-      final runner = _NoopProcessRunner();
+      final runner = const NoopProcessRunner(executablePrefix: '/mock/bin/', runOutput: CommandOutput(exitCode: 0, stdout: '2.0.0', stderr: ''));
       final eventBus = AgentStateEventBus();
       final logBuffer = LogBuffer();
       addTearDown(() async {

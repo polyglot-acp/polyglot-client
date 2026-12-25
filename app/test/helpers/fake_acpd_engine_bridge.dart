@@ -1,7 +1,258 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
+import 'package:path/path.dart' as p;
 import 'package:polyglot/infra/hub_protocol.dart';
 import 'package:polyglot/services/acpd_engine_bridge.dart';
+
+/// Lazy golden-fixture wire schema cache used by [FakeAcpdEngineBridge] to
+/// assert emitted envelopes and `session.delta` op shapes stay aligned with
+/// `test/fixtures/hub_protocol_v1_golden.json` and `HubMessageType` /
+/// `HubSessionMapper`.
+final class _WireParityRegistry {
+  _WireParityRegistry._({
+    required this.knownTypes,
+    required this.knownDeltaOps,
+    required this.goldenRequiredDeltaOpKeys,
+  });
+
+  static _WireParityRegistry? _instance;
+
+  static _WireParityRegistry get instance =>
+      _instance ??= _WireParityRegistry._load();
+
+  final Set<String> knownTypes;
+  final Set<String> knownDeltaOps;
+  final Map<String, Set<String>> goldenRequiredDeltaOpKeys;
+
+  static const Set<String> _baseEnvelopeTypes = <String>{
+    HubMessageType.ack,
+    HubMessageType.error,
+    HubMessageType.nodeRegister,
+    HubMessageType.nodeHeartbeat,
+    HubMessageType.nodeInventory,
+    HubMessageType.nodePresence,
+    HubMessageType.nodeSessionsList,
+    HubMessageType.nodeSkillsList,
+    HubMessageType.nodeFileRead,
+    HubMessageType.nodeFileWrite,
+    HubMessageType.nodeFileTransferInit,
+    HubMessageType.nodeFileTransferChunk,
+    HubMessageType.nodeFileTransferCommit,
+    HubMessageType.nodeFileTransferAbort,
+    HubMessageType.nodeMcpCall,
+    HubMessageType.sessionCreate,
+    HubMessageType.sessionUpdate,
+    HubMessageType.sessionConfigSet,
+    HubMessageType.sessionSwitchProvider,
+    HubMessageType.sessionCompact,
+    HubMessageType.sessionMainlineReset,
+    HubMessageType.sessionMainlineResetResult,
+    HubMessageType.sessionMainlineUndoReset,
+    HubMessageType.sessionBranchDispose,
+    HubMessageType.sessionBranchDisposed,
+    HubMessageType.sessionBranchBroadcast,
+    HubMessageType.sessionBranchBroadcastResult,
+    HubMessageType.sessionBranchFork,
+    HubMessageType.sessionBranchLand,
+    HubMessageType.sessionBranchLandResult,
+    HubMessageType.sessionBranchLandBatch,
+    HubMessageType.sessionBranchLandBatchResult,
+    HubMessageType.sessionBranchCancel,
+    HubMessageType.sessionBranchPrune,
+    HubMessageType.sessionBranchPeek,
+    HubMessageType.sessionBranchPeekResult,
+    HubMessageType.sessionBranchSend,
+    HubMessageType.sessionBranchUpdate,
+    HubMessageType.sessionBranchRestore,
+    HubMessageType.sessionShell,
+    HubMessageType.shellHighlight,
+    HubMessageType.shellComplete,
+    HubMessageType.sessionSubscribe,
+    HubMessageType.sessionUnsubscribe,
+    HubMessageType.sessionEntriesPage,
+    HubMessageType.sessionSnapshot,
+    HubMessageType.sessionDelta,
+    HubMessageType.promptSend,
+    HubMessageType.promptCancel,
+    HubMessageType.promptQueueControl,
+    HubMessageType.approvalRequested,
+    HubMessageType.approvalDecide,
+    HubMessageType.approvalResolved,
+    HubMessageType.sendToSession,
+    HubMessageType.sendToSessionResult,
+    HubMessageType.hostHookInvoke,
+    HubMessageType.hostHookResult,
+    'providers.upsert',
+    'providers.remove',
+    'provider.probe',
+    'provider.auth',
+    'provider.auth.cancel',
+    'provider.logout',
+    'provider.query',
+    'session.hydrate',
+    'session.disconnect',
+    'session.delete',
+    'session.entry.append',
+    'session.goal.control',
+  };
+
+  static const Set<String> _baseDeltaOps = <String>{
+    'entry_append',
+    'entry_update',
+    'text_append',
+    'entry_finalize',
+    'tool_call_patch',
+    'goal_update',
+    'usage_update',
+    'config_options_replace',
+    'commands_replace',
+    'title_update',
+    'status_update',
+    'queue_replace',
+    'affinities_replace',
+    'steer_state_update',
+    'background_tasks_replace',
+    'mainline_reset',
+    'mainline_undo_reset',
+    'side_branches_replace',
+    'branch_handles_replace',
+  };
+
+  static const Map<String, Set<String>> _requiredDeltaKeys =
+      <String, Set<String>>{
+        'entry_append': <String>{'op', 'entry'},
+        'entry_update': <String>{'op', 'entryId', 'entry'},
+        'text_append': <String>{'op', 'entryId', 'delta'},
+        'entry_finalize': <String>{'op', 'entryId'},
+        'tool_call_patch': <String>{'op', 'entryId'},
+        'goal_update': <String>{'op', 'goal'},
+        'usage_update': <String>{'op', 'usage'},
+        'config_options_replace': <String>{'op', 'configOptions'},
+        'commands_replace': <String>{'op', 'availableCommands'},
+        'title_update': <String>{'op', 'title'},
+        'status_update': <String>{'op'},
+        'queue_replace': <String>{'op', 'queuedPrompts'},
+      };
+
+  factory _WireParityRegistry._load() {
+    final types = Set<String>.of(_baseEnvelopeTypes);
+    final ops = Set<String>.of(_baseDeltaOps);
+    final opKeys = <String, Set<String>>{
+      for (final entry in _requiredDeltaKeys.entries)
+        entry.key: Set<String>.of(entry.value),
+    };
+    final candidates = <String>[
+      p.join('test', 'fixtures', 'hub_protocol_v1_golden.json'),
+      p.join('app', 'test', 'fixtures', 'hub_protocol_v1_golden.json'),
+    ];
+    for (final candidate in candidates) {
+      final file = File(candidate);
+      if (!file.existsSync()) continue;
+      final decoded = jsonDecode(file.readAsStringSync());
+      if (decoded is! Map) break;
+      final cases = decoded['cases'];
+      if (cases is! Map) break;
+      for (final rawCase in cases.values) {
+        if (rawCase is! Map) continue;
+        final type = rawCase['type'];
+        if (type is String && type.isNotEmpty) {
+          types.add(type);
+        }
+        if (type == HubMessageType.sessionDelta) {
+          final payload = rawCase['payload'];
+          if (payload is Map && payload['ops'] is List) {
+            for (final rawOp in payload['ops']! as List<Object?>) {
+              if (rawOp is Map && rawOp['op'] is String) {
+                ops.add(rawOp['op']! as String);
+              }
+            }
+          }
+        }
+      }
+      break;
+    }
+    return _WireParityRegistry._(
+      knownTypes: types,
+      knownDeltaOps: ops,
+      goldenRequiredDeltaOpKeys: opKeys,
+    );
+  }
+
+  void validateEnvelope(Map<String, Object?> raw) {
+    final env = HubEnvelope.fromJson(raw);
+    if (env.version != kHubProtocolVersion) {
+      throw StateError(
+        'Wire parity violation: expected version $kHubProtocolVersion, '
+        'got ${env.version} for type "${env.type}".',
+      );
+    }
+    if (env.id.isEmpty) {
+      throw StateError(
+        'Wire parity violation: envelope "${env.type}" missing non-empty id.',
+      );
+    }
+    if (!knownTypes.contains(env.type)) {
+      throw StateError(
+        'Wire parity violation: unknown Hub Protocol v1 envelope type '
+        '"${env.type}".',
+      );
+    }
+    if (env.type == HubMessageType.sessionDelta) {
+      final sessionId = env.payload['sessionId'];
+      final seq = env.payload['seq'];
+      final rawOps = env.payload['ops'];
+      if (sessionId is! String || sessionId.isEmpty) {
+        throw StateError(
+          'Wire parity violation: session.delta missing non-empty sessionId.',
+        );
+      }
+      if (seq is! num) {
+        throw StateError(
+          'Wire parity violation: session.delta missing numeric seq.',
+        );
+      }
+      if (rawOps is! List) {
+        throw StateError(
+          'Wire parity violation: session.delta missing ops list.',
+        );
+      }
+      for (final rawOp in rawOps) {
+        if (rawOp is! Map) {
+          throw StateError(
+            'Wire parity violation: session.delta op must be a JSON object.',
+          );
+        }
+        final opName = rawOp['op'];
+        if (opName is! String || !knownDeltaOps.contains(opName)) {
+          throw StateError(
+            'Wire parity violation: unknown session.delta op "$opName".',
+          );
+        }
+        final requiredKeys = goldenRequiredDeltaOpKeys[opName];
+        if (requiredKeys != null) {
+          for (final key in requiredKeys) {
+            if (!rawOp.containsKey(key)) {
+              throw StateError(
+                'Wire parity violation: session.delta op "$opName" missing '
+                'required key "$key".',
+              );
+            }
+          }
+        }
+      }
+    } else if (env.type == HubMessageType.sessionSnapshot) {
+      if (env.payload['sessionId'] is! String ||
+          env.payload['header'] is! Map ||
+          env.payload['entries'] is! List) {
+        throw StateError(
+          'Wire parity violation: session.snapshot missing sessionId/header/entries.',
+        );
+      }
+    }
+  }
+}
 
 /// In-memory session record maintained by [FakeAcpdEngineBridge].
 final class FakeRustSession {
@@ -56,7 +307,9 @@ final class FakeAcpdEngineBridge {
     this.onQuery,
     this.onGoalControl,
     this.onSwitchProvider,
+    this.onCompact,
     this.autoEchoPrompt = true,
+    this.validateWireParity = true,
   }) {
     bridge = AcpdEngineBridge.custom(
       events: _events.stream,
@@ -106,8 +359,15 @@ final class FakeAcpdEngineBridge {
     Map<String, Object?> payload,
   )?
   onSwitchProvider;
+  final Future<void> Function(
+    FakeAcpdEngineBridge engine,
+    FakeRustSession session,
+    Map<String, Object?> payload,
+  )?
+  onCompact;
 
   final bool autoEchoPrompt;
+  final bool validateWireParity;
 
   final StreamController<Map<String, Object?>> _events =
       StreamController<Map<String, Object?>>.broadcast();
@@ -132,6 +392,9 @@ final class FakeAcpdEngineBridge {
 
   void emit(Map<String, Object?> envelope) {
     if (_disposed || _events.isClosed) return;
+    if (validateWireParity) {
+      _WireParityRegistry.instance.validateEnvelope(envelope);
+    }
     _events.add(envelope);
   }
 
@@ -516,6 +779,49 @@ final class FakeAcpdEngineBridge {
           }
         }
         emitAck(corrId, const {'detail': 'provider_switched'});
+      case HubMessageType.sessionCompact:
+        final sid = payload['sessionId'] as String? ?? '';
+        final sess = sessions[sid];
+        if (sess == null) {
+          emitError(corrId, 'session_not_found', 'Session not found: $sid');
+          return;
+        }
+        if (onCompact != null) {
+          await onCompact!(this, sess, payload);
+        } else {
+          final trigger = (payload['trigger'] as String?) ?? 'manual';
+          final instructions = (payload['instructions'] as String?)?.trim();
+          final compactionEntry = <String, Object?>{
+            'type': 'compaction',
+            'id': '$sid-compact-${++_entryCounter}',
+            'timestamp': DateTime.now().toUtc().toIso8601String(),
+            'status': 'completed',
+            'trigger': trigger,
+            'summary': (instructions != null && instructions.isNotEmpty)
+                ? 'Compacted context ($instructions)'
+                : 'Compacted session context.',
+            'tokensBefore': 180000,
+            'tokensAfter': 24000,
+          };
+          sess.entries.add(compactionEntry);
+          emitDelta(sid, <Map<String, Object?>>[
+            <String, Object?>{'op': 'entry_append', 'entry': compactionEntry},
+            <String, Object?>{
+              'op': 'usage_update',
+              'usage': <String, Object?>{
+                'contextUsed': 24000,
+                'contextSize': 1000000,
+                'effectiveCompactLimit': 250000,
+                'compactionInProgress': false,
+                'contextUsagePendingRefresh': false,
+              },
+            },
+          ]);
+        }
+        emitAck(corrId, <String, Object?>{
+          'detail': 'compacted',
+          'sessionId': sid,
+        });
       case 'session.goal.control':
         final sid = payload['sessionId'] as String? ?? '';
         final sess = sessions[sid];
@@ -794,8 +1100,11 @@ final class FakeAcpdEngineBridge {
       },
     ]);
     if (autoEchoPrompt) {
-      await Future<void>.delayed(Duration.zero);
-      completeTurn(sess, assistantText: 'Echo: $text');
+      Timer.run(() {
+        if (!_disposed) {
+          completeTurn(sess, assistantText: 'Echo: $text');
+        }
+      });
     }
   }
 

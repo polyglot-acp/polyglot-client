@@ -12,7 +12,6 @@ import 'package:polyglot/agents/composer_attachment.dart';
 import 'package:polyglot/infra/app_paths.dart';
 import 'package:polyglot/infra/computer_use_engine.dart';
 import 'package:polyglot/infra/json_store.dart';
-import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/l10n/l10n.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/built_in_browser_service.dart';
@@ -29,32 +28,7 @@ import 'package:polyglot/ui/features/settings/settings_dialog.dart';
 import 'package:polyglot/ui/features/transcript/anchor_side_branches_strip.dart';
 import 'package:polyglot/ui/features/transcript/tool_call_row.dart';
 
-final class _NoopProcessRunner implements ProcessRunner {
-  const _NoopProcessRunner();
-
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const <String>[],
-  }) async => '/bin/$command';
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) => throw UnimplementedError();
-}
+import '../helpers/test_fakes.dart';
 
 AgentProfile _profile(String id, String name, AgentProviderKind kind) =>
     AgentProfile(id: id, name: name, command: '$id-acp', providerKind: kind);
@@ -244,7 +218,7 @@ void main() {
         final registry = AgentRegistry(
           settingsService: settings,
           database: db,
-          processRunner: const _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(executablePrefix: '/bin/'),
         );
         final textCtrl = TextEditingController();
         final focusNode = FocusNode();
@@ -397,7 +371,7 @@ void main() {
           store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
         );
         final db = PolyglotDatabase.inMemory();
-        const runner = _NoopProcessRunner();
+        const runner = NoopProcessRunner(executablePrefix: '/bin/');
         final registry = AgentRegistry(
           settingsService: settingsService,
           database: db,
@@ -562,13 +536,13 @@ void main() {
         final ctrl1 = SessionController.restored(
           snapshot: snap1,
           profile: _profile('codex', 'Codex', AgentProviderKind.codex),
-          processRunner: const _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(executablePrefix: '/bin/'),
           eventBus: bus,
         );
         final ctrl2 = SessionController.restored(
           snapshot: snap2,
           profile: _profile('agy', 'Antigravity', AgentProviderKind.antigravity),
-          processRunner: const _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(executablePrefix: '/bin/'),
           eventBus: bus,
         );
         addTearDown(() {
@@ -796,7 +770,7 @@ void main() {
             updatedAt: t0,
           ),
           profile: _profile('codex', 'Codex', AgentProviderKind.codex),
-          processRunner: const _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(executablePrefix: '/bin/'),
           eventBus: bus,
         );
         addTearDown(ctrl.dispose);
@@ -900,7 +874,7 @@ void main() {
         final reg = AgentRegistry(
           settingsService: settingsService,
           database: db,
-          processRunner: const _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(executablePrefix: '/bin/'),
         );
         addTearDown(() {
           reg.dispose();
@@ -971,7 +945,7 @@ void main() {
             updatedAt: t0,
           ),
           profile: _profile('agy', 'Antigravity', AgentProviderKind.antigravity),
-          processRunner: const _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(executablePrefix: '/bin/'),
           eventBus: bus,
         );
         addTearDown(ctrl.dispose);

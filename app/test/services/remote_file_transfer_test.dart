@@ -18,30 +18,7 @@ import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/session_controller.dart';
 
-final class _StubProcessRunner implements ProcessRunner {
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const <String>[],
-  }) async => '/fake/bin/$command';
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '1.0.0', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) => throw UnsupportedError('Not used in transfer tests');
-}
+import '../helpers/test_fakes.dart';
 
 /// Minimal real loopback HTTP + WebSocket Hub stub speaking `node.file.transfer.*`.
 final class _FakeTransferHub {
@@ -247,7 +224,7 @@ _createConnectedRelay(_FakeTransferHub hub) async {
   );
   final db = PolyglotDatabase.inMemory();
   final workspaceService = WorkspaceService(settingsService: settingsService);
-  final runner = _StubProcessRunner();
+  final runner = const NoopProcessRunner(executablePrefix: '/fake/bin/', runOutput: CommandOutput(exitCode: 0, stdout: '1.0.0', stderr: ''));
   final registry = AgentRegistry(
     processRunner: runner,
     settingsService: settingsService,

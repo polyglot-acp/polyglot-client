@@ -4,7 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_profile.dart';
-import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/session_controller.dart';
@@ -13,30 +12,7 @@ import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/graph/turn_graph_tab.dart';
 import 'package:polyglot/ui/features/transcript/anchor_side_branches_strip.dart';
 
-final class _NoopProcessRunner implements ProcessRunner {
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const <String>[],
-  }) async => '/bin/$command';
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) => throw UnimplementedError();
-}
+import '../helpers/test_fakes.dart';
 
 AgentProfile _demoProfile() => const AgentProfile(
   id: 'codex',
@@ -117,7 +93,7 @@ void main() {
         final ctrl = SessionController.restored(
           snapshot: snapshot,
           profile: _demoProfile(),
-          processRunner: _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(executablePrefix: '/fake/bin/'),
           eventBus: bus,
           database: db,
         );
@@ -288,7 +264,7 @@ void main() {
         final ctrl = SessionController.restored(
           snapshot: snapshot,
           profile: _demoProfile(),
-          processRunner: _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(executablePrefix: '/fake/bin/'),
           eventBus: bus,
         );
         addTearDown(ctrl.dispose);

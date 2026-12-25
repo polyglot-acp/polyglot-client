@@ -11,7 +11,6 @@ import 'package:polyglot/agents/composer_attachment.dart';
 import 'package:polyglot/infra/git_worktree_inspector.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/polyglot_local_api_server.dart';
-import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/local_api_service.dart';
 import 'package:polyglot/services/workspace_service.dart';
@@ -20,32 +19,7 @@ import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
 
-final class _NoopProcessRunner implements ProcessRunner {
-  const _NoopProcessRunner();
-
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const <String>[],
-  }) async => null;
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) => throw UnimplementedError('start() is unused in Local API tests');
-}
+import '../helpers/test_fakes.dart';
 
 Future<({int statusCode, Map<String, Object?> body})> _sendJson(
   HttpClient client,
@@ -190,7 +164,7 @@ void main() {
       workspaceService = WorkspaceService(settingsService: settingsService);
       database = PolyglotDatabase.inMemory();
       agentRegistry = AgentRegistry(
-        processRunner: const _NoopProcessRunner(),
+        processRunner: const NoopProcessRunner(),
         settingsService: settingsService,
         database: database,
       );
@@ -207,7 +181,7 @@ void main() {
         discoveryFilePath: discoveryPath,
       );
       sessionManager = SessionManager(
-        processRunner: const _NoopProcessRunner(),
+        processRunner: const NoopProcessRunner(),
         eventBus: eventBus,
         database: database,
         agentRegistry: agentRegistry,

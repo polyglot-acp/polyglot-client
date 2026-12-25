@@ -3,37 +3,13 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_profile.dart';
-import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/hub_session_mapper.dart';
 import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
 
-final class _NoopProcessRunner implements ProcessRunner {
-  @override
-  Future<String?> findExecutable(
-    String command, {
-    List<String> extraSearchPaths = const <String>[],
-  }) async => '/bin/$command';
-
-  @override
-  Future<CommandOutput> run(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-    Duration? timeout,
-  }) async => const CommandOutput(exitCode: 0, stdout: '', stderr: '');
-
-  @override
-  Future<ManagedProcess> start(
-    String executable,
-    List<String> arguments, {
-    String? workingDirectory,
-    Map<String, String>? environment,
-  }) => throw UnimplementedError();
-}
+import '../helpers/test_fakes.dart';
 
 AgentProfile _demoProfile() => const AgentProfile(
   id: 'codex',
@@ -431,7 +407,7 @@ void main() {
         final controller = SessionController.restored(
           snapshot: snapshot,
           profile: _demoProfile(),
-          processRunner: _NoopProcessRunner(),
+          processRunner: const NoopProcessRunner(executablePrefix: '/fake/bin/'),
           eventBus: eventBus,
           database: db,
         );

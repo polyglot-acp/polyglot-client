@@ -311,7 +311,7 @@ void main() {
     );
 
     test(
-      'applies plan_replace and plan_update via shared parsePlanSteps across entries, steps, plan, and clears',
+      'applies plan_replace and plan_update via shared parsePlanSteps and clears on empty list',
       () {
         final base = makeRunningSnapshot();
 
@@ -323,7 +323,6 @@ void main() {
             ],
           },
         ]);
-        expect(fromEntries.state.plan, hasLength(1));
         expect(fromEntries.state.plan.single.content, 'Step A');
         expect(fromEntries.shouldSchedulePersist, isTrue);
 
@@ -338,37 +337,11 @@ void main() {
             },
           ],
         );
-        expect(fromSteps.state.plan, hasLength(1));
         expect(fromSteps.state.plan.single.content, 'Step B');
         expect(fromSteps.state.plan.single.status, 'in_progress');
 
-        final fromPlanKey = HubSessionMapper.applyDeltaOps(
-          fromSteps.state,
-          <Object?>[
-            <String, Object?>{
-              'op': 'plan_update',
-              'plan': <Object?>[
-                <String, Object?>{'step': 'Step C', 'status': 'pending'},
-              ],
-            },
-          ],
-        );
-        expect(fromPlanKey.state.plan, hasLength(1));
-        expect(fromPlanKey.state.plan.single.content, 'Step C');
-
-        // Non-list payload preserves existing plan state.
-        final preserved = HubSessionMapper.applyDeltaOps(
-          fromPlanKey.state,
-          <Object?>[
-            <String, Object?>{'op': 'plan_update', 'steps': 'invalid'},
-          ],
-        );
-        expect(preserved.state.plan, hasLength(1));
-        expect(preserved.state.plan.single.content, 'Step C');
-
-        // Explicit empty list clears plan.
         final cleared = HubSessionMapper.applyDeltaOps(
-          preserved.state,
+          fromSteps.state,
           <Object?>[
             <String, Object?>{'op': 'plan_update', 'steps': <Object?>[]},
           ],

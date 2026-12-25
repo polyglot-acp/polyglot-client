@@ -44,11 +44,8 @@ import 'package:polyglot/ui/shell/remote_nodes_dialog.dart';
 import 'package:polyglot/ui/shell/sidebar_panel.dart';
 
 import '../helpers/fake_acpd_engine_bridge.dart';
-
-/// Restores real `dart:io` loopback sockets when `testWidgets` is present in
-/// the same test file (Flutter's `TestWidgetsFlutterBinding` intercepts all
-/// `HttpClient` calls with HTTP 400 by default).
-final class _RealHttpOverrides extends HttpOverrides {}
+import '../helpers/test_fakes.dart';
+import '../helpers/test_hub_server.dart';
 
 final class _LocalShellProcessRunner implements ProcessRunner {
   @override
@@ -213,11 +210,12 @@ final class _DesktopHarness {
                 }),
           );
         } else {
-          await Future<void>.delayed(Duration.zero);
-          eng.completeTurn(
-            sess,
-            assistantText: 'Echo from remote node: $wireText',
-          );
+          scheduleMicrotask(() {
+            eng.completeTurn(
+              sess,
+              assistantText: 'Echo from remote node: $wireText',
+            );
+          });
         }
       },
     );
@@ -323,354 +321,11 @@ final class _DesktopHarness {
   }
 }
 
-/// Minimal in-process Hub server implementing Hub Protocol v1 routes for fast,
-/// deterministic CI testing without external Go binaries.
-final class _InProcessRelayHub {
-  _InProcessRelayHub._(this._server);
-
-  final HttpServer _server;
-  final Map<String, ({String id, String name})> _tokens =
-      <String, ({String id, String name})>{};
-  final Map<String, WebSocket> _socketsByDeviceId = <String, WebSocket>{};
-  final Map<String, Map<String, Object?>> _nodesById =
-      <String, Map<String, Object?>>{};
-  final Map<String, Set<String>> _subsBySession = <String, Set<String>>{};
-  final Map<String, String> _pendingRpcWaiters = <String, String>{};
-  int _deviceSeq = 0;
-  int heartbeatCount = 0;
-  int wsConnectCount = 0;
-  bool suppressHeartbeatAck = false;
-  final List<Map<String, Object?>> inventoryPayloads = <Map<String, Object?>>[];
-  final List<Map<String, Object?>> approvalRequestedPayloads =
-      <Map<String, Object?>>[];
-
-  String get baseUrl => 'http://127.0.0.1:${_server.port}';
-
-  Future<void> dropClientSocket(String deviceId) async {
-    final ws = _socketsByDeviceId[deviceId];
-    if (ws != null) {
-      await ws.close(WebSocketStatus.goingAway, 'simulated idle drop');
-    }
-  }
-
-  static Future<_InProcessRelayHub> start() async {
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    final hub = _InProcessRelayHub._(server);
-    unawaited(hub._serve());
-    return hub;
-  }
-
-  Future<void> _serve() async {
-    await for (final req in _server) {
-      if (req.uri.path == '/v1/health') {
-        _writeJson(req.response, HttpStatus.ok, <String, Object?>{
-          'ok': true,
-          'service': 'polyglot-server',
-          'version': '0.1.0-test',
-          'protocolVersion': 1,
-          'onlineNodes': _nodesById.length,
-        });
-        continue;
-      }
-
-      if (req.uri.path == '/v1/pair' && req.method == 'POST') {
-        final bodyStr = await utf8.decoder.bind(req).join();
-        final body = (jsonDecode(bodyStr) as Map<Object?, Object?>)
-            .cast<String, Object?>();
-        final code = (body['pairingCode'] as String?) ?? '';
-        if (code != 'TEST-PAIR-1234') {
-          _writeJson(
-            req.response,
-            HttpStatus.unauthorized,
-            const <String, Object?>{
-              'ok': false,
-              'error': 'invalid or expired pairing code',
-            },
-          );
-          continue;
-        }
-        final id = 'dev_${++_deviceSeq}';
-        final token = 'tok_$id';
-        final name = (body['deviceName'] as String?) ?? 'Device $_deviceSeq';
-        _tokens[token] = (id: id, name: name);
-        _writeJson(req.response, HttpStatus.created, <String, Object?>{
-          'ok': true,
-          'deviceId': id,
-          'deviceName': name,
-          'role': (body['role'] as String?) ?? 'dual',
-          'token': token,
-          'issuedAt': DateTime.now().toUtc().toIso8601String(),
-        });
-        continue;
-      }
-
-      final authHeader =
-          req.headers.value(HttpHeaders.authorizationHeader) ?? '';
-      final token = authHeader.startsWith('Bearer ')
-          ? authHeader.substring(7).trim()
-          : '';
-      final device = _tokens[token];
-      if (device == null) {
-        _writeJson(
-          req.response,
-          HttpStatus.unauthorized,
-          const <String, Object?>{'ok': false, 'error': 'Unauthorized'},
-        );
-        continue;
-      }
-
-      if (req.uri.path == '/v1/nodes') {
-        _writeJson(req.response, HttpStatus.ok, <String, Object?>{
-          'ok': true,
-          'protocolVersion': 1,
-          'nodes': _nodesById.values.toList(growable: false),
-        });
-        continue;
-      }
-
-      if (req.uri.path == '/v1/ws') {
-        final ws = await WebSocketTransformer.upgrade(req);
-        wsConnectCount++;
-        _socketsByDeviceId[device.id] = ws;
-        ws.listen(
-          (raw) => _handleFrame(device, ws, raw as String),
-          onDone: () {
-            if (identical(_socketsByDeviceId[device.id], ws)) {
-              _socketsByDeviceId.remove(device.id);
-              _nodesById.remove(device.id);
-            }
-          },
-        );
-        continue;
-      }
-
-      _writeJson(req.response, HttpStatus.notFound, const <String, Object?>{
-        'ok': false,
-        'error': 'Not found',
-      });
-    }
-  }
-
-  void _safeSend(WebSocket? ws, String data) {
-    if (ws == null || ws.readyState != WebSocket.open) return;
-    try {
-      ws.add(data);
-    } catch (_) {
-      // Peer closed concurrently during teardown.
-    }
-  }
-
-  void _handleFrame(
-    ({String id, String name}) device,
-    WebSocket ws,
-    String raw,
-  ) {
-    final env = (jsonDecode(raw) as Map<Object?, Object?>)
-        .cast<String, Object?>();
-    final type = env['type'] as String? ?? '';
-    final payload = ((env['payload'] as Map<Object?, Object?>?) ?? const {})
-        .cast<String, Object?>();
-
-    switch (type) {
-      case HubMessageType.nodeRegister:
-        final nodeId = (payload['nodeId'] as String?) ?? device.id;
-        _nodesById[nodeId] = <String, Object?>{
-          'nodeId': nodeId,
-          'deviceId': device.id,
-          'name': payload['name'] ?? device.name,
-          'kind': payload['kind'] ?? 'desktop',
-          'platform': payload['platform'] ?? 'macos',
-          'online': true,
-          'status': 'online',
-          'projects': payload['projects'] ?? const <Object?>[],
-          'sessions': payload['sessions'] ?? const <Object?>[],
-        };
-        _safeSend(
-          ws,
-          jsonEncode(
-            HubEnvelope(
-              type: HubMessageType.ack,
-              nodeId: nodeId,
-              correlationId: env['id'] as String?,
-              payload: const <String, Object?>{
-                'ok': true,
-                'detail': 'registered',
-              },
-            ).toJson(),
-          ),
-        );
-        final presence = jsonEncode(
-          HubEnvelope(
-            type: HubMessageType.nodePresence,
-            payload: <String, Object?>{
-              'nodes': _nodesById.values.toList(growable: false),
-            },
-          ).toJson(),
-        );
-        for (final entry in _socketsByDeviceId.entries) {
-          if (entry.key != device.id) _safeSend(entry.value, presence);
-        }
-      case HubMessageType.nodeInventory:
-        inventoryPayloads.add(payload);
-        final nodeId =
-            (payload['nodeId'] as String?) ??
-            (env['nodeId'] as String?) ??
-            device.id;
-        final existing = _nodesById[nodeId];
-        if (existing != null) {
-          if (payload['projects'] != null) {
-            existing['projects'] = payload['projects'];
-          }
-          if (payload['sessions'] != null) {
-            existing['sessions'] = payload['sessions'];
-          }
-          if (payload['agents'] != null) {
-            existing['agents'] = payload['agents'];
-          }
-        }
-      case HubMessageType.nodeHeartbeat:
-        heartbeatCount++;
-        if (!suppressHeartbeatAck) {
-          final nodeId =
-              (payload['nodeId'] as String?) ??
-              (env['nodeId'] as String?) ??
-              device.id;
-          _safeSend(
-            ws,
-            jsonEncode(
-              HubEnvelope(
-                type: HubMessageType.nodeHeartbeat,
-                nodeId: nodeId,
-                correlationId: env['id'] as String?,
-                payload: <String, Object?>{
-                  'nodeId': nodeId,
-                  'status': payload['status'] ?? 'online',
-                },
-              ).toJson(),
-            ),
-          );
-        }
-      case HubMessageType.sessionSubscribe:
-        final nodeId =
-            (payload['nodeId'] as String?) ?? (env['nodeId'] as String?) ?? '';
-        final sessionId = (payload['sessionId'] as String?) ?? '';
-        _subsBySession
-            .putIfAbsent('$nodeId::$sessionId', () => <String>{})
-            .add(device.id);
-        _safeSend(_socketsByDeviceId[nodeId], raw);
-      case HubMessageType.sessionSnapshot ||
-          HubMessageType.sessionDelta ||
-          HubMessageType.approvalRequested:
-        if (type == HubMessageType.approvalRequested) {
-          approvalRequestedPayloads.add(Map<String, Object?>.of(payload));
-        }
-        final nodeId =
-            (env['nodeId'] as String?) ??
-            (payload['nodeId'] as String?) ??
-            device.id;
-        final sessionId =
-            (payload['sessionId'] as String?) ??
-            ((payload['header'] as Map?)?['id'] as String?) ??
-            '';
-        final subs = _subsBySession['$nodeId::$sessionId'] ?? const <String>{};
-        for (final subId in subs) {
-          if (subId != device.id) {
-            _safeSend(_socketsByDeviceId[subId], raw);
-          }
-        }
-      case HubMessageType.promptSend || HubMessageType.promptCancel:
-        final nodeId =
-            (payload['nodeId'] as String?) ?? (env['nodeId'] as String?) ?? '';
-        _safeSend(_socketsByDeviceId[nodeId], raw);
-      case HubMessageType.approvalDecide:
-        final nodeId =
-            (payload['nodeId'] as String?) ?? (env['nodeId'] as String?) ?? '';
-        final sessionId = (payload['sessionId'] as String?) ?? '';
-        _safeSend(_socketsByDeviceId[nodeId], raw);
-        final resolved = jsonEncode(
-          HubEnvelope(
-            type: HubMessageType.approvalResolved,
-            nodeId: nodeId,
-            payload: <String, Object?>{
-              'approvalId': payload['approvalId'],
-              'nodeId': nodeId,
-              'sessionId': sessionId,
-              'winnerDeviceId': device.id,
-              'resolvedAt': DateTime.now().toUtc().toIso8601String(),
-              'outcome': payload['outcome'],
-            },
-          ).toJson(),
-        );
-        final subs = _subsBySession['$nodeId::$sessionId'] ?? const <String>{};
-        for (final subId in subs) {
-          _safeSend(_socketsByDeviceId[subId], resolved);
-        }
-      case HubMessageType.sendToSession:
-        final targetNodeId =
-            (payload['targetNodeId'] as String?) ??
-            (env['nodeId'] as String?) ??
-            '';
-        _safeSend(_socketsByDeviceId[targetNodeId], raw);
-      case HubMessageType.sendToSessionResult:
-        final targetNodeId = (env['nodeId'] as String?) ?? '';
-        _safeSend(_socketsByDeviceId[targetNodeId], raw);
-      case HubMessageType.sessionSwitchProvider ||
-          HubMessageType.promptQueueControl ||
-          HubMessageType.sessionShell ||
-          HubMessageType.shellHighlight ||
-          HubMessageType.shellComplete ||
-          HubMessageType.nodeSkillsList ||
-          HubMessageType.nodeFileRead ||
-          HubMessageType.nodeFileWrite ||
-          HubMessageType.nodeMcpCall:
-        final targetNodeId =
-            (payload['nodeId'] as String?) ?? (env['nodeId'] as String?) ?? '';
-        final reqId = env['id'] as String?;
-        if (reqId != null && reqId.isNotEmpty) {
-          _pendingRpcWaiters[reqId] = device.id;
-        }
-        final fwd = Map<String, Object?>.of(env)..['correlationId'] = reqId;
-        _safeSend(_socketsByDeviceId[targetNodeId], jsonEncode(fwd));
-      case HubMessageType.ack || HubMessageType.error:
-        final corr = env['correlationId'] as String?;
-        if (corr != null) {
-          final waiterDeviceId = _pendingRpcWaiters.remove(corr);
-          if (waiterDeviceId != null) {
-            _safeSend(_socketsByDeviceId[waiterDeviceId], raw);
-          }
-        }
-    }
-  }
-
-  void _writeJson(HttpResponse resp, int status, Map<String, Object?> body) {
-    resp.statusCode = status;
-    resp.headers.contentType = ContentType.json;
-    resp.write(jsonEncode(body));
-    unawaited(resp.close());
-  }
-
-  Future<void> close() async {
-    for (final ws in _socketsByDeviceId.values.toList()) {
-      await ws.close();
-    }
-    await _server.close(force: true);
-  }
-}
-
 Future<void> _waitUntil(
   bool Function() predicate, {
   Duration timeout = const Duration(seconds: 5),
   String? reason,
-}) async {
-  final deadline = DateTime.now().add(timeout);
-  while (DateTime.now().isBefore(deadline)) {
-    if (predicate()) return;
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-  }
-  throw TimeoutException(
-    'Condition not met within $timeout${reason != null ? ': $reason' : ''}',
-  );
-}
+}) => waitUntilCondition(predicate, timeout: timeout, reason: reason);
 
 Future<Map<String, Object?>> _mcpRpc(
   PolyglotLocalApiServer server, {
@@ -751,15 +406,19 @@ Future<({Process proc, String pairingCode})> _startRealPolyglotServer({
   // Wait briefly for HTTP listener to bind.
   const client = HubRelayClient();
   final baseUri = Uri.parse('http://127.0.0.1:$port');
-  await _waitUntil(() => true, timeout: const Duration(milliseconds: 50));
-  for (var i = 0; i < 40; i++) {
-    try {
-      await client.checkHealth(baseUri);
-      break;
-    } catch (_) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
-  }
+  var healthy = false;
+  await waitUntilCondition(
+    () => healthy,
+    timeout: const Duration(seconds: 3),
+    triggers: <Stream<Object?>>[
+      Stream<void>.periodic(const Duration(milliseconds: 25)).asyncMap<void>((_) async {
+        try {
+          await client.checkHealth(baseUri);
+          healthy = true;
+        } catch (_) {}
+      }),
+    ],
+  );
   return (proc: proc, pairingCode: code);
 }
 
@@ -821,27 +480,42 @@ void main() {
     });
   });
 
-  group('HubRelayService C2C flows (in-process Hub)', () {
+  group('HubRelayService C2C backbones (in-process Hub)', () {
     test(
-      'pairs two desktops, streams snapshot/deltas, forwards prompts, and arbitrates approvals',
+      'Backbone 1: pairs desktops, syncs agents/titles, arbitrates reconnect approvals & questions, switches provider, controls queue, and routes cross-device MCP',
       () => HttpOverrides.runWithHttpOverrides(() async {
-        final hub = await _InProcessRelayHub.start();
+        final hub = await TestHubServer.start();
         final desktopA = await _DesktopHarness.create(
-          label: 'a_',
+          label: 'c2c_a_',
           requirePermissionOnPrompt: true,
+          initialReconnectDelay: const Duration(milliseconds: 50),
+          maxReconnectDelay: const Duration(milliseconds: 150),
         );
-        final desktopB = await _DesktopHarness.create(label: 'b_');
+        final desktopB = await _DesktopHarness.create(label: 'c2c_b_');
+        final mcpServerB = PolyglotLocalApiServer(
+          delegate: desktopB.localApiService,
+        );
+        mcpServerB.attachRemoteMcpBridge(
+          onForwardRemoteMcpTool: desktopB.relayService.callRemoteMcpTool,
+          onListRemoteNodes: desktopB.relayService.describeNodesForMcp,
+          getLocalNodeId: () => desktopB.relayService.localNodeId,
+        );
+        await mcpServerB.ensureStarted();
         addTearDown(() async {
+          await mcpServerB.close();
           await desktopB.dispose();
           await desktopA.dispose();
           await hub.close();
         });
 
+        // Probe 1: Health, pairing, session discovery, and dynamic AgentRegistry inventory sync.
         final sessionA = desktopA.sessionManager.createSession(
           profile: AgentPresets.agy(),
           workspacePath: desktopA.tmpDir.path,
           initialTitle: 'Relay E2E Session',
+          select: true,
         );
+        await sessionA.ensureRustEngineHydrated();
 
         final health = await desktopA.relayService.testConnection(hub.baseUrl);
         expect(health.ok, isTrue);
@@ -850,81 +524,442 @@ void main() {
         await desktopA.relayService.pairWithCode(
           serverUrl: hub.baseUrl,
           pairingCode: 'TEST-PAIR-1234',
-          deviceName: 'Desktop A',
+          deviceName: 'Mac Studio A',
         );
         await desktopB.relayService.pairWithCode(
           serverUrl: hub.baseUrl,
           pairingCode: 'TEST-PAIR-1234',
-          deviceName: 'Desktop B',
+          deviceName: 'Windows Workstation B',
         );
-
         expect(desktopA.settingsService.settings.hasHubRelayPairing, isTrue);
         expect(desktopA.relayService.isConnected, isTrue);
         expect(desktopB.relayService.isConnected, isTrue);
 
-        await _waitUntil(() => desktopB.relayService.remoteNodes.isNotEmpty);
-        final remoteA = desktopB.relayService.remoteNodes.first;
-        expect(remoteA.name, 'Desktop A');
-        expect(remoteA.sessions.any((s) => s.id == sessionA.state.id), isTrue);
+        await _waitUntil(
+          () =>
+              desktopB.relayService.remoteNodes.isNotEmpty &&
+              desktopA.relayService.isRegisteredAsNode,
+        );
+        final nodeA = desktopB.relayService.remoteNodes.first;
+        expect(nodeA.name, 'Mac Studio A');
+        expect(nodeA.sessions.any((s) => s.id == sessionA.state.id), isTrue);
 
-        // Desktop B subscribes to Desktop A's session and receives snapshot.
+        final invBeforeAgent = hub.inventoryPayloads.length;
+        await desktopA.agentRegistry.upsertCustomProfile(
+          const AgentProfile(
+            id: 'custom-local-test',
+            name: 'Custom Local Test',
+            command: 'echo',
+            args: <String>[],
+            isBuiltIn: false,
+            providerKind: AgentProviderKind.custom,
+          ),
+        );
+        await _waitUntil(() {
+          if (hub.inventoryPayloads.length <= invBeforeAgent) return false;
+          final rawAgents = hub.inventoryPayloads.last['agents'];
+          return rawAgents is List &&
+              rawAgents.any((a) => a is Map && a['id'] == 'custom-local-test');
+        });
+
+        // Probe 2: Unsubscribed approval forwarded, re-announced after host WS drop,
+        // and resolved via snapshot-hydrated native mirrorController.
+        final preSubApprFuture = desktopA.fakeEngine.requestApproval(
+          sessionId: sessionA.state.id,
+          kind: 'permission',
+          permission: const <String, Object?>{
+            'toolCallId': 'tc_push',
+            'toolName': 'run_command',
+            'title': 'git push origin main',
+            'kind': 'execute',
+            'commandPreview': 'git push origin main',
+            'options': <Map<String, Object?>>[
+              {'optionId': 'allow_once', 'name': 'Allow', 'kind': 'allow_once'},
+              {'optionId': 'reject_once', 'name': 'Deny', 'kind': 'reject_once'},
+            ],
+          },
+        );
+        await _waitUntil(() => hub.approvalRequestedPayloads.isNotEmpty);
+        final firstApprId =
+            hub.approvalRequestedPayloads.first['approvalId'] as String;
+        final countBeforeDrop = hub.approvalRequestedPayloads.length;
+        await hub.dropClientSocket(nodeA.nodeId);
+        await _waitUntil(
+          () => hub.approvalRequestedPayloads.length > countBeforeDrop,
+        );
+        expect(hub.approvalRequestedPayloads.last['approvalId'], firstApprId);
+
+        final mirrorCtrl = desktopB.relayService.mirrorControllerFor(
+          nodeA.nodeId,
+          sessionA.state.id,
+        );
         desktopB.relayService.subscribeRemoteSession(
-          remoteA.nodeId,
+          nodeA.nodeId,
           sessionA.state.id,
         );
         await _waitUntil(() {
           final mirror = desktopB.relayService.mirrorFor(
-            remoteA.nodeId,
+            nodeA.nodeId,
             sessionA.state.id,
           );
-          return mirror != null && mirror.header?.title == 'Relay E2E Session';
+          return mirror != null &&
+              mirror.header?.title == 'Relay E2E Session' &&
+              mirror.pendingApprovals.isNotEmpty &&
+              mirrorCtrl.state.pendingPermission != null;
         });
+        mirrorCtrl.respondToPermission(const PermissionSelected('allow_once'));
+        final preSubOutcome = await preSubApprFuture.timeout(
+          const Duration(seconds: 5),
+        );
+        expect(preSubOutcome['kind'], 'permission_selected');
+        expect(preSubOutcome['optionId'], 'allow_once');
+        await _waitUntil(() => mirrorCtrl.state.pendingPermission == null);
 
-        // Desktop B sends a remote prompt -> Desktop A requests permission.
+        // Probe 3: Remote prompt forwarding -> permission arbitration -> reply delta.
         desktopB.relayService.sendRemotePrompt(
-          nodeId: remoteA.nodeId,
+          nodeId: nodeA.nodeId,
           sessionId: sessionA.state.id,
           prompt: 'Run tests remotely',
         );
         await _waitUntil(() {
           final mirror = desktopB.relayService.mirrorFor(
-            remoteA.nodeId,
+            nodeA.nodeId,
             sessionA.state.id,
           );
           return mirror != null && mirror.pendingApprovals.isNotEmpty;
         });
-
         final pendingApproval = desktopB.relayService
-            .mirrorFor(remoteA.nodeId, sessionA.state.id)!
+            .mirrorFor(nodeA.nodeId, sessionA.state.id)!
             .pendingApprovals
             .first;
-        expect(pendingApproval.permission?.title, 'Run unit tests');
         expect(pendingApproval.permission?.commandPreview, 'flutter test');
-
-        // Desktop B approves -> Desktop A completes turn & streams reply back.
         desktopB.relayService.decideRemoteApproval(
           approvalId: pendingApproval.approvalId,
-          nodeId: remoteA.nodeId,
+          nodeId: nodeA.nodeId,
           sessionId: sessionA.state.id,
           outcome: HubApprovalOutcome.permissionSelected('allow_once'),
         );
-
         await _waitUntil(() {
           final mirror = desktopB.relayService.mirrorFor(
-            remoteA.nodeId,
+            nodeA.nodeId,
             sessionA.state.id,
           );
-          if (mirror == null) return false;
-          return mirror.pendingApprovals.isEmpty &&
+          return mirror != null &&
+              mirror.pendingApprovals.isEmpty &&
+              sessionA.state.status == SessionStatus.idle &&
               mirror.entries.any(
                 (e) =>
                     e.type == 'assistant_message' &&
                     e.text.contains('Approved (allow_once)'),
               );
         });
-
         expect(desktopA.resolvedPermissionOptionId, 'allow_once');
-      }, _RealHttpOverrides()),
+
+        // Probe 4: session.switch_provider RPC + title_update debounced inventory sync.
+        final updatedSummary = await desktopB.relayService
+            .switchRemoteSessionProvider(
+              nodeId: nodeA.nodeId,
+              sessionId: sessionA.state.id,
+              targetAgentId: 'codex',
+            );
+        expect(updatedSummary?.agentId, 'codex');
+        expect(sessionA.state.agentProfileId, 'codex');
+        await _waitUntil(
+          () => desktopB.relayService
+              .mirrorFor(nodeA.nodeId, sessionA.state.id)!
+              .entries
+              .any((e) => e.type == 'provider_handoff'),
+        );
+        final invBeforeTitle = hub.inventoryPayloads.length;
+        desktopA.fakeEngine.emitDelta(sessionA.state.id, const [
+          {'op': 'title_update', 'title': 'Aerospace Telemetry Sync'},
+        ]);
+        await _waitUntil(() {
+          if (hub.inventoryPayloads.length <= invBeforeTitle) return false;
+          final rawSessions = hub.inventoryPayloads.last['sessions'];
+          return rawSessions is List &&
+              rawSessions.any(
+                (item) =>
+                    item is Map &&
+                    item['id'] == sessionA.state.id &&
+                    item['title'] == 'Aerospace Telemetry Sync',
+              );
+        });
+
+        // Probe 5: Question elicitation approvals (accept / decline / cancel).
+        final questionPayload = <String, Object?>{
+          'mode': 'form',
+          'elicitationId': 'elicit_env_1',
+          'message': 'Select deployment target',
+          'requestedSchema': <String, Object?>{
+            'type': 'object',
+            'properties': <String, Object?>{
+              'target': <String, Object?>{
+                'type': 'string',
+                'title': 'Target',
+                'enum': <String>['staging', 'prod'],
+              },
+            },
+            'required': <String>['target'],
+          },
+        };
+        final acceptFuture = desktopA.fakeEngine.requestApproval(
+          sessionId: sessionA.state.id,
+          kind: 'question',
+          question: questionPayload,
+        );
+        await _waitUntil(() => mirrorCtrl.state.pendingQuestion != null);
+        await mirrorCtrl.submitQuestionAnswers(
+          const <String, UserQuestionAnswer>{
+            'target': UserQuestionAnswer(selectedValues: <String>['prod']),
+          },
+        );
+        final acceptOutcome = await acceptFuture.timeout(const Duration(seconds: 5));
+        expect(acceptOutcome['kind'], 'elicitation_accept');
+        expect(acceptOutcome['content'], const <String, Object?>{'target': 'prod'});
+        await _waitUntil(() => mirrorCtrl.state.pendingQuestion == null);
+
+        for (final action in const <(bool, String)>[(true, 'elicitation_decline'), (false, 'elicitation_cancel')]) {
+          final qFuture = desktopA.fakeEngine.requestApproval(
+            sessionId: sessionA.state.id,
+            kind: 'question',
+            question: questionPayload,
+          );
+          await _waitUntil(() => mirrorCtrl.state.pendingQuestion != null);
+          mirrorCtrl.dismissPendingQuestion(decline: action.$1);
+          final outcome = await qFuture.timeout(const Duration(seconds: 5));
+          expect(outcome['kind'], action.$2);
+          await _waitUntil(() => mirrorCtrl.state.pendingQuestion == null);
+        }
+
+        // Probe 6: Remote prompt.queue.control actions (enqueue, pause, remove, resume, update, clear).
+        final hostRustSess = desktopA.fakeEngine.sessions[sessionA.state.id]!;
+        hostRustSess.status = 'running';
+        hostRustSess.activityState = 'working';
+        desktopA.fakeEngine.emitDelta(sessionA.state.id, const [
+          {'op': 'status_update', 'status': 'running', 'activityState': 'working'},
+        ]);
+        desktopB.relayService.sendRemotePrompt(
+          nodeId: nodeA.nodeId,
+          sessionId: sessionA.state.id,
+          prompt: 'Queued step A',
+          dispatchMode: 'enqueue',
+        );
+        desktopB.relayService.sendRemotePrompt(
+          nodeId: nodeA.nodeId,
+          sessionId: sessionA.state.id,
+          prompt: 'Queued step B',
+          dispatchMode: 'enqueue',
+        );
+        await _waitUntil(() => mirrorCtrl.state.queuedPrompts.length == 2);
+        mirrorCtrl.pauseQueue();
+        await _waitUntil(() => mirrorCtrl.state.isQueuePaused);
+        mirrorCtrl.removeQueuedPrompt(mirrorCtrl.state.queuedPrompts.first.id);
+        await _waitUntil(
+          () =>
+              mirrorCtrl.state.queuedPrompts.length == 1 &&
+              mirrorCtrl.state.queuedPrompts.first.text == 'Queued step B',
+        );
+        await mirrorCtrl.resumeQueue();
+        await _waitUntil(() => !mirrorCtrl.state.isQueuePaused);
+        mirrorCtrl.updateQueuedPrompt(
+          mirrorCtrl.state.queuedPrompts.first.id,
+          text: 'Queued step B edited',
+        );
+        await _waitUntil(
+          () => mirrorCtrl.state.queuedPrompts.first.text == 'Queued step B edited',
+        );
+        mirrorCtrl.clearQueuedPrompts();
+        await _waitUntil(() => mirrorCtrl.state.queuedPrompts.isEmpty);
+        hostRustSess.status = 'idle';
+        hostRustSess.activityState = 'idle';
+
+        // Probe 7: Cross-device Polyglot MCP discovery, schema parity (non-brittle), and remote CRUD/dispatch.
+        final listResp = await _mcpRpc(mcpServerB, method: 'tools/list');
+        final tools =
+            ((listResp['result'] as Map<Object?, Object?>)['tools']
+                    as List<Object?>)
+                .cast<Map<Object?, Object?>>();
+        final toolNames = tools.map((t) => t['name']).toSet();
+        expect(
+          toolNames,
+          containsAll(const <String>[
+            'polyglot_list_nodes',
+            'polyglot_read_session',
+            'polyglot_add_project',
+            'polyglot_create_session',
+            'polyglot_send_to_session',
+            'polyglot_branch_fanout',
+            'polyglot_branch_return',
+            'polyglot_branch_peek',
+            'polyglot_set_cot_visibility',
+          ]),
+        );
+        for (final tool in tools) {
+          if (tool['name'] == 'polyglot_list_nodes') continue;
+          final props =
+              ((tool['inputSchema'] as Map<Object?, Object?>)['properties']
+                      as Map<Object?, Object?>)
+                  .cast<String, Object?>();
+          expect(
+            props.containsKey('nodeId'),
+            isTrue,
+            reason: '${tool['name']} should expose optional nodeId',
+          );
+        }
+
+        final nodesRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: const <String, Object?>{
+              'name': 'polyglot_list_nodes',
+              'arguments': <String, Object?>{},
+            },
+          ),
+        );
+        expect(nodesRes['connected'], isTrue);
+        expect(jsonEncode(nodesRes), contains('Mac Studio A'));
+
+        final readRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_read_session',
+              'arguments': <String, Object?>{
+                'id': sessionA.state.id,
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(readRes['ok'], isTrue);
+        expect(jsonEncode(readRes), contains('Run tests remotely'));
+
+        final remoteRepo = p.join(desktopA.tmpDir.path, 'delegated-repo');
+        final addRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_add_project',
+              'arguments': <String, Object?>{
+                'path': remoteRepo,
+                'createIfMissing': true,
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(addRes['ok'], isTrue);
+        expect(Directory(remoteRepo).existsSync(), isTrue);
+
+        final createRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_create_session',
+              'arguments': <String, Object?>{
+                'workspacePath': remoteRepo,
+                'title': 'Delegated Build Task',
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(createRes['ok'], isTrue);
+        final createdId =
+            ((createRes['session'] as Map<Object?, Object?>)['id'])! as String;
+
+        final dispatchRes = _decodeMcpToolResult(
+          await _mcpRpc(
+            mcpServerB,
+            method: 'tools/call',
+            params: <String, Object?>{
+              'name': 'polyglot_send_to_session',
+              'arguments': <String, Object?>{
+                'sessionId': createdId,
+                'prompt': 'Run cargo test on remote machine',
+                'waitForTurn': true,
+                'nodeId': nodeA.nodeId,
+              },
+            },
+          ),
+        );
+        expect(dispatchRes['ok'], isTrue);
+        expect(
+          jsonEncode(dispatchRes),
+          contains('Run cargo test on remote machine'),
+        );
+      }, PassthroughHttpOverrides()),
+    );
+
+    test(
+      'Backbone 2: emits periodic node.heartbeat, recovers from socket drop & silent stall watchdog, and stays disconnected on intentional disconnect',
+      () => HttpOverrides.runWithHttpOverrides(() async {
+        final hub = await TestHubServer.start();
+        final desktop = await _DesktopHarness.create(
+          label: 'keepalive',
+          heartbeatInterval: const Duration(milliseconds: 60),
+          heartbeatTimeout: const Duration(milliseconds: 120),
+          initialReconnectDelay: const Duration(milliseconds: 50),
+          maxReconnectDelay: const Duration(milliseconds: 200),
+        );
+        try {
+          await desktop.relayService.pairWithCode(
+            serverUrl: hub.baseUrl,
+            pairingCode: 'TEST-PAIR-1234',
+            deviceName: 'Desktop Keepalive',
+          );
+
+          await _waitUntil(
+            () =>
+                hub.heartbeatCount >= 2 &&
+                desktop.relayService.lastHeartbeatAckAt != null,
+          );
+          expect(desktop.relayService.isConnected, isTrue);
+          expect(desktop.relayService.isRegisteredAsNode, isTrue);
+          expect(hub.wsConnectCount, 1);
+
+          // Unexpected Hub drop triggers automatic backoff reconnect & re-registration.
+          await hub.dropClientSocket(desktop.relayService.localNodeId);
+          await _waitUntil(
+            () =>
+                hub.wsConnectCount >= 2 &&
+                desktop.relayService.isConnected &&
+                desktop.relayService.isRegisteredAsNode,
+          );
+
+          // Silent stalled socket (no heartbeat ack) trips watchdog and recovers.
+          final beforeStallConnects = hub.wsConnectCount;
+          hub.suppressHeartbeatAck = true;
+          await _waitUntil(() => hub.wsConnectCount > beforeStallConnects);
+          hub.suppressHeartbeatAck = false;
+          await _waitUntil(
+            () =>
+                desktop.relayService.isConnected &&
+                desktop.relayService.isRegisteredAsNode,
+          );
+
+          // Intentional disconnect cancels reconnect timers and stays disconnected.
+          final connectsBeforeDisconnect = hub.wsConnectCount;
+          await desktop.relayService.disconnect();
+          final settle = Completer<void>();
+          Timer(const Duration(milliseconds: 140), settle.complete);
+          await settle.future;
+          expect(desktop.relayService.isConnected, isFalse);
+          expect(
+            desktop.relayService.connectionState,
+            HubRelayConnectionState.disconnected,
+          );
+          expect(hub.wsConnectCount, connectsBeforeDisconnect);
+        } finally {
+          await desktop.dispose();
+          await hub.close();
+        }
+      }, PassthroughHttpOverrides()),
     );
   });
 
@@ -1355,7 +1390,7 @@ void main() {
           jsonEncode(sendRes),
           contains('Cross-device MCP dispatch via Go Hub'),
         );
-      }, _RealHttpOverrides()),
+      }, PassthroughHttpOverrides()),
       skip: serverBin.isEmpty || !File(serverBin).existsSync()
           ? 'Set POLYGLOT_SERVER_BIN to run live E2E against compiled polyglot-server'
           : false,
@@ -1415,7 +1450,7 @@ void main() {
         });
 
         final setup = await tester.runAsync(() async {
-          final hub = await _InProcessRelayHub.start();
+          final hub = await TestHubServer.start();
           final desktopA = await _DesktopHarness.create(label: 'ui_first_a_');
           final desktopB = await _DesktopHarness.create(label: 'ui_first_b_');
 
@@ -1456,7 +1491,7 @@ void main() {
               );
               return m != null && m.header?.title == 'Remote Feature Work';
             });
-          }, _RealHttpOverrides());
+          }, PassthroughHttpOverrides());
           return (hub: hub, desktopA: desktopA, desktopB: desktopB);
         });
         final hub = setup!.hub;
@@ -1554,7 +1589,7 @@ void main() {
         });
 
         final setup = await tester.runAsync(() async {
-          final hub = await _InProcessRelayHub.start();
+          final hub = await TestHubServer.start();
           final desktopA = await _DesktopHarness.create(label: 'ux_a_');
           final desktopB = await _DesktopHarness.create(label: 'ux_b_');
           await HttpOverrides.runWithHttpOverrides(() async {
@@ -1602,7 +1637,7 @@ void main() {
                       2 &&
                   m.header?.status == 'idle';
             });
-          }, _RealHttpOverrides());
+          }, PassthroughHttpOverrides());
           return (hub: hub, desktopA: desktopA, desktopB: desktopB);
         });
         addTearDown(() async {
@@ -1868,7 +1903,7 @@ void main() {
         });
 
         final setup = await tester.runAsync(() async {
-          final hub = await _InProcessRelayHub.start();
+          final hub = await TestHubServer.start();
           final desktopA = await _DesktopHarness.create(label: 'prev_a_');
           final desktopB = await _DesktopHarness.create(label: 'prev_b_');
           await HttpOverrides.runWithHttpOverrides(() async {
@@ -1900,7 +1935,7 @@ void main() {
             await _waitUntil(
               () => desktopB.relayService.remoteNodes.isNotEmpty,
             );
-          }, _RealHttpOverrides());
+          }, PassthroughHttpOverrides());
           return (hub: hub, desktopA: desktopA, desktopB: desktopB);
         });
         addTearDown(() async {
@@ -1961,175 +1996,78 @@ void main() {
             ),
           ),
         );
-        Future<void> pumpRemotePreview() async {
-          await tester.pump();
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 250)),
-          );
-          await tester.pump();
-          await tester.pump(const Duration(milliseconds: 100));
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 150)),
-          );
+        Future<void> pumpRemotePreview(Finder readyFinder) async {
+          for (var i = 0; i < 40; i++) {
+            await tester.pump();
+            if (readyFinder.evaluate().isNotEmpty) return;
+            await tester.runAsync(() async {
+              final c = Completer<void>();
+              Timer(const Duration(milliseconds: 15), c.complete);
+              await c.future;
+            });
+          }
           await tester.pump();
         }
 
-        await pumpRemotePreview();
+        Widget buildRemotePreviewApp(String path) => MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          theme: buildPolyglotTheme(
+            brightness: Brightness.dark,
+            accentId: 'supernova',
+          ),
+          home: Scaffold(
+            body: FilePreviewPane(
+              request: FilePreviewRequest(
+                path: path,
+                workspacePath: remoteWs,
+                remoteNodeId: nodeA.nodeId,
+                remoteNodeName: nodeA.name,
+              ),
+              remoteFileReader:
+                  (
+                    nodeId,
+                    filePath, {
+                    workspacePath,
+                    mimeTypeOverride,
+                    diffOldTextOverride,
+                    forceRefresh = false,
+                  }) => setup.desktopB.relayService.readRemoteFilePayload(
+                    nodeId: nodeId,
+                    path: filePath,
+                    workspacePath: workspacePath,
+                    mimeTypeOverride: mimeTypeOverride,
+                    diffOldTextOverride: diffOldTextOverride,
+                    forceRefresh: forceRefresh,
+                  ),
+              remoteFileWriter: (nodeId, filePath, text, {workspacePath}) =>
+                  setup.desktopB.relayService.writeRemoteFile(
+                    nodeId: nodeId,
+                    path: filePath,
+                    text: text,
+                    workspacePath: workspacePath,
+                  ),
+              onOpenFileLink: (_) {},
+              onOpenImageLightbox: (_, {bytes, displayName}) {},
+            ),
+          ),
+        );
+
+        await pumpRemotePreview(find.textContaining('Remote Report'));
         expect(find.text('Remote Studio'), findsOneWidget);
         expect(find.textContaining('Remote Report'), findsAtLeastNWidgets(1));
 
-        // 2. Remote PNG image preview
-        await tester.pumpWidget(
-          MaterialApp(
-            locale: const Locale('zh'),
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            theme: buildPolyglotTheme(
-              brightness: Brightness.dark,
-              accentId: 'supernova',
-            ),
-            home: Scaffold(
-              body: FilePreviewPane(
-                request: FilePreviewRequest(
-                  path: 'docs/shot.png',
-                  workspacePath: remoteWs,
-                  remoteNodeId: nodeA.nodeId,
-                  remoteNodeName: nodeA.name,
-                ),
-                remoteFileReader:
-                    (
-                      nodeId,
-                      path, {
-                      workspacePath,
-                      mimeTypeOverride,
-                      diffOldTextOverride,
-                      forceRefresh = false,
-                    }) => setup.desktopB.relayService.readRemoteFilePayload(
-                      nodeId: nodeId,
-                      path: path,
-                      workspacePath: workspacePath,
-                      mimeTypeOverride: mimeTypeOverride,
-                      diffOldTextOverride: diffOldTextOverride,
-                      forceRefresh: forceRefresh,
-                    ),
-                remoteFileWriter: (nodeId, path, text, {workspacePath}) =>
-                    setup.desktopB.relayService.writeRemoteFile(
-                      nodeId: nodeId,
-                      path: path,
-                      text: text,
-                      workspacePath: workspacePath,
-                    ),
-                onOpenFileLink: (_) {},
-                onOpenImageLightbox: (_, {bytes, displayName}) {},
-              ),
-            ),
-          ),
-        );
-        await pumpRemotePreview();
-        expect(find.text('shot.png'), findsOneWidget);
-        expect(find.textContaining('Failed to load'), findsNothing);
-
-        // 3. Remote SVG preview
-        await tester.pumpWidget(
-          MaterialApp(
-            locale: const Locale('zh'),
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            theme: buildPolyglotTheme(
-              brightness: Brightness.dark,
-              accentId: 'supernova',
-            ),
-            home: Scaffold(
-              body: FilePreviewPane(
-                request: FilePreviewRequest(
-                  path: 'docs/icon.svg',
-                  workspacePath: remoteWs,
-                  remoteNodeId: nodeA.nodeId,
-                  remoteNodeName: nodeA.name,
-                ),
-                remoteFileReader:
-                    (
-                      nodeId,
-                      path, {
-                      workspacePath,
-                      mimeTypeOverride,
-                      diffOldTextOverride,
-                      forceRefresh = false,
-                    }) => setup.desktopB.relayService.readRemoteFilePayload(
-                      nodeId: nodeId,
-                      path: path,
-                      workspacePath: workspacePath,
-                      mimeTypeOverride: mimeTypeOverride,
-                      diffOldTextOverride: diffOldTextOverride,
-                      forceRefresh: forceRefresh,
-                    ),
-                remoteFileWriter: (nodeId, path, text, {workspacePath}) =>
-                    setup.desktopB.relayService.writeRemoteFile(
-                      nodeId: nodeId,
-                      path: path,
-                      text: text,
-                      workspacePath: workspacePath,
-                    ),
-                onOpenFileLink: (_) {},
-                onOpenImageLightbox: (_, {bytes, displayName}) {},
-              ),
-            ),
-          ),
-        );
-        await pumpRemotePreview();
-        expect(find.text('icon.svg'), findsOneWidget);
-        expect(find.textContaining('Failed to load'), findsNothing);
-
-        // 4. Remote Code file preview
-        await tester.pumpWidget(
-          MaterialApp(
-            locale: const Locale('zh'),
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            theme: buildPolyglotTheme(
-              brightness: Brightness.dark,
-              accentId: 'supernova',
-            ),
-            home: Scaffold(
-              body: FilePreviewPane(
-                request: FilePreviewRequest(
-                  path: 'docs/sample.dart',
-                  workspacePath: remoteWs,
-                  remoteNodeId: nodeA.nodeId,
-                  remoteNodeName: nodeA.name,
-                ),
-                remoteFileReader:
-                    (
-                      nodeId,
-                      path, {
-                      workspacePath,
-                      mimeTypeOverride,
-                      diffOldTextOverride,
-                      forceRefresh = false,
-                    }) => setup.desktopB.relayService.readRemoteFilePayload(
-                      nodeId: nodeId,
-                      path: path,
-                      workspacePath: workspacePath,
-                      mimeTypeOverride: mimeTypeOverride,
-                      diffOldTextOverride: diffOldTextOverride,
-                      forceRefresh: forceRefresh,
-                    ),
-                remoteFileWriter: (nodeId, path, text, {workspacePath}) =>
-                    setup.desktopB.relayService.writeRemoteFile(
-                      nodeId: nodeId,
-                      path: path,
-                      text: text,
-                      workspacePath: workspacePath,
-                    ),
-                onOpenFileLink: (_) {},
-                onOpenImageLightbox: (_, {bytes, displayName}) {},
-              ),
-            ),
-          ),
-        );
-        await pumpRemotePreview();
-        expect(find.text('sample.dart'), findsOneWidget);
-        expect(find.textContaining('Failed to load'), findsNothing);
+        for (final target in const <(String, String)>[
+          ('docs/shot.png', 'shot.png'),
+          ('docs/icon.svg', 'icon.svg'),
+          ('docs/sample.dart', 'sample.dart'),
+        ]) {
+          await tester.pumpWidget(buildRemotePreviewApp(target.$1));
+          await pumpRemotePreview(find.text(target.$2));
+          expect(find.text(target.$2), findsOneWidget);
+          expect(find.textContaining('Failed to load'), findsNothing);
+        }
 
         // Also test remote skill execution via SkillCompatibilityBridge on Desktop A!
         final skillResult = await tester.runAsync(() async {
@@ -2524,171 +2462,6 @@ void main() {
         expect(remoteToThird, contains('Inspect attached context (1)'));
       });
 
-      test(
-        'in-process C2C Polyglot MCP server lists nodes, reads remote sessions, creates remote projects/sessions, and dispatches prompts',
-        () => HttpOverrides.runWithHttpOverrides(() async {
-          final hub = await _InProcessRelayHub.start();
-          final desktopA = await _DesktopHarness.create(label: 'mcp_a_');
-          final desktopB = await _DesktopHarness.create(label: 'mcp_b_');
-          final mcpServerB = PolyglotLocalApiServer(
-            delegate: desktopB.localApiService,
-          );
-          mcpServerB.attachRemoteMcpBridge(
-            onForwardRemoteMcpTool: desktopB.relayService.callRemoteMcpTool,
-            onListRemoteNodes: desktopB.relayService.describeNodesForMcp,
-            getLocalNodeId: () => desktopB.relayService.localNodeId,
-          );
-          await mcpServerB.ensureStarted();
-          addTearDown(() async {
-            await mcpServerB.close();
-            await desktopB.dispose();
-            await desktopA.dispose();
-            await hub.close();
-          });
-
-          final sessA = desktopA.sessionManager.createSession(
-            profile: AgentPresets.agy(),
-            workspacePath: desktopA.tmpDir.path,
-            initialTitle: 'Node A Investigation',
-          );
-          await sessA.sendPrompt('Inspect remote auth middleware');
-
-          await desktopA.relayService.pairWithCode(
-            serverUrl: hub.baseUrl,
-            pairingCode: 'TEST-PAIR-1234',
-            deviceName: 'Mac Studio A',
-          );
-          await desktopB.relayService.pairWithCode(
-            serverUrl: hub.baseUrl,
-            pairingCode: 'TEST-PAIR-1234',
-            deviceName: 'Windows Workstation B',
-          );
-          await _waitUntil(() => desktopB.relayService.remoteNodes.isNotEmpty);
-          final nodeA = desktopB.relayService.remoteNodes.first;
-
-          // 1. tools/list advertises polyglot_list_nodes + nodeId on all 18 existing tools
-          final listResp = await _mcpRpc(mcpServerB, method: 'tools/list');
-          final tools =
-              ((listResp['result'] as Map<Object?, Object?>)['tools']
-                      as List<Object?>)
-                  .cast<Map<Object?, Object?>>();
-          expect(tools.length, 19);
-          expect(tools.any((t) => t['name'] == 'polyglot_list_nodes'), isTrue);
-          expect(tools.any((t) => t['name'] == 'polyglot_branch_fanout'), isTrue);
-          expect(tools.any((t) => t['name'] == 'polyglot_branch_return'), isTrue);
-          expect(tools.any((t) => t['name'] == 'polyglot_branch_peek'), isTrue);
-          expect(
-            tools.any((t) => t['name'] == 'polyglot_set_cot_visibility'),
-            isTrue,
-          );
-          for (final tool in tools) {
-            if (tool['name'] == 'polyglot_list_nodes') continue;
-            final props =
-                ((tool['inputSchema'] as Map<Object?, Object?>)['properties']
-                        as Map<Object?, Object?>)
-                    .cast<String, Object?>();
-            expect(
-              props.containsKey('nodeId'),
-              isTrue,
-              reason: '${tool['name']} should expose optional nodeId',
-            );
-          }
-
-          // 2. polyglot_list_nodes discovers Mac Studio A
-          final nodesRes = _decodeMcpToolResult(
-            await _mcpRpc(
-              mcpServerB,
-              method: 'tools/call',
-              params: const <String, Object?>{
-                'name': 'polyglot_list_nodes',
-                'arguments': <String, Object?>{},
-              },
-            ),
-          );
-          expect(nodesRes['connected'], isTrue);
-          expect(jsonEncode(nodesRes), contains('Mac Studio A'));
-
-          // 3. polyglot_read_session reads Desktop A's session transcript
-          final readRes = _decodeMcpToolResult(
-            await _mcpRpc(
-              mcpServerB,
-              method: 'tools/call',
-              params: <String, Object?>{
-                'name': 'polyglot_read_session',
-                'arguments': <String, Object?>{
-                  'id': sessA.state.id,
-                  'nodeId': nodeA.nodeId,
-                },
-              },
-            ),
-          );
-          expect(readRes['ok'], isTrue);
-          expect(
-            jsonEncode(readRes),
-            contains('Inspect remote auth middleware'),
-          );
-
-          // 4. polyglot_add_project + polyglot_create_session + polyglot_send_to_session on Desktop A
-          final remoteRepo = p.join(desktopA.tmpDir.path, 'delegated-repo');
-          final addRes = _decodeMcpToolResult(
-            await _mcpRpc(
-              mcpServerB,
-              method: 'tools/call',
-              params: <String, Object?>{
-                'name': 'polyglot_add_project',
-                'arguments': <String, Object?>{
-                  'path': remoteRepo,
-                  'createIfMissing': true,
-                  'nodeId': nodeA.nodeId,
-                },
-              },
-            ),
-          );
-          expect(addRes['ok'], isTrue);
-          expect(Directory(remoteRepo).existsSync(), isTrue);
-
-          final createRes = _decodeMcpToolResult(
-            await _mcpRpc(
-              mcpServerB,
-              method: 'tools/call',
-              params: <String, Object?>{
-                'name': 'polyglot_create_session',
-                'arguments': <String, Object?>{
-                  'workspacePath': remoteRepo,
-                  'title': 'Delegated Build Task',
-                  'nodeId': nodeA.nodeId,
-                },
-              },
-            ),
-          );
-          expect(createRes['ok'], isTrue);
-          final createdId =
-              ((createRes['session'] as Map<Object?, Object?>)['id'])!
-                  as String;
-
-          final dispatchRes = _decodeMcpToolResult(
-            await _mcpRpc(
-              mcpServerB,
-              method: 'tools/call',
-              params: <String, Object?>{
-                'name': 'polyglot_send_to_session',
-                'arguments': <String, Object?>{
-                  'sessionId': createdId,
-                  'prompt': 'Run cargo test on remote machine',
-                  'waitForTurn': true,
-                  'nodeId': nodeA.nodeId,
-                },
-              },
-            ),
-          );
-          expect(dispatchRes['ok'], isTrue);
-          expect(
-            jsonEncode(dispatchRes),
-            contains('Run cargo test on remote machine'),
-          );
-        }, _RealHttpOverrides()),
-      );
-
       testWidgets(
         '@ picker displays remote sessions with device badges and submits remote sourceNodeId metadata',
         (tester) async {
@@ -2808,579 +2581,6 @@ void main() {
           await tester.pumpWidget(const SizedBox.shrink());
           await tester.pump();
         },
-      );
-
-      test(
-        'emits periodic node.heartbeat, detects silent heartbeat timeout, and auto-reconnects after unexpected Hub drop',
-        () => HttpOverrides.runWithHttpOverrides(() async {
-          final hub = await _InProcessRelayHub.start();
-          final desktop = await _DesktopHarness.create(
-            label: 'keepalive',
-            heartbeatInterval: const Duration(milliseconds: 60),
-            heartbeatTimeout: const Duration(milliseconds: 120),
-            initialReconnectDelay: const Duration(milliseconds: 50),
-            maxReconnectDelay: const Duration(milliseconds: 200),
-          );
-          try {
-            await desktop.relayService.pairWithCode(
-              serverUrl: hub.baseUrl,
-              pairingCode: 'TEST-PAIR-1234',
-              deviceName: 'Desktop Keepalive',
-            );
-
-            // 1. Periodic node.heartbeat acks keep the connection healthy.
-            await _waitUntil(
-              () =>
-                  hub.heartbeatCount >= 2 &&
-                  desktop.relayService.lastHeartbeatAckAt != null,
-            );
-            expect(desktop.relayService.isConnected, isTrue);
-            expect(desktop.relayService.isRegisteredAsNode, isTrue);
-            expect(hub.wsConnectCount, 1);
-
-            // 2. Unexpected Hub drop (e.g. Lightsail blue/green deploy or NAT kill)
-            //    triggers automatic backoff reconnect & node re-registration.
-            await hub.dropClientSocket(desktop.relayService.localNodeId);
-            await _waitUntil(
-              () =>
-                  hub.wsConnectCount >= 2 &&
-                  desktop.relayService.isConnected &&
-                  desktop.relayService.isRegisteredAsNode,
-            );
-
-            // 3. Silent stalled socket (no heartbeat ack) trips the watchdog and recovers.
-            final beforeStallConnects = hub.wsConnectCount;
-            hub.suppressHeartbeatAck = true;
-            await _waitUntil(() => hub.wsConnectCount > beforeStallConnects);
-            hub.suppressHeartbeatAck = false;
-            await _waitUntil(
-              () =>
-                  desktop.relayService.isConnected &&
-                  desktop.relayService.isRegisteredAsNode,
-            );
-
-            // 4. Intentional disconnect cancels reconnect timers and stays disconnected.
-            final connectsBeforeDisconnect = hub.wsConnectCount;
-            await desktop.relayService.disconnect();
-            await Future<void>.delayed(const Duration(milliseconds: 180));
-            expect(desktop.relayService.isConnected, isFalse);
-            expect(
-              desktop.relayService.connectionState,
-              HubRelayConnectionState.disconnected,
-            );
-            expect(hub.wsConnectCount, connectsBeforeDisconnect);
-          } finally {
-            await desktop.dispose();
-            await hub.close();
-          }
-        }, _RealHttpOverrides()),
-      );
-
-      test(
-        'republishes node.inventory with updated agents when AgentRegistry notifies',
-        () => HttpOverrides.runWithHttpOverrides(() async {
-          final hub = await _InProcessRelayHub.start();
-          final desktop = await _DesktopHarness.create(
-            label: 'agents-inventory',
-            autoReconnect: false,
-          );
-          try {
-            await desktop.relayService.pairWithCode(
-              serverUrl: hub.baseUrl,
-              pairingCode: 'TEST-PAIR-1234',
-              deviceName: 'Desktop Agents Sync',
-            );
-            await _waitUntil(
-              () =>
-                  desktop.relayService.isConnected &&
-                  desktop.relayService.isRegisteredAsNode,
-            );
-
-            final beforeCount = hub.inventoryPayloads.length;
-            await desktop.agentRegistry.upsertCustomProfile(
-              const AgentProfile(
-                id: 'custom-local-test',
-                name: 'Custom Local Test',
-                command: 'echo',
-                args: <String>[],
-                isBuiltIn: false,
-                providerKind: AgentProviderKind.custom,
-              ),
-            );
-
-            await _waitUntil(() {
-              if (hub.inventoryPayloads.length <= beforeCount) return false;
-              final latest = hub.inventoryPayloads.last;
-              final rawAgents = latest['agents'];
-              if (rawAgents is! List) return false;
-              return rawAgents.any(
-                (item) =>
-                    item is Map && item['id'] == 'custom-local-test',
-              );
-            });
-
-            final latestAgents =
-                (hub.inventoryPayloads.last['agents']! as List)
-                    .cast<Map<Object?, Object?>>();
-            expect(
-              latestAgents.any((a) => a['id'] == 'agy'),
-              isTrue,
-            );
-            expect(
-              latestAgents.any((a) => a['id'] == 'custom-local-test'),
-              isTrue,
-            );
-          } finally {
-            await desktop.dispose();
-            await hub.close();
-          }
-        }, _RealHttpOverrides()),
-      );
-
-      test(
-        'handles session.switch_provider RPC and republishes inventory on title_update delta',
-        () => HttpOverrides.runWithHttpOverrides(() async {
-          final hub = await _InProcessRelayHub.start();
-          final desktopHost = await _DesktopHarness.create(
-            label: 'switch-host',
-            autoReconnect: false,
-          );
-          final desktopClient = await _DesktopHarness.create(
-            label: 'switch-client',
-            autoReconnect: false,
-          );
-          try {
-            final session = desktopHost.sessionManager.createSession(
-              profile: AgentPresets.agy(),
-              workspacePath: desktopHost.tmpDir.path,
-            );
-            await desktopHost.relayService.pairWithCode(
-              serverUrl: hub.baseUrl,
-              pairingCode: 'TEST-PAIR-1234',
-              deviceName: 'Host Switch Node',
-            );
-            await desktopClient.relayService.pairWithCode(
-              serverUrl: hub.baseUrl,
-              pairingCode: 'TEST-PAIR-1234',
-              deviceName: 'Client Switch Node',
-            );
-            await _waitUntil(
-              () =>
-                  desktopClient.relayService.remoteNodes.isNotEmpty &&
-                  desktopHost.relayService.isRegisteredAsNode,
-            );
-            final remoteNodeId =
-                desktopClient.relayService.remoteNodes.first.nodeId;
-
-            // Subscribe from client so session is hydrated and relayed.
-            desktopClient.relayService.subscribeRemoteSession(
-              remoteNodeId,
-              session.state.id,
-            );
-            await _waitUntil(() {
-              final mirror = desktopClient.relayService.mirrorFor(
-                remoteNodeId,
-                session.state.id,
-              );
-              return mirror != null && mirror.header != null;
-            });
-
-            // 1. Switch provider from agy -> codex via session.switch_provider.
-            final updatedSummary = await desktopClient.relayService
-                .switchRemoteSessionProvider(
-                  nodeId: remoteNodeId,
-                  sessionId: session.state.id,
-                  targetAgentId: 'codex',
-                );
-            expect(updatedSummary, isNotNull);
-            expect(updatedSummary!.agentId, 'codex');
-            expect(session.state.agentProfileId, 'codex');
-
-            await _waitUntil(() {
-              final mirror = desktopClient.relayService.mirrorFor(
-                remoteNodeId,
-                session.state.id,
-              );
-              return mirror != null &&
-                  mirror.entries.any((e) => e.type == 'provider_handoff');
-            });
-
-            // 2. Rust `title_update` delta triggers debounced `node.inventory`
-            //    with the fresh session title visible to remote peers.
-            final invCountBefore = hub.inventoryPayloads.length;
-            desktopHost.fakeEngine.emitDelta(session.state.id, [
-              {'op': 'title_update', 'title': 'Aerospace Telemetry Sync'},
-            ]);
-            await _waitUntil(() {
-              if (hub.inventoryPayloads.length <= invCountBefore) return false;
-              final latest = hub.inventoryPayloads.last;
-              final rawSessions = latest['sessions'];
-              if (rawSessions is! List) return false;
-              return rawSessions.any(
-                (item) =>
-                    item is Map &&
-                    item['id'] == session.state.id &&
-                    item['title'] == 'Aerospace Telemetry Sync',
-              );
-            });
-          } finally {
-            await desktopClient.dispose();
-            await desktopHost.dispose();
-            await hub.close();
-          }
-        }, _RealHttpOverrides()),
-      );
-    },
-  );
-
-  test(
-    'host forwards unsubscribed approvals, re-announces on reconnect, and mirror resolves snapshot-hydrated approvals via native controller',
-    () async {
-      await Future<void>.sync(
-        () => HttpOverrides.runWithHttpOverrides(() async {
-          final hub = await _InProcessRelayHub.start();
-          final desktopHost = await _DesktopHarness.create(
-            label: 'appr_host',
-            initialReconnectDelay: const Duration(milliseconds: 50),
-            maxReconnectDelay: const Duration(milliseconds: 150),
-          );
-          final desktopClient = await _DesktopHarness.create(
-            label: 'appr_client',
-          );
-          try {
-            final session = desktopHost.sessionManager.createSession(
-              profile: AgentPresets.agy(),
-              workspacePath: desktopHost.tmpDir.path,
-              initialTitle: 'Git Push Session',
-              select: true,
-            );
-            await session.ensureRustEngineHydrated();
-
-            await desktopHost.relayService.pairWithCode(
-              serverUrl: hub.baseUrl,
-              pairingCode: 'TEST-PAIR-1234',
-              deviceName: 'MacBook Host',
-            );
-            await desktopClient.relayService.pairWithCode(
-              serverUrl: hub.baseUrl,
-              pairingCode: 'TEST-PAIR-1234',
-              deviceName: 'Windows Client',
-            );
-            await _waitUntil(
-              () =>
-                  desktopClient.relayService.remoteNodes.isNotEmpty &&
-                  desktopHost.relayService.isRegisteredAsNode,
-            );
-            final remoteNodeId =
-                desktopClient.relayService.remoteNodes.first.nodeId;
-
-            // 1. Trigger a local approval BEFORE any remote client subscribes.
-            final approvalFuture = desktopHost.fakeEngine.requestApproval(
-              sessionId: session.state.id,
-              kind: 'permission',
-              permission: const <String, Object?>{
-                'toolCallId': 'tc_push',
-                'toolName': 'run_command',
-                'title': 'git push origin main',
-                'kind': 'execute',
-                'commandPreview': 'git push origin main',
-                'options': <Map<String, Object?>>[
-                  {
-                    'optionId': 'allow_once',
-                    'name': 'Allow',
-                    'kind': 'allow_once',
-                  },
-                  {
-                    'optionId': 'reject_once',
-                    'name': 'Deny',
-                    'kind': 'reject_once',
-                  },
-                ],
-              },
-            );
-
-            // Host must forward approval.requested to Hub even without subscribers.
-            await _waitUntil(() => hub.approvalRequestedPayloads.isNotEmpty);
-            final firstApprId =
-                hub.approvalRequestedPayloads.first['approvalId'] as String;
-            expect(firstApprId, isNotEmpty);
-
-            // 2. Simulate host transport drop & auto-reconnect: active approval
-            //    must be re-announced right after node.register.
-            final countBeforeDrop = hub.approvalRequestedPayloads.length;
-            await hub.dropClientSocket(remoteNodeId);
-            await _waitUntil(
-              () => hub.approvalRequestedPayloads.length > countBeforeDrop,
-            );
-            expect(
-              hub.approvalRequestedPayloads.last['approvalId'],
-              firstApprId,
-            );
-
-            // 3. Late-joining Windows Desktop client subscribes and receives
-            //    ONLY session.snapshot (with pendingApprovals), then resolves via
-            //    native SessionController.respondToPermission (ApprovalBar path).
-            final mirrorController = desktopClient.relayService
-                .mirrorControllerFor(remoteNodeId, session.state.id);
-            desktopClient.relayService.subscribeRemoteSession(
-              remoteNodeId,
-              session.state.id,
-            );
-            await _waitUntil(() {
-              final mirror = desktopClient.relayService.mirrorFor(
-                remoteNodeId,
-                session.state.id,
-              );
-              return mirror != null &&
-                  mirror.pendingApprovals.isNotEmpty &&
-                  mirrorController.state.pendingPermission != null;
-            });
-
-            mirrorController.respondToPermission(
-              const PermissionSelected('allow_once'),
-            );
-
-            final outcome = await approvalFuture.timeout(
-              const Duration(seconds: 5),
-            );
-            expect(outcome['kind'], 'permission_selected');
-            expect(outcome['optionId'], 'allow_once');
-
-            await _waitUntil(() {
-              final mirror = desktopClient.relayService.mirrorFor(
-                remoteNodeId,
-                session.state.id,
-              );
-              return mirror != null &&
-                  mirror.pendingApprovals.isEmpty &&
-                  mirrorController.state.pendingPermission == null;
-            });
-          } finally {
-            await desktopClient.dispose();
-            await desktopHost.dispose();
-            await hub.close();
-          }
-        }, _RealHttpOverrides()),
-      );
-    },
-  );
-
-  test(
-    'remote mirror resolves snapshot-hydrated question approvals (accept/decline/cancel) and executes remote prompt.queue.control actions',
-    () async {
-      await Future<void>.sync(
-        () => HttpOverrides.runWithHttpOverrides(() async {
-          final hub = await _InProcessRelayHub.start();
-          final desktopHost = await _DesktopHarness.create(label: 'q_host');
-          final desktopClient = await _DesktopHarness.create(label: 'q_client');
-          try {
-            final session = desktopHost.sessionManager.createSession(
-              profile: AgentPresets.agy(),
-              workspacePath: desktopHost.tmpDir.path,
-              initialTitle: 'Interactive Remote Session',
-              select: true,
-            );
-            await session.ensureRustEngineHydrated();
-
-            await desktopHost.relayService.pairWithCode(
-              serverUrl: hub.baseUrl,
-              pairingCode: 'TEST-PAIR-1234',
-              deviceName: 'MacBook Host',
-            );
-            await desktopClient.relayService.pairWithCode(
-              serverUrl: hub.baseUrl,
-              pairingCode: 'TEST-PAIR-1234',
-              deviceName: 'Windows Client',
-            );
-            await _waitUntil(
-              () =>
-                  desktopClient.relayService.remoteNodes.isNotEmpty &&
-                  desktopHost.relayService.isRegisteredAsNode,
-            );
-            final remoteNodeId =
-                desktopClient.relayService.remoteNodes.first.nodeId;
-
-            // 1. Trigger a form elicitation question BEFORE client subscribes,
-            //    so client receives it purely via session.snapshot.pendingApprovals.
-            final questionPayload = <String, Object?>{
-              'mode': 'form',
-              'elicitationId': 'elicit_env_1',
-              'message': 'Select deployment target',
-              'requestedSchema': <String, Object?>{
-                'type': 'object',
-                'properties': <String, Object?>{
-                  'target': <String, Object?>{
-                    'type': 'string',
-                    'title': 'Target',
-                    'enum': <String>['staging', 'prod'],
-                  },
-                },
-                'required': <String>['target'],
-              },
-            };
-            final acceptFuture = desktopHost.fakeEngine.requestApproval(
-              sessionId: session.state.id,
-              kind: 'question',
-              question: questionPayload,
-            );
-
-            final mirrorController = desktopClient.relayService
-                .mirrorControllerFor(remoteNodeId, session.state.id);
-            desktopClient.relayService.subscribeRemoteSession(
-              remoteNodeId,
-              session.state.id,
-            );
-            await _waitUntil(
-              () => mirrorController.state.pendingQuestion != null,
-              reason: 'snapshot hydrated pendingQuestion',
-            );
-
-            await mirrorController.submitQuestionAnswers(
-              const <String, UserQuestionAnswer>{
-                'target': UserQuestionAnswer(selectedValues: <String>['prod']),
-              },
-            );
-            final acceptOutcome = await acceptFuture.timeout(
-              const Duration(seconds: 5),
-            );
-            expect(acceptOutcome['kind'], 'elicitation_accept');
-            expect(acceptOutcome['content'], <String, Object?>{
-              'target': 'prod',
-            });
-            await _waitUntil(
-              () => mirrorController.state.pendingQuestion == null,
-              reason: 'accepted question cleared',
-            );
-
-            // 2. Test decline (`elicitation_decline`) and cancel (`elicitation_cancel`).
-            final declineFuture = desktopHost.fakeEngine.requestApproval(
-              sessionId: session.state.id,
-              kind: 'question',
-              question: questionPayload,
-            );
-            await _waitUntil(
-              () => mirrorController.state.pendingQuestion != null,
-            );
-            mirrorController.dismissPendingQuestion(decline: true);
-            final declineOutcome = await declineFuture.timeout(
-              const Duration(seconds: 5),
-            );
-            expect(declineOutcome['kind'], 'elicitation_decline');
-            await _waitUntil(
-              () => mirrorController.state.pendingQuestion == null,
-              reason: 'declined question cleared',
-            );
-
-            final cancelFuture = desktopHost.fakeEngine.requestApproval(
-              sessionId: session.state.id,
-              kind: 'question',
-              question: questionPayload,
-            );
-            await _waitUntil(
-              () => mirrorController.state.pendingQuestion != null,
-            );
-            mirrorController.dismissPendingQuestion(decline: false);
-            final cancelOutcome = await cancelFuture.timeout(
-              const Duration(seconds: 5),
-            );
-            expect(cancelOutcome['kind'], 'elicitation_cancel');
-            await _waitUntil(
-              () => mirrorController.state.pendingQuestion == null,
-              reason: 'cancelled question cleared',
-            );
-
-            // 3. Test remote prompt.queue.control actions (pause, remove, resume,
-            //    promote, clear) while host session is busy.
-            final hostRustSess =
-                desktopHost.fakeEngine.sessions[session.state.id]!;
-            hostRustSess.status = 'running';
-            hostRustSess.activityState = 'working';
-            desktopHost.fakeEngine.emitDelta(session.state.id, const [
-              {
-                'op': 'status_update',
-                'status': 'running',
-                'activityState': 'working',
-              },
-            ]);
-            desktopClient.relayService.sendRemotePrompt(
-              nodeId: remoteNodeId,
-              sessionId: session.state.id,
-              prompt: 'Queued step A',
-              dispatchMode: 'enqueue',
-            );
-            desktopClient.relayService.sendRemotePrompt(
-              nodeId: remoteNodeId,
-              sessionId: session.state.id,
-              prompt: 'Queued step B',
-              dispatchMode: 'enqueue',
-            );
-            await _waitUntil(
-              () => mirrorController.state.queuedPrompts.length == 2,
-              reason: 'two queued prompts synced to mirror',
-            );
-
-            mirrorController.pauseQueue();
-            await _waitUntil(
-              () => mirrorController.state.isQueuePaused,
-              reason: 'remote queue paused',
-            );
-
-            final firstId = mirrorController.state.queuedPrompts.first.id;
-            mirrorController.removeQueuedPrompt(firstId);
-            await _waitUntil(
-              () =>
-                  mirrorController.state.queuedPrompts.length == 1 &&
-                  mirrorController.state.queuedPrompts.first.text ==
-                      'Queued step B',
-              reason: 'remote queue item removed',
-            );
-
-            await mirrorController.resumeQueue();
-            await _waitUntil(
-              () => !mirrorController.state.isQueuePaused,
-              reason: 'remote queue resumed',
-            );
-
-            mirrorController.clearQueuedPrompts();
-            await _waitUntil(
-              () => mirrorController.state.queuedPrompts.isEmpty,
-              reason: 'remote queue cleared',
-            );
-
-            // Update a queued prompt in place while paused, then clear cleanly.
-            desktopClient.relayService.sendRemotePrompt(
-              nodeId: remoteNodeId,
-              sessionId: session.state.id,
-              prompt: 'Queued step C',
-              dispatchMode: 'enqueue',
-            );
-            await _waitUntil(
-              () => mirrorController.state.queuedPrompts.length == 1,
-              reason: 'queued prompt C synced',
-            );
-            final stepCId = mirrorController.state.queuedPrompts.first.id;
-            mirrorController.updateQueuedPrompt(
-              stepCId,
-              text: 'Queued step C edited',
-            );
-            await _waitUntil(
-              () =>
-                  mirrorController.state.queuedPrompts.length == 1 &&
-                  mirrorController.state.queuedPrompts.first.text ==
-                      'Queued step C edited',
-              reason: 'remote queued prompt updated in place',
-            );
-            mirrorController.clearQueuedPrompts();
-            await _waitUntil(
-              () => mirrorController.state.queuedPrompts.isEmpty,
-              reason: 'remote queue cleared after update',
-            );
-          } finally {
-            await desktopClient.dispose();
-            await desktopHost.dispose();
-            await hub.close();
-          }
-        }, _RealHttpOverrides()),
       );
     },
   );

@@ -8,13 +8,11 @@ import 'package:polyglot/infra/app_paths.dart';
 import 'package:polyglot/infra/cdp_browser_bridge.dart';
 import 'package:polyglot/infra/chromium_profile_importer.dart';
 import 'package:polyglot/infra/computer_use_engine.dart';
-import 'package:polyglot/infra/computer_use_safety.dart';
 import 'package:polyglot/infra/json_store.dart';
 import 'package:polyglot/infra/polyglot_browser_mcp_server.dart';
 import 'package:polyglot/infra/polyglot_cu_mcp_server.dart';
 import 'package:polyglot/infra/process_runner.dart';
 import 'package:polyglot/infra/quick_prompt_bridge.dart';
-import 'package:polyglot/infra/quick_prompt_hotkey.dart';
 import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/built_in_browser_service.dart';
 import 'package:polyglot/services/computer_use_service.dart';
@@ -30,6 +28,8 @@ import 'package:polyglot/ui/features/settings/computer_use_settings_tab.dart';
 import 'package:polyglot/ui/features/transcript/markdown_view.dart';
 import 'package:polyglot/ui/features/transcript/web_chip_interactive_card.dart';
 import 'package:sqlite3/sqlite3.dart';
+
+import '../helpers/test_fakes.dart';
 
 final class _FakeProcessRunner implements ProcessRunner {
   _FakeProcessRunner(this.onRun, {this.executables = const {}});
@@ -138,88 +138,6 @@ final class _FakeWindowHandle implements BuiltInBrowserWindowHandle {
   @override
   void removeNavigationListener(VoidCallback listener) {}
 }
-
-final class _FakeOverlayBridge implements ComputerUseOverlayBridge {
-  int showCalls = 0;
-  int hideCalls = 0;
-  bool visible = false;
-
-  @override
-  Future<void> show({int colorArgb = 0xFFF06428}) async {
-    showCalls++;
-    visible = true;
-  }
-
-  @override
-  Future<void> hide() async {
-    hideCalls++;
-    visible = false;
-  }
-}
-
-final class _FakeGlobalHotkeyBackend implements GlobalHotkeyBackend {
-  int _nextId = 1;
-  final Map<int, String> activeShortcuts = {};
-  final Map<int, void Function(int)> listeners = {};
-
-  @override
-  bool get isSupported => true;
-
-  @override
-  bool isValidAccelerator(String accelerator) => accelerator.isNotEmpty;
-
-  @override
-  int? registerGlobal(String accelerator, {required String description}) {
-    final id = _nextId++;
-    activeShortcuts[id] = accelerator;
-    return id;
-  }
-
-  @override
-  bool unregisterById(int shortcutId) => activeShortcuts.remove(shortcutId) != null;
-
-  @override
-  int? addActivatedListener(void Function(int shortcutId) onActivated) {
-    final id = _nextId++;
-    listeners[id] = onActivated;
-    return id;
-  }
-
-  @override
-  void removeListener(int listenerId) => listeners.remove(listenerId);
-
-  void fireActive() {
-    for (final id in activeShortcuts.keys.toList()) {
-      for (final cb in listeners.values.toList()) {
-        cb(id);
-      }
-    }
-  }
-}
-
-final class _PassthroughHttpOverrides extends HttpOverrides {}
-
-Future<Map<String, Object?>> _postMcp(
-  int port,
-  String token,
-  Map<String, Object?> payload,
-) => HttpOverrides.runWithHttpOverrides(() async {
-  final client = HttpClient();
-  try {
-    final req = await client.postUrl(Uri.parse('http://127.0.0.1:$port/mcp'));
-    req.headers.contentType = ContentType.json;
-    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-    req.write(jsonEncode(payload));
-    final resp = await req.close();
-    final body = await utf8.decodeStream(resp);
-    return <String, Object?>{
-      'status': resp.statusCode,
-      'body': body.isNotEmpty && body.startsWith('{') ? jsonDecode(body) : body,
-    };
-  } finally {
-    client.close(force: true);
-  }
-}, _PassthroughHttpOverrides());
 
 void main() {
   group('M4-J — ChromiumProfileImporter & BuiltInBrowserService', () {
@@ -415,7 +333,7 @@ void main() {
         addTearDown(mcpServer.close);
 
         // Unauthorized call rejected with 401.
-        final unauth = await _postMcp(mcpServer.port!, 'wrong-token', const {
+        final unauth = await postMcpJson(mcpServer.port!, 'wrong-token', const {
           'jsonrpc': '2.0',
           'id': 1,
           'method': 'tools/list',
@@ -423,7 +341,7 @@ void main() {
         expect(unauth['status'], 401);
 
         // Authorized browser_status returns domain name ONLY, never cookie value.
-        final statusResp = await _postMcp(
+        final statusResp = await postMcpJson(
           mcpServer.port!,
           mcpServer.authToken!,
           const {
@@ -1264,7 +1182,7 @@ void main() {
         addTearDown(cuMcp.close);
 
         // Disabled by default -> returns error.
-        final disabledCall = await _postMcp(cuMcp.port!, cuMcp.authToken!, const {
+        final disabledCall = await postMcpJson(cuMcp.port!, cuMcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 1,
           'method': 'tools/call',
@@ -1277,7 +1195,7 @@ void main() {
 
         // Enable Computer Use -> list windows succeeds and filters 1Password.
         await settingsService.setComputerUseEnabled(true);
-        final enabledCall = await _postMcp(cuMcp.port!, cuMcp.authToken!, const {
+        final enabledCall = await postMcpJson(cuMcp.port!, cuMcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 2,
           'method': 'tools/call',
@@ -1292,7 +1210,7 @@ void main() {
 
         // Emergency kill-switch immediately halts further actions!
         cuService.emergencyStop();
-        final haltedCall = await _postMcp(cuMcp.port!, cuMcp.authToken!, const {
+        final haltedCall = await postMcpJson(cuMcp.port!, cuMcp.authToken!, const {
           'jsonrpc': '2.0',
           'id': 3,
           'method': 'tools/call',
@@ -1319,8 +1237,8 @@ void main() {
         );
         await settingsService.setComputerUseEnabled(true);
 
-        final overlay = _FakeOverlayBridge();
-        final hotkeys = _FakeGlobalHotkeyBackend();
+        final overlay = FakeOverlayBridge();
+        final hotkeys = FakeGlobalHotkeyBackend();
         final calls = <(String exe, List<String> args)>[];
         var cursorOut = '100,200';
         var sawArmedDuringAction = false;

@@ -17,55 +17,7 @@ import 'package:polyglot/services/app_settings.dart';
 import 'package:polyglot/services/command_registry.dart';
 import 'package:polyglot/ui/design/shortcut_key_bridge.dart';
 
-final class _FakeGlobalHotkeyBackend implements GlobalHotkeyBackend {
-  _FakeGlobalHotkeyBackend({
-    this.supported = true,
-    this.failingAccelerators = const {},
-  });
-
-  final bool supported;
-  final Set<String> failingAccelerators;
-  final Map<int, String> registered = <int, String>{};
-  final Map<int, void Function(int)> listeners = <int, void Function(int)>{};
-  int _nextShortcutId = 1;
-  int _nextListenerId = 1;
-
-  @override
-  bool get isSupported => supported;
-
-  @override
-  bool isValidAccelerator(String accelerator) =>
-      accelerator.contains('+') && accelerator.trim().length >= 3;
-
-  @override
-  int? registerGlobal(String accelerator, {required String description}) {
-    if (failingAccelerators.contains(accelerator)) return null;
-    final id = _nextShortcutId++;
-    registered[id] = accelerator;
-    return id;
-  }
-
-  @override
-  bool unregisterById(int shortcutId) => registered.remove(shortcutId) != null;
-
-  @override
-  int? addActivatedListener(void Function(int shortcutId) onActivated) {
-    final id = _nextListenerId++;
-    listeners[id] = onActivated;
-    return id;
-  }
-
-  @override
-  void removeListener(int listenerId) {
-    listeners.remove(listenerId);
-  }
-
-  void emitActivated(int shortcutId) {
-    for (final cb in List<void Function(int)>.of(listeners.values)) {
-      cb(shortcutId);
-    }
-  }
-}
+import '../helpers/test_fakes.dart';
 
 void main() {
   group('M4-E Localization & Settings Contracts', () {
@@ -355,7 +307,7 @@ void main() {
     test(
       'registers, rebinds, reports conflicts, dispatches triggers, and cleans up',
       () {
-        final backend = _FakeGlobalHotkeyBackend(
+        final backend = FakeGlobalHotkeyBackend(requirePlusInAccelerator: true, 
           failingAccelerators: const {'Alt+Space'},
         );
         var triggers = 0;
@@ -399,7 +351,7 @@ void main() {
     );
 
     test('reports unsupported when host platform lacks global shortcuts', () {
-      final backend = _FakeGlobalHotkeyBackend(supported: false);
+      final backend = FakeGlobalHotkeyBackend(requirePlusInAccelerator: true, supported: false);
       final controller = QuickPromptHotkeyController(
         onTriggered: () {},
         backend: backend,

@@ -22,6 +22,8 @@ import 'package:polyglot/session/agent_state_event.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
 
+import '../helpers/test_fakes.dart';
+
 /// Opt-in live Windows E2E suite executed against the real Windows host:
 ///   flutter test --dart-define=RUN_LIVE_CU_E2E=true test/services/m4_k_live_windows_e2e_test.dart
 ///
@@ -63,30 +65,6 @@ final class _NoopHotkeyBackend implements GlobalHotkeyBackend {
   @override
   void removeListener(int listenerId) {}
 }
-
-final class _PassthroughHttpOverrides extends HttpOverrides {}
-
-Future<Map<String, Object?>> _postMcp(
-  int port,
-  String token,
-  Map<String, Object?> body,
-) => HttpOverrides.runWithHttpOverrides(() async {
-  final client = HttpClient();
-  try {
-    final req = await client.postUrl(Uri.parse('http://127.0.0.1:$port/mcp'));
-    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-    req.headers.contentType = ContentType.json;
-    req.write(jsonEncode(body));
-    final resp = await req.close();
-    final raw = await utf8.decoder.bind(resp).join();
-    return <String, Object?>{
-      'statusCode': resp.statusCode,
-      'body': jsonDecode(raw),
-    };
-  } finally {
-    client.close(force: true);
-  }
-}, _PassthroughHttpOverrides());
 
 Future<bool> _isWindowsPidAlive(int pid) async {
   final res = await Process.run('tasklist', <String>[
@@ -134,7 +112,7 @@ void main() {
           addTearDown(mcp.close);
 
           // 1. Live Windows UI Automation readiness + 3-preset scan via HTTP MCP.
-          final statusResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+          final statusResp = await postMcpJson(mcp.port!, mcp.authToken!, const {
             'jsonrpc': '2.0',
             'id': 1,
             'method': 'tools/call',
@@ -142,7 +120,7 @@ void main() {
               'name': 'cu_status',
               'arguments': <String, Object?>{},
             },
-          });
+          }, statusKey: 'statusCode');
           final statusText =
               ((((statusResp['body']! as Map<String, Object?>)['result']!
                               as Map<String, Object?>)['content']!
@@ -200,6 +178,8 @@ void main() {
           final serverScript = File(p.join(tmp.path, 'live_cu_mcp_server.mjs'));
           serverScript.writeAsStringSync(r'''
 import readline from 'node:readline';
+
+import '../helpers/test_fakes.dart';
 
 const TINY_PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 const mode = process.argv[2] || 'terminator';
@@ -313,7 +293,7 @@ rl.on('line', (line) => {
 
           // 1. Lazy spawn on first call + XPIA untrusted boundary check.
           expect(cuService.isExternalBackendConnected, isFalse);
-          final treeResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+          final treeResp = await postMcpJson(mcp.port!, mcp.authToken!, const {
             'jsonrpc': '2.0',
             'id': 1,
             'method': 'tools/call',
@@ -321,7 +301,7 @@ rl.on('line', (line) => {
               'name': 'cu_ui_tree',
               'arguments': <String, Object?>{'windowTitle': 'Polyglot'},
             },
-          });
+          }, statusKey: 'statusCode');
           expect(cuService.isExternalBackendConnected, isTrue);
           final firstPid = cuService.activeExternalBackendPid!;
           expect(await _isWindowsPidAlive(firstPid), isTrue);
@@ -329,7 +309,7 @@ rl.on('line', (line) => {
           expect(jsonEncode(treeResp['body']), contains('get_window_tree'));
 
           // 2. Inline MCP image block over real Node stdio -> HTTP MCP.
-          final shotResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+          final shotResp = await postMcpJson(mcp.port!, mcp.authToken!, const {
             'jsonrpc': '2.0',
             'id': 2,
             'method': 'tools/call',
@@ -337,7 +317,7 @@ rl.on('line', (line) => {
               'name': 'cu_screenshot',
               'arguments': <String, Object?>{},
             },
-          });
+          }, statusKey: 'statusCode');
           final shotBlocks =
               (((shotResp['body']! as Map<String, Object?>)['result']!
                           as Map<String, Object?>)['content']!
@@ -354,7 +334,7 @@ rl.on('line', (line) => {
           // 3. Steady-state latency across 10 consecutive HTTP -> stdio MCP calls.
           final sw = Stopwatch()..start();
           for (var i = 0; i < 10; i++) {
-            final res = await _postMcp(mcp.port!, mcp.authToken!, {
+            final res = await postMcpJson(mcp.port!, mcp.authToken!, {
               'jsonrpc': '2.0',
               'id': 10 + i,
               'method': 'tools/call',
@@ -362,7 +342,7 @@ rl.on('line', (line) => {
                 'name': 'cu_click',
                 'arguments': <String, Object?>{'elementId': 'btn_$i'},
               },
-            });
+            }, statusKey: 'statusCode');
             expect(
               ((res['body']! as Map<String, Object?>)['result']!
                   as Map<String, Object?>)['isError'],
@@ -390,7 +370,7 @@ rl.on('line', (line) => {
           await settingsService.setComputerUseCustomArgs(
             '"${serverScript.path}" cua',
           );
-          final cuaResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+          final cuaResp = await postMcpJson(mcp.port!, mcp.authToken!, const {
             'jsonrpc': '2.0',
             'id': 30,
             'method': 'tools/call',
@@ -401,7 +381,7 @@ rl.on('line', (line) => {
                 'arguments': <String, Object?>{},
               },
             },
-          });
+          }, statusKey: 'statusCode');
           expect(jsonEncode(cuaResp['body']), contains('cua_sandbox_status'));
           final secondPid = cuService.activeExternalBackendPid!;
           expect(secondPid, isNot(firstPid));
@@ -458,7 +438,7 @@ rl.on('line', (line) => {
           addTearDown(mcp.close);
 
           // 1. Lazily connect to REAL terminator-mcp-agent and list its upstream tools!
-          final listResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+          final listResp = await postMcpJson(mcp.port!, mcp.authToken!, const {
             'jsonrpc': '2.0',
             'id': 1,
             'method': 'tools/call',
@@ -466,7 +446,7 @@ rl.on('line', (line) => {
               'name': 'cu_backend_call',
               'arguments': <String, Object?>{'toolName': '__list__'},
             },
-          });
+          }, statusKey: 'statusCode');
           final listText =
               ((((listResp['body']! as Map<String, Object?>)['result']!
                               as Map<String, Object?>)['content']!
@@ -495,7 +475,7 @@ rl.on('line', (line) => {
           );
 
           // 2. Call REAL upstream Terminator tool through Polyglot's gateway!
-          final appsResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+          final appsResp = await postMcpJson(mcp.port!, mcp.authToken!, const {
             'jsonrpc': '2.0',
             'id': 2,
             'method': 'tools/call',
@@ -506,7 +486,7 @@ rl.on('line', (line) => {
                 'arguments': <String, Object?>{},
               },
             },
-          });
+          }, statusKey: 'statusCode');
           final appsText =
               ((((appsResp['body']! as Map<String, Object?>)['result']!
                               as Map<String, Object?>)['content']!
@@ -571,7 +551,7 @@ rl.on('line', (line) => {
           addTearDown(mcp.close);
 
           // 1. Lazily connect to REAL `cua mcp` and verify discovered computer_* + sandbox_* tools!
-          final listResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+          final listResp = await postMcpJson(mcp.port!, mcp.authToken!, const {
             'jsonrpc': '2.0',
             'id': 1,
             'method': 'tools/call',
@@ -579,7 +559,7 @@ rl.on('line', (line) => {
               'name': 'cu_backend_call',
               'arguments': <String, Object?>{'toolName': '__list__'},
             },
-          });
+          }, statusKey: 'statusCode');
           final listText =
               ((((listResp['body']! as Map<String, Object?>)['result']!
                               as Map<String, Object?>)['content']!
@@ -612,7 +592,7 @@ rl.on('line', (line) => {
           );
 
           // 2. Call REAL upstream CUA `connect_status` through Polyglot's gateway!
-          final statusResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+          final statusResp = await postMcpJson(mcp.port!, mcp.authToken!, const {
             'jsonrpc': '2.0',
             'id': 2,
             'method': 'tools/call',
@@ -623,7 +603,7 @@ rl.on('line', (line) => {
                 'arguments': <String, Object?>{},
               },
             },
-          });
+          }, statusKey: 'statusCode');
           final statusText =
               ((((statusResp['body']! as Map<String, Object?>)['result']!
                               as Map<String, Object?>)['content']!
@@ -967,7 +947,7 @@ rl.on('line', (line) => {
           await mcp.ensureStarted();
           addTearDown(mcp.close);
 
-          final winResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+          final winResp = await postMcpJson(mcp.port!, mcp.authToken!, const {
             'jsonrpc': '2.0',
             'id': 1,
             'method': 'tools/call',
@@ -975,7 +955,7 @@ rl.on('line', (line) => {
               'name': 'cu_list_windows',
               'arguments': <String, Object?>{'limit': 15},
             },
-          });
+          }, statusKey: 'statusCode');
           final winText =
               ((((winResp['body']! as Map<String, Object?>)['result']!
                               as Map<String, Object?>)['content']!
@@ -986,7 +966,7 @@ rl.on('line', (line) => {
           final winJson = jsonDecode(winText) as Map<String, Object?>;
           expect((winJson['windows']! as List<Object?>), isNotEmpty);
 
-          final shotResp = await _postMcp(mcp.port!, mcp.authToken!, const {
+          final shotResp = await postMcpJson(mcp.port!, mcp.authToken!, const {
             'jsonrpc': '2.0',
             'id': 2,
             'method': 'tools/call',
@@ -994,7 +974,7 @@ rl.on('line', (line) => {
               'name': 'cu_screenshot',
               'arguments': <String, Object?>{},
             },
-          });
+          }, statusKey: 'statusCode');
           final shotBlocks =
               (((shotResp['body']! as Map<String, Object?>)['result']!
                           as Map<String, Object?>)['content']!

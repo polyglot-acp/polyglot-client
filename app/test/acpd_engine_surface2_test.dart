@@ -19,6 +19,8 @@ import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
 
+import 'helpers/test_fakes.dart';
+
 void main() {
   final nativeBindings = AcpdFfiBindings.tryOpen();
 
@@ -155,10 +157,21 @@ void main() {
         );
         expect(shellEntry, isNotNull);
         expect(shellEntry!.stdout, contains('surface2_shell_ok'));
-        await Future<void>.delayed(const Duration(milliseconds: 60));
 
-        final snapAfterShell = await bridge1.subscribeSession(session1.state.id);
-        final snapEntries = (snapAfterShell['entries'] as List?) ?? const [];
+        var snapEntries = const <Object?>[];
+        await waitUntilCondition(() {
+          return snapEntries.any(
+            (e) =>
+                e is Map &&
+                e['type'] == 'local_shell' &&
+                (e['stdout'] as String? ?? '').contains('surface2_shell_ok'),
+          );
+        }, triggers: <Stream<Object?>>[
+          Stream<void>.periodic(const Duration(milliseconds: 10)).asyncMap<void>((_) async {
+            final snap = await bridge1.subscribeSession(session1.state.id);
+            snapEntries = (snap['entries'] as List?) ?? const <Object?>[];
+          }),
+        ]);
         expect(
           snapEntries.any(
             (e) =>
@@ -252,7 +265,11 @@ void main() {
 
         // Provider switch mid-thread inside Rust.
         await restored.switchProvider(targetProfile: profileB);
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await waitUntilCondition(
+          () =>
+              restored.state.agentProfileId == profileB.id &&
+              restored.state.entries.whereType<ProviderHandoffEntry>().isNotEmpty,
+        );
         expect(restored.state.agentProfileId, profileB.id);
         expect(
           restored.state.entries.whereType<ProviderHandoffEntry>(),
@@ -285,7 +302,9 @@ void main() {
             payload: <String, Object?>{'sessionId': sessionId},
           ),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await waitUntilCondition(
+          () => relayedOut.any((e) => e.type == HubMessageType.sessionSnapshot),
+        );
         final forwardedSnaps = relayedOut
             .where((e) => e.type == HubMessageType.sessionSnapshot)
             .toList();
@@ -306,20 +325,16 @@ void main() {
 
         // Wait until Agent B finishes turn and zero-diff deltas flow to both
         // local restored controller and remote relayedOut!
-        final deadline = DateTime.now().add(const Duration(seconds: 15));
-        while (DateTime.now().isBefore(deadline)) {
-          final hasRemoteAnswer = restored.state.entries
-              .whereType<AssistantMessageEntry>()
-              .any(
-                (e) => e.text.contains(
-                  '[AgentB|new|opt=allow_always] Remote prompt via zero-diff Rust relay',
-                ),
-              );
-          if (hasRemoteAnswer && restored.state.status == SessionStatus.idle) {
-            break;
-          }
-          await Future<void>.delayed(const Duration(milliseconds: 40));
-        }
+        await waitUntilCondition(
+          () =>
+              restored.state.status == SessionStatus.idle &&
+              restored.state.entries.whereType<AssistantMessageEntry>().any(
+                (e) =>
+                    e.text.contains('[AgentB|new|opt=allow_always]') &&
+                    e.text.contains('Remote prompt via zero-diff Rust relay'),
+              ),
+          timeout: const Duration(seconds: 15),
+        );
 
         final agentBAnswers = restored.state.entries
             .whereType<AssistantMessageEntry>()
@@ -420,18 +435,20 @@ void main() {
         session.enqueuePrompt('Queued beta');
 
         // Wait until Rust emits QueueReplace with both items.
-        final waitQueueDeadline = DateTime.now().add(const Duration(seconds: 5));
-        while (DateTime.now().isBefore(waitQueueDeadline) &&
-            session.state.queuedPrompts.length < 2) {
-          await Future<void>.delayed(const Duration(milliseconds: 25));
-        }
+        await waitUntilCondition(
+          () => session.state.queuedPrompts.length == 2,
+        );
         expect(session.state.queuedPrompts.length, 2);
         final firstQueuedId = session.state.queuedPrompts.first.id;
 
         // Update first item text and pause queue (strict FIFO order preserved).
         session.updateQueuedPrompt(firstQueuedId, text: 'Queued alpha edited');
         session.pauseQueue();
-        await Future<void>.delayed(const Duration(milliseconds: 80));
+        await waitUntilCondition(
+          () =>
+              session.state.isQueuePaused &&
+              session.state.queuedPrompts.first.text == 'Queued alpha edited',
+        );
 
         expect(session.state.isQueuePaused, isTrue);
         expect(session.state.queuedPrompts.first.text, 'Queued alpha edited');
@@ -442,24 +459,20 @@ void main() {
         await turn1.timeout(const Duration(seconds: 15));
 
         // Because queue is paused, neither queued prompt drained yet!
-        await Future<void>.delayed(const Duration(milliseconds: 80));
+        await waitUntilCondition(() => session.state.status == SessionStatus.idle);
         expect(session.state.queuedPrompts.length, 2);
 
         // Resume queue -> Rust drains 'Queued alpha edited' then 'Queued beta' in strict FIFO order!
         await session.resumeQueue();
-        final drainDeadline = DateTime.now().add(const Duration(seconds: 15));
-        while (DateTime.now().isBefore(drainDeadline)) {
-          final texts = session.state.entries
-              .whereType<AssistantMessageEntry>()
-              .map((e) => e.text)
-              .toList();
-          if (texts.any((t) => t.contains('Queued beta')) &&
+        await waitUntilCondition(
+          () =>
               session.state.queuedPrompts.isEmpty &&
-              session.state.status == SessionStatus.idle) {
-            break;
-          }
-          await Future<void>.delayed(const Duration(milliseconds: 40));
-        }
+              session.state.status == SessionStatus.idle &&
+              session.state.entries
+                  .whereType<AssistantMessageEntry>()
+                  .any((e) => e.text.contains('Queued beta')),
+          timeout: const Duration(seconds: 15),
+        );
 
         expect(session.state.queuedPrompts, isEmpty);
         final replies = session.state.entries
