@@ -1271,5 +1271,118 @@ branch refs/heads/main
         expect(wrongRoute.statusCode, isNot(HttpStatus.ok));
       },
     );
+
+    test(
+      'echoes canonical nodeId and nodeName in MCP session tool responses (local and forwarded remote)',
+      () async {
+        final mcpUrl = '${apiServer.baseUrl!}/mcp';
+        final token = apiServer.authToken!;
+
+        apiServer.attachRemoteMcpBridge(
+          getLocalNodeId: () => 'dev_desktop_local_1',
+          onListRemoteNodes: () => const <String, Object?>{
+            'ok': true,
+            'connected': true,
+            'localNodeId': 'dev_desktop_local_1',
+            'localDeviceName': 'Workstation Alpha',
+            'nodes': <Map<String, Object?>>[
+              <String, Object?>{
+                'nodeId': 'dev_remote_peer_2',
+                'name': 'Lab Linux Box',
+                'online': true,
+              },
+            ],
+          },
+          onForwardRemoteMcpTool: ({
+            required nodeId,
+            required toolName,
+            required args,
+            callerSessionId,
+            delegationChain = const <String>[],
+          }) async {
+            // Simulate a remote peer returning bare JSON without nodeId/nodeName.
+            return LocalApiResponse.ok(<String, Object?>{
+              'ok': true,
+              'session': <String, Object?>{
+                'id': 'session-remote-brand-new',
+                'title': 'Remote Worker',
+              },
+            });
+          },
+        );
+
+        Future<Map<String, Object?>> callMcp(
+          int id,
+          String name,
+          Map<String, Object?> args,
+        ) async {
+          final res = await _sendJson(
+            client,
+            'POST',
+            mcpUrl,
+            bearerToken: token,
+            payload: <String, Object?>{
+              'jsonrpc': '2.0',
+              'id': id,
+              'method': 'tools/call',
+              'params': <String, Object?>{'name': name, 'arguments': args},
+            },
+          );
+          final result =
+              (res.body['result']! as Map<Object?, Object?>)
+                  .cast<String, Object?>();
+          expect(result['isError'], isFalse, reason: '$name failed: $result');
+          final text =
+              ((result['content']! as List<Object?>).first!
+                      as Map<Object?, Object?>)['text']!
+                  as String;
+          return (jsonDecode(text) as Map<Object?, Object?>)
+              .cast<String, Object?>();
+        }
+
+        // 1. Local Desktop calls: create, read, read_diffs all echo local nodeId & nodeName.
+        final created = await callMcp(101, 'polyglot_create_session', const {
+          'title': 'Echo Test Session',
+        });
+        expect(created['nodeId'], 'dev_desktop_local_1');
+        expect(created['nodeName'], 'Workstation Alpha');
+        final createdSession =
+            (created['session']! as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        final sid = createdSession['id']! as String;
+        expect(createdSession['nodeId'], 'dev_desktop_local_1');
+
+        final read = await callMcp(102, 'polyglot_read_session', {'id': sid});
+        expect(read['nodeId'], 'dev_desktop_local_1');
+        expect(read['nodeName'], 'Workstation Alpha');
+
+        final diffs = await callMcp(103, 'polyglot_read_session_diffs', {
+          'id': sid,
+        });
+        expect(diffs['nodeId'], 'dev_desktop_local_1');
+        expect(diffs['nodeName'], 'Workstation Alpha');
+
+        // 2. Forwarded remote calls (create, send, read, read_diffs) stamp target nodeId & nodeName.
+        for (final tool in const <String>[
+          'polyglot_create_session',
+          'polyglot_send_to_session',
+          'polyglot_read_session',
+          'polyglot_read_session_diffs',
+        ]) {
+          final remote = await callMcp(110, tool, <String, Object?>{
+            'nodeId': 'dev_remote_peer_2',
+            'id': 'session-remote-brand-new',
+            'prompt': 'ping',
+          });
+          expect(remote['nodeId'], 'dev_remote_peer_2', reason: tool);
+          expect(remote['nodeName'], 'Lab Linux Box', reason: tool);
+          expect(
+            (remote['session']! as Map<Object?, Object?>)['nodeId'],
+            'dev_remote_peer_2',
+            reason: tool,
+          );
+        }
+      },
+    );
   });
 }

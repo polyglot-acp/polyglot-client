@@ -11,6 +11,7 @@ import '../../infra/desktop_window.dart';
 import '../../infra/file_preview_loader.dart';
 import '../../infra/hub_protocol.dart';
 import '../../infra/polyglot_local_api_server.dart';
+import '../../infra/session_tool_node_identity.dart';
 import '../../session/hub_session_mapper.dart';
 import '../../session/session_controller.dart';
 import '../../session/slash_command_catalog.dart';
@@ -21,6 +22,7 @@ import '../local_api_service.dart';
 import '../shell_assistant_service.dart';
 import '../skills_registry.dart';
 import '../workspace_service.dart';
+import 'tool_raw_input_bounds.dart';
 
 /// Host-side (Node role) relay handler exposing this Polyglot desktop's local
 /// sessions, inline shell, skills metadata, and workspace files to remote peer
@@ -59,6 +61,7 @@ final class RelayHostHandler {
   static const int defaultSnapshotTailLimit = 80;
   static const int maxSnapshotTailLimit = 200;
   static const int maxSnapshotEntryFieldChars = 64 * 1024;
+  static const int maxSnapshotToolRawInputBytes = maxToolRawInputBytes;
 
   final SettingsService settingsService;
   final WorkspaceService workspaceService;
@@ -988,13 +991,21 @@ final class RelayHostHandler {
         _sendError(corr, 'unknown_tool', 'Unknown Polyglot MCP tool: $toolName');
         return;
       }
+      final enrichedBody = resp.isSuccess
+          ? enrichSessionToolNodeIdentityBody(
+              toolName: toolName,
+              body: resp.body,
+              nodeId: getLocalNodeId(),
+              nodeName: getLocalDeviceName(),
+            )
+          : null;
       if (resp.isSuccess && _kInventoryMutatingMcpTools.contains(toolName)) {
         sendNodeInventory();
       }
       _sendAck(corr, <String, Object?>{
         'ok': resp.isSuccess,
         'statusCode': resp.statusCode,
-        'body': resp.body,
+        'body': enrichedBody ?? resp.body,
       });
     } catch (err) {
       _sendError(corr, 'mcp_call_failed', err.toString());
@@ -1787,7 +1798,7 @@ final class RelayHostHandler {
       copy['outputTruncated'] = true;
     }
 
-    return mutated ?? entry;
+    return capWireEntryToolRawInput(mutated ?? entry, _capWireEntry);
   }
 
   Map<String, Object?> _serializeSession(

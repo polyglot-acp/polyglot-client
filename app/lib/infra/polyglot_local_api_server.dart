@@ -6,6 +6,8 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import 'session_tool_node_identity.dart';
+
 /// Structured response returned by [PolyglotLocalApiDelegate] methods and
 /// translated into either HTTP+JSON REST responses or MCP tool results.
 final class LocalApiResponse {
@@ -1220,22 +1222,17 @@ final class PolyglotLocalApiServer {
       };
     }
 
-    final LocalApiResponse? resp;
+    LocalApiResponse? resp;
     if (toolName == 'polyglot_list_nodes') {
-      final summary =
-          _remoteNodesProvider?.call() ??
-          const <String, Object?>{
-            'ok': true,
-            'connected': false,
-            'nodes': <Object?>[],
-          };
-      resp = LocalApiResponse.ok(summary);
+      resp = LocalApiResponse.ok(
+        _remoteNodesProvider?.call() ??
+            const <String, Object?>{'ok': true, 'connected': false, 'nodes': <Object?>[]},
+      );
     } else {
-      final rawTargetNodeId = args['nodeId'] is String
-          ? (args['nodeId']! as String).trim()
-          : '';
+      final rawTargetNodeId = args['nodeId'] is String ? (args['nodeId']! as String).trim() : '';
       final localId = _localNodeIdProvider?.call().trim() ?? '';
-      if (rawTargetNodeId.isNotEmpty && rawTargetNodeId != localId) {
+      final isRemote = rawTargetNodeId.isNotEmpty && rawTargetNodeId != localId;
+      if (isRemote) {
         final forwarder = _remoteMcpForwarder;
         if (forwarder == null) {
           resp = LocalApiResponse.error(
@@ -1245,25 +1242,24 @@ final class PolyglotLocalApiServer {
         } else {
           final forwardedArgs = Map<String, Object?>.of(args)..remove('nodeId');
           final rawChain = args['delegationChain'];
-          final chain = rawChain is List
-              ? rawChain.whereType<String>().toList(growable: false)
-              : const <String>[];
+          final chain = rawChain is List ? rawChain.whereType<String>().toList(growable: false) : const <String>[];
           resp = await forwarder(
-            nodeId: rawTargetNodeId,
-            toolName: toolName,
-            args: forwardedArgs,
-            callerSessionId: callerSessionId,
-            delegationChain: chain,
+            nodeId: rawTargetNodeId, toolName: toolName, args: forwardedArgs,
+            callerSessionId: callerSessionId, delegationChain: chain,
           );
         }
       } else {
         resp = await executeLocalMcpTool(
-          delegate: delegate,
-          toolName: toolName,
-          args: args,
-          callerSessionId: callerSessionId,
-          callerBranchId: callerBranchId,
+          delegate: delegate, toolName: toolName, args: args,
+          callerSessionId: callerSessionId, callerBranchId: callerBranchId,
         );
+      }
+      if (resp != null && resp.isSuccess) {
+        final enriched = enrichSessionToolNodeIdentityBody(
+          toolName: toolName, body: resp.body, nodeId: isRemote ? rawTargetNodeId : localId,
+          nodesSummary: _remoteNodesProvider?.call(), isLocal: !isRemote,
+        );
+        if (enriched != null) resp = LocalApiResponse(statusCode: resp.statusCode, body: enriched);
       }
     }
 

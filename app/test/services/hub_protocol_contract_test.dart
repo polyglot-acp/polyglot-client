@@ -168,6 +168,29 @@ void main() {
         expect(tool.status, ToolCallStatus.completed);
         final assistant = settled.state.entries[3] as AssistantMessageEntry;
         expect(assistant.isStreaming, isFalse);
+
+        // HubRemoteTranscriptEntry preserves bounded rawInput across canonical
+        // ToolCallEntry JSON wire round-trips.
+        final mcpTool = ToolCallEntry(
+          id: 'ent-tc-mcp',
+          timestamp: DateTime.utc(2026, 12, 26, 1, 0),
+          toolCallId: 'call-mcp-read',
+          title: 'call_mcp_tool',
+          kind: 'execute',
+          status: ToolCallStatus.completed,
+          rawInput: const <String, Object?>{
+            'ServerName': 'polyglot_app',
+            'ToolName': 'polyglot_read_session',
+            'Arguments': <String, Object?>{
+              'id': 'session-remote-01',
+              'nodeId': 'dev_desktop_1',
+            },
+          },
+        );
+        final wireJson = HubSessionMapper.entryToJson(mcpTool);
+        final remoteEntry = HubRemoteTranscriptEntry.fromJson(wireJson);
+        expect(remoteEntry.rawInput, equals(mcpTool.rawInput));
+        expect(remoteEntry.toolCallId, 'call-mcp-read');
       },
     );
 

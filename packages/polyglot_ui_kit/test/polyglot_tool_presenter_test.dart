@@ -177,6 +177,67 @@ void main() {
     );
 
     test(
+      'extracts navigable portal from direct args and AGY call_mcp_tool wrapper when large output is saved to disk',
+      () {
+        const savedToDiskOutput =
+            'The output was large and was saved to: file:///C:/Users/example/.gemini/antigravity-cli/brain/out.txt';
+
+        final agyWrapped = PolyglotToolPresenter.present(
+          title: 'call_mcp_tool',
+          kind: 'execute',
+          rawInput: const <String, Object?>{
+            'ServerName': 'polyglot_app',
+            'ToolName': 'polyglot_read_session',
+            'Arguments': <String, Object?>{
+              'id': 'session-abc123456789',
+              'nodeId': 'dev_workstation_1',
+              'tailTurns': 8,
+            },
+          },
+          outputText: savedToDiskOutput,
+        )!;
+        expect(agyWrapped.canonicalToolName, 'polyglot_read_session');
+        expect(agyWrapped.title, 'Read session');
+        expect(agyWrapped.isError, isFalse);
+        expect(agyWrapped.hasNavigablePortal, isTrue);
+        expect(
+          agyWrapped.portalTarget,
+          const PolyglotSessionPortalTarget(
+            sessionId: 'session-abc123456789',
+            nodeId: 'dev_workstation_1',
+          ),
+        );
+        expect(agyWrapped.summary, 'session-abc12… · @dev_workstation_1');
+        expect(
+          agyWrapped.metadataChips,
+          containsAll(<String>['last 8 turns', '@dev_workstation_1']),
+        );
+
+        final directArgs = PolyglotToolPresenter.present(
+          title: 'MCP Tool polyglot_read_session',
+          kind: 'execute',
+          rawInput: const <String, Object?>{
+            'id': 'session-direct-42',
+            'nodeId': 'dev_workstation_2',
+            'title': 'Mobile Portal Fix',
+          },
+          outputText: savedToDiskOutput,
+        )!;
+        expect(directArgs.canonicalToolName, 'polyglot_read_session');
+        expect(directArgs.hasNavigablePortal, isTrue);
+        expect(
+          directArgs.portalTarget,
+          const PolyglotSessionPortalTarget(
+            sessionId: 'session-direct-42',
+            nodeId: 'dev_workstation_2',
+            displayTitle: 'Mobile Portal Fix',
+          ),
+        );
+        expect(directArgs.summary, 'Mobile Portal Fix · @dev_workstation_2');
+      },
+    );
+
+    test(
       'surfaces MCP isError/denied session failures and suppresses dead portalTarget',
       () {
         final denied = PolyglotToolPresenter.present(

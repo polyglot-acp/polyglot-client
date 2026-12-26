@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:acp/acp.dart';
@@ -550,6 +551,86 @@ void main() {
 
         final fileAtt = updatedAtts[1]! as Map<String, Object?>;
         expect(fileAtt['path'], '/tmp/main.dart');
+      },
+    );
+
+    test(
+      'bounds oversized ToolCall rawInput to <= 4 KiB on cold SQLite snapshots while preserving compact MCP metadata',
+      () async {
+        final now = DateTime(2026, 12, 26, 10, 0);
+        final mcpReadInput = <String, Object?>{
+          'ServerName': 'polyglot_app',
+          'ToolName': 'polyglot_read_session',
+          'Arguments': <String, Object?>{
+            'id': 'session-target-42',
+            'nodeId': 'dev_desktop_1',
+          },
+        };
+        final hugeWriteInput = <String, Object?>{
+          'Path': '/repo/lib/huge.dart',
+          'Overwrite': true,
+          'Content': '哈' * 20000,
+        };
+        db.saveSession(
+          SessionSnapshot(
+            id: 'sess-cold-raw-input',
+            agentProfileId: 'agy',
+            workspacePath: tmpDir.path,
+            title: 'Cold RawInput Session',
+            status: SessionStatus.idle,
+            entries: <TranscriptEntry>[
+              ToolCallEntry(
+                id: 'tc-mcp',
+                timestamp: now,
+                toolCallId: 'call-mcp',
+                title: 'call_mcp_tool',
+                kind: 'execute',
+                status: ToolCallStatus.completed,
+                rawInput: mcpReadInput,
+                rawOutput:
+                    'The output was large and was saved to: file:///tmp/out.txt',
+              ),
+              ToolCallEntry(
+                id: 'tc-write',
+                timestamp: now.add(const Duration(seconds: 1)),
+                toolCallId: 'call-write',
+                title: 'write_file',
+                kind: 'edit',
+                status: ToolCallStatus.completed,
+                rawInput: hugeWriteInput,
+              ),
+            ],
+            createdAt: now,
+            updatedAt: now.add(const Duration(seconds: 2)),
+          ),
+        );
+        sessionManager.restoreFromDatabase(lazyLoadEntries: true);
+
+        await handler.handleSessionSubscribe(
+          HubEnvelope(
+            id: 'sub-raw-input',
+            type: HubMessageType.sessionSubscribe,
+            payload: const <String, Object?>{
+              'sessionId': 'sess-cold-raw-input',
+              'tailLimit': 10,
+            },
+          ),
+        );
+
+        expect(sent, hasLength(1));
+        final entries = (sent.single.payload['entries'] as List<Object?>)
+            .cast<Map<String, Object?>>();
+        expect(entries, hasLength(2));
+        expect(entries[0]['rawInput'], equals(mcpReadInput));
+
+        final boundedWrite = entries[1]['rawInput'] as Map<String, Object?>;
+        expect(
+          utf8.encode(jsonEncode(boundedWrite)).length,
+          lessThanOrEqualTo(RelayHostHandler.maxSnapshotToolRawInputBytes),
+        );
+        expect(boundedWrite['Path'], '/repo/lib/huge.dart');
+        expect(boundedWrite['Overwrite'], isTrue);
+        expect(boundedWrite['Content'] as String, endsWith('…'));
       },
     );
   });
