@@ -990,13 +990,19 @@ final class RelayHostHandler {
         _sendError(corr, 'unknown_tool', 'Unknown Polyglot MCP tool: $toolName');
         return;
       }
-      if (resp.isSuccess && _kInventoryMutatingMcpTools.contains(toolName)) {
+      final enriched = PolyglotLocalApiServer.enrichSessionToolNodeIdentity(
+        toolName: toolName,
+        response: resp,
+        nodeId: getLocalNodeId(),
+        nodeName: getLocalDeviceName(),
+      );
+      if (enriched.isSuccess && _kInventoryMutatingMcpTools.contains(toolName)) {
         sendNodeInventory();
       }
       _sendAck(corr, <String, Object?>{
-        'ok': resp.isSuccess,
-        'statusCode': resp.statusCode,
-        'body': resp.body,
+        'ok': enriched.isSuccess,
+        'statusCode': enriched.statusCode,
+        'body': enriched.body,
       });
     } catch (err) {
       _sendError(corr, 'mcp_call_failed', err.toString());

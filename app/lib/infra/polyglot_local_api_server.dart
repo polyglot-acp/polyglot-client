@@ -1248,22 +1248,36 @@ final class PolyglotLocalApiServer {
           final chain = rawChain is List
               ? rawChain.whereType<String>().toList(growable: false)
               : const <String>[];
-          resp = await forwarder(
+          final rawResp = await forwarder(
             nodeId: rawTargetNodeId,
             toolName: toolName,
             args: forwardedArgs,
             callerSessionId: callerSessionId,
             delegationChain: chain,
           );
+          resp = enrichSessionToolNodeIdentity(
+            toolName: toolName,
+            response: rawResp,
+            nodeId: rawTargetNodeId,
+            nodeName: _resolveNodeNameFromBridge(rawTargetNodeId),
+          );
         }
       } else {
-        resp = await executeLocalMcpTool(
+        final rawResp = await executeLocalMcpTool(
           delegate: delegate,
           toolName: toolName,
           args: args,
           callerSessionId: callerSessionId,
           callerBranchId: callerBranchId,
         );
+        resp = rawResp == null
+            ? null
+            : enrichSessionToolNodeIdentity(
+                toolName: toolName,
+                response: rawResp,
+                nodeId: localId,
+                nodeName: _resolveLocalNodeNameFromBridge(),
+              );
       }
     }
 
@@ -1291,6 +1305,73 @@ final class PolyglotLocalApiServer {
         ],
       },
     };
+  }
+
+  static const Set<String> _kSessionNodeEchoTools = <String>{
+    'polyglot_create_session',
+    'polyglot_send_to_session',
+    'polyglot_read_session',
+    'polyglot_read_session_diffs',
+  };
+
+  /// Stamps canonical `nodeId` (and `nodeName` when known) onto successful
+  /// session-portal MCP responses so mobile/desktop clients always resolve
+  /// clickable portals even for brand-new uncached remote sessions.
+  static LocalApiResponse enrichSessionToolNodeIdentity({
+    required String toolName,
+    required LocalApiResponse response,
+    String? nodeId,
+    String? nodeName,
+  }) {
+    if (!response.isSuccess || !_kSessionNodeEchoTools.contains(toolName)) {
+      return response;
+    }
+    final cleanNodeId = nodeId?.trim() ?? '';
+    final cleanNodeName = nodeName?.trim() ?? '';
+    if (cleanNodeId.isEmpty && cleanNodeName.isEmpty) return response;
+
+    final body = Map<String, Object?>.of(response.body);
+    if (cleanNodeId.isNotEmpty) {
+      final existing = body['nodeId'];
+      if (existing is! String || existing.trim().isEmpty) {
+        body['nodeId'] = cleanNodeId;
+      }
+      final rawSession = body['session'];
+      if (rawSession is Map<Object?, Object?>) {
+        final sessionMap = rawSession.map((k, v) => MapEntry(k.toString(), v));
+        final sessionNodeId = sessionMap['nodeId'];
+        if (sessionNodeId is! String || sessionNodeId.trim().isEmpty) {
+          sessionMap['nodeId'] = cleanNodeId;
+          body['session'] = sessionMap;
+        }
+      }
+    }
+    if (cleanNodeName.isNotEmpty) {
+      final existingName = body['nodeName'];
+      if (existingName is! String || existingName.trim().isEmpty) {
+        body['nodeName'] = cleanNodeName;
+      }
+    }
+    return LocalApiResponse(statusCode: response.statusCode, body: body);
+  }
+
+  String? _resolveLocalNodeNameFromBridge() {
+    final summary = _remoteNodesProvider?.call();
+    final name = summary?['localDeviceName'];
+    return name is String && name.trim().isNotEmpty ? name.trim() : null;
+  }
+
+  String? _resolveNodeNameFromBridge(String targetNodeId) {
+    final summary = _remoteNodesProvider?.call();
+    final rawNodes = summary?['nodes'];
+    if (rawNodes is! List) return null;
+    for (final item in rawNodes) {
+      if (item is Map<Object?, Object?> && item['nodeId'] == targetNodeId) {
+        final name = item['name'];
+        if (name is String && name.trim().isNotEmpty) return name.trim();
+      }
+    }
+    return null;
   }
 
   /// Dispatches a local `polyglot_*` MCP tool invocation directly against
