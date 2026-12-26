@@ -1,7 +1,7 @@
 # ADR 0014: Sky Islands Unified Spatial Design System & Degrees-of-Freedom Grammar
 
 - **Status:** Accepted
-- **Date:** 2026-12-26
+- **Date:** 2026-12-26 (Revised 2026-12-26 — Production Evolution PR #33–#36)
 - **Repositories:** `polyglot-mobile`, `polyglot` (`packages/polyglot_ui_kit`)
 - **Related:** [ADR 0007](./0007-linear-mainline-side-branches-and-turn-graph.md), [ADR 0011](./0011-polyglot-pda-android-architecture.md), [ADR 0012](./0012-polyglot-mobile-ux-and-governance.md), [ADR 0013](./0013-first-class-native-voice-and-tiered-storage.md)
 
@@ -120,3 +120,43 @@ Recorded as non-blocking future evolutions compatible with the exact primitives 
 2. **Fling-to-Desktop Portal:** Dragging a 2D peeled card upward toward the top crown island relays it straight into a running Desktop session over Relay.
 3. **Timeline Landmark Gravity Scrubber:** Pressing the `1px` right edge awakens a magnetic turn-landmark loupe with haptic detents on voice notes, images, diffs, and branch anchors.
 4. **Single-Finger Group Tether & Turn-Settle Pulse:** Single-thumb group linking / double-tap expand-collapse on activity groups, plus an opt-in subtle haptic shutter-click when long turns settle.
+
+---
+
+## Addendum (2026-12-26): Finalized Production Evolution (PR #33–#36)
+
+Real-device `120Hz` hardening and visual refinement across `polyglot-mobile` PR #33–#36 finalized three architectural evolutions that supersede earlier draft chrome assumptions while preserving the closed token contract and 3-tier DoF grammar:
+
+### A. Lone Centered Frosted Top Crown (`SkyIslandTopCrown`)
+
+- **No Floating Back Orb on Gesture-Nav Android (PR #33):** Removed the legacy left Back orb from `ChatFloatingHeader` so `SkyIslandTopArcDial` sits dead-center horizontally as a lone floating crown with zero left visual mass. Android predictive/system Back (`PopScope`) unwinds active Altitude-2 overlays (`SETTINGS`, Fleet Drawer, Singularity Deck) before popping routes.
+- **Selective Liquid Frosted Glass (PR #36):** Promoted clipped `BackdropFilter` (`frostedBlurSigmaChrome = 15.0`) **strictly onto the two static chrome islands** (Top Crown and Bottom Composer / Home Omnibar) with lower resting translucency (`dark 0.60`, `light 0.72` → active `dark 0.80`, `light 0.84`), sleek capsule/squircle radii (`20–22dp` crown, `22–24dp` bottom island), a `0.75px` neutral micro-hairline, razor-thin pure-white top specular highlight, and an exterior `PathFillType.evenOdd` shadow cutout so live blur never samples dark self-shadow bleed. Dynamic Settings Constellation tiles and feed cards remain zero-blur `120Hz` textures inside `RepaintBoundary` layers.
+- **Status-Bar Scrim Protection:** Top chrome paints a graduated background scrim spanning `0 .. topInset + 14dp` (`0.98 → 0.82 → 0.0`) so scrolled transcript or directory text never collides with system status-bar glyphs.
+- **Adaptive Width & Transient `STUDIO / ROOM` Reveal:** Crown resting width scales adaptively (`236dp` on `360dp` phones, capped at `300dp` on tablets). At rest, idle `ROOM` / `STUDIO` text is hidden in favor of a subtle mode color dot + full session title; the mode badge surfaces only during active drag/switching and for a cancelable `1.8s` confirmation window (zero idle tickers).
+
+### B. Solo Translucent Frosted Composer (`SkyIslandSoloComposer`)
+
+Clean-break replacement of `MorphingBubbleDock`, `VoiceRecorderOverlay`, and `showAttachmentSourceSheet` (PR #34, refined in PR #36):
+
+- **Zero Resting Buttons + Ephemeral Stop Pebble:** At rest, the bottom floor renders a lone frosted capsule with zero persistent toolbars or icon buttons. A whisper-quiet tap-fallback send glyph appears only when sendable content is present, and an ephemeral **Stop Pebble** floats beside the island exclusively while `isRunning`.
+- **4-Way `120Hz` Physical Compass** (zero per-frame timeline rebuilds via `ValueNotifier` + `RepaintBoundary` + `CustomPainter(repaint:)`):
+  - **`→` Send / 2-Stage Queue → Steer:** Sends immediately when idle; while a turn is running, Stage-1 enqueues FIFO (`Queue`) and pushing past the `1.85×` resistance wall crosses into Stage-2 (`Steer`).
+  - **`←` 3-Shard Open-Sky Attach Constellation:** Cleaves into three open-sky attachment shards supporting both tap selection and zero-lift press-glide-release.
+  - **`↑` Continuous Draft Lift:** Continuously lifts the typed draft out of the composer into `SkyIslandsStageController` as a 2D floating card. On release/commit, the composer pose rebounds smoothly via spring physics (`_springPoseBackToIdle`) without dropping IME focus or triggering engaged→idle opacity flicker.
+- **Border Long-Press Exterior Acoustic Voice:** Holding the `12dp` outer rim while focused/typing (or anywhere on the island when empty/unfocused) engages recording with:
+  - Unclipped **exterior concentric contour ripple halo** (`SkyIslandAcousticHalo`, `2–10dp` outward resonance, invariant widget tree depth, zero idle tickers) replacing interior fluid waveforms;
+  - Clean scrollable **interior frosted live ASR transcript** (`SkyIslandVoiceTranscript`, `maxHeight: 112dp`, quiet fallback copy, bottom-right monospace timer) replacing bare open-sky captions;
+  - Hands-free lock and playable/removable **staged voice capsule chips** (`SkyIslandStagedVoiceChip`) that bundle cleanly with text and file attachments in one multimodal turn.
+
+### C. Unified Sky Islands Home, Bottom Omnibar & Cross-Page Black Hole (PR #35–#36)
+
+`NodesSessionsScreen` now shares the exact same spatial chrome and physics primitives as `ChatScreen` (retiring legacy Archipelago home chrome and `create_session_sheet.dart`):
+
+- **Unified Top Crown & Home Settings Constellation:** Powered by shared `SkyIslandTopCrown` and `SkyIslandSettingsConstellationShell`, exposing `DEVICE` progressive fission filtering, `MODE` (`ROOM ↔ STUDIO`) 3D flip tile, `PROJECTS` management, and open-sky utility buoys (`Providers`, `Pairing`, `Settings`, `App Update`).
+- **Alive Islands + Editorial Directory:** Elevated `SkyIslandSurface` cards render exclusively for **Running / Needs-Approval / Pinned** sessions (`HomeAliveSessionIsland`); regular session history renders as unobstructed open-canvas editorial rows grouped under `TODAY / YESTERDAY / EARLIER`.
+- **Bottom Home Omnibar (`HomeOmnibar`):** Shares the frosted Solo Composer surface, radii, and `120Hz` gesture solver. Subtly anchored to `(Node · Project)` or `General` in placeholder text:
+  - **`→` Swipe (or border long-press voice + send):** Creates a new session on the active target and dispatches immediately with zero intermediate modal wall.
+  - **`←` Swipe:** Morphs inline into live session search (`×` or `→` exits).
+  - **`↑` Swipe:** Blooms the height-bounded, scrollable **Target Constellation (`HomeTargetConstellation`)** featuring a Node selector, `2×2` progressive Project fission, and `General` fallback—protected by a multiline draft scroll guard.
+- **`PROJECTS` Management (`HomeProjectsOverlay`):** Lists Phone local and Remote desktop projects, supports adding local/remote project directories (`projects.add` / `polyglot_add_project`), wires remote rename/remove (`polyglot_update_project` / `polyglot_remove_project`), and fails closed transparently on unsupported local phone rename/remove.
+- **Cross-Page Black Hole Session Peeling:** Wires `SkyIslandsStageController` on Home against the app-wide singleton `singularityWorkspace`. Long-press + drag peels any Home session row into a Floating Session Reference Card (`@session:<id>`): dropping into Home's bottom-right Black Hole persists seamlessly across navigation into any `ChatScreen`, while dropping directly onto `HomeOmnibar` pre-attaches those `@session:<id>` references to the newly created thread.
