@@ -969,6 +969,7 @@ final class HubRemoteTranscriptEntry {
     this.command,
     this.output,
     this.toolCallId,
+    this.rawInput,
     this.diffFiles = const <String>[],
     this.diffs = const <HubRemoteDiff>[],
     this.senderDeviceName,
@@ -1003,6 +1004,7 @@ final class HubRemoteTranscriptEntry {
         command: _asNullableString(json['command']),
         output: _asNullableString(json['output']),
         toolCallId: _asNullableString(json['toolCallId']),
+        rawInput: json['rawInput'],
         diffFiles: _asStringList(json['diffFiles']),
         diffs: _asJsonMapList(json['diffs'])
             .map(HubRemoteDiff.fromJson)
@@ -1043,6 +1045,7 @@ final class HubRemoteTranscriptEntry {
   final String? command;
   final String? output;
   final String? toolCallId;
+  final Object? rawInput;
   final List<String> diffFiles;
   final List<HubRemoteDiff> diffs;
   final String? senderDeviceName;
@@ -1067,6 +1070,8 @@ final class HubRemoteTranscriptEntry {
     String? title,
     String? status,
     String? output,
+    Object? rawInput,
+    bool updateRawInput = false,
     bool? detached,
     String? mergeGroupId,
     List<HubRemoteTranscriptEntry>? landedTrace,
@@ -1084,6 +1089,7 @@ final class HubRemoteTranscriptEntry {
     command: command,
     output: output ?? this.output,
     toolCallId: toolCallId,
+    rawInput: updateRawInput ? rawInput : this.rawInput,
     diffFiles: diffFiles,
     diffs: diffs,
     senderDeviceName: senderDeviceName,

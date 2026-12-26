@@ -117,5 +117,41 @@ void main() {
       expect(parsed.document.hooks.single.id, 'audit-http');
       expect(parsed.warnings.length, 1);
     });
+
+    test('HubRemoteTranscriptEntry round-trips bounded tool rawInput across JSON and copyWith', () {
+      const mcpRawInput = <String, Object?>{
+        'ServerName': 'polyglot_app',
+        'ToolName': 'polyglot_read_session',
+        'Arguments': <String, Object?>{
+          'id': 'session-abc123456',
+          'nodeId': 'dev_workstation_1',
+          'tailTurns': 8,
+        },
+      };
+      final wire = <String, Object?>{
+        'id': 'ent_tc_mcp_1',
+        'type': 'tool_call',
+        'timestamp': '2026-12-26T01:00:00.000Z',
+        'toolCallId': 'call_mcp_1',
+        'title': 'call_mcp_tool',
+        'kind': 'execute',
+        'status': 'completed',
+        'output': 'The output was large and was saved to: file:///tmp/out.txt',
+        'rawInput': mcpRawInput,
+      };
+
+      final parsed = HubRemoteTranscriptEntry.fromJson(wire);
+      expect(parsed.rawInput, equals(mcpRawInput));
+      expect(parsed.toolCallId, 'call_mcp_1');
+
+      // copyWith preserves rawInput by default and updates it when opted in.
+      final statusUpdated = parsed.copyWith(status: 'failed');
+      expect(statusUpdated.rawInput, equals(mcpRawInput));
+      final replaced = parsed.copyWith(
+        rawInput: const <String, Object?>{'id': 'session-next'},
+        updateRawInput: true,
+      );
+      expect(replaced.rawInput, equals(const <String, Object?>{'id': 'session-next'}));
+    });
   });
 }

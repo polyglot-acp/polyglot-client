@@ -21,6 +21,7 @@ import '../local_api_service.dart';
 import '../shell_assistant_service.dart';
 import '../skills_registry.dart';
 import '../workspace_service.dart';
+import 'tool_raw_input_bounds.dart';
 
 /// Host-side (Node role) relay handler exposing this Polyglot desktop's local
 /// sessions, inline shell, skills metadata, and workspace files to remote peer
@@ -59,6 +60,7 @@ final class RelayHostHandler {
   static const int defaultSnapshotTailLimit = 80;
   static const int maxSnapshotTailLimit = 200;
   static const int maxSnapshotEntryFieldChars = 64 * 1024;
+  static const int maxSnapshotToolRawInputBytes = maxToolRawInputBytes;
 
   final SettingsService settingsService;
   final WorkspaceService workspaceService;
@@ -1785,6 +1787,40 @@ final class RelayHostHandler {
       copy['rawOutput'] =
           '${rawOutput.substring(0, maxSnapshotEntryFieldChars)}\n… [truncated]';
       copy['outputTruncated'] = true;
+    }
+
+    if (entry.containsKey('rawInput') && entry['rawInput'] != null) {
+      final rawInput = entry['rawInput'];
+      final bounded = boundToolRawInput(rawInput);
+      if (!identical(bounded, rawInput)) {
+        final copy = ensureCopy();
+        if (bounded == null) {
+          copy.remove('rawInput');
+        } else {
+          copy['rawInput'] = bounded;
+        }
+      }
+    }
+
+    final trace = entry['landedTrace'];
+    if (trace is List && trace.isNotEmpty) {
+      List<Object?>? updatedTrace;
+      for (var i = 0; i < trace.length; i++) {
+        final item = trace[i];
+        if (item is Map) {
+          final itemMap = item is Map<String, Object?>
+              ? item
+              : item.map((k, v) => MapEntry(k.toString(), v));
+          final capped = _capWireEntry(itemMap);
+          if (!identical(capped, itemMap)) {
+            updatedTrace ??= List<Object?>.of(trace);
+            updatedTrace[i] = capped;
+          }
+        }
+      }
+      if (updatedTrace != null) {
+        ensureCopy()['landedTrace'] = updatedTrace;
+      }
     }
 
     return mutated ?? entry;
