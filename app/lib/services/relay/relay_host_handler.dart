@@ -11,6 +11,7 @@ import '../../infra/desktop_window.dart';
 import '../../infra/file_preview_loader.dart';
 import '../../infra/hub_protocol.dart';
 import '../../infra/polyglot_local_api_server.dart';
+import '../../infra/session_tool_node_identity.dart';
 import '../../session/hub_session_mapper.dart';
 import '../../session/session_controller.dart';
 import '../../session/slash_command_catalog.dart';
@@ -990,19 +991,21 @@ final class RelayHostHandler {
         _sendError(corr, 'unknown_tool', 'Unknown Polyglot MCP tool: $toolName');
         return;
       }
-      final enriched = PolyglotLocalApiServer.enrichSessionToolNodeIdentity(
-        toolName: toolName,
-        response: resp,
-        nodeId: getLocalNodeId(),
-        nodeName: getLocalDeviceName(),
-      );
-      if (enriched.isSuccess && _kInventoryMutatingMcpTools.contains(toolName)) {
+      final enrichedBody = resp.isSuccess
+          ? enrichSessionToolNodeIdentityBody(
+              toolName: toolName,
+              body: resp.body,
+              nodeId: getLocalNodeId(),
+              nodeName: getLocalDeviceName(),
+            )
+          : null;
+      if (resp.isSuccess && _kInventoryMutatingMcpTools.contains(toolName)) {
         sendNodeInventory();
       }
       _sendAck(corr, <String, Object?>{
-        'ok': enriched.isSuccess,
-        'statusCode': enriched.statusCode,
-        'body': enriched.body,
+        'ok': resp.isSuccess,
+        'statusCode': resp.statusCode,
+        'body': enrichedBody ?? resp.body,
       });
     } catch (err) {
       _sendError(corr, 'mcp_call_failed', err.toString());
@@ -1795,41 +1798,7 @@ final class RelayHostHandler {
       copy['outputTruncated'] = true;
     }
 
-    if (entry.containsKey('rawInput') && entry['rawInput'] != null) {
-      final rawInput = entry['rawInput'];
-      final bounded = boundToolRawInput(rawInput);
-      if (!identical(bounded, rawInput)) {
-        final copy = ensureCopy();
-        if (bounded == null) {
-          copy.remove('rawInput');
-        } else {
-          copy['rawInput'] = bounded;
-        }
-      }
-    }
-
-    final trace = entry['landedTrace'];
-    if (trace is List && trace.isNotEmpty) {
-      List<Object?>? updatedTrace;
-      for (var i = 0; i < trace.length; i++) {
-        final item = trace[i];
-        if (item is Map) {
-          final itemMap = item is Map<String, Object?>
-              ? item
-              : item.map((k, v) => MapEntry(k.toString(), v));
-          final capped = _capWireEntry(itemMap);
-          if (!identical(capped, itemMap)) {
-            updatedTrace ??= List<Object?>.of(trace);
-            updatedTrace[i] = capped;
-          }
-        }
-      }
-      if (updatedTrace != null) {
-        ensureCopy()['landedTrace'] = updatedTrace;
-      }
-    }
-
-    return mutated ?? entry;
+    return capWireEntryToolRawInput(mutated ?? entry, _capWireEntry);
   }
 
   Map<String, Object?> _serializeSession(

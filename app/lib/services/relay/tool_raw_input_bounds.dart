@@ -5,6 +5,54 @@ import 'dart:convert';
 /// ADR 0006 memory safety).
 const int maxToolRawInputBytes = 4 * 1024;
 
+/// Applies [boundToolRawInput] to `entry['rawInput']` and recursively applies
+/// [capChildEntry] to any `entry['landedTrace']` entries, preserving zero-copy
+/// identity when no mutations are needed.
+Map<String, Object?> capWireEntryToolRawInput(
+  Map<String, Object?> entry,
+  Map<String, Object?> Function(Map<String, Object?>) capChildEntry,
+) {
+  Map<String, Object?>? mutated;
+  Map<String, Object?> ensureCopy() =>
+      mutated ??= Map<String, Object?>.of(entry);
+
+  if (entry.containsKey('rawInput') && entry['rawInput'] != null) {
+    final rawInput = entry['rawInput'];
+    final bounded = boundToolRawInput(rawInput);
+    if (!identical(bounded, rawInput)) {
+      final copy = ensureCopy();
+      if (bounded == null) {
+        copy.remove('rawInput');
+      } else {
+        copy['rawInput'] = bounded;
+      }
+    }
+  }
+
+  final trace = entry['landedTrace'];
+  if (trace is List && trace.isNotEmpty) {
+    List<Object?>? updatedTrace;
+    for (var i = 0; i < trace.length; i++) {
+      final item = trace[i];
+      if (item is Map) {
+        final itemMap = item is Map<String, Object?>
+            ? item
+            : item.map((k, v) => MapEntry(k.toString(), v));
+        final capped = capChildEntry(itemMap);
+        if (!identical(capped, itemMap)) {
+          updatedTrace ??= List<Object?>.of(trace);
+          updatedTrace[i] = capped;
+        }
+      }
+    }
+    if (updatedTrace != null) {
+      ensureCopy()['landedTrace'] = updatedTrace;
+    }
+  }
+
+  return mutated ?? entry;
+}
+
 /// Bounds a tool `rawInput` JSON payload to [maxToolRawInputBytes] UTF-8 bytes
 /// so cold-restored SQLite snapshots never relay giant file/prompt blobs while
 /// preserving compact MCP routing metadata intact.
