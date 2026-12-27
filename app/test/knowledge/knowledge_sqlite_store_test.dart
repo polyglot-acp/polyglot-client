@@ -1,9 +1,11 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:polyglot/knowledge/knowledge_sqlite_store.dart';
 import 'package:polyglot_core/polyglot_core.dart';
+import 'package:sqlite3/sqlite3.dart';
 
 void main() {
   group('KnowledgeSqliteStore', () {
@@ -462,5 +464,481 @@ void main() {
       );
       expect(store.hasActiveCards(), isTrue);
     });
+
+    test(
+      'migrates a Stage 1 polyglot_knowledge.db cleanly into Stage 2 FTS5 + kb_card_anchors + nullable embeddings',
+      () {
+        final dbPath = p.join(tempDir.path, 'stage1_upgrade.db');
+        // Construct a raw Stage 1 database lacking Stage 2 columns/tables.
+        final rawDb = sqlite3.open(dbPath);
+        rawDb.execute('''
+          CREATE TABLE kb_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+          INSERT INTO kb_meta(key, value) VALUES
+            ('schema_version', '1'),
+            ('authority_node_id', 'desktop-legacy'),
+            ('current_rev', '3');
+          CREATE TABLE kb_cards (
+            id TEXT PRIMARY KEY,
+            folder_id TEXT,
+            title TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            entities_json TEXT NOT NULL,
+            topic_tags_json TEXT NOT NULL,
+            anchors_json TEXT NOT NULL,
+            scope TEXT,
+            user_pinned INTEGER NOT NULL DEFAULT 0,
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL,
+            deleted_at_ms INTEGER
+          );
+          INSERT INTO kb_cards VALUES (
+            'card-legacy-1',
+            'fld-legacy',
+            '手冲咖啡研磨参数',
+            'V60 93C water temperature with Ethiopian beans.',
+            '["V60","手冲咖啡","93C"]',
+            '["tag-coffee"]',
+            '[{"nodeId":"desktop-legacy","sessionId":"sess-legacy-1","entryId":"e-1"}]',
+            'home',
+            1,
+            1766800000000,
+            1766800000000,
+            NULL
+          );
+        ''');
+        rawDb.close();
+
+        // Open with Stage 2 KnowledgeSqliteStore -> additive migration + backfill.
+        final store = KnowledgeSqliteStore.open(dbPath);
+        addTearDown(store.dispose);
+
+        expect(store.authorityNodeId, 'desktop-legacy');
+        expect(store.currentRev, 3);
+
+        final migrated = store.getCard('card-legacy-1')!;
+        expect(migrated.kind, KnowledgeCardKind.atomic);
+        expect(migrated.embeddingModel, isNull);
+        expect(store.getCardEmbeddingBlob('card-legacy-1'), isNull);
+
+        // Backfilled kb_cards_fts supports both English and CJK substring hits.
+        expect(
+          store.searchCards('Ethiopian').map((c) => c.id),
+          <String>['card-legacy-1'],
+        );
+        expect(
+          store.searchCards('咖啡').map((c) => c.id),
+          <String>['card-legacy-1'],
+        );
+
+        // Backfilled kb_card_anchors supports O(log N) session anchor lookup.
+        expect(
+          store.listCardsBySessionAnchor('sess-legacy-1').map((c) => c.id),
+          <String>['card-legacy-1'],
+        );
+
+        // Optional local embedding blob persists across close/reopen.
+        final fakeBlob = Uint8List.fromList(<int>[1, 2, 3, 4, 5, 6, 7, 8]);
+        store.setCardEmbedding(
+          'card-legacy-1',
+          modelId: 'local-bge-micro',
+          blob: fakeBlob,
+        );
+        store.dispose();
+
+        final reopened = KnowledgeSqliteStore.open(dbPath);
+        addTearDown(reopened.dispose);
+        expect(reopened.getCard('card-legacy-1')?.embeddingModel, 'local-bge-micro');
+        expect(reopened.getCardEmbeddingBlob('card-legacy-1'), equals(fakeBlob));
+      },
+    );
+
+    test(
+      'sanitizes hostile FTS5 queries safely and preserves FTS5/anchor parity across rollback, snapshot restore, and undoPatch',
+      () {
+        final dbPath = p.join(tempDir.path, 'fts_parity.db');
+        final store = KnowledgeSqliteStore.open(
+          dbPath,
+          authorityNodeId: 'desktop-fts',
+        );
+        addTearDown(store.dispose);
+        final engine = KnowledgeEngine(store, clock: () => 1766800001000);
+
+        final commit = engine.commitPatch(
+          CurationPatch(
+            patchId: 'p-fts-1',
+            clientOpId: 'op-fts-1',
+            baseRev: 0,
+            actor: CurationActor.user,
+            deviceId: 'desktop-fts',
+            ops: const <CurationOp>[
+              CurationOp(
+                op: 'upsert_card',
+                fields: <String, Object?>{
+                  'id': 'card-cjk-1',
+                  'folderId': 'fld-notes',
+                  'title': '星夜天文摄影笔记',
+                  'summary': 'Sony FE 24mm f/1.4 GM at ISO 1600, 13s exposure.',
+                  'entities': <String>['FE 24mm', 'ISO 1600', '天文摄影'],
+                  'topicTags': <String>['astronomy'],
+                  'anchors': <Map<String, Object?>>[
+                    <String, Object?>{
+                      'nodeId': 'desktop-fts',
+                      'sessionId': 'sess-astro-1',
+                      'entryId': 'e-9',
+                    },
+                  ],
+                  'scope': 'night-sky',
+                },
+              ),
+              CurationOp(
+                op: 'upsert_edge',
+                fields: <String, Object?>{
+                  'id': 'edge-in-1',
+                  'fromId': 'card-other',
+                  'toId': 'card-cjk-1',
+                  'kind': 'related_to',
+                },
+              ),
+            ],
+            createdAtMs: 1766800001000,
+          ),
+        );
+        expect(commit.ok, isTrue);
+
+        // Hostile FTS5 inputs must never throw SqliteException.
+        const hostileQueries = <String>[
+          '"unbalanced quote',
+          'NOT OR AND NEAR/5',
+          'title:foo -bar * (baz) ^10',
+          '!!! ??? ::: /// --- ***',
+          'C++ / C# "24mm" -ISO* (GM)',
+          '天文',
+          '摄影',
+          '星夜天文摄影',
+        ];
+        for (final q in hostileQueries) {
+          expect(
+            () => store.searchCards(q),
+            returnsNormally,
+            reason: 'FTS5 threw on hostile query: $q',
+          );
+        }
+        expect(
+          store.searchCards('"24mm" -NOT*').map((c) => c.id),
+          <String>['card-cjk-1'],
+        );
+        expect(
+          store.searchCards('天文').map((c) => c.id),
+          <String>['card-cjk-1'],
+        );
+        expect(
+          store.listEdgesForCard('card-cjk-1').map((e) => e.id),
+          <String>['edge-in-1'],
+        );
+
+        // Transaction rollback must also roll back kb_cards_fts and kb_card_anchors.
+        expect(
+          () => store.runInTransaction(() {
+            store.upsertCard(
+              const KnowledgeCard(
+                id: 'card-transient',
+                title: 'Transient Quantum Flux',
+                summary: 'Should disappear completely on rollback.',
+                entities: <String>['QuantumFluxToken'],
+                anchors: <SourceAnchor>[
+                  SourceAnchor(
+                    nodeId: 'desktop-fts',
+                    sessionId: 'sess-rollback',
+                  ),
+                ],
+                createdAtMs: 1766800002000,
+                updatedAtMs: 1766800002000,
+              ),
+            );
+            expect(
+              store.searchCards('QuantumFluxToken'),
+              hasLength(1),
+            );
+            throw StateError('abort_fts_tx');
+          }),
+          throwsStateError,
+        );
+        expect(store.searchCards('QuantumFluxToken'), isEmpty);
+        expect(store.listCardsBySessionAnchor('sess-rollback'), isEmpty);
+
+        // Snapshot export + replaceFromSnapshot rebuilds FTS5 & kb_card_anchors cleanly.
+        final snapshot = store.exportSnapshot(generatedAtMs: 1766800003000);
+        final mirror = KnowledgeSqliteStore.inMemory(authorityNodeId: 'mirror');
+        addTearDown(mirror.dispose);
+        mirror.replaceFromSnapshot(snapshot);
+        expect(
+          mirror.searchCards('天文').map((c) => c.id),
+          <String>['card-cjk-1'],
+        );
+        expect(
+          mirror.listCardsBySessionAnchor('sess-astro-1').map((c) => c.id),
+          <String>['card-cjk-1'],
+        );
+        expect(
+          mirror.listEdgesForCard('card-cjk-1').map((e) => e.id),
+          <String>['edge-in-1'],
+        );
+
+        // undoPatch clears FTS5 and kb_card_anchors for the reverted card.
+        final undo = engine.undoPatch(
+          targetPatchId: 'p-fts-1',
+          newPatchId: 'p-fts-undo',
+          clientOpId: 'op-fts-undo',
+          deviceId: 'desktop-fts',
+        );
+        expect(undo.ok, isTrue);
+        expect(store.searchCards('24mm'), isEmpty);
+        expect(store.searchCards('天文'), isEmpty);
+        expect(store.listCardsBySessionAnchor('sess-astro-1'), isEmpty);
+        expect(store.listEdgesForCard('card-cjk-1'), isEmpty);
+      },
+    );
+
+    test(
+      'benchmarks FTS5 searchCards under 5ms median latency across 1,000 cards with filters',
+      () {
+        final store = KnowledgeSqliteStore.inMemory(
+          authorityNodeId: 'desktop-bench',
+        );
+        addTearDown(store.dispose);
+
+        store.runInTransaction(() {
+          for (var i = 0; i < 1000; i++) {
+            final isTarget = i % 50 == 0;
+            final folderId = i.isEven ? 'fld-even' : 'fld-odd';
+            store.upsertCard(
+              KnowledgeCard(
+                id: 'card-bench-$i',
+                folderId: folderId,
+                kind: i % 100 == 0
+                    ? KnowledgeCardKind.moc
+                    : KnowledgeCardKind.atomic,
+                title: isTarget
+                    ? 'Acoustic Crossover Calibration #$i'
+                    : 'General Knowledge Entry #$i',
+                summary: isTarget
+                    ? 'Subwoofer 80Hz phase alignment and room mode EQ notes for desk setup.'
+                    : 'Routine project note number $i covering everyday workflow topics.',
+                entities: isTarget
+                    ? const <String>['80Hz', 'Subwoofer', 'DSP-EQ']
+                    : <String>['Note-$i'],
+                topicTags: isTarget
+                    ? const <String>['tag-acoustics', 'tag-audio']
+                    : const <String>['tag-general'],
+                anchors: <SourceAnchor>[
+                  SourceAnchor(
+                    nodeId: 'desktop-bench',
+                    sessionId: 'sess-bench-${i % 100}',
+                  ),
+                ],
+                scope: isTarget ? 'studio-2.1' : 'general',
+                createdAtMs: 1766800000000 + i,
+                updatedAtMs: 1766800000000 + i,
+              ),
+            );
+          }
+        });
+
+        expect(store.countActiveCards(), 1000);
+
+        // Warm up SQLite prepared statement cache & page cache.
+        final warmup = store.searchCards(
+          'Subwoofer 80Hz',
+          folderId: 'fld-even',
+          tagId: 'tag-acoustics',
+          scope: 'studio-2.1',
+          limit: 10,
+        );
+        expect(warmup, isNotEmpty);
+        expect(warmup.length, lessThanOrEqualTo(10));
+        expect(
+          warmup.every(
+            (c) => c.folderId == 'fld-even' && c.scope == 'studio-2.1',
+          ),
+          isTrue,
+        );
+
+        final samplesUs = <int>[];
+        for (var run = 0; run < 15; run++) {
+          final sw = Stopwatch()..start();
+          final hits = store.searchCards(
+            'Subwoofer 80Hz',
+            folderId: 'fld-even',
+            tagId: 'tag-acoustics',
+            scope: 'studio-2.1',
+            limit: 10,
+          );
+          sw.stop();
+          expect(hits, isNotEmpty);
+          samplesUs.add(sw.elapsedMicroseconds);
+        }
+        samplesUs.sort();
+        final medianUs = samplesUs[samplesUs.length ~/ 2];
+        expect(
+          medianUs,
+          lessThan(5000),
+          reason:
+              'Expected 1,000-card FTS5 median query latency < 5ms, got ${(medianUs / 1000).toStringAsFixed(2)}ms (samplesUs=$samplesUs)',
+        );
+      },
+    );
+
+    test(
+      'pushes tag, archive, and isolation filters before LIMIT (no post-LIMIT truncation, no full scan) and invalidates stale embedding_blob on text edit',
+      () {
+        final store = KnowledgeSqliteStore.inMemory(
+          authorityNodeId: 'desktop-sql-policy',
+        );
+        addTearDown(store.dispose);
+
+        store.upsertFolder(
+          const TopicFolder(
+            id: 'fld-mesh',
+            name: 'Mesh',
+            policy: FolderPolicy(scope: FolderScope.personalMesh),
+            createdAtMs: 100,
+            updatedAtMs: 100,
+          ),
+        );
+        store.upsertFolder(
+          const TopicFolder(
+            id: 'fld-iso',
+            name: 'Isolated',
+            policy: FolderPolicy(scope: FolderScope.isolated),
+            createdAtMs: 100,
+            updatedAtMs: 100,
+          ),
+        );
+        store.upsertFolder(
+          const TopicFolder(
+            id: 'fld-archived',
+            name: 'Archived',
+            policy: FolderPolicy(
+              scope: FolderScope.personalMesh,
+              retention: RetentionState.archived,
+            ),
+            createdAtMs: 100,
+            updatedAtMs: 100,
+            archivedAtMs: 200,
+          ),
+        );
+
+        store.runInTransaction(() {
+          // Seed 80 high-scoring isolated cards matching "SQLite".
+          for (var i = 0; i < 80; i++) {
+            store.upsertCard(
+              KnowledgeCard(
+                id: 'card-iso-$i',
+                folderId: 'fld-iso',
+                title: 'SQLite SQLite Isolated #$i',
+                summary: 'SQLite isolated entry #$i.',
+                topicTags: const <String>['tag-db'],
+                anchors: const <SourceAnchor>[
+                  SourceAnchor(nodeId: 'desktop-sql-policy', sessionId: 's-iso'),
+                ],
+                createdAtMs: 1000 + i,
+                updatedAtMs: 1000 + i,
+              ),
+            );
+          }
+          // Seed 1 active personalMesh card matching "SQLite" + tag-perf.
+          store.upsertCard(
+            const KnowledgeCard(
+              id: 'card-mesh-needle',
+              folderId: 'fld-mesh',
+              title: 'SQLite Needle',
+              summary: 'Active personalMesh match.',
+              topicTags: <String>['tag-db', 'tag-perf'],
+              anchors: <SourceAnchor>[
+                SourceAnchor(nodeId: 'desktop-sql-policy', sessionId: 's-mesh'),
+              ],
+              createdAtMs: 500,
+              updatedAtMs: 500,
+            ),
+          );
+          // Seed 1 archived-folder card and 1 soft-deleted tombstone matching "SQLite".
+          store.upsertCard(
+            const KnowledgeCard(
+              id: 'card-in-archived-folder',
+              folderId: 'fld-archived',
+              title: 'SQLite Archived Folder',
+              summary: 'Inside archived folder.',
+              topicTags: <String>['tag-db'],
+              anchors: <SourceAnchor>[
+                SourceAnchor(nodeId: 'desktop-sql-policy', sessionId: 's-arch'),
+              ],
+              createdAtMs: 600,
+              updatedAtMs: 600,
+            ),
+          );
+          store.upsertCard(
+            const KnowledgeCard(
+              id: 'card-soft-deleted',
+              folderId: 'fld-mesh',
+              title: 'SQLite Soft Deleted',
+              summary: 'Tombstone card.',
+              topicTags: <String>['tag-db'],
+              anchors: <SourceAnchor>[
+                SourceAnchor(nodeId: 'desktop-sql-policy', sessionId: 's-del'),
+              ],
+              createdAtMs: 700,
+              updatedAtMs: 700,
+              deletedAtMs: 800,
+            ),
+          );
+        });
+
+        // 80 isolated cards MUST NOT crowd out card-mesh-needle when excludeIsolatedFolders=true.
+        final meshHits = store.searchCardsWithPolicy(
+          query: 'SQLite',
+          requiredTags: const <String>['tag-db', 'tag-perf'],
+          includeArchived: false,
+          excludeIsolatedFolders: true,
+          limit: 5,
+        );
+        expect(meshHits.map((c) => c.id), <String>['card-mesh-needle']);
+
+        // includeArchived=true finds active + archived-folder + soft-deleted in one bounded query.
+        final archivedHits = store.searchCardsWithPolicy(
+          query: 'SQLite',
+          includeArchived: true,
+          excludeIsolatedFolders: true,
+          limit: 10,
+        );
+        expect(
+          archivedHits.map((c) => c.id),
+          containsAll(<String>[
+            'card-mesh-needle',
+            'card-in-archived-folder',
+            'card-soft-deleted',
+          ]),
+        );
+        expect(
+          archivedHits.any((c) => c.id.startsWith('card-iso-')),
+          isFalse,
+        );
+
+        // Editing card text clears stale embedding_blob even if embeddingModel stays identical.
+        store.setCardEmbedding(
+          'card-mesh-needle',
+          modelId: 'local-embed-v1',
+          blob: Uint8List.fromList(<int>[9, 8, 7, 6]),
+        );
+        expect(store.getCardEmbeddingBlob('card-mesh-needle'), isNotNull);
+        final original = store.getCard('card-mesh-needle')!;
+        store.upsertCard(
+          original.copyWith(
+            summary: 'Updated text invalidating old vector.',
+            updatedAtMs: 2000,
+          ),
+        );
+        expect(store.getCardEmbeddingBlob('card-mesh-needle'), isNull);
+      },
+    );
   });
 }

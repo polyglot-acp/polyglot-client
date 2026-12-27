@@ -438,5 +438,178 @@ void main() {
         expect(service.tagsById, isEmpty);
       },
     );
+
+    test(
+      'exposes headless Stage 2 KB APIs with UNIQUE(client_op_id) idempotency, graph edges, consolidation, and undo',
+      () {
+        service.upsertFolder(
+          folderId: 'fld-dev',
+          name: 'Engineering',
+          scope: 'personalMesh',
+          radarEligible: true,
+          actor: CurationActor.user,
+          reason: 'seed_folder',
+        );
+
+        // 1. crystallizeCard with explicit clientOpId is idempotent.
+        final first = service.crystallizeCard(
+          cardId: 'card-arch-1',
+          title: 'ADR 0016 Local-First Search',
+          summary: 'Use SQLite FTS5 as zero-dependency default search engine.',
+          entities: const <String>['SQLite FTS5', 'ADR 0016'],
+          topicTags: const <String>['architecture', 'sqlite'],
+          updateFolder: true,
+          folderId: 'fld-dev',
+          anchors: const <SourceAnchor>[
+            SourceAnchor(
+              nodeId: 'desktop-primary',
+              sessionId: 'sess-arch-1',
+              entryId: 'entry-1',
+            ),
+          ],
+          scope: 'desktop',
+          clientOpId: 'op-cryst-idem-1',
+          actor: CurationActor.agent,
+          reason: 'stage2_test',
+        );
+        expect(first.result.ok, isTrue);
+        expect(first.result.duplicate, isFalse);
+        expect(first.card?.id, 'card-arch-1');
+        final revAfterFirst = service.currentRev;
+
+        final retry = service.crystallizeCard(
+          cardId: 'card-arch-1',
+          title: 'ADR 0016 Local-First Search',
+          summary: 'Use SQLite FTS5 as zero-dependency default search engine.',
+          entities: const <String>['SQLite FTS5', 'ADR 0016'],
+          topicTags: const <String>['architecture', 'sqlite'],
+          updateFolder: true,
+          folderId: 'fld-dev',
+          anchors: const <SourceAnchor>[
+            SourceAnchor(
+              nodeId: 'desktop-primary',
+              sessionId: 'sess-arch-1',
+              entryId: 'entry-1',
+            ),
+          ],
+          scope: 'desktop',
+          clientOpId: 'op-cryst-idem-1',
+          actor: CurationActor.agent,
+          reason: 'stage2_test',
+        );
+        expect(retry.result.ok, isTrue);
+        expect(retry.result.duplicate, isTrue);
+        expect(service.currentRev, revAfterFirst);
+
+        // 2. listCardsForSession & searchCards return the crystallized card.
+        expect(
+          service.listCardsForSession('sess-arch-1').map((c) => c.id),
+          <String>['card-arch-1'],
+        );
+        expect(
+          service.searchCards(query: 'FTS5', folderId: 'fld-dev').map((c) => c.id),
+          <String>['card-arch-1'],
+        );
+
+        // 3. Crystallize a second card and create + reversibly remove a typed edge.
+        final second = service.crystallizeCard(
+          cardId: 'card-arch-2',
+          title: 'ADR 0016 Scoped Supersedes',
+          summary: 'Supersedes requires identical scope and never destroys history.',
+          entities: const <String>['Anti-False-Supersede'],
+          topicTags: const <String>['architecture'],
+          updateFolder: true,
+          folderId: 'fld-dev',
+          anchors: const <SourceAnchor>[
+            SourceAnchor(nodeId: 'desktop-primary', sessionId: 'sess-arch-2'),
+          ],
+          scope: 'desktop',
+          actor: CurationActor.agent,
+          reason: 'stage2_test',
+        );
+        expect(second.result.ok, isTrue);
+
+        final linked = service.linkEdge(
+          fromCardId: 'card-arch-2',
+          toCardId: 'card-arch-1',
+          edgeType: KnowledgeEdgeKind.supersedes,
+          scope: 'desktop',
+          actor: CurationActor.agent,
+        );
+        expect(linked.result.ok, isTrue);
+        expect(linked.edge?.kind, KnowledgeEdgeKind.supersedes);
+
+        final graph = service.readCardWithGraph('card-arch-1');
+        expect(graph, isNotNull);
+        expect(graph!.blockedByIsolation, isFalse);
+        expect(graph.edges, hasLength(1));
+        expect(graph.edges.single.fromId, 'card-arch-2');
+
+        final unlinked = service.linkEdge(
+          fromCardId: 'card-arch-2',
+          toCardId: 'card-arch-1',
+          edgeType: KnowledgeEdgeKind.supersedes,
+          remove: true,
+          actor: CurationActor.agent,
+        );
+        expect(unlinked.result.ok, isTrue);
+        expect(service.readCardWithGraph('card-arch-1')!.edges, isEmpty);
+        expect(
+          service.readCardWithGraph(
+            'card-arch-1',
+            includeDeletedEdges: true,
+          )!.edges,
+          hasLength(1),
+        );
+
+        // 4. Seed enough cards to exercise consolidate dryRun -> CAS mismatch -> apply -> undo.
+        for (var i = 3; i <= 6; i++) {
+          service.crystallizeCard(
+            cardId: 'card-arch-$i',
+            title: 'Architecture Note $i',
+            summary: 'Architecture pattern note #$i.',
+            topicTags: const <String>['architecture'],
+            updateFolder: true,
+            folderId: 'fld-dev',
+            anchors: <SourceAnchor>[
+              SourceAnchor(nodeId: 'desktop-primary', sessionId: 'sess-arch-$i'),
+            ],
+            actor: CurationActor.agent,
+            reason: 'seed_cluster',
+          );
+        }
+
+        final dry = service.consolidate(dryRun: true, folderId: 'fld-dev');
+        expect(dry.dryRun, isTrue);
+        expect(dry.report.hasChanges, isTrue);
+
+        final stale = service.consolidate(
+          dryRun: false,
+          folderId: 'fld-dev',
+          expectedRev: 0,
+        );
+        expect(stale.commitResult?.ok, isFalse);
+        expect(stale.commitResult?.conflictCode, 'compaction_stale');
+
+        final applied = service.consolidate(
+          dryRun: false,
+          folderId: 'fld-dev',
+          expectedRev: service.currentRev,
+        );
+        expect(applied.applied, isTrue);
+        expect(applied.patchId, isNotNull);
+        expect(
+          service.store.listCards().where((c) => c.kind == KnowledgeCardKind.moc),
+          hasLength(1),
+        );
+
+        final undone = service.undoPatch(applied.patchId!);
+        expect(undone.ok, isTrue);
+        expect(
+          service.store.listCards().where((c) => c.kind == KnowledgeCardKind.moc),
+          isEmpty,
+        );
+      },
+    );
   });
 }

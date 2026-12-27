@@ -5,7 +5,11 @@ import 'package:flutter/foundation.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
 import '../infra/host_memory_governance.dart';
+import 'knowledge_distillation_service.dart';
+import 'knowledge_kb_operations.dart';
 import 'knowledge_sqlite_store.dart';
+
+export 'knowledge_kb_operations.dart' show KnowledgeConsolidationOutcome;
 
 /// Structured outcome returned by [KnowledgeService.runCompaction].
 final class KnowledgeCompactionOutcome {
@@ -45,6 +49,10 @@ final class KnowledgeService extends ChangeNotifier
     KnowledgeClock? clock,
     this.planner = const CompactionPlanner(),
     this.radarBuilder = const ContextRadarBuilder(),
+    this.kbConsolidator = const KbConsolidator(),
+    this.groundingValidator = const GroundingValidator(),
+    KnowledgeEmbeddingProvider? embeddingProvider,
+    KnowledgeDistillationService? distillationService,
     String Function()? getLocalNodeId,
     void Function(HubEnvelope envelope)? sendHubEnvelope,
     bool Function()? isHubConnected,
@@ -57,7 +65,11 @@ final class KnowledgeService extends ChangeNotifier
     String? tenantUserId,
   }) : _store = store,
        _clock = clock ?? systemKnowledgeClockMs,
-       _engine = KnowledgeEngine(store, clock: clock ?? systemKnowledgeClockMs),
+       _engine = KnowledgeEngine(
+         store,
+         clock: clock ?? systemKnowledgeClockMs,
+         groundingValidator: groundingValidator,
+       ),
        _tenantBaseDir = tenantBaseDir?.trim().isEmpty == true
            ? null
            : tenantBaseDir?.trim(),
@@ -66,6 +78,8 @@ final class KnowledgeService extends ChangeNotifier
            (store is KnowledgeSqliteStore ? store.hubServerId : 'local'),
        _tenantUserId =
            tenantUserId ?? (store is KnowledgeSqliteStore ? store.userId : '') {
+    _embeddingProvider = embeddingProvider;
+    _distillationService = distillationService;
     _getLocalNodeId = getLocalNodeId;
     _sendHubEnvelope = sendHubEnvelope;
     _isHubConnected = isHubConnected;
@@ -154,6 +168,11 @@ final class KnowledgeService extends ChangeNotifier
   final KnowledgeClock _clock;
   final CompactionPlanner planner;
   final ContextRadarBuilder radarBuilder;
+  final KbConsolidator kbConsolidator;
+  final GroundingValidator groundingValidator;
+
+  KnowledgeEmbeddingProvider? _embeddingProvider;
+  KnowledgeDistillationService? _distillationService;
 
   final String? _tenantBaseDir;
   String _tenantHubServerId;
@@ -166,6 +185,23 @@ final class KnowledgeService extends ChangeNotifier
 
   KnowledgeStore get store => _store;
   KnowledgeEngine get engine => _engine;
+
+  /// Optional Stage 2 semantic embedding provider (defaults to `null` for pure
+  /// local-first FTS5 + verbatim `entities[]` + canonical tag retrieval).
+  KnowledgeEmbeddingProvider? get embeddingProvider => _embeddingProvider;
+
+  /// Attaches or clears the optional Stage 2 [KnowledgeEmbeddingProvider].
+  void attachEmbeddingProvider(KnowledgeEmbeddingProvider? provider) {
+    _embeddingProvider = provider;
+  }
+
+  /// Attaches or replaces the Stage 2 in-situ [KnowledgeDistillationService].
+  void attachDistillationService(KnowledgeDistillationService? service) {
+    _distillationService = service;
+  }
+
+  /// Current UTC epoch milliseconds from the service's deterministic clock.
+  int nowMs() => _clock();
 
   /// Active Hub server partition key (`'local'` when unpaired).
   String get tenantHubServerId => _tenantHubServerId;
@@ -245,7 +281,11 @@ final class KnowledgeService extends ChangeNotifier
 
     final oldStore = _store;
     _store = nextStore;
-    _engine = KnowledgeEngine(nextStore, clock: _clock);
+    _engine = KnowledgeEngine(
+      nextStore,
+      clock: _clock,
+      groundingValidator: groundingValidator,
+    );
     _tenantHubServerId = nextStore.hubServerId;
     _tenantUserId = nextStore.userId;
     _storeGeneration++;
@@ -357,6 +397,10 @@ final class KnowledgeService extends ChangeNotifier
           current: sqlite.tableRowCount('kb_session_overlays'),
         ),
         HostMemoryBudget(
+          metric: 'activeCards',
+          current: sqlite.countActiveCards(),
+        ),
+        HostMemoryBudget(
           metric: 'outboxPending',
           current: sqlite.tableRowCount('kb_sync_outbox'),
         ),
@@ -374,6 +418,10 @@ final class KnowledgeService extends ChangeNotifier
       HostMemoryBudget(
         metric: 'sessionOverlays',
         current: _store.listOverlays().length,
+      ),
+      HostMemoryBudget(
+        metric: 'activeCards',
+        current: _store.listCards(includeDeleted: false).length,
       ),
       HostMemoryBudget(
         metric: 'outboxPending',
@@ -796,6 +844,376 @@ final class KnowledgeService extends ChangeNotifier
     );
   }
 
+  // ---------------------------------------------------------------------------
+  // Stage 2 Headless Knowledge Base APIs (for MCP & Wave C2 UI)
+  // ---------------------------------------------------------------------------
+
+  /// Captures or updates an atomic [KnowledgeCard] or grounded Auto-MOC card
+  /// atomically via [KnowledgeEngine] (`ADR 0016 Stage 2`).
+  ({KnowledgeCommitResult result, String patchId, KnowledgeCard? card})
+  crystallizeCard({
+    String? cardId,
+    required String title,
+    required String summary,
+    List<String>? entities,
+    List<String> topicTags = const <String>[],
+    bool updateFolder = false,
+    String? folderId,
+    List<SourceAnchor>? anchors,
+    String? scope,
+    bool? userPinned,
+    KnowledgeCardKind kind = KnowledgeCardKind.atomic,
+    bool replaceTags = false,
+    String? clientOpId,
+    required CurationActor actor,
+    required String reason,
+  }) {
+    _ensureAlive();
+    final resolvedCardId = (cardId != null && cardId.trim().isNotEmpty)
+        ? cardId.trim()
+        : generateId(kind == KnowledgeCardKind.moc ? 'moc' : 'card');
+    final normalizedFolderId = KnowledgeKbOperations.normalizeWriteFolderId(
+      folderId,
+    );
+    final fields = <String, Object?>{
+      'id': resolvedCardId,
+      'kind': kind.wireValue,
+      'title': title.trim(),
+      'summary': summary.trim(),
+      'entities': ?entities,
+      'topicTags': topicTags,
+      if (updateFolder) 'folderId': normalizedFolderId,
+      if (anchors != null)
+        'anchors': anchors.map((a) => a.toJson()).toList(growable: false),
+      if (scope != null && scope.trim().isNotEmpty) 'scope': scope.trim(),
+      'userPinned': ?userPinned,
+      if (replaceTags) 'replaceTags': true,
+    };
+
+    final patchId = generateId('patch-card');
+    final patch = CurationPatch(
+      patchId: patchId,
+      clientOpId: (clientOpId != null && clientOpId.trim().isNotEmpty)
+          ? clientOpId.trim()
+          : generateId('op-card'),
+      baseRev: currentRev,
+      actor: actor,
+      deviceId: authorityNodeId,
+      ops: <CurationOp>[CurationOp(op: 'upsert_card', fields: fields)],
+      reason: reason,
+      createdAtMs: _clock(),
+    );
+    final result = commitPatch(patch);
+    return (
+      result: result,
+      patchId: patchId,
+      card: _store.getCard(resolvedCardId),
+    );
+  }
+
+  /// Searches Knowledge Cards via local FTS5 + canonical tag alias folding
+  /// while enforcing `FolderScope.isolated` boundaries (`ADR 0016 Stage 2`).
+  List<KnowledgeCard> searchCards({
+    String query = '',
+    String? folderId,
+    List<String>? tags,
+    KnowledgeCardKind? kind,
+    String? scope,
+    bool includeArchived = false,
+    String? callerFolderId,
+    bool enforceCallerIsolation = false,
+    int limit = 20,
+  }) {
+    _ensureAlive();
+    return KnowledgeKbOperations.searchCards(
+      store: _store,
+      engine: _engine,
+      query: query,
+      folderId: folderId,
+      tags: tags,
+      kind: kind,
+      scope: scope,
+      includeArchived: includeArchived,
+      callerFolderId: callerFolderId,
+      enforceCallerIsolation: enforceCallerIsolation,
+      limit: limit,
+    );
+  }
+
+  /// Reads a single [KnowledgeCard] alongside its incident typed graph edges.
+  ({KnowledgeCard card, List<KnowledgeEdge> edges, bool blockedByIsolation})?
+  readCardWithGraph(
+    String cardId, {
+    bool includeEdges = true,
+    bool includeDeletedEdges = false,
+    String? callerFolderId,
+    bool enforceCallerIsolation = false,
+  }) {
+    _ensureAlive();
+    return KnowledgeKbOperations.readCardWithGraph(
+      store: _store,
+      cardId: cardId,
+      includeEdges: includeEdges,
+      includeDeletedEdges: includeDeletedEdges,
+      callerFolderId: callerFolderId,
+      enforceCallerIsolation: enforceCallerIsolation,
+    );
+  }
+
+  /// Lists active [KnowledgeCard]s anchored to [sessionId] via the
+  /// `kb_card_anchors` secondary index.
+  List<KnowledgeCard> listCardsForSession(String sessionId, {String? nodeId}) {
+    _ensureAlive();
+    return _store.listCardsBySessionAnchor(sessionId, nodeId: nodeId);
+  }
+
+  /// Creates or reversibly soft-deletes a typed directional [KnowledgeEdge]
+  /// between [fromCardId] and [toCardId] (`ADR 0016 Stage 2`).
+  ({KnowledgeCommitResult result, String patchId, KnowledgeEdge? edge})
+  linkEdge({
+    required String fromCardId,
+    required String toCardId,
+    required KnowledgeEdgeKind edgeType,
+    String? scope,
+    String? reason,
+    bool remove = false,
+    String? clientOpId,
+    required CurationActor actor,
+  }) {
+    _ensureAlive();
+    final fromId = fromCardId.trim();
+    final toId = toCardId.trim();
+
+    final existingMatches = _store
+        .listEdgesForCard(fromId, kind: edgeType, includeDeleted: true)
+        .where((e) => e.fromId == fromId && e.toId == toId)
+        .toList(growable: false);
+    final activeMatch = existingMatches.where((e) => !e.isDeleted).firstOrNull;
+    final anyMatch = activeMatch ?? existingMatches.firstOrNull;
+
+    final patchId = generateId('patch-edge');
+    final resolvedOpId = (clientOpId != null && clientOpId.trim().isNotEmpty)
+        ? clientOpId.trim()
+        : generateId('op-edge');
+
+    if (remove) {
+      if (activeMatch == null) {
+        return (
+          result: KnowledgeCommitResult(
+            ok: false,
+            rev: currentRev,
+            conflictCode: 'edge_not_found',
+            error:
+                'No active ${edgeType.wireValue} edge from "$fromId" to "$toId".',
+          ),
+          patchId: patchId,
+          edge: null,
+        );
+      }
+      final patch = CurationPatch(
+        patchId: patchId,
+        clientOpId: resolvedOpId,
+        baseRev: currentRev,
+        actor: actor,
+        deviceId: authorityNodeId,
+        ops: <CurationOp>[
+          CurationOp(
+            op: 'delete_edge',
+            fields: <String, Object?>{'edgeId': activeMatch.id},
+          ),
+        ],
+        reason: (reason != null && reason.trim().isNotEmpty)
+            ? reason.trim()
+            : 'stage2_unlink_edge',
+        createdAtMs: _clock(),
+      );
+      final result = commitPatch(patch);
+      return (
+        result: result,
+        patchId: patchId,
+        edge: _store.getEdge(activeMatch.id),
+      );
+    }
+
+    final edgeId = anyMatch?.id ?? 'edge-${edgeType.wireValue}-$fromId--$toId';
+    final patch = CurationPatch(
+      patchId: patchId,
+      clientOpId: resolvedOpId,
+      baseRev: currentRev,
+      actor: actor,
+      deviceId: authorityNodeId,
+      ops: <CurationOp>[
+        CurationOp(
+          op: 'upsert_edge',
+          fields: <String, Object?>{
+            'id': edgeId,
+            'fromId': fromId,
+            'toId': toId,
+            'kind': edgeType.wireValue,
+            if (scope != null && scope.trim().isNotEmpty) 'scope': scope.trim(),
+            'createdAtMs': _clock(),
+          },
+        ),
+      ],
+      reason: (reason != null && reason.trim().isNotEmpty)
+          ? reason.trim()
+          : 'stage2_link_edge',
+      createdAtMs: _clock(),
+    );
+    final result = commitPatch(patch);
+    return (result: result, patchId: patchId, edge: _store.getEdge(edgeId));
+  }
+
+  /// Builds an $O(1)$ Stage A retrieval funnel (`<= 5` related cards + `<= 3`
+  /// candidate MOCs) with privacy-gated optional semantic embeddings.
+  Future<StageAFunnelPackage> buildStageAFunnel({
+    KnowledgeCard? targetCard,
+    String? folderId,
+    String? queryText,
+    KnowledgeEmbeddingProvider? embeddingProvider,
+    int maxRelatedCards = KnowledgeGuardrails.maxStageARelatedCards,
+    int maxCandidateMocs = KnowledgeGuardrails.maxStageACandidateMocs,
+  }) {
+    _ensureAlive();
+    return kbConsolidator.buildFunnel(
+      _store,
+      targetCard: targetCard,
+      folderId: folderId,
+      queryText: queryText,
+      embeddingProvider: embeddingProvider ?? _embeddingProvider,
+      maxRelatedCards: maxRelatedCards,
+      maxCandidateMocs: maxCandidateMocs,
+    );
+  }
+
+  /// Runs $O(1)$ two-stage KB consolidation & grounded Auto-MOC synthesis in
+  /// `dryRun` or CAS-guarded reversible `apply` mode (`ADR 0016 Stage 2`).
+  KnowledgeConsolidationOutcome consolidate({
+    bool dryRun = false,
+    String? folderId,
+    List<String>? candidateCardIds,
+    int? expectedRev,
+    int? maxCandidates,
+    bool excludeIsolatedFolders = false,
+    CurationActor actor = CurationActor.librarian,
+    String? deviceId,
+    String? clientOpId,
+  }) {
+    _ensureAlive();
+    final now = _clock();
+    final boundedMax = (maxCandidates ?? 8).clamp(1, 25);
+    final allowedAtomicIds =
+        (candidateCardIds != null && candidateCardIds.isNotEmpty)
+        ? candidateCardIds
+              .map((id) => id.trim())
+              .where((id) => id.isNotEmpty)
+              .toSet()
+        : null;
+    final evalStore = (allowedAtomicIds != null || excludeIsolatedFolders)
+        ? KnowledgeKbOperations.scopedCandidateView(
+            _store,
+            allowedAtomicIds: allowedAtomicIds,
+            excludeIsolatedFolders: excludeIsolatedFolders,
+          )
+        : _store;
+    final targetCard = (allowedAtomicIds != null && allowedAtomicIds.isNotEmpty)
+        ? evalStore.getCard(allowedAtomicIds.first)
+        : null;
+    final funnel = kbConsolidator.buildLocalFunnel(
+      evalStore,
+      targetCard: targetCard,
+      folderId: folderId,
+      maxRelatedCards: boundedMax.clamp(
+        0,
+        KnowledgeGuardrails.maxStageARelatedCards,
+      ),
+      maxCandidateMocs: boundedMax.clamp(
+        0,
+        KnowledgeGuardrails.maxStageACandidateMocs,
+      ),
+    );
+
+    final report = kbConsolidator.evaluate(
+      evalStore,
+      folderId: folderId,
+      nowMs: now,
+    );
+
+    if (dryRun) {
+      return KnowledgeConsolidationOutcome(
+        report: report,
+        dryRun: true,
+        funnel: funnel,
+      );
+    }
+
+    if (expectedRev != null && expectedRev != _store.currentRev) {
+      return KnowledgeConsolidationOutcome(
+        report: report,
+        dryRun: false,
+        funnel: funnel,
+        commitResult: KnowledgeCommitResult(
+          ok: false,
+          rev: _store.currentRev,
+          conflictCode: 'compaction_stale',
+          error:
+              'expectedRev $expectedRev does not match currentRev ${_store.currentRev}',
+        ),
+      );
+    }
+
+    if (!report.hasChanges) {
+      return KnowledgeConsolidationOutcome(
+        report: report,
+        dryRun: false,
+        funnel: funnel,
+        commitResult: KnowledgeCommitResult(
+          ok: true,
+          rev: _store.currentRev,
+          appliedOpCount: 0,
+        ),
+      );
+    }
+
+    final patchId = generateId('patch-kb-consolidate');
+    final patch = kbConsolidator.buildConsolidationPatch(
+      report: report,
+      patchId: patchId,
+      clientOpId: (clientOpId != null && clientOpId.trim().isNotEmpty)
+          ? clientOpId.trim()
+          : generateId('op-kb-consolidate'),
+      deviceId: (deviceId != null && deviceId.trim().isNotEmpty)
+          ? deviceId.trim()
+          : authorityNodeId,
+      createdAtMs: now,
+      actor: actor,
+    );
+    final commitResult = commitPatch(patch, triggerAutoCompaction: false);
+    return KnowledgeConsolidationOutcome(
+      report: report,
+      dryRun: false,
+      funnel: funnel,
+      commitResult: commitResult,
+      patchId: patchId,
+    );
+  }
+
+  /// Headless entrypoint for in-situ session distillation (Path A native
+  /// `session/fork` with Path B bounded excerpt fallback).
+  Future<DistillationOutcome> distillSession(
+    DistillationRequest request, {
+    KnowledgeDistillationService? distillationService,
+  }) {
+    _ensureAlive();
+    final active = distillationService ?? _distillationService;
+    if (active == null) {
+      throw StateError(
+        'No KnowledgeDistillationService is attached to KnowledgeService.',
+      );
+    }
+    return active.distillSession(request);
+  }
+
   /// Handles inbound Hub C2C WS `knowledge.*` frames as the Primary Knowledge
   /// Authority, returning `true` if [env] was handled.
   bool handleHubEnvelope(HubEnvelope env) {
@@ -1046,6 +1464,7 @@ final class KnowledgeService extends ChangeNotifier
     _sendHubEnvelope = null;
     _isHubConnected = null;
     _getLocalNodeId = null;
+    _distillationService = null;
     if (ownsStore && store is KnowledgeSqliteStore) {
       (store as KnowledgeSqliteStore).dispose();
     }
