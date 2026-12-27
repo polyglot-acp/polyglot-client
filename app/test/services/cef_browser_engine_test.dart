@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -104,9 +105,12 @@ final class _FakeCefRuntimeAdapter implements CefRuntimeAdapter {
   bool lastNoProxyServer = false;
   bool lastAllowRemoteOrigins = false;
   bool quitCalled = false;
+  int quitCalls = 0;
+  final List<bool> visibilityCalls = <bool>[];
   final List<_FakeCefTabHandle> createdTabs = <_FakeCefTabHandle>[];
   void Function(CefTabHandle tab, String initialUrl)? onPopupTabCreated;
   void Function(int nativeBrowserId)? onBrowserClosed;
+  void Function(int exitCode, bool unexpected)? onHostExited;
 
   @override
   void setPopupLifecycleHandlers({
@@ -115,6 +119,18 @@ final class _FakeCefRuntimeAdapter implements CefRuntimeAdapter {
   }) {
     this.onPopupTabCreated = onPopupTabCreated;
     this.onBrowserClosed = onBrowserClosed;
+  }
+
+  @override
+  Future<void> setVisible(bool visible) async {
+    visibilityCalls.add(visible);
+  }
+
+  @override
+  void setHostLifecycleHandlers({
+    void Function(int exitCode, bool unexpected)? onHostExited,
+  }) {
+    this.onHostExited = onHostExited;
   }
 
   @override
@@ -152,6 +168,7 @@ final class _FakeCefRuntimeAdapter implements CefRuntimeAdapter {
   @override
   Future<void> quit() async {
     quitCalled = true;
+    quitCalls += 1;
   }
 }
 
@@ -622,5 +639,379 @@ void main() {
         expect(tab2.focusCalls, contains(false));
       },
     );
+
+    group('ADR 0017 Phase 1 lifecycle (visibility, idle 0-MB shutdown, crash recovery)', () {
+      testWidgets(
+        'forwards setVisible(true/false) to CefRuntimeAdapter and BuiltInBrowserService.setViewportVisible',
+        (tester) async {
+          final tmp = Directory.systemTemp.createTempSync('pg_cef_vis_');
+          final profileDir = Directory(p.join(tmp.path, 'cef_profile'))
+            ..createSync(recursive: true);
+          addTearDown(() {
+            if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+          });
+
+          final runtime = _FakeCefRuntimeAdapter();
+          final settings = SettingsService(
+            store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+          );
+          final engine = CefBrowserEngine(
+            userDataDir: profileDir.path,
+            runtimeAdapter: runtime,
+            supportedOverride: true,
+            clock: () => tester.binding.clock.now(),
+            portPicker: (_) async => 9451,
+          );
+          final service = BuiltInBrowserService(
+            settingsService: settings,
+            paths: AppPaths(appDataDir: tmp.path),
+            cefEngine: engine,
+          );
+          addTearDown(() {
+            service.dispose();
+            settings.dispose();
+          });
+
+          service.setViewportVisible(true);
+          expect(engine.isVisible, isTrue);
+          await engine.ensureRunning();
+          expect(runtime.visibilityCalls, equals(<bool>[true]));
+
+          // Redundant call with identical state does not spam native IPC.
+          service.setViewportVisible(true);
+          expect(runtime.visibilityCalls, equals(<bool>[true]));
+
+          service.setViewportVisible(false);
+          expect(engine.isVisible, isFalse);
+          expect(runtime.visibilityCalls, equals(<bool>[true, false]));
+
+          service.setViewportVisible(true);
+          expect(engine.isVisible, isTrue);
+          expect(runtime.visibilityCalls, equals(<bool>[true, false, true]));
+        },
+      );
+
+      testWidgets(
+        'idle auto-shutdown reclaims host after timeout, snapshots tab URLs & active index, and restores transparently via DockedBrowserTab',
+        (tester) async {
+          final tmp = Directory.systemTemp.createTempSync('pg_cef_idle_');
+          final profileDir = Directory(p.join(tmp.path, 'cef_profile'))
+            ..createSync(recursive: true);
+          addTearDown(() {
+            if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+          });
+
+          final runtime = _FakeCefRuntimeAdapter();
+          final settings = SettingsService(
+            store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+          );
+          final engine = CefBrowserEngine(
+            userDataDir: profileDir.path,
+            runtimeAdapter: runtime,
+            supportedOverride: true,
+            idleShutdownTimeout: const Duration(minutes: 10),
+            clock: () => tester.binding.clock.now(),
+            portPicker: (_) async => 9452,
+          );
+          final service = BuiltInBrowserService(
+            settingsService: settings,
+            paths: AppPaths(appDataDir: tmp.path),
+            cefEngine: engine,
+          );
+          addTearDown(() {
+            service.dispose();
+            settings.dispose();
+          });
+
+          Widget buildTree({required bool visible}) => MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'blue',
+            ),
+            home: Scaffold(
+              body: SizedBox(
+                width: 640,
+                height: 480,
+                child: DockedBrowserTab(
+                  browserService: service,
+                  settingsService: settings,
+                  isVisible: visible,
+                ),
+              ),
+            ),
+          );
+
+          await tester.pumpWidget(buildTree(visible: true));
+          await tester.pump();
+
+          await engine.ensureRunning();
+          await engine.navigate('https://example.com/a');
+          final tab0Id = engine.activeTabId!;
+          await engine.newTab(url: 'https://example.com/b');
+          expect(await engine.selectTab(tab0Id), isTrue);
+          expect(engine.tabs.map((t) => t.url), <String>[
+            'https://example.com/a',
+            'https://example.com/b',
+          ]);
+          expect(runtime.initCalls, 1);
+
+          // Hide browser panel -> arms 10m idle shutdown timer.
+          await tester.pumpWidget(buildTree(visible: false));
+          await tester.pump();
+          expect(engine.isVisible, isFalse);
+
+          // At 9m, host is still warm.
+          await tester.pump(const Duration(minutes: 9));
+          expect(engine.isRunning, isTrue);
+          expect(runtime.quitCalls, 0);
+
+          // Passing 10m triggers idle shutdown -> 0-MB host quit + tab snapshot.
+          await tester.pump(const Duration(minutes: 1));
+          expect(runtime.quitCalls, 1);
+          expect(engine.isRunning, isFalse);
+          expect(engine.isUnavailable, isFalse);
+          expect(engine.tabs, isEmpty);
+          expect(engine.hasSuspendedTabs, isTrue);
+          expect(engine.suspendedTabUrls, <String>[
+            'https://example.com/a',
+            'https://example.com/b',
+          ]);
+          expect(engine.idleShutdownCount, 1);
+
+          // Re-showing DockedBrowserTab automatically relaunches & restores tabs.
+          await tester.pumpWidget(buildTree(visible: true));
+          await tester.pump();
+          await tester.pump();
+          expect(runtime.initCalls, 2);
+          expect(engine.isRunning, isTrue);
+          expect(engine.hasSuspendedTabs, isFalse);
+          expect(engine.tabs.map((t) => t.url), <String>[
+            'https://example.com/a',
+            'https://example.com/b',
+          ]);
+          expect(engine.activeTab?.url, 'https://example.com/a');
+        },
+      );
+
+      testWidgets(
+        'runWithMcpActivity and touchActivity delay idle shutdown so CEF is never reaped mid-MCP call',
+        (tester) async {
+          final tmp = Directory.systemTemp.createTempSync('pg_cef_mcp_guard_');
+          final profileDir = Directory(p.join(tmp.path, 'cef_profile'))
+            ..createSync(recursive: true);
+          addTearDown(() {
+            if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+          });
+
+          final runtime = _FakeCefRuntimeAdapter();
+          final engine = CefBrowserEngine(
+            userDataDir: profileDir.path,
+            runtimeAdapter: runtime,
+            supportedOverride: true,
+            idleShutdownTimeout: const Duration(minutes: 10),
+            clock: () => tester.binding.clock.now(),
+            portPicker: (_) async => 9453,
+          );
+          addTearDown(engine.dispose);
+
+          engine.setVisible(true);
+          await engine.ensureRunning();
+          await engine.navigate('https://example.com/mcp');
+          engine.setVisible(false);
+
+          // touchActivity() at +8m pushes the idle deadline out by another 10m.
+          await tester.pump(const Duration(minutes: 8));
+          engine.touchActivity();
+          await tester.pump(const Duration(minutes: 8));
+          expect(engine.isRunning, isTrue);
+          expect(runtime.quitCalls, 0);
+
+          // In-flight MCP operation pins the host even past the idle window.
+          final mcpGate = Completer<String>();
+          final mcpFuture = engine.runWithMcpActivity(() => mcpGate.future);
+          await tester.pump(const Duration(minutes: 25));
+          expect(engine.isRunning, isTrue);
+          expect(runtime.quitCalls, 0);
+          expect(await engine.shutdownForIdle(force: true), isFalse);
+
+          // Completing the MCP call starts a fresh 10m hidden idle window.
+          mcpGate.complete('done');
+          expect(await mcpFuture, 'done');
+          await tester.pump(const Duration(minutes: 9));
+          expect(engine.isRunning, isTrue);
+          await tester.pump(const Duration(minutes: 1));
+          expect(engine.isRunning, isFalse);
+          expect(runtime.quitCalls, 1);
+        },
+      );
+
+      testWidgets(
+        'unexpected host crash clears dead tabs, snapshots URLs, preserves availability, and recovers on next ensureRunning',
+        (tester) async {
+          final tmp = Directory.systemTemp.createTempSync('pg_cef_crash_');
+          final profileDir = Directory(p.join(tmp.path, 'cef_profile'))
+            ..createSync(recursive: true);
+          addTearDown(() {
+            if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+          });
+
+          final runtime = _FakeCefRuntimeAdapter();
+          final engine = CefBrowserEngine(
+            userDataDir: profileDir.path,
+            runtimeAdapter: runtime,
+            supportedOverride: true,
+            clock: () => tester.binding.clock.now(),
+            portPicker: (_) async => 9454,
+          );
+          addTearDown(engine.dispose);
+
+          engine.setVisible(true);
+          await engine.ensureRunning();
+          await engine.navigate('https://example.com/one');
+          await engine.newTab(url: 'https://example.com/two');
+          expect(engine.activeTab?.url, 'https://example.com/two');
+
+          // Simulate abrupt out-of-process host crash.
+          runtime.onHostExited?.call(-1, true);
+          expect(engine.isRunning, isFalse);
+          expect(engine.isUnavailable, isFalse);
+          expect(engine.tabs, isEmpty);
+          expect(engine.suspendedTabUrls, <String>[
+            'https://example.com/one',
+            'https://example.com/two',
+          ]);
+          expect(engine.crashRestartCount, 1);
+          expect(engine.lastError, contains('-1'));
+
+          // Next ensureRunning() cleanly relaunches and restores both tabs.
+          final endpoint = await engine.ensureRunning();
+          expect(endpoint, isNotNull);
+          expect(runtime.initCalls, 2);
+          expect(engine.isRunning, isTrue);
+          expect(engine.lastError, isNull);
+          expect(engine.tabs.map((t) => t.url), <String>[
+            'https://example.com/one',
+            'https://example.com/two',
+          ]);
+          expect(engine.activeTab?.url, 'https://example.com/two');
+        },
+      );
+
+      testWidgets(
+        'dispose cancels pending idle shutdown timer and clears host lifecycle handlers',
+        (tester) async {
+          final tmp = Directory.systemTemp.createTempSync('pg_cef_dispose_');
+          final profileDir = Directory(p.join(tmp.path, 'cef_profile'))
+            ..createSync(recursive: true);
+          addTearDown(() {
+            if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+          });
+
+          final runtime = _FakeCefRuntimeAdapter();
+          final engine = CefBrowserEngine(
+            userDataDir: profileDir.path,
+            runtimeAdapter: runtime,
+            supportedOverride: true,
+            idleShutdownTimeout: const Duration(minutes: 10),
+            clock: () => tester.binding.clock.now(),
+            portPicker: (_) async => 9455,
+          );
+
+          await engine.ensureRunning();
+          engine.setVisible(false);
+          expect(runtime.onHostExited, isNotNull);
+
+          engine.dispose();
+          expect(runtime.onHostExited, isNull);
+          expect(runtime.onPopupTabCreated, isNull);
+          // Zero pending timers verified automatically by testWidgets teardown.
+          await tester.pump();
+        },
+      );
+
+      testWidgets(
+        'BuiltInBrowserService.collectMemoryBudgets reports cefSuspendedTabs, cefIdleShutdowns, and cefCrashRestarts with zero violations',
+        (tester) async {
+          final tmp = Directory.systemTemp.createTempSync('pg_cef_budgets_');
+          final profileDir = Directory(p.join(tmp.path, 'cef_profile'))
+            ..createSync(recursive: true);
+          addTearDown(() {
+            if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+          });
+
+          final runtime = _FakeCefRuntimeAdapter();
+          final settings = SettingsService(
+            store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+          );
+          final engine = CefBrowserEngine(
+            userDataDir: profileDir.path,
+            runtimeAdapter: runtime,
+            supportedOverride: true,
+            idleShutdownTimeout: const Duration(minutes: 5),
+            clock: () => tester.binding.clock.now(),
+            portPicker: (_) async => 9456,
+          );
+          final service = BuiltInBrowserService(
+            settingsService: settings,
+            paths: AppPaths(appDataDir: tmp.path),
+            cefEngine: engine,
+          );
+          addTearDown(() {
+            service.dispose();
+            settings.dispose();
+          });
+
+          service.setViewportVisible(true);
+          await engine.ensureRunning();
+          await engine.navigate('https://example.com/a');
+          await engine.newTab(url: 'https://example.com/b');
+
+          // Trigger idle shutdown -> 2 suspended tabs, 1 idle shutdown.
+          service.setViewportVisible(false);
+          await tester.pump(const Duration(minutes: 5));
+
+          var budgets = service.collectMemoryBudgets();
+          expect(budgets.every((b) => b.isWithinBudget), isTrue);
+          expect(
+            budgets.firstWhere((b) => b.metric == 'cefRunning').current,
+            0,
+          );
+          expect(
+            budgets.firstWhere((b) => b.metric == 'cefSuspendedTabs').current,
+            2,
+          );
+          expect(
+            budgets.firstWhere((b) => b.metric == 'cefIdleShutdowns').current,
+            1,
+          );
+          expect(
+            budgets.firstWhere((b) => b.metric == 'cefCrashRestarts').current,
+            0,
+          );
+
+          // Relaunch, then trigger unexpected crash -> crashRestarts == 1.
+          service.setViewportVisible(true);
+          await engine.ensureRunning();
+          runtime.onHostExited?.call(139, true);
+
+          budgets = service.collectMemoryBudgets();
+          expect(budgets.every((b) => b.isWithinBudget), isTrue);
+          expect(
+            budgets.firstWhere((b) => b.metric == 'cefSuspendedTabs').current,
+            2,
+          );
+          expect(
+            budgets.firstWhere((b) => b.metric == 'cefIdleShutdowns').current,
+            1,
+          );
+          expect(
+            budgets.firstWhere((b) => b.metric == 'cefCrashRestarts').current,
+            1,
+          );
+        },
+      );
+    });
   });
 }

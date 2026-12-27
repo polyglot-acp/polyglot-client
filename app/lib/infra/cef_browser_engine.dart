@@ -62,6 +62,15 @@ abstract interface class CefRuntimeAdapter {
     void Function(int nativeBrowserId)? onBrowserClosed,
   });
 
+  /// Notifies the CEF host whether any browser surface is currently visible so
+  /// it can pause VSync ticks and call `WasHidden(true)` while hidden (`ADR 0017`).
+  Future<void> setVisible(bool visible);
+
+  /// Registers host process lifecycle callbacks (`ADR 0017` crash recovery).
+  void setHostLifecycleHandlers({
+    void Function(int exitCode, bool unexpected)? onHostExited,
+  });
+
   CefTabHandle createTab();
   Future<void> quit();
 }
@@ -126,14 +135,11 @@ final class _DefaultCefTabHandle implements CefTabHandle {
   Future<void> dispose() => _controller.dispose();
 }
 
-/// Production [CefRuntimeAdapter] backed by `eicc27/polyglot-webview-cef`
-/// (CEF 149 with IOSurface/D3D11 zero-copy GPU texture + native CDP).
+/// Production [CefRuntimeAdapter] backed by `polyglot-acp/polyglot-webview-cef`
+/// (out-of-process CEF 149 host on Windows with cross-process DXGI GPU texture
+/// ring + IOSurface zero-copy on macOS + native CDP).
 final class DefaultCefRuntimeAdapter implements CefRuntimeAdapter {
   const DefaultCefRuntimeAdapter();
-
-  static const MethodChannel _windowsHostChannel = MethodChannel(
-    'polyglot/cef_host',
-  );
 
   @override
   Future<void> initialize({
@@ -144,24 +150,15 @@ final class DefaultCefRuntimeAdapter implements CefRuntimeAdapter {
     String? proxyBypassList,
     bool noProxyServer = false,
     bool allowRemoteOrigins = true,
-  }) async {
-    if (Platform.isWindows) {
-      try {
-        await _windowsHostChannel.invokeMethod<bool>('ensureRegistered');
-      } on MissingPluginException {
-        // Unit test or host binary without lazy CEF channel.
-      }
-    }
-    await WebviewManager().initialize(
-      userAgent: userAgent,
-      rootCachePath: rootCachePath,
-      remoteDebuggingPort: remoteDebuggingPort,
-      proxyServer: proxyServer,
-      proxyBypassList: proxyBypassList,
-      noProxyServer: noProxyServer,
-      allowRemoteOrigins: allowRemoteOrigins,
-    );
-  }
+  }) => WebviewManager().initialize(
+    userAgent: userAgent,
+    rootCachePath: rootCachePath,
+    remoteDebuggingPort: remoteDebuggingPort,
+    proxyServer: proxyServer,
+    proxyBypassList: proxyBypassList,
+    noProxyServer: noProxyServer,
+    allowRemoteOrigins: allowRemoteOrigins,
+  );
 
   @override
   void setPopupLifecycleHandlers({
@@ -173,6 +170,16 @@ final class DefaultCefRuntimeAdapter implements CefRuntimeAdapter {
         : (controller, url) =>
               onPopupTabCreated(_DefaultCefTabHandle(controller), url);
     WebviewManager().onBrowserClosed = onBrowserClosed;
+  }
+
+  @override
+  Future<void> setVisible(bool visible) => WebviewManager().setVisible(visible);
+
+  @override
+  void setHostLifecycleHandlers({
+    void Function(int exitCode, bool unexpected)? onHostExited,
+  }) {
+    WebviewManager().onHostExited = onHostExited;
   }
 
   @override
@@ -209,6 +216,10 @@ final class _CefTabEntry {
 /// (e.g. Linux, unit tests without native MethodChannel, or external Chrome CDP
 /// attach mode).
 final class CefBrowserEngine extends ChangeNotifier {
+  /// Default hidden idle window before terminating the out-of-process CEF host
+  /// to reclaim 100% of Chromium RAM (`ADR 0017`). Pass [Duration.zero] to disable.
+  static const Duration defaultIdleShutdownTimeout = Duration(minutes: 10);
+
   CefBrowserEngine({
     required this.userDataDir,
     this.preferredPort = 9223,
@@ -220,7 +231,13 @@ final class CefBrowserEngine extends ChangeNotifier {
     this.supportedOverride,
     this.processAliveChecker,
     this.localHostnameOverride,
-  }) : _runtime = runtimeAdapter ?? const DefaultCefRuntimeAdapter();
+    this.idleShutdownTimeout = defaultIdleShutdownTimeout,
+    DateTime Function()? clock,
+    this.portPicker,
+  }) : _runtime = runtimeAdapter ?? const DefaultCefRuntimeAdapter(),
+       _clock = clock ?? DateTime.now {
+    _lastActivityAt = _clock();
+  }
 
   final String userDataDir;
   final int preferredPort;
@@ -232,6 +249,9 @@ final class CefBrowserEngine extends ChangeNotifier {
   final bool? supportedOverride;
   final Future<bool> Function(int pid)? processAliveChecker;
   final String? localHostnameOverride;
+  final Duration idleShutdownTimeout;
+  final DateTime Function() _clock;
+  final Future<int?> Function(int preferred)? portPicker;
 
   final List<_CefTabEntry> _entries = <_CefTabEntry>[];
   final Map<String, String> _lastSeenHttpUrlByTab = <String, String>{};
@@ -241,6 +261,7 @@ final class CefBrowserEngine extends ChangeNotifier {
   bool _initialized = false;
   bool _unavailable = false;
   bool _disposed = false;
+  bool _isVisible = false;
   bool _usingIsolatedProfile = false;
   String? _activeProfileDir;
   String? _endpointUrl;
@@ -248,11 +269,26 @@ final class CefBrowserEngine extends ChangeNotifier {
   String? _lastError;
   double _loadProgress = 0;
   Future<String?>? _startingFuture;
+  Future<void>? _shuttingDownFuture;
+
+  List<String> _suspendedTabUrls = <String>[];
+  int _suspendedActiveIndex = 0;
+  int _idleShutdownCount = 0;
+  int _crashRestartCount = 0;
+  int _activeMcpOperations = 0;
+  late DateTime _lastActivityAt;
+  Timer? _idleShutdownTimer;
 
   bool get isSupported =>
       supportedOverride ?? (Platform.isMacOS || Platform.isWindows);
   bool get isUnavailable => _unavailable;
   bool get isRunning => _initialized && !_unavailable && _endpointUrl != null;
+  bool get isVisible => _isVisible;
+  List<String> get suspendedTabUrls =>
+      List<String>.unmodifiable(_suspendedTabUrls);
+  bool get hasSuspendedTabs => _suspendedTabUrls.isNotEmpty;
+  int get idleShutdownCount => _idleShutdownCount;
+  int get crashRestartCount => _crashRestartCount;
   bool get isUsingIsolatedProfile => _usingIsolatedProfile;
   String get activeProfileDir => _activeProfileDir ?? userDataDir;
   String? get endpointUrl => _endpointUrl;
@@ -327,6 +363,175 @@ final class CefBrowserEngine extends ChangeNotifier {
     );
   }
 
+  /// Refreshes the last-activity timestamp and reschedules the one-shot hidden
+  /// idle shutdown timer when CEF is running in the background (`ADR 0017`).
+  void touchActivity() {
+    if (_disposed) return;
+    _lastActivityAt = _clock();
+    if (!_isVisible && isRunning && _activeMcpOperations == 0) {
+      _rescheduleIdleShutdownTimer();
+    }
+  }
+
+  /// Guards an asynchronous Browser MCP operation so idle auto-shutdown never
+  /// reaps the CEF host while an MCP request is in flight (`ADR 0017`).
+  Future<T> runWithMcpActivity<T>(Future<T> Function() action) async {
+    _activeMcpOperations += 1;
+    touchActivity();
+    _cancelIdleShutdownTimer();
+    try {
+      return await action();
+    } finally {
+      _activeMcpOperations -= 1;
+      touchActivity();
+      if (!_isVisible && isRunning && _activeMcpOperations == 0) {
+        _rescheduleIdleShutdownTimer();
+      }
+    }
+  }
+
+  /// Updates docked browser panel visibility (`ADR 0017`).
+  ///
+  /// When hidden, pauses host VSync/rendering via [CefRuntimeAdapter.setVisible]
+  /// and arms a one-shot idle shutdown timer for the remaining idle window.
+  void setVisible(bool visible) {
+    if (_disposed) return;
+    if (_isVisible == visible) {
+      if (!visible && isRunning && _idleShutdownTimer == null) {
+        _rescheduleIdleShutdownTimer();
+      }
+      return;
+    }
+    _isVisible = visible;
+    if (isRunning) {
+      unawaited(_runtime.setVisible(visible));
+    }
+    if (visible) {
+      _cancelIdleShutdownTimer();
+      touchActivity();
+    } else if (isRunning) {
+      _rescheduleIdleShutdownTimer();
+    }
+  }
+
+  /// Terminates the idle out-of-process CEF host to reclaim 100% of Chromium
+  /// memory while snapshotting open HTTP(S) tab URLs for transparent restore
+  /// on the next [ensureRunning] (`ADR 0017`).
+  Future<bool> shutdownForIdle({bool force = false}) async {
+    if (_disposed ||
+        !isRunning ||
+        _startingFuture != null ||
+        _shuttingDownFuture != null ||
+        _activeMcpOperations > 0) {
+      return false;
+    }
+    if (!force &&
+        (_isVisible ||
+            idleShutdownTimeout <= Duration.zero ||
+            _clock().difference(_lastActivityAt) < idleShutdownTimeout)) {
+      return false;
+    }
+
+    final completer = Completer<void>();
+    _shuttingDownFuture = completer.future;
+    try {
+      _cancelIdleShutdownTimer();
+      _snapshotTabsForRestore();
+      final toDispose = List<_CefTabEntry>.of(_entries);
+      _entries.clear();
+      _lastSeenHttpUrlByTab.clear();
+      _activeTabId = null;
+      _initialized = false;
+      _endpointUrl = null;
+      _cdpPort = null;
+      _loadProgress = 0;
+
+      for (final entry in toDispose) {
+        try {
+          await entry.handle.dispose();
+        } catch (_) {}
+      }
+      try {
+        await _runtime.quit();
+      } catch (_) {}
+
+      _idleShutdownCount += 1;
+      _safeNotify();
+      return true;
+    } finally {
+      if (identical(_shuttingDownFuture, completer.future)) {
+        _shuttingDownFuture = null;
+      }
+      completer.complete();
+    }
+  }
+
+  /// Handles termination of the out-of-process CEF host helper (`ADR 0017`).
+  ///
+  /// Clears dead tab handles and snapshots their last HTTP(S) URLs without
+  /// permanently setting [isUnavailable], allowing automatic clean relaunch.
+  void handleHostExited({required int exitCode, required bool unexpected}) {
+    if (_disposed || !_initialized) return;
+    _cancelIdleShutdownTimer();
+    _snapshotTabsForRestore();
+    _entries.clear();
+    _lastSeenHttpUrlByTab.clear();
+    _activeTabId = null;
+    _initialized = false;
+    _endpointUrl = null;
+    _cdpPort = null;
+    _loadProgress = 0;
+    if (unexpected) {
+      _crashRestartCount += 1;
+      _lastError =
+          'Embedded CEF browser host exited unexpectedly (code $exitCode). '
+          'Relaunching will restore open tabs.';
+    }
+    _safeNotify();
+  }
+
+  void _cancelIdleShutdownTimer() {
+    _idleShutdownTimer?.cancel();
+    _idleShutdownTimer = null;
+  }
+
+  void _rescheduleIdleShutdownTimer() {
+    _cancelIdleShutdownTimer();
+    if (_disposed ||
+        _isVisible ||
+        !isRunning ||
+        _activeMcpOperations > 0 ||
+        idleShutdownTimeout <= Duration.zero) {
+      return;
+    }
+    final elapsed = _clock().difference(_lastActivityAt);
+    final remaining = idleShutdownTimeout - elapsed;
+    final delay = remaining > Duration.zero ? remaining : Duration.zero;
+    _idleShutdownTimer = Timer(delay, () {
+      _idleShutdownTimer = null;
+      unawaited(shutdownForIdle());
+    });
+  }
+
+  void _snapshotTabsForRestore() {
+    final urls = <String>[];
+    var activeIdx = 0;
+    for (final entry in _entries) {
+      final candidate = _isHttpUrl(entry.info.url)
+          ? entry.info.url
+          : _lastSeenHttpUrlByTab[entry.id];
+      if (candidate == null || !_isHttpUrl(candidate)) continue;
+      if (entry.id == _activeTabId) {
+        activeIdx = urls.length;
+      }
+      urls.add(candidate);
+    }
+    _suspendedTabUrls = urls;
+    _suspendedActiveIndex = urls.isEmpty
+        ? 0
+        : activeIdx.clamp(0, urls.length - 1);
+  }
+
   /// Lazily initializes the embedded CEF 149 runtime with persistent profile
   /// storage and a localhost CDP endpoint (`http://127.0.0.1:<port>`).
   ///
@@ -336,6 +541,12 @@ final class CefBrowserEngine extends ChangeNotifier {
     Duration timeout = const Duration(seconds: 10),
   }) async {
     if (_disposed || !isSupported || _unavailable) return null;
+    final shuttingDown = _shuttingDownFuture;
+    if (shuttingDown != null) {
+      await shuttingDown;
+      if (_disposed || !isSupported || _unavailable) return null;
+    }
+    touchActivity();
     if (isRunning) return _endpointUrl;
 
     final inflight = _startingFuture;
@@ -356,7 +567,7 @@ final class CefBrowserEngine extends ChangeNotifier {
     _lastError = null;
     try {
       final resolvedProfileDir = await _prepareProfileDir();
-      final port = await _pickFreeLoopbackPort(preferredPort);
+      final port = await (portPicker ?? _pickFreeLoopbackPort)(preferredPort);
       if (port == null) {
         _lastError = 'Could not reserve a local CDP port for embedded CEF.';
         _unavailable = true;
@@ -371,6 +582,10 @@ final class CefBrowserEngine extends ChangeNotifier {
       _runtime.setPopupLifecycleHandlers(
         onPopupTabCreated: _attachPopupTab,
         onBrowserClosed: _onNativeBrowserClosed,
+      );
+      _runtime.setHostLifecycleHandlers(
+        onHostExited: (code, unexpected) =>
+            handleHostExited(exitCode: code, unexpected: unexpected),
       );
 
       await _runtime
@@ -388,11 +603,36 @@ final class CefBrowserEngine extends ChangeNotifier {
       _initialized = true;
       _cdpPort = port;
       _endpointUrl = 'http://127.0.0.1:$port';
+      _lastActivityAt = _clock();
+      unawaited(_runtime.setVisible(_isVisible));
 
-      // Ensure at least one CEF browser target exists so `/json/list` is
-      // immediately discoverable by `@playwright/mcp` / `chrome-devtools-mcp`.
-      if (_entries.isEmpty) {
+      // Restore tabs snapshotted before idle shutdown or host crash, or create
+      // an initial `about:blank` target so `/json/list` is immediately
+      // discoverable by `@playwright/mcp` / `chrome-devtools-mcp`.
+      if (_suspendedTabUrls.isNotEmpty) {
+        final urlsToRestore = List<String>.of(_suspendedTabUrls);
+        final targetActiveIndex = _suspendedActiveIndex;
+        _suspendedTabUrls = <String>[];
+        _suspendedActiveIndex = 0;
+
+        final restoredIds = <String>[];
+        for (final url in urlsToRestore) {
+          if (_disposed || !isRunning) break;
+          final created = await newTab(url: url);
+          if (created != null) {
+            restoredIds.add(created.id);
+          }
+        }
+        if (!_disposed && isRunning && restoredIds.isNotEmpty) {
+          final clampedIdx = targetActiveIndex.clamp(0, restoredIds.length - 1);
+          await selectTab(restoredIds[clampedIdx]);
+        }
+      }
+      if (!_disposed && isRunning && _entries.isEmpty) {
         await newTab(url: 'about:blank');
+      }
+      if (!_isVisible && isRunning) {
+        _rescheduleIdleShutdownTimer();
       }
       _safeNotify();
       return _endpointUrl;
@@ -416,6 +656,7 @@ final class CefBrowserEngine extends ChangeNotifier {
       if (started == null) return null;
     }
     if (_disposed) return null;
+    touchActivity();
 
     final id = 'cef-tab-${++_nextTabSeq}';
     final handle = _runtime.createTab();
@@ -485,6 +726,7 @@ final class CefBrowserEngine extends ChangeNotifier {
       unawaited(handle.dispose());
       return;
     }
+    touchActivity();
     final url = initialUrl.trim().isEmpty ? 'about:blank' : initialUrl.trim();
     final id = 'cef-tab-${++_nextTabSeq}';
     final entry = _CefTabEntry(
@@ -566,6 +808,7 @@ final class CefBrowserEngine extends ChangeNotifier {
   /// Selects an existing CEF tab by [tabId].
   Future<bool> selectTab(String tabId) async {
     if (!_entries.any((e) => e.id == tabId)) return false;
+    touchActivity();
     final previousId = _activeTabId;
     _activeTabId = tabId;
     _markActiveFlags();
@@ -580,6 +823,7 @@ final class CefBrowserEngine extends ChangeNotifier {
   Future<bool> closeTab(String tabId) async {
     final idx = _entries.indexWhere((e) => e.id == tabId);
     if (idx < 0) return false;
+    touchActivity();
     final removed = _entries.removeAt(idx);
     _lastSeenHttpUrlByTab.remove(tabId);
     if (_activeTabId == tabId) {
@@ -610,6 +854,7 @@ final class CefBrowserEngine extends ChangeNotifier {
     }
     final entry = _activeEntry;
     if (entry == null) return false;
+    touchActivity();
 
     _recordHistory(entry, url);
     entry.info = entry.info.copyWith(
@@ -641,6 +886,7 @@ final class CefBrowserEngine extends ChangeNotifier {
   Future<void> goBack() async {
     final entry = _activeEntry;
     if (entry == null) return;
+    touchActivity();
     if (entry.historyIndex > 0) {
       entry.historyIndex -= 1;
     }
@@ -653,6 +899,7 @@ final class CefBrowserEngine extends ChangeNotifier {
   Future<void> goForward() async {
     final entry = _activeEntry;
     if (entry == null) return;
+    touchActivity();
     if (entry.historyIndex >= 0 &&
         entry.historyIndex < entry.history.length - 1) {
       entry.historyIndex += 1;
@@ -666,6 +913,7 @@ final class CefBrowserEngine extends ChangeNotifier {
   Future<void> reload() async {
     final entry = _activeEntry;
     if (entry == null) return;
+    touchActivity();
     entry.info = entry.info.copyWith(isLoading: true);
     _loadProgress = 0.25;
     _safeNotify();
@@ -677,6 +925,7 @@ final class CefBrowserEngine extends ChangeNotifier {
   Future<void> stopLoading() async {
     final entry = _activeEntry;
     if (entry == null) return;
+    touchActivity();
     try {
       await entry.handle.evaluateJavascript('window.stop()');
     } catch (_) {}
@@ -688,6 +937,7 @@ final class CefBrowserEngine extends ChangeNotifier {
   Future<Object?> evaluateJavaScript(String script) async {
     final entry = _activeEntry;
     if (entry == null) return null;
+    touchActivity();
     try {
       return await entry.handle.evaluateJavascript(script);
     } catch (_) {
@@ -936,10 +1186,14 @@ final class CefBrowserEngine extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _cancelIdleShutdownTimer();
     _runtime.setPopupLifecycleHandlers();
+    _runtime.setHostLifecycleHandlers();
     final toDispose = List<_CefTabEntry>.from(_entries);
     _entries.clear();
     _lastSeenHttpUrlByTab.clear();
+    _suspendedTabUrls = <String>[];
+    _suspendedActiveIndex = 0;
     _activeTabId = null;
     for (final entry in toDispose) {
       unawaited(entry.handle.dispose());
@@ -966,7 +1220,10 @@ final class CefBrowserEngine extends ChangeNotifier {
   ///   process untouched and falls back to an isolated per-PID profile folder
   ///   so CEF still boots cleanly without failing with exit code 21.
   Future<String> _prepareProfileDir() async {
-    await Directory(userDataDir).create(recursive: true);
+    final dir = Directory(userDataDir);
+    if (!dir.existsSync()) {
+      await dir.create(recursive: true);
+    }
     _usingIsolatedProfile = false;
 
     if (Platform.isWindows) {

@@ -284,12 +284,17 @@ final class BuiltInBrowserService extends ChangeNotifier
   List<HostMemoryBudget> collectMemoryBudgets() => <HostMemoryBudget>[
     HostMemoryBudget(metric: 'cefTabs', current: _cefEngine.tabs.length),
     HostMemoryBudget(metric: 'cdpTabs', current: _cdpEngine.tabs.length),
-    HostMemoryBudget(
-      metric: 'cefRunning',
-      current: _cefEngine.isRunning ? 1 : 0,
-      maxAllowed: 1,
-    ),
+    HostMemoryBudget(metric: 'cefRunning', current: _cefEngine.isRunning ? 1 : 0, maxAllowed: 1),
+    HostMemoryBudget(metric: 'cefSuspendedTabs', current: _cefEngine.suspendedTabUrls.length),
+    HostMemoryBudget(metric: 'cefIdleShutdowns', current: _cefEngine.idleShutdownCount),
+    HostMemoryBudget(metric: 'cefCrashRestarts', current: _cefEngine.crashRestartCount),
   ];
+
+  /// Forwards docked browser visibility to both engines (`ADR 0017`).
+  void setViewportVisible(bool visible) {
+    _cdpEngine.setViewportVisible(visible);
+    _cefEngine.setVisible(visible);
+  }
 
   /// Native 120Hz GPU zero-copy embedded Chromium (CEF 149) engine for macOS & Windows.
   CefBrowserEngine get cefEngine => _cefEngine;
@@ -835,7 +840,7 @@ final class BuiltInBrowserService extends ChangeNotifier
     }
     if (_cefEngine.isRunning) {
       try {
-        merged.addAll(await _cefEngine.getAllCookies());
+        merged.addAll(await _cefEngine.runWithMcpActivity(_cefEngine.getAllCookies));
       } catch (_) {}
     }
     if (_cdpEngine.isRunning) {
@@ -887,7 +892,7 @@ final class BuiltInBrowserService extends ChangeNotifier
     }
     if (_cefEngine.isRunning) {
       try {
-        await _cefEngine.clearAllCookies();
+        await _cefEngine.runWithMcpActivity(_cefEngine.clearAllCookies);
       } catch (_) {}
     }
     if (_cdpEngine.isRunning) {
@@ -1048,7 +1053,7 @@ final class BuiltInBrowserService extends ChangeNotifier
     }
     if (_cefEngine.isRunning) {
       try {
-        merged.addAll(await _cefEngine.getAllCookies());
+        merged.addAll(await _cefEngine.runWithMcpActivity(_cefEngine.getAllCookies));
       } catch (_) {}
     }
     if (_cdpEngine.isRunning) {
@@ -1427,7 +1432,7 @@ final class BuiltInBrowserService extends ChangeNotifier
       return docked.evaluateJavaScript(script);
     }
     if (isUsingEmbeddedCef) {
-      return _cefEngine.evaluateJavaScript(script);
+      return _cefEngine.runWithMcpActivity(() => _cefEngine.evaluateJavaScript(script));
     }
     if (_cdpEngine.isRunning) {
       return _cdpEngine.evaluateJavaScript(script);
@@ -1462,7 +1467,9 @@ final class BuiltInBrowserService extends ChangeNotifier
   }
 
   @override
-  Future<Map<String, Object?>> getBrowserStatus() async => <String, Object?>{
+  Future<Map<String, Object?>> getBrowserStatus() async {
+    if (isUsingEmbeddedCef) _cefEngine.touchActivity();
+    return <String, Object?>{
     'ok': true,
     'builtInBrowserEnabled': settingsService.settings.builtInBrowserEnabled,
     'isDockedOpen': isDockedAttached,
@@ -1480,11 +1487,12 @@ final class BuiltInBrowserService extends ChangeNotifier
     'importConsentGranted': settingsService.settings.browserImportConsentGranted,
     'importedBookmarksCount': importedBookmarks.length,
     'importedHistoryCount': importedHistory.length,
-  };
+    };
+  }
 
   @override
   Future<Map<String, Object?>> mcpOpenUrl(String url) async {
-    final ok = await openUrl(url);
+    final ok = await _cefEngine.runWithMcpActivity(() => openUrl(url));
     return <String, Object?>{
       'ok': ok,
       'url': url,
@@ -1777,14 +1785,11 @@ final class BuiltInBrowserService extends ChangeNotifier
             await docked.reload();
         }
       } else if (isUsingEmbeddedCef) {
-        switch (act) {
-          case 'back':
-            await _cefEngine.goBack();
-          case 'forward':
-            await _cefEngine.goForward();
-          default:
-            await _cefEngine.reload();
-        }
+        await _cefEngine.runWithMcpActivity(() => switch (act) {
+          'back' => _cefEngine.goBack(),
+          'forward' => _cefEngine.goForward(),
+          _ => _cefEngine.reload(),
+        });
       } else if (_cdpEngine.isRunning) {
         switch (act) {
           case 'back':
@@ -1820,7 +1825,7 @@ final class BuiltInBrowserService extends ChangeNotifier
         shotUrl = docked.currentUrl;
         shotTitle = docked.currentTitle;
       } else if (isUsingEmbeddedCef) {
-        bytes = await _cefEngine.takeScreenshot();
+        bytes = await _cefEngine.runWithMcpActivity(_cefEngine.takeScreenshot);
         shotUrl = _cefEngine.currentUrl;
         shotTitle = _cefEngine.currentTitle;
       } else if (_cdpEngine.isRunning) {
@@ -1907,6 +1912,7 @@ final class BuiltInBrowserService extends ChangeNotifier
     }
 
     if (isUsingEmbeddedCef) {
+      return _cefEngine.runWithMcpActivity(() async {
       switch (act) {
         case 'list':
           return <String, Object?>{
@@ -1994,6 +2000,7 @@ final class BuiltInBrowserService extends ChangeNotifier
             'error': 'Unsupported tab action: $action',
           };
       }
+      });
     }
 
     switch (act) {
