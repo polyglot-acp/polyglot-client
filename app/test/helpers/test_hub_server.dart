@@ -34,6 +34,8 @@ final class TestHubServer {
       <Map<String, Object?>>[];
   final List<Map<String, Object?>> sessionCompactPayloads =
       <Map<String, Object?>>[];
+  final List<Map<String, Object?>> childCompletedPayloads =
+      <Map<String, Object?>>[];
 
   String get baseUrl => 'http://127.0.0.1:${_server.port}';
 
@@ -320,6 +322,18 @@ final class TestHubServer {
       case HubMessageType.sendToSessionResult:
         final targetNodeId = (env['nodeId'] as String?) ?? '';
         _safeSend(_socketsByDeviceId[targetNodeId], raw);
+      case HubMessageType.orchestrationChildCompleted:
+        childCompletedPayloads.add(Map<String, Object?>.of(payload));
+        final parentNodeId = (payload['parentNodeId'] as String?)?.trim() ?? '';
+        if (parentNodeId.isNotEmpty && parentNodeId != device.id) {
+          _safeSend(_socketsByDeviceId[parentNodeId], raw);
+        }
+        for (final entry in _socketsByDeviceId.entries) {
+          if (entry.key == device.id || entry.key == parentNodeId) continue;
+          if (!_nodesById.containsKey(entry.key)) {
+            _safeSend(entry.value, raw);
+          }
+        }
       case HubMessageType.sessionCreate ||
           HubMessageType.sessionConfigSet ||
           HubMessageType.sessionSwitchProvider ||

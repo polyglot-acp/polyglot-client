@@ -6,6 +6,7 @@ export 'src/hooks/hook_config_models.dart';
 export 'src/hooks/hook_hmac.dart';
 export 'src/hooks/hook_models.dart';
 export 'src/http/polyglot_http_client.dart';
+export 'src/hub/hub_child_completion_routing.dart';
 export 'src/hub/hub_client_transport.dart';
 export 'src/hub/hub_mirror_models.dart';
 export 'src/hub/hub_protocol_types.dart';

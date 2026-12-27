@@ -88,6 +88,14 @@ abstract interface class SessionRuntimeHost {
   /// Remote delegate when mirrored, otherwise `null`.
   RemoteSessionDelegate? get remoteDelegate;
 
+  /// Remote owning node ID of `state.parentSessionId`, when delegated across
+  /// devices via the Relay Hub (`TD-002a`).
+  String? get parentNodeId;
+
+  /// Whether this child session opts in to parent LLM auto-wakeup upon turn
+  /// settlement (`TD-002a`).
+  bool get notifyParentOnComplete;
+
   /// Embedded Rust ACP engine bridge port, if available.
   AcpdSessionBridgePort? get acpdEngine;
 

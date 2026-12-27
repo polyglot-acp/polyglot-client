@@ -5,6 +5,7 @@ library;
 export 'package:polyglot_core/polyglot_core.dart'
     show
         HubApprovalOutcome,
+        HubChildCompletionRouting,
         HubEnvelope,
         HubFileTransferChunkResult,
         HubFileTransferInitResult,

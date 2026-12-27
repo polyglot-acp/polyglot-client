@@ -209,6 +209,9 @@ extension HubClientTransportRpc on HubClientTransport {
     String? modeId,
     String? initialPrompt,
     String? reasoningEffort,
+    String? parentSessionId,
+    String? parentNodeId,
+    bool notifyParentOnComplete = false,
     bool select = false,
   }) async {
     final result = await createRemoteSessionWithResult(
@@ -222,6 +225,9 @@ extension HubClientTransportRpc on HubClientTransport {
       modeId: modeId,
       initialPrompt: initialPrompt,
       reasoningEffort: reasoningEffort,
+      parentSessionId: parentSessionId,
+      parentNodeId: parentNodeId,
+      notifyParentOnComplete: notifyParentOnComplete,
       select: select,
     );
     return result.session;
@@ -242,10 +248,15 @@ extension HubClientTransportRpc on HubClientTransport {
     String? modeId,
     String? initialPrompt,
     String? reasoningEffort,
+    String? parentSessionId,
+    String? parentNodeId,
+    bool notifyParentOnComplete = false,
     bool select = false,
   }) async {
     final cleanInitialPrompt = initialPrompt?.trim();
     final cleanReasoningEffort = reasoningEffort?.trim();
+    final cleanParentSessionId = parentSessionId?.trim();
+    final cleanParentNodeId = parentNodeId?.trim();
     final env = HubEnvelope(
       type: HubMessageType.sessionCreate,
       nodeId: nodeId,
@@ -264,6 +275,11 @@ extension HubClientTransportRpc on HubClientTransport {
           'initialPrompt': cleanInitialPrompt,
         if (cleanReasoningEffort != null && cleanReasoningEffort.isNotEmpty)
           'reasoningEffort': cleanReasoningEffort,
+        if (cleanParentSessionId != null && cleanParentSessionId.isNotEmpty)
+          'parentSessionId': cleanParentSessionId,
+        if (cleanParentNodeId != null && cleanParentNodeId.isNotEmpty)
+          'parentNodeId': cleanParentNodeId,
+        if (notifyParentOnComplete) 'notifyParentOnComplete': true,
         'select': select,
       },
     );
@@ -778,6 +794,7 @@ extension HubClientTransportRpc on HubClientTransport {
     required String targetNodeId,
     required String prompt,
     String? callerNodeId,
+    String? callerSessionId,
     String? sessionId,
     String? projectId,
     String? workspacePath,
@@ -786,15 +803,19 @@ extension HubClientTransportRpc on HubClientTransport {
     bool waitForTurn = false,
     int timeoutSec = 30,
     List<String> delegationChain = const <String>[],
+    bool notifyParentOnComplete = false,
   }) async {
     final effectiveCaller = (callerNodeId != null && callerNodeId.isNotEmpty)
         ? callerNodeId
         : (_resolveConfig()?.localNodeId ?? '');
+    final cleanCallerSessionId = callerSessionId?.trim();
     final env = HubEnvelope(
       type: HubMessageType.sendToSession,
       nodeId: targetNodeId,
       payload: <String, Object?>{
         if (effectiveCaller.isNotEmpty) 'callerNodeId': effectiveCaller,
+        if (cleanCallerSessionId != null && cleanCallerSessionId.isNotEmpty)
+          'callerSessionId': cleanCallerSessionId,
         'targetNodeId': targetNodeId,
         if (sessionId != null && sessionId.isNotEmpty) 'sessionId': sessionId,
         if (projectId != null && projectId.isNotEmpty) 'projectId': projectId,
@@ -806,6 +827,7 @@ extension HubClientTransportRpc on HubClientTransport {
         'waitForTurn': waitForTurn,
         'timeoutSec': timeoutSec,
         if (delegationChain.isNotEmpty) 'delegationChain': delegationChain,
+        if (notifyParentOnComplete) 'notifyParentOnComplete': true,
       },
     );
     return sendDispatchRpc(

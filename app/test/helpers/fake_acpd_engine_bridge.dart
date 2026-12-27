@@ -82,6 +82,7 @@ final class _WireParityRegistry {
     HubMessageType.approvalResolved,
     HubMessageType.sendToSession,
     HubMessageType.sendToSessionResult,
+    HubMessageType.orchestrationChildCompleted,
     HubMessageType.hostHookInvoke,
     HubMessageType.hostHookResult,
     'providers.upsert',

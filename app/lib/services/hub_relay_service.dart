@@ -478,6 +478,9 @@ final class HubRelayService extends ChangeNotifier
     String? modeId,
     String? initialPrompt,
     String? reasoningEffort,
+    String? parentSessionId,
+    String? parentNodeId,
+    bool notifyParentOnComplete = false,
     bool select = false,
   }) => _transport.createRemoteSession(
     nodeId: nodeId,
@@ -490,6 +493,9 @@ final class HubRelayService extends ChangeNotifier
     modeId: modeId,
     initialPrompt: initialPrompt,
     reasoningEffort: reasoningEffort,
+    parentSessionId: parentSessionId,
+    parentNodeId: parentNodeId,
+    notifyParentOnComplete: notifyParentOnComplete,
     select: select,
   );
 
@@ -1028,6 +1034,7 @@ final class HubRelayService extends ChangeNotifier
   Future<Map<String, Object?>> dispatchToRemoteSession({
     required String targetNodeId,
     required String prompt,
+    String? callerSessionId,
     String? sessionId,
     String? projectId,
     String? workspacePath,
@@ -1036,10 +1043,12 @@ final class HubRelayService extends ChangeNotifier
     bool waitForTurn = false,
     int timeoutSec = 30,
     List<String> delegationChain = const <String>[],
+    bool notifyParentOnComplete = false,
   }) => _transport.dispatchToRemoteSession(
     targetNodeId: targetNodeId,
     prompt: prompt,
     callerNodeId: localNodeId,
+    callerSessionId: callerSessionId,
     sessionId: sessionId,
     projectId: projectId,
     workspacePath: workspacePath,
@@ -1048,6 +1057,7 @@ final class HubRelayService extends ChangeNotifier
     waitForTurn: waitForTurn,
     timeoutSec: timeoutSec,
     delegationChain: delegationChain,
+    notifyParentOnComplete: notifyParentOnComplete,
   );
 
   // ---------------------------------------------------------------------------
@@ -1129,6 +1139,8 @@ final class HubRelayService extends ChangeNotifier
         _hostHandler.handleApprovalDecide(env);
       case HubMessageType.sendToSession || HubMessageType.sessionDispatchAlias:
         unawaited(_hostHandler.handleSendToSession(env));
+      case HubMessageType.orchestrationChildCompleted:
+        unawaited(_hostHandler.handleChildCompleted(env));
       case HubMessageType.sessionSnapshot:
         _mirrorStore.handleSessionSnapshot(env);
       case HubMessageType.sessionDelta:

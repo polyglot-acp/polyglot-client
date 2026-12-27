@@ -9,6 +9,8 @@ import 'package:path/path.dart' as p;
 import 'local_mcp_extension.dart';
 import 'session_tool_node_identity.dart';
 
+part 'polyglot_local_api_tool_defs.dart';
+
 /// Structured response returned by [PolyglotLocalApiDelegate] methods and
 /// translated into either HTTP+JSON REST responses or MCP tool results.
 final class LocalApiResponse {
@@ -96,7 +98,9 @@ abstract interface class PolyglotLocalApiDelegate {
     String? modeId,
     String? initialPrompt,
     String? reasoningEffort,
+    String? callerNodeId,
     String? callerSessionId,
+    bool? notifyParentOnComplete,
     bool select = true,
     bool createFolderIfMissing = false,
   });
@@ -146,7 +150,9 @@ abstract interface class PolyglotLocalApiDelegate {
     String? agentId,
     String? title,
     required String prompt,
+    String? callerNodeId,
     String? callerSessionId,
+    bool? notifyParentOnComplete,
     bool waitForTurn = false,
     int? timeoutSec,
     bool queueIfBusy = true,
@@ -1322,6 +1328,7 @@ final class PolyglotLocalApiServer {
     required PolyglotLocalApiDelegate delegate,
     required String toolName,
     required Map<String, Object?> args,
+    String? callerNodeId,
     String? callerSessionId,
     String? callerBranchId,
   }) async {
@@ -1446,7 +1453,11 @@ final class PolyglotLocalApiServer {
           reasoningEffort: args['reasoningEffort'] is String
               ? args['reasoningEffort']! as String
               : null,
+          callerNodeId: callerNodeId,
           callerSessionId: callerSessionId,
+          notifyParentOnComplete: args['notifyParentOnComplete'] is bool
+              ? args['notifyParentOnComplete']! as bool
+              : null,
           select: args['select'] is bool ? args['select']! as bool : true,
           createFolderIfMissing: args['createFolderIfMissing'] == true,
         );
@@ -1579,7 +1590,11 @@ final class PolyglotLocalApiServer {
                 : null,
             title: args['title'] is String ? args['title']! as String : null,
             prompt: prompt,
+            callerNodeId: callerNodeId,
             callerSessionId: effectiveCaller,
+            notifyParentOnComplete: args['notifyParentOnComplete'] is bool
+                ? args['notifyParentOnComplete']! as bool
+                : null,
             waitForTurn: args['waitForTurn'] == true,
             timeoutSec: rawTimeout is num ? rawTimeout.toInt() : null,
             queueIfBusy: args['queueIfBusy'] is bool
@@ -1992,7 +2007,7 @@ final class PolyglotLocalApiServer {
         <String, Object?>{
           'name': 'polyglot_create_session',
           'description':
-              'Create and optionally select a new Polyglot session attached to a Project root or specific worktree/workspace directory, with optional atomic initialPrompt dispatch and reasoningEffort configuration.',
+              'Create and optionally select a new Polyglot session attached to a Project root or specific worktree/workspace directory, with optional atomic initialPrompt dispatch and reasoningEffort configuration. Delegated turns automatically wake the parent session via orchestration.child_completed upon completion; do not poll with timers.',
           'annotations': <String, Object?>{
             'readOnlyHint': false,
             'destructiveHint': false,
@@ -2027,6 +2042,11 @@ final class PolyglotLocalApiServer {
                 'type': 'string',
                 'description':
                     'Optional initial reasoning/thinking effort level (e.g. "low", "medium", "high", "xhigh") applied before dispatching initialPrompt.',
+              },
+              'notifyParentOnComplete': <String, Object?>{
+                'type': 'boolean',
+                'description':
+                    'Automatically wakes the calling parent session via orchestration.child_completed when initialPrompt finishes (defaults to true when invoked from a parent session).',
               },
               'select': <String, Object?>{
                 'type': 'boolean',
@@ -2236,7 +2256,7 @@ final class PolyglotLocalApiServer {
         <String, Object?>{
           'name': 'polyglot_send_to_session',
           'description':
-              'Send a prompt to another Polyglot session (or create a new sibling session in a target project/workspace and dispatch to it). Governed by user approval policy, cycle detection, and recursion depth limits.',
+              'Send a prompt to another Polyglot session (or create a new sibling session in a target project/workspace and dispatch to it). Governed by user approval policy, cycle detection, and recursion depth limits. Delegated async turns automatically wake the parent session via orchestration.child_completed upon completion; do not poll with timers.',
           'annotations': <String, Object?>{
             'readOnlyHint': false,
             'destructiveHint': false,
@@ -2295,6 +2315,11 @@ final class PolyglotLocalApiServer {
                 'type': 'boolean',
                 'description':
                     'When true, switch Polyglot\'s active UI view to the target session (default false).',
+              },
+              'notifyParentOnComplete': <String, Object?>{
+                'type': 'boolean',
+                'description':
+                    'Automatically wakes the calling parent session via orchestration.child_completed when the delegated turn finishes (defaults to true when waitForTurn is false).',
               },
             },
           },
@@ -2357,103 +2382,7 @@ final class PolyglotLocalApiServer {
             },
           },
         },
-        <String, Object?>{
-          'name': 'polyglot_branch_return',
-          'description':
-              'Explicitly land a side branch back onto canonical mainline with a concise natural return message and a transcript index pointer back to the full branch history.',
-          'annotations': <String, Object?>{
-            'readOnlyHint': false,
-            'destructiveHint': false,
-            'idempotentHint': false,
-            'openWorldHint': false,
-          },
-          'inputSchema': <String, Object?>{
-            'type': 'object',
-            'properties': <String, Object?>{
-              'sessionId': <String, Object?>{
-                'type': 'string',
-                'description': 'Owning session ID (defaults to calling session).',
-              },
-              'branchId': <String, Object?>{
-                'type': 'string',
-                'description':
-                    'Side branch ID to land onto mainline (optional when invoked from a branch-scoped MCP URL; defaults to the calling branch).',
-              },
-              'summary': <String, Object?>{
-                'type': 'string',
-                'description':
-                    'Concise natural message to post onto mainline; omit to use the branch reply directly when within threshold.',
-              },
-              'disposeUpstream': <String, Object?>{
-                'type': 'boolean',
-                'description':
-                    'When true (default), close and delete the upstream provider session if supported.',
-              },
-              'switchAdopted': <String, Object?>{
-                'type': 'boolean',
-                'description':
-                    'When true, replace an already-adopted sibling reply at the same anchor in place.',
-              },
-            },
-          },
-        },
-        <String, Object?>{
-          'name': 'polyglot_branch_peek',
-          'description':
-              'Pull active mainline delta entries, sibling landed summary indices, and optional full sibling peer transcript entries strictly on demand.',
-          'annotations': <String, Object?>{
-            'readOnlyHint': true,
-            'destructiveHint': false,
-            'idempotentHint': true,
-            'openWorldHint': false,
-          },
-          'inputSchema': <String, Object?>{
-            'type': 'object',
-            'properties': <String, Object?>{
-              'sessionId': <String, Object?>{
-                'type': 'string',
-                'description': 'Owning session ID (defaults to calling session).',
-              },
-              'branchId': <String, Object?>{
-                'type': 'string',
-                'description': 'Optional side branch ID to compute mainline delta from.',
-              },
-              'sinceEntryId': <String, Object?>{
-                'type': 'string',
-                'description': 'Optional mainline entry ID cursor.',
-              },
-              'includeSiblingSummaries': <String, Object?>{
-                'type': 'boolean',
-                'description': 'Whether to include sibling branch summary indices (default true).',
-              },
-              'readBranchId': <String, Object?>{
-                'type': 'string',
-                'description': 'Optional sibling branchId to read full peer transcript entries on demand.',
-              },
-            },
-          },
-        },
-        <String, Object?>{
-          'name': 'polyglot_set_cot_visibility',
-          'description':
-              'Show or hide agent chain-of-thought (CoT) reasoning cards in the Polyglot UI (global display toggle; stored transcript history is never mutated). Omit "visible" to query the current state.',
-          'annotations': <String, Object?>{
-            'readOnlyHint': false,
-            'destructiveHint': false,
-            'idempotentHint': true,
-            'openWorldHint': false,
-          },
-          'inputSchema': <String, Object?>{
-            'type': 'object',
-            'properties': <String, Object?>{
-              'visible': <String, Object?>{
-                'type': 'boolean',
-                'description':
-                    'When true, show agent thought cards; when false, hide them across transcripts, landed traces, and side branches. Omit to query the current setting.',
-              },
-            },
-          },
-        },
+        ..._extraMcpToolDefinitions,
       ];
 
   Future<void> _writeJson(

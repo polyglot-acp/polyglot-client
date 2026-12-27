@@ -335,6 +335,8 @@ final class SessionManager extends ChangeNotifier
     String? preferredModeId,
     String? initialTitle,
     String? parentSessionId,
+    String? parentNodeId,
+    bool notifyParentOnComplete = false,
     bool select = true,
     ValueChanged<PermissionRequest>? onPermissionRequested,
   }) {
@@ -354,6 +356,8 @@ final class SessionManager extends ChangeNotifier
       preferredModeId: preferredModeId,
       initialTitle: initialTitle,
       parentSessionId: parentSessionId,
+      parentNodeId: parentNodeId,
+      notifyParentOnComplete: notifyParentOnComplete,
       cachedCapabilities: cachedCaps,
       onPermissionRequested: onPermissionRequested,
       onLiveCapabilities: agentRegistry?.recordLiveCapabilities,

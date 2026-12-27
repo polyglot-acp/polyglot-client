@@ -78,6 +78,11 @@ abstract final class HubMessageType {
       'orchestration.send_to_session.result';
   static const String sessionDispatchAlias = 'session.dispatch';
 
+  /// Broadcasts a settled child turn's terminal outcome for real-time fleet UI
+  /// updates and optional parent session auto-wakeup (`TD-002a`).
+  static const String orchestrationChildCompleted =
+      'orchestration.child_completed';
+
   static const String hostHookInvoke = 'host.hook.invoke';
   static const String hostHookResult = 'host.hook.result';
 }

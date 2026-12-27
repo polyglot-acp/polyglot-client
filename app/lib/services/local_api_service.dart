@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:acp/acp.dart' show ToolCallStatus;
 import 'package:flutter/foundation.dart';
+import 'package:polyglot_core/polyglot_core.dart';
 
 import '../agents/agent_adapter.dart';
 import '../agents/agent_profile.dart';
@@ -15,6 +16,8 @@ import '../session/session_controller.dart';
 import '../session/transcript_models.dart';
 import 'app_settings.dart';
 import 'workspace_service.dart';
+
+part 'local_api_branch_helpers.dart';
 
 /// User decision for a pending cross-session prompt dispatch request.
 enum CrossSessionApprovalDecision {
@@ -427,7 +430,9 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     String? modeId,
     String? initialPrompt,
     String? reasoningEffort,
+    String? callerNodeId,
     String? callerSessionId,
+    bool? notifyParentOnComplete,
     bool select = true,
     bool createFolderIfMissing = false,
   }) async {
@@ -484,6 +489,19 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
         (callerSessionId != null && callerSessionId.trim().isNotEmpty)
         ? callerSessionId.trim()
         : null;
+    final effectiveCallerNodeId =
+        (callerNodeId != null && callerNodeId.trim().isNotEmpty)
+        ? callerNodeId.trim()
+        : null;
+    final cleanInitialPrompt = initialPrompt?.trim();
+    final hasInitialPrompt =
+        cleanInitialPrompt != null && cleanInitialPrompt.isNotEmpty;
+    final effectiveNotifyParent = hasInitialPrompt
+        ? HubChildCompletionRouting.resolveDelegatedNotifyParentOnComplete(
+            explicitValue: notifyParentOnComplete,
+            callerSessionId: effectiveCallerId,
+          )
+        : (notifyParentOnComplete == true && effectiveCallerId != null);
 
     final controller = _sessions.createSession(
       profile: profile,
@@ -502,6 +520,8 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
           ? title.trim()
           : null,
       parentSessionId: effectiveCallerId,
+      parentNodeId: effectiveCallerNodeId,
+      notifyParentOnComplete: effectiveNotifyParent,
       select: select,
     );
 
@@ -518,9 +538,8 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       }
     }
 
-    final cleanInitialPrompt = initialPrompt?.trim();
     var dispatched = false;
-    if (cleanInitialPrompt != null && cleanInitialPrompt.isNotEmpty) {
+    if (hasInitialPrompt) {
       final callerController = effectiveCallerId != null
           ? _sessions.sessionById(effectiveCallerId)
           : null;
@@ -538,9 +557,11 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       unawaited(
         controller.sendPrompt(
           cleanInitialPrompt,
+          sourceNodeId: effectiveCallerNodeId,
           sourceSessionId: effectiveCallerId,
           sourceSessionTitle: sourceTitle,
           delegationChain: nextChain,
+          notifyParentOnComplete: effectiveNotifyParent,
         ),
       );
       await Future<void>.delayed(Duration.zero);
@@ -885,7 +906,9 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     String? agentId,
     String? title,
     required String prompt,
+    String? callerNodeId,
     String? callerSessionId,
+    bool? notifyParentOnComplete,
     bool waitForTurn = false,
     int? timeoutSec,
     bool queueIfBusy = true,
@@ -1119,6 +1142,17 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       }
     }
 
+    final effectiveCallerNodeId =
+        (callerNodeId != null && callerNodeId.trim().isNotEmpty)
+        ? callerNodeId.trim()
+        : null;
+    final effectiveNotifyParent =
+        HubChildCompletionRouting.resolveDelegatedNotifyParentOnComplete(
+          explicitValue: notifyParentOnComplete,
+          callerSessionId: effectiveCallerId,
+          waitForTurn: waitForTurn,
+        );
+
     // 4. Resolve or create the target session (only after approval passes).
     late final SessionController targetController;
     if (willCreateSession) {
@@ -1146,6 +1180,8 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
             ? title.trim()
             : null,
         parentSessionId: effectiveCallerId,
+        parentNodeId: effectiveCallerNodeId,
+        notifyParentOnComplete: effectiveNotifyParent,
         select: select,
       );
     } else {
@@ -1183,9 +1219,11 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       }
       final queuedItem = targetController.enqueuePrompt(
         trimmedPrompt,
+        sourceNodeId: effectiveCallerNodeId,
         sourceSessionId: effectiveCallerId,
         sourceSessionTitle: sourceTitle,
         delegationChain: nextChain,
+        notifyParentOnComplete: effectiveNotifyParent,
       );
       if (queuedItem == null) {
         return LocalApiResponse.error(
@@ -1235,9 +1273,11 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
 
     final turnFuture = targetController.sendPrompt(
       trimmedPrompt,
+      sourceNodeId: effectiveCallerNodeId,
       sourceSessionId: effectiveCallerId,
       sourceSessionTitle: sourceTitle,
       delegationChain: nextChain,
+      notifyParentOnComplete: effectiveNotifyParent,
     );
 
     if (!waitForTurn) {
@@ -1686,40 +1726,11 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
           Duration(seconds: effectiveTimeoutSec),
         );
       }
-      final latestMap = <String, SideBranch>{
-        for (final b in controller.state.sideBranches) b.branchId: b,
-      };
-      final projectedBranches = branches
-          .map((b) {
-            final latest = latestMap[b.branchId] ?? b;
-            final map = latest.toJson();
-            if (waitForCompletion) {
-              final replies = controller.state.entries
-                  .whereType<AssistantMessageEntry>()
-                  .where((e) => !e.detached && e.branchId == latest.branchId)
-                  .toList(growable: false);
-              String? previewText;
-              if (replies.isNotEmpty) {
-                previewText = replies.last.text.trim();
-              } else if (latest.summaryEntryId != null &&
-                  latest.summaryEntryId!.isNotEmpty) {
-                final summaryEntry = controller.state.entries
-                    .whereType<AssistantMessageEntry>()
-                    .where(
-                      (e) => !e.detached && e.id == latest.summaryEntryId,
-                    )
-                    .firstOrNull;
-                previewText = summaryEntry?.text.trim();
-              }
-              if (previewText != null && previewText.isNotEmpty) {
-                map['latestReplyPreview'] = previewText.length > 500
-                    ? '${previewText.substring(0, 500)}…'
-                    : previewText;
-              }
-            }
-            return map;
-          })
-          .toList(growable: false);
+      final projectedBranches = _projectFanoutBranches(
+        controller,
+        branches,
+        waitForCompletion: waitForCompletion,
+      );
       return LocalApiResponse.ok(<String, Object?>{
         'ok': true,
         'sessionId': sessionId,
@@ -1744,60 +1755,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     SessionController controller,
     Set<String> branchIds,
     Duration timeout,
-  ) async {
-    bool allSettled() {
-      final st = controller.state;
-      for (final bid in branchIds) {
-        final branch = st.sideBranches
-            .where((b) => b.branchId == bid)
-            .firstOrNull;
-        // `broadcastPrompt` may return before the async `session.delta`
-        // (`side_branches_replace`) populates `controller.state.sideBranches`.
-        // Treat an unseen branch as still in flight rather than settled.
-        if (branch == null) return false;
-        if (branch.status != SideBranchStatus.active) continue;
-        if (branch.turnStatus == BranchTurnStatus.running) return false;
-        final branchEntries = st.entries
-            .where((e) => !e.detached && e.branchId == bid)
-            .toList(growable: false);
-        final anyStreaming = branchEntries.any(
-          (e) =>
-              (e is AssistantMessageEntry && e.isStreaming) ||
-              (e is ThoughtEntry && !e.isCompleted) ||
-              (e is ToolCallEntry &&
-                  (e.status == ToolCallStatus.pending ||
-                      e.status == ToolCallStatus.inProgress)),
-        );
-        if (anyStreaming) return false;
-        if (branch.turnStatus == null &&
-            !branchEntries.any((e) => e is AssistantMessageEntry)) {
-          return false;
-        }
-      }
-      return true;
-    }
-
-    if (allSettled()) return false;
-    final completer = Completer<bool>();
-    late final VoidCallback listener;
-    listener = () {
-      if (!completer.isCompleted && allSettled()) {
-        completer.complete(false);
-      }
-    };
-    controller.addListener(listener);
-    final timer = Timer(timeout, () {
-      if (!completer.isCompleted) {
-        completer.complete(true);
-      }
-    });
-    try {
-      return await completer.future;
-    } finally {
-      timer.cancel();
-      controller.removeListener(listener);
-    }
-  }
+  ) => _waitForBranchesSettledImpl(controller, branchIds, timeout);
 
   @override
   Future<LocalApiResponse> branchReturn({
@@ -1865,42 +1823,19 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       includeSiblingSummaries: includeSiblingSummaries,
       readBranchId: readBranchId,
     );
-    Map<String, Object?> projectEntry(TranscriptEntry e) => <String, Object?>{
-      'id': e.id,
-      'timestamp': e.timestamp.toUtc().toIso8601String(),
-      'type': e.runtimeType.toString(),
-      if (e.branchId != null) 'branchId': e.branchId,
-      if (e is UserPromptEntry) 'text': e.text,
-      if (e is AssistantMessageEntry) ...<String, Object?>{
-        'text': e.text,
-        'isStreaming': e.isStreaming,
-        if (e.agentId != null) 'agentId': e.agentId,
-        if (e.summaryOfBranchId != null)
-          'summaryOfBranchId': e.summaryOfBranchId,
-        if (e.landedBy != null) 'landedBy': e.landedBy!.wireValue,
-      },
-      if (e is ToolCallEntry) ...<String, Object?>{
-        'toolCallId': e.toolCallId,
-        'title': e.title,
-        if (e.kind != null) 'kind': e.kind,
-        'status': e.status.name,
-        if (e.diffs.isNotEmpty)
-          'diffFiles': e.diffs.map((d) => d.path).toList(growable: false),
-      },
-    };
     return LocalApiResponse.ok(<String, Object?>{
       'ok': true,
       'sessionId': sessionId,
       'mainlineEpoch': result.mainlineEpoch,
       'mainlineDelta': result.mainlineDelta
-          .map(projectEntry)
+          .map(_projectBranchPeekEntry)
           .toList(growable: false),
       'siblingSummaries': result.siblingSummaries
           .map((SideBranchSummaryIndex s) => s.toJson())
           .toList(growable: false),
       if (result.peerEntries.isNotEmpty)
         'peerEntries': result.peerEntries
-            .map(projectEntry)
+            .map(_projectBranchPeekEntry)
             .toList(growable: false),
     });
   }

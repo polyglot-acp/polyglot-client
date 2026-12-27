@@ -100,9 +100,11 @@ final class SessionPromptDispatcher {
     String? systemPrefix,
     SkillCatalogPort? skillsRegistry,
     bool isSteered = false,
+    String? sourceNodeId,
     String? sourceSessionId,
     String? sourceSessionTitle,
     List<String> delegationChain = const [],
+    bool? notifyParentOnComplete,
     String? senderDeviceName,
   }) async {
     final effectiveSkills = skillsRegistry ?? _host.defaultSkillsRegistry;
@@ -163,9 +165,11 @@ final class SessionPromptDispatcher {
       dispatchMode: compactMatch != null
           ? 'enqueue'
           : (isSteered ? 'steer' : 'normal'),
+      sourceNodeId: sourceNodeId,
       sourceSessionId: sourceSessionId,
       sourceSessionTitle: sourceSessionTitle,
       delegationChain: delegationChain,
+      notifyParentOnComplete: notifyParentOnComplete,
       senderDeviceName: senderDeviceName,
     );
   }
@@ -177,9 +181,11 @@ final class SessionPromptDispatcher {
     SkillCatalogPort? skillsRegistry,
     String dispatchMode = 'normal',
     String? workflowModeName,
+    String? sourceNodeId,
     String? sourceSessionId,
     String? sourceSessionTitle,
     List<String> delegationChain = const [],
+    bool? notifyParentOnComplete,
     String? senderDeviceName,
     Map<String, String>? configOverrides,
     Map<String, String>? restoreConfigAfterTurn,
@@ -192,9 +198,11 @@ final class SessionPromptDispatcher {
       skillsRegistry: skillsRegistry,
       dispatchMode: dispatchMode,
       workflowModeName: workflowModeName,
+      sourceNodeId: sourceNodeId,
       sourceSessionId: sourceSessionId,
       sourceSessionTitle: sourceSessionTitle,
       delegationChain: delegationChain,
+      notifyParentOnComplete: notifyParentOnComplete,
       senderDeviceName: senderDeviceName,
       configOverrides: configOverrides,
       restoreConfigAfterTurn: restoreConfigAfterTurn,
@@ -209,9 +217,11 @@ final class SessionPromptDispatcher {
     SkillCatalogPort? skillsRegistry,
     String dispatchMode = 'normal',
     String? workflowModeName,
+    String? sourceNodeId,
     String? sourceSessionId,
     String? sourceSessionTitle,
     List<String> delegationChain = const [],
+    bool? notifyParentOnComplete,
     String? senderDeviceName,
     Map<String, String>? configOverrides,
     Map<String, String>? restoreConfigAfterTurn,
@@ -505,10 +515,14 @@ final class SessionPromptDispatcher {
         senderDeviceName: senderDeviceName?.trim().isNotEmpty == true
             ? senderDeviceName!.trim()
             : null,
+        sourceNodeId: sourceNodeId?.trim().isNotEmpty == true
+            ? sourceNodeId!.trim()
+            : null,
         sourceSessionId: effectiveSourceId,
         sourceSessionTitle: effectiveSourceTitle,
         delegationDepth: effectiveDelegationDepth,
         delegationChain: normalizedDelegationChain,
+        notifyParentOnComplete: notifyParentOnComplete,
         mcpServers: runtime.mcpServers,
         systemPrompt: runtime.systemPrompt,
         envOverrides: runtime.envOverrides,
@@ -575,9 +589,11 @@ final class SessionPromptDispatcher {
     List<ComposerAttachment> attachments = const [],
     String? workflowModeName,
     SkillCatalogPort? skillsRegistry,
+    String? sourceNodeId,
     String? sourceSessionId,
     String? sourceSessionTitle,
     List<String> delegationChain = const [],
+    bool? notifyParentOnComplete,
   }) {
     if (_host.isDisposed) return null;
     final trimmed = text.trim();
@@ -640,9 +656,11 @@ final class SessionPromptDispatcher {
         skillsRegistry: skillsRegistry ?? _host.defaultSkillsRegistry,
         dispatchMode: 'enqueue',
         workflowModeName: item.workflowModeName,
+        sourceNodeId: sourceNodeId,
         sourceSessionId: item.sourceSessionId,
         sourceSessionTitle: item.sourceSessionTitle,
         delegationChain: item.delegationChain,
+        notifyParentOnComplete: notifyParentOnComplete,
       ),
     );
     return item;
