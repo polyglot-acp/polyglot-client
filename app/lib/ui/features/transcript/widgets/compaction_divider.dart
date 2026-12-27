@@ -59,6 +59,7 @@ final class _CompactionBoundaryDividerState
               ? '${formatCompactTokens(entry.tokensBefore!)} → …'
               : null);
 
+    final trimmedError = entry.error?.trim() ?? '';
     return SelectionContainer.disabled(
       child: Container(
         margin: const EdgeInsets.symmetric(vertical: 4),
@@ -178,10 +179,10 @@ final class _CompactionBoundaryDividerState
                   ),
               ],
             ),
-            if (isFailed && entry.error != null && entry.error!.isNotEmpty) ...[
+            if (isFailed && trimmedError.isNotEmpty) ...[
               const SizedBox(height: 5),
               Text(
-                entry.error!,
+                trimmedError,
                 style: PolyglotTypography.body(colors.statusDanger, size: 11.5),
               ),
             ],

@@ -153,5 +153,26 @@ void main() {
       );
       expect(replaced.rawInput, equals(const <String, Object?>{'id': 'session-next'}));
     });
+
+    test('HubRemoteTranscriptEntry preserves compaction error across JSON and copyWith', () {
+      final wire = <String, Object?>{
+        'id': 'ent_compact_1',
+        'type': 'compaction',
+        'timestamp': '2026-12-27T18:00:00.000Z',
+        'status': 'failed',
+        'error': 'Provider returned 503 during summary generation',
+      };
+
+      final parsed = HubRemoteTranscriptEntry.fromJson(wire);
+      expect(parsed.type, 'compaction');
+      expect(parsed.status, 'failed');
+      expect(parsed.error, 'Provider returned 503 during summary generation');
+
+      final statusOnly = parsed.copyWith(status: 'failed');
+      expect(statusOnly.error, 'Provider returned 503 during summary generation');
+
+      final cleared = parsed.copyWith(error: null, updateError: true);
+      expect(cleared.error, isNull);
+    });
   });
 }

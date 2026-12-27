@@ -973,6 +973,7 @@ final class HubRemoteTranscriptEntry {
     this.kind,
     this.command,
     this.output,
+    this.error,
     this.toolCallId,
     this.rawInput,
     this.diffFiles = const <String>[],
@@ -1008,6 +1009,7 @@ final class HubRemoteTranscriptEntry {
         kind: _asNullableString(json['kind']),
         command: _asNullableString(json['command']),
         output: _asNullableString(json['output']),
+        error: _asNullableString(json['error']),
         toolCallId: _asNullableString(json['toolCallId']),
         rawInput: json['rawInput'],
         diffFiles: _asStringList(json['diffFiles']),
@@ -1049,6 +1051,7 @@ final class HubRemoteTranscriptEntry {
   final String? kind;
   final String? command;
   final String? output;
+  final String? error;
   final String? toolCallId;
   final Object? rawInput;
   final List<String> diffFiles;
@@ -1078,6 +1081,8 @@ final class HubRemoteTranscriptEntry {
     String? command,
     bool updateCommand = false,
     String? output,
+    String? error,
+    bool updateError = false,
     Object? rawInput,
     bool updateRawInput = false,
     bool? detached,
@@ -1096,6 +1101,7 @@ final class HubRemoteTranscriptEntry {
     kind: kind ?? this.kind,
     command: updateCommand ? command : (command ?? this.command),
     output: output ?? this.output,
+    error: updateError ? error : (error ?? this.error),
     toolCallId: toolCallId,
     rawInput: updateRawInput ? rawInput : this.rawInput,
     diffFiles: diffFiles,
