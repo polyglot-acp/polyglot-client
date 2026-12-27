@@ -39,6 +39,7 @@ import '../features/preview/image_lightbox_dialog.dart';
 import '../features/settings/custom_agent_dialog.dart';
 import '../features/settings/settings_dialog.dart';
 import '../features/transcript/web_chip_interactive_card.dart';
+import '../knowledge/knowledge_jump_breadcrumb.dart';
 import 'context_panel.dart';
 import 'project_folder_dialog.dart';
 import 'quick_prompt_coordinator.dart';
@@ -117,6 +118,8 @@ final class _AppShellState extends State<AppShell> {
   late final ShellQuickPromptCoordinator _quickPromptCoordinator;
   final ShellLayoutCoordinator _layout = ShellLayoutCoordinator();
   final ShellComposerFocusPool _focusPool = ShellComposerFocusPool();
+  final KnowledgeJumpBreadcrumbController _kbJumpBreadcrumbs =
+      KnowledgeJumpBreadcrumbController();
   String? _lastActiveSessionId;
   late final SkillsRegistry _skillsRegistry;
   late final bool _ownsSkillsRegistry;
@@ -511,6 +514,7 @@ final class _AppShellState extends State<AppShell> {
     unawaited(_petActionSub?.cancel());
     _petActionSub = null;
     _quickPromptCoordinator.dispose();
+    _kbJumpBreadcrumbs.dispose();
     _layout.dispose();
     _dropBridge.dispose();
     if (_ownsSkillsRegistry) {
@@ -1282,6 +1286,19 @@ final class _AppShellState extends State<AppShell> {
                                 _selectRemoteSession(nodeId, sessionId),
                           );
 
+                          final kbNav = bindShellKnowledgeNavigation(
+                            breadcrumbs: _kbJumpBreadcrumbs,
+                            sessionManager: widget.sessionManager,
+                            remoteCoordinator: _remoteCoordinator,
+                            layout: _layout,
+                            knowledgeService: widget.knowledgeService,
+                            currentEntryId:
+                                _mainlineReadingPosition.value.entryId,
+                            onClearRemote: _clearActiveRemoteSession,
+                            onSelectRemote: _selectRemoteSession,
+                            closeFloatingSidebar: metrics.floatPanels,
+                          );
+
                           final sidebar = buildShellSidebarPanel(
                             isOpen: metrics.effectiveSidebarOpen,
                             width: metrics.sidebarWidth,
@@ -1291,6 +1308,7 @@ final class _AppShellState extends State<AppShell> {
                             workspaceService: widget.workspaceService,
                             hubRelayService: widget.hubRelayService,
                             knowledgeService: widget.knowledgeService,
+                            onJumpToAnchor: kbNav.onJumpToAnchor,
                             remoteCoordinator: _remoteCoordinator,
                             agentRegistry: widget.agentRegistry,
                             commandRegistry: widget.commandRegistry,
@@ -1377,6 +1395,10 @@ final class _AppShellState extends State<AppShell> {
                               settings: settings,
                               remoteCoordinator: _remoteCoordinator,
                               knowledgeService: widget.knowledgeService,
+                              sessionManager: widget.sessionManager,
+                              jumpBreadcrumbs: _kbJumpBreadcrumbs,
+                              onJumpToAnchor: kbNav.onJumpToAnchor,
+                              onReturnToJumpOrigin: kbNav.onReturnToOrigin,
                               isSidebarOpen: metrics.effectiveSidebarOpen,
                               isContextPanelOpen: metrics.effectiveContextOpen,
                               isPaletteOpen: _layout.paletteOpen,

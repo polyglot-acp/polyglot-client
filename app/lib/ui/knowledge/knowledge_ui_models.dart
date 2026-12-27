@@ -2,18 +2,33 @@ import 'package:flutter/foundation.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
 import '../../agents/agent_profile.dart';
+import '../../knowledge/knowledge_kb_operations.dart';
 import '../../knowledge/knowledge_service.dart';
 import '../../services/hub_relay_service.dart';
 import '../../session/session_controller.dart';
 
-/// Top-level projection mode for the desktop left sidebar (`ADR 0016` N5).
+/// Top-level projection mode for the desktop left sidebar (`ADR 0016` N5 + Stage 2).
 ///
 /// `projects` preserves the existing Git repository / worktree workflow
-/// untouched; `topics` and `time` project the decoupled Knowledge substrate.
+/// untouched; `topics`, `time`, and `cards` project the decoupled Knowledge
+/// substrate (Session Taxonomy + Stage 2 Atomic Cards & Auto-MOCs).
 enum SidebarViewMode {
   projects,
   topics,
   time,
+  cards,
+}
+
+/// Filter options for the Stage 2 Knowledge Base Cards & Auto-MOC explorer.
+enum KnowledgeCardKindFilter {
+  all('All', null),
+  atomic('Atomic', KnowledgeCardKind.atomic),
+  moc('Auto-MOC', KnowledgeCardKind.moc);
+
+  const KnowledgeCardKindFilter(this.label, this.kind);
+
+  final String label;
+  final KnowledgeCardKind? kind;
 }
 
 /// Dynamic rolling time buckets projected over sessions without baking dates
@@ -365,13 +380,32 @@ groupKnowledgeSessionItemsByTime(
 }
 
 /// Formats a human-readable summary of a [CurationPatch] with zero raw IDs.
-String formatCurationPatchHeadline(CurationPatch patch, KnowledgeStore store) {
+///
+/// When [callerFolderId] does not match an isolated card's folder, verbatim
+/// card titles from `FolderScope.isolated` folders are redacted so unscoped
+/// history drawers never leak isolated titles across scopes.
+String formatCurationPatchHeadline(
+  CurationPatch patch,
+  KnowledgeStore store, {
+  String? callerFolderId,
+}) {
   if (patch.revertsPatchId != null && patch.revertsPatchId!.isNotEmpty) {
     return 'Reverted prior curation';
   }
   if (patch.reason == 'counter_triggered_compaction') {
     final count = patch.ops.length;
     return 'Taxonomy compaction ($count ${count == 1 ? 'change' : 'changes'})';
+  }
+  final reason = patch.reason ?? '';
+  if (patch.patchId.startsWith('patch-kb-consolidate')) {
+    final count = patch.ops.length;
+    return 'Auto-MOC consolidation ($count ${count == 1 ? 'update' : 'updates'})';
+  }
+  if (reason.startsWith('stage2_insitu_distill')) {
+    final cardOps = patch.ops.where((o) => o.op == 'upsert_card').length;
+    return cardOps == 1
+        ? 'Distilled 1 knowledge card'
+        : 'Distilled $cardOps knowledge cards';
   }
   if (patch.ops.isEmpty) {
     return 'Curation update';
@@ -401,11 +435,68 @@ String formatCurationPatchHeadline(CurationPatch patch, KnowledgeStore store) {
         return 'Merged synonym tag';
       case 'prune_tag':
         return 'Pruned cold orphan tag';
+      case 'upsert_card':
+        final title = (op['title'] as String?)?.trim() ?? '';
+        final kind = KnowledgeCardKind.fromWire(op['kind'] as String?);
+        final foldersById = KnowledgeKbOperations.foldersByIdMap(store);
+        final opFolder = KnowledgeKbOperations.normalizeWriteFolderId(
+          op['folderId'] as String?,
+        );
+        final cid = (op['id'] as String?)?.trim() ?? '';
+        final cardFolder = cid.isNotEmpty
+            ? KnowledgeKbOperations.normalizeWriteFolderId(
+                store.getCard(cid)?.folderId,
+              )
+            : null;
+        final targetFolder = opFolder ?? cardFolder;
+        final isIsolatedTarget =
+            KnowledgeKbOperations.isIsolatedFolderId(
+              targetFolder,
+              foldersById,
+            ) ||
+            (targetFolder != null &&
+                !areFolderIsolationScopesCompatible(
+                  sourceFolderId: callerFolderId,
+                  targetFolderId: targetFolder,
+                  foldersById: foldersById,
+                ));
+        final sameIsolatedCaller =
+            callerFolderId != null &&
+            KnowledgeKbOperations.normalizeWriteFolderId(callerFolderId) ==
+                targetFolder;
+        if (isIsolatedTarget && !sameIsolatedCaller) {
+          return kind == KnowledgeCardKind.moc
+              ? 'Updated isolated Auto-MOC'
+              : 'Captured isolated knowledge card';
+        }
+        if (kind == KnowledgeCardKind.moc) {
+          return title.isNotEmpty
+              ? 'Updated Auto-MOC "$title"'
+              : 'Updated Auto-MOC';
+        }
+        return title.isNotEmpty
+            ? 'Captured card "$title"'
+            : 'Captured knowledge card';
+      case 'delete_card':
+        return 'Removed knowledge card';
+      case 'upsert_edge':
+        return 'Linked knowledge cards';
+      case 'delete_edge':
+        return 'Unlinked knowledge cards';
       default:
         return 'Curation update';
     }
   }
 
+  final hasCard = patch.ops.any((o) => o.op == 'upsert_card');
+  final hasEdge = patch.ops.any((o) => o.op == 'upsert_edge');
+  if (hasCard && hasEdge) {
+    return 'Updated knowledge graph (${patch.ops.length} updates)';
+  }
+  if (hasCard) {
+    final cardCount = patch.ops.where((o) => o.op == 'upsert_card').length;
+    return 'Captured $cardCount knowledge cards';
+  }
   final hasArchive = patch.ops.any((o) => o.op == 'archive_folder');
   if (hasArchive) return 'Archived topic folder';
   final hasFolder = patch.ops.any((o) => o.op == 'upsert_folder');
@@ -414,6 +505,256 @@ String formatCurationPatchHeadline(CurationPatch patch, KnowledgeStore store) {
     return 'Organized topic folder (${patch.ops.length} updates)';
   }
   return 'Curation batch (${patch.ops.length} updates)';
+}
+
+/// Returns `true` when [card] resides in a `FolderScope.isolated` (or unknown,
+/// fail-closed) folder.
+bool isCardInIsolatedFolder(
+  KnowledgeCard card,
+  Map<String, TopicFolder> foldersById,
+) => KnowledgeKbOperations.isIsolatedFolderId(card.folderId, foldersById);
+
+/// Returns a concise human-readable label for a typed [KnowledgeEdgeKind] and
+/// its direction relative to the inspected card.
+String edgeKindDisplayLabel(
+  KnowledgeEdgeKind kind, {
+  required bool outgoing,
+}) {
+  return switch (kind) {
+    KnowledgeEdgeKind.belongsToMoc => outgoing ? 'part_of' : 'includes',
+    KnowledgeEdgeKind.supersedes => outgoing ? 'supersedes' : 'superseded_by',
+    KnowledgeEdgeKind.contradicts => 'contradicts',
+    KnowledgeEdgeKind.relatedTo => 'related_to',
+  };
+}
+
+/// Resolves a human-readable label for a [SourceAnchor] without exposing raw
+/// internal IDs when a session title or overlay digest is known.
+String resolveSourceAnchorTitle(
+  SourceAnchor anchor, {
+  required KnowledgeService knowledgeService,
+  SessionManager? sessionManager,
+}) {
+  if (anchor.sessionId == 'manual-note') {
+    return 'Manual note';
+  }
+  if (sessionManager != null) {
+    for (final ctrl in sessionManager.sessions) {
+      if (ctrl.state.id == anchor.sessionId) {
+        final t = ctrl.state.title?.trim() ?? '';
+        if (t.isNotEmpty) return t;
+      }
+    }
+  }
+  final overlay = knowledgeService.findOverlayForSession(
+    anchor.sessionId,
+    nodeId: anchor.nodeId.isEmpty ? null : anchor.nodeId,
+  );
+  final digest = overlay?.digestSummary?.trim() ?? '';
+  if (digest.isNotEmpty) return digest;
+  final folder = overlay?.folderId != null
+      ? knowledgeService.store.getFolder(overlay!.folderId!)
+      : null;
+  if (folder != null && folder.name.trim().isNotEmpty) {
+    return '${folder.name.trim()} session';
+  }
+  return 'Originating session';
+}
+
+/// Compact non-chat Stage 2 Knowledge Base activity notice derived from the
+/// latest non-reverted KB patch in [KnowledgeService] (`ADR 0016 Stage 2`).
+@immutable
+final class KnowledgeCardActivityNotice {
+  const KnowledgeCardActivityNotice({
+    required this.patchId,
+    required this.rev,
+    required this.label,
+    required this.detail,
+    required this.isConsolidation,
+    required this.canUndo,
+    this.primaryCardId,
+    this.actor = CurationActor.agent,
+  });
+
+  final String patchId;
+  final int rev;
+  final String label;
+  final String detail;
+  final bool isConsolidation;
+  final bool canUndo;
+  final String? primaryCardId;
+  final CurationActor actor;
+}
+
+/// Resolves the latest non-reverted, isolation-compatible Stage 2 KB activity
+/// notice for the compact non-chat pill without polling or static caches.
+KnowledgeCardActivityNotice? findLatestKnowledgeCardActivity({
+  required KnowledgeService knowledgeService,
+  String? activeFolderId,
+  Set<String> dismissedPatchIds = const <String>{},
+  int lookbackLimit = 20,
+}) {
+  final currentRev = knowledgeService.currentRev;
+  if (currentRev <= 0) return null;
+  final store = knowledgeService.store;
+  final afterRev = currentRev > lookbackLimit ? currentRev - lookbackLimit : 0;
+  final ascending = store.listPatchesAfter(afterRev, limit: lookbackLimit);
+  if (ascending.isEmpty) return null;
+
+  final revertedIds = ascending
+      .where((p) => p.revertsPatchId != null && p.revertsPatchId!.isNotEmpty)
+      .map((p) => p.revertsPatchId!)
+      .toSet();
+  final foldersById = <String, TopicFolder>{
+    for (final f in store.listFolders(includeArchived: true)) f.id: f,
+  };
+
+  for (final patch in ascending.reversed) {
+    if (patch.revertsPatchId != null && patch.revertsPatchId!.isNotEmpty) {
+      continue;
+    }
+    if (revertedIds.contains(patch.patchId)) continue;
+    if (dismissedPatchIds.contains(patch.patchId)) continue;
+
+    final hasStage2Op = patch.ops.any(
+      (op) =>
+          op.op == 'upsert_card' ||
+          op.op == 'delete_card' ||
+          op.op == 'upsert_edge' ||
+          op.op == 'delete_edge',
+    );
+    if (!hasStage2Op) continue;
+
+    // Fail-closed isolation guard: reuse KnowledgeKbOperations SoT plus UI-side
+    // resolution for delete_edge (`edgeId`) and unresolvable delete_card /
+    // missing-card upsert_card targets.
+    if (!KnowledgeKbOperations.isPatchIsolationCompatible(
+          store: store,
+          patch: patch,
+          callerFolderId: activeFolderId,
+          foldersById: foldersById,
+        ) ||
+        !_isStage2PatchEndpointIsolationSafe(
+          store: store,
+          patch: patch,
+          callerFolderId: activeFolderId,
+          foldersById: foldersById,
+        )) {
+      continue;
+    }
+
+    String? primaryCardId;
+    var mocCount = 0;
+    var atomicCount = 0;
+    for (final op in patch.ops) {
+      if (op.op == 'upsert_card') {
+        final cid = (op['id'] as String?)?.trim();
+        final kind = KnowledgeCardKind.fromWire(op['kind'] as String?);
+        if (kind == KnowledgeCardKind.moc) {
+          mocCount++;
+        } else {
+          atomicCount++;
+        }
+        if (cid != null && cid.isNotEmpty) {
+          primaryCardId ??= cid;
+        }
+      } else if (op.op == 'upsert_edge') {
+        for (final key in const <String>['fromId', 'toId']) {
+          final cid = (op[key] as String?)?.trim();
+          if (cid != null && cid.isNotEmpty) {
+            primaryCardId ??= cid;
+          }
+        }
+      }
+    }
+
+    final reason = patch.reason ?? '';
+    final isConsolidation =
+        patch.patchId.startsWith('patch-kb-consolidate') || mocCount > 0;
+    final primaryCard = primaryCardId != null
+        ? store.getCard(primaryCardId)
+        : null;
+    final headline = formatCurationPatchHeadline(
+      patch,
+      store,
+      callerFolderId: activeFolderId,
+    );
+    final String label;
+    if (isConsolidation) {
+      label = mocCount > 0
+          ? 'Auto-MOC · ${patch.ops.length} ${patch.ops.length == 1 ? 'op' : 'ops'}'
+          : 'KB Consolidated';
+    } else if (reason.startsWith('stage2_insitu_distill')) {
+      label = atomicCount == 1
+          ? 'Distilled · 1 card'
+          : 'Distilled · $atomicCount cards';
+    } else if (primaryCard != null && primaryCard.title.trim().isNotEmpty) {
+      label = primaryCard.title.trim();
+    } else {
+      label = headline;
+    }
+
+    return KnowledgeCardActivityNotice(
+      patchId: patch.patchId,
+      rev: patch.rev ?? currentRev,
+      label: label,
+      detail: headline,
+      isConsolidation: isConsolidation,
+      canUndo: store.getUndoSnapshot(patch.patchId) != null,
+      primaryCardId: primaryCard != null && !primaryCard.isDeleted
+          ? primaryCard.id
+          : null,
+      actor: patch.actor,
+    );
+  }
+  return null;
+}
+
+bool _isStage2PatchEndpointIsolationSafe({
+  required KnowledgeStore store,
+  required CurationPatch patch,
+  required String? callerFolderId,
+  required Map<String, TopicFolder> foldersById,
+}) {
+  final normCaller = KnowledgeKbOperations.normalizeWriteFolderId(
+    callerFolderId,
+  );
+  for (final op in patch.ops) {
+    if (op.op == 'delete_edge') {
+      final edgeId = (op['edgeId'] as String?)?.trim() ?? '';
+      if (edgeId.isEmpty) return false;
+      final edge = store.getEdge(edgeId);
+      if (edge == null) return false;
+      for (final cardId in <String>[edge.fromId, edge.toId]) {
+        final card = store.getCard(cardId);
+        if (card == null) return false;
+        if (!areFolderIsolationScopesCompatible(
+          sourceFolderId: normCaller,
+          targetFolderId: card.folderId,
+          foldersById: foldersById,
+        )) {
+          return false;
+        }
+      }
+    } else if (op.op == 'delete_card') {
+      final cid =
+          ((op['id'] as String?) ?? (op['cardId'] as String?))?.trim() ?? '';
+      if (cid.isEmpty) return false;
+      final card = store.getCard(cid);
+      if (card == null) {
+        final rawFolder = (op['folderId'] as String?)?.trim() ?? '';
+        if (rawFolder.isEmpty) return false;
+      }
+    } else if (op.op == 'upsert_card') {
+      final cid = (op['id'] as String?)?.trim() ?? '';
+      final hasExplicitFolder =
+          op.fields.containsKey('folderId') && op['folderId'] is String;
+      if (cid.isNotEmpty && store.getCard(cid) == null && !hasExplicitFolder) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 /// Thin human-actor mutation & read helpers delegating exclusively through

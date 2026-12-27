@@ -233,3 +233,47 @@ final class KnowledgeTagChip extends StatelessWidget {
     );
   }
 }
+
+/// Compact mono metadata badge shared across Knowledge Card inspection and
+/// consolidation dialogs (`ADR 0016 Stage 2`).
+final class KnowledgeInspectorBadge extends StatelessWidget {
+  const KnowledgeInspectorBadge({
+    super.key,
+    required this.label,
+    required this.accent,
+    this.icon,
+    this.filled = false,
+  });
+
+  final String label;
+  final Color accent;
+  final IconData? icon;
+  final bool filled;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+      decoration: BoxDecoration(
+        color: filled ? accent.withValues(alpha: 0.14) : colors.bgElevated,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: filled
+              ? accent.withValues(alpha: 0.45)
+              : colors.borderSubtle.withValues(alpha: 0.5),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 11, color: accent),
+            const SizedBox(width: 4),
+          ],
+          Text(label, style: PolyglotTypography.monoBadge(accent, size: 9.5)),
+        ],
+      ),
+    );
+  }
+}

@@ -3,6 +3,7 @@ import 'dart:ui';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart' show SourceAnchor;
 
 import '../../agents/agent_profile.dart';
 import '../../agents/agent_registry.dart';
@@ -49,6 +50,7 @@ final class SidebarPanel extends StatefulWidget {
     this.workspaceService,
     this.hubRelayService,
     this.knowledgeService,
+    this.onJumpToAnchor,
     this.clock,
     this.selectedRemoteSession,
     this.onSelectRemoteSession,
@@ -83,6 +85,8 @@ final class SidebarPanel extends StatefulWidget {
   final WorkspaceService? workspaceService;
   final HubRelayService? hubRelayService;
   final KnowledgeService? knowledgeService;
+  final void Function(SourceAnchor anchor, {String? sourceLabel})?
+  onJumpToAnchor;
   final DateTime Function()? clock;
   final ({String nodeId, String sessionId})? selectedRemoteSession;
   final void Function(String nodeId, String sessionId)? onSelectRemoteSession;
@@ -202,6 +206,7 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                                 onSelectLocalSession: widget.onSelectSession,
                                 onSelectRemoteSession:
                                     widget.onSelectRemoteSession,
+                                onJumpToAnchor: widget.onJumpToAnchor,
                                 searchQuery: query,
                                 clock: widget.clock,
                               )

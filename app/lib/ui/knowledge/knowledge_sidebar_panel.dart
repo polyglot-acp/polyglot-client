@@ -10,6 +10,7 @@ import '../design/polyglot_icons.dart';
 import '../design/polyglot_theme.dart';
 import '../design/primitives.dart';
 import 'compaction_undo_drawer.dart';
+import 'knowledge_cards_browser.dart';
 import 'knowledge_shared_widgets.dart';
 import 'knowledge_ui_models.dart';
 import 'session_curation_pill.dart';
@@ -38,6 +39,7 @@ final class KnowledgeSidebarPanel extends StatefulWidget {
     this.hubRelayService,
     this.selectedRemoteSession,
     this.onSelectRemoteSession,
+    this.onJumpToAnchor,
     this.searchQuery = '',
     this.clock,
   });
@@ -49,6 +51,8 @@ final class KnowledgeSidebarPanel extends StatefulWidget {
   final HubRelayService? hubRelayService;
   final ({String nodeId, String sessionId})? selectedRemoteSession;
   final void Function(String nodeId, String sessionId)? onSelectRemoteSession;
+  final void Function(SourceAnchor anchor, {String? sourceLabel})?
+  onJumpToAnchor;
   final String searchQuery;
   final DateTime Function()? clock;
 
@@ -91,6 +95,19 @@ final class _KnowledgeSidebarPanelState extends State<KnowledgeSidebarPanel> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.mode == SidebarViewMode.cards) {
+      return KnowledgeCardsBrowser(
+        knowledgeService: widget.knowledgeService,
+        sessionManager: widget.sessionManager,
+        externalSearchQuery: widget.searchQuery,
+        activeSessionId:
+            widget.selectedRemoteSession?.sessionId ??
+            widget.sessionManager.activeSessionId,
+        activeNodeId: widget.selectedRemoteSession?.nodeId,
+        onJumpToAnchor: widget.onJumpToAnchor,
+      );
+    }
+
     final colors = context.colors;
 
     return ListenableBuilder(

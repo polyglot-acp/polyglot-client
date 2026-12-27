@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'package:polyglot_core/polyglot_core.dart' show SourceAnchor;
 
 import '../../agents/agent_registry.dart';
 import '../../agents/composer_attachment.dart';
@@ -20,6 +21,9 @@ import '../design/glow_layer.dart';
 import '../design/polyglot_theme.dart';
 import '../features/approval/cross_session_approval_bar.dart';
 import '../features/quick_prompt/quick_prompt_window.dart';
+import '../knowledge/knowledge_card_pill.dart';
+import '../knowledge/knowledge_jump_breadcrumb.dart';
+import '../knowledge/knowledge_ui_models.dart';
 import '../knowledge/session_curation_pill.dart';
 import 'remote_shell_coordinator.dart';
 import 'shell_layout_coordinator.dart';
@@ -37,6 +41,10 @@ Widget buildShellTitleBar({
   required AppSettings settings,
   required RemoteShellCoordinator remoteCoordinator,
   KnowledgeService? knowledgeService,
+  SessionManager? sessionManager,
+  KnowledgeJumpBreadcrumbController? jumpBreadcrumbs,
+  void Function(SourceAnchor anchor, {String? sourceLabel})? onJumpToAnchor,
+  ValueChanged<KnowledgeJumpOrigin>? onReturnToJumpOrigin,
   required bool isSidebarOpen,
   required bool isContextPanelOpen,
   required bool isPaletteOpen,
@@ -61,6 +69,60 @@ Widget buildShellTitleBar({
   final quickPromptShortcut = settings.quickPromptHotkey.platformLabel;
   final showQuickPromptButton = settings.quickPromptEnabled;
 
+  Widget withKnowledgeChrome({
+    String? activeSessionId,
+    String? activeNodeId,
+    required Widget Function(Widget? knowledgePill, Widget? jumpBreadcrumb)
+    builder,
+  }) {
+    final listenables = <Listenable>[
+      ?knowledgeService,
+      ?jumpBreadcrumbs,
+    ];
+    Widget buildInner() {
+      final activeFolderId =
+          (knowledgeService != null &&
+              activeSessionId != null &&
+              activeSessionId.trim().isNotEmpty)
+          ? knowledgeService
+                .findOverlayForSession(activeSessionId, nodeId: activeNodeId)
+                ?.folderId
+          : null;
+      final hasKbActivity =
+          knowledgeService != null &&
+          findLatestKnowledgeCardActivity(
+                knowledgeService: knowledgeService,
+                activeFolderId: activeFolderId,
+              ) !=
+              null;
+      final kbPill = hasKbActivity
+          ? KnowledgeCardPill(
+              knowledgeService: knowledgeService,
+              sessionManager: sessionManager,
+              activeSessionId: activeSessionId,
+              activeNodeId: activeNodeId,
+              onJumpToAnchor: onJumpToAnchor,
+            )
+          : null;
+      final breadcrumb =
+          jumpBreadcrumbs != null &&
+              onReturnToJumpOrigin != null &&
+              jumpBreadcrumbs.isNotEmpty
+          ? KnowledgeJumpBreadcrumb(
+              controller: jumpBreadcrumbs,
+              onReturnToOrigin: onReturnToJumpOrigin,
+            )
+          : null;
+      return builder(kbPill, breadcrumb);
+    }
+
+    if (listenables.isEmpty) return buildInner();
+    return ListenableBuilder(
+      listenable: Listenable.merge(listenables),
+      builder: (context, _) => buildInner(),
+    );
+  }
+
   final activeRemote = remoteCoordinator.activeSession;
   if (activeRemote != null && remoteCoordinator.isConnected) {
     final node = remoteCoordinator.activeNode;
@@ -78,53 +140,67 @@ Widget buildShellTitleBar({
       'error' => colors.statusDanger,
       _ => colors.statusOk,
     };
-    return PolyglotTitleBar(
-      isSidebarOpen: isSidebarOpen,
-      isContextPanelOpen: isContextPanelOpen,
-      isPaletteOpen: isPaletteOpen,
-      isMaximized: isMaximized,
-      onToggleSidebar: onToggleSidebar,
-      onToggleContextPanel: onToggleContextPanel,
-      onOpenPalette: onOpenPalette,
-      showChainOfThought: settings.showChainOfThought,
-      onToggleChainOfThought: onToggleChainOfThought,
-      onOpenQuickPrompt: showQuickPromptButton ? onToggleQuickPromptMode : null,
-      quickPromptShortcutLabel: quickPromptShortcut,
-      sidebarShortcutLabel: sidebarShortcut,
-      contextPanelShortcutLabel: contextShortcut,
-      paletteShortcutLabel: paletteShortcut,
-      remoteNodeLabel: node?.name ?? activeRemote.nodeId,
-      workspaceLabel: wsLabel,
-      sessionTitle: header?.title ?? activeRemote.sessionId,
-      statusColor: statusColor,
-      isBusy: isBusy,
-      curationPill: knowledgeService != null
-          ? SessionCurationPill(
-              knowledgeService: knowledgeService,
-              sessionId: activeRemote.sessionId,
-              nodeId: activeRemote.nodeId,
-              sessionTitle: header?.title,
-            )
-          : null,
+    return withKnowledgeChrome(
+      activeSessionId: activeRemote.sessionId,
+      activeNodeId: activeRemote.nodeId,
+      builder: (kbPill, breadcrumb) => PolyglotTitleBar(
+        isSidebarOpen: isSidebarOpen,
+        isContextPanelOpen: isContextPanelOpen,
+        isPaletteOpen: isPaletteOpen,
+        isMaximized: isMaximized,
+        onToggleSidebar: onToggleSidebar,
+        onToggleContextPanel: onToggleContextPanel,
+        onOpenPalette: onOpenPalette,
+        showChainOfThought: settings.showChainOfThought,
+        onToggleChainOfThought: onToggleChainOfThought,
+        onOpenQuickPrompt: showQuickPromptButton
+            ? onToggleQuickPromptMode
+            : null,
+        quickPromptShortcutLabel: quickPromptShortcut,
+        sidebarShortcutLabel: sidebarShortcut,
+        contextPanelShortcutLabel: contextShortcut,
+        paletteShortcutLabel: paletteShortcut,
+        remoteNodeLabel: node?.name ?? activeRemote.nodeId,
+        workspaceLabel: wsLabel,
+        sessionTitle: header?.title ?? activeRemote.sessionId,
+        statusColor: statusColor,
+        isBusy: isBusy,
+        curationPill: knowledgeService != null
+            ? SessionCurationPill(
+                knowledgeService: knowledgeService,
+                sessionId: activeRemote.sessionId,
+                nodeId: activeRemote.nodeId,
+                sessionTitle: header?.title,
+              )
+            : null,
+        knowledgePill: kbPill,
+        jumpBreadcrumb: breadcrumb,
+      ),
     );
   }
 
   if (activeSession == null) {
-    return PolyglotTitleBar(
-      isSidebarOpen: isSidebarOpen,
-      isContextPanelOpen: isContextPanelOpen,
-      isPaletteOpen: isPaletteOpen,
-      isMaximized: isMaximized,
-      onToggleSidebar: onToggleSidebar,
-      onToggleContextPanel: onToggleContextPanel,
-      onOpenPalette: onOpenPalette,
-      showChainOfThought: settings.showChainOfThought,
-      onToggleChainOfThought: onToggleChainOfThought,
-      onOpenQuickPrompt: showQuickPromptButton ? onToggleQuickPromptMode : null,
-      quickPromptShortcutLabel: quickPromptShortcut,
-      sidebarShortcutLabel: sidebarShortcut,
-      contextPanelShortcutLabel: contextShortcut,
-      paletteShortcutLabel: paletteShortcut,
+    return withKnowledgeChrome(
+      builder: (kbPill, breadcrumb) => PolyglotTitleBar(
+        isSidebarOpen: isSidebarOpen,
+        isContextPanelOpen: isContextPanelOpen,
+        isPaletteOpen: isPaletteOpen,
+        isMaximized: isMaximized,
+        onToggleSidebar: onToggleSidebar,
+        onToggleContextPanel: onToggleContextPanel,
+        onOpenPalette: onOpenPalette,
+        showChainOfThought: settings.showChainOfThought,
+        onToggleChainOfThought: onToggleChainOfThought,
+        onOpenQuickPrompt: showQuickPromptButton
+            ? onToggleQuickPromptMode
+            : null,
+        quickPromptShortcutLabel: quickPromptShortcut,
+        sidebarShortcutLabel: sidebarShortcut,
+        contextPanelShortcutLabel: contextShortcut,
+        paletteShortcutLabel: paletteShortcut,
+        knowledgePill: kbPill,
+        jumpBreadcrumb: breadcrumb,
+      ),
     );
   }
 
@@ -145,38 +221,43 @@ Widget buildShellTitleBar({
                 ? p.basename(p.normalize(state.workspacePath))
                 : state.workspacePath)
           : null;
-      return PolyglotTitleBar(
-        isSidebarOpen: isSidebarOpen,
-        isContextPanelOpen: isContextPanelOpen,
-        isPaletteOpen: isPaletteOpen,
-        isMaximized: isMaximized,
-        onToggleSidebar: onToggleSidebar,
-        onToggleContextPanel: onToggleContextPanel,
-        onOpenPalette: onOpenPalette,
-        showChainOfThought: settings.showChainOfThought,
-        onToggleChainOfThought: onToggleChainOfThought,
-        onOpenQuickPrompt: showQuickPromptButton
-            ? onToggleQuickPromptMode
-            : null,
-        quickPromptShortcutLabel: quickPromptShortcut,
-        sidebarShortcutLabel: sidebarShortcut,
-        contextPanelShortcutLabel: contextShortcut,
-        paletteShortcutLabel: paletteShortcut,
-        workspaceLabel: wsLabel,
-        sessionTitle: state.title ?? context.l10n.newSession,
-        activeProviderKind: activeSession.profile.providerKind,
-        statusColor: statusColor,
-        isBusy: state.isBusy,
-        planProgress: state.planProgress,
-        onOpenPlan: onOpenPlanPanel,
-        onForkReview: () => unawaited(onOpenForkReview(activeSession)),
-        curationPill: knowledgeService != null
-            ? SessionCurationPill(
-                knowledgeService: knowledgeService,
-                sessionId: state.id,
-                sessionTitle: state.title,
-              )
-            : null,
+      return withKnowledgeChrome(
+        activeSessionId: state.id,
+        builder: (kbPill, breadcrumb) => PolyglotTitleBar(
+          isSidebarOpen: isSidebarOpen,
+          isContextPanelOpen: isContextPanelOpen,
+          isPaletteOpen: isPaletteOpen,
+          isMaximized: isMaximized,
+          onToggleSidebar: onToggleSidebar,
+          onToggleContextPanel: onToggleContextPanel,
+          onOpenPalette: onOpenPalette,
+          showChainOfThought: settings.showChainOfThought,
+          onToggleChainOfThought: onToggleChainOfThought,
+          onOpenQuickPrompt: showQuickPromptButton
+              ? onToggleQuickPromptMode
+              : null,
+          quickPromptShortcutLabel: quickPromptShortcut,
+          sidebarShortcutLabel: sidebarShortcut,
+          contextPanelShortcutLabel: contextShortcut,
+          paletteShortcutLabel: paletteShortcut,
+          workspaceLabel: wsLabel,
+          sessionTitle: state.title ?? context.l10n.newSession,
+          activeProviderKind: activeSession.profile.providerKind,
+          statusColor: statusColor,
+          isBusy: state.isBusy,
+          planProgress: state.planProgress,
+          onOpenPlan: onOpenPlanPanel,
+          onForkReview: () => unawaited(onOpenForkReview(activeSession)),
+          curationPill: knowledgeService != null
+              ? SessionCurationPill(
+                  knowledgeService: knowledgeService,
+                  sessionId: state.id,
+                  sessionTitle: state.title,
+                )
+              : null,
+          knowledgePill: kbPill,
+          jumpBreadcrumb: breadcrumb,
+        ),
       );
     },
   );

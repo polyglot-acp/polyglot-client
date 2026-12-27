@@ -37,6 +37,8 @@ final class PolyglotTitleBar extends StatelessWidget {
     this.onOpenPlan,
     this.onForkReview,
     this.curationPill,
+    this.knowledgePill,
+    this.jumpBreadcrumb,
     this.showChainOfThought = true,
     this.onToggleChainOfThought,
     this.onOpenQuickPrompt,
@@ -69,6 +71,8 @@ final class PolyglotTitleBar extends StatelessWidget {
   final VoidCallback? onOpenPlan;
   final VoidCallback? onForkReview;
   final Widget? curationPill;
+  final Widget? knowledgePill;
+  final Widget? jumpBreadcrumb;
   final bool showChainOfThought;
   final VoidCallback? onToggleChainOfThought;
   final VoidCallback? onOpenQuickPrompt;
@@ -115,14 +119,21 @@ final class PolyglotTitleBar extends StatelessWidget {
               onOpenPlan != null;
           final hasForkButton = onForkReview != null && sessionTitle != null;
           final hasCurationPill = curationPill != null;
+          final hasKnowledgePill = knowledgePill != null;
+          final hasJumpBreadcrumb = jumpBreadcrumb != null;
+          final compactForkButton =
+              (hasKnowledgePill || hasJumpBreadcrumb) &&
+              constraints.maxWidth < 960;
           final rightRailWidth =
               (showWindowsCaptions ? 270.0 : 136.0) +
               (hasCurationPill ? 128.0 : 0.0) +
+              (hasKnowledgePill ? 160.0 : 0.0) +
               (hasPlanPill ? 92.0 : 0.0) +
-              (hasForkButton ? 114.0 : 0.0) +
+              (hasForkButton ? (compactForkButton ? 38.0 : 114.0) : 0.0) +
               (onToggleChainOfThought != null ? 34.0 : 0.0) +
               (onOpenQuickPrompt != null ? 34.0 : 0.0);
-          final leftRailWidth = isMac ? 130.0 : 64.0;
+          final leftRailWidth =
+              (isMac ? 130.0 : 64.0) + (hasJumpBreadcrumb ? 184.0 : 0.0);
           final symmetricClearance = rightRailWidth > leftRailWidth
               ? rightRailWidth
               : leftRailWidth;
@@ -164,10 +175,20 @@ final class PolyglotTitleBar extends StatelessWidget {
                     active: isSidebarOpen,
                     onPressed: onToggleSidebar,
                   ),
+                  if (hasJumpBreadcrumb)
+                    Flexible(
+                      flex: 2,
+                      fit: FlexFit.loose,
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: jumpBreadcrumb!,
+                      ),
+                    ),
                   if (canTrueCenter)
                     const Spacer()
                   else
                     Expanded(
+                      flex: 1,
                       child: IgnorePointer(
                         child: Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -181,12 +202,24 @@ final class PolyglotTitleBar extends StatelessWidget {
                         ),
                       ),
                     ),
+                  if (hasKnowledgePill)
+                    Flexible(
+                      flex: 3,
+                      fit: FlexFit.loose,
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: knowledgePill!,
+                      ),
+                    ),
                   if (hasCurationPill) ...[
                     curationPill!,
                     const SizedBox(width: 6),
                   ],
                   if (hasForkButton) ...[
-                    _ReviewWithPillButton(onTap: onForkReview!),
+                    _ReviewWithPillButton(
+                      onTap: onForkReview!,
+                      compact: compactForkButton,
+                    ),
                     const SizedBox(width: 6),
                   ],
                   if (hasPlanPill) ...[
@@ -398,8 +431,9 @@ final class PolyglotTitleBar extends StatelessWidget {
 }
 
 final class _ReviewWithPillButton extends StatefulWidget {
-  const _ReviewWithPillButton({required this.onTap});
+  const _ReviewWithPillButton({required this.onTap, this.compact = false});
   final VoidCallback onTap;
+  final bool compact;
 
   @override
   State<_ReviewWithPillButton> createState() => _ReviewWithPillButtonState();
@@ -438,15 +472,17 @@ final class _ReviewWithPillButtonState extends State<_ReviewWithPillButton> {
                   color: _hovered ? colors.textPrimary : colors.textSecondary,
                   size: 12.5,
                 ),
-                const SizedBox(width: 5),
-                Text(
-                  context.l10n.reviewWithButton,
-                  style: PolyglotTypography.uiLabel(
-                    _hovered ? colors.textPrimary : colors.textSecondary,
-                    size: 11,
-                    weight: FontWeight.w500,
+                if (!widget.compact) ...[
+                  const SizedBox(width: 5),
+                  Text(
+                    context.l10n.reviewWithButton,
+                    style: PolyglotTypography.uiLabel(
+                      _hovered ? colors.textPrimary : colors.textSecondary,
+                      size: 11,
+                      weight: FontWeight.w500,
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
           ),

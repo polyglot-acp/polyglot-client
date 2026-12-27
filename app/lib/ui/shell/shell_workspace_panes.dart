@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:polyglot_core/polyglot_core.dart' show SourceAnchor;
 import 'package:polyglot_ui_kit/polyglot_ui_kit.dart'
     show PolyglotSessionPortalTarget;
 
@@ -435,6 +436,7 @@ Widget buildShellSidebarPanel({
   required WorkspaceService workspaceService,
   required HubRelayService? hubRelayService,
   KnowledgeService? knowledgeService,
+  void Function(SourceAnchor anchor, {String? sourceLabel})? onJumpToAnchor,
   required RemoteShellCoordinator remoteCoordinator,
   required AgentRegistry agentRegistry,
   required CommandRegistry commandRegistry,
@@ -477,6 +479,7 @@ Widget buildShellSidebarPanel({
     workspaceService: workspaceService,
     hubRelayService: hubRelayService,
     knowledgeService: knowledgeService,
+    onJumpToAnchor: onJumpToAnchor,
     selectedRemoteSession: remoteCoordinator.activeSession,
     onSelectRemoteSession: (nodeId, sessionId) => onSelectRemoteSession(
       nodeId,
