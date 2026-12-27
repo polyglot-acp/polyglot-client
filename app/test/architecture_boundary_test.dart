@@ -801,5 +801,43 @@ import '../services/fake_inside_string.dart';
         isTrue,
       );
     });
+
+    test(
+      'ADR 0016: knowledge/ remains decoupled from polyglot_db.dart, ui/, and Flutter widget packages',
+      () {
+        final violations = <String>[];
+        for (final file in sourceFiles) {
+          final srcRel = _toRelativePosix(libDir, file.path);
+          if (!srcRel.startsWith('knowledge/')) continue;
+          for (final uri in _extractDirectiveUris(file.readAsStringSync())) {
+            if (_forbiddenWidgetPackagePattern.hasMatch(uri)) {
+              violations.add('$srcRel -> $uri (forbidden widget package)');
+              continue;
+            }
+            final targetRel = _resolveInternalTargetPosix(
+              libDir: libDir,
+              sourceFile: file,
+              uri: uri,
+            );
+            if (targetRel == null) continue;
+            if (targetRel.startsWith('ui/')) {
+              violations.add('$srcRel -> $targetRel (forbidden ui/ import)');
+            }
+            if (p.posix.basename(targetRel) == 'polyglot_db.dart') {
+              violations.add(
+                '$srcRel -> $targetRel (forbidden polyglot_db.dart coupling)',
+              );
+            }
+          }
+        }
+        expect(
+          violations,
+          isEmpty,
+          reason:
+              'ADR 0016 requires app/lib/knowledge/ to stay decoupled from polyglot_db.dart, ui/, and Flutter widget libraries:\n'
+              '${violations.join('\n')}',
+        );
+      },
+    );
   });
 }

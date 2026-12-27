@@ -95,6 +95,8 @@ final class SessionManager extends ChangeNotifier
     this.shouldAttachLocalApiMcp,
     this.shouldEnableAutonomousBranching,
     SessionHookPipeline? hookPipeline,
+    List<LifecycleHookRunner> extraBuiltinHookRunners =
+        const <LifecycleHookRunner>[],
     this.executableOverrideFor,
     this.shouldPersistQueue,
     this.defaultSkillsRegistry,
@@ -111,11 +113,14 @@ final class SessionManager extends ChangeNotifier
            _buildDefaultHookPipeline(
              database: database,
              agentRegistry: agentRegistry,
+             extraBuiltinRunners: extraBuiltinHookRunners,
            );
 
   static SessionHookPipeline _buildDefaultHookPipeline({
     required PolyglotDatabase? database,
     required AgentRegistry? agentRegistry,
+    List<LifecycleHookRunner> extraBuiltinRunners =
+        const <LifecycleHookRunner>[],
   }) {
     final runners = <LifecycleHookRunner>[];
     if (database != null) {
@@ -131,6 +136,7 @@ final class SessionManager extends ChangeNotifier
         ),
       );
     }
+    runners.addAll(extraBuiltinRunners);
     return SessionHookPipeline(runners: runners);
   }
 
