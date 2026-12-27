@@ -19,6 +19,7 @@ import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
 
+import '../helpers/fake_acpd_engine_bridge.dart';
 import '../helpers/test_fakes.dart';
 
 Future<({int statusCode, Map<String, Object?> body})> _sendJson(
@@ -1382,6 +1383,177 @@ branch refs/heads/main
             reason: tool,
           );
         }
+      },
+    );
+
+    test(
+      'polyglot_create_session supports empty-shell creation and atomic initialPrompt + reasoningEffort dispatch',
+      () async {
+        final receivedPrompts = <({String sessionId, String prompt})>[];
+        final fakeEngine = FakeAcpdEngineBridge(
+          autoEchoPrompt: false,
+          onPrompt: (eng, sess, payload, corrId) async {
+            final prompt = (payload['prompt'] as String?) ?? '';
+            receivedPrompts.add((sessionId: sess.id, prompt: prompt));
+            eng.emitAck(corrId, {'detail': 'accepted', 'sessionId': sess.id});
+            eng.completeTurn(sess, assistantText: 'Handled: $prompt');
+          },
+        );
+        addTearDown(fakeEngine.dispose);
+
+        final wiredRegistry = AgentRegistry(
+          processRunner: const NoopProcessRunner(),
+          settingsService: settingsService,
+          database: database,
+        )..attachAcpdEngineBridge(fakeEngine.bridge);
+        addTearDown(wiredRegistry.dispose);
+        wiredRegistry.recordLiveCapabilities(
+          agentId: AgentPresets.agy().id,
+          configOptions: const <ConfigOption>[
+            ConfigOption(
+              id: 'thought_level',
+              name: 'Thinking Effort',
+              type: 'select',
+              category: 'thought_level',
+              currentValue: 'medium',
+              options: <ConfigOptionChoice>[
+                ConfigOptionChoice(value: 'low', name: 'Low'),
+                ConfigOptionChoice(value: 'medium', name: 'Medium'),
+                ConfigOptionChoice(value: 'high', name: 'High'),
+              ],
+            ),
+          ],
+        );
+
+        late final SessionManager wiredManager;
+        final wiredApiService = PolyglotLocalApiService(
+          workspaceService: workspaceService,
+          settingsService: settingsService,
+          agentRegistry: wiredRegistry,
+          getSessionManager: () => wiredManager,
+          appVersionOverride: '1.0.0-test',
+        );
+        addTearDown(wiredApiService.dispose);
+
+        final wiredServer = PolyglotLocalApiServer(delegate: wiredApiService);
+        addTearDown(wiredServer.close);
+
+        wiredManager = SessionManager(
+          processRunner: const NoopProcessRunner(),
+          eventBus: eventBus,
+          database: database,
+          agentRegistry: wiredRegistry,
+          acpdEngineBridge: fakeEngine.bridge,
+          localApiServer: wiredServer,
+        );
+        addTearDown(() async {
+          await wiredManager.closeAll();
+          wiredManager.dispose();
+        });
+        await wiredServer.ensureStarted();
+
+        final wiredMcpUrl = '${wiredServer.baseUrl!}/mcp';
+        final wiredToken = wiredServer.authToken!;
+
+        // 1. Verify MCP tool schema advertises initialPrompt & reasoningEffort.
+        final toolsResp = await _sendJson(
+          client,
+          'POST',
+          wiredMcpUrl,
+          bearerToken: wiredToken,
+          payload: const <String, Object?>{
+            'jsonrpc': '2.0',
+            'id': 200,
+            'method': 'tools/list',
+          },
+        );
+        final tools =
+            (((toolsResp.body['result']! as Map<Object?, Object?>)['tools']!)
+                    as List<Object?>)
+                .cast<Map<Object?, Object?>>();
+        final createTool = tools.firstWhere(
+          (t) => t['name'] == 'polyglot_create_session',
+        );
+        final props =
+            ((createTool['inputSchema']! as Map<Object?, Object?>)['properties']!
+                    as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        expect(props.containsKey('initialPrompt'), isTrue);
+        expect(props.containsKey('reasoningEffort'), isTrue);
+
+        Future<Map<String, Object?>> callCreate(
+          int id,
+          Map<String, Object?> args,
+        ) async {
+          final res = await _sendJson(
+            client,
+            'POST',
+            wiredMcpUrl,
+            bearerToken: wiredToken,
+            payload: <String, Object?>{
+              'jsonrpc': '2.0',
+              'id': id,
+              'method': 'tools/call',
+              'params': <String, Object?>{
+                'name': 'polyglot_create_session',
+                'arguments': args,
+              },
+            },
+          );
+          final result =
+              (res.body['result']! as Map<Object?, Object?>)
+                  .cast<String, Object?>();
+          expect(result['isError'], isFalse, reason: '$result');
+          final text =
+              ((result['content']! as List<Object?>).first!
+                      as Map<Object?, Object?>)['text']!
+                  as String;
+          return (jsonDecode(text) as Map<Object?, Object?>)
+              .cast<String, Object?>();
+        }
+
+        // 2. Empty-shell path preserves backwards-compatible non-dispatched response.
+        final emptyPayload = await callCreate(201, const <String, Object?>{
+          'title': 'Empty Shell',
+        });
+        expect(emptyPayload['ok'], isTrue);
+        expect(emptyPayload['dispatched'], isFalse);
+        final emptySession =
+            (emptyPayload['session']! as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        expect(emptyPayload['sessionId'], emptySession['id']);
+        expect(receivedPrompts, isEmpty);
+
+        // 3. Atomic-dispatch path creates session, applies reasoningEffort, and dispatches initialPrompt.
+        final atomicPayload = await callCreate(202, const <String, Object?>{
+          'title': 'Atomic Worker',
+          'initialPrompt': 'Analyze memory footprint on desktop',
+          'reasoningEffort': 'high',
+        });
+        expect(atomicPayload['ok'], isTrue);
+        expect(atomicPayload['dispatched'], isTrue);
+        final atomicSessionId = atomicPayload['sessionId']! as String;
+        final atomicSession =
+            (atomicPayload['session']! as Map<Object?, Object?>)
+                .cast<String, Object?>();
+        expect(atomicSession['id'], atomicSessionId);
+        expect(atomicSession['title'], 'Atomic Worker');
+
+        final controller = wiredManager.sessionById(atomicSessionId);
+        expect(controller, isNotNull);
+        expect(
+          controller!.state.thoughtLevelConfigOption?.currentValue,
+          'high',
+        );
+
+        await waitUntilCondition(
+          () => receivedPrompts.any(
+            (p) =>
+                p.sessionId == atomicSessionId &&
+                p.prompt == 'Analyze memory footprint on desktop',
+          ),
+          reason: 'atomic initialPrompt dispatched to engine',
+        );
       },
     );
   });

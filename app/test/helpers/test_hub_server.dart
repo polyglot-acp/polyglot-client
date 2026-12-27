@@ -320,7 +320,9 @@ final class TestHubServer {
       case HubMessageType.sendToSessionResult:
         final targetNodeId = (env['nodeId'] as String?) ?? '';
         _safeSend(_socketsByDeviceId[targetNodeId], raw);
-      case HubMessageType.sessionSwitchProvider ||
+      case HubMessageType.sessionCreate ||
+          HubMessageType.sessionConfigSet ||
+          HubMessageType.sessionSwitchProvider ||
           HubMessageType.sessionCompact ||
           HubMessageType.promptQueueControl ||
           HubMessageType.sessionShell ||

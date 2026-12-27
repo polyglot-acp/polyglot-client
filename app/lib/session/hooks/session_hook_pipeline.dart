@@ -9,6 +9,17 @@ import 'hook_models.dart';
 /// Optional callback notified whenever a hook runner completes or fails.
 typedef HookExecutionSink = void Function(HookExecutionRecord record);
 
+/// Optional observer interface for in-process hook runners that cache
+/// per-session prompt context (e.g. Context Radar revision deduplication)
+/// and must reset when a session compacts, switches providers, or resets
+/// mainline.
+abstract interface class SessionContextResetObserver {
+  void onSessionContextReset({
+    required String sessionId,
+    required String reason,
+  });
+}
+
 /// Host-side lifecycle hook coordinator executing ordered [LifecycleHookRunner]
 /// plugins with strict size caps, error isolation, redacted diagnostics, and
 /// zero-overhead protocol subscription aggregation (`ADR 0008`).
@@ -487,6 +498,26 @@ final class SessionHookPipeline {
         debugPrint(
           'SessionHookPipeline(SessionEnd) runner "${runner.id}" failed: $error',
         );
+      }
+    }
+  }
+
+  /// Notifies in-process runners implementing [SessionContextResetObserver]
+  /// that [sessionId]'s upstream LLM context was reset (e.g. `compaction`,
+  /// `provider_handoff`, or `mainline_reset`).
+  void notifySessionContextReset({
+    required String sessionId,
+    required String reason,
+  }) {
+    for (final runner in List<LifecycleHookRunner>.of(_runners)) {
+      if (runner case final SessionContextResetObserver observer) {
+        try {
+          observer.onSessionContextReset(sessionId: sessionId, reason: reason);
+        } catch (error) {
+          debugPrint(
+            'SessionHookPipeline(contextReset:$reason) runner "${runner.id}" failed: $error',
+          );
+        }
       }
     }
   }

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:acp/acp.dart' show ToolCallStatus;
 import 'package:flutter/foundation.dart';
 
+import '../agents/agent_adapter.dart';
 import '../agents/agent_profile.dart';
 import '../agents/agent_registry.dart';
 import '../infra/diagnostics_bundle.dart';
@@ -424,6 +425,9 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     String? modelId,
     String? thoughtLevel,
     String? modeId,
+    String? initialPrompt,
+    String? reasoningEffort,
+    String? callerSessionId,
     bool select = true,
     bool createFolderIfMissing = false,
   }) async {
@@ -470,8 +474,17 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
 
     final settings = settingsService.settings;
     final cleanModelId = modelId?.trim();
-    final cleanThought = thoughtLevel?.trim();
+    final cleanReasoningEffort = reasoningEffort?.trim();
+    final cleanThought =
+        (cleanReasoningEffort != null && cleanReasoningEffort.isNotEmpty)
+        ? cleanReasoningEffort
+        : thoughtLevel?.trim();
     final cleanModeId = modeId?.trim();
+    final effectiveCallerId =
+        (callerSessionId != null && callerSessionId.trim().isNotEmpty)
+        ? callerSessionId.trim()
+        : null;
+
     final controller = _sessions.createSession(
       profile: profile,
       workspacePath: effectiveWorkspace,
@@ -488,10 +501,56 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
       initialTitle: (title != null && title.trim().isNotEmpty)
           ? title.trim()
           : null,
+      parentSessionId: effectiveCallerId,
       select: select,
     );
+
+    if (cleanThought != null && cleanThought.isNotEmpty) {
+      final thoughtOpt = controller.state.thoughtLevelConfigOption;
+      final resolvedThought = AgentAdapter.resolvePreferredThoughtLevel(
+        thoughtOpt,
+        cleanThought,
+      );
+      if (thoughtOpt != null &&
+          resolvedThought != null &&
+          thoughtOpt.currentValue != resolvedThought) {
+        await controller.selectThoughtLevel(resolvedThought);
+      }
+    }
+
+    final cleanInitialPrompt = initialPrompt?.trim();
+    var dispatched = false;
+    if (cleanInitialPrompt != null && cleanInitialPrompt.isNotEmpty) {
+      final callerController = effectiveCallerId != null
+          ? _sessions.sessionById(effectiveCallerId)
+          : null;
+      final callerChain =
+          callerController?.activeDelegationChain ?? const <String>[];
+      final nextChain = effectiveCallerId != null
+          ? List<String>.unmodifiable(<String>[
+              ...callerChain,
+              effectiveCallerId,
+            ])
+          : const <String>[];
+      final sourceTitle = effectiveCallerId != null
+          ? (callerController?.state.displayTitle ?? effectiveCallerId)
+          : null;
+      unawaited(
+        controller.sendPrompt(
+          cleanInitialPrompt,
+          sourceSessionId: effectiveCallerId,
+          sourceSessionTitle: sourceTitle,
+          delegationChain: nextChain,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      dispatched = true;
+    }
+
     return LocalApiResponse.created(<String, Object?>{
       'ok': true,
+      'sessionId': controller.state.id,
+      'dispatched': dispatched,
       'session': _serializeSession(
         controller,
         activeSessionId: _sessions.activeSessionId,

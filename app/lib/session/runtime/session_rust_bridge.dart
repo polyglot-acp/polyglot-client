@@ -457,13 +457,35 @@ final class SessionRustRuntimeBridge {
         );
         applyRustApplyResult(res);
         var turnSettled = false;
+        String? contextResetReason;
         for (final rawOp in rawOps) {
-          if (rawOp is Map && rawOp['op'] == 'status_update') {
+          if (rawOp is! Map) continue;
+          final opName = rawOp['op'] as String?;
+          if (opName == 'status_update') {
             final st = rawOp['status'] as String?;
             if (st == 'idle' || st == 'error') {
               turnSettled = true;
             }
+          } else if (opName == 'entry_append' || opName == 'entry_update') {
+            final entry = rawOp['entry'];
+            if (entry is Map) {
+              final entryType = entry['type'] as String?;
+              if (entryType == 'compaction' &&
+                  entry['status'] == 'completed') {
+                contextResetReason = 'compaction';
+              } else if (entryType == 'provider_handoff') {
+                contextResetReason = 'provider_handoff';
+              }
+            }
+          } else if (opName == 'mainline_reset') {
+            contextResetReason = 'mainline_reset';
           }
+        }
+        if (contextResetReason != null) {
+          _host.hookPipeline?.notifySessionContextReset(
+            sessionId: _host.state.id,
+            reason: contextResetReason,
+          );
         }
         if (turnSettled) {
           _host.onTurnSettledFromRust();
@@ -640,6 +662,12 @@ final class SessionRustRuntimeBridge {
     final nextModelId =
         nextState.modelConfigOption?.currentValue ??
         nextState.models?.currentModelId;
+    if (nextAgentId != prevAgentId) {
+      _host.hookPipeline?.notifySessionContextReset(
+        sessionId: nextState.id,
+        reason: 'provider_handoff',
+      );
+    }
     if (_host.remoteDelegate == null &&
         nextModelId != null &&
         nextModelId.isNotEmpty &&

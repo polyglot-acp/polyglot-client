@@ -94,6 +94,9 @@ abstract interface class PolyglotLocalApiDelegate {
     String? modelId,
     String? thoughtLevel,
     String? modeId,
+    String? initialPrompt,
+    String? reasoningEffort,
+    String? callerSessionId,
     bool select = true,
     bool createFolderIfMissing = false,
   });
@@ -822,6 +825,8 @@ final class PolyglotLocalApiServer {
             return;
           }
           final rawWs = body['workspacePath'] ?? body['folderPath'];
+          final headerSessionId =
+              request.headers.value('x-polyglot-session-id')?.trim();
           final resp = await delegate.createSession(
             projectId: body['projectId'] is String
                 ? body['projectId']! as String
@@ -834,6 +839,16 @@ final class PolyglotLocalApiServer {
                 ? body['thoughtLevel']! as String
                 : null,
             modeId: body['modeId'] is String ? body['modeId']! as String : null,
+            initialPrompt: body['initialPrompt'] is String
+                ? body['initialPrompt']! as String
+                : null,
+            reasoningEffort: body['reasoningEffort'] is String
+                ? body['reasoningEffort']! as String
+                : null,
+            callerSessionId:
+                (headerSessionId != null && headerSessionId.isNotEmpty)
+                ? headerSessionId
+                : null,
             select: body['select'] is bool ? body['select']! as bool : true,
             createFolderIfMissing: body['createFolderIfMissing'] == true,
           );
@@ -1420,6 +1435,18 @@ final class PolyglotLocalApiServer {
           workspacePath: rawWs is String ? rawWs : null,
           agentId: args['agentId'] is String ? args['agentId']! as String : null,
           title: args['title'] is String ? args['title']! as String : null,
+          modelId: args['modelId'] is String ? args['modelId']! as String : null,
+          thoughtLevel: args['thoughtLevel'] is String
+              ? args['thoughtLevel']! as String
+              : null,
+          modeId: args['modeId'] is String ? args['modeId']! as String : null,
+          initialPrompt: args['initialPrompt'] is String
+              ? args['initialPrompt']! as String
+              : null,
+          reasoningEffort: args['reasoningEffort'] is String
+              ? args['reasoningEffort']! as String
+              : null,
+          callerSessionId: callerSessionId,
           select: args['select'] is bool ? args['select']! as bool : true,
           createFolderIfMissing: args['createFolderIfMissing'] == true,
         );
@@ -1965,7 +1992,7 @@ final class PolyglotLocalApiServer {
         <String, Object?>{
           'name': 'polyglot_create_session',
           'description':
-              'Create and optionally select a new Polyglot session attached to a Project root or specific worktree/workspace directory.',
+              'Create and optionally select a new Polyglot session attached to a Project root or specific worktree/workspace directory, with optional atomic initialPrompt dispatch and reasoningEffort configuration.',
           'annotations': <String, Object?>{
             'readOnlyHint': false,
             'destructiveHint': false,
@@ -1990,6 +2017,16 @@ final class PolyglotLocalApiServer {
               'title': <String, Object?>{
                 'type': 'string',
                 'description': 'Optional initial session title.',
+              },
+              'initialPrompt': <String, Object?>{
+                'type': 'string',
+                'description':
+                    'Optional first user prompt to dispatch atomically immediately after creating the session. Omit to create an empty session shell.',
+              },
+              'reasoningEffort': <String, Object?>{
+                'type': 'string',
+                'description':
+                    'Optional initial reasoning/thinking effort level (e.g. "low", "medium", "high", "xhigh") applied before dispatching initialPrompt.',
               },
               'select': <String, Object?>{
                 'type': 'boolean',

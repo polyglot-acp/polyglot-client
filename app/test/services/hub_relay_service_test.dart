@@ -2796,4 +2796,109 @@ void main() {
           expect(controller.state.agentProfileId, 'custom-example-acp');
         },
       );
+
+      test(
+        'Relay session.create supports backwards-compatible empty-shell creation and atomic initialPrompt + reasoningEffort dispatch',
+        () => HttpOverrides.runWithHttpOverrides(() async {
+          final hub = await TestHubServer.start();
+          final desktopA = await _DesktopHarness.create(label: 'atomic_a_');
+          final desktopB = await _DesktopHarness.create(label: 'atomic_b_');
+          desktopA.agentRegistry.recordLiveCapabilities(
+            agentId: AgentPresets.agy().id,
+            configOptions: const <ConfigOption>[
+              ConfigOption(
+                id: 'thought_level',
+                name: 'Thinking Effort',
+                type: 'select',
+                category: 'thought_level',
+                currentValue: 'medium',
+                options: <ConfigOptionChoice>[
+                  ConfigOptionChoice(value: 'low', name: 'Low'),
+                  ConfigOptionChoice(value: 'medium', name: 'Medium'),
+                  ConfigOptionChoice(value: 'high', name: 'High'),
+                ],
+              ),
+            ],
+          );
+          addTearDown(() async {
+            await desktopB.dispose();
+            await desktopA.dispose();
+            await hub.close();
+          });
+
+          await desktopA.relayService.pairWithCode(
+            serverUrl: hub.baseUrl,
+            pairingCode: 'TEST-PAIR-1234',
+            deviceName: 'Desktop Host A',
+          );
+          await desktopB.relayService.pairWithCode(
+            serverUrl: hub.baseUrl,
+            pairingCode: 'TEST-PAIR-1234',
+            deviceName: 'Client Peer B',
+          );
+          await _waitUntil(
+            () =>
+                desktopB.relayService.remoteNodes.isNotEmpty &&
+                desktopA.relayService.isRegisteredAsNode,
+          );
+          final nodeA = desktopB.relayService.remoteNodes.first;
+
+          // 1. Empty-shell session.create preserves backwards-compatible dispatched=false behavior.
+          final emptyRes = await desktopB.relayService
+              .createRemoteSessionWithResult(
+                nodeId: nodeA.nodeId,
+                title: 'Empty Remote Shell',
+              );
+          expect(emptyRes.session.id, isNotEmpty);
+          expect(emptyRes.session.title, 'Empty Remote Shell');
+          expect(emptyRes.dispatched, isFalse);
+          expect(desktopA.receivedPrompts, isEmpty);
+
+          // 2. Atomic session.create with initialPrompt + reasoningEffort creates, configures, and dispatches in one RPC.
+          final atomicRes = await desktopB.relayService
+              .createRemoteSessionWithResult(
+                nodeId: nodeA.nodeId,
+                title: 'Atomic Remote Session',
+                initialPrompt: 'Audit streaming timeline stability',
+                reasoningEffort: 'high',
+              );
+          expect(atomicRes.session.id, isNotEmpty);
+          expect(atomicRes.session.title, 'Atomic Remote Session');
+          expect(atomicRes.dispatched, isTrue);
+
+          final hostController = desktopA.sessionManager.sessionById(
+            atomicRes.session.id,
+          );
+          expect(hostController, isNotNull);
+          expect(
+            hostController!.state.thoughtLevelConfigOption?.currentValue,
+            'high',
+          );
+
+          await _waitUntil(
+            () => desktopA.receivedPrompts.contains(
+              'Audit streaming timeline stability',
+            ),
+            reason: 'host received atomic initialPrompt from session.create',
+          );
+
+          // Subscribing from Client B sees the completed turn on the newly created session.
+          final mirrorCtrl = desktopB.relayService.mirrorControllerFor(
+            nodeA.nodeId,
+            atomicRes.session.id,
+          );
+          desktopB.relayService.subscribeRemoteSession(
+            nodeA.nodeId,
+            atomicRes.session.id,
+          );
+          await _waitUntil(
+            () => mirrorCtrl.state.entries.any(
+              (e) =>
+                  e is AssistantMessageEntry &&
+                  e.text.contains('Audit streaming timeline stability'),
+            ),
+            reason: 'remote client synced atomically dispatched turn',
+          );
+        }, PassthroughHttpOverrides()),
+      );
 }

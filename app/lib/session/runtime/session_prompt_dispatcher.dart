@@ -988,6 +988,10 @@ final class SessionPromptDispatcher {
         rethrow;
       }
       if (_host.isDisposed) return;
+      _host.hookPipeline?.notifySessionContextReset(
+        sessionId: _host.state.id,
+        reason: 'provider_handoff',
+      );
       final state = _host.state;
       final rawAffinity = state.providerSessions[targetProfile.id];
       final targetAffinity =

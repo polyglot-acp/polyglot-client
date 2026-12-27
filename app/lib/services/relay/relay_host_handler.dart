@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:acp/acp.dart';
 
+import '../../agents/agent_adapter.dart';
 import '../../agents/agent_profile.dart';
 import '../../agents/agent_registry.dart';
 import '../../infra/clipboard_image.dart';
@@ -442,9 +443,21 @@ final class RelayHostHandler implements HostMemoryParticipant {
       final modelId = (env.payload['modelId'] as String?)?.trim();
       final thoughtLevel = (env.payload['thoughtLevel'] as String?)?.trim();
       final modeId = (env.payload['modeId'] as String?)?.trim();
+      final rawInitialPrompt = (env.payload['initialPrompt'] as String?)?.trim();
+      final initialPrompt =
+          (rawInitialPrompt != null && rawInitialPrompt.isNotEmpty)
+          ? rawInitialPrompt
+          : null;
+      final rawReasoningEffort =
+          (env.payload['reasoningEffort'] as String?)?.trim();
+      final reasoningEffort =
+          (rawReasoningEffort != null && rawReasoningEffort.isNotEmpty)
+          ? rawReasoningEffort
+          : null;
       final select = env.payload['select'] == true;
 
       SessionController? createdController;
+      var dispatched = false;
       if (localApiService != null) {
         final resp = await localApiService!.createSession(
           projectId: (projectId != null && projectId.isNotEmpty)
@@ -460,6 +473,8 @@ final class RelayHostHandler implements HostMemoryParticipant {
               ? thoughtLevel
               : null,
           modeId: (modeId != null && modeId.isNotEmpty) ? modeId : null,
+          initialPrompt: initialPrompt,
+          reasoningEffort: reasoningEffort,
           select: select,
         );
         if (resp.statusCode >= 400) {
@@ -468,7 +483,9 @@ final class RelayHostHandler implements HostMemoryParticipant {
           _sendError(corr, 'session_create_failed', errMsg);
           return;
         }
+        dispatched = resp.body['dispatched'] == true;
         final createdId =
+            (resp.body['sessionId'] as String?) ??
             ((resp.body['session'] as Map<Object?, Object?>?)?['id'])
                 as String?;
         if (createdId != null) {
@@ -482,6 +499,11 @@ final class RelayHostHandler implements HostMemoryParticipant {
                 : null) ??
             agentRegistry.adapterById(defaultId)?.profile ??
             agentRegistry.adapters.first.profile;
+        final effectiveThought =
+            reasoningEffort ??
+            ((thoughtLevel != null && thoughtLevel.isNotEmpty)
+                ? thoughtLevel
+                : null);
         createdController = getSessionManager().createSession(
           profile: profile,
           workspacePath: workspacePath ?? '',
@@ -489,17 +511,33 @@ final class RelayHostHandler implements HostMemoryParticipant {
               ? modelId
               : settingsService.settings.preferredModelForAgent(profile.id),
           preferredThoughtLevel:
-              (thoughtLevel != null && thoughtLevel.isNotEmpty)
-              ? thoughtLevel
-              : settingsService.settings.preferredThoughtLevelForAgent(
-                  profile.id,
-                ),
+              effectiveThought ??
+              settingsService.settings.preferredThoughtLevelForAgent(
+                profile.id,
+              ),
           preferredModeId: (modeId != null && modeId.isNotEmpty)
               ? modeId
               : settingsService.settings.preferredModeForAgent(profile.id),
           initialTitle: (title != null && title.isNotEmpty) ? title : null,
           select: select,
         );
+        if (effectiveThought != null) {
+          final thoughtOpt = createdController.state.thoughtLevelConfigOption;
+          final resolvedThought = AgentAdapter.resolvePreferredThoughtLevel(
+            thoughtOpt,
+            effectiveThought,
+          );
+          if (thoughtOpt != null &&
+              resolvedThought != null &&
+              thoughtOpt.currentValue != resolvedThought) {
+            await createdController.selectThoughtLevel(resolvedThought);
+          }
+        }
+        if (initialPrompt != null) {
+          unawaited(createdController.sendPrompt(initialPrompt));
+          await Future<void>.delayed(Duration.zero);
+          dispatched = true;
+        }
       }
 
       if (createdController == null) {
@@ -511,6 +549,10 @@ final class RelayHostHandler implements HostMemoryParticipant {
         return;
       }
 
+      if (dispatched && createdController.isRustEngineBacked && _hasEngine) {
+        _rustRelayedSessions.add(createdController.state.id);
+      }
+
       final serialized = _serializeSession(
         createdController,
         activeSessionId: getSessionManager().activeSessionId,
@@ -519,6 +561,8 @@ final class RelayHostHandler implements HostMemoryParticipant {
       _sendAck(corr, <String, Object?>{
         'ok': true,
         'detail': 'session_created',
+        'sessionId': createdController.state.id,
+        'dispatched': dispatched,
         'session': serialized,
       });
     } catch (err) {
