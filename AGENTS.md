@@ -25,6 +25,8 @@ Concise working conventions for coding agents operating in this repository.
 
 ## Git Workflow & Hooks
 
+- **Worktree isolation & cleanup:** For feature, bugfix, or multi-file tasks, create a dedicated `git worktree` branched cleanly from `origin/main` (avoid working directly in the shared main checkout or branching off unpushed local commits). Once the task is completed and merged/handed off, remove the temporary worktree (`git worktree remove`) and prune stale worktree metadata (`git worktree prune`) so the workspace stays clean.
+- **Squash merge by default:** Prefer **Squash and merge** when landing PRs to keep `main` history clean and linear, unless preserving distinct multi-commit history is explicitly warranted.
 - Follow [CONTRIBUTING.md](CONTRIBUTING.md): Conventional Commits, downward-only architectural imports ([docs/architecture.md](docs/architecture.md)), and contract-oriented tests ([docs/adr/0004-testing-policy.md](docs/adr/0004-testing-policy.md)).
 - Respect all configured Git hooks (`pre-commit`, `pre-push`, including `gitleaks` or local secret/hygiene checks). **Never bypass hooks with `--no-verify` or `-n`.** If a hook blocks a commit or push, fix the underlying issue rather than working around it.
 - Keep `flutter analyze --fatal-infos` and relevant `flutter test` suites green in `app/` before committing.

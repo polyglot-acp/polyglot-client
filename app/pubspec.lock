@@ -739,8 +739,8 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: "v0.6.2-polyglot.13"
-      resolved-ref: a05aa76e04c319d59463851d891eb197df9cee30
+      ref: "33cd304ebadc9ab2f942a420282a33734db24186"
+      resolved-ref: "33cd304ebadc9ab2f942a420282a33734db24186"
       url: "https://github.com/polyglot-acp/polyglot-webview-cef.git"
     source: git
     version: "0.6.2"

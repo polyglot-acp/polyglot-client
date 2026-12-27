@@ -1,5 +1,9 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+// ignore: depend_on_referenced_packages
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,12 +20,19 @@ import 'package:polyglot/ui/design/polyglot_theme.dart';
 import 'package:polyglot/ui/features/browser/docked_browser_tab.dart';
 
 final class _FakeCefTabHandle implements CefTabHandle {
-  _FakeCefTabHandle(this.tag, {this.nativeBrowserId, bool initiallyReady = false})
-    : _ready = ValueNotifier<bool>(initiallyReady);
+  _FakeCefTabHandle(
+    this.tag, {
+    this.nativeBrowserId,
+    bool initiallyReady = false,
+    this.onInitialize,
+    this.onEvaluateJs,
+  }) : _ready = ValueNotifier<bool>(initiallyReady);
 
   final String tag;
   @override
   final int? nativeBrowserId;
+  final Future<void> Function(String url)? onInitialize;
+  final Future<Object?> Function(String script, String? currentUrl)? onEvaluateJs;
   final ValueNotifier<bool> _ready;
   CefTabCallbacks callbacks = const CefTabCallbacks();
   final List<String> loadedUrls = <String>[];
@@ -50,6 +61,9 @@ final class _FakeCefTabHandle implements CefTabHandle {
   @override
   Future<void> initialize(String url) async {
     initializeCalls += 1;
+    if (onInitialize != null) {
+      await onInitialize!(url);
+    }
     loadedUrls.add(url);
     _ready.value = true;
     callbacks.onUrlChanged?.call(url);
@@ -79,7 +93,15 @@ final class _FakeCefTabHandle implements CefTabHandle {
   Future<void> setClientFocus(bool focused) async => focusCalls.add(focused);
 
   @override
-  Future<Object?> evaluateJavascript(String script) async => 'eval:$tag:$script';
+  Future<Object?> evaluateJavascript(String script) async {
+    if (onEvaluateJs != null) {
+      return onEvaluateJs!(
+        script,
+        loadedUrls.isNotEmpty ? loadedUrls.last : null,
+      );
+    }
+    return 'eval:$tag:$script';
+  }
 
   @override
   Future<void> dispose() async {
@@ -92,10 +114,19 @@ final class _FakeCefRuntimeAdapter implements CefRuntimeAdapter {
   _FakeCefRuntimeAdapter({
     this.throwMissingPlugin = false,
     this.initError,
+    this.supportsIdleShutdown = true,
+    this.onQuit,
+    this.onTabInitialize,
+    this.onEvaluateJs,
   });
 
   final bool throwMissingPlugin;
-  final Object? initError;
+  Object? initError;
+  @override
+  final bool supportsIdleShutdown;
+  Future<void> Function()? onQuit;
+  Future<void> Function(String url, int tabSeq)? onTabInitialize;
+  Future<Object?> Function(String script, String? currentUrl)? onEvaluateJs;
   int initCalls = 0;
   int? lastPort;
   String? lastRootCachePath;
@@ -104,9 +135,12 @@ final class _FakeCefRuntimeAdapter implements CefRuntimeAdapter {
   bool lastNoProxyServer = false;
   bool lastAllowRemoteOrigins = false;
   bool quitCalled = false;
+  int quitCalls = 0;
+  final List<bool> visibilityCalls = <bool>[];
   final List<_FakeCefTabHandle> createdTabs = <_FakeCefTabHandle>[];
   void Function(CefTabHandle tab, String initialUrl)? onPopupTabCreated;
   void Function(int nativeBrowserId)? onBrowserClosed;
+  void Function(int exitCode)? onHostExited;
 
   @override
   void setPopupLifecycleHandlers({
@@ -115,6 +149,18 @@ final class _FakeCefRuntimeAdapter implements CefRuntimeAdapter {
   }) {
     this.onPopupTabCreated = onPopupTabCreated;
     this.onBrowserClosed = onBrowserClosed;
+  }
+
+  @override
+  Future<void> setVisible(bool visible) async {
+    visibilityCalls.add(visible);
+  }
+
+  @override
+  void setHostLifecycleHandlers({
+    void Function(int exitCode)? onHostExited,
+  }) {
+    this.onHostExited = onHostExited;
   }
 
   @override
@@ -144,7 +190,14 @@ final class _FakeCefRuntimeAdapter implements CefRuntimeAdapter {
 
   @override
   CefTabHandle createTab() {
-    final handle = _FakeCefTabHandle('t${createdTabs.length + 1}');
+    final seq = createdTabs.length + 1;
+    final handle = _FakeCefTabHandle(
+      't$seq',
+      onInitialize: onTabInitialize == null
+          ? null
+          : (url) => onTabInitialize!(url, seq),
+      onEvaluateJs: onEvaluateJs,
+    );
     createdTabs.add(handle);
     return handle;
   }
@@ -152,7 +205,83 @@ final class _FakeCefRuntimeAdapter implements CefRuntimeAdapter {
   @override
   Future<void> quit() async {
     quitCalled = true;
+    quitCalls += 1;
+    if (onQuit != null) {
+      await onQuit!();
+    }
   }
+}
+
+final class _CefLifecycleHarness {
+  _CefLifecycleHarness({
+    required this.tmpDir,
+    required this.runtime,
+    required this.settings,
+    required this.engine,
+    required this.service,
+  });
+
+  final Directory tmpDir;
+  final _FakeCefRuntimeAdapter runtime;
+  final SettingsService settings;
+  final CefBrowserEngine engine;
+  final BuiltInBrowserService service;
+  bool _disposed = false;
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    service.dispose();
+    settings.dispose();
+    if (tmpDir.existsSync()) {
+      tmpDir.deleteSync(recursive: true);
+    }
+  }
+}
+
+_CefLifecycleHarness _createLifecycleHarness({
+  required DateTime Function() clock,
+  bool supportsIdleShutdown = true,
+  Duration idleShutdownTimeout = CefBrowserEngine.defaultIdleShutdownTimeout,
+  int port = 9451,
+  Future<void> Function()? onQuit,
+  Future<void> Function(String url, int tabSeq)? onTabInitialize,
+  Future<Object?> Function(String script, String? currentUrl)? onEvaluateJs,
+}) {
+  final tmp = Directory.systemTemp.createTempSync('pg_cef_lifecycle_');
+  final profileDir = Directory(p.join(tmp.path, 'cef_profile'))
+    ..createSync(recursive: true);
+  final runtime = _FakeCefRuntimeAdapter(
+    supportsIdleShutdown: supportsIdleShutdown,
+    onQuit: onQuit,
+    onTabInitialize: onTabInitialize,
+    onEvaluateJs: onEvaluateJs,
+  );
+  final settings = SettingsService(
+    store: JsonStore(filePath: p.join(tmp.path, 'settings.json')),
+  );
+  final engine = CefBrowserEngine(
+    userDataDir: profileDir.path,
+    runtimeAdapter: runtime,
+    supportedOverride: true,
+    idleShutdownTimeout: idleShutdownTimeout,
+    clock: clock,
+    portPicker: (_) async => port,
+  );
+  final service = BuiltInBrowserService(
+    settingsService: settings,
+    paths: AppPaths(appDataDir: tmp.path),
+    cefEngine: engine,
+  );
+  final harness = _CefLifecycleHarness(
+    tmpDir: tmp,
+    runtime: runtime,
+    settings: settings,
+    engine: engine,
+    service: service,
+  );
+  addTearDown(harness.dispose);
+  return harness;
 }
 
 void main() {
@@ -440,7 +569,8 @@ void main() {
       final endpoint = await engine.ensureRunning();
       expect(endpoint, isNull);
       expect(engine.isRunning, isFalse);
-      expect(engine.isUnavailable, isTrue);
+      // Transient PlatformException does not permanently wedge `_unavailable`.
+      expect(engine.isUnavailable, isFalse);
       expect(engine.lastError, contains('CefInitialize failed'));
       expect(runtime.createdTabs, isEmpty);
     });
@@ -622,5 +752,576 @@ void main() {
         expect(tab2.focusCalls, contains(false));
       },
     );
+
+    group('ADR 0017 Phase 1 lifecycle (visibility, idle 0-MB shutdown, crash recovery)', () {
+      test(
+        'forwards setVisible(true/false) without spam and gates idle shutdown on supportsIdleShutdown (R1 macOS guard)',
+        () {
+          fakeAsync((async) {
+            final h = _createLifecycleHarness(
+              clock: async.getClock(DateTime(2026, 12, 27)).now,
+              supportsIdleShutdown: false,
+              port: 9451,
+            );
+
+            h.service.setViewportVisible(true);
+            expect(h.engine.isVisible, isTrue);
+            unawaited(h.engine.ensureRunning());
+            async.flushMicrotasks();
+            expect(h.runtime.visibilityCalls, equals(<bool>[true]));
+
+            // Identical visibility state does not spam native IPC.
+            h.service.setViewportVisible(true);
+            expect(h.runtime.visibilityCalls, equals(<bool>[true]));
+
+            // Hiding forwards WasHidden(true), but macOS (supportsIdleShutdown=false)
+            // MUST NEVER call quit() even after 15+ minutes hidden.
+            h.service.setViewportVisible(false);
+            expect(h.engine.isVisible, isFalse);
+            expect(h.runtime.visibilityCalls, equals(<bool>[true, false]));
+
+            async.elapse(const Duration(minutes: 20));
+            expect(h.engine.isRunning, isTrue);
+            expect(h.runtime.quitCalls, 0);
+            expect(h.engine.idleShutdownCount, 0);
+
+            h.service.setViewportVisible(true);
+            expect(h.runtime.visibilityCalls, equals(<bool>[true, false, true]));
+          });
+        },
+      );
+
+      test(
+        'idle 10m auto-shutdown reclaims host, updates collectMemoryBudgets, and restores tabs & active index on re-open',
+        () {
+          fakeAsync((async) {
+            final h = _createLifecycleHarness(
+              clock: async.getClock(DateTime(2026, 12, 27)).now,
+              idleShutdownTimeout: const Duration(minutes: 10),
+              port: 9452,
+            );
+
+            h.service.setViewportVisible(true);
+            unawaited(h.engine.ensureRunning());
+            async.flushMicrotasks();
+            unawaited(h.engine.navigate('https://example.com/a'));
+            async.flushMicrotasks();
+            final tab0Id = h.engine.activeTabId!;
+            unawaited(h.engine.newTab(url: 'https://example.com/b'));
+            async.flushMicrotasks();
+            unawaited(h.engine.selectTab(tab0Id));
+            async.flushMicrotasks();
+            expect(h.engine.tabs.map((t) => t.url), <String>[
+              'https://example.com/a',
+              'https://example.com/b',
+            ]);
+
+            h.service.setViewportVisible(false);
+            async.elapse(const Duration(minutes: 9));
+            expect(h.engine.isRunning, isTrue);
+            expect(h.runtime.quitCalls, 0);
+
+            async.elapse(const Duration(minutes: 1));
+            expect(h.runtime.quitCalls, 1);
+            expect(h.engine.isRunning, isFalse);
+            expect(h.engine.isUnavailable, isFalse);
+            expect(h.engine.tabs, isEmpty);
+            expect(h.engine.hasSuspendedTabs, isTrue);
+            expect(h.engine.suspendedTabUrls, <String>[
+              'https://example.com/a',
+              'https://example.com/b',
+            ]);
+            expect(h.engine.suspendedActiveUrl, 'https://example.com/a');
+            expect(h.engine.idleShutdownCount, 1);
+
+            final budgets = h.service.collectMemoryBudgets();
+            expect(budgets.every((b) => b.isWithinBudget), isTrue);
+            expect(budgets.firstWhere((b) => b.metric == 'cefRunning').current, 0);
+            expect(
+              budgets.firstWhere((b) => b.metric == 'cefSuspendedTabs').current,
+              2,
+            );
+            expect(
+              budgets.firstWhere((b) => b.metric == 'cefIdleShutdowns').current,
+              1,
+            );
+            expect(
+              budgets.firstWhere((b) => b.metric == 'cefCrashRestarts').current,
+              0,
+            );
+
+            // Re-opening relaunches host and restores both tabs + active index.
+            h.service.setViewportVisible(true);
+            unawaited(h.engine.ensureRunning());
+            async.flushMicrotasks();
+            expect(h.runtime.initCalls, 2);
+            expect(h.engine.isRunning, isTrue);
+            expect(h.engine.hasSuspendedTabs, isFalse);
+            expect(h.engine.tabs.map((t) => t.url), <String>[
+              'https://example.com/a',
+              'https://example.com/b',
+            ]);
+            expect(h.engine.activeTab?.url, 'https://example.com/a');
+          });
+        },
+      );
+
+      test(
+        'runWithMcpActivity and touchActivity defer idle shutdown while active, then shut down 10m after completion',
+        () {
+          fakeAsync((async) {
+            final h = _createLifecycleHarness(
+              clock: async.getClock(DateTime(2026, 12, 27)).now,
+              idleShutdownTimeout: const Duration(minutes: 10),
+              port: 9453,
+            );
+
+            h.engine.setVisible(true);
+            unawaited(h.engine.ensureRunning());
+            async.flushMicrotasks();
+            unawaited(h.engine.navigate('https://example.com/mcp'));
+            async.flushMicrotasks();
+            h.engine.setVisible(false);
+
+            // touchActivity() at +8m pushes the idle deadline out by 10m.
+            async.elapse(const Duration(minutes: 8));
+            h.engine.touchActivity();
+            async.elapse(const Duration(minutes: 8));
+            expect(h.engine.isRunning, isTrue);
+            expect(h.runtime.quitCalls, 0);
+
+            // In-flight MCP call pins host even past 25 minutes hidden.
+            final mcpGate = Completer<String>();
+            String? mcpResult;
+            unawaited(
+              h.engine
+                  .runWithMcpActivity(() => mcpGate.future)
+                  .then((v) => mcpResult = v),
+            );
+            async.elapse(const Duration(minutes: 25));
+            expect(h.engine.isRunning, isTrue);
+            expect(h.runtime.quitCalls, 0);
+
+            // Completing MCP call starts a fresh 10m hidden idle window.
+            mcpGate.complete('done');
+            async.flushMicrotasks();
+            expect(mcpResult, 'done');
+            async.elapse(const Duration(minutes: 9));
+            expect(h.engine.isRunning, isTrue);
+            async.elapse(const Duration(minutes: 1));
+            expect(h.engine.isRunning, isFalse);
+            expect(h.runtime.quitCalls, 1);
+          });
+        },
+      );
+
+      test(
+        'host crash auto-recovers, updates collectMemoryBudgets, and transient relaunch errors do not permanently wedge _unavailable (N5)',
+        () {
+          fakeAsync((async) {
+            final h = _createLifecycleHarness(
+              clock: async.getClock(DateTime(2026, 12, 27)).now,
+              port: 9454,
+            );
+
+            h.engine.setVisible(true);
+            unawaited(h.engine.ensureRunning());
+            async.flushMicrotasks();
+            unawaited(h.engine.navigate('https://example.com/one'));
+            async.flushMicrotasks();
+            unawaited(h.engine.newTab(url: 'https://example.com/two'));
+            async.flushMicrotasks();
+            expect(h.engine.activeTab?.url, 'https://example.com/two');
+
+            // Abrupt out-of-process host crash.
+            h.runtime.onHostExited?.call(-1);
+            expect(h.engine.isRunning, isFalse);
+            expect(h.engine.isUnavailable, isFalse);
+            expect(h.engine.tabs, isEmpty);
+            expect(h.engine.suspendedTabUrls, <String>[
+              'https://example.com/one',
+              'https://example.com/two',
+            ]);
+            expect(h.engine.crashRestartCount, 1);
+            expect(h.engine.lastError, contains('-1'));
+
+            final budgets = h.service.collectMemoryBudgets();
+            expect(budgets.every((b) => b.isWithinBudget), isTrue);
+            expect(budgets.firstWhere((b) => b.metric == 'cefRunning').current, 0);
+            expect(
+              budgets.firstWhere((b) => b.metric == 'cefSuspendedTabs').current,
+              2,
+            );
+            expect(
+              budgets.firstWhere((b) => b.metric == 'cefCrashRestarts').current,
+              1,
+            );
+
+            // N5: Transient relaunch error leaves `_unavailable == false` and
+            // preserves suspended tabs so a subsequent retry succeeds cleanly.
+            h.runtime.initError = PlatformException(
+              code: 'host_launch_timeout',
+              message: 'transient launch error',
+            );
+            String? failedEndpoint = 'unset';
+            unawaited(
+              h.engine.ensureRunning().then((v) => failedEndpoint = v),
+            );
+            async.flushMicrotasks();
+            expect(failedEndpoint, isNull);
+            expect(h.engine.isUnavailable, isFalse);
+            expect(h.engine.suspendedTabUrls, <String>[
+              'https://example.com/one',
+              'https://example.com/two',
+            ]);
+
+            // Retry once transient error clears -> restores both tabs.
+            h.runtime.initError = null;
+            String? recoveredEndpoint;
+            unawaited(
+              h.engine.ensureRunning().then((v) => recoveredEndpoint = v),
+            );
+            async.flushMicrotasks();
+            expect(recoveredEndpoint, isNotNull);
+            expect(h.runtime.initCalls, 3);
+            expect(h.engine.isRunning, isTrue);
+            expect(h.engine.lastError, isNull);
+            expect(h.engine.tabs.map((t) => t.url), <String>[
+              'https://example.com/one',
+              'https://example.com/two',
+            ]);
+            expect(h.engine.activeTab?.url, 'https://example.com/two');
+          });
+        },
+      );
+
+      test(
+        'R5: concurrent ensureRunning waits for full tab restoration and mid-restore host exit preserves all un-restored URLs',
+        () {
+          fakeAsync((async) {
+            Completer<void>? tab2Gate;
+            final h = _createLifecycleHarness(
+              clock: async.getClock(DateTime(2026, 12, 27)).now,
+              idleShutdownTimeout: const Duration(minutes: 10),
+              port: 9455,
+              onTabInitialize: (url, _) async {
+                if (url == 'https://example.com/b' && tab2Gate != null) {
+                  final gate = tab2Gate!;
+                  tab2Gate = null;
+                  await gate.future;
+                }
+              },
+            );
+
+            // Seed 3 tabs (a, b, c) with `b` active, then idle-shutdown.
+            h.engine.setVisible(true);
+            unawaited(h.engine.ensureRunning());
+            async.flushMicrotasks();
+            unawaited(h.engine.navigate('https://example.com/a'));
+            async.flushMicrotasks();
+            unawaited(h.engine.newTab(url: 'https://example.com/b'));
+            async.flushMicrotasks();
+            final tabBId = h.engine.activeTabId!;
+            unawaited(h.engine.newTab(url: 'https://example.com/c'));
+            async.flushMicrotasks();
+            unawaited(h.engine.selectTab(tabBId));
+            async.flushMicrotasks();
+
+            h.engine.setVisible(false);
+            async.elapse(const Duration(minutes: 10));
+            expect(h.engine.suspendedTabUrls, <String>[
+              'https://example.com/a',
+              'https://example.com/b',
+              'https://example.com/c',
+            ]);
+
+            // Part A: Pause tab `b` restoration. Concurrent ensureRunning()
+            // arriving while `isRunning == true` MUST wait for all 3 tabs.
+            final gateA = Completer<void>();
+            tab2Gate = gateA;
+            h.engine.setVisible(true);
+            String? caller1Result;
+            String? caller2Result;
+            unawaited(h.engine.ensureRunning().then((v) => caller1Result = v));
+            async.flushMicrotasks();
+            expect(h.engine.isRunning, isTrue);
+            expect(caller1Result, isNull);
+
+            unawaited(h.engine.ensureRunning().then((v) => caller2Result = v));
+            async.flushMicrotasks();
+            expect(caller2Result, isNull);
+
+            gateA.complete();
+            async.flushMicrotasks();
+            expect(caller1Result, isNotNull);
+            expect(caller2Result, caller1Result);
+            expect(h.engine.tabs.map((t) => t.url), <String>[
+              'https://example.com/a',
+              'https://example.com/b',
+              'https://example.com/c',
+            ]);
+            expect(h.engine.activeTab?.url, 'https://example.com/b');
+
+            // Part B: Suspend again, then crash host mid-restore of tab `b`.
+            // Zero tabs (neither restored `a`, in-flight `b`, nor pending `c`) may be lost.
+            h.engine.setVisible(false);
+            async.elapse(const Duration(minutes: 10));
+            expect(h.engine.isRunning, isFalse);
+
+            final gateB = Completer<void>();
+            tab2Gate = gateB;
+            h.engine.setVisible(true);
+            unawaited(h.engine.ensureRunning());
+            async.flushMicrotasks();
+
+            h.runtime.onHostExited?.call(139);
+            gateB.complete();
+            async.flushMicrotasks();
+
+            expect(h.engine.isRunning, isFalse);
+            expect(h.engine.suspendedTabUrls, <String>[
+              'https://example.com/a',
+              'https://example.com/b',
+              'https://example.com/c',
+            ]);
+            expect(h.engine.suspendedActiveUrl, 'https://example.com/b');
+
+            // Relaunch restores all 3 tabs in exact order with `b` active.
+            unawaited(h.engine.ensureRunning());
+            async.flushMicrotasks();
+            expect(h.engine.isRunning, isTrue);
+            expect(h.engine.tabs.map((t) => t.url), <String>[
+              'https://example.com/a',
+              'https://example.com/b',
+              'https://example.com/c',
+            ]);
+            expect(h.engine.activeTab?.url, 'https://example.com/b');
+          });
+        },
+      );
+
+      test(
+        'R6: Browser MCP calls report suspended status without waking and transparently wake suspended CEF tabs for readPage/snapshotPage/manageTabs(list)',
+        () {
+          fakeAsync((async) {
+            final h = _createLifecycleHarness(
+              clock: async.getClock(DateTime(2026, 12, 27)).now,
+              idleShutdownTimeout: const Duration(minutes: 10),
+              port: 9456,
+              onEvaluateJs: (script, currentUrl) async {
+                if (script.contains('data-polyglot-ref')) {
+                  return jsonEncode(<String, Object?>{
+                    'ok': true,
+                    'url': currentUrl ?? 'about:blank',
+                    'title': 'Restored Page',
+                    'count': 1,
+                    'elements': const <Map<String, Object?>>[
+                      <String, Object?>{
+                        'ref': 'e1',
+                        'tag': 'a',
+                        'label': 'Docs',
+                      },
+                    ],
+                  });
+                }
+                return jsonEncode(<String, Object?>{
+                  'title': 'Restored Page',
+                  'url': currentUrl ?? 'about:blank',
+                  'text': 'Hello from restored CEF DOM',
+                });
+              },
+            );
+
+            h.service.setViewportVisible(true);
+            unawaited(h.engine.ensureRunning());
+            async.flushMicrotasks();
+            unawaited(h.engine.navigate('https://example.com/a'));
+            async.flushMicrotasks();
+            final tab0Id = h.engine.activeTabId!;
+            unawaited(h.engine.newTab(url: 'https://example.com/b'));
+            async.flushMicrotasks();
+            unawaited(h.engine.selectTab(tab0Id));
+            async.flushMicrotasks();
+
+            // Idle-shutdown CEF while hidden.
+            h.service.setViewportVisible(false);
+            async.elapse(const Duration(minutes: 10));
+            expect(h.engine.isRunning, isFalse);
+            expect(h.engine.hasSuspendedTabs, isTrue);
+
+            // 1. getBrowserStatus() reports suspended CEF state WITHOUT waking.
+            Map<String, Object?>? status;
+            unawaited(h.service.getBrowserStatus().then((v) => status = v));
+            async.flushMicrotasks();
+            expect(h.engine.isRunning, isFalse);
+            expect(h.runtime.initCalls, 1);
+            expect(status?['engineKind'], 'cef');
+            expect(status?['suspended'], isTrue);
+            expect(status?['tabCount'], 2);
+            expect(status?['activeUrl'], 'https://example.com/a');
+
+            // 2. readPage() transparently wakes CEF and reads restored DOM.
+            Map<String, Object?>? readRes;
+            unawaited(h.service.readPage().then((v) => readRes = v));
+            async.flushMicrotasks();
+            expect(h.engine.isRunning, isTrue);
+            expect(h.runtime.initCalls, 2);
+            expect(readRes?['ok'], isTrue);
+            expect(readRes?['source'], 'docked_dom');
+            expect(readRes?['url'], 'https://example.com/a');
+
+            // 3. Suspend again -> snapshotPage() transparently wakes CEF.
+            async.elapse(const Duration(minutes: 10));
+            expect(h.engine.isRunning, isFalse);
+            Map<String, Object?>? snapRes;
+            unawaited(h.service.snapshotPage().then((v) => snapRes = v));
+            async.flushMicrotasks();
+            expect(h.engine.isRunning, isTrue);
+            expect(h.runtime.initCalls, 3);
+            expect(snapRes?['ok'], isTrue);
+            expect(snapRes?['count'], 1);
+
+            // 4. Suspend again -> manageTabs(list) wakes CEF and returns live
+            //    restored tabs (never falsely empty `[]`).
+            async.elapse(const Duration(minutes: 10));
+            expect(h.engine.isRunning, isFalse);
+            Map<String, Object?>? listRes;
+            unawaited(
+              h.service.manageTabs(action: 'list').then((v) => listRes = v),
+            );
+            async.flushMicrotasks();
+            expect(h.engine.isRunning, isTrue);
+            expect(h.runtime.initCalls, 4);
+            expect(listRes?['ok'], isTrue);
+            final tabs = listRes?['tabs'] as List<Object?>;
+            expect(tabs, hasLength(2));
+            expect(listRes?['activeTabId'], h.engine.activeTabId);
+          });
+        },
+      );
+
+      test(
+        'S8: ensureRunning awaits in-flight quit overlap, hidden-at-launch arms idle timer, and dispose cancels timers & handlers',
+        () {
+          fakeAsync((async) {
+            Completer<void>? quitGate;
+            final h = _createLifecycleHarness(
+              clock: async.getClock(DateTime(2026, 12, 27)).now,
+              idleShutdownTimeout: const Duration(minutes: 10),
+              port: 9457,
+              onQuit: () async {
+                if (quitGate != null) {
+                  final gate = quitGate!;
+                  quitGate = null;
+                  await gate.future;
+                }
+              },
+            );
+
+            // Hidden-at-launch: setVisible(false) BEFORE ensureRunning() must
+            // still arm the 10m idle shutdown timer once running.
+            h.engine.setVisible(false);
+            unawaited(h.engine.ensureRunning());
+            async.flushMicrotasks();
+            unawaited(h.engine.navigate('https://example.com/hidden'));
+            async.flushMicrotasks();
+            expect(h.runtime.initCalls, 1);
+
+            // Hold quit() on a Completer so ensureRunning() overlaps shutdown.
+            final gate = Completer<void>();
+            quitGate = gate;
+            async.elapse(const Duration(minutes: 10));
+            expect(h.runtime.quitCalls, 1);
+            expect(h.engine.isRunning, isFalse);
+
+            String? relaunchedEndpoint;
+            unawaited(
+              h.engine.ensureRunning().then((v) => relaunchedEndpoint = v),
+            );
+            async.flushMicrotasks();
+            // Must still be waiting for quit() to complete before init #2.
+            expect(h.runtime.initCalls, 1);
+            expect(relaunchedEndpoint, isNull);
+
+            gate.complete();
+            async.flushMicrotasks();
+            expect(h.runtime.initCalls, 2);
+            expect(relaunchedEndpoint, isNotNull);
+            expect(h.engine.isRunning, isTrue);
+            expect(h.engine.tabs.map((t) => t.url), <String>[
+              'https://example.com/hidden',
+            ]);
+
+            // Dispose while hidden timer is armed -> cancels timer & clears handlers.
+            expect(h.runtime.onHostExited, isNotNull);
+            h.dispose();
+            expect(h.runtime.onHostExited, isNull);
+            expect(h.runtime.onPopupTabCreated, isNull);
+            expect(async.pendingTimers, isEmpty);
+          });
+        },
+      );
+
+      testWidgets(
+        'DockedBrowserTab forwards visibility, shuts down idle host after 10m hidden, and auto-restores tabs when re-shown',
+        (tester) async {
+          final h = _createLifecycleHarness(
+            clock: () => tester.binding.clock.now(),
+            idleShutdownTimeout: const Duration(minutes: 10),
+            port: 9458,
+          );
+
+          Widget buildTree({required bool visible}) => MaterialApp(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: buildPolyglotTheme(
+              brightness: Brightness.dark,
+              accentId: 'blue',
+            ),
+            home: Scaffold(
+              body: SizedBox(
+                width: 640,
+                height: 480,
+                child: DockedBrowserTab(
+                  browserService: h.service,
+                  settingsService: h.settings,
+                  isVisible: visible,
+                ),
+              ),
+            ),
+          );
+
+          await tester.pumpWidget(buildTree(visible: true));
+          await tester.pump();
+
+          await h.engine.ensureRunning();
+          await h.engine.navigate('https://example.com/a');
+          final tab0Id = h.engine.activeTabId!;
+          await h.engine.newTab(url: 'https://example.com/b');
+          expect(await h.engine.selectTab(tab0Id), isTrue);
+
+          await tester.pumpWidget(buildTree(visible: false));
+          await tester.pump();
+          expect(h.engine.isVisible, isFalse);
+
+          await tester.pump(const Duration(minutes: 10));
+          expect(h.runtime.quitCalls, 1);
+          expect(h.engine.isRunning, isFalse);
+          expect(h.engine.hasSuspendedTabs, isTrue);
+
+          await tester.pumpWidget(buildTree(visible: true));
+          await tester.pump();
+          await tester.pump();
+          expect(h.runtime.initCalls, 2);
+          expect(h.engine.isRunning, isTrue);
+          expect(h.engine.hasSuspendedTabs, isFalse);
+          expect(h.engine.tabs.map((t) => t.url), <String>[
+            'https://example.com/a',
+            'https://example.com/b',
+          ]);
+          expect(h.engine.activeTab?.url, 'https://example.com/a');
+        },
+      );
+    });
   });
 }

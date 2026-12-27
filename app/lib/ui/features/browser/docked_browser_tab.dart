@@ -117,6 +117,12 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
   static bool _isViewportUrl(String? url) =>
       _isHttpUrl(url) || _isErrorPageUrl(url);
 
+  void _maybeRestoreSuspendedCefTabs() {
+    if (_usingCef && _cefEngine.hasSuspendedTabs && !_cefEngine.isRunning) {
+      unawaited(_cefEngine.ensureRunning());
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -124,7 +130,7 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
     _urlFocusNode.addListener(_onUrlFocusChanged);
     _engine.addListener(_onEngineChanged);
     _cefEngine.addListener(_onEngineChanged);
-    _engine.setViewportVisible(widget.isVisible);
+    widget.browserService.setViewportVisible(widget.isVisible);
 
     final pending = widget.browserService.consumePendingDockedUrl();
     if (pending != null && pending.isNotEmpty) {
@@ -133,6 +139,9 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
       unawaited(_navigateActiveTab(pending));
     } else {
       _syncUrlFieldFromEngine();
+      if (widget.isVisible) {
+        _maybeRestoreSuspendedCefTabs();
+      }
     }
   }
 
@@ -144,12 +153,14 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
       _rebuildMergedListenable();
     }
     if (oldWidget.isVisible != widget.isVisible) {
-      _engine.setViewportVisible(widget.isVisible);
+      widget.browserService.setViewportVisible(widget.isVisible);
       if (!widget.isVisible) {
         if (_urlFocusNode.hasFocus) {
           _urlFocusNode.unfocus();
         }
         unawaited(_cefEngine.blurAllTabs());
+      } else {
+        _maybeRestoreSuspendedCefTabs();
       }
     }
     if (oldWidget.browserService != widget.browserService) {
@@ -157,14 +168,17 @@ final class _DockedBrowserTabState extends State<DockedBrowserTab> {
       oldWidget.browserService.cefEngine.removeListener(_onEngineChanged);
       _engine.addListener(_onEngineChanged);
       _cefEngine.addListener(_onEngineChanged);
-      _engine.setViewportVisible(widget.isVisible);
+      widget.browserService.setViewportVisible(widget.isVisible);
       _syncUrlFieldFromEngine();
+      if (widget.isVisible) {
+        _maybeRestoreSuspendedCefTabs();
+      }
     }
   }
 
   @override
   void dispose() {
-    _engine.setViewportVisible(false);
+    widget.browserService.setViewportVisible(false);
     unawaited(_cefEngine.blurAllTabs());
     _engine.removeListener(_onEngineChanged);
     _cefEngine.removeListener(_onEngineChanged);
