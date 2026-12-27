@@ -70,6 +70,23 @@ Furthermore, for Tier-1 `session/resume` providers, disconnecting the local ACP 
 3. **Local API Governance Contract (`projects_and_local_api_test.dart`):** Verifies `GET /v1/health` memory telemetry, `POST /v1/sessions/reap-idle`, and `400 Bad Request` validation on invalid JSON bodies.
 4. **Static Unbounded Cache Gate (`architecture_boundary_test.dart`):** Ratchet check (with comment/string stripping and inferred-type detection) forbidding new unbounded mutable `static final Map` / `LinkedHashMap` / `HashMap` / `Set` declarations under `app/lib/` (permitting `const`, bounded caches, or shrink-only allowlisted entries).
 
+### 5. Default-Coverage Governance & All-Entrypoint Enforcement (2026-12-27 Follow-up)
+
+Allowlist-style tests leave blind spots whenever new non-UI entrypoints (Local API, MCP, Relay) or new long-lived host services are added. To shift memory governance from opt-in spot checks to **default full coverage**, the host adds four structural guarantees:
+
+1. **Bounded-by-Construction Primitives & Unified Registry (`infra/host_memory_governance.dart`):**
+   - `BoundedSet<E>` and `BoundedMap<K, V>` enforce hard `maxEntries` ceilings at construction time and expose deterministic `evictionCount` telemetry.
+   - `HostMemoryParticipant` (`memoryParticipantId` + `collectMemoryBudgets()`) and `HostMemoryRegistry` aggregate live gauges and hard ceilings from all 7×24 Composition-Root host services (`LogBuffer`, `AcpdEngineBridge`, `BuiltInBrowserService`, `WebChipLiveService`, `SessionManager`, `HubRelayService` / `RelayHostHandler`) and publish `participants` + `budgetViolations` on `GET /v1/health`.
+2. **All-Entrypoint Cold-Read Isolation & Automatic Hot-Window Enforcement:**
+   - Read-only Local API / MCP inspection (`readSession`, `readSessionDiffs`) reads directly from SQLite and immediately releases any temporary `PolyglotDatabase._persistedTracks` entry when the session was not already tracked, leaving `SessionController._state.entries` cold (`entriesLoaded: false`) and `_persistedTracks` unpolluted.
+   - `SessionController.ensureEntriesLoaded()` refreshes `touchActivity()` and `SessionManager` enforces `enforceHotLoadedSessionLimit(protectSessionId: ...)` automatically whenever any non-active controller transitions to `entriesLoaded: true`, closing non-`selectSession` hot-window bypasses.
+   - `RelayHostHandler` replaces unbounded trackers with `BoundedSet` / `BoundedMap` (`maxTrackedCorrelationIds = 512`, `maxRelayedSessions = 256`), clears correlation IDs upon `session.snapshot`, and prunes closed session IDs on inventory sync; `HubRelayService` bounds `_remoteSkillsCache` (`maxCachedRemoteSkillNodes = 64`); `SessionRustRuntimeBridge` clears `_observedTerminalToolCallIds` on idle disconnect, eviction, and close (re-seeded cleanly from the next reconnect snapshot without replaying hooks).
+3. **Default-Deny CI Architecture Gates (`architecture_boundary_test.dart`):**
+   - Every `HostMemoryParticipant` field wired in the Composition Root (`app/lib/app.dart`) must be registered in `_hostMemoryRegistry` and passed into `PolyglotLocalApiService`.
+   - New `.ensureEntriesLoaded(` call sites outside `session/` are denied by default unless present in the shrink-only write-bridge baseline.
+4. **Full-Host 7×24 Soak Backbone (`host_memory_governance_test.dart` Pillars 4–7):**
+   - Deterministic tests verify zero-pollution Local API cold reads, bypass hot-window bounds, bounded Relay trackers & dead-session pruning, bridge observer reset without hook replay, `BoundedSet`/`BoundedMap` eviction contracts, and a full-host soak assembling all Composition-Root participants in `HostMemoryRegistry` and asserting `findBudgetViolations()` stays empty throughout mixed workloads.
+
 ---
 
 ## Consequences
@@ -77,3 +94,4 @@ Furthermore, for Tier-1 `session/resume` providers, disconnecting the local ACP 
 - **Flat long-horizon Dart heap:** Opening hundreds of sessions over weeks stays bounded by the hot LRU window (`1 active + 5 recent`) instead of growing monotonically toward multi-GB RSS.
 - **Prompt-cache-friendly aggressiveness:** Background tabs release ~450 MB child trees after 8 min and forgotten active tabs after 12 min—strictly beyond major providers' 5–10 min implicit prompt cache cliff.
 - **Engine + Host defense-in-depth:** Paired with `polyglot-acpd` ADR 0006, clean primary paths handle normal lifecycle while the Rust backstop reaper catches any missed host disconnect and reports sawtooth anomalies via telemetry.
+- **Default-coverage accountability:** Any newly introduced long-lived `HostMemoryParticipant` or external `ensureEntriesLoaded()` bypass is caught automatically by CI architecture gates and full-host soak assertions rather than waiting for multi-day production leaks.

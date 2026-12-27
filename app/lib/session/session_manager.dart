@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../agents/agent_profile.dart';
 import '../agents/agent_registry.dart';
+import '../infra/host_memory_governance.dart';
 import '../infra/log_buffer.dart';
 import '../infra/polyglot_browser_mcp_server.dart';
 import '../infra/polyglot_cu_mcp_server.dart';
@@ -76,7 +77,8 @@ final class SessionReapReport {
 /// Origin: ADR 0003 / ADR 0010 (Phase 2b) — extracted from `session_controller.dart`
 /// so multi-session lifecycle, search, and idle memory reaping live in their
 /// own cohesive module.
-final class SessionManager extends ChangeNotifier {
+final class SessionManager extends ChangeNotifier
+    implements HostMemoryParticipant {
   SessionManager({
     required this.processRunner,
     required this.eventBus,
@@ -202,6 +204,7 @@ final class SessionManager extends ChangeNotifier {
   final List<SessionReapRecord> _recentReaps = <SessionReapRecord>[];
 
   final List<SessionController> _sessions = <SessionController>[];
+  final Map<String, VoidCallback> _sessionListeners = <String, VoidCallback>{};
   final List<VoidCallback> _metadataListeners = <VoidCallback>[];
   String? _activeSessionId;
   int _sessionCounter = 0;
@@ -308,7 +311,7 @@ final class SessionManager extends ChangeNotifier {
         processRunner: processRunner,
         clock: _clock,
       );
-      controller.addListener(_ensureIdleReapTimer);
+      _attachSessionListener(controller);
       _sessions.add(controller);
     }
     _sortSessions();
@@ -378,7 +381,7 @@ final class SessionManager extends ChangeNotifier {
       processRunner: processRunner,
       clock: _clock,
     );
-    controller.addListener(_ensureIdleReapTimer);
+    _attachSessionListener(controller);
     _sessions.insert(0, controller);
     _sortSessions();
     if (select) {
@@ -652,23 +655,30 @@ final class SessionManager extends ChangeNotifier {
 
   /// Enforces [maxHotLoadedSessions] by cold-unloading the least recently active
   /// non-active sessions back to SQLite (`ADR 0015`). Returns unloaded count.
-  int enforceHotLoadedSessionLimit() {
+  int enforceHotLoadedSessionLimit({String? protectSessionId}) {
     if (maxHotLoadedSessions <= 0) return 0;
-    final loadedBackground = <SessionController>[];
+    var loadedBgCount = 0;
     for (final session in _sessions) {
       if (session.state.id == _activeSessionId) continue;
-      if (!session.state.entriesLoaded) continue;
-      loadedBackground.add(session);
+      if (session.state.entriesLoaded) loadedBgCount += 1;
     }
-    if (loadedBackground.length <= maxHotLoadedSessions) return 0;
-    loadedBackground.sort(
+    if (loadedBgCount <= maxHotLoadedSessions) return 0;
+    final candidates = <SessionController>[];
+    for (final session in _sessions) {
+      final id = session.state.id;
+      if (id == _activeSessionId || id == protectSessionId) continue;
+      if (!session.state.entriesLoaded) continue;
+      candidates.add(session);
+    }
+    if (candidates.isEmpty) return 0;
+    candidates.sort(
       (a, b) => a.lastActivityAt.compareTo(b.lastActivityAt),
     );
-    final excess = loadedBackground.length - maxHotLoadedSessions;
+    final excess = loadedBgCount - maxHotLoadedSessions;
     var unloaded = 0;
     final now = _clock();
-    for (var i = 0; i < loadedBackground.length && unloaded < excess; i++) {
-      final candidate = loadedBackground[i];
+    for (var i = 0; i < candidates.length && unloaded < excess; i++) {
+      final candidate = candidates[i];
       if (candidate.unloadColdEntriesForMemory()) {
         unloaded += 1;
         _totalColdUnloadedCount += 1;
@@ -703,6 +713,51 @@ final class SessionManager extends ChangeNotifier {
         idleSeconds: idleSeconds < 0 ? 0 : idleSeconds,
       ),
     );
+  }
+
+  @override
+  String get memoryParticipantId => 'session_manager';
+
+  @override
+  List<HostMemoryBudget> collectMemoryBudgets() {
+    var connectedCount = 0;
+    var loadedBgCount = 0;
+    var totalResidentEntries = 0;
+    for (final session in _sessions) {
+      if (session.isConnectedLocally) connectedCount += 1;
+      if (session.state.entriesLoaded) {
+        totalResidentEntries += session.state.entries.length;
+        if (session.state.id != _activeSessionId) loadedBgCount += 1;
+      }
+    }
+    return <HostMemoryBudget>[
+      HostMemoryBudget(
+        metric: 'loadedBackgroundSessions',
+        current: loadedBgCount,
+        maxAllowed: maxHotLoadedSessions > 0 ? maxHotLoadedSessions : null,
+      ),
+      HostMemoryBudget(
+        metric: 'sessionListeners',
+        current: _sessionListeners.length,
+        maxAllowed: _sessions.length,
+      ),
+      HostMemoryBudget(
+        metric: 'recentReapRecords',
+        current: _recentReaps.length,
+        maxAllowed: maxRecentReapRecords,
+      ),
+      HostMemoryBudget(metric: 'connectedSessions', current: connectedCount),
+      HostMemoryBudget(metric: 'totalSessions', current: _sessions.length),
+      HostMemoryBudget(
+        metric: 'totalResidentEntries',
+        current: totalResidentEntries,
+      ),
+      if (database != null)
+        HostMemoryBudget(
+          metric: 'dbPersistedTracks',
+          current: database!.persistedTrackCount,
+        ),
+    ];
   }
 
   /// Returns a point-in-time memory & lifecycle telemetry snapshot for
@@ -830,6 +885,28 @@ final class SessionManager extends ChangeNotifier {
     );
   }
 
+  void _attachSessionListener(SessionController controller) {
+    final id = controller.state.id;
+    void listener() => _onSessionChanged(controller);
+    _sessionListeners[id] = listener;
+    controller.addListener(listener);
+  }
+
+  void _detachSessionListener(SessionController controller) {
+    final listener = _sessionListeners.remove(controller.state.id);
+    if (listener != null) {
+      controller.removeListener(listener);
+    }
+  }
+
+  void _onSessionChanged(SessionController controller) {
+    _ensureIdleReapTimer();
+    if (controller.state.entriesLoaded &&
+        controller.state.id != _activeSessionId) {
+      enforceHotLoadedSessionLimit(protectSessionId: controller.state.id);
+    }
+  }
+
   void _ensureIdleReapTimer() {
     final anyReapEnabled =
         idleDisconnectTimeout > Duration.zero ||
@@ -865,7 +942,7 @@ final class SessionManager extends ChangeNotifier {
     final index = _sessions.indexWhere((s) => s.state.id == sessionId);
     if (index < 0) return;
     final removed = _sessions.removeAt(index);
-    removed.removeListener(_ensureIdleReapTimer);
+    _detachSessionListener(removed);
     unawaited(
       hookPipeline.runSessionEnd(
         SessionEndHookContext(
@@ -898,9 +975,10 @@ final class SessionManager extends ChangeNotifier {
     _activeSessionId = null;
     notifyListeners();
     for (final session in toClose) {
-      session.removeListener(_ensureIdleReapTimer);
+      _detachSessionListener(session);
       await session.close();
     }
+    _sessionListeners.clear();
   }
 
   void _sortSessions() {

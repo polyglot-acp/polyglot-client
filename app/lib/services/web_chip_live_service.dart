@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import '../infra/host_memory_governance.dart';
 import '../infra/process_runner.dart';
 import 'app_settings.dart';
 import 'built_in_browser_service.dart';
@@ -121,7 +122,8 @@ abstract base class WebChipLiveEnricherPlugin {
 ///   and optional local CLI tokens (`gh`) with zero CAPTCHA bypass.
 /// - 3-minute TTL cache with in-flight deduplication and automatic cache
 ///   invalidation whenever built-in browser cookies update.
-final class WebChipLiveService extends ChangeNotifier {
+final class WebChipLiveService extends ChangeNotifier
+    implements HostMemoryParticipant {
   WebChipLiveService({
     required this.browserService,
     required this.settingsService,
@@ -169,6 +171,24 @@ final class WebChipLiveService extends ChangeNotifier {
 
   List<WebChipLiveEnricherPlugin> get plugins =>
       List<WebChipLiveEnricherPlugin>.unmodifiable(_plugins);
+
+  @override
+  String get memoryParticipantId => 'web_chip_live';
+
+  @override
+  List<HostMemoryBudget> collectMemoryBudgets() => <HostMemoryBudget>[
+    HostMemoryBudget(
+      metric: 'liveInfoCache',
+      current: _cache.length,
+      maxAllowed: _maxLiveInfoCacheEntries,
+    ),
+    HostMemoryBudget(
+      metric: 'originCssCache',
+      current: AuthenticatedWebPageEnricher._originCssCache.length,
+      maxAllowed: AuthenticatedWebPageEnricher._maxOriginCssCacheEntries,
+    ),
+    HostMemoryBudget(metric: 'inFlightRequests', current: _inFlight.length),
+  ];
 
   void registerPlugin(WebChipLiveEnricherPlugin plugin) {
     _plugins.removeWhere((p) => p.id == plugin.id);

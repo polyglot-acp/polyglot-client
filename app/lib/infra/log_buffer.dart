@@ -3,6 +3,7 @@ import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 
+import 'host_memory_governance.dart';
 import 'rolling_log_sink.dart';
 
 /// Origin category for an entry in [LogBuffer].
@@ -38,7 +39,7 @@ final class LogEntry {
 
 /// Bounded in-memory log buffer backing the Log tab, rolling disk logs, and
 /// redacted diagnostics export.
-final class LogBuffer extends ChangeNotifier {
+final class LogBuffer extends ChangeNotifier implements HostMemoryParticipant {
   LogBuffer({
     this.maxEntries = 2000,
     DateTime Function()? clock,
@@ -93,6 +94,18 @@ final class LogBuffer extends ChangeNotifier {
     }
     return _entries.map((entry) => entry.formatLine()).join('\n');
   }
+
+  @override
+  String get memoryParticipantId => 'log_buffer';
+
+  @override
+  List<HostMemoryBudget> collectMemoryBudgets() => <HostMemoryBudget>[
+    HostMemoryBudget(
+      metric: 'entries',
+      current: _entries.length,
+      maxAllowed: maxEntries,
+    ),
+  ];
 
   @override
   void dispose() {

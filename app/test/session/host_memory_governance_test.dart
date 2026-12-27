@@ -1,11 +1,27 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:polyglot/agents/agent_profile.dart';
+import 'package:polyglot/agents/agent_registry.dart';
+import 'package:polyglot/infra/app_paths.dart';
+import 'package:polyglot/infra/host_memory_governance.dart';
 import 'package:polyglot/infra/hub_protocol.dart';
+import 'package:polyglot/infra/json_store.dart';
+import 'package:polyglot/infra/log_buffer.dart';
 import 'package:polyglot/services/acpd_engine_bridge.dart';
+import 'package:polyglot/services/app_settings.dart';
+import 'package:polyglot/services/built_in_browser_service.dart';
+import 'package:polyglot/services/hub_relay_service.dart';
+import 'package:polyglot/services/local_api_service.dart';
+import 'package:polyglot/services/relay/relay_host_handler.dart';
+import 'package:polyglot/services/web_chip_live_service.dart';
+import 'package:polyglot/services/workspace_service.dart';
 import 'package:polyglot/session/agent_state_event.dart';
+import 'package:polyglot/session/hooks/hook_models.dart';
+import 'package:polyglot/session/hooks/session_hook_pipeline.dart';
 import 'package:polyglot/session/polyglot_db.dart';
 import 'package:polyglot/session/session_controller.dart';
 import 'package:polyglot/session/transcript_models.dart';
@@ -67,6 +83,18 @@ final class _GovernanceHarness {
     await bus.dispose();
     fakeEngine.dispose();
     db.close();
+  }
+}
+
+final class _CountingToolObserverRunner extends BaseLifecycleHookRunner {
+  @override
+  String get id => 'test-tool-observer';
+
+  final List<String> observedToolCallIds = <String>[];
+
+  @override
+  Future<void> onToolCallObserved(ToolCallObservedHookContext context) async {
+    observedToolCallIds.add(context.toolCallId);
   }
 }
 
@@ -635,6 +663,522 @@ void main() {
 
         await h.dispose();
         await tester.pump();
+      },
+    );
+
+    test(
+      'Pillar 4 (All-Entrypoint Cold Read Isolation & Bypass Hot-Window Ceiling): Local API reads never pollute RAM and non-select loads stay <= maxHotLoadedSessions',
+      () async {
+        final tempDir = Directory.systemTemp.createTempSync('adr0015_p4_');
+        addTearDown(() {
+          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+        });
+        final baseTime = DateTime.utc(2026, 12, 27, 12, 0);
+        final h = _GovernanceHarness(
+          clock: () => baseTime,
+          maxHotLoadedSessions: 5,
+        );
+        final settings = SettingsService(
+          store: JsonStore(filePath: p.join(tempDir.path, 'settings.json')),
+        );
+        await settings.load();
+        final workspace = WorkspaceService(settingsService: settings);
+        final registry = AgentRegistry(
+          processRunner: const NoopProcessRunner(),
+          settingsService: settings,
+          database: h.db,
+        );
+        final localApi = PolyglotLocalApiService(
+          settingsService: settings,
+          workspaceService: workspace,
+          agentRegistry: registry,
+          getSessionManager: () => h.mgr,
+          appVersionOverride: '0.1.0-test',
+        );
+
+        final profile = AgentPresets.agy();
+        for (var i = 0; i < 25; i++) {
+          final id = 'sess-api-$i';
+          final ts = baseTime.add(Duration(minutes: i));
+          h.db.saveSession(
+            SessionSnapshot(
+              id: id,
+              agentProfileId: profile.id,
+              workspacePath: tempDir.path,
+              title: 'Cold API Session #$i',
+              entries: <TranscriptEntry>[
+                ..._buildSampleEntries(id, ts, count: 4),
+                ToolCallEntry(
+                  id: '$id-tc-entry',
+                  timestamp: ts.add(const Duration(seconds: 5)),
+                  toolCallId: '$id-tc-1',
+                  title: 'Edit file',
+                  status: ToolCallStatus.completed,
+                  content: const <ToolCallContent>[
+                    ToolCallDiffContent(
+                      path: 'lib/demo.dart',
+                      oldText: 'old',
+                      newText: 'new',
+                    ),
+                  ],
+                ),
+              ],
+              entriesLoaded: true,
+              persistedEntryCount: 5,
+              totalEntryCount: 5,
+              status: SessionStatus.idle,
+              createdAt: ts,
+              updatedAt: ts,
+              isColdRestored: true,
+            ),
+          );
+          h.db.releaseSessionTrack(id);
+        }
+
+        h.mgr.restoreFromDatabase(lazyLoadEntries: true);
+        expect(h.mgr.sessions, hasLength(25));
+        expect(h.db.persistedTrackCount, 0);
+
+        // 1. Scanning all 25 cold sessions via Local API readSession & readSessionDiffs
+        //    must return accurate data while keeping loadedSessionCount & tracks at 0.
+        for (var i = 0; i < 25; i++) {
+          final id = 'sess-api-$i';
+          final readResp = await localApi.readSession(
+            sessionId: id,
+            includeDiffs: true,
+          );
+          expect(readResp.statusCode, HttpStatus.ok);
+          expect(readResp.body['totalEntries'], 5);
+          expect((readResp.body['diffs']! as List), hasLength(1));
+
+          final diffResp = await localApi.readSessionDiffs(
+            sessionId: id,
+            includeContent: true,
+          );
+          expect(diffResp.statusCode, HttpStatus.ok);
+          expect(diffResp.body['diffCount'], 1);
+        }
+        final telAfterReads = h.mgr.memoryTelemetrySnapshot();
+        expect(telAfterReads['loadedSessionCount'], 0);
+        expect(telAfterReads['totalResidentEntries'], 0);
+        expect(h.db.persistedTrackCount, 0);
+        for (var i = 0; i < 25; i++) {
+          expect(h.db.hasPersistedTrack('sess-api-$i'), isFalse);
+        }
+
+        // 2. Direct background ensureEntriesLoaded() bypasses (even at identical
+        //    clock timestamps) must auto-enforce <= maxHotLoadedSessions
+        //    without evicting the session just loaded.
+        for (var i = 0; i < 12; i++) {
+          final ctrl = h.mgr.sessionById('sess-api-$i')!;
+          ctrl.ensureEntriesLoaded();
+          expect(ctrl.state.entriesLoaded, isTrue);
+          final loadedBg = h.mgr.sessions
+              .where(
+                (s) =>
+                    s.state.id != h.mgr.activeSessionId &&
+                    s.state.entriesLoaded,
+              )
+              .length;
+          expect(loadedBg, lessThanOrEqualTo(5));
+        }
+
+        localApi.dispose();
+        registry.dispose();
+        workspace.dispose();
+        settings.dispose();
+        await h.dispose();
+      },
+    );
+
+    test(
+      'Pillar 5 (Relay 7x24 Bounded Trackers & Closed-Session Pruning): correlation set stays bounded and deleted sessions are pruned',
+      () async {
+        final tempDir = Directory.systemTemp.createTempSync('adr0015_p5_');
+        addTearDown(() {
+          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+        });
+        final baseTime = DateTime.utc(2026, 12, 27, 12, 0);
+        final h = _GovernanceHarness(clock: () => baseTime);
+        final settings = SettingsService(
+          store: JsonStore(filePath: p.join(tempDir.path, 'settings.json')),
+        );
+        await settings.load();
+        final workspace = WorkspaceService(settingsService: settings);
+        final registry = AgentRegistry(
+          processRunner: const NoopProcessRunner(),
+          settingsService: settings,
+          database: h.db,
+        );
+        final sent = <HubEnvelope>[];
+        final handler = RelayHostHandler(
+          settingsService: settings,
+          workspaceService: workspace,
+          agentRegistry: registry,
+          getSessionManager: () => h.mgr,
+          acpdEngineBridge: h.fakeEngine.bridge,
+          appVersion: '0.1.0-test',
+          isConnected: () => true,
+          isRegisteredAsNode: () => true,
+          getLocalNodeId: () => 'node-local',
+          getLocalDeviceName: () => 'Test Desktop',
+          sendEnvelope: sent.add,
+        );
+
+        final profile = AgentPresets.agy();
+        final s1 = h.mgr.createSession(
+          profile: profile,
+          workspacePath: tempDir.path,
+        );
+        final s2 = h.mgr.createSession(
+          profile: profile,
+          workspacePath: tempDir.path,
+        );
+        final s3 = h.mgr.createSession(
+          profile: profile,
+          workspacePath: tempDir.path,
+        );
+        await s1.connect();
+        await s2.connect();
+        await s3.connect();
+
+        // Subscribe to all 3 live sessions; session.snapshot reply must clear
+        // the forwarded correlation ID rather than leaking it until disconnect.
+        for (final s in [s1, s2, s3]) {
+          await handler.handleSessionSubscribe(
+            HubEnvelope(
+              id: 'sub-${s.state.id}',
+              type: HubMessageType.sessionSubscribe,
+              payload: <String, Object?>{
+                'sessionId': s.state.id,
+                'tailLimit': 20,
+              },
+            ),
+          );
+        }
+        await pumpEventQueue();
+        expect(handler.relayedSessionCount, 3);
+        expect(handler.requestedTailLimitCount, 3);
+        expect(handler.trackedCorrelationIdCount, 0);
+
+        // Simulate 650 forwarded envelopes whose replies never arrive (e.g.
+        // silent drops): tracker MUST stay capped at maxTrackedCorrelationIds.
+        final silentEvents = StreamController<Map<String, Object?>>.broadcast();
+        final silentBridge = AcpdEngineBridge.custom(
+          events: silentEvents.stream,
+          sendEnvelope: (_) => true,
+        );
+        final silentHandler = RelayHostHandler(
+          settingsService: settings,
+          workspaceService: workspace,
+          agentRegistry: registry,
+          getSessionManager: () => h.mgr,
+          acpdEngineBridge: silentBridge,
+          appVersion: '0.1.0-test',
+          isConnected: () => true,
+          isRegisteredAsNode: () => true,
+          getLocalNodeId: () => 'node-local',
+          getLocalDeviceName: () => 'Test Desktop',
+          sendEnvelope: (_) {},
+        );
+        for (var i = 0; i < 650; i++) {
+          silentHandler.handlePromptCancel(
+            HubEnvelope(
+              id: 'cancel-$i',
+              type: HubMessageType.promptCancel,
+              payload: <String, Object?>{'sessionId': s1.state.id},
+            ),
+          );
+        }
+        expect(
+          silentHandler.trackedCorrelationIdCount,
+          RelayHostHandler.maxTrackedCorrelationIds,
+        );
+        final silentBudgets = silentHandler.collectMemoryBudgets();
+        expect(silentBudgets.every((b) => b.isWithinBudget), isTrue);
+        final corrBudget = silentBudgets.firstWhere(
+          (b) => b.metric == 'trackedCorrelationIds',
+        );
+        expect(
+          corrBudget.evictions,
+          650 - RelayHostHandler.maxTrackedCorrelationIds,
+        );
+        silentHandler.dispose();
+        silentBridge.dispose();
+        await silentEvents.close();
+
+        // Closing 2 sessions and emitting inventory must prune dead session IDs
+        // from _rustRelayedSessions and _requestedTailLimits.
+        await h.mgr.closeSession(s1.state.id);
+        await h.mgr.closeSession(s2.state.id);
+        handler.sendNodeInventory();
+        expect(handler.relayedSessionCount, 1);
+        expect(handler.requestedTailLimitCount, 1);
+
+        handler.dispose();
+        registry.dispose();
+        workspace.dispose();
+        settings.dispose();
+        await h.dispose();
+      },
+    );
+
+    testWidgets(
+      'Pillar 6 (Bridge Observer Reset Without Replay): disconnectForIdle clears observed tool-call IDs and reconnect snapshot re-seeds cleanly',
+      (tester) async {
+        final observer = _CountingToolObserverRunner();
+        final pipeline = SessionHookPipeline(runners: [observer]);
+        final bus = AgentStateEventBus();
+        final fakeEngine = FakeAcpdEngineBridge();
+        final db = PolyglotDatabase.inMemory();
+        final profile = AgentPresets.agy();
+        final baseTime = tester.binding.clock.now();
+
+        final ctrl = SessionController(
+          id: 'sess-observer-reset',
+          profile: profile,
+          workspacePath: '/workspace/demo-app',
+          eventBus: bus,
+          acpdEngine: fakeEngine.bridge,
+          database: db,
+          hookPipeline: pipeline,
+          processRunner: const NoopProcessRunner(),
+          clock: () => tester.binding.clock.now(),
+        );
+        await ctrl.connect();
+
+        fakeEngine.emitDelta(ctrl.state.id, <Map<String, Object?>>[
+          <String, Object?>{
+            'op': 'entry_append',
+            'entry': <String, Object?>{
+              'type': 'tool_call',
+              'id': 'e-tc-1',
+              'timestamp': baseTime.toUtc().toIso8601String(),
+              'toolCallId': 'tc-1',
+              'title': 'Read file',
+              'status': 'completed',
+            },
+          },
+        ]);
+        await tester.pump();
+        expect(observer.observedToolCallIds, equals(['tc-1']));
+
+        // Idle disconnect clears the bridge's observed set.
+        expect(await ctrl.disconnectIdleForMemory(), isTrue);
+
+        // Reconnect hydrates & receives snapshot containing tc-1 -> must NOT replay tc-1.
+        await ctrl.connect();
+        await tester.pump();
+        expect(observer.observedToolCallIds, equals(['tc-1']));
+
+        // A new terminal tool call after reconnect is still observed normally.
+        fakeEngine.emitDelta(ctrl.state.id, <Map<String, Object?>>[
+          <String, Object?>{
+            'op': 'entry_append',
+            'entry': <String, Object?>{
+              'type': 'tool_call',
+              'id': 'e-tc-2',
+              'timestamp': baseTime
+                  .add(const Duration(seconds: 5))
+                  .toUtc()
+                  .toIso8601String(),
+              'toolCallId': 'tc-2',
+              'title': 'Write file',
+              'status': 'completed',
+            },
+          },
+        ]);
+        await tester.pump();
+        expect(observer.observedToolCallIds, equals(['tc-1', 'tc-2']));
+
+        await ctrl.close();
+        ctrl.dispose();
+        await bus.dispose();
+        fakeEngine.dispose();
+        db.close();
+        await tester.pump();
+      },
+    );
+
+    test(
+      'BoundedSet and BoundedMap enforce hard ceilings and recency eviction deterministically',
+      () {
+        final set = BoundedSet<String>(maxEntries: 8);
+        for (var i = 0; i < 50; i++) {
+          expect(set.add('k-$i'), isTrue);
+        }
+        expect(set.length, 8);
+        expect(set.evictionCount, 42);
+        expect(set.contains('k-0'), isFalse);
+        expect(set.contains('k-42'), isTrue);
+        // Re-adding an existing key refreshes recency without evicting.
+        expect(set.add('k-42'), isFalse);
+        expect(set.length, 8);
+        expect(set.evictionCount, 42);
+        expect(set.add('k-50'), isTrue);
+        expect(set.contains('k-42'), isTrue);
+        expect(set.contains('k-43'), isFalse);
+
+        final map = BoundedMap<String, int>(maxEntries: 8);
+        for (var i = 0; i < 50; i++) {
+          map['m-$i'] = i;
+        }
+        expect(map.length, 8);
+        expect(map.evictionCount, 42);
+        expect(map['m-0'], isNull);
+        expect(map['m-42'], 42);
+        // Updating an existing key refreshes recency without evicting.
+        map['m-42'] = 420;
+        expect(map.evictionCount, 42);
+        map['m-50'] = 50;
+        expect(map['m-42'], 420);
+        expect(map['m-43'], isNull);
+      },
+    );
+
+    test(
+      'Pillar 7 (Full-Host 7x24 Soak Backbone): HostMemoryRegistry enforces budgets across all Composition-Root participants with zero violations',
+      () async {
+        final tempDir = Directory.systemTemp.createTempSync('adr0015_p7_');
+        addTearDown(() {
+          if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+        });
+        var now = DateTime.utc(2026, 12, 27, 12, 0);
+        final h = _GovernanceHarness(
+          clock: () => now,
+          maxHotLoadedSessions: 5,
+        );
+        final paths = AppPaths(appDataDir: tempDir.path);
+        final settings = SettingsService(
+          store: JsonStore(filePath: paths.settingsFilePath),
+        );
+        await settings.load();
+        final workspace = WorkspaceService(settingsService: settings);
+        final logBuffer = LogBuffer();
+        final agentRegistry = AgentRegistry(
+          processRunner: const NoopProcessRunner(),
+          settingsService: settings,
+          database: h.db,
+          logBuffer: logBuffer,
+        );
+        final browserService = BuiltInBrowserService(
+          settingsService: settings,
+          paths: paths,
+          processRunner: const NoopProcessRunner(),
+        );
+        final webChipLiveService = WebChipLiveService(
+          browserService: browserService,
+          settingsService: settings,
+          processRunner: const NoopProcessRunner(),
+        );
+        final memoryRegistry = HostMemoryRegistry();
+        final localApi = PolyglotLocalApiService(
+          workspaceService: workspace,
+          settingsService: settings,
+          agentRegistry: agentRegistry,
+          getSessionManager: () => h.mgr,
+          memoryRegistry: memoryRegistry,
+          appVersionOverride: '0.1.0-test',
+        );
+        final hubRelayService = HubRelayService(
+          settingsService: settings,
+          workspaceService: workspace,
+          agentRegistry: agentRegistry,
+          getSessionManager: () => h.mgr,
+          localApiService: localApi,
+          logBuffer: logBuffer,
+          acpdEngineBridge: h.fakeEngine.bridge,
+          autoReconnect: false,
+          appVersionOverride: '0.1.0-test',
+        );
+        hubRelayService.attachSessionManager();
+
+        memoryRegistry
+          ..register(logBuffer)
+          ..register(h.fakeEngine.bridge)
+          ..register(browserService)
+          ..register(webChipLiveService)
+          ..register(h.mgr)
+          ..register(hubRelayService);
+
+        // 1. Flood LogBuffer beyond its hard ring ceiling.
+        for (var i = 0; i < logBuffer.maxEntries + 500; i++) {
+          logBuffer.add(LogSource.app, 'soak-log-$i');
+        }
+        expect(memoryRegistry.findBudgetViolations(), isEmpty);
+
+        // 2. Seed 30 persisted sessions, restore lazy, and inspect all via Local API.
+        final profile = AgentPresets.agy();
+        for (var i = 0; i < 30; i++) {
+          final id = 'sess-soak-$i';
+          final ts = now.add(Duration(seconds: i));
+          h.db.saveSession(
+            SessionSnapshot(
+              id: id,
+              agentProfileId: profile.id,
+              workspacePath: tempDir.path,
+              title: 'Soak Session #$i',
+              entries: _buildSampleEntries(id, ts, count: 4),
+              entriesLoaded: true,
+              persistedEntryCount: 4,
+              totalEntryCount: 4,
+              status: SessionStatus.idle,
+              createdAt: ts,
+              updatedAt: ts,
+              isColdRestored: true,
+            ),
+          );
+          h.db.releaseSessionTrack(id);
+        }
+        h.mgr.restoreFromDatabase(lazyLoadEntries: true);
+        for (var i = 0; i < 30; i++) {
+          final resp = await localApi.readSession(sessionId: 'sess-soak-$i');
+          expect(resp.statusCode, HttpStatus.ok);
+        }
+        expect(h.db.persistedTrackCount, 0);
+        expect(memoryRegistry.findBudgetViolations(), isEmpty);
+
+        // 3. Mix UI selection + direct ensureEntriesLoaded bypasses + idle reaping.
+        for (var i = 0; i < 12; i++) {
+          now = now.add(const Duration(seconds: 10));
+          if (i.isEven) {
+            h.mgr.selectSession('sess-soak-$i');
+          } else {
+            h.mgr.sessionById('sess-soak-$i')!.ensureEntriesLoaded();
+          }
+          expect(memoryRegistry.findBudgetViolations(), isEmpty);
+        }
+
+        now = now.add(const Duration(minutes: 15));
+        await h.mgr.reapIdleSessions(includeActive: true, unloadCold: true);
+        expect(memoryRegistry.findBudgetViolations(), isEmpty);
+
+        // 4. Verify GET /v1/health memory payload surfaces all 6 participants cleanly.
+        final health = localApi.healthMemoryMetrics();
+        expect(health['budgetViolations'], isEmpty);
+        final participants = health['participants']! as Map<String, Object?>;
+        expect(
+          participants.keys,
+          containsAll(<String>[
+            'log_buffer',
+            'acpd_engine_bridge',
+            'built_in_browser',
+            'web_chip_live',
+            'session_manager',
+            'hub_relay',
+          ]),
+        );
+
+        memoryRegistry.clear();
+        hubRelayService.dispose();
+        localApi.dispose();
+        webChipLiveService.dispose();
+        browserService.dispose();
+        agentRegistry.dispose();
+        workspace.dispose();
+        logBuffer.dispose();
+        settings.dispose();
+        await h.dispose();
       },
     );
   });
