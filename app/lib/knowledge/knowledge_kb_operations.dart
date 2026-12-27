@@ -273,6 +273,23 @@ abstract final class KnowledgeKbOperations {
           }
         }
       }
+      final rawEdgeId = fields['edgeId'];
+      if (rawEdgeId is String && rawEdgeId.trim().isNotEmpty) {
+        final edge = store.getEdge(rawEdgeId.trim());
+        if (edge != null) {
+          for (final endpointId in <String>[edge.fromId, edge.toId]) {
+            final endpoint = store.getCard(endpointId);
+            if (endpoint != null &&
+                !areFolderIsolationScopesCompatible(
+                  sourceFolderId: normCaller,
+                  targetFolderId: endpoint.folderId,
+                  foldersById: foldersById,
+                )) {
+              return false;
+            }
+          }
+        }
+      }
     }
     return true;
   }

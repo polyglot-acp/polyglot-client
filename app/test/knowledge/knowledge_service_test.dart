@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:polyglot/knowledge/knowledge_kb_operations.dart';
 import 'package:polyglot/knowledge/knowledge_service.dart';
 import 'package:polyglot/knowledge/knowledge_sqlite_store.dart';
 import 'package:polyglot_core/polyglot_core.dart';
@@ -608,6 +609,95 @@ void main() {
         expect(
           service.store.listCards().where((c) => c.kind == KnowledgeCardKind.moc),
           isEmpty,
+        );
+      },
+    );
+
+    test(
+      'isPatchIsolationCompatible resolves delete_edge edgeId endpoints fail-closed across FolderScope.isolated',
+      () {
+        service.upsertFolder(
+          folderId: 'fld-secret',
+          name: 'Secret',
+          scope: 'isolated',
+          radarEligible: false,
+          actor: CurationActor.user,
+          reason: 'seed_secret',
+        );
+        service.upsertFolder(
+          folderId: 'fld-public',
+          name: 'Public',
+          scope: 'personalMesh',
+          radarEligible: true,
+          actor: CurationActor.user,
+          reason: 'seed_public',
+        );
+
+        service.crystallizeCard(
+          cardId: 'card-iso-a',
+          title: 'Secret A',
+          summary: 'Isolated card A.',
+          updateFolder: true,
+          folderId: 'fld-secret',
+          anchors: const <SourceAnchor>[
+            SourceAnchor(nodeId: 'desktop-primary', sessionId: 'sess-iso-a'),
+          ],
+          actor: CurationActor.user,
+          reason: 'seed_iso_a',
+        );
+        service.crystallizeCard(
+          cardId: 'card-iso-b',
+          title: 'Secret B',
+          summary: 'Isolated card B.',
+          updateFolder: true,
+          folderId: 'fld-secret',
+          anchors: const <SourceAnchor>[
+            SourceAnchor(nodeId: 'desktop-primary', sessionId: 'sess-iso-b'),
+          ],
+          actor: CurationActor.user,
+          reason: 'seed_iso_b',
+        );
+        final linked = service.linkEdge(
+          fromCardId: 'card-iso-a',
+          toCardId: 'card-iso-b',
+          edgeType: KnowledgeEdgeKind.relatedTo,
+          actor: CurationActor.user,
+        );
+        expect(linked.result.ok, isTrue);
+
+        final unlinked = service.linkEdge(
+          fromCardId: 'card-iso-a',
+          toCardId: 'card-iso-b',
+          edgeType: KnowledgeEdgeKind.relatedTo,
+          remove: true,
+          actor: CurationActor.user,
+        );
+        expect(unlinked.result.ok, isTrue);
+        final deletePatch = service.store.findPatchById(unlinked.patchId)!;
+        final foldersById = <String, TopicFolder>{
+          for (final f in service.store.listFolders(includeArchived: true))
+            f.id: f,
+        };
+
+        // Cross-isolation caller MUST be blocked from undoing an isolated delete_edge patch.
+        expect(
+          KnowledgeKbOperations.isPatchIsolationCompatible(
+            store: service.store,
+            patch: deletePatch,
+            callerFolderId: 'fld-public',
+            foldersById: foldersById,
+          ),
+          isFalse,
+        );
+        // Same isolated folder caller is allowed.
+        expect(
+          KnowledgeKbOperations.isPatchIsolationCompatible(
+            store: service.store,
+            patch: deletePatch,
+            callerFolderId: 'fld-secret',
+            foldersById: foldersById,
+          ),
+          isTrue,
         );
       },
     );
