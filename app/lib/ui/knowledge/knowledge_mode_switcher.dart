@@ -3,8 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import '../design/polyglot_theme.dart';
 import 'knowledge_ui_models.dart';
 
-/// Compact 3-segment mode switcher (`Projects | Topics | Time`) placed inside
-/// the desktop sidebar without disturbing existing Git project workflows.
+/// Compact 4-segment mode switcher (`Projects | Topics | Time | KB`) placed
+/// inside the desktop sidebar without disturbing existing Git project workflows.
 final class KnowledgeModeSwitcher extends StatelessWidget {
   const KnowledgeModeSwitcher({
     super.key,
@@ -52,6 +52,14 @@ final class KnowledgeModeSwitcher extends StatelessWidget {
               label: 'Time',
               selected: mode == SidebarViewMode.time,
               onTap: () => onChanged(SidebarViewMode.time),
+            ),
+          ),
+          Expanded(
+            child: _ModeSegment(
+              key: const ValueKey<String>('sidebar-mode-cards'),
+              label: 'KB',
+              selected: mode == SidebarViewMode.cards,
+              onTap: () => onChanged(SidebarViewMode.cards),
             ),
           ),
         ],
@@ -117,7 +125,7 @@ final class _ModeSegmentState extends State<_ModeSegment> {
             overflow: TextOverflow.ellipsis,
             style: PolyglotTypography.uiLabel(
               fg,
-              size: 11,
+              size: 10.5,
               weight: widget.selected ? FontWeight.w600 : FontWeight.w500,
             ),
           ),
