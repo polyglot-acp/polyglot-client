@@ -2843,31 +2843,27 @@ void main() {
           );
           final nodeA = desktopB.relayService.remoteNodes.first;
 
-          // 1. Empty-shell session.create preserves backwards-compatible dispatched=false behavior.
-          final emptyRes = await desktopB.relayService
-              .createRemoteSessionWithResult(
-                nodeId: nodeA.nodeId,
-                title: 'Empty Remote Shell',
-              );
-          expect(emptyRes.session.id, isNotEmpty);
-          expect(emptyRes.session.title, 'Empty Remote Shell');
-          expect(emptyRes.dispatched, isFalse);
+          // 1. Empty-shell session.create preserves backwards-compatible behavior.
+          final emptySession = await desktopB.relayService.createRemoteSession(
+            nodeId: nodeA.nodeId,
+            title: 'Empty Remote Shell',
+          );
+          expect(emptySession.id, isNotEmpty);
+          expect(emptySession.title, 'Empty Remote Shell');
           expect(desktopA.receivedPrompts, isEmpty);
 
           // 2. Atomic session.create with initialPrompt + reasoningEffort creates, configures, and dispatches in one RPC.
-          final atomicRes = await desktopB.relayService
-              .createRemoteSessionWithResult(
-                nodeId: nodeA.nodeId,
-                title: 'Atomic Remote Session',
-                initialPrompt: 'Audit streaming timeline stability',
-                reasoningEffort: 'high',
-              );
-          expect(atomicRes.session.id, isNotEmpty);
-          expect(atomicRes.session.title, 'Atomic Remote Session');
-          expect(atomicRes.dispatched, isTrue);
+          final atomicSession = await desktopB.relayService.createRemoteSession(
+            nodeId: nodeA.nodeId,
+            title: 'Atomic Remote Session',
+            initialPrompt: 'Audit streaming timeline stability',
+            reasoningEffort: 'high',
+          );
+          expect(atomicSession.id, isNotEmpty);
+          expect(atomicSession.title, 'Atomic Remote Session');
 
           final hostController = desktopA.sessionManager.sessionById(
-            atomicRes.session.id,
+            atomicSession.id,
           );
           expect(hostController, isNotNull);
           expect(
@@ -2885,11 +2881,11 @@ void main() {
           // Subscribing from Client B sees the completed turn on the newly created session.
           final mirrorCtrl = desktopB.relayService.mirrorControllerFor(
             nodeA.nodeId,
-            atomicRes.session.id,
+            atomicSession.id,
           );
           desktopB.relayService.subscribeRemoteSession(
             nodeA.nodeId,
-            atomicRes.session.id,
+            atomicSession.id,
           );
           await _waitUntil(
             () => mirrorCtrl.state.entries.any(

@@ -493,36 +493,6 @@ final class HubRelayService extends ChangeNotifier
     select: select,
   );
 
-  /// Sends a cross-device `session.create` request to [nodeId] and returns
-  /// both the created [HubRemoteSession] header and whether the host
-  /// atomically dispatched [initialPrompt].
-  Future<({HubRemoteSession session, bool dispatched})>
-  createRemoteSessionWithResult({
-    required String nodeId,
-    String? projectId,
-    String? workspacePath,
-    String? agentId,
-    String? title,
-    String? modelId,
-    String? thoughtLevel,
-    String? modeId,
-    String? initialPrompt,
-    String? reasoningEffort,
-    bool select = false,
-  }) => _transport.createRemoteSessionWithResult(
-    nodeId: nodeId,
-    projectId: projectId,
-    workspacePath: workspacePath,
-    agentId: agentId,
-    title: title,
-    modelId: modelId,
-    thoughtLevel: thoughtLevel,
-    modeId: modeId,
-    initialPrompt: initialPrompt,
-    reasoningEffort: reasoningEffort,
-    select: select,
-  );
-
   /// Sends a `session.config.set` request (`model`, `thought_level`, `mode`,
   /// or any ACP config option ID) to a remote session on [nodeId].
   Future<void> setRemoteSessionConfig({
