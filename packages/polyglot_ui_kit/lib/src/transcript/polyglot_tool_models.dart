@@ -28,10 +28,13 @@ enum PolyglotToolAccent {
 }
 
 /// Formats a Polyglot session or branch identifier compactly for inline display
-/// while preserving short IDs verbatim.
+/// while preserving short IDs verbatim. Long identifiers keep their distinct
+/// tail suffix (`…579-23`) so concurrent timestamp-prefixed sessions never
+/// collide in narrow headers.
 String formatPolyglotShortId(String rawId) {
   final clean = rawId.trim();
-  return clean.length <= 14 ? clean : '${clean.substring(0, 13)}…';
+  if (clean.length <= 14) return clean;
+  return '…${clean.substring(clean.length - 6)}';
 }
 
 /// Navigable session/node/branch destination extracted from a Polyglot
@@ -57,12 +60,14 @@ final class PolyglotSessionPortalTarget {
   bool get hasBranch => branchId != null && branchId!.trim().isNotEmpty;
   bool get isNavigable => hasSession || hasBranch;
 
-  /// Friendly node label preferring [nodeLabel] over raw [nodeId].
+  /// Friendly node label preferring [nodeLabel] over a shortened [nodeId].
   String? get effectiveNodeLabel {
     final cleanLabel = nodeLabel?.trim();
     if (cleanLabel != null && cleanLabel.isNotEmpty) return cleanLabel;
     final cleanId = nodeId?.trim();
-    return (cleanId != null && cleanId.isNotEmpty) ? cleanId : null;
+    return (cleanId != null && cleanId.isNotEmpty)
+        ? formatPolyglotShortId(cleanId)
+        : null;
   }
 
   /// Compact display label preferring [displayTitle], falling back to a
@@ -133,6 +138,28 @@ final class PolyglotToolPresentation {
     return (cleanSummary == null || cleanSummary.isEmpty)
         ? title
         : '$title · $cleanSummary';
+  }
+
+  /// Short action verb used on narrow (`360dp`) mobile rows.
+  String get compactActionLabel => switch (canonicalToolName) {
+    'polyglot_create_session' => 'Created',
+    'polyglot_send_to_session' => 'Sent',
+    'polyglot_read_session' => 'Read',
+    'polyglot_read_session_diffs' => 'Diffs',
+    'polyglot_branch_fanout' => 'Fan-out',
+    'polyglot_branch_peek' => 'Peek',
+    _ => title,
+  };
+
+  /// Slim single-line headline for narrow rows (`Read · <session title>`).
+  String get compactHeaderLine {
+    if (category == PolyglotToolCategory.sessionPortal &&
+        !isError &&
+        portalTarget != null &&
+        portalTarget!.isNavigable) {
+      return '$compactActionLabel · ${portalTarget!.shortLabel}';
+    }
+    return headerLine;
   }
 
   /// Whether this presentation exposes a navigable session/branch portal.

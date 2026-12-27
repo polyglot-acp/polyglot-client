@@ -46,10 +46,12 @@ final class PolyglotToolBadge extends StatelessWidget {
     super.key,
     required this.presentation,
     this.showIcon = true,
+    this.iconOnly = false,
   });
 
   final PolyglotToolPresentation presentation;
   final bool showIcon;
+  final bool iconOnly;
 
   @override
   Widget build(BuildContext context) {
@@ -59,6 +61,9 @@ final class PolyglotToolBadge extends StatelessWidget {
       isDark: context.isDark,
       isError: presentation.isError,
     );
+    if (iconOnly) {
+      return Icon(presentation.icon, size: 14, color: palette.foreground);
+    }
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
@@ -179,6 +184,7 @@ final class PolyglotToolPortalChip extends StatelessWidget {
         target != null &&
         target.isNavigable) {
       final base = target.shortLabel;
+      if (compact) return base;
       final nodeDisplay = target.effectiveNodeLabel;
       return (nodeDisplay != null && !base.contains('@'))
           ? '$base · @$nodeDisplay'
@@ -211,6 +217,16 @@ final class PolyglotToolSummaryCard extends StatelessWidget {
     );
     final showPortalChip =
         presentation.hasNavigablePortal && onOpenPortal != null;
+
+    if (presentation.category == PolyglotToolCategory.sessionPortal &&
+        !presentation.isError) {
+      return _buildSlimSessionPortalCard(
+        context,
+        colors: colors,
+        palette: palette,
+        showPortalChip: showPortalChip,
+      );
+    }
 
     return Container(
       key: ValueKey<String>(
@@ -319,6 +335,91 @@ final class PolyglotToolSummaryCard extends StatelessWidget {
                     ],
                   );
                 },
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSlimSessionPortalCard(
+    BuildContext context, {
+    required PolyglotColors colors,
+    required ({Color foreground, Color background, Color border}) palette,
+    required bool showPortalChip,
+  }) {
+    final target = presentation.portalTarget;
+    final headline = (target != null && target.isNavigable)
+        ? target.shortLabel
+        : presentation.title;
+    final nodeDisplay = target?.effectiveNodeLabel;
+    final detailParts = <String>[
+      if (nodeDisplay != null && nodeDisplay.isNotEmpty) nodeDisplay,
+      for (final chip in presentation.metadataChips)
+        if (!chip.startsWith('@')) chip,
+    ];
+    final metadataLine = detailParts.join(' · ');
+
+    return Container(
+      key: ValueKey<String>(
+        'polyglot-tool-card-${presentation.canonicalToolName}',
+      ),
+      decoration: BoxDecoration(
+        color: colors.bgSubtle,
+        borderRadius: BorderRadius.circular(9),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(11, 8, 11, 8),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Icon(presentation.icon, size: 14, color: palette.foreground),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    headline,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PolyglotTypography.uiLabel(
+                      colors.textPrimary,
+                      size: 12,
+                      weight: FontWeight.w600,
+                    ),
+                  ),
+                  if (metadataLine.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      metadataLine,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PolyglotTypography.mono(
+                        colors.textSecondary,
+                        size: 10.5,
+                        height: 1.3,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (showPortalChip) ...[
+              const SizedBox(width: 8),
+              SelectionContainer.disabled(
+                child: PolyglotToolPortalChip(
+                  key: ValueKey<String>(
+                    'polyglot-tool-card-portal-${presentation.canonicalToolName}',
+                  ),
+                  presentation: presentation,
+                  onOpenPortal: onOpenPortal,
+                  compact: true,
+                  labelOverride: 'Open',
+                ),
               ),
             ],
           ],

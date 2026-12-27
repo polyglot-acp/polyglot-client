@@ -174,18 +174,22 @@ final class _FakeHubServer {
           );
         }
       case HubMessageType.sessionCreate:
+        final initialPrompt = env.payload['initialPrompt'] as String?;
+        final hasInitialPrompt =
+            initialPrompt != null && initialPrompt.trim().isNotEmpty;
         sendTo(
           socket,
           HubEnvelope(
             type: HubMessageType.ack,
             correlationId: env.id,
             payload: <String, Object?>{
+              'dispatched': hasInitialPrompt,
               'session': <String, Object?>{
                 'id': 'sess-new',
                 'nodeId': env.nodeId ?? 'node-desktop-1',
                 'title': env.payload['title'] ?? 'New session',
                 'agentId': env.payload['agentId'] ?? 'codex',
-                'status': 'idle',
+                'status': hasInitialPrompt ? 'running' : 'idle',
               },
             },
           ),
@@ -416,6 +420,17 @@ void main() {
         transport.findKnownSessionHeader('node-desktop-1', 'sess-new')?.title,
         'Mobile Task',
       );
+
+      // Atomic create + initialPrompt dispatch reports dispatched: true.
+      final atomic = await transport.createRemoteSessionWithResult(
+        nodeId: 'node-desktop-1',
+        agentId: 'codex',
+        title: 'Atomic Task',
+        initialPrompt: 'Run diagnostics',
+        reasoningEffort: 'high',
+      );
+      expect(atomic.session.id, 'sess-new');
+      expect(atomic.dispatched, isTrue);
 
       // Entries pagination.
       final page = await transport.fetchRemoteSessionEntriesPage(

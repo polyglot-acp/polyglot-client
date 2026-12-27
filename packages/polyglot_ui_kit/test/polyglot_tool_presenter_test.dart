@@ -207,11 +207,40 @@ void main() {
             nodeId: 'dev_workstation_1',
           ),
         );
-        expect(agyWrapped.summary, 'session-abc12… · @dev_workstation_1');
+        expect(agyWrapped.summary, '…456789 · @…tion_1');
         expect(
           agyWrapped.metadataChips,
-          containsAll(<String>['last 8 turns', '@dev_workstation_1']),
+          containsAll(<String>['last 8 turns', '@…tion_1']),
         );
+
+        // Live resolvers turn opaque session/node IDs into human-readable labels.
+        final resolved = PolyglotToolPresenter.present(
+          title: 'call_mcp_tool',
+          kind: 'execute',
+          rawInput: const <String, Object?>{
+            'ServerName': 'polyglot_app',
+            'ToolName': 'polyglot_read_session',
+            'Arguments': <String, Object?>{
+              'id': 'session-1798368944579-23',
+              'nodeId': 'dev_b037f6bd8293772c',
+              'tailTurns': 8,
+            },
+          },
+          outputText: savedToDiskOutput,
+          sessionTitleResolver: (id) =>
+              id == 'session-1798368944579-23' ? 'Sprint Polish' : null,
+          nodeNameResolver: (id) =>
+              id == 'dev_b037f6bd8293772c' ? 'polyglot-server' : null,
+        )!;
+        expect(resolved.portalTarget?.shortLabel, 'Sprint Polish');
+        expect(resolved.portalTarget?.effectiveNodeLabel, 'polyglot-server');
+        expect(resolved.compactHeaderLine, 'Read · Sprint Polish');
+        expect(resolved.summary, 'Sprint Polish · @polyglot-server');
+
+        // Distinct tail suffixes prevent concurrent timestamp session collisions.
+        expect(formatPolyglotShortId('session-1798368944579-23'), '…579-23');
+        expect(formatPolyglotShortId('session-1798368944579-24'), '…579-24');
+        expect(formatPolyglotShortId('session-1798377160110-1'), '…0110-1');
 
         final directArgs = PolyglotToolPresenter.present(
           title: 'MCP Tool polyglot_read_session',
@@ -233,7 +262,7 @@ void main() {
             displayTitle: 'Mobile Portal Fix',
           ),
         );
-        expect(directArgs.summary, 'Mobile Portal Fix · @dev_workstation_2');
+        expect(directArgs.summary, 'Mobile Portal Fix · @…tion_2');
       },
     );
 
@@ -737,7 +766,9 @@ void main() {
           expect(chipRect.right, lessThanOrEqualTo(360.0));
           expect(cardRect.right, lessThanOrEqualTo(360.0));
           expect(cardPortalRect.right, lessThanOrEqualTo(cardRect.right));
-          expect(find.textContaining('@Workstation Alpha'), findsAtLeast(1));
+          expect(find.textContaining('Workstation Alpha'), findsAtLeast(1));
+          expect(find.text('Workstation Alpha · codex'), findsOneWidget);
+          expect(find.text('Open'), findsOneWidget);
           expect(find.text('Effort · Lower-bound rejected'), findsOneWidget);
           expect(find.text('Phone batch'), findsOneWidget);
         }

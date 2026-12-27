@@ -207,8 +207,45 @@ extension HubClientTransportRpc on HubClientTransport {
     String? modelId,
     String? thoughtLevel,
     String? modeId,
+    String? initialPrompt,
+    String? reasoningEffort,
     bool select = false,
   }) async {
+    final result = await createRemoteSessionWithResult(
+      nodeId: nodeId,
+      projectId: projectId,
+      workspacePath: workspacePath,
+      agentId: agentId,
+      title: title,
+      modelId: modelId,
+      thoughtLevel: thoughtLevel,
+      modeId: modeId,
+      initialPrompt: initialPrompt,
+      reasoningEffort: reasoningEffort,
+      select: select,
+    );
+    return result.session;
+  }
+
+  /// Sends a cross-device `session.create` request to [nodeId] and returns
+  /// both the created [HubRemoteSession] and whether the host atomically
+  /// dispatched an optional [initialPrompt].
+  Future<({HubRemoteSession session, bool dispatched})>
+  createRemoteSessionWithResult({
+    required String nodeId,
+    String? projectId,
+    String? workspacePath,
+    String? agentId,
+    String? title,
+    String? modelId,
+    String? thoughtLevel,
+    String? modeId,
+    String? initialPrompt,
+    String? reasoningEffort,
+    bool select = false,
+  }) async {
+    final cleanInitialPrompt = initialPrompt?.trim();
+    final cleanReasoningEffort = reasoningEffort?.trim();
     final env = HubEnvelope(
       type: HubMessageType.sessionCreate,
       nodeId: nodeId,
@@ -223,6 +260,10 @@ extension HubClientTransportRpc on HubClientTransport {
         if (thoughtLevel != null && thoughtLevel.isNotEmpty)
           'thoughtLevel': thoughtLevel,
         if (modeId != null && modeId.isNotEmpty) 'modeId': modeId,
+        if (cleanInitialPrompt != null && cleanInitialPrompt.isNotEmpty)
+          'initialPrompt': cleanInitialPrompt,
+        if (cleanReasoningEffort != null && cleanReasoningEffort.isNotEmpty)
+          'reasoningEffort': cleanReasoningEffort,
         'select': select,
       },
     );
@@ -241,7 +282,7 @@ extension HubClientTransportRpc on HubClientTransport {
       fallbackNodeId: nodeId,
     );
     upsertKnownRemoteSession(nodeId, created);
-    return created;
+    return (session: created, dispatched: ackPayload['dispatched'] == true);
   }
 
   /// Sends a `session.config.set` request (`model`, `thought_level`, `mode`,

@@ -89,6 +89,8 @@ abstract final class PolyglotToolPresenter {
     bool hasDiffs = false,
     bool hasCommand = false,
     bool isFailed = false,
+    String? Function(String sessionId)? sessionTitleResolver,
+    String? Function(String nodeId)? nodeNameResolver,
   }) {
     final kindLower = kind?.trim().toLowerCase();
     if ((kindLower != null && _excludedKinds.contains(kindLower)) ||
@@ -129,6 +131,8 @@ abstract final class PolyglotToolPresenter {
         inMaps: inMaps,
         outMaps: outMaps,
         error: errorState,
+        sessionTitleResolver: sessionTitleResolver,
+        nodeNameResolver: nodeNameResolver,
       );
     }
     if (_uiControlTools.contains(canonical)) {
@@ -261,19 +265,28 @@ abstract final class PolyglotToolPresenter {
   // Family 1: Session Portals
   // ---------------------------------------------------------------------------
 
+  static String? _cleanResolved(String? raw) {
+    final trimmed = raw?.trim();
+    return (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+  }
+
   static PolyglotToolPresentation _presentSessionPortal(
     String canonical, {
     required List<Map<Object?, Object?>> inMaps,
     required List<Map<Object?, Object?>> outMaps,
     required _ToolErrorState error,
+    String? Function(String sessionId)? sessionTitleResolver,
+    String? Function(String nodeId)? nodeNameResolver,
   }) {
     final outSession = _firstNestedMap(outMaps, 'session');
     final allMaps = <Map<Object?, Object?>>[...outMaps, ...inMaps];
     final nodeId = allMaps.firstString(const ['nodeId', 'node_id']);
-    final friendlyNodeName = allMaps.firstString(const [
-      'nodeName', 'node_name',
-    ]);
-    final nodeLabel = friendlyNodeName ?? nodeId;
+    final friendlyNodeName =
+        allMaps.firstString(const ['nodeName', 'node_name']) ??
+        (nodeId != null ? _cleanResolved(nodeNameResolver?.call(nodeId)) : null);
+    final nodeLabel =
+        friendlyNodeName ??
+        (nodeId != null ? formatPolyglotShortId(nodeId) : null);
 
     String? sessionIdOf({required bool allowGenericIdInArgs}) =>
         (outSession != null
@@ -291,12 +304,16 @@ abstract final class PolyglotToolPresenter {
               : const ['targetSessionId', 'sessionId', 'session_id'],
         );
 
-    final displayTitle =
+    final payloadTitle =
         (outSession != null
             ? _firstStringInMap(outSession, const ['title'])
             : null) ??
         outMaps.firstString(const ['sessionTitle', 'session_title']) ??
         inMaps.firstString(const ['sessionTitle', 'title']);
+
+    String? resolveTitle(String? sid) =>
+        payloadTitle ??
+        (sid != null ? _cleanResolved(sessionTitleResolver?.call(sid)) : null);
 
     String? labelFor(String? sid, [String? title]) =>
         title ?? (sid != null ? formatPolyglotShortId(sid) : null);
@@ -361,6 +378,7 @@ abstract final class PolyglotToolPresenter {
     switch (canonical) {
       case 'polyglot_create_session':
         final sid = sessionIdOf(allowGenericIdInArgs: false);
+        final displayTitle = resolveTitle(sid);
         final agentId =
             (outSession != null
                 ? _firstStringInMap(outSession, const ['agentId'])
@@ -373,11 +391,15 @@ abstract final class PolyglotToolPresenter {
           primary: labelFor(sid, displayTitle),
           sessionId: sid,
           targetTitle: displayTitle,
-          extraChips: <String>[?agentId],
+          extraChips: <String>[
+            ?agentId,
+            if (outMaps.firstBool(const ['dispatched']) == true) 'dispatched',
+          ],
         );
 
       case 'polyglot_send_to_session':
         final sid = sessionIdOf(allowGenericIdInArgs: true);
+        final displayTitle = resolveTitle(sid);
         final prompt = inMaps.firstString(const ['prompt', 'message', 'text']);
         return portal(
           title: 'Sent to session',
@@ -397,6 +419,7 @@ abstract final class PolyglotToolPresenter {
 
       case 'polyglot_read_session':
         final sid = sessionIdOf(allowGenericIdInArgs: true);
+        final displayTitle = resolveTitle(sid);
         final branchId = allMaps.firstString(const ['branchId', 'branch_id']);
         final entries = outMaps.firstList(const ['entries']);
         final totalTurns = outMaps.firstInt(const ['totalTurns']);
@@ -422,6 +445,7 @@ abstract final class PolyglotToolPresenter {
 
       case 'polyglot_read_session_diffs':
         final sid = sessionIdOf(allowGenericIdInArgs: true);
+        final displayTitle = resolveTitle(sid);
         final diffCount =
             outMaps.firstInt(const ['diffCount']) ??
             outMaps.firstList(const ['diffs'])?.length;
