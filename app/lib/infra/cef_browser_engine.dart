@@ -62,13 +62,20 @@ abstract interface class CefRuntimeAdapter {
     void Function(int nativeBrowserId)? onBrowserClosed,
   });
 
+  /// Whether this runtime hosts CEF out-of-process and supports repeatable
+  /// `quit()` -> `initialize()` cycles (`ADR 0017`).
+  ///
+  /// Phase 1 implements the out-of-process host on Windows only; macOS remains
+  /// in-process until Phase 2, so idle auto-shutdown MUST be gated on this flag.
+  bool get supportsIdleShutdown;
+
   /// Notifies the CEF host whether any browser surface is currently visible so
   /// it can pause VSync ticks and call `WasHidden(true)` while hidden (`ADR 0017`).
   Future<void> setVisible(bool visible);
 
   /// Registers host process lifecycle callbacks (`ADR 0017` crash recovery).
   void setHostLifecycleHandlers({
-    void Function(int exitCode, bool unexpected)? onHostExited,
+    void Function(int exitCode)? onHostExited,
   });
 
   CefTabHandle createTab();
@@ -173,11 +180,14 @@ final class DefaultCefRuntimeAdapter implements CefRuntimeAdapter {
   }
 
   @override
+  bool get supportsIdleShutdown => Platform.isWindows;
+
+  @override
   Future<void> setVisible(bool visible) => WebviewManager().setVisible(visible);
 
   @override
   void setHostLifecycleHandlers({
-    void Function(int exitCode, bool unexpected)? onHostExited,
+    void Function(int exitCode)? onHostExited,
   }) {
     WebviewManager().onHostExited = onHostExited;
   }
@@ -287,6 +297,11 @@ final class CefBrowserEngine extends ChangeNotifier {
   List<String> get suspendedTabUrls =>
       List<String>.unmodifiable(_suspendedTabUrls);
   bool get hasSuspendedTabs => _suspendedTabUrls.isNotEmpty;
+  String? get suspendedActiveUrl {
+    if (_suspendedTabUrls.isEmpty) return null;
+    final idx = _suspendedActiveIndex.clamp(0, _suspendedTabUrls.length - 1);
+    return _suspendedTabUrls[idx];
+  }
   int get idleShutdownCount => _idleShutdownCount;
   int get crashRestartCount => _crashRestartCount;
   bool get isUsingIsolatedProfile => _usingIsolatedProfile;
@@ -384,24 +399,15 @@ final class CefBrowserEngine extends ChangeNotifier {
     } finally {
       _activeMcpOperations -= 1;
       touchActivity();
-      if (!_isVisible && isRunning && _activeMcpOperations == 0) {
-        _rescheduleIdleShutdownTimer();
-      }
     }
   }
 
   /// Updates docked browser panel visibility (`ADR 0017`).
   ///
   /// When hidden, pauses host VSync/rendering via [CefRuntimeAdapter.setVisible]
-  /// and arms a one-shot idle shutdown timer for the remaining idle window.
+  /// and arms a one-shot idle shutdown timer when supported by the runtime.
   void setVisible(bool visible) {
-    if (_disposed) return;
-    if (_isVisible == visible) {
-      if (!visible && isRunning && _idleShutdownTimer == null) {
-        _rescheduleIdleShutdownTimer();
-      }
-      return;
-    }
+    if (_disposed || _isVisible == visible) return;
     _isVisible = visible;
     if (isRunning) {
       unawaited(_runtime.setVisible(visible));
@@ -414,38 +420,45 @@ final class CefBrowserEngine extends ChangeNotifier {
     }
   }
 
+  List<_CefTabEntry> _resetRuntimeState({required bool snapshotTabs}) {
+    _cancelIdleShutdownTimer();
+    if (snapshotTabs) {
+      _snapshotTabsForRestore();
+    } else {
+      _suspendedTabUrls = <String>[];
+      _suspendedActiveIndex = 0;
+    }
+    final previousEntries = List<_CefTabEntry>.of(_entries);
+    _entries.clear();
+    _lastSeenHttpUrlByTab.clear();
+    _activeTabId = null;
+    _initialized = false;
+    _endpointUrl = null;
+    _cdpPort = null;
+    _loadProgress = 0;
+    return previousEntries;
+  }
+
   /// Terminates the idle out-of-process CEF host to reclaim 100% of Chromium
   /// memory while snapshotting open HTTP(S) tab URLs for transparent restore
   /// on the next [ensureRunning] (`ADR 0017`).
-  Future<bool> shutdownForIdle({bool force = false}) async {
+  Future<bool> _shutdownForIdle() async {
     if (_disposed ||
+        !_runtime.supportsIdleShutdown ||
         !isRunning ||
         _startingFuture != null ||
         _shuttingDownFuture != null ||
-        _activeMcpOperations > 0) {
-      return false;
-    }
-    if (!force &&
-        (_isVisible ||
-            idleShutdownTimeout <= Duration.zero ||
-            _clock().difference(_lastActivityAt) < idleShutdownTimeout)) {
+        _activeMcpOperations > 0 ||
+        _isVisible ||
+        idleShutdownTimeout <= Duration.zero ||
+        _clock().difference(_lastActivityAt) < idleShutdownTimeout) {
       return false;
     }
 
     final completer = Completer<void>();
     _shuttingDownFuture = completer.future;
     try {
-      _cancelIdleShutdownTimer();
-      _snapshotTabsForRestore();
-      final toDispose = List<_CefTabEntry>.of(_entries);
-      _entries.clear();
-      _lastSeenHttpUrlByTab.clear();
-      _activeTabId = null;
-      _initialized = false;
-      _endpointUrl = null;
-      _cdpPort = null;
-      _loadProgress = 0;
-
+      final toDispose = _resetRuntimeState(snapshotTabs: true);
       for (final entry in toDispose) {
         try {
           await entry.handle.dispose();
@@ -466,27 +479,18 @@ final class CefBrowserEngine extends ChangeNotifier {
     }
   }
 
-  /// Handles termination of the out-of-process CEF host helper (`ADR 0017`).
+  /// Handles unexpected termination of the out-of-process CEF host helper
+  /// (`ADR 0017`).
   ///
   /// Clears dead tab handles and snapshots their last HTTP(S) URLs without
   /// permanently setting [isUnavailable], allowing automatic clean relaunch.
-  void handleHostExited({required int exitCode, required bool unexpected}) {
+  void _handleHostExited(int exitCode) {
     if (_disposed || !_initialized) return;
-    _cancelIdleShutdownTimer();
-    _snapshotTabsForRestore();
-    _entries.clear();
-    _lastSeenHttpUrlByTab.clear();
-    _activeTabId = null;
-    _initialized = false;
-    _endpointUrl = null;
-    _cdpPort = null;
-    _loadProgress = 0;
-    if (unexpected) {
-      _crashRestartCount += 1;
-      _lastError =
-          'Embedded CEF browser host exited unexpectedly (code $exitCode). '
-          'Relaunching will restore open tabs.';
-    }
+    _resetRuntimeState(snapshotTabs: true);
+    _crashRestartCount += 1;
+    _lastError =
+        'Embedded CEF browser host exited unexpectedly (code $exitCode). '
+        'Relaunching will restore open tabs.';
     _safeNotify();
   }
 
@@ -498,6 +502,7 @@ final class CefBrowserEngine extends ChangeNotifier {
   void _rescheduleIdleShutdownTimer() {
     _cancelIdleShutdownTimer();
     if (_disposed ||
+        !_runtime.supportsIdleShutdown ||
         _isVisible ||
         !isRunning ||
         _activeMcpOperations > 0 ||
@@ -509,12 +514,15 @@ final class CefBrowserEngine extends ChangeNotifier {
     final delay = remaining > Duration.zero ? remaining : Duration.zero;
     _idleShutdownTimer = Timer(delay, () {
       _idleShutdownTimer = null;
-      unawaited(shutdownForIdle());
+      unawaited(_shutdownForIdle());
     });
   }
 
   void _snapshotTabsForRestore() {
+    final existingSuspended = List<String>.of(_suspendedTabUrls);
+    final hadPendingSuspended = existingSuspended.isNotEmpty;
     final urls = <String>[];
+    final seen = <String>{};
     var activeIdx = 0;
     for (final entry in _entries) {
       final candidate = _isHttpUrl(entry.info.url)
@@ -525,11 +533,20 @@ final class CefBrowserEngine extends ChangeNotifier {
         activeIdx = urls.length;
       }
       urls.add(candidate);
+      seen.add(candidate);
+    }
+    for (final url in existingSuspended) {
+      if (_isHttpUrl(url) && seen.add(url)) {
+        urls.add(url);
+      }
     }
     _suspendedTabUrls = urls;
+    final resolvedActive = hadPendingSuspended
+        ? _suspendedActiveIndex
+        : activeIdx;
     _suspendedActiveIndex = urls.isEmpty
         ? 0
-        : activeIdx.clamp(0, urls.length - 1);
+        : resolvedActive.clamp(0, urls.length - 1);
   }
 
   /// Lazily initializes the embedded CEF 149 runtime with persistent profile
@@ -547,10 +564,9 @@ final class CefBrowserEngine extends ChangeNotifier {
       if (_disposed || !isSupported || _unavailable) return null;
     }
     touchActivity();
-    if (isRunning) return _endpointUrl;
-
     final inflight = _startingFuture;
     if (inflight != null) return inflight;
+    if (isRunning) return _endpointUrl;
 
     final future = _startInternal(timeout: timeout);
     _startingFuture = future;
@@ -570,7 +586,6 @@ final class CefBrowserEngine extends ChangeNotifier {
       final port = await (portPicker ?? _pickFreeLoopbackPort)(preferredPort);
       if (port == null) {
         _lastError = 'Could not reserve a local CDP port for embedded CEF.';
-        _unavailable = true;
         _safeNotify();
         return null;
       }
@@ -583,10 +598,7 @@ final class CefBrowserEngine extends ChangeNotifier {
         onPopupTabCreated: _attachPopupTab,
         onBrowserClosed: _onNativeBrowserClosed,
       );
-      _runtime.setHostLifecycleHandlers(
-        onHostExited: (code, unexpected) =>
-            handleHostExited(exitCode: code, unexpected: unexpected),
-      );
+      _runtime.setHostLifecycleHandlers(onHostExited: _handleHostExited);
 
       await _runtime
           .initialize(
@@ -610,26 +622,40 @@ final class CefBrowserEngine extends ChangeNotifier {
       // an initial `about:blank` target so `/json/list` is immediately
       // discoverable by `@playwright/mcp` / `chrome-devtools-mcp`.
       if (_suspendedTabUrls.isNotEmpty) {
-        final urlsToRestore = List<String>.of(_suspendedTabUrls);
         final targetActiveIndex = _suspendedActiveIndex;
-        _suspendedTabUrls = <String>[];
-        _suspendedActiveIndex = 0;
-
+        final urlsToRestore = List<String>.of(_suspendedTabUrls);
         final restoredIds = <String>[];
+        var aborted = false;
         for (final url in urlsToRestore) {
-          if (_disposed || !isRunning) break;
-          final created = await newTab(url: url);
+          if (_disposed || !isRunning) {
+            aborted = true;
+            break;
+          }
+          final created = await _createTabInternal(url: url, activate: false);
+          if (_disposed || !isRunning) {
+            aborted = true;
+            break;
+          }
           if (created != null) {
             restoredIds.add(created.id);
           }
+          if (_suspendedTabUrls.isNotEmpty && _suspendedTabUrls.first == url) {
+            _suspendedTabUrls.removeAt(0);
+          }
         }
-        if (!_disposed && isRunning && restoredIds.isNotEmpty) {
-          final clampedIdx = targetActiveIndex.clamp(0, restoredIds.length - 1);
-          await selectTab(restoredIds[clampedIdx]);
+        if (!aborted && !_disposed && isRunning) {
+          _suspendedActiveIndex = 0;
+          if (restoredIds.isNotEmpty) {
+            final clampedIdx = targetActiveIndex.clamp(
+              0,
+              restoredIds.length - 1,
+            );
+            await selectTab(restoredIds[clampedIdx]);
+          }
         }
       }
       if (!_disposed && isRunning && _entries.isEmpty) {
-        await newTab(url: 'about:blank');
+        await _createTabInternal(url: 'about:blank');
       }
       if (!_isVisible && isRunning) {
         _rescheduleIdleShutdownTimer();
@@ -641,8 +667,14 @@ final class CefBrowserEngine extends ChangeNotifier {
       _lastError = 'Embedded CEF plugin not registered: ${e.message}';
       _safeNotify();
       return null;
-    } catch (error) {
+    } on UnsupportedError catch (e) {
       _unavailable = true;
+      _lastError = 'Embedded CEF is not supported on this platform: $e';
+      _safeNotify();
+      return null;
+    } catch (error) {
+      // Transient launch/timeout errors leave `_unavailable` false so a later
+      // interaction or crash recovery attempt can retry cleanly.
       _lastError = 'Embedded CEF failed to initialize: $error';
       _safeNotify();
       return null;
@@ -655,10 +687,22 @@ final class CefBrowserEngine extends ChangeNotifier {
       final started = await ensureRunning();
       if (started == null) return null;
     }
-    if (_disposed) return null;
+    if (_disposed || !isRunning) return null;
+    return _createTabInternal(url: url);
+  }
+
+  /// Creates a tab assuming the CEF runtime is already initialized (used both
+  /// by [newTab] and by [_startInternal] during suspended-tab restoration so
+  /// restoration never re-enters [ensureRunning]).
+  Future<BrowserTabInfo?> _createTabInternal({
+    required String url,
+    bool activate = true,
+  }) async {
+    if (_disposed || !isRunning) return null;
     touchActivity();
 
     final id = 'cef-tab-${++_nextTabSeq}';
+    final shouldActivate = activate || _activeTabId == null;
     final handle = _runtime.createTab();
     final entry = _CefTabEntry(
       id: id,
@@ -667,7 +711,7 @@ final class CefBrowserEngine extends ChangeNotifier {
         id: id,
         title: _fallbackTitle(url),
         url: url,
-        isActive: true,
+        isActive: shouldActivate,
         isLoading: _isHttpUrl(url),
       ),
     );
@@ -690,9 +734,11 @@ final class CefBrowserEngine extends ChangeNotifier {
       ),
     );
 
-    unawaited(blurAllTabs());
+    if (shouldActivate) {
+      unawaited(blurAllTabs());
+      _activeTabId = id;
+    }
     _entries.add(entry);
-    _activeTabId = id;
     _markActiveFlags();
     _safeNotify();
 
@@ -707,6 +753,12 @@ final class CefBrowserEngine extends ChangeNotifier {
         _markActiveFlags();
       }
       _safeNotify();
+      return null;
+    }
+
+    if (_disposed || !isRunning) {
+      _entries.removeWhere((e) => e.id == id);
+      _lastSeenHttpUrlByTab.remove(id);
       return null;
     }
 
@@ -937,131 +989,138 @@ final class CefBrowserEngine extends ChangeNotifier {
   Future<Object?> evaluateJavaScript(String script) async {
     final entry = _activeEntry;
     if (entry == null) return null;
-    touchActivity();
-    try {
-      return await entry.handle.evaluateJavascript(script);
-    } catch (_) {
-      return null;
-    }
+    return runWithMcpActivity(() async {
+      try {
+        return await entry.handle.evaluateJavascript(script);
+      } catch (_) {
+        return null;
+      }
+    });
   }
 
   /// Captures a PNG screenshot of the active tab over CEF's localhost CDP port.
   Future<Uint8List?> takeScreenshot() async {
     final ep = _endpointUrl;
     if (ep == null) return null;
-    try {
-      final probe = await cdpBridge.probe(
-        ep,
-        timeout: const Duration(seconds: 2),
-      );
-      if (!probe.connected || probe.pages.isEmpty) return null;
-      final activeUrl = currentUrl;
-      CdpPageTarget target = probe.pages.first;
-      if (activeUrl != null && activeUrl.isNotEmpty) {
-        for (final p in probe.pages) {
-          if (p.url == activeUrl) {
-            target = p;
-            break;
+    return runWithMcpActivity(() async {
+      try {
+        final probe = await cdpBridge.probe(
+          ep,
+          timeout: const Duration(seconds: 2),
+        );
+        if (!probe.connected || probe.pages.isEmpty) return null;
+        final activeUrl = currentUrl;
+        CdpPageTarget target = probe.pages.first;
+        if (activeUrl != null && activeUrl.isNotEmpty) {
+          for (final p in probe.pages) {
+            if (p.url == activeUrl) {
+              target = p;
+              break;
+            }
           }
         }
+        final wsUrl = target.webSocketDebuggerUrl;
+        if (wsUrl == null || wsUrl.isEmpty) return null;
+        final ws = await WebSocket.connect(
+          wsUrl,
+        ).timeout(const Duration(seconds: 3));
+        try {
+          final completer = Completer<Uint8List?>();
+          ws.listen(
+            (dynamic raw) {
+              if (raw is! String || completer.isCompleted) return;
+              try {
+                final decoded = jsonDecode(raw);
+                if (decoded is Map<String, Object?> && decoded['id'] == 1) {
+                  final res = decoded['result'];
+                  final data = res is Map<String, Object?>
+                      ? res['data'] as String?
+                      : null;
+                  completer.complete(
+                    data != null && data.isNotEmpty ? base64Decode(data) : null,
+                  );
+                }
+              } catch (_) {}
+            },
+            onDone: () {
+              if (!completer.isCompleted) completer.complete(null);
+            },
+            onError: (_) {
+              if (!completer.isCompleted) completer.complete(null);
+            },
+          );
+          ws.add(
+            jsonEncode(const <String, Object?>{
+              'id': 1,
+              'method': 'Page.captureScreenshot',
+              'params': <String, Object?>{'format': 'png'},
+            }),
+          );
+          return await completer.future.timeout(
+            const Duration(seconds: 4),
+            onTimeout: () => null,
+          );
+        } finally {
+          await ws.close();
+        }
+      } catch (_) {
+        return null;
       }
-      final wsUrl = target.webSocketDebuggerUrl;
-      if (wsUrl == null || wsUrl.isEmpty) return null;
-      final ws = await WebSocket.connect(
-        wsUrl,
-      ).timeout(const Duration(seconds: 3));
-      try {
-        final completer = Completer<Uint8List?>();
-        ws.listen(
-          (dynamic raw) {
-            if (raw is! String || completer.isCompleted) return;
-            try {
-              final decoded = jsonDecode(raw);
-              if (decoded is Map<String, Object?> && decoded['id'] == 1) {
-                final res = decoded['result'];
-                final data = res is Map<String, Object?>
-                    ? res['data'] as String?
-                    : null;
-                completer.complete(
-                  data != null && data.isNotEmpty ? base64Decode(data) : null,
-                );
-              }
-            } catch (_) {}
-          },
-          onDone: () {
-            if (!completer.isCompleted) completer.complete(null);
-          },
-          onError: (_) {
-            if (!completer.isCompleted) completer.complete(null);
-          },
-        );
-        ws.add(
-          jsonEncode(const <String, Object?>{
-            'id': 1,
-            'method': 'Page.captureScreenshot',
-            'params': <String, Object?>{'format': 'png'},
-          }),
-        );
-        return await completer.future.timeout(
-          const Duration(seconds: 4),
-          onTimeout: () => null,
-        );
-      } finally {
-        await ws.close();
-      }
-    } catch (_) {
-      return null;
-    }
+    });
   }
 
   /// Fetches live cookies across all tabs from CEF's localhost CDP endpoint.
   Future<List<BrowserSessionCookie>> getAllCookies() async {
     final ep = _endpointUrl;
     if (ep == null) return const [];
-    final raw = await cdpBridge.fetchCookies(ep);
-    return raw
-        .map(
-          (c) => BrowserSessionCookie(
-            name: c.name,
-            value: c.value,
-            domain: c.domain,
-            path: c.path,
-            expires: c.expires,
-            secure: c.secure,
-            httpOnly: c.httpOnly,
-            source: 'docked_browser',
-          ),
-        )
-        .toList(growable: false);
+    return runWithMcpActivity(() async {
+      final raw = await cdpBridge.fetchCookies(ep);
+      return raw
+          .map(
+            (c) => BrowserSessionCookie(
+              name: c.name,
+              value: c.value,
+              domain: c.domain,
+              path: c.path,
+              expires: c.expires,
+              secure: c.secure,
+              httpOnly: c.httpOnly,
+              source: 'docked_browser',
+            ),
+          )
+          .toList(growable: false);
+    });
   }
 
   /// Clears all cookies from CEF's persistent profile via CDP.
   Future<void> clearAllCookies() async {
     final ep = _endpointUrl;
     if (ep == null) return;
-    try {
-      final probe = await cdpBridge.probe(
-        ep,
-        timeout: const Duration(seconds: 2),
-      );
-      final wsUrl = probe.webSocketDebuggerUrl;
-      if (!probe.connected || wsUrl == null || wsUrl.isEmpty) return;
-      final ws = await WebSocket.connect(
-        wsUrl,
-      ).timeout(const Duration(seconds: 3));
+    await runWithMcpActivity(() async {
       try {
-        ws.add(
-          jsonEncode(const <String, Object?>{
-            'id': 1,
-            'method': 'Storage.clearCookies',
-            'params': <String, Object?>{},
-          }),
+        final probe = await cdpBridge.probe(
+          ep,
+          timeout: const Duration(seconds: 2),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 80));
-      } finally {
-        await ws.close();
-      }
-    } catch (_) {}
+        final wsUrl = probe.webSocketDebuggerUrl;
+        if (!probe.connected || wsUrl == null || wsUrl.isEmpty) return;
+        final ws = await WebSocket.connect(
+          wsUrl,
+        ).timeout(const Duration(seconds: 3));
+        try {
+          ws.add(
+            jsonEncode(const <String, Object?>{
+              'id': 1,
+              'method': 'Storage.clearCookies',
+              'params': <String, Object?>{},
+            }),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 80));
+        } finally {
+          await ws.close();
+        }
+      } catch (_) {}
+    });
   }
 
   /// Returns the live Flutter `Texture` widget for [tabId], or `null` if unknown.
@@ -1185,21 +1244,15 @@ final class CefBrowserEngine extends ChangeNotifier {
 
   @override
   void dispose() {
+    final wasInitialized = _initialized;
     _disposed = true;
-    _cancelIdleShutdownTimer();
     _runtime.setPopupLifecycleHandlers();
     _runtime.setHostLifecycleHandlers();
-    final toDispose = List<_CefTabEntry>.from(_entries);
-    _entries.clear();
-    _lastSeenHttpUrlByTab.clear();
-    _suspendedTabUrls = <String>[];
-    _suspendedActiveIndex = 0;
-    _activeTabId = null;
+    final toDispose = _resetRuntimeState(snapshotTabs: false);
     for (final entry in toDispose) {
       unawaited(entry.handle.dispose());
     }
-    if (_initialized) {
-      _initialized = false;
+    if (wasInitialized) {
       unawaited(_runtime.quit());
     }
     super.dispose();

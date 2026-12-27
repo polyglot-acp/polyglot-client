@@ -840,7 +840,7 @@ final class BuiltInBrowserService extends ChangeNotifier
     }
     if (_cefEngine.isRunning) {
       try {
-        merged.addAll(await _cefEngine.runWithMcpActivity(_cefEngine.getAllCookies));
+        merged.addAll(await _cefEngine.getAllCookies());
       } catch (_) {}
     }
     if (_cdpEngine.isRunning) {
@@ -892,7 +892,7 @@ final class BuiltInBrowserService extends ChangeNotifier
     }
     if (_cefEngine.isRunning) {
       try {
-        await _cefEngine.runWithMcpActivity(_cefEngine.clearAllCookies);
+        await _cefEngine.clearAllCookies();
       } catch (_) {}
     }
     if (_cdpEngine.isRunning) {
@@ -1053,7 +1053,7 @@ final class BuiltInBrowserService extends ChangeNotifier
     }
     if (_cefEngine.isRunning) {
       try {
-        merged.addAll(await _cefEngine.runWithMcpActivity(_cefEngine.getAllCookies));
+        merged.addAll(await _cefEngine.getAllCookies());
       } catch (_) {}
     }
     if (_cdpEngine.isRunning) {
@@ -1426,13 +1426,28 @@ final class BuiltInBrowserService extends ChangeNotifier
   // BrowserMcpDelegate implementation
   // --------------------------------------------------------------------------
 
+  bool get _hasSuspendedCefTabs =>
+      _dockedController == null &&
+      settingsService.settings.builtInBrowserEnabled &&
+      shouldPreferEmbeddedCef &&
+      _cefEngine.hasSuspendedTabs &&
+      !_cefEngine.isRunning;
+
+  /// Transparently relaunches an idle-suspended CEF host when a Browser MCP
+  /// call targets previously open tabs (`ADR 0017`).
+  Future<void> _ensureCefAwakeForMcp() async {
+    if (_hasSuspendedCefTabs) {
+      await _cefEngine.runWithMcpActivity(_cefEngine.ensureRunning);
+    }
+  }
+
   Future<Object?> _evalOnActiveWebView(String script) async {
     final docked = _dockedController;
     if (docked != null) {
       return docked.evaluateJavaScript(script);
     }
     if (isUsingEmbeddedCef) {
-      return _cefEngine.runWithMcpActivity(() => _cefEngine.evaluateJavaScript(script));
+      return _cefEngine.evaluateJavaScript(script);
     }
     if (_cdpEngine.isRunning) {
       return _cdpEngine.evaluateJavaScript(script);
@@ -1468,31 +1483,49 @@ final class BuiltInBrowserService extends ChangeNotifier
 
   @override
   Future<Map<String, Object?>> getBrowserStatus() async {
+    final cefSuspended = _hasSuspendedCefTabs;
     if (isUsingEmbeddedCef) _cefEngine.touchActivity();
+    final tabsJson = cefSuspended
+        ? _cefEngine.suspendedTabUrls
+              .asMap()
+              .entries
+              .map(
+                (e) => <String, Object?>{
+                  'id': 'suspended-${e.key}',
+                  'url': e.value,
+                  'active': e.value == _cefEngine.suspendedActiveUrl,
+                  'suspended': true,
+                },
+              )
+              .toList(growable: false)
+        : openTabs.map((t) => t.toJson()).toList(growable: false);
     return <String, Object?>{
-    'ok': true,
-    'builtInBrowserEnabled': settingsService.settings.builtInBrowserEnabled,
-    'isDockedOpen': isDockedAttached,
-    'isWindowOpen': isWindowOpen,
-    'activeUrl': activeUrl,
-    'activeTitle': activeTitle,
-    'dockedCdpPort': dockedCdpPort,
-    'engineKind': isUsingEmbeddedCef ? 'cef' : 'cdp',
-    'tabCount': openTabs.length,
-    'tabs': openTabs.map((t) => t.toJson()).toList(growable: false),
-    'browserMcpProvider': settingsService.settings.browserMcpProvider.wireValue,
-    'authenticatedDomains': authenticatedDomains,
-    'cdpAttachEnabled': settingsService.settings.cdpAttachEnabled,
-    'cdpConnected': _lastCdpProbe?.connected ?? false,
-    'importConsentGranted': settingsService.settings.browserImportConsentGranted,
-    'importedBookmarksCount': importedBookmarks.length,
-    'importedHistoryCount': importedHistory.length,
+      'ok': true,
+      'builtInBrowserEnabled': settingsService.settings.builtInBrowserEnabled,
+      'isDockedOpen': isDockedAttached,
+      'isWindowOpen': isWindowOpen,
+      'activeUrl': activeUrl ?? (cefSuspended ? _cefEngine.suspendedActiveUrl : null),
+      'activeTitle': activeTitle,
+      'dockedCdpPort': dockedCdpPort,
+      'engineKind': (isUsingEmbeddedCef || cefSuspended) ? 'cef' : 'cdp',
+      'suspended': cefSuspended,
+      'tabCount': tabsJson.length,
+      'tabs': tabsJson,
+      'browserMcpProvider': settingsService.settings.browserMcpProvider.wireValue,
+      'authenticatedDomains': authenticatedDomains,
+      'cdpAttachEnabled': settingsService.settings.cdpAttachEnabled,
+      'cdpConnected': _lastCdpProbe?.connected ?? false,
+      'importConsentGranted': settingsService.settings.browserImportConsentGranted,
+      'importedBookmarksCount': importedBookmarks.length,
+      'importedHistoryCount': importedHistory.length,
     };
   }
 
   @override
   Future<Map<String, Object?>> mcpOpenUrl(String url) async {
-    final ok = await _cefEngine.runWithMcpActivity(() => openUrl(url));
+    final ok = (shouldPreferEmbeddedCef || isUsingEmbeddedCef)
+        ? await _cefEngine.runWithMcpActivity(() => openUrl(url))
+        : await openUrl(url);
     return <String, Object?>{
       'ok': ok,
       'url': url,
@@ -1509,6 +1542,9 @@ final class BuiltInBrowserService extends ChangeNotifier
         'ok': false,
         'error': 'Blocked by browser domain denylist: ${targetUri.host}',
       };
+    }
+    if (url == null || url.trim() == _cefEngine.suspendedActiveUrl?.trim()) {
+      await _ensureCefAwakeForMcp();
     }
 
     // Prefer reading live rendered DOM when targeting the active page (supports
@@ -1571,6 +1607,7 @@ final class BuiltInBrowserService extends ChangeNotifier
 
   @override
   Future<Map<String, Object?>> snapshotPage({int maxElements = 60}) async {
+    await _ensureCefAwakeForMcp();
     if (!isAnyBrowserOpen) {
       return const <String, Object?>{
         'ok': false,
@@ -1627,6 +1664,7 @@ final class BuiltInBrowserService extends ChangeNotifier
     String? selector,
     String? text,
   }) async {
+    await _ensureCefAwakeForMcp();
     if (!isAnyBrowserOpen) {
       return const <String, Object?>{
         'ok': false,
@@ -1686,6 +1724,7 @@ final class BuiltInBrowserService extends ChangeNotifier
     bool clearFirst = true,
     bool submit = false,
   }) async {
+    await _ensureCefAwakeForMcp();
     if (!isAnyBrowserOpen) {
       return const <String, Object?>{
         'ok': false,
@@ -1739,6 +1778,7 @@ final class BuiltInBrowserService extends ChangeNotifier
     required String direction,
     int pixels = 640,
   }) async {
+    await _ensureCefAwakeForMcp();
     if (!isAnyBrowserOpen) {
       return const <String, Object?>{
         'ok': false,
@@ -1766,6 +1806,7 @@ final class BuiltInBrowserService extends ChangeNotifier
 
   @override
   Future<Map<String, Object?>> navigateHistory(String action) async {
+    await _ensureCefAwakeForMcp();
     if (!isAnyBrowserOpen) {
       return const <String, Object?>{
         'ok': false,
@@ -1785,11 +1826,14 @@ final class BuiltInBrowserService extends ChangeNotifier
             await docked.reload();
         }
       } else if (isUsingEmbeddedCef) {
-        await _cefEngine.runWithMcpActivity(() => switch (act) {
-          'back' => _cefEngine.goBack(),
-          'forward' => _cefEngine.goForward(),
-          _ => _cefEngine.reload(),
-        });
+        switch (act) {
+          case 'back':
+            await _cefEngine.goBack();
+          case 'forward':
+            await _cefEngine.goForward();
+          default:
+            await _cefEngine.reload();
+        }
       } else if (_cdpEngine.isRunning) {
         switch (act) {
           case 'back':
@@ -1815,6 +1859,7 @@ final class BuiltInBrowserService extends ChangeNotifier
 
   @override
   Future<Map<String, Object?>> captureScreenshot() async {
+    await _ensureCefAwakeForMcp();
     final docked = _dockedController;
     try {
       final Uint8List? bytes;
@@ -1825,7 +1870,7 @@ final class BuiltInBrowserService extends ChangeNotifier
         shotUrl = docked.currentUrl;
         shotTitle = docked.currentTitle;
       } else if (isUsingEmbeddedCef) {
-        bytes = await _cefEngine.runWithMcpActivity(_cefEngine.takeScreenshot);
+        bytes = await _cefEngine.takeScreenshot();
         shotUrl = _cefEngine.currentUrl;
         shotTitle = _cefEngine.currentTitle;
       } else if (_cdpEngine.isRunning) {
@@ -1890,6 +1935,8 @@ final class BuiltInBrowserService extends ChangeNotifier
       };
     }
 
+    await _ensureCefAwakeForMcp();
+
     if (!_cefEngine.isRunning && !_cdpEngine.isRunning) {
       if (act == 'list') {
         return const <String, Object?>{
@@ -1911,105 +1958,25 @@ final class BuiltInBrowserService extends ChangeNotifier
       }
     }
 
-    if (isUsingEmbeddedCef) {
-      return _cefEngine.runWithMcpActivity(() async {
-      switch (act) {
-        case 'list':
-          return <String, Object?>{
-            'ok': true,
-            'action': 'list',
-            'activeTabId': _cefEngine.activeTabId,
-            'tabs': _cefEngine.tabs.map((t) => t.toJson()).toList(growable: false),
-          };
-        case 'new':
-          final targetUrl = (url != null && url.isNotEmpty) ? url : 'about:blank';
-          if (targetUrl != 'about:blank') {
-            final parsed = Uri.tryParse(targetUrl);
-            if (parsed == null ||
-                (parsed.scheme != 'http' && parsed.scheme != 'https')) {
-              return const <String, Object?>{
-                'ok': false,
-                'error': 'Only http and https URLs are supported.',
-              };
-            }
-            if (isDomainBlocked(parsed)) {
-              return <String, Object?>{
-                'ok': false,
-                'error': 'Blocked domain: ${parsed.host}',
-              };
-            }
-          }
-          final created = await _cefEngine.newTab(url: targetUrl);
-          if (targetUrl != 'about:blank') {
-            revealDockedBrowser();
-          }
-          return <String, Object?>{
-            'ok': created != null,
-            'action': 'new',
-            'activeTabId': _cefEngine.activeTabId,
-            if (created != null) 'tab': created.toJson(),
-            'tabs': _cefEngine.tabs.map((t) => t.toJson()).toList(growable: false),
-          };
-        case 'select':
-          String? resolvedId = tabId;
-          if ((resolvedId == null || resolvedId.isEmpty) && index != null) {
-            final list = _cefEngine.tabs;
-            if (index >= 0 && index < list.length) {
-              resolvedId = list[index].id;
-            }
-          }
-          if (resolvedId == null || resolvedId.isEmpty) {
-            return const <String, Object?>{
-              'ok': false,
-              'error': 'Provide tab_id or a valid 0-based index.',
-            };
-          }
-          final ok = await _cefEngine.selectTab(resolvedId);
-          return <String, Object?>{
-            'ok': ok,
-            'action': 'select',
-            'activeTabId': _cefEngine.activeTabId,
-            'tabs': _cefEngine.tabs.map((t) => t.toJson()).toList(growable: false),
-            if (!ok) 'error': 'Tab not found: $resolvedId',
-          };
-        case 'close':
-          String? resolvedId = tabId;
-          if ((resolvedId == null || resolvedId.isEmpty) && index != null) {
-            final list = _cefEngine.tabs;
-            if (index >= 0 && index < list.length) {
-              resolvedId = list[index].id;
-            }
-          }
-          resolvedId ??= _cefEngine.activeTabId;
-          if (resolvedId == null || resolvedId.isEmpty) {
-            return const <String, Object?>{
-              'ok': false,
-              'error': 'No tab to close.',
-            };
-          }
-          final ok = await _cefEngine.closeTab(resolvedId);
-          return <String, Object?>{
-            'ok': ok,
-            'action': 'close',
-            'activeTabId': _cefEngine.activeTabId,
-            'tabs': _cefEngine.tabs.map((t) => t.toJson()).toList(growable: false),
-          };
-        default:
-          return <String, Object?>{
-            'ok': false,
-            'error': 'Unsupported tab action: $action',
-          };
+    final useCef = isUsingEmbeddedCef;
+    final currentTabs = useCef ? _cefEngine.tabs : _cdpEngine.tabs;
+    String? resolveTabId({bool fallbackToActive = false}) {
+      if (tabId != null && tabId.isNotEmpty) return tabId;
+      if (index != null && index >= 0 && index < currentTabs.length) {
+        return currentTabs[index].id;
       }
-      });
+      return fallbackToActive
+          ? (useCef ? _cefEngine.activeTabId : _cdpEngine.activeTabId)
+          : null;
     }
 
     switch (act) {
       case 'list':
-        final list = await _cdpEngine.refreshTabs();
+        final list = useCef ? _cefEngine.tabs : await _cdpEngine.refreshTabs();
         return <String, Object?>{
           'ok': true,
           'action': 'list',
-          'activeTabId': _cdpEngine.activeTabId,
+          'activeTabId': useCef ? _cefEngine.activeTabId : _cdpEngine.activeTabId,
           'tabs': list.map((t) => t.toJson()).toList(growable: false),
         };
       case 'new':
@@ -2030,60 +1997,56 @@ final class BuiltInBrowserService extends ChangeNotifier
             };
           }
         }
-        final created = await _cdpEngine.newTab(url: targetUrl);
+        final created = useCef
+            ? await _cefEngine.newTab(url: targetUrl)
+            : await _cdpEngine.newTab(url: targetUrl);
         if (targetUrl != 'about:blank') {
           revealDockedBrowser();
         }
+        final updatedTabs = useCef ? _cefEngine.tabs : _cdpEngine.tabs;
         return <String, Object?>{
           'ok': created != null,
           'action': 'new',
-          'activeTabId': _cdpEngine.activeTabId,
+          'activeTabId': useCef ? _cefEngine.activeTabId : _cdpEngine.activeTabId,
           if (created != null) 'tab': created.toJson(),
-          'tabs': _cdpEngine.tabs.map((t) => t.toJson()).toList(growable: false),
+          'tabs': updatedTabs.map((t) => t.toJson()).toList(growable: false),
         };
       case 'select':
-        String? resolvedId = tabId;
-        if ((resolvedId == null || resolvedId.isEmpty) && index != null) {
-          final list = _cdpEngine.tabs;
-          if (index >= 0 && index < list.length) {
-            resolvedId = list[index].id;
-          }
-        }
+        final resolvedId = resolveTabId();
         if (resolvedId == null || resolvedId.isEmpty) {
           return const <String, Object?>{
             'ok': false,
             'error': 'Provide tab_id or a valid 0-based index.',
           };
         }
-        final ok = await _cdpEngine.selectTab(resolvedId);
+        final ok = useCef
+            ? await _cefEngine.selectTab(resolvedId)
+            : await _cdpEngine.selectTab(resolvedId);
+        final updatedTabs = useCef ? _cefEngine.tabs : _cdpEngine.tabs;
         return <String, Object?>{
           'ok': ok,
           'action': 'select',
-          'activeTabId': _cdpEngine.activeTabId,
-          'tabs': _cdpEngine.tabs.map((t) => t.toJson()).toList(growable: false),
+          'activeTabId': useCef ? _cefEngine.activeTabId : _cdpEngine.activeTabId,
+          'tabs': updatedTabs.map((t) => t.toJson()).toList(growable: false),
           if (!ok) 'error': 'Tab not found: $resolvedId',
         };
       case 'close':
-        String? resolvedId = tabId;
-        if ((resolvedId == null || resolvedId.isEmpty) && index != null) {
-          final list = _cdpEngine.tabs;
-          if (index >= 0 && index < list.length) {
-            resolvedId = list[index].id;
-          }
-        }
-        resolvedId ??= _cdpEngine.activeTabId;
+        final resolvedId = resolveTabId(fallbackToActive: true);
         if (resolvedId == null || resolvedId.isEmpty) {
           return const <String, Object?>{
             'ok': false,
             'error': 'No tab to close.',
           };
         }
-        final ok = await _cdpEngine.closeTab(resolvedId);
+        final ok = useCef
+            ? await _cefEngine.closeTab(resolvedId)
+            : await _cdpEngine.closeTab(resolvedId);
+        final updatedTabs = useCef ? _cefEngine.tabs : _cdpEngine.tabs;
         return <String, Object?>{
           'ok': ok,
           'action': 'close',
-          'activeTabId': _cdpEngine.activeTabId,
-          'tabs': _cdpEngine.tabs.map((t) => t.toJson()).toList(growable: false),
+          'activeTabId': useCef ? _cefEngine.activeTabId : _cdpEngine.activeTabId,
+          'tabs': updatedTabs.map((t) => t.toJson()).toList(growable: false),
         };
       default:
         return <String, Object?>{

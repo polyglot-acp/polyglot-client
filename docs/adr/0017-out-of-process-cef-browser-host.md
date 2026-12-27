@@ -50,19 +50,20 @@ All control, input, and surface notifications travel over a local duplex byte st
 | `0x03` | `EventInvoke` | Host -> Client | `string method`, serialized `WValue` args (callbacks: URL/title/load/popup/focus/IME/etc.) |
 | `0x04` | `KeyEvent` | Client -> Host | `uint32 type`, `uint32 modifiers`, `int32 winKeyCode`, `int32 nativeKeyCode`, `uint8 isSystemKey`, `uint16 character`, `uint16 unmodifiedChar` |
 | `0x05` | `ImeEvent` | Client -> Host | `uint8 action` (`0=setComposition`, `1=commitText`, `2=finishComposition`), `int32 cursor`, `string utf8Text` |
-| `0x06` | `SurfaceRegister` | Host -> Client | `int32 browserId`, `uint32 slotIndex`, `uint32 width`, `uint32 height`, `uint32 dxgiFormat`, `uint64 childNtHandle` |
-| `0x07` | `FrameReady` | Host -> Client | `int32 browserId`, `uint32 slotIndex`, `uint32 width`, `uint32 height`, `uint32 format` (~20 B/frame) |
+| `0x06` | `SurfaceRegister` | Host -> Client | `int32 browserId`, `uint32 slotIndex`, `uint64 childNtHandle` (16 B) |
+| `0x07` | `FrameReady` | Host -> Client | `int32 browserId`, `uint32 slotIndex` (8 B/frame) |
 | `0x08` | `HostVisibility` | Client -> Host | `uint8 visible` (`0=hidden` -> pauses VSync + `WasHidden(true)`, `1=visible` -> resumes VSync + `WasHidden(false)`) |
 | `0x09` | `Shutdown` | Client -> Host | Empty — triggers `CloseAllBrowsers(true)` + `CefShutdown()` + clean process exit |
 | `0x0A` | `SoftwareFrame` | Host -> Client | Fallback when GPU texture unavailable: `int32 browserId`, `uint32 width`, `uint32 height`, BGRA bytes |
+| `0x0B` | `SurfaceAck` | Client -> Host | `int32 browserId`, `uint64 childNtHandle` (12 B — acknowledges `DuplicateHandle` + `OpenSharedResource1` handoff) |
 
 ### 3. Cross-Process Zero-Copy GPU Texture Ring
 
 - **Windows (Phase 1):**
-  - Inside `webview_cef_host.exe`, each browser maintains a 2-slot ring of D3D11 textures created with `D3D11_RESOURCE_MISC_SHARED_NTHANDLE` (and `IDXGIResource1::CreateSharedHandle`).
-  - On `OnAcceleratedPaint`: open CEF's ephemeral shared texture via `OpenSharedResource1`, GPU `CopyResource` into `ring[slot]`, `Flush()`, and emit `FrameReady`.
-  - Only on tab creation or resize: send `SurfaceRegister` with the child's NT handle value. The parent plugin (`webview_cef_plugin.dll`, which holds `hChildProcess` from `CreateProcessW`) duplicates the handle via `DuplicateHandle(hChildProcess, childHandle, GetCurrentProcess(), &localHandle, 0, FALSE, DUPLICATE_SAME_ACCESS)`, opens it once via `OpenSharedResource1`, and immediately calls `CloseHandle(localHandle)`.
-  - On `FrameReady`: the parent plugin performs a GPU-resident `CopyResource` from `ring[slot]` into its ANGLE bridge texture (`D3D11_RESOURCE_MISC_SHARED`) and invokes `FlutterDesktopTextureRegistrarMarkExternalTextureFrameAvailable`. Zero CPU pixel copies, zero `OpenSharedResource1` per frame.
+  - Inside `webview_cef_host.exe`, each browser maintains a 2-slot ring of D3D11 textures created with `D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX` (shared via `IDXGIResource1::CreateSharedHandle` and synchronized across processes with `IDXGIKeyedMutex`).
+  - On `OnAcceleratedPaint`: acquire the slot's `IDXGIKeyedMutex`, open CEF's ephemeral shared texture via `OpenSharedResource1`, GPU `CopyResource` into `ring[slot]`, release the keyed mutex, and emit `FrameReady` (8 B).
+  - Only on tab creation or resize: send `SurfaceRegister` (16 B) with the child's NT handle value. The parent plugin (`webview_cef_plugin.dll`, which holds `hChildProcess` from `CreateProcessW`) duplicates the handle via `DuplicateHandle(hChildProcess, childHandle, GetCurrentProcess(), &localHandle, 0, FALSE, DUPLICATE_SAME_ACCESS)`, opens it once via `OpenSharedResource1`, immediately calls `CloseHandle(localHandle)`, and replies with `SurfaceAck` (`0x0B`, 12 B) so the host knows the shared NT handle has been safely duplicated before retiring or reusing the slot.
+  - On `FrameReady`: the parent plugin acquires the slot's `IDXGIKeyedMutex`, performs a GPU-resident `CopyResource` from `ring[slot]` into its ANGLE bridge texture (`D3D11_RESOURCE_MISC_SHARED`), releases the keyed mutex, and invokes `FlutterDesktopTextureRegistrarMarkExternalTextureFrameAvailable`. Zero CPU pixel copies, zero `OpenSharedResource1` per frame.
 - **macOS (Phase 2):**
   - Embedded XPC Service allocates a 2-slot `IOSurface`-backed `CVPixelBufferPool`, Metal-blits CEF's `IOSurface`, transfers each slot's surface once per resize via `IOSurfaceCreateXPCObject` / `IOSurfaceLookupFromXPCObject`, and signals `FrameReady` to `FlutterTextureRegistry`.
 
@@ -72,15 +73,16 @@ All control, input, and surface notifications travel over a local duplex byte st
   - Wired from `DockedBrowserTab.isVisible` via `BuiltInBrowserService.setViewportVisible(bool)` to both `ManagedCdpBrowserEngine` and `CefBrowserEngine`.
   - When hidden (`false`), `webview_cef_host` immediately pauses its VSync driver and calls `WasHidden(true)` on all browsers (0% background GPU/VBlank wakeups while warm).
 - **Idle auto-shutdown to 0 MB (`idleShutdownTimeout`, default `10 minutes`):**
+  - Gated on `CefRuntimeAdapter.supportsIdleShutdown` (`Platform.isWindows` in Phase 1). macOS stays on `WasHidden` visibility gating without calling `quit()` until Phase 2 moves macOS CEF out-of-process.
   - Starts when the browser panel is hidden (`!isVisible`). Any user interaction, navigation, or Browser MCP call refreshes `touchActivity()`.
   - When `now - lastActivityAt >= idleShutdownTimeout` while hidden and idle:
     1. Snapshots open tab URLs + active tab index into `_suspendedTabUrls` / `_suspendedActiveIndex`.
     2. Disposes tab handles and calls `_runtime.quit()`, terminating `webview_cef_host` and reclaiming **100% of CEF + Chromium child RAM (~465 MB -> 0 MB)**.
     3. Resets `_initialized = false` (keeping `_unavailable = false`) and increments `idleShutdownCount`.
-  - Next time the user opens the Browser tab or a Browser MCP tool calls `ensureRunning()`: spawns a fresh `webview_cef_host` and transparently restores `_suspendedTabUrls` (cookies & login sessions persist on disk in `cef_profile`).
+  - Next time the user opens the Browser tab or a Browser MCP tool targets the open tabs (`_ensureCefAwakeForMcp()` / `ensureRunning()`): spawns a fresh `webview_cef_host` and transparently restores `_suspendedTabUrls` (cookies & login sessions persist on disk in `cef_profile`).
 - **Crash isolation & recovery (`onHostExited`):**
-  - If `webview_cef_host` terminates unexpectedly, the thin plugin emits `onHostExited` (`unexpected: true`) on the `webview_cef` channel.
-  - `CefBrowserEngine` clears dead tabs, snapshots their last URLs into `_suspendedTabUrls` (so the user doesn't lose open pages), resets `_initialized = false` (never permanently wedging `_unavailable = true`), increments `crashCount`, and automatically re-launches cleanly on the next interaction.
+  - If `webview_cef_host` terminates unexpectedly, the thin plugin emits `onHostExited(int exitCode)` on the `webview_cef` channel (graceful `quit()` suppresses this callback).
+  - `CefBrowserEngine` clears dead tabs, snapshots their last URLs into `_suspendedTabUrls` (including any still-unrestored URLs if a crash occurs mid-restore), resets `_initialized = false` (never permanently wedging `_unavailable = true`), increments `crashRestartCount`, and automatically re-launches cleanly on the next interaction.
 - **Observability (`ADR 0015` `HostMemoryParticipant`):**
   - `BuiltInBrowserService.collectMemoryBudgets()` reports `cefTabs`, `cdpTabs`, `cefRunning` (`maxAllowed: 1`), `cefSuspendedTabs`, `cefIdleShutdowns`, and `cefCrashRestarts`.
 

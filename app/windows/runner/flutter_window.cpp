@@ -1,12 +1,11 @@
 #include "flutter_window.h"
 
-#include <desktop_webview_window/desktop_webview_window_plugin.h>
-#include <file_selector_windows/file_selector_windows.h>
 #include <flutter/standard_method_codec.h>
-#include <webview_cef/webview_cef_plugin_c_api.h>
 
 #include <cstdint>
 #include <optional>
+
+#include "flutter/generated_plugin_registrant.h"
 
 namespace {
 
@@ -97,16 +96,10 @@ bool FlutterWindow::OnCreate() {
   if (!flutter_controller_->engine() || !flutter_controller_->view()) {
     return false;
   }
-  // Register lightweight native plugins. `webview_cef_plugin.dll` is now a
-  // zero-CEF IPC/texture bridge (`ADR 0017`) that spawns `webview_cef_host.exe`
-  // lazily on demand, so registering it eagerly loads zero `libcef.dll`.
-  auto* registry = flutter_controller_->engine();
-  DesktopWebviewWindowPluginRegisterWithRegistrar(
-      registry->GetRegistrarForPlugin("DesktopWebviewWindowPlugin"));
-  FileSelectorWindowsRegisterWithRegistrar(
-      registry->GetRegistrarForPlugin("FileSelectorWindows"));
-  WebviewCefPluginCApiRegisterWithRegistrar(
-      registry->GetRegistrarForPlugin("WebviewCefPluginCApi"));
+  // Register Flutter plugins. `webview_cef_plugin.dll` is a zero-CEF
+  // IPC/texture bridge (`ADR 0017`) that spawns `webview_cef_host.exe` lazily
+  // on demand, so standard `RegisterPlugins()` loads zero `libcef.dll`.
+  RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
   RegisterHostChannel();
 
