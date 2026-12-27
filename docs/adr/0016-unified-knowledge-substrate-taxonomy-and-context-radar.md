@@ -249,7 +249,7 @@ Update this table in-place as each node transitions (`Pending` → `In Progress`
 | Node | Stage | Repo | Depends On | Status | Branch / Commit | Notes |
 | :--- | :---: | :--- | :--- | :---: | :--- | :--- |
 | **N0** | S1 | `polyglot-acpd` | — | `Done` | `feat/adr-0016-knowledge-contract` (`7e56c0a`) | `spec/knowledge-v1.schema.json`, golden fixtures, `mcp/extensions.rs` (`polyglot_taxonomy_*`); `acpd-core` + `acpd-ffi` tests green |
-| **N1** | S1 | `polyglot` (`packages/polyglot_core`) | `N0` | `Done` | `feat/adr-0016-knowledge-core` | Pure-Dart `knowledge/` engine, 5-rule sync reducer, Radar, Compaction, MD exporter; `dart analyze` clean & 30/30 tests green |
+| **N1** | S1 | `polyglot` (`packages/polyglot_core`) | `N0` | `Done` | `feat/adr-0016-knowledge-core` (`4e3737e`) | Pure-Dart `knowledge/` engine, 5-rule sync reducer, Radar, Compaction, MD exporter; `dart analyze` clean & 30/30 tests green |
 | **N2** | S1 | `polyglot-server` (`internal/hub`) | `N0` | `Done` | `feat/adr-0016-knowledge-relay` (`f4375b0`) | Stateless `knowledge_relay.go` (0 DB, fail-closed `UserID` tenant isolation); `internal/hub` + `internal/protocol` tests green |
 | **N3** | S1 | `polyglot` (`app/`) | `N1`, `N2` | `Pending` | — | Ready for Wave 2: Desktop `polyglot_knowledge.db`, Primary Authority, MCP handler, `ADR 0008` Radar Hook |
 | **N4** | S1 | `polyglot-mobile` | `N1`, `N2` | `Pending` | — | Ready for Wave 2: PDA `polyglot_knowledge.db` cache + Outbox, C2C sync, PDA MCP + Radar Hook |
