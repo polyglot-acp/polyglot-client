@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import 'local_mcp_extension.dart';
 import 'session_tool_node_identity.dart';
 
 /// Structured response returned by [PolyglotLocalApiDelegate] methods and
@@ -247,6 +248,10 @@ final class PolyglotLocalApiServer {
   RemoteMcpToolForwarder? _remoteMcpForwarder;
   RemoteNodesSummaryProvider? _remoteNodesProvider;
   String Function()? _localNodeIdProvider;
+  final List<LocalMcpExtensionProvider> _mcpExtensions = <LocalMcpExtensionProvider>[];
+
+  /// Registers an opt-in MCP extension tool provider (e.g. ADR 0016 taxonomy tools).
+  void registerMcpExtension(LocalMcpExtensionProvider extension) => _mcpExtensions.add(extension);
 
   /// Attaches optional cross-device Relay Hub callbacks so agents can discover
   /// online peer nodes via `polyglot_list_nodes` and target any remote desktop
@@ -1175,7 +1180,7 @@ final class PolyglotLocalApiServer {
         return <String, Object?>{
           'jsonrpc': '2.0',
           'id': id,
-          'result': <String, Object?>{'tools': _buildMcpToolDefinitions()},
+          'result': <String, Object?>{'tools': _buildMcpToolDefinitions(_mcpExtensions)},
         };
 
       case 'tools/call':
@@ -1253,6 +1258,10 @@ final class PolyglotLocalApiServer {
           delegate: delegate, toolName: toolName, args: args,
           callerSessionId: callerSessionId, callerBranchId: callerBranchId,
         );
+        for (final ext in _mcpExtensions) {
+          if (resp != null) break;
+          resp = await ext.handleToolCall(toolName: toolName, args: args, callerSessionId: callerSessionId, callerBranchId: callerBranchId);
+        }
       }
       if (resp != null && resp.isSuccess) {
         final enriched = enrichSessionToolNodeIdentityBody(
@@ -1693,7 +1702,7 @@ final class PolyglotLocalApiServer {
     return resp;
   }
 
-  static List<Map<String, Object?>> _buildMcpToolDefinitions() {
+  static List<Map<String, Object?>> _buildMcpToolDefinitions([List<LocalMcpExtensionProvider> extensions = const <LocalMcpExtensionProvider>[]]) {
     const nodeIdSchema = <String, Object?>{
       'type': 'string',
       'description':
@@ -1716,7 +1725,7 @@ final class PolyglotLocalApiServer {
         },
       },
     ];
-    for (final raw in _mcpToolDefinitions) {
+    for (final raw in <Map<String, Object?>>[..._mcpToolDefinitions, for (final ext in extensions) ...ext.toolDefinitions]) {
       final copy = Map<String, Object?>.of(raw);
       final schema = Map<String, Object?>.of(
         raw['inputSchema']! as Map<String, Object?>,

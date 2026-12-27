@@ -18,6 +18,10 @@ import 'infra/polyglot_local_api_server.dart';
 import 'infra/polyglot_plan_mcp_server.dart';
 import 'infra/process_runner.dart';
 import 'infra/rolling_log_sink.dart';
+import 'knowledge/knowledge_context_radar_hook.dart';
+import 'knowledge/knowledge_mcp_handler.dart';
+import 'knowledge/knowledge_service.dart';
+import 'knowledge/knowledge_sqlite_store.dart';
 import 'l10n/l10n.dart';
 import 'services/acpd_engine_bridge.dart';
 import 'services/app_settings.dart';
@@ -36,6 +40,7 @@ import 'services/web_chip_live_service.dart';
 import 'services/web_chip_yaml_plugin.dart';
 import 'services/workspace_service.dart';
 import 'session/agent_state_event.dart';
+import 'session/hooks/hook_models.dart';
 import 'session/polyglot_db.dart';
 import 'session/session_controller.dart';
 import 'ui/design/polyglot_theme.dart';
@@ -83,6 +88,8 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late final PolyglotComputerUseMcpServer _computerUseMcpServer;
   late final PolyglotLocalApiService _localApiService;
   late final PolyglotLocalApiServer _localApiServer;
+  late final KnowledgeService _knowledgeService;
+  late final KnowledgeMcpHandler _knowledgeMcpHandler;
   late final PetRuntimeService _petRuntimeService;
   late final HubRelayService _hubRelayService;
   late final SessionManager _sessionManager;
@@ -243,6 +250,11 @@ final class _PolyglotAppState extends State<PolyglotApp> {
           ? _paths.localApiDiscoveryFilePath
           : null,
     );
+    _knowledgeService = _openKnowledgeService(attachRollingLogs);
+    _knowledgeMcpHandler = KnowledgeMcpHandler(
+      knowledgeService: _knowledgeService,
+    );
+    _localApiServer.registerMcpExtension(_knowledgeMcpHandler);
     _skillsRegistry = SkillsRegistry();
     _shellAssistantService = ShellAssistantService(
       processRunner: _processRunner,
@@ -290,6 +302,12 @@ final class _PolyglotAppState extends State<PolyglotApp> {
           _settingsService.settings.computerUseMcpEnabled,
       localApiServer: _localApiServer,
       shouldAttachLocalApiMcp: () => _settingsService.settings.localApiEnabled,
+      extraBuiltinHookRunners: <LifecycleHookRunner>[
+        KnowledgeContextRadarHookPlugin(
+          knowledgeService: _knowledgeService,
+          scratchWorkspacePath: _paths.scratchWorkspaceDirPath,
+        ),
+      ],
       shouldPersistQueue: () => _settingsService.settings.persistPromptQueue,
       defaultSkillsRegistry: _skillsRegistry,
       shellAssistant: _shellAssistantService,
@@ -329,6 +347,8 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       skillsRegistry: _skillsRegistry,
       logBuffer: _logBuffer,
       acpdEngineBridge: _acpdEngineBridge,
+      knowledgeService: _knowledgeService,
+      knowledgeMcpHandler: _knowledgeMcpHandler,
     );
     _hubRelayService.attachSessionManager();
     _hostMemoryRegistry
@@ -337,7 +357,8 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       ..register(_browserService)
       ..register(_webChipLiveService)
       ..register(_sessionManager)
-      ..register(_hubRelayService);
+      ..register(_hubRelayService)
+      ..register(_knowledgeService);
     _localApiServer.attachRemoteMcpBridge(
       onForwardRemoteMcpTool: ({
         required nodeId,
@@ -394,6 +415,38 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       accentId: _accentColorId,
     );
     _settingsService.addListener(_onAppAppearanceSettingsChanged);
+  }
+
+  KnowledgeService _openKnowledgeService(bool persistent) {
+    final s = _settingsService.settings;
+    final hubServerId = s.hubRelayUrl.trim().isNotEmpty
+        ? s.hubRelayUrl.trim()
+        : 'local';
+    final authorityNodeId = s.hubRelayNodeId.trim().isNotEmpty
+        ? s.hubRelayNodeId.trim()
+        : (s.hubRelayDeviceId.trim().isNotEmpty
+              ? s.hubRelayDeviceId.trim()
+              : 'local-primary');
+    if (persistent) {
+      try {
+        return KnowledgeService.openForTenant(
+          baseDir: _paths.appDataDir,
+          hubServerId: hubServerId,
+          authorityNodeId: authorityNodeId,
+        );
+      } catch (error) {
+        debugPrint(
+          'KnowledgeSqliteStore.openForTenant failed ($error); falling back to in-memory.',
+        );
+      }
+    }
+    return KnowledgeService(
+      store: KnowledgeSqliteStore.inMemory(
+        authorityNodeId: authorityNodeId,
+        hubServerId: hubServerId,
+      ),
+      ownsStore: true,
+    );
   }
 
   void _syncCustomShortcuts() {
@@ -468,6 +521,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _petRuntimeService.dispose();
     _hostMemoryRegistry.clear();
     _hubRelayService.dispose();
+    _knowledgeService.dispose();
     unawaited(_sessionManager.closeAll());
     _workspaceService.removeListener(_syncHooksActiveWorkspace);
     _hooksConfigService.dispose();

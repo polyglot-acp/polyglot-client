@@ -5,7 +5,11 @@ import 'dart:io';
 import 'package:acp/acp.dart';
 import 'package:flutter/foundation.dart';
 import 'package:polyglot_core/polyglot_core.dart'
-    show HubClientConnectionConfig, HubClientTransport, HubClientTransportRpc;
+    show
+        HubClientConnectionConfig,
+        HubClientTransport,
+        HubClientTransportRpc,
+        KnowledgeMessageType;
 
 import '../agents/agent_registry.dart';
 import '../agents/composer_attachment.dart';
@@ -15,6 +19,8 @@ import '../infra/host_memory_governance.dart';
 import '../infra/hub_protocol.dart';
 import '../infra/log_buffer.dart';
 import '../infra/polyglot_local_api_server.dart';
+import '../knowledge/knowledge_mcp_handler.dart';
+import '../knowledge/knowledge_service.dart';
 import '../session/hub_session_mapper.dart';
 import '../session/session_controller.dart';
 import '../session/transcript_models.dart';
@@ -52,6 +58,8 @@ final class HubRelayService extends ChangeNotifier
     this.skillsRegistry,
     this.logBuffer,
     this.acpdEngineBridge,
+    this.knowledgeService,
+    this.knowledgeMcpHandler,
     HubRelayClient? client,
     String? appVersionOverride,
     this.heartbeatInterval = const Duration(seconds: 25),
@@ -165,6 +173,11 @@ final class HubRelayService extends ChangeNotifier
       getLocalDeviceName: () => localDeviceName,
       sendEnvelope: _transport.sendIfOpen,
     );
+    knowledgeService?.attachHubRelayBridge(
+      getLocalNodeId: () => localNodeId,
+      sendHubEnvelope: _transport.sendIfOpen,
+      isHubConnected: () => isConnected,
+    );
   }
 
   static const int maxUploadFileBytes = HubClientTransport.maxUploadFileBytes;
@@ -184,6 +197,8 @@ final class HubRelayService extends ChangeNotifier
   final SkillsRegistry? skillsRegistry;
   final LogBuffer? logBuffer;
   final AcpdEngineBridge? acpdEngineBridge;
+  final KnowledgeService? knowledgeService;
+  final KnowledgeMcpHandler? knowledgeMcpHandler;
   final String _appVersion;
   final Duration heartbeatInterval;
   final Duration heartbeatTimeout;
@@ -1082,7 +1097,17 @@ final class HubRelayService extends ChangeNotifier
       case HubMessageType.nodeFileTransferAbort:
         _hostHandler.handleNodeFileTransfer(env);
       case HubMessageType.nodeMcpCall:
-        unawaited(_hostHandler.handleNodeMcpCall(env));
+        final mcpToolName = (env.payload['toolName'] as String?)?.trim() ?? '';
+        if (knowledgeMcpHandler != null &&
+            knowledgeMcpHandler!.handlesTool(mcpToolName)) {
+          unawaited(_handleKnowledgeNodeMcpCall(env, mcpToolName));
+        } else {
+          unawaited(_hostHandler.handleNodeMcpCall(env));
+        }
+      case KnowledgeMessageType.snapshotReq:
+      case KnowledgeMessageType.patchesReq:
+      case KnowledgeMessageType.patchCommitReq:
+        knowledgeService?.handleHubEnvelope(env);
       case HubMessageType.sessionSubscribe:
         unawaited(_hostHandler.handleSessionSubscribe(env));
       case HubMessageType.sessionUnsubscribe:
@@ -1112,6 +1137,50 @@ final class HubRelayService extends ChangeNotifier
       default:
         break;
     }
+  }
+
+  Future<void> _handleKnowledgeNodeMcpCall(
+    HubEnvelope env,
+    String toolName,
+  ) async {
+    final corr = env.correlationId ?? env.id;
+    final rawArgs = env.payload['args'];
+    final args = rawArgs is Map
+        ? rawArgs.map((k, v) => MapEntry(k.toString(), v))
+        : const <String, Object?>{};
+    final callerSessionId = (env.payload['callerSessionId'] as String?)?.trim();
+    final resp = await knowledgeMcpHandler!.handleToolCall(
+      toolName: toolName,
+      args: args,
+      callerSessionId: callerSessionId != null && callerSessionId.isNotEmpty
+          ? callerSessionId
+          : null,
+    );
+    if (resp == null) {
+      _transport.sendIfOpen(
+        HubEnvelope(
+          type: HubMessageType.error,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'code': 'unknown_tool',
+            'message': 'Unknown Polyglot taxonomy MCP tool: $toolName',
+          },
+        ),
+      );
+      return;
+    }
+    _transport.sendIfOpen(
+      HubEnvelope(
+        type: HubMessageType.ack,
+        nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+        correlationId: corr,
+        payload: <String, Object?>{
+          'ok': resp.isSuccess,
+          'statusCode': resp.statusCode,
+          'body': resp.body,
+        },
+      ),
+    );
   }
 
   HubClientConnectionConfig _buildConnectionConfig() {
