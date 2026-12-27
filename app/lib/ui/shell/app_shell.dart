@@ -12,6 +12,7 @@ import '../../infra/desktop_window.dart';
 import '../../infra/log_buffer.dart';
 import '../../infra/quick_prompt_hotkey.dart';
 import '../../infra/window_drop_bridge.dart';
+import '../../knowledge/knowledge_service.dart';
 import '../../l10n/l10n.dart';
 import '../../services/app_settings.dart';
 import '../../services/built_in_browser_service.dart';
@@ -79,6 +80,7 @@ final class AppShell extends StatefulWidget {
     this.petRuntimeService,
     this.hubRelayService,
     this.localApiService,
+    this.knowledgeService,
     this.autoDetectOnInit = true,
     this.globalHotkeyBackend,
   });
@@ -100,6 +102,7 @@ final class AppShell extends StatefulWidget {
   final PetRuntimeService? petRuntimeService;
   final HubRelayService? hubRelayService;
   final PolyglotLocalApiService? localApiService;
+  final KnowledgeService? knowledgeService;
   final bool autoDetectOnInit;
   final GlobalHotkeyBackend? globalHotkeyBackend;
 
@@ -1287,6 +1290,7 @@ final class _AppShellState extends State<AppShell> {
                             sessionManager: widget.sessionManager,
                             workspaceService: widget.workspaceService,
                             hubRelayService: widget.hubRelayService,
+                            knowledgeService: widget.knowledgeService,
                             remoteCoordinator: _remoteCoordinator,
                             agentRegistry: widget.agentRegistry,
                             commandRegistry: widget.commandRegistry,
@@ -1372,6 +1376,7 @@ final class _AppShellState extends State<AppShell> {
                               commandRegistry: widget.commandRegistry,
                               settings: settings,
                               remoteCoordinator: _remoteCoordinator,
+                              knowledgeService: widget.knowledgeService,
                               isSidebarOpen: metrics.effectiveSidebarOpen,
                               isContextPanelOpen: metrics.effectiveContextOpen,
                               isPaletteOpen: _layout.paletteOpen,
