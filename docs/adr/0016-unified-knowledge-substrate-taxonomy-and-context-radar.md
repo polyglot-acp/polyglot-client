@@ -255,8 +255,8 @@ Update this table in-place as each node transitions (`Pending` → `In Progress`
 | **N4** | S1 | `polyglot-mobile` | `N1`, `N2` | `Done` | `main` (`fe47eec`, merged `feat/adr-0016-mobile-knowledge`) | PDA decoupled knowledge store + Outbox, C2C sync, PDA MCP + Radar Hook; 13/13 tests green |
 | **N7** | S1 | `polyglot-web` | `N2` | `Done` | `main` (`8c3cb02`, merged `feat/adr-0016-web-knowledge`) | `src/ext/knowledge/` C2C WS client + store + thin sidebar UI; 105/105 tests & `vite build` green |
 | **N5** | S1 | polyglot (pp/) | N3 | Done | main ($n5MergeSha, merged eat/adr-0016-desktop-knowledge-ui) | Desktop thin UI (Topic Folders, Dynamic Time View, Curation Pill, Compaction/Undo Drawer); 26/26 tests green |
-| **N6** | S1 | `polyglot-mobile` | `N4` | `In Progress` | `feat/adr-0016-mobile-knowledge-ui` (`session-1798348538139-9`) | Mobile Sky Islands thin UI (Home Switch, Curation Pill, Compaction Sheet, `360×792` tests) |
-| **G1** | S1 | All | `N5`, `N6`, `N7` | `Pending` | — | Stage 1 Acceptance Gate: live Desktop ↔ PDA Radar + `dryRun` Compaction benchmark |
+| **N6** | S1 | polyglot-mobile | N4 | Done | main ($n6MergeSha, merged eat/adr-0016-mobile-knowledge-ui) | Mobile Sky Islands thin UI (Home Switch, Curation Pill, Compaction/Undo Sheet); 19/19 tests incl. 360×792 gate green |
+| **G1** | S1 | All | `N5`, `N6`, `N7` | `In Progress` | All 5 repos `main` merged | Automated cross-repo test suites 100% green; awaiting push + `polyglot-mobile` ref bump + live Desktop ↔ PDA smoke |
 | **N8** | S2 | `polyglot*` | `G1` | `Pending` | — | Wave 4B Atomic Cards, `GroundingValidator`, `ADR 0007` `session/fork` in-situ distill, `polyglot_kb_*` |
 | **N9** | S2 | `polyglot*` | `N8` | `Pending` | — | Spatial Nav (Index Lens tear-off, Semantic Scrubber, Jump Breadcrumb) + $O(1)$ Auto-MOC |
 
