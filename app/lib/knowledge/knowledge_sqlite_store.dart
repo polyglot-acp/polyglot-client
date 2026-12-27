@@ -1,9 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 import 'package:polyglot_core/polyglot_core.dart';
 import 'package:sqlite3/sqlite3.dart';
+
+import 'knowledge_fts_query.dart';
+import 'knowledge_sqlite_schema.dart';
 
 /// Persisted counter state driving zero-polling compaction triggers (`ADR 0016`).
 final class CompactionCounters {
@@ -29,7 +33,8 @@ final class CompactionCounters {
 ///   `kb_patch_log` and `kb_sync_outbox`.
 /// - Implements explicit idempotent [close] / [dispose] lifecycle matching
 ///   `ADR 0015` host memory governance.
-final class KnowledgeSqliteStore implements KnowledgeStore {
+final class KnowledgeSqliteStore
+    implements KnowledgeStore, KnowledgeCardIndexPort {
   KnowledgeSqliteStore._(
     this._db, {
     required this.path,
@@ -104,6 +109,8 @@ final class KnowledgeSqliteStore implements KnowledgeStore {
   static const String databaseFileName = 'polyglot_knowledge.db';
 
   static const String _metaSchemaVersion = 'schema_version';
+  static const String _metaStorageSchemaVersion = 'storage_schema_version';
+  static const int _currentStorageSchemaVersion = 2;
   static const String _metaAuthorityNodeId = 'authority_node_id';
   static const String _metaCurrentRev = 'current_rev';
   static const String _metaHubServerId = 'hub_server_id';
@@ -123,9 +130,13 @@ final class KnowledgeSqliteStore implements KnowledgeStore {
       'session_key, node_id, session_id, entry_id, folder_id, '
       'topic_tags_json, digest_summary, user_pinned, updated_by, updated_at_ms';
   static const String _cardColumns =
-      'id, folder_id, title, summary, entities_json, topic_tags_json, '
-      'anchors_json, scope, user_pinned, created_at_ms, updated_at_ms, '
-      'deleted_at_ms';
+      'id, folder_id, kind, title, summary, entities_json, topic_tags_json, '
+      'anchors_json, scope, user_pinned, embedding_model, created_at_ms, '
+      'updated_at_ms, deleted_at_ms';
+  static const String _prefixedCardColumns =
+      'c.id, c.folder_id, c.kind, c.title, c.summary, c.entities_json, '
+      'c.topic_tags_json, c.anchors_json, c.scope, c.user_pinned, '
+      'c.embedding_model, c.created_at_ms, c.updated_at_ms, c.deleted_at_ms';
   static const String _edgeColumns =
       'id, from_id, to_id, kind, scope, created_by, created_at_ms, '
       'deleted_at_ms';
@@ -200,120 +211,103 @@ final class KnowledgeSqliteStore implements KnowledgeStore {
     _db.execute('PRAGMA busy_timeout = 5000;');
     _db.execute('PRAGMA foreign_keys = ON;');
 
-    _db.execute('''
-CREATE TABLE IF NOT EXISTS kb_meta (
-  key TEXT PRIMARY KEY,
-  value TEXT NOT NULL
-);
+    _db.execute(KnowledgeSqliteSchema.baseSchemaSql);
+    _migrateStage2Schema();
+  }
 
-CREATE TABLE IF NOT EXISTS kb_folders (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  icon TEXT,
-  color_token TEXT,
-  scope TEXT NOT NULL,
-  retention TEXT NOT NULL,
-  auto_file INTEGER NOT NULL DEFAULT 1,
-  radar_eligible INTEGER NOT NULL DEFAULT 0,
-  anchor_tags_json TEXT NOT NULL DEFAULT '[]',
-  user_pinned INTEGER NOT NULL DEFAULT 0,
-  sort_order INTEGER NOT NULL DEFAULT 0,
-  created_at_ms INTEGER NOT NULL,
-  updated_at_ms INTEGER NOT NULL,
-  archived_at_ms INTEGER
-);
+  /// Cohesive additive Stage 2 schema migration keeping Stage 1 DBs 100%
+  /// backwards-compatible: adds missing `kb_cards` columns (`kind`,
+  /// `entities_text`, `cjk_tokens`, `embedding_model`, `embedding_blob`),
+  /// creates `kb_cards_fts` + atomic sync triggers, and backfills existing
+  /// Stage 1 cards into `kb_card_anchors` & `kb_cards_fts`.
+  void _migrateStage2Schema() {
+    final existingColumns = _db
+        .select('PRAGMA table_info(kb_cards);')
+        .map((r) => (r['name'] as String?) ?? '')
+        .toSet();
+    var addedColumns = false;
 
-CREATE TABLE IF NOT EXISTS kb_tags (
-  id TEXT PRIMARY KEY,
-  canonical_name TEXT NOT NULL,
-  usage_count INTEGER NOT NULL DEFAULT 0,
-  last_used_at_ms INTEGER NOT NULL DEFAULT 0,
-  status TEXT NOT NULL DEFAULT 'active'
-);
+    void ensureColumn(String name, String ddl) {
+      if (existingColumns.contains(name)) return;
+      _db.execute('ALTER TABLE kb_cards ADD COLUMN $ddl;');
+      addedColumns = true;
+    }
 
-CREATE TABLE IF NOT EXISTS kb_tag_aliases (
-  alias_normalized TEXT PRIMARY KEY,
-  canonical_tag_id TEXT NOT NULL,
-  created_at_ms INTEGER NOT NULL,
-  reason TEXT
-);
+    ensureColumn('kind', "kind TEXT NOT NULL DEFAULT 'atomic'");
+    ensureColumn('entities_text', "entities_text TEXT NOT NULL DEFAULT ''");
+    ensureColumn('cjk_tokens', "cjk_tokens TEXT NOT NULL DEFAULT ''");
+    ensureColumn('embedding_model', 'embedding_model TEXT');
+    ensureColumn('embedding_blob', 'embedding_blob BLOB');
 
-CREATE TABLE IF NOT EXISTS kb_session_overlays (
-  session_key TEXT PRIMARY KEY,
-  node_id TEXT NOT NULL,
-  session_id TEXT NOT NULL,
-  entry_id TEXT,
-  folder_id TEXT,
-  topic_tags_json TEXT NOT NULL DEFAULT '[]',
-  digest_summary TEXT,
-  user_pinned INTEGER NOT NULL DEFAULT 0,
-  updated_by TEXT NOT NULL DEFAULT 'agent',
-  updated_at_ms INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_kb_overlays_folder
-  ON kb_session_overlays(folder_id);
-CREATE INDEX IF NOT EXISTS idx_kb_overlays_session_id
-  ON kb_session_overlays(session_id);
-CREATE INDEX IF NOT EXISTS idx_kb_overlays_updated
-  ON kb_session_overlays(updated_at_ms DESC);
+    _db.execute(KnowledgeSqliteSchema.stage2FtsAndTriggersSql);
 
-CREATE TABLE IF NOT EXISTS kb_cards (
-  id TEXT PRIMARY KEY,
-  folder_id TEXT,
-  title TEXT NOT NULL,
-  summary TEXT NOT NULL,
-  entities_json TEXT NOT NULL DEFAULT '[]',
-  topic_tags_json TEXT NOT NULL DEFAULT '[]',
-  anchors_json TEXT NOT NULL DEFAULT '[]',
-  scope TEXT,
-  user_pinned INTEGER NOT NULL DEFAULT 0,
-  created_at_ms INTEGER NOT NULL,
-  updated_at_ms INTEGER NOT NULL,
-  deleted_at_ms INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_kb_cards_folder
-  ON kb_cards(folder_id);
+    final storedStorageVer =
+        int.tryParse(_readMeta(_metaStorageSchemaVersion) ?? '') ?? 1;
+    if (storedStorageVer < _currentStorageSchemaVersion || addedColumns) {
+      _backfillStage2Indexes();
+      _writeMeta(_metaStorageSchemaVersion, '$_currentStorageSchemaVersion');
+    }
+  }
 
-CREATE TABLE IF NOT EXISTS kb_edges (
-  id TEXT PRIMARY KEY,
-  from_id TEXT NOT NULL,
-  to_id TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  scope TEXT,
-  created_by TEXT NOT NULL DEFAULT 'agent',
-  created_at_ms INTEGER NOT NULL,
-  deleted_at_ms INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_kb_edges_from_to
-  ON kb_edges(from_id, to_id);
+  void _backfillStage2Indexes() {
+    _runInTransaction(() {
+      final rows = _db.select(
+        'SELECT rowid, id, title, summary, entities_json, anchors_json, deleted_at_ms '
+        'FROM kb_cards',
+      );
+      _db.execute('DELETE FROM kb_card_anchors;');
+      _db.execute('DELETE FROM kb_cards_fts;');
+      for (final row in rows) {
+        final cardId = (row['id'] as String?) ?? '';
+        if (cardId.isEmpty) continue;
+        final title = (row['title'] as String?) ?? '';
+        final summary = (row['summary'] as String?) ?? '';
+        final entities = _decodeStringList(row['entities_json'] as String?);
+        final entitiesText = formatCardEntitiesForFts(entities);
+        final cjkTokens = buildCjkIndexText(
+          title: title,
+          summary: summary,
+          entities: entities,
+        );
+        // UPDATE triggers trg_kb_cards_fts_au to re-populate kb_cards_fts
+        // atomically for every active card.
+        _db.execute(
+          'UPDATE kb_cards SET entities_text = ?, cjk_tokens = ? WHERE id = ?',
+          <Object?>[entitiesText, cjkTokens, cardId],
+        );
+        final deletedAtMs = (row['deleted_at_ms'] as num?)?.toInt();
+        if (deletedAtMs == null) {
+          final anchors = _decodeList(row['anchors_json'] as String?)
+              .whereType<Map<Object?, Object?>>()
+              .map((m) => SourceAnchor.fromJson(m.cast<String, Object?>()))
+              .toList(growable: false);
+          _replaceCardAnchors(cardId, anchors);
+        }
+      }
+    });
+  }
 
-CREATE TABLE IF NOT EXISTS kb_patch_log (
-  rev INTEGER PRIMARY KEY,
-  patch_id TEXT NOT NULL UNIQUE,
-  client_op_id TEXT NOT NULL UNIQUE,
-  base_rev INTEGER NOT NULL,
-  expected_rev INTEGER,
-  actor TEXT NOT NULL,
-  device_id TEXT NOT NULL,
-  ops_json TEXT NOT NULL DEFAULT '[]',
-  reason TEXT,
-  reverts_patch_id TEXT,
-  created_at_ms INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS kb_undo_snapshots (
-  patch_id TEXT PRIMARY KEY,
-  snapshot_json TEXT NOT NULL,
-  created_at_ms INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS kb_sync_outbox (
-  seq INTEGER PRIMARY KEY AUTOINCREMENT,
-  client_op_id TEXT NOT NULL UNIQUE,
-  patch_json TEXT NOT NULL,
-  created_at_ms INTEGER NOT NULL
-);
-''');
+  void _replaceCardAnchors(String cardId, List<SourceAnchor> anchors) {
+    _db.execute('DELETE FROM kb_card_anchors WHERE card_id = ?', <Object?>[
+      cardId,
+    ]);
+    for (final anchor in anchors) {
+      if (anchor.sessionId.trim().isEmpty) continue;
+      _db.execute(
+        '''
+INSERT OR REPLACE INTO kb_card_anchors (
+  card_id, anchor_key, node_id, session_id, entry_id
+) VALUES (?, ?, ?, ?, ?)
+''',
+        <Object?>[
+          cardId,
+          anchor.fullKey,
+          anchor.nodeId,
+          anchor.sessionId,
+          anchor.entryId,
+        ],
+      );
+    }
   }
 
   void _loadMeta() {
@@ -333,6 +327,7 @@ CREATE TABLE IF NOT EXISTS kb_sync_outbox (
     }
 
     _writeMeta(_metaSchemaVersion, '$knowledgeSchemaVersion');
+    _writeMeta(_metaStorageSchemaVersion, '$_currentStorageSchemaVersion');
     _writeMeta(_metaHubServerId, hubServerId);
     _writeMeta(_metaUserId, userId);
   }
@@ -389,6 +384,7 @@ CREATE TABLE IF NOT EXISTS kb_sync_outbox (
       'kb_tag_aliases',
       'kb_session_overlays',
       'kb_cards',
+      'kb_card_anchors',
       'kb_edges',
       'kb_patch_log',
       'kb_undo_snapshots',
@@ -416,6 +412,15 @@ CREATE TABLE IF NOT EXISTS kb_sync_outbox (
     _ensureOpen();
     final rows = _db.select(
       "SELECT COUNT(*) AS cnt FROM kb_tags WHERE status = 'active'",
+    );
+    return (rows.first['cnt'] as num?)?.toInt() ?? 0;
+  }
+
+  /// Counts active (non-deleted) knowledge cards without hydrating rows (`ADR 0015`).
+  int countActiveCards() {
+    _ensureOpen();
+    final rows = _db.select(
+      'SELECT COUNT(*) AS cnt FROM kb_cards WHERE deleted_at_ms IS NULL',
     );
     return (rows.first['cnt'] as num?)?.toInt() ?? 0;
   }
@@ -751,39 +756,411 @@ ON CONFLICT(session_key) DO UPDATE SET
   @override
   void upsertCard(KnowledgeCard card) {
     _ensureOpen();
-    _db.execute(
-      '''
+    final entitiesText = formatCardEntitiesForFts(card.entities);
+    final cjkTokens = buildCjkIndexText(
+      title: card.title,
+      summary: card.summary,
+      entities: card.entities,
+    );
+    _runInTransaction(() {
+      _db.execute(
+        '''
 INSERT INTO kb_cards (
-  id, folder_id, title, summary, entities_json, topic_tags_json, anchors_json,
-  scope, user_pinned, created_at_ms, updated_at_ms, deleted_at_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  id, folder_id, kind, title, summary, entities_json, entities_text, cjk_tokens,
+  topic_tags_json, anchors_json, scope, user_pinned, embedding_model,
+  embedding_blob, created_at_ms, updated_at_ms, deleted_at_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
   folder_id = excluded.folder_id,
+  kind = excluded.kind,
   title = excluded.title,
   summary = excluded.summary,
   entities_json = excluded.entities_json,
+  entities_text = excluded.entities_text,
+  cjk_tokens = excluded.cjk_tokens,
   topic_tags_json = excluded.topic_tags_json,
   anchors_json = excluded.anchors_json,
   scope = excluded.scope,
   user_pinned = excluded.user_pinned,
+  embedding_model = excluded.embedding_model,
+  embedding_blob = CASE
+    WHEN excluded.embedding_model IS kb_cards.embedding_model
+      AND excluded.title = kb_cards.title
+      AND excluded.summary = kb_cards.summary
+      AND excluded.entities_text = kb_cards.entities_text
+    THEN kb_cards.embedding_blob
+    ELSE NULL
+  END,
   updated_at_ms = excluded.updated_at_ms,
   deleted_at_ms = excluded.deleted_at_ms
 ''',
-      <Object?>[
-        card.id,
-        card.folderId,
-        card.title,
-        card.summary,
-        jsonEncode(card.entities),
-        jsonEncode(card.topicTags),
-        jsonEncode(card.anchors.map((a) => a.toJson()).toList(growable: false)),
-        card.scope,
-        card.userPinned ? 1 : 0,
-        card.createdAtMs,
-        card.updatedAtMs,
-        card.deletedAtMs,
-      ],
+        <Object?>[
+          card.id,
+          card.folderId,
+          card.kind.wireValue,
+          card.title,
+          card.summary,
+          jsonEncode(card.entities),
+          entitiesText,
+          cjkTokens,
+          jsonEncode(card.topicTags),
+          jsonEncode(
+            card.anchors.map((a) => a.toJson()).toList(growable: false),
+          ),
+          card.scope,
+          card.userPinned ? 1 : 0,
+          card.embeddingModel,
+          card.createdAtMs,
+          card.updatedAtMs,
+          card.deletedAtMs,
+        ],
+      );
+      if (card.isDeleted) {
+        _db.execute('DELETE FROM kb_card_anchors WHERE card_id = ?', <Object?>[
+          card.id,
+        ]);
+      } else {
+        _replaceCardAnchors(card.id, card.anchors);
+      }
+    });
+  }
+
+  /// Reads the optional local embedding vector blob for [cardId], or `null`
+  /// when local-first FTS5-only mode is active (default).
+  Uint8List? getCardEmbeddingBlob(String cardId) {
+    _ensureOpen();
+    final rows = _db.select(
+      'SELECT embedding_blob FROM kb_cards WHERE id = ?',
+      <Object?>[cardId],
     );
+    if (rows.isEmpty) return null;
+    final raw = rows.first['embedding_blob'];
+    return raw is Uint8List ? raw : null;
+  }
+
+  /// Persists or clears the optional local embedding metadata/blob on [cardId].
+  void setCardEmbedding(
+    String cardId, {
+    required String? modelId,
+    required Uint8List? blob,
+  }) {
+    _ensureOpen();
+    _db.execute(
+      'UPDATE kb_cards SET embedding_model = ?, embedding_blob = ? WHERE id = ?',
+      <Object?>[modelId, blob, cardId],
+    );
+  }
+
+  @override
+  List<KnowledgeCard> searchCards(
+    String query, {
+    String? folderId,
+    KnowledgeCardKind? kind,
+    String? tagId,
+    String? scope,
+    int limit = 20,
+  }) {
+    final normalizedTag = (tagId != null && tagId.trim().isNotEmpty)
+        ? canonicalTagIdFor(tagId)
+        : null;
+    return searchCardsWithPolicy(
+      query: query,
+      folderId: folderId,
+      kind: kind,
+      requiredTags: (normalizedTag != null && normalizedTag.isNotEmpty)
+          ? <String>[normalizedTag]
+          : const <String>[],
+      scope: scope,
+      includeArchived: false,
+      excludeIsolatedFolders: false,
+      limit: limit,
+    );
+  }
+
+  /// Bounded SQLite FTS5 + policy-aware card search pushing folder isolation,
+  /// archived-folder/tombstone policy, and multi-tag `json_each` filters into
+  /// SQL `WHERE` **before** `LIMIT` (zero full-table scans, zero post-`LIMIT`
+  /// truncation).
+  List<KnowledgeCard> searchCardsWithPolicy({
+    String query = '',
+    String? folderId,
+    KnowledgeCardKind? kind,
+    List<String> requiredTags = const <String>[],
+    String? scope,
+    bool includeArchived = false,
+    bool excludeIsolatedFolders = false,
+    int limit = 20,
+  }) {
+    _ensureOpen();
+    if (limit <= 0) return const <KnowledgeCard>[];
+    final clampedLimit = limit.clamp(1, 200);
+    final trimmedQuery = query.trim();
+    final normalizedScope = (scope != null && scope.trim().isNotEmpty)
+        ? normalizeKnowledgeScope(scope).toLowerCase()
+        : null;
+    final cleanTags = requiredTags
+        .map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+
+    if (trimmedQuery.isEmpty) {
+      return _queryCardsWithoutFts(
+        folderId: folderId,
+        kind: kind,
+        requiredTags: cleanTags,
+        normalizedScope: normalizedScope,
+        includeArchived: includeArchived,
+        excludeIsolatedFolders: excludeIsolatedFolders,
+        limit: clampedLimit,
+      );
+    }
+
+    final plan = buildFts5QueryPlan(trimmedQuery);
+    if (plan.isEmpty) {
+      return const <KnowledgeCard>[];
+    }
+
+    final candidateCap = (clampedLimit * 4).clamp(64, 256);
+    final candidates = <String, KnowledgeCard>{};
+
+    void collectFts(String matchExpr, int fetchLimit) {
+      final rows = _selectFtsCandidateRows(
+        matchExpr: matchExpr,
+        folderId: folderId,
+        kind: kind,
+        requiredTags: cleanTags,
+        normalizedScope: normalizedScope,
+        includeArchived: includeArchived,
+        excludeIsolatedFolders: excludeIsolatedFolders,
+        limit: fetchLimit,
+      );
+      for (final row in rows) {
+        final card = _rowToCard(row);
+        candidates.putIfAbsent(card.id, () => card);
+      }
+    }
+
+    collectFts(plan.conjunctiveQuery, candidateCap);
+    if (candidates.length < clampedLimit && plan.hasMultipleTerms) {
+      collectFts(plan.disjunctiveQuery, candidateCap);
+    }
+
+    final queryTokens = tokenizeKnowledgeText(trimmedQuery);
+    final queryLower = trimmedQuery.toLowerCase();
+
+    if (includeArchived) {
+      // Bounded partial-index scan over soft-deleted tombstones only
+      // (`idx_kb_cards_deleted_updated`, never touching active rows).
+      final deletedRows = _selectDeletedCandidateRows(
+        folderId: folderId,
+        kind: kind,
+        requiredTags: cleanTags,
+        normalizedScope: normalizedScope,
+        excludeIsolatedFolders: excludeIsolatedFolders,
+        limit: candidateCap,
+      );
+      for (final row in deletedRows) {
+        final card = _rowToCard(row);
+        if (candidates.containsKey(card.id)) continue;
+        final s = scoreKnowledgeCard(
+          card,
+          queryRaw: trimmedQuery,
+          queryLower: queryLower,
+          queryTokens: queryTokens,
+        );
+        if (s > 0.0) {
+          candidates[card.id] = card;
+        }
+      }
+    }
+
+    if (candidates.isEmpty) return const <KnowledgeCard>[];
+
+    final scored = <({KnowledgeCard card, double score})>[];
+    for (final card in candidates.values) {
+      final baseScore = scoreKnowledgeCard(
+        card,
+        queryRaw: trimmedQuery,
+        queryLower: queryLower,
+        queryTokens: queryTokens,
+      );
+      // FTS5 prefix hits (e.g. "know" -> "knowledge" inside summary) still rank
+      // cleanly below exact token/entity/title matches via a tiny positive floor.
+      scored.add((card: card, score: baseScore > 0.0 ? baseScore : 0.1));
+    }
+
+    scored.sort((a, b) {
+      final scoreCmp = b.score.compareTo(a.score);
+      if (scoreCmp != 0) return scoreCmp;
+      final timeCmp = b.card.updatedAtMs.compareTo(a.card.updatedAtMs);
+      if (timeCmp != 0) return timeCmp;
+      return a.card.id.compareTo(b.card.id);
+    });
+
+    return scored
+        .take(clampedLimit)
+        .map((e) => e.card)
+        .toList(growable: false);
+  }
+
+  List<KnowledgeCard> _queryCardsWithoutFts({
+    required String? folderId,
+    required KnowledgeCardKind? kind,
+    required List<String> requiredTags,
+    required String? normalizedScope,
+    required bool includeArchived,
+    required bool excludeIsolatedFolders,
+    required int limit,
+  }) {
+    final where = <String>[];
+    final params = <Object?>[];
+    KnowledgeSqliteSchema.appendCardFilterPredicates(
+      where: where,
+      params: params,
+      columnPrefix: 'c.',
+      folderId: folderId,
+      kind: kind,
+      requiredTags: requiredTags,
+      normalizedScope: normalizedScope,
+      includeArchived: includeArchived,
+      excludeIsolatedFolders: excludeIsolatedFolders,
+    );
+    params.add(limit);
+    final whereClause = where.isEmpty ? '' : 'WHERE ${where.join(' AND ')} ';
+    final rows = _db.select(
+      'SELECT $_prefixedCardColumns '
+      'FROM kb_cards c '
+      'LEFT JOIN kb_folders f ON f.id = c.folder_id '
+      '$whereClause'
+      'ORDER BY c.updated_at_ms DESC, c.id ASC LIMIT ?',
+      params,
+    );
+    return rows.map(_rowToCard).toList(growable: false);
+  }
+
+  ResultSet _selectFtsCandidateRows({
+    required String matchExpr,
+    required String? folderId,
+    required KnowledgeCardKind? kind,
+    required List<String> requiredTags,
+    required String? normalizedScope,
+    required bool includeArchived,
+    required bool excludeIsolatedFolders,
+    required int limit,
+  }) {
+    final where = <String>['kb_cards_fts MATCH ?'];
+    final params = <Object?>[matchExpr];
+    KnowledgeSqliteSchema.appendCardFilterPredicates(
+      where: where,
+      params: params,
+      columnPrefix: 'c.',
+      folderId: folderId,
+      kind: kind,
+      requiredTags: requiredTags,
+      normalizedScope: normalizedScope,
+      includeArchived: includeArchived,
+      excludeIsolatedFolders: excludeIsolatedFolders,
+    );
+    params.add(limit);
+    return _db.select(
+      'SELECT $_prefixedCardColumns '
+      'FROM kb_cards_fts '
+      'INNER JOIN kb_cards c ON c.rowid = kb_cards_fts.rowid '
+      'LEFT JOIN kb_folders f ON f.id = c.folder_id '
+      'WHERE ${where.join(' AND ')} '
+      'ORDER BY bm25(kb_cards_fts) ASC, c.updated_at_ms DESC, c.id ASC '
+      'LIMIT ?',
+      params,
+    );
+  }
+
+  ResultSet _selectDeletedCandidateRows({
+    required String? folderId,
+    required KnowledgeCardKind? kind,
+    required List<String> requiredTags,
+    required String? normalizedScope,
+    required bool excludeIsolatedFolders,
+    required int limit,
+  }) {
+    final where = <String>['c.deleted_at_ms IS NOT NULL'];
+    final params = <Object?>[];
+    KnowledgeSqliteSchema.appendCardFilterPredicates(
+      where: where,
+      params: params,
+      columnPrefix: 'c.',
+      folderId: folderId,
+      kind: kind,
+      requiredTags: requiredTags,
+      normalizedScope: normalizedScope,
+      includeArchived: true,
+      excludeIsolatedFolders: excludeIsolatedFolders,
+    );
+    params.add(limit);
+    return _db.select(
+      'SELECT $_prefixedCardColumns '
+      'FROM kb_cards c '
+      'LEFT JOIN kb_folders f ON f.id = c.folder_id '
+      'WHERE ${where.join(' AND ')} '
+      'ORDER BY c.updated_at_ms DESC, c.id ASC LIMIT ?',
+      params,
+    );
+  }
+
+  @override
+  List<KnowledgeCard> listCardsBySessionAnchor(
+    String sessionId, {
+    String? nodeId,
+  }) {
+    _ensureOpen();
+    final trimmedSession = sessionId.trim();
+    if (trimmedSession.isEmpty) return const <KnowledgeCard>[];
+    final trimmedNode = nodeId?.trim();
+    final hasNodeFilter = trimmedNode != null && trimmedNode.isNotEmpty;
+    final params = <Object?>[trimmedSession];
+    final nodeClause = hasNodeFilter ? 'AND a.node_id = ? ' : '';
+    if (hasNodeFilter) {
+      params.add(trimmedNode);
+    }
+    final rows = _db.select(
+      'SELECT DISTINCT $_prefixedCardColumns '
+      'FROM kb_card_anchors a '
+      'INNER JOIN kb_cards c ON c.id = a.card_id '
+      'WHERE a.session_id = ? $nodeClause'
+      'AND c.deleted_at_ms IS NULL '
+      'ORDER BY c.updated_at_ms DESC, c.id ASC',
+      params,
+    );
+    return rows.map(_rowToCard).toList(growable: false);
+  }
+
+  @override
+  List<KnowledgeEdge> listEdgesForCard(
+    String cardId, {
+    KnowledgeEdgeKind? kind,
+    bool includeDeleted = false,
+  }) {
+    _ensureOpen();
+    final trimmed = cardId.trim();
+    if (trimmed.isEmpty) return const <KnowledgeEdge>[];
+    final extra = <String>[];
+    final extraParams = <Object?>[];
+    if (kind != null) {
+      extra.add('kind = ?');
+      extraParams.add(kind.wireValue);
+    }
+    if (!includeDeleted) {
+      extra.add('deleted_at_ms IS NULL');
+    }
+    final extraClause = extra.isEmpty ? '' : ' AND ${extra.join(' AND ')}';
+    final rows = _db.select(
+      'SELECT $_edgeColumns FROM kb_edges WHERE from_id = ?$extraClause '
+      'UNION '
+      'SELECT $_edgeColumns FROM kb_edges WHERE to_id = ?$extraClause '
+      'ORDER BY id ASC',
+      <Object?>[trimmed, ...extraParams, trimmed, ...extraParams],
+    );
+    return rows.map(_rowToEdge).toList(growable: false);
   }
 
   @override
@@ -964,6 +1341,7 @@ ON CONFLICT(patch_id) DO UPDATE SET
       _db.execute('DELETE FROM kb_tags;');
       _db.execute('DELETE FROM kb_tag_aliases;');
       _db.execute('DELETE FROM kb_session_overlays;');
+      _db.execute('DELETE FROM kb_card_anchors;');
       _db.execute('DELETE FROM kb_cards;');
       _db.execute('DELETE FROM kb_edges;');
 
@@ -1091,128 +1469,20 @@ VALUES (?, ?, ?)
     }
   }
 
-  static TopicFolder _rowToFolder(Row row) {
-    return TopicFolder(
-      id: (row['id'] as String?) ?? '',
-      name: (row['name'] as String?) ?? '',
-      icon: row['icon'] as String?,
-      colorToken: row['color_token'] as String?,
-      policy: FolderPolicy(
-        scope: FolderScope.fromWire(row['scope'] as String?),
-        retention: RetentionState.fromWire(row['retention'] as String?),
-        autoFile: ((row['auto_file'] as num?)?.toInt() ?? 1) != 0,
-        radarEligible: ((row['radar_eligible'] as num?)?.toInt() ?? 0) != 0,
-      ),
-      anchorTags: _decodeStringList(row['anchor_tags_json'] as String?),
-      userPinned: ((row['user_pinned'] as num?)?.toInt() ?? 0) != 0,
-      sortOrder: (row['sort_order'] as num?)?.toInt() ?? 0,
-      createdAtMs: (row['created_at_ms'] as num?)?.toInt() ?? 0,
-      updatedAtMs: (row['updated_at_ms'] as num?)?.toInt() ?? 0,
-      archivedAtMs: (row['archived_at_ms'] as num?)?.toInt(),
-    );
-  }
-
-  static TagEntry _rowToTag(Row row) {
-    return TagEntry(
-      id: (row['id'] as String?) ?? '',
-      canonicalName: (row['canonical_name'] as String?) ?? '',
-      usageCount: (row['usage_count'] as num?)?.toInt() ?? 0,
-      lastUsedAtMs: (row['last_used_at_ms'] as num?)?.toInt() ?? 0,
-      status: TagStatus.fromWire(row['status'] as String?),
-    );
-  }
-
-  static TagAlias _rowToAlias(Row row) {
-    return TagAlias(
-      aliasNormalized: (row['alias_normalized'] as String?) ?? '',
-      canonicalTagId: (row['canonical_tag_id'] as String?) ?? '',
-      createdAtMs: (row['created_at_ms'] as num?)?.toInt() ?? 0,
-      reason: row['reason'] as String?,
-    );
-  }
-
-  static SessionOverlay _rowToOverlay(Row row) {
-    return SessionOverlay(
-      anchor: SourceAnchor(
-        nodeId: (row['node_id'] as String?) ?? '',
-        sessionId: (row['session_id'] as String?) ?? '',
-        entryId: row['entry_id'] as String?,
-      ),
-      folderId: row['folder_id'] as String?,
-      topicTags: _decodeStringList(row['topic_tags_json'] as String?),
-      digestSummary: row['digest_summary'] as String?,
-      userPinned: ((row['user_pinned'] as num?)?.toInt() ?? 0) != 0,
-      updatedBy: CurationActor.fromWire(row['updated_by'] as String?),
-      updatedAtMs: (row['updated_at_ms'] as num?)?.toInt() ?? 0,
-    );
-  }
-
-  static KnowledgeCard _rowToCard(Row row) {
-    final rawAnchors = _decodeList(row['anchors_json'] as String?);
-    final anchors = rawAnchors
-        .whereType<Map<Object?, Object?>>()
-        .map((m) => SourceAnchor.fromJson(m.cast<String, Object?>()))
-        .toList(growable: false);
-    return KnowledgeCard(
-      id: (row['id'] as String?) ?? '',
-      folderId: row['folder_id'] as String?,
-      title: (row['title'] as String?) ?? '',
-      summary: (row['summary'] as String?) ?? '',
-      entities: _decodeStringList(row['entities_json'] as String?),
-      topicTags: _decodeStringList(row['topic_tags_json'] as String?),
-      anchors: anchors,
-      scope: row['scope'] as String?,
-      userPinned: ((row['user_pinned'] as num?)?.toInt() ?? 0) != 0,
-      createdAtMs: (row['created_at_ms'] as num?)?.toInt() ?? 0,
-      updatedAtMs: (row['updated_at_ms'] as num?)?.toInt() ?? 0,
-      deletedAtMs: (row['deleted_at_ms'] as num?)?.toInt(),
-    );
-  }
-
-  static KnowledgeEdge _rowToEdge(Row row) {
-    return KnowledgeEdge(
-      id: (row['id'] as String?) ?? '',
-      fromId: (row['from_id'] as String?) ?? '',
-      toId: (row['to_id'] as String?) ?? '',
-      kind: KnowledgeEdgeKind.fromWire(row['kind'] as String?),
-      scope: row['scope'] as String?,
-      createdBy: CurationActor.fromWire(row['created_by'] as String?),
-      createdAtMs: (row['created_at_ms'] as num?)?.toInt() ?? 0,
-      deletedAtMs: (row['deleted_at_ms'] as num?)?.toInt(),
-    );
-  }
-
-  static CurationPatch _rowToPatch(Row row) {
-    final ops = _decodeList(row['ops_json'] as String?)
-        .whereType<Map<Object?, Object?>>()
-        .map((m) => CurationOp.fromJson(m.cast<String, Object?>()))
-        .toList(growable: false);
-    return CurationPatch(
-      patchId: (row['patch_id'] as String?) ?? '',
-      clientOpId: (row['client_op_id'] as String?) ?? '',
-      rev: (row['rev'] as num?)?.toInt(),
-      baseRev: (row['base_rev'] as num?)?.toInt() ?? 0,
-      expectedRev: (row['expected_rev'] as num?)?.toInt(),
-      actor: CurationActor.fromWire(row['actor'] as String?),
-      deviceId: (row['device_id'] as String?) ?? '',
-      ops: ops,
-      reason: row['reason'] as String?,
-      revertsPatchId: row['reverts_patch_id'] as String?,
-      createdAtMs: (row['created_at_ms'] as num?)?.toInt() ?? 0,
-    );
-  }
-
-  static List<Object?> _decodeList(String? raw) {
-    if (raw == null || raw.isEmpty) return const <Object?>[];
-    try {
-      final decoded = jsonDecode(raw);
-      return decoded is List<Object?> ? decoded : const <Object?>[];
-    } catch (_) {
-      return const <Object?>[];
-    }
-  }
-
-  static List<String> _decodeStringList(String? raw) {
-    return _decodeList(raw).whereType<String>().toList(growable: false);
-  }
+  static TopicFolder _rowToFolder(Row row) =>
+      KnowledgeSqliteSchema.rowToFolder(row);
+  static TagEntry _rowToTag(Row row) => KnowledgeSqliteSchema.rowToTag(row);
+  static TagAlias _rowToAlias(Row row) => KnowledgeSqliteSchema.rowToAlias(row);
+  static SessionOverlay _rowToOverlay(Row row) =>
+      KnowledgeSqliteSchema.rowToOverlay(row);
+  static KnowledgeCard _rowToCard(Row row) =>
+      KnowledgeSqliteSchema.rowToCard(row);
+  static KnowledgeEdge _rowToEdge(Row row) =>
+      KnowledgeSqliteSchema.rowToEdge(row);
+  static CurationPatch _rowToPatch(Row row) =>
+      KnowledgeSqliteSchema.rowToPatch(row);
+  static List<Object?> _decodeList(String? raw) =>
+      KnowledgeSqliteSchema.decodeList(raw);
+  static List<String> _decodeStringList(String? raw) =>
+      KnowledgeSqliteSchema.decodeStringList(raw);
 }
