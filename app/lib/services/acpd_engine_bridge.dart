@@ -8,6 +8,7 @@ import '../agents/agent_ports.dart';
 import '../agents/agent_profile.dart';
 import '../agents/agent_registry.dart';
 import '../infra/acpd_ffi_service.dart';
+import '../infra/host_memory_governance.dart';
 import '../infra/hub_protocol.dart';
 import '../infra/process_runner.dart';
 import '../session/hub_session_mapper.dart';
@@ -18,7 +19,10 @@ import '../session/transcript_models.dart';
 /// (`acpd_engine_*`), routing session snapshots, 16 ms coalesced deltas, and
 /// interactive approvals to local [SessionController]s and [RelayHostHandler].
 final class AcpdEngineBridge
-    implements AcpdProviderBridgePort, AcpdSessionBridgePort {
+    implements
+        AcpdProviderBridgePort,
+        AcpdSessionBridgePort,
+        HostMemoryParticipant {
   AcpdEngineBridge({
     required AcpdFfiService ffiService,
     this.agentRegistry,
@@ -1175,6 +1179,25 @@ final class AcpdEngineBridge
       _sessionListeners[targetSessionId]?.call(env);
     }
   }
+
+  @override
+  String get memoryParticipantId => 'acpd_engine_bridge';
+
+  @override
+  List<HostMemoryBudget> collectMemoryBudgets() => <HostMemoryBudget>[
+    HostMemoryBudget(
+      metric: 'sessionListeners',
+      current: _sessionListeners.length,
+    ),
+    HostMemoryBudget(
+      metric: 'pendingRpcWaiters',
+      current: _rpcWaiters.length,
+    ),
+    HostMemoryBudget(
+      metric: 'activeApprovals',
+      current: _activeApprovalPayloadsById.length,
+    ),
+  ];
 
   @mustCallSuper
   void dispose() {

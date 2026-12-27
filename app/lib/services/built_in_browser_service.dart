@@ -9,6 +9,7 @@ import '../infra/app_paths.dart';
 import '../infra/cdp_browser_bridge.dart';
 import '../infra/cef_browser_engine.dart';
 import '../infra/chromium_profile_importer.dart';
+import '../infra/host_memory_governance.dart';
 import '../infra/http_client_factory.dart';
 import '../infra/managed_cdp_browser.dart';
 import '../infra/polyglot_browser_mcp_server.dart';
@@ -203,7 +204,7 @@ final class _DesktopWebviewHandle implements BuiltInBrowserWindowHandle {
 /// session reuse, scoped in-memory cookie caching for interactive website chips
 /// (`M4-I` Phase 2), and the [BrowserMcpDelegate] backing `PolyglotBrowserMcpServer`.
 final class BuiltInBrowserService extends ChangeNotifier
-    implements BrowserMcpDelegate {
+    implements BrowserMcpDelegate, HostMemoryParticipant {
   BuiltInBrowserService({
     required this.settingsService,
     required this.paths,
@@ -275,6 +276,20 @@ final class BuiltInBrowserService extends ChangeNotifier
   /// Headless Chrome / External CDP browser engine (used for External Chrome/Edge
   /// CDP attach mode, Linux, and automatic fallback when embedded CEF is unavailable).
   ManagedCdpBrowserEngine get cdpEngine => _cdpEngine;
+
+  @override
+  String get memoryParticipantId => 'built_in_browser';
+
+  @override
+  List<HostMemoryBudget> collectMemoryBudgets() => <HostMemoryBudget>[
+    HostMemoryBudget(metric: 'cefTabs', current: _cefEngine.tabs.length),
+    HostMemoryBudget(metric: 'cdpTabs', current: _cdpEngine.tabs.length),
+    HostMemoryBudget(
+      metric: 'cefRunning',
+      current: _cefEngine.isRunning ? 1 : 0,
+      maxAllowed: 1,
+    ),
+  ];
 
   /// Native 120Hz GPU zero-copy embedded Chromium (CEF 149) engine for macOS & Windows.
   CefBrowserEngine get cefEngine => _cefEngine;

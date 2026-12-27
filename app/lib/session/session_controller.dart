@@ -514,10 +514,12 @@ final class SessionController extends ChangeNotifier {
     }
     final db = database;
     if (db == null) {
+      touchActivity();
       _state = _state.copyWith(entriesLoaded: true);
       notifyListeners();
       return;
     }
+    touchActivity();
     if (tailOnly) {
       final page = db.loadSessionEntriesPage(
         _state.id,

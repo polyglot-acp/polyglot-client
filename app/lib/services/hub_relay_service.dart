@@ -11,6 +11,7 @@ import '../agents/agent_registry.dart';
 import '../agents/composer_attachment.dart';
 import '../infra/diagnostics_bundle.dart';
 import '../infra/file_preview_loader.dart';
+import '../infra/host_memory_governance.dart';
 import '../infra/hub_protocol.dart';
 import '../infra/log_buffer.dart';
 import '../infra/polyglot_local_api_server.dart';
@@ -39,7 +40,8 @@ part 'relay/relay_turn_graph_rpc.dart';
 /// heartbeat watchdog, node directory, and canonical client RPCs, while wiring
 /// desktop host-role execution to [RelayHostHandler] and native desktop session
 /// mirroring to [RelayMirrorStore].
-final class HubRelayService extends ChangeNotifier {
+final class HubRelayService extends ChangeNotifier
+    implements HostMemoryParticipant {
   HubRelayService({
     required this.settingsService,
     required this.workspaceService,
@@ -171,6 +173,7 @@ final class HubRelayService extends ChangeNotifier {
   static const int maxUploadChunkBytes = HubClientTransport.maxUploadChunkBytes;
   static const int maxUploadChunkRetries =
       HubClientTransport.maxUploadChunkRetries;
+  static const int maxCachedRemoteSkillNodes = 64;
 
   final SettingsService settingsService;
   final WorkspaceService workspaceService;
@@ -194,11 +197,39 @@ final class HubRelayService extends ChangeNotifier {
 
   final Map<String, RemoteShellAssistantProvider> _remoteShellAssistants =
       <String, RemoteShellAssistantProvider>{};
-  final Map<String, RemoteNodeSkillsSnapshot> _remoteSkillsCache =
-      <String, RemoteNodeSkillsSnapshot>{};
+  final BoundedMap<String, RemoteNodeSkillsSnapshot> _remoteSkillsCache =
+      BoundedMap<String, RemoteNodeSkillsSnapshot>(
+        maxEntries: maxCachedRemoteSkillNodes,
+      );
   final Map<String, Future<RemoteNodeSkillsSnapshot>> _remoteSkillsInFlight =
       <String, Future<RemoteNodeSkillsSnapshot>>{};
   bool _disposed = false;
+
+  @override
+  String get memoryParticipantId => 'hub_relay';
+
+  @override
+  List<HostMemoryBudget> collectMemoryBudgets() => <HostMemoryBudget>[
+    ..._hostHandler.collectMemoryBudgets(),
+    HostMemoryBudget(
+      metric: 'remoteMirrors',
+      current: _mirrorStore.remoteMirrors.length,
+    ),
+    HostMemoryBudget(
+      metric: 'remoteSkillsCache',
+      current: _remoteSkillsCache.length,
+      maxAllowed: maxCachedRemoteSkillNodes,
+      evictions: _remoteSkillsCache.evictionCount,
+    ),
+    HostMemoryBudget(
+      metric: 'remoteShellAssistants',
+      current: _remoteShellAssistants.length,
+    ),
+    HostMemoryBudget(
+      metric: 'remoteSkillsInFlight',
+      current: _remoteSkillsInFlight.length,
+    ),
+  ];
 
   /// Underlying host-free [HubClientTransport] for inspection or advanced use.
   HubClientTransport get transport => _transport;

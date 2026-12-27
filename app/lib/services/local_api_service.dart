@@ -8,6 +8,7 @@ import '../agents/agent_profile.dart';
 import '../agents/agent_registry.dart';
 import '../infra/diagnostics_bundle.dart';
 import '../infra/git_worktree_inspector.dart';
+import '../infra/host_memory_governance.dart';
 import '../infra/polyglot_local_api_server.dart';
 import '../session/session_controller.dart';
 import '../session/transcript_models.dart';
@@ -76,6 +77,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     required this.getSessionManager,
     this.approvalHandler,
     this.onApprovalRequested,
+    this.memoryRegistry,
     this.approvalTimeout = const Duration(minutes: 5),
     String? appVersionOverride,
   }) : _appVersion = appVersionOverride ?? DiagnosticsBundleBuilder.appVersion;
@@ -86,6 +88,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
   final SessionManager Function() getSessionManager;
   final CrossSessionApprovalHandler? approvalHandler;
   final ValueChanged<PendingCrossSessionDispatch>? onApprovalRequested;
+  final HostMemoryRegistry? memoryRegistry;
   final Duration approvalTimeout;
   final String _appVersion;
 
@@ -564,6 +567,17 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
     });
   }
 
+  SessionSnapshot _readSnapshotForInspection(SessionController controller) {
+    final st = controller.state;
+    if (st.entriesLoaded && !st.hasMoreBefore) return st;
+    final db = controller.database;
+    if (db == null) { controller.ensureEntriesLoaded(); return controller.state; }
+    final hadTrack = db.hasPersistedTrack(st.id);
+    final loaded = db.loadSessionEntries(st.id);
+    if (!hadTrack) db.releaseSessionTrack(st.id);
+    return st.copyWith(entries: loaded, entriesLoaded: true, persistedEntryCount: loaded.length, totalEntryCount: loaded.length, hasMoreBefore: false, clearOldestLoadedSeq: true);
+  }
+
   @override
   Future<LocalApiResponse> readSession({
     required String sessionId,
@@ -585,8 +599,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
         'Session not found: $sessionId',
       );
     }
-    controller.ensureEntriesLoaded();
-    final st = controller.state;
+    final st = _readSnapshotForInspection(controller);
     final normalizedScope = scope.trim().toLowerCase();
     final cleanBranchId = branchId?.trim();
     final allEntries = st.entries.where((entry) {
@@ -770,8 +783,7 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
         'Session not found: $sessionId',
       );
     }
-    controller.ensureEntriesLoaded();
-    final st = controller.state;
+    final st = _readSnapshotForInspection(controller);
     final effectiveMaxChars = (maxCharsPerDiff ?? 6000).clamp(256, 24000);
 
     final diffs = st.allDiffs.map((d) {
@@ -1858,8 +1870,12 @@ final class PolyglotLocalApiService implements PolyglotLocalApiDelegate {
   }
 
   @override
-  Map<String, Object?> healthMemoryMetrics() =>
-      _sessions.memoryTelemetrySnapshot();
+  Map<String, Object?> healthMemoryMetrics() {
+    final base = _sessions.memoryTelemetrySnapshot();
+    final reg = memoryRegistry;
+    if (reg == null) return base;
+    return <String, Object?>{...base, 'participants': reg.toHealthJson(), 'budgetViolations': reg.findBudgetViolations()};
+  }
 
   @override
   Future<LocalApiResponse> reapIdleSessions({

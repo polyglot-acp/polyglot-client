@@ -3,7 +3,7 @@
 Lowest layer inside `app/lib/` owning local persistence, transport codecs, loopback control/MCP servers, and OS/desktop system integrations (see [ADR 0003](../../../docs/adr/0003-layering-and-state.md) and [ADR 0010](../../../docs/adr/0010-dart-client-governance-and-ui-decomposition.md)).
 
 ## Domain Scope
-- Local infrastructure utilities (`storage_models.dart`, JSON store, app paths, rolling logs, diagnostics bundles) and `acpd-ffi` native runtime bootstrap (`acpd_ffi_service.dart`).
+- Local infrastructure utilities (`storage_models.dart`, `host_memory_governance.dart`, JSON store, app paths, rolling logs, diagnostics bundles) and `acpd-ffi` native runtime bootstrap (`acpd_ffi_service.dart`).
 - Wire protocol and sync compatibility shims (`hub_protocol.dart`, `hub_sync.dart`, `http_client_factory.dart`) re-exporting `packages/polyglot_core`.
 - Loopback MCP and local HTTP control servers (`127.0.0.1:0`).
 - Desktop system adapters (process execution, Git worktree inspection, file preview loaders, CEF/CDP browser engines, Computer Use engines, Quick Prompt IPC, window/clipboard/notification bridges).

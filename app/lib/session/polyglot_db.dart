@@ -1327,6 +1327,7 @@ INNER JOIN (
 
   /// Whether [sessionId] currently retains an in-memory persisted track cache.
   bool hasPersistedTrack(String sessionId) => _persistedTracks.containsKey(sessionId);
+  int get persistedTrackCount => _persistedTracks.length;
 
   /// Returns exact persisted transcript entry count for [sessionId] in SQLite.
   int countSessionEntries(String sessionId) => _closed

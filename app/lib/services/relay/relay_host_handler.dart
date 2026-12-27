@@ -9,6 +9,7 @@ import '../../agents/agent_registry.dart';
 import '../../infra/clipboard_image.dart';
 import '../../infra/desktop_window.dart';
 import '../../infra/file_preview_loader.dart';
+import '../../infra/host_memory_governance.dart';
 import '../../infra/hub_protocol.dart';
 import '../../infra/polyglot_local_api_server.dart';
 import '../../infra/session_tool_node_identity.dart';
@@ -32,7 +33,7 @@ import 'tool_raw_input_bounds.dart';
 /// prompt idempotency, and single-winner approvals are delegated directly to
 /// embedded Rust `acpd-core` via [AcpdEngineBridge], while this handler serves
 /// Desktop-host-only RPCs (filesystem previews, inline shell, skills, inventory).
-final class RelayHostHandler {
+final class RelayHostHandler implements HostMemoryParticipant {
   RelayHostHandler({
     required this.settingsService,
     required this.workspaceService,
@@ -62,6 +63,8 @@ final class RelayHostHandler {
   static const int maxSnapshotTailLimit = 200;
   static const int maxSnapshotEntryFieldChars = 64 * 1024;
   static const int maxSnapshotToolRawInputBytes = maxToolRawInputBytes;
+  static const int maxTrackedCorrelationIds = 512;
+  static const int maxRelayedSessions = 256;
 
   final SettingsService settingsService;
   final WorkspaceService workspaceService;
@@ -82,21 +85,43 @@ final class RelayHostHandler {
   bool _agentsDirty = false;
   bool _disposed = false;
   Timer? _inventoryDebounce;
-  final Set<String> _rustRelayedSessions = <String>{};
-  final Map<String, int> _requestedTailLimits = <String, int>{};
-  final Map<String, String> _rustPendingApprovals = <String, String>{};
-  final Set<String> _forwardedCorrelationIds = <String>{};
+  final BoundedSet<String> _rustRelayedSessions = BoundedSet<String>(maxEntries: maxRelayedSessions);
+  final BoundedMap<String, int> _requestedTailLimits = BoundedMap<String, int>(maxEntries: maxRelayedSessions);
+  final BoundedMap<String, String> _rustPendingApprovals = BoundedMap<String, String>(maxEntries: maxRelayedSessions);
+  final BoundedSet<String> _forwardedCorrelationIds = BoundedSet<String>(maxEntries: maxTrackedCorrelationIds);
   StreamSubscription<Map<String, Object?>>? _rustEventSub;
 
-  bool get _hasEngine =>
-      acpdEngineBridge != null && acpdEngineBridge!.isAvailable;
+  bool get _hasEngine => acpdEngineBridge != null && acpdEngineBridge!.isAvailable;
+  int get trackedCorrelationIdCount => _forwardedCorrelationIds.length;
+  int get relayedSessionCount => _rustRelayedSessions.length;
+  int get requestedTailLimitCount => _requestedTailLimits.length;
+  @override
+  String get memoryParticipantId => 'relay_host';
+  @override
+  List<HostMemoryBudget> collectMemoryBudgets() => <HostMemoryBudget>[
+    HostMemoryBudget(metric: 'trackedCorrelationIds', current: _forwardedCorrelationIds.length, maxAllowed: maxTrackedCorrelationIds, evictions: _forwardedCorrelationIds.evictionCount),
+    HostMemoryBudget(metric: 'relayedSessions', current: _rustRelayedSessions.length, maxAllowed: maxRelayedSessions, evictions: _rustRelayedSessions.evictionCount),
+    HostMemoryBudget(metric: 'requestedTailLimits', current: _requestedTailLimits.length, maxAllowed: maxRelayedSessions, evictions: _requestedTailLimits.evictionCount),
+    HostMemoryBudget(metric: 'pendingApprovals', current: _rustPendingApprovals.length, maxAllowed: maxRelayedSessions, evictions: _rustPendingApprovals.evictionCount),
+  ];
 
   void _forwardRemoteToRust(HubEnvelope env) {
     final corr = env.correlationId ?? env.id;
-    if (corr.isNotEmpty) {
-      _forwardedCorrelationIds.add(corr);
-    }
+    if (corr.isNotEmpty) _forwardedCorrelationIds.add(corr);
     acpdEngineBridge!.forwardHubEnvelope(env);
+  }
+
+  void _pruneClosedRelayedSessions(SessionManager mgr) {
+    if (_rustRelayedSessions.isEmpty && _requestedTailLimits.isEmpty) return;
+    final liveIds = <String>{for (final s in mgr.sessions) s.state.id};
+    _rustRelayedSessions.removeWhere((id) => !liveIds.contains(id));
+    _requestedTailLimits.removeWhere((id, _) => !liveIds.contains(id));
+  }
+
+  Future<void> _prepareSessionForRustRpc(SessionController controller) async {
+    controller.ensureEntriesLoaded();
+    _rustRelayedSessions.add(controller.state.id);
+    await controller.ensureRustEngineHydrated();
   }
 
   void _handleRustEngineEvent(Map<String, Object?> rawEnv) {
@@ -128,6 +153,9 @@ final class RelayHostHandler {
     var shouldForward = false;
     if (typeStr == HubMessageType.sessionSnapshot ||
         typeStr == HubMessageType.sessionDelta) {
+      if (typeStr == HubMessageType.sessionSnapshot && corrId != null) {
+        _forwardedCorrelationIds.remove(corrId);
+      }
       shouldForward =
           sessionId.isNotEmpty && _rustRelayedSessions.contains(sessionId);
     } else if (typeStr == HubMessageType.approvalRequested) {
@@ -366,6 +394,7 @@ final class RelayHostHandler {
     if (!isConnected() || !isRegisteredAsNode()) return;
     final localNodeId = getLocalNodeId();
     final mgr = getSessionManager();
+    _pruneClosedRelayedSessions(mgr);
     final totalSessions = mgr.sessions.length;
     final cappedSessions = _serializeLocalSessions(
       maxCount: defaultInventorySessionLimit,
@@ -1266,9 +1295,7 @@ final class RelayHostHandler {
       return;
     }
     try {
-      controller.ensureEntriesLoaded();
-      _rustRelayedSessions.add(sessionId);
-      await controller.ensureRustEngineHydrated();
+      await _prepareSessionForRustRpc(controller);
       _forwardRemoteToRust(env);
     } catch (err) {
       _sendError(corr, 'subscribe_failed', err.toString());
@@ -1314,9 +1341,7 @@ final class RelayHostHandler {
       return;
     }
     try {
-      controller.ensureEntriesLoaded();
-      _rustRelayedSessions.add(sessionId);
-      await controller.ensureRustEngineHydrated();
+      await _prepareSessionForRustRpc(controller);
 
       // Persist remote inline base64 images into local `clipboard_cache` so
       // Desktop transcript cards and Web `node.file.read` lightboxes resolve
@@ -1393,9 +1418,7 @@ final class RelayHostHandler {
       return;
     }
     try {
-      controller.ensureEntriesLoaded();
-      _rustRelayedSessions.add(sessionId);
-      await controller.ensureRustEngineHydrated();
+      await _prepareSessionForRustRpc(controller);
 
       var effectiveEnv = env;
       if (env.type == HubMessageType.sessionBranchBroadcast) {
@@ -1580,9 +1603,7 @@ final class RelayHostHandler {
       return;
     }
     try {
-      controller.ensureEntriesLoaded();
-      _rustRelayedSessions.add(sessionId);
-      await controller.ensureRustEngineHydrated();
+      await _prepareSessionForRustRpc(controller);
       _forwardRemoteToRust(env);
     } catch (err) {
       _sendError(corr, 'queue_control_failed', err.toString());

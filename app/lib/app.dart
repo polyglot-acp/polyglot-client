@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'agents/agent_registry.dart';
 import 'infra/acpd_ffi_service.dart';
 import 'infra/app_paths.dart';
+import 'infra/host_memory_governance.dart';
 import 'infra/json_store.dart';
 import 'infra/log_buffer.dart';
 import 'infra/polyglot_browser_mcp_server.dart';
@@ -67,6 +68,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
   late final PolyglotDatabase? _database;
   late final bool _ownsDatabase;
   late final WorkspaceService _workspaceService;
+  late final HostMemoryRegistry _hostMemoryRegistry;
   late final LogBuffer _logBuffer;
   late final AcpdFfiService _acpdFfiService;
   late final AcpdEngineBridge _acpdEngineBridge;
@@ -162,6 +164,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     }
 
     _workspaceService = WorkspaceService(settingsService: _settingsService);
+    _hostMemoryRegistry = HostMemoryRegistry();
     final attachRollingLogs =
         !kIsWeb &&
         !Platform.environment.containsKey('FLUTTER_TEST') &&
@@ -232,6 +235,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       settingsService: _settingsService,
       agentRegistry: _agentRegistry,
       getSessionManager: () => _sessionManager,
+      memoryRegistry: _hostMemoryRegistry,
     );
     _localApiServer = PolyglotLocalApiServer(
       delegate: _localApiService,
@@ -327,6 +331,13 @@ final class _PolyglotAppState extends State<PolyglotApp> {
       acpdEngineBridge: _acpdEngineBridge,
     );
     _hubRelayService.attachSessionManager();
+    _hostMemoryRegistry
+      ..register(_logBuffer)
+      ..register(_acpdEngineBridge)
+      ..register(_browserService)
+      ..register(_webChipLiveService)
+      ..register(_sessionManager)
+      ..register(_hubRelayService);
     _localApiServer.attachRemoteMcpBridge(
       onForwardRemoteMcpTool: ({
         required nodeId,
@@ -455,6 +466,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _appLifecycleListener?.dispose();
     _appLifecycleListener = null;
     _petRuntimeService.dispose();
+    _hostMemoryRegistry.clear();
     _hubRelayService.dispose();
     unawaited(_sessionManager.closeAll());
     _workspaceService.removeListener(_syncHooksActiveWorkspace);

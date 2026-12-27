@@ -73,6 +73,7 @@ final class SessionRustRuntimeBridge {
 
   /// Disconnects and evicts the Rust session during background idle reaping.
   void disconnectForIdle() {
+    _observedTerminalToolCallIds.clear();
     final engine = _host.acpdEngine;
     if (engine != null && _rustSessionRegistered) {
       _rustSessionRegistered = false;
@@ -588,6 +589,7 @@ final class SessionRustRuntimeBridge {
 
   void _markEvictedFromRust() {
     _rustSessionRegistered = false;
+    _observedTerminalToolCallIds.clear();
     _rustSyncTracker.applySnapshot(0);
     _host.setRawState(_host.state.copyWith(isColdRestored: true));
     _host.notifyStateChanged();
@@ -835,6 +837,7 @@ final class SessionRustRuntimeBridge {
 
   /// Unregisters listener and evicts the Rust session on controller close.
   void close() {
+    _observedTerminalToolCallIds.clear();
     final engine = _host.acpdEngine;
     if (engine != null) {
       engine.unregisterSessionListener(_host.state.id);

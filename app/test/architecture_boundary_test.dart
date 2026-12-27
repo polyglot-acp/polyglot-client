@@ -98,6 +98,24 @@ const Set<String> _allowedStaticMutableCollections = <String>{
   'ui/design/website_favicon.dart:_inFlight',
 };
 
+/// Shrink-only allowlist of files outside `session/` permitted to call
+/// `.ensureEntriesLoaded(` (`ADR 0015` default-deny cold-read isolation gate).
+///
+/// Read-only inspection paths (Local API `readSession`/`readSessionDiffs`,
+/// search, diagnostics) MUST read via SQLite without hydrating controller RAM.
+/// Only explicit write-bridges or active-session UI actions remain listed here.
+const Set<String> _allowedExternalEnsureEntriesLoadedFiles = <String>{
+  'services/local_api_service.dart',
+  'services/relay/relay_host_handler.dart',
+  'ui/shell/quick_prompt_coordinator.dart',
+  'ui/shell/shell_session_actions.dart',
+};
+
+final RegExp _hostMemoryParticipantClassPattern = RegExp(
+  r'\bclass\s+([A-Za-z_][A-Za-z0-9_]*)\b[^{]*\bimplements\b[^{]*\bHostMemoryParticipant\b',
+  multiLine: true,
+);
+
 final RegExp _staticMutableCollectionPattern = RegExp(
   r'\bstatic\s+final\s+(?:'
   r'(?:LinkedHashMap|HashMap|Map|LinkedHashSet|HashSet|Set)\s*<[^;]*?>\s+([A-Za-z_][A-Za-z0-9_]*)\s*='
@@ -610,6 +628,128 @@ void main() {
             '${staleAllowlist.join('\n')}',
       );
     });
+
+    test(
+      'ADR 0015: every HostMemoryParticipant held in Composition Root (app.dart) is registered in HostMemoryRegistry',
+      () {
+        final participantClasses = <String>{};
+        for (final file in sourceFiles) {
+          final stripped = _stripCommentsAndStrings(file.readAsStringSync());
+          for (final match in _hostMemoryParticipantClassPattern.allMatches(
+            stripped,
+          )) {
+            final className = match.group(1);
+            if (className != null) {
+              participantClasses.add(className);
+            }
+          }
+        }
+
+        // Sanity check so regex regressions cannot silently pass with 0 classes.
+        expect(
+          participantClasses,
+          containsAll(<String>[
+            'LogBuffer',
+            'SessionManager',
+            'AcpdEngineBridge',
+            'HubRelayService',
+            'BuiltInBrowserService',
+            'WebChipLiveService',
+          ]),
+        );
+
+        final appFile = File(p.join(libDir.path, 'app.dart'));
+        expect(appFile.existsSync(), isTrue);
+        final appSource = _stripCommentsAndStrings(appFile.readAsStringSync());
+
+        expect(
+          appSource.contains('HostMemoryRegistry()'),
+          isTrue,
+          reason:
+              'Composition Root (app.dart) must instantiate HostMemoryRegistry.',
+        );
+        expect(
+          appSource.contains('memoryRegistry:'),
+          isTrue,
+          reason:
+              'Composition Root (app.dart) must pass memoryRegistry to PolyglotLocalApiService.',
+        );
+
+        final fieldPattern = RegExp(
+          r'\b(?:late\s+)?final\s+([A-Za-z_][A-Za-z0-9_]*)\??\s+(_[A-Za-z0-9_]+)\s*;',
+        );
+        final missingRegistrations = <String>[];
+        final discoveredAppParticipants = <String>[];
+        for (final match in fieldPattern.allMatches(appSource)) {
+          final typeName = match.group(1)!;
+          final fieldName = match.group(2)!;
+          if (!participantClasses.contains(typeName)) continue;
+          discoveredAppParticipants.add('$typeName ($fieldName)');
+          final regCall = RegExp(r'\bregister\(\s*' + RegExp.escape(fieldName) + r'\s*\)');
+          if (!regCall.hasMatch(appSource)) {
+            missingRegistrations.add('$typeName $fieldName');
+          }
+        }
+
+        expect(
+          discoveredAppParticipants.length,
+          greaterThanOrEqualTo(6),
+          reason:
+              'Expected >= 6 HostMemoryParticipant fields in app.dart; found $discoveredAppParticipants',
+        );
+        expect(
+          missingRegistrations,
+          isEmpty,
+          reason:
+              'Every HostMemoryParticipant held in app.dart must be registered in _hostMemoryRegistry:\n'
+              '${missingRegistrations.join('\n')}',
+        );
+      },
+    );
+
+    test(
+      'ADR 0015: zero new external .ensureEntriesLoaded() cold-read bypasses outside session/',
+      () {
+        final callPattern = RegExp(r'\.ensureEntriesLoaded\s*\(');
+        final observed = <String>{};
+        for (final file in sourceFiles) {
+          final rel = _toRelativePosix(libDir, file.path);
+          if (rel.startsWith('session/')) continue;
+          final stripped = _stripCommentsAndStrings(file.readAsStringSync());
+          if (callPattern.hasMatch(stripped)) {
+            observed.add(rel);
+          }
+        }
+
+        final disallowed =
+            observed
+                .difference(_allowedExternalEnsureEntriesLoadedFiles)
+                .toList()
+              ..sort();
+        final stale =
+            _allowedExternalEnsureEntriesLoadedFiles
+                .difference(observed)
+                .toList()
+              ..sort();
+
+        expect(
+          disallowed,
+          isEmpty,
+          reason:
+              'ADR 0015 forbids new external .ensureEntriesLoaded() calls outside session/ '
+              '(read-only inspection must use SQLite directly without hydrating controller RAM):\n'
+              '${disallowed.join('\n')}',
+        );
+        expect(
+          stale,
+          isEmpty,
+          reason:
+              'Removed external .ensureEntriesLoaded() files must be deleted from '
+              '_allowedExternalEnsureEntriesLoadedFiles:\n'
+              '${stale.join('\n')}',
+        );
+      },
+    );
     test('directive parser catches multi-line, conditional, part, and normalized package URIs', () {
       const sample = '''
 // import '../services/commented_out.dart';
