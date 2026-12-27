@@ -1,4 +1,4 @@
-# ADR 0016: Unified Knowledge & Session Taxonomy Substrate — Cross-Client Folders, Low-Cardinality Tagging, Context Radar, and Wave 4B Knowledge Base
+﻿# ADR 0016: Unified Knowledge & Session Taxonomy Substrate — Cross-Client Folders, Low-Cardinality Tagging, Context Radar, and Wave 4B Knowledge Base
 
 - **Status:** Accepted
 - **Date:** 2026-12-27
@@ -252,10 +252,10 @@ Update this table in-place as each node transitions (`Pending` → `In Progress`
 | **N1** | S1 | `polyglot` (`packages/polyglot_core`) | `N0` | `Done` | `main` (`e532362`, merged `feat/adr-0016-knowledge-core`) | Pure-Dart `knowledge/` engine, 5-rule sync reducer, Radar, Compaction, MD exporter; `dart analyze` clean & 30/30 tests green |
 | **N2** | S1 | `polyglot-server` (`internal/hub`) | `N0` | `Done` | `main` (`7bcdd88`, merged `feat/adr-0016-knowledge-relay`) | Stateless `knowledge_relay.go` (0 DB, fail-closed `UserID` tenant isolation); `internal/hub` + `internal/protocol` tests green |
 | **N3** | S1 | `polyglot` (`app/`) | `N1`, `N2` | `Done` | `main` (`4a1b96f`, merged `feat/adr-0016-desktop-knowledge`) | Desktop `polyglot_knowledge.db` (0 lines in `polyglot_db.dart`), Primary Authority, MCP handler, `ADR 0008` Radar Hook; 22/22 tests green |
-| **N4** | S1 | `polyglot-mobile` | `N1`, `N2` | `In Progress` | `feat/adr-0016-mobile-knowledge` (`session-1798347413797-6`) | PDA `polyglot_knowledge.db` cache + Outbox, C2C sync, PDA MCP + Radar Hook |
+| **N4** | S1 | `polyglot-mobile` | `N1`, `N2` | `Done` | `main` (`fe47eec`, merged `feat/adr-0016-mobile-knowledge`) | PDA decoupled knowledge store + Outbox, C2C sync, PDA MCP + Radar Hook; 13/13 tests green |
 | **N7** | S1 | `polyglot-web` | `N2` | `Done` | `main` (`8c3cb02`, merged `feat/adr-0016-web-knowledge`) | `src/ext/knowledge/` C2C WS client + store + thin sidebar UI; 105/105 tests & `vite build` green |
-| **N5** | S1 | `polyglot` (`app/`) | `N3` | `In Progress` | `feat/adr-0016-desktop-knowledge-ui` | Desktop thin UI (Topic Folders, Dynamic Time View, Curation Pill, Undo Drawer) |
-| **N6** | S1 | `polyglot-mobile` | `N4` | `Pending` | — | Mobile Sky Islands thin UI (Home Switch, Curation Pill, `360×792` tests) |
+| **N5** | S1 | `polyglot` (`app/`) | `N3` | `In Progress` | `feat/adr-0016-desktop-knowledge-ui` (`session-1798348295753-8`) | Desktop thin UI (Topic Folders, Dynamic Time View, Curation Pill, Undo Drawer) |
+| **N6** | S1 | `polyglot-mobile` | `N4` | `In Progress` | `feat/adr-0016-mobile-knowledge-ui` (`session-1798348538139-9`) | Mobile Sky Islands thin UI (Home Switch, Curation Pill, Compaction Sheet, `360×792` tests) |
 | **G1** | S1 | All | `N5`, `N6`, `N7` | `Pending` | — | Stage 1 Acceptance Gate: live Desktop ↔ PDA Radar + `dryRun` Compaction benchmark |
 | **N8** | S2 | `polyglot*` | `G1` | `Pending` | — | Wave 4B Atomic Cards, `GroundingValidator`, `ADR 0007` `session/fork` in-situ distill, `polyglot_kb_*` |
 | **N9** | S2 | `polyglot*` | `N8` | `Pending` | — | Spatial Nav (Index Lens tear-off, Semantic Scrubber, Jump Breadcrumb) + $O(1)$ Auto-MOC |
