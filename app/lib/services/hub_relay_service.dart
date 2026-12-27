@@ -1144,43 +1144,57 @@ final class HubRelayService extends ChangeNotifier
     String toolName,
   ) async {
     final corr = env.correlationId ?? env.id;
-    final rawArgs = env.payload['args'];
-    final args = rawArgs is Map
-        ? rawArgs.map((k, v) => MapEntry(k.toString(), v))
-        : const <String, Object?>{};
-    final callerSessionId = (env.payload['callerSessionId'] as String?)?.trim();
-    final resp = await knowledgeMcpHandler!.handleToolCall(
-      toolName: toolName,
-      args: args,
-      callerSessionId: callerSessionId != null && callerSessionId.isNotEmpty
-          ? callerSessionId
-          : null,
-    );
-    if (resp == null) {
+    try {
+      final rawArgs = env.payload['args'];
+      final args = rawArgs is Map
+          ? rawArgs.map((k, v) => MapEntry(k.toString(), v))
+          : const <String, Object?>{};
+      final callerSessionId = (env.payload['callerSessionId'] as String?)
+          ?.trim();
+      final resp = await knowledgeMcpHandler!.handleToolCall(
+        toolName: toolName,
+        args: args,
+        callerSessionId: callerSessionId != null && callerSessionId.isNotEmpty
+            ? callerSessionId
+            : null,
+      );
+      if (resp == null) {
+        _transport.sendIfOpen(
+          HubEnvelope(
+            type: HubMessageType.error,
+            correlationId: corr,
+            payload: <String, Object?>{
+              'code': 'unknown_tool',
+              'message': 'Unknown Polyglot taxonomy MCP tool: $toolName',
+            },
+          ),
+        );
+        return;
+      }
+      _transport.sendIfOpen(
+        HubEnvelope(
+          type: HubMessageType.ack,
+          nodeId: localNodeId.isNotEmpty ? localNodeId : null,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'ok': resp.isSuccess,
+            'statusCode': resp.statusCode,
+            'body': resp.body,
+          },
+        ),
+      );
+    } catch (error) {
       _transport.sendIfOpen(
         HubEnvelope(
           type: HubMessageType.error,
           correlationId: corr,
           payload: <String, Object?>{
-            'code': 'unknown_tool',
-            'message': 'Unknown Polyglot taxonomy MCP tool: $toolName',
+            'code': 'internal_error',
+            'message': 'Taxonomy MCP tool "$toolName" failed: $error',
           },
         ),
       );
-      return;
     }
-    _transport.sendIfOpen(
-      HubEnvelope(
-        type: HubMessageType.ack,
-        nodeId: localNodeId.isNotEmpty ? localNodeId : null,
-        correlationId: corr,
-        payload: <String, Object?>{
-          'ok': resp.isSuccess,
-          'statusCode': resp.statusCode,
-          'body': resp.body,
-        },
-      ),
-    );
   }
 
   HubClientConnectionConfig _buildConnectionConfig() {

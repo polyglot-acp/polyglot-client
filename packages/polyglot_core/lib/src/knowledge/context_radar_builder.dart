@@ -74,19 +74,11 @@ class ContextRadarBuilder {
       }
     }
 
-    final overlays = store.listOverlays().where((o) {
-      if (excludeSessionKey != null && o.anchor.sessionKey == excludeSessionKey) {
-        return false;
-      }
-      if (o.digestSummary == null || o.digestSummary!.trim().isEmpty) {
-        return false;
-      }
-      // Strict zero-bleed: only overlays filed in an eligible personalMesh folder qualify.
-      if (o.folderId == null || !eligibleFolderIds.contains(o.folderId)) {
-        return false;
-      }
-      return true;
-    }).toList(growable: false);
+    final overlays = store.listRadarOverlays(
+      eligibleFolderIds: eligibleFolderIds,
+      excludeSessionKey: excludeSessionKey,
+      limit: 64,
+    );
 
     final includedAnchors = <SourceAnchor>[];
     if (overlays.isNotEmpty) {

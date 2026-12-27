@@ -111,6 +111,28 @@ final class KnowledgeSqliteStore implements KnowledgeStore {
   static const String _metaCompactionSessions = 'compaction_sessions_since';
   static const String _metaCompactionTags = 'compaction_tags_since';
 
+  static const String _folderColumns =
+      'id, name, icon, color_token, scope, retention, auto_file, '
+      'radar_eligible, anchor_tags_json, user_pinned, sort_order, '
+      'created_at_ms, updated_at_ms, archived_at_ms';
+  static const String _tagColumns =
+      'id, canonical_name, usage_count, last_used_at_ms, status';
+  static const String _aliasColumns =
+      'alias_normalized, canonical_tag_id, created_at_ms, reason';
+  static const String _overlayColumns =
+      'session_key, node_id, session_id, entry_id, folder_id, '
+      'topic_tags_json, digest_summary, user_pinned, updated_by, updated_at_ms';
+  static const String _cardColumns =
+      'id, folder_id, title, summary, entities_json, topic_tags_json, '
+      'anchors_json, scope, user_pinned, created_at_ms, updated_at_ms, '
+      'deleted_at_ms';
+  static const String _edgeColumns =
+      'id, from_id, to_id, kind, scope, created_by, created_at_ms, '
+      'deleted_at_ms';
+  static const String _patchColumns =
+      'rev, patch_id, client_op_id, base_rev, expected_rev, actor, device_id, '
+      'ops_json, reason, reverts_patch_id, created_at_ms';
+
   final Database _db;
 
   /// Resolved SQLite database path (`':memory:'` for in-memory instances).
@@ -124,6 +146,7 @@ final class KnowledgeSqliteStore implements KnowledgeStore {
 
   String _authorityNodeId;
   int _currentRev = 0;
+  int _transactionDepth = 0;
   bool _closed = false;
 
   /// Whether the underlying SQLite connection has been closed.
@@ -229,6 +252,8 @@ CREATE TABLE IF NOT EXISTS kb_session_overlays (
 );
 CREATE INDEX IF NOT EXISTS idx_kb_overlays_folder
   ON kb_session_overlays(folder_id);
+CREATE INDEX IF NOT EXISTS idx_kb_overlays_session_id
+  ON kb_session_overlays(session_id);
 CREATE INDEX IF NOT EXISTS idx_kb_overlays_updated
   ON kb_session_overlays(updated_at_ms DESC);
 
@@ -376,6 +401,31 @@ CREATE TABLE IF NOT EXISTS kb_sync_outbox (
     return (rows.first['cnt'] as num?)?.toInt() ?? 0;
   }
 
+  /// Counts non-archived topic folders without hydrating rows (`ADR 0015`).
+  int countActiveFolders() {
+    _ensureOpen();
+    final rows = _db.select(
+      'SELECT COUNT(*) AS cnt FROM kb_folders '
+      "WHERE archived_at_ms IS NULL AND retention != 'archived'",
+    );
+    return (rows.first['cnt'] as num?)?.toInt() ?? 0;
+  }
+
+  /// Counts active canonical tags without hydrating rows (`ADR 0015`).
+  int countActiveTags() {
+    _ensureOpen();
+    final rows = _db.select(
+      "SELECT COUNT(*) AS cnt FROM kb_tags WHERE status = 'active'",
+    );
+    return (rows.first['cnt'] as num?)?.toInt() ?? 0;
+  }
+
+  @override
+  T runInTransaction<T>(T Function() action) {
+    _ensureOpen();
+    return _runInTransaction(action);
+  }
+
   @override
   String get authorityNodeId => _authorityNodeId;
 
@@ -386,8 +436,9 @@ CREATE TABLE IF NOT EXISTS kb_sync_outbox (
   List<TopicFolder> listFolders({bool includeArchived = false}) {
     _ensureOpen();
     final sql = includeArchived
-        ? 'SELECT * FROM kb_folders ORDER BY sort_order ASC, id ASC'
-        : "SELECT * FROM kb_folders WHERE archived_at_ms IS NULL AND retention != 'archived' "
+        ? 'SELECT $_folderColumns FROM kb_folders ORDER BY sort_order ASC, id ASC'
+        : 'SELECT $_folderColumns FROM kb_folders '
+              "WHERE archived_at_ms IS NULL AND retention != 'archived' "
               'ORDER BY sort_order ASC, id ASC';
     final rows = _db.select(sql);
     return rows.map(_rowToFolder).toList(growable: false);
@@ -396,9 +447,10 @@ CREATE TABLE IF NOT EXISTS kb_sync_outbox (
   @override
   TopicFolder? getFolder(String folderId) {
     _ensureOpen();
-    final rows = _db.select('SELECT * FROM kb_folders WHERE id = ?', <Object?>[
-      folderId,
-    ]);
+    final rows = _db.select(
+      'SELECT $_folderColumns FROM kb_folders WHERE id = ?',
+      <Object?>[folderId],
+    );
     if (rows.isEmpty) return null;
     return _rowToFolder(rows.first);
   }
@@ -449,8 +501,8 @@ ON CONFLICT(id) DO UPDATE SET
   List<TagEntry> listTags({bool includePruned = false}) {
     _ensureOpen();
     final sql = includePruned
-        ? 'SELECT * FROM kb_tags ORDER BY canonical_name ASC'
-        : "SELECT * FROM kb_tags WHERE status = 'active' ORDER BY canonical_name ASC";
+        ? 'SELECT $_tagColumns FROM kb_tags ORDER BY canonical_name ASC'
+        : "SELECT $_tagColumns FROM kb_tags WHERE status = 'active' ORDER BY canonical_name ASC";
     final rows = _db.select(sql);
     return rows.map(_rowToTag).toList(growable: false);
   }
@@ -458,9 +510,10 @@ ON CONFLICT(id) DO UPDATE SET
   @override
   TagEntry? getTag(String tagId) {
     _ensureOpen();
-    final rows = _db.select('SELECT * FROM kb_tags WHERE id = ?', <Object?>[
-      tagId,
-    ]);
+    final rows = _db.select(
+      'SELECT $_tagColumns FROM kb_tags WHERE id = ?',
+      <Object?>[tagId],
+    );
     if (rows.isEmpty) return null;
     return _rowToTag(rows.first);
   }
@@ -492,7 +545,7 @@ ON CONFLICT(id) DO UPDATE SET
   List<TagAlias> listAliases() {
     _ensureOpen();
     final rows = _db.select(
-      'SELECT * FROM kb_tag_aliases ORDER BY alias_normalized ASC',
+      'SELECT $_aliasColumns FROM kb_tag_aliases ORDER BY alias_normalized ASC',
     );
     return rows.map(_rowToAlias).toList(growable: false);
   }
@@ -501,7 +554,7 @@ ON CONFLICT(id) DO UPDATE SET
   TagAlias? getAlias(String aliasNormalized) {
     _ensureOpen();
     final rows = _db.select(
-      'SELECT * FROM kb_tag_aliases WHERE alias_normalized = ?',
+      'SELECT $_aliasColumns FROM kb_tag_aliases WHERE alias_normalized = ?',
       <Object?>[aliasNormalized],
     );
     if (rows.isEmpty) return null;
@@ -533,7 +586,8 @@ ON CONFLICT(alias_normalized) DO UPDATE SET
   List<SessionOverlay> listOverlays() {
     _ensureOpen();
     final rows = _db.select(
-      'SELECT * FROM kb_session_overlays ORDER BY updated_at_ms DESC, session_key ASC',
+      'SELECT $_overlayColumns FROM kb_session_overlays '
+      'ORDER BY updated_at_ms DESC, session_key ASC',
     );
     return rows.map(_rowToOverlay).toList(growable: false);
   }
@@ -542,11 +596,90 @@ ON CONFLICT(alias_normalized) DO UPDATE SET
   SessionOverlay? getOverlay(String sessionKey) {
     _ensureOpen();
     final rows = _db.select(
-      'SELECT * FROM kb_session_overlays WHERE session_key = ?',
+      'SELECT $_overlayColumns FROM kb_session_overlays WHERE session_key = ?',
       <Object?>[sessionKey],
     );
     if (rows.isEmpty) return null;
     return _rowToOverlay(rows.first);
+  }
+
+  @override
+  SessionOverlay? getOverlayBySessionId(String sessionId) {
+    _ensureOpen();
+    final trimmed = sessionId.trim();
+    if (trimmed.isEmpty) return null;
+    final rows = _db.select(
+      'SELECT $_overlayColumns FROM kb_session_overlays '
+      'WHERE session_id = ? ORDER BY updated_at_ms DESC, session_key ASC LIMIT 1',
+      <Object?>[trimmed],
+    );
+    if (rows.isEmpty) return null;
+    return _rowToOverlay(rows.first);
+  }
+
+  @override
+  List<SessionOverlay> queryOverlaysFiltered({
+    String? folderId,
+    int? sinceMs,
+    int? limit,
+  }) {
+    _ensureOpen();
+    final where = <String>[];
+    final params = <Object?>[];
+    if (folderId != null) {
+      if (folderId == '__inbox__') {
+        where.add("(folder_id IS NULL OR folder_id = '')");
+      } else {
+        where.add('folder_id = ?');
+        params.add(folderId);
+      }
+    }
+    if (sinceMs != null) {
+      where.add('updated_at_ms >= ?');
+      params.add(sinceMs);
+    }
+    final whereClause = where.isEmpty ? '' : 'WHERE ${where.join(' AND ')} ';
+    final limitClause = limit != null ? 'LIMIT ? ' : '';
+    if (limit != null) {
+      params.add(limit.clamp(1, 500));
+    }
+    final rows = _db.select(
+      'SELECT $_overlayColumns FROM kb_session_overlays '
+      '${whereClause}ORDER BY updated_at_ms DESC, session_key ASC $limitClause',
+      params,
+    );
+    return rows.map(_rowToOverlay).toList(growable: false);
+  }
+
+  @override
+  List<SessionOverlay> listRadarOverlays({
+    required Set<String> eligibleFolderIds,
+    String? excludeSessionKey,
+    int limit = 64,
+  }) {
+    _ensureOpen();
+    if (eligibleFolderIds.isEmpty || limit <= 0) {
+      return const <SessionOverlay>[];
+    }
+    final folderList = eligibleFolderIds.toList(growable: false);
+    final placeholders = List<String>.filled(folderList.length, '?').join(', ');
+    final params = <Object?>[...folderList];
+    final excludeClause =
+        excludeSessionKey != null && excludeSessionKey.isNotEmpty
+        ? 'AND session_key != ? '
+        : '';
+    if (excludeSessionKey != null && excludeSessionKey.isNotEmpty) {
+      params.add(excludeSessionKey);
+    }
+    params.add(limit.clamp(1, 200));
+    final rows = _db.select(
+      'SELECT $_overlayColumns FROM kb_session_overlays '
+      'WHERE folder_id IN ($placeholders) '
+      "AND digest_summary IS NOT NULL AND TRIM(digest_summary) != '' "
+      '${excludeClause}ORDER BY updated_at_ms DESC, session_key ASC LIMIT ?',
+      params,
+    );
+    return rows.map(_rowToOverlay).toList(growable: false);
   }
 
   @override
@@ -585,11 +718,21 @@ ON CONFLICT(session_key) DO UPDATE SET
   }
 
   @override
+  bool hasActiveCards() {
+    _ensureOpen();
+    final rows = _db.select(
+      'SELECT 1 FROM kb_cards WHERE deleted_at_ms IS NULL LIMIT 1',
+    );
+    return rows.isNotEmpty;
+  }
+
+  @override
   List<KnowledgeCard> listCards({bool includeDeleted = false}) {
     _ensureOpen();
     final sql = includeDeleted
-        ? 'SELECT * FROM kb_cards ORDER BY updated_at_ms DESC, id ASC'
-        : 'SELECT * FROM kb_cards WHERE deleted_at_ms IS NULL ORDER BY updated_at_ms DESC, id ASC';
+        ? 'SELECT $_cardColumns FROM kb_cards ORDER BY updated_at_ms DESC, id ASC'
+        : 'SELECT $_cardColumns FROM kb_cards WHERE deleted_at_ms IS NULL '
+              'ORDER BY updated_at_ms DESC, id ASC';
     final rows = _db.select(sql);
     return rows.map(_rowToCard).toList(growable: false);
   }
@@ -597,9 +740,10 @@ ON CONFLICT(session_key) DO UPDATE SET
   @override
   KnowledgeCard? getCard(String cardId) {
     _ensureOpen();
-    final rows = _db.select('SELECT * FROM kb_cards WHERE id = ?', <Object?>[
-      cardId,
-    ]);
+    final rows = _db.select(
+      'SELECT $_cardColumns FROM kb_cards WHERE id = ?',
+      <Object?>[cardId],
+    );
     if (rows.isEmpty) return null;
     return _rowToCard(rows.first);
   }
@@ -646,8 +790,9 @@ ON CONFLICT(id) DO UPDATE SET
   List<KnowledgeEdge> listEdges({bool includeDeleted = false}) {
     _ensureOpen();
     final sql = includeDeleted
-        ? 'SELECT * FROM kb_edges ORDER BY id ASC'
-        : 'SELECT * FROM kb_edges WHERE deleted_at_ms IS NULL ORDER BY id ASC';
+        ? 'SELECT $_edgeColumns FROM kb_edges ORDER BY id ASC'
+        : 'SELECT $_edgeColumns FROM kb_edges WHERE deleted_at_ms IS NULL '
+              'ORDER BY id ASC';
     final rows = _db.select(sql);
     return rows.map(_rowToEdge).toList(growable: false);
   }
@@ -655,9 +800,10 @@ ON CONFLICT(id) DO UPDATE SET
   @override
   KnowledgeEdge? getEdge(String edgeId) {
     _ensureOpen();
-    final rows = _db.select('SELECT * FROM kb_edges WHERE id = ?', <Object?>[
-      edgeId,
-    ]);
+    final rows = _db.select(
+      'SELECT $_edgeColumns FROM kb_edges WHERE id = ?',
+      <Object?>[edgeId],
+    );
     if (rows.isEmpty) return null;
     return _rowToEdge(rows.first);
   }
@@ -696,7 +842,7 @@ ON CONFLICT(id) DO UPDATE SET
   CurationPatch? findPatchByClientOpId(String clientOpId) {
     _ensureOpen();
     final rows = _db.select(
-      'SELECT * FROM kb_patch_log WHERE client_op_id = ?',
+      'SELECT $_patchColumns FROM kb_patch_log WHERE client_op_id = ?',
       <Object?>[clientOpId],
     );
     if (rows.isEmpty) return null;
@@ -707,7 +853,7 @@ ON CONFLICT(id) DO UPDATE SET
   CurationPatch? findPatchById(String patchId) {
     _ensureOpen();
     final rows = _db.select(
-      'SELECT * FROM kb_patch_log WHERE patch_id = ?',
+      'SELECT $_patchColumns FROM kb_patch_log WHERE patch_id = ?',
       <Object?>[patchId],
     );
     if (rows.isEmpty) return null;
@@ -719,7 +865,8 @@ ON CONFLICT(id) DO UPDATE SET
     _ensureOpen();
     final clampedLimit = limit.clamp(1, 500);
     final rows = _db.select(
-      'SELECT * FROM kb_patch_log WHERE rev > ? ORDER BY rev ASC LIMIT ?',
+      'SELECT $_patchColumns FROM kb_patch_log WHERE rev > ? '
+      'ORDER BY rev ASC LIMIT ?',
       <Object?>[afterRev, clampedLimit],
     );
     return rows.map(_rowToPatch).toList(growable: false);
@@ -898,18 +1045,49 @@ VALUES (?, ?, ?)
   /// Lifecycle alias matching `ADR 0015` disposable host resource conventions.
   void dispose() => close();
 
-  void _runInTransaction(void Function() body) {
-    _db.execute('BEGIN IMMEDIATE;');
-    try {
-      body();
-      _db.execute('COMMIT;');
-    } catch (_) {
+  T _runInTransaction<T>(T Function() body) {
+    final prevRev = _currentRev;
+    final prevAuthority = _authorityNodeId;
+    if (_transactionDepth == 0) {
+      _db.execute('BEGIN IMMEDIATE;');
+      _transactionDepth++;
       try {
-        _db.execute('ROLLBACK;');
+        final result = body();
+        _db.execute('COMMIT;');
+        return result;
       } catch (_) {
-        // Best-effort rollback if the connection already aborted.
+        _currentRev = prevRev;
+        _authorityNodeId = prevAuthority;
+        try {
+          _db.execute('ROLLBACK;');
+        } catch (_) {
+          // Best-effort rollback if the connection already aborted.
+        }
+        rethrow;
+      } finally {
+        _transactionDepth--;
+      }
+    }
+
+    final savepoint = 'kb_sp_$_transactionDepth';
+    _db.execute('SAVEPOINT $savepoint;');
+    _transactionDepth++;
+    try {
+      final result = body();
+      _db.execute('RELEASE SAVEPOINT $savepoint;');
+      return result;
+    } catch (_) {
+      _currentRev = prevRev;
+      _authorityNodeId = prevAuthority;
+      try {
+        _db.execute('ROLLBACK TO SAVEPOINT $savepoint;');
+        _db.execute('RELEASE SAVEPOINT $savepoint;');
+      } catch (_) {
+        // Best-effort savepoint rollback.
       }
       rethrow;
+    } finally {
+      _transactionDepth--;
     }
   }
 

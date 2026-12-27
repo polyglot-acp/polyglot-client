@@ -251,6 +251,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
           : null,
     );
     _knowledgeService = _openKnowledgeService(attachRollingLogs);
+    _settingsService.addListener(_syncKnowledgeTenant);
     _knowledgeMcpHandler = KnowledgeMcpHandler(
       knowledgeService: _knowledgeService,
     );
@@ -417,22 +418,36 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _settingsService.addListener(_onAppAppearanceSettingsChanged);
   }
 
-  KnowledgeService _openKnowledgeService(bool persistent) {
+  ({String hubServerId, String userId, String authorityNodeId})
+  _resolveKnowledgeTenant() {
     final s = _settingsService.settings;
     final hubServerId = s.hubRelayUrl.trim().isNotEmpty
         ? s.hubRelayUrl.trim()
         : 'local';
+    final userId = KnowledgeService.deriveTenantUserPartitionKey(
+      hubToken: s.hubRelayToken,
+    );
     final authorityNodeId = s.hubRelayNodeId.trim().isNotEmpty
         ? s.hubRelayNodeId.trim()
         : (s.hubRelayDeviceId.trim().isNotEmpty
               ? s.hubRelayDeviceId.trim()
               : 'local-primary');
+    return (
+      hubServerId: hubServerId,
+      userId: userId,
+      authorityNodeId: authorityNodeId,
+    );
+  }
+
+  KnowledgeService _openKnowledgeService(bool persistent) {
+    final tenant = _resolveKnowledgeTenant();
     if (persistent) {
       try {
         return KnowledgeService.openForTenant(
           baseDir: _paths.appDataDir,
-          hubServerId: hubServerId,
-          authorityNodeId: authorityNodeId,
+          hubServerId: tenant.hubServerId,
+          userId: tenant.userId,
+          authorityNodeId: tenant.authorityNodeId,
         );
       } catch (error) {
         debugPrint(
@@ -442,11 +457,25 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     }
     return KnowledgeService(
       store: KnowledgeSqliteStore.inMemory(
-        authorityNodeId: authorityNodeId,
-        hubServerId: hubServerId,
+        authorityNodeId: tenant.authorityNodeId,
+        hubServerId: tenant.hubServerId,
+        userId: tenant.userId,
       ),
       ownsStore: true,
     );
+  }
+
+  void _syncKnowledgeTenant() {
+    final tenant = _resolveKnowledgeTenant();
+    try {
+      _knowledgeService.rebindTenant(
+        hubServerId: tenant.hubServerId,
+        userId: tenant.userId,
+        authorityNodeId: tenant.authorityNodeId,
+      );
+    } catch (error) {
+      debugPrint('KnowledgeService.rebindTenant failed: $error');
+    }
   }
 
   void _syncCustomShortcuts() {
@@ -520,6 +549,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
     _appLifecycleListener = null;
     _petRuntimeService.dispose();
     _hostMemoryRegistry.clear();
+    _settingsService.removeListener(_syncKnowledgeTenant);
     _hubRelayService.dispose();
     _knowledgeService.dispose();
     unawaited(_sessionManager.closeAll());

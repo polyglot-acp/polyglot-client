@@ -130,57 +130,41 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
         'Missing required string argument "sessionId".',
       );
     }
-    final sessionId = rawSessionId.trim();
     final rawSourceNodeId = args['sourceNodeId'];
-    final sourceNodeId =
-        rawSourceNodeId is String && rawSourceNodeId.trim().isNotEmpty
-        ? rawSourceNodeId.trim()
-        : knowledgeService.authorityNodeId;
-
-    final anchor = SourceAnchor(nodeId: sourceNodeId, sessionId: sessionId);
-    final opFields = <String, Object?>{
-      'anchor': anchor.toJson(),
-      if (args.containsKey('folderId')) 'folderId': args['folderId'],
-      if (args['tags'] is List) 'tags': args['tags'],
-      if (args['proposeNewTags'] is List)
-        'proposeNewTags': args['proposeNewTags'],
-      if (args.containsKey('digestSummary'))
-        'digestSummary': args['digestSummary'],
-      if (args['userPinned'] is bool) 'userPinned': args['userPinned'],
-    };
-
-    final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
-    final patchId = knowledgeService.generateId('patch-file');
-    final patch = CurationPatch(
-      patchId: patchId,
-      clientOpId: knowledgeService.generateId('op-file'),
-      baseRev: knowledgeService.currentRev,
+    final outcome = knowledgeService.fileSession(
+      sessionId: rawSessionId.trim(),
+      nodeId: rawSourceNodeId is String ? rawSourceNodeId : null,
+      updateFolder: args.containsKey('folderId'),
+      folderId: args['folderId'] as String?,
+      tags: args['tags'] is List ? (args['tags'] as List<Object?>) : null,
+      proposeNewTags: args['proposeNewTags'] is List
+          ? (args['proposeNewTags'] as List<Object?>)
+          : null,
+      updateDigest: args.containsKey('digestSummary'),
+      digestSummary: args['digestSummary'] as String?,
+      userPinned: args['userPinned'] is bool
+          ? args['userPinned'] as bool
+          : null,
       actor: CurationActor.agent,
-      deviceId: knowledgeService.authorityNodeId,
-      ops: <CurationOp>[CurationOp(op: 'file_session', fields: opFields)],
       reason: 'mcp_file_session',
-      createdAtMs: nowMs,
     );
-
-    final result = knowledgeService.commitPatch(patch);
-    if (!result.ok) {
+    if (!outcome.result.ok) {
       return LocalApiResponse(
         statusCode: HttpStatus.conflict,
         body: <String, Object?>{
-          ...result.toJson(),
-          'patchId': patchId,
+          ...outcome.result.toJson(),
+          'patchId': outcome.patchId,
         },
       );
     }
 
-    final overlay = knowledgeService.store.getOverlay(anchor.sessionKey);
     return LocalApiResponse.ok(<String, Object?>{
       'ok': true,
-      'rev': result.rev,
-      'patchId': patchId,
-      'appliedOpCount': result.appliedOpCount,
-      'skippedOpCount': result.skippedOpCount,
-      'overlay': overlay?.toJson(),
+      'rev': outcome.result.rev,
+      'patchId': outcome.patchId,
+      'appliedOpCount': outcome.result.appliedOpCount,
+      'skippedOpCount': outcome.result.skippedOpCount,
+      'overlay': outcome.overlay?.toJson(),
     });
   }
 
@@ -188,10 +172,6 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     final rawFolderId = args['folderId'];
     final hasExistingId =
         rawFolderId is String && rawFolderId.trim().isNotEmpty;
-    final folderId = hasExistingId
-        ? rawFolderId.trim()
-        : knowledgeService.generateId('fld');
-
     final rawName = args['name'];
     final name = rawName is String ? rawName.trim() : '';
     final shouldArchive = args['archive'] == true;
@@ -209,78 +189,56 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
       );
     }
 
-    final ops = <CurationOp>[];
-    if (name.isNotEmpty || !shouldArchive) {
-      ops.add(
-        CurationOp(
-          op: 'upsert_folder',
-          fields: <String, Object?>{
-            'folderId': folderId,
-            if (name.isNotEmpty) 'name': name,
-            if (args.containsKey('icon')) 'icon': args['icon'],
-            if (args.containsKey('colorToken'))
-              'colorToken': args['colorToken'],
-            if (args['scope'] is String) 'scope': args['scope'],
-            if (args['retention'] is String) 'retention': args['retention'],
-            if (args['autoFile'] is bool) 'autoFile': args['autoFile'],
-            if (args['radarEligible'] is bool)
-              'radarEligible': args['radarEligible'],
-            if (args['anchorTags'] is List) 'anchorTags': args['anchorTags'],
-          },
-        ),
-      );
-    }
-    if (shouldArchive) {
-      ops.add(
-        CurationOp(
-          op: 'archive_folder',
-          fields: <String, Object?>{'folderId': folderId},
-        ),
-      );
-    }
-
-    final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
-    final patchId = knowledgeService.generateId('patch-folder');
-    final patch = CurationPatch(
-      patchId: patchId,
-      clientOpId: knowledgeService.generateId('op-folder'),
-      baseRev: knowledgeService.currentRev,
+    final outcome = knowledgeService.upsertFolder(
+      folderId: hasExistingId ? rawFolderId : null,
+      name: name,
+      updateIcon: args.containsKey('icon'),
+      icon: args['icon'],
+      updateColorToken: args.containsKey('colorToken'),
+      colorToken: args['colorToken'],
+      scope: args['scope'] is String ? args['scope'] as String : null,
+      retention: args['retention'] is String
+          ? args['retention'] as String
+          : null,
+      autoFile: args['autoFile'] is bool ? args['autoFile'] as bool : null,
+      radarEligible: args['radarEligible'] is bool
+          ? args['radarEligible'] as bool
+          : null,
+      anchorTags: args['anchorTags'] is List
+          ? (args['anchorTags'] as List<Object?>)
+          : null,
+      archive: shouldArchive,
       actor: CurationActor.agent,
-      deviceId: knowledgeService.authorityNodeId,
-      ops: ops,
       reason: shouldArchive ? 'mcp_archive_folder' : 'mcp_upsert_folder',
-      createdAtMs: nowMs,
     );
 
-    final result = knowledgeService.commitPatch(patch);
-    if (!result.ok) {
+    if (!outcome.result.ok) {
+      if (outcome.result.conflictCode == 'no_effective_ops' &&
+          outcome.folder == null) {
+        return LocalApiResponse(
+          statusCode: HttpStatus.conflict,
+          body: <String, Object?>{
+            'ok': false,
+            'rev': outcome.result.rev,
+            'conflictCode': 'folder_cap_reached',
+            'error':
+                'Folder could not be created (active folder cap ${KnowledgeGuardrails.activeFolderSoftCap} reached).',
+          },
+        );
+      }
       return LocalApiResponse(
         statusCode: HttpStatus.conflict,
-        body: result.toJson(),
-      );
-    }
-
-    final folder = knowledgeService.store.getFolder(folderId);
-    if (result.appliedOpCount == 0 && folder == null) {
-      return LocalApiResponse(
-        statusCode: HttpStatus.conflict,
-        body: <String, Object?>{
-          'ok': false,
-          'rev': result.rev,
-          'conflictCode': 'folder_cap_reached',
-          'error':
-              'Folder could not be created (active folder cap ${KnowledgeGuardrails.activeFolderSoftCap} reached).',
-        },
+        body: outcome.result.toJson(),
       );
     }
 
     return LocalApiResponse.ok(<String, Object?>{
       'ok': true,
-      'rev': result.rev,
-      'patchId': patchId,
-      'appliedOpCount': result.appliedOpCount,
-      'skippedOpCount': result.skippedOpCount,
-      'folder': folder?.toJson(),
+      'rev': outcome.result.rev,
+      'patchId': outcome.patchId,
+      'appliedOpCount': outcome.result.appliedOpCount,
+      'skippedOpCount': outcome.result.skippedOpCount,
+      'folder': outcome.folder?.toJson(),
     });
   }
 
@@ -390,6 +348,12 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
     });
   }
 
+  static const Map<String, Object?> _nodeIdProperty = <String, Object?>{
+    'type': 'string',
+    'description':
+        'Optional target Primary Knowledge Authority node ID (from polyglot_list_nodes). Omit to target the local knowledge authority.',
+  };
+
   static const List<Map<String, Object?>> _toolDefinitions =
       <Map<String, Object?>>[
         <String, Object?>{
@@ -415,6 +379,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
                 'description':
                     'When true, include pruned historical tags alongside active canonical tags. Defaults to false.',
               },
+              'nodeId': _nodeIdProperty,
             },
           },
         },
@@ -460,6 +425,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
                 'description':
                     'Maximum number of session overlays to return (1..=200, default 50).',
               },
+              'nodeId': _nodeIdProperty,
             },
           },
         },
@@ -517,6 +483,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
                 'description':
                     'Optional pin flag protecting the session\'s folder assignment from automated recategorization.',
               },
+              'nodeId': _nodeIdProperty,
             },
           },
         },
@@ -566,7 +533,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
                 'type': 'string',
                 'enum': <String>['active', 'parked', 'archived'],
                 'description':
-                    'Folder lifecycle state: "active" (top-level), "parked" (collapsed), or "archived" (hidden from default views).',
+                    'Folder lifecycle state: "active" (top-level), "parked" (collapsed), or "archived" (soft-archived without deleting underlying sessions).',
               },
               'autoFile': <String, Object?>{
                 'type': 'boolean',
@@ -589,6 +556,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
                 'description':
                     'When true, soft-archives the folder without deleting any underlying sessions.',
               },
+              'nodeId': _nodeIdProperty,
             },
           },
         },
@@ -652,6 +620,7 @@ final class KnowledgeMcpHandler implements LocalMcpExtensionProvider {
                 'description':
                     'Optional explicit alias-to-canonical tag merges proposed during compaction.',
               },
+              'nodeId': _nodeIdProperty,
             },
           },
         },

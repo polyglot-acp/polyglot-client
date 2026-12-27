@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -39,7 +40,7 @@ final class KnowledgeCompactionOutcome {
 final class KnowledgeService extends ChangeNotifier
     implements HostMemoryParticipant {
   KnowledgeService({
-    required this.store,
+    required KnowledgeStore store,
     this.ownsStore = true,
     KnowledgeClock? clock,
     this.planner = const CompactionPlanner(),
@@ -51,16 +52,24 @@ final class KnowledgeService extends ChangeNotifier
     this.compactionSessionThreshold = defaultCompactionSessionThreshold,
     this.compactionTagThreshold = defaultCompactionTagThreshold,
     this.activeTagSoftThreshold = defaultActiveTagSoftThreshold,
-  }) : _clock = clock ?? systemKnowledgeClockMs,
-       engine = KnowledgeEngine(store, clock: clock ?? systemKnowledgeClockMs) {
+    String? tenantBaseDir,
+    String? tenantHubServerId,
+    String? tenantUserId,
+  }) : _store = store,
+       _clock = clock ?? systemKnowledgeClockMs,
+       _engine = KnowledgeEngine(store, clock: clock ?? systemKnowledgeClockMs),
+       _tenantBaseDir = tenantBaseDir?.trim().isEmpty == true
+           ? null
+           : tenantBaseDir?.trim(),
+       _tenantHubServerId =
+           tenantHubServerId ??
+           (store is KnowledgeSqliteStore ? store.hubServerId : 'local'),
+       _tenantUserId =
+           tenantUserId ?? (store is KnowledgeSqliteStore ? store.userId : '') {
     _getLocalNodeId = getLocalNodeId;
     _sendHubEnvelope = sendHubEnvelope;
     _isHubConnected = isHubConnected;
-    if (store is KnowledgeSqliteStore) {
-      final saved = (store as KnowledgeSqliteStore).readCompactionCounters();
-      _newlyTaggedSessionsSinceCompaction = saved.newlyTaggedSessions;
-      _newTagsSinceCompaction = saved.newTags;
-    }
+    _loadCompactionCountersFromStore();
   }
 
   /// Opens a persistent tenant-partitioned `polyglot_knowledge.db` and returns
@@ -90,7 +99,35 @@ final class KnowledgeService extends ChangeNotifier
       sendHubEnvelope: sendHubEnvelope,
       isHubConnected: isHubConnected,
       autoCompactEnabled: autoCompactEnabled,
+      tenantBaseDir: baseDir,
+      tenantHubServerId: sqliteStore.hubServerId,
+      tenantUserId: sqliteStore.userId,
     );
+  }
+
+  /// Derives a deterministic, non-reversible tenant account partition key so
+  /// distinct accounts paired to the same Hub URL never share one
+  /// `polyglot_knowledge.db` file and no raw credential ever enters a path.
+  static String deriveTenantUserPartitionKey({
+    String userId = '',
+    String hubToken = '',
+  }) {
+    final explicitUser = userId.trim();
+    if (explicitUser.isNotEmpty) return explicitUser;
+    final token = hubToken.trim();
+    if (token.isEmpty) return '';
+    // Deterministic 64-bit dual-lane FNV-1a hex fingerprint (pure Dart, non-secret).
+    final bytes = utf8.encode(token);
+    var h1 = 0x811c9dc5;
+    var h2 = 0x9e3779b9;
+    for (final b in bytes) {
+      h1 ^= b;
+      h1 = (h1 * 0x01000193) & 0xffffffff;
+      h2 ^= (b + 0x5a) & 0xff;
+      h2 = (h2 * 0x01000193) & 0xffffffff;
+    }
+    return 'acct_${h1.toRadixString(16).padLeft(8, '0')}'
+        '${h2.toRadixString(16).padLeft(8, '0')}';
   }
 
   /// ADR 0016 §3.2 counter threshold for newly filed/tagged sessions between
@@ -111,12 +148,129 @@ final class KnowledgeService extends ChangeNotifier
 
   static final Random _idRandom = Random.secure();
 
-  final KnowledgeStore store;
+  KnowledgeStore _store;
   final bool ownsStore;
-  final KnowledgeEngine engine;
+  KnowledgeEngine _engine;
   final KnowledgeClock _clock;
   final CompactionPlanner planner;
   final ContextRadarBuilder radarBuilder;
+
+  final String? _tenantBaseDir;
+  String _tenantHubServerId;
+  String _tenantUserId;
+  int _storeGeneration = 0;
+
+  Map<String, TagEntry>? _tagsByIdCache;
+  int _tagsByIdCacheRev = -1;
+  int _tagsByIdCacheGen = -1;
+
+  KnowledgeStore get store => _store;
+  KnowledgeEngine get engine => _engine;
+
+  /// Active Hub server partition key (`'local'` when unpaired).
+  String get tenantHubServerId => _tenantHubServerId;
+
+  /// Active tenant user partition key (`''` for unpaired local profile).
+  String get tenantUserId => _tenantUserId;
+
+  /// `rev`- and store-generation-memoized tag lookup table (`includePruned: true`)
+  /// so UI builds do not re-query `kb_tags` on every rebuild.
+  Map<String, TagEntry> get tagsById {
+    _ensureAlive();
+    final rev = _store.currentRev;
+    if (_tagsByIdCache != null &&
+        _tagsByIdCacheRev == rev &&
+        _tagsByIdCacheGen == _storeGeneration) {
+      return _tagsByIdCache!;
+    }
+    final built = Map<String, TagEntry>.unmodifiable(<String, TagEntry>{
+      for (final t in _store.listTags(includePruned: true)) t.id: t,
+    });
+    _tagsByIdCache = built;
+    _tagsByIdCacheRev = rev;
+    _tagsByIdCacheGen = _storeGeneration;
+    return built;
+  }
+
+  /// Rebinds the mounted `polyglot_knowledge.db` in-place when Hub server or
+  /// account identity changes at runtime (`ADR 0016 §Storage §3.2`).
+  ///
+  /// Returns `true` if the backing store was rebound to a different partition.
+  bool rebindTenant({
+    required String hubServerId,
+    String userId = '',
+    String? authorityNodeId,
+  }) {
+    _ensureAlive();
+    final nextHub = hubServerId.trim().isEmpty ? 'local' : hubServerId.trim();
+    final nextUser = userId.trim();
+    final nextAuth =
+        (authorityNodeId != null && authorityNodeId.trim().isNotEmpty)
+        ? authorityNodeId.trim()
+        : this.authorityNodeId;
+
+    final currentPartitionPath = KnowledgeSqliteStore.resolveTenantDatabasePath(
+      baseDir: _tenantBaseDir ?? '',
+      hubServerId: _tenantHubServerId,
+      userId: _tenantUserId,
+    );
+    final targetPartitionPath = KnowledgeSqliteStore.resolveTenantDatabasePath(
+      baseDir: _tenantBaseDir ?? '',
+      hubServerId: nextHub,
+      userId: nextUser,
+    );
+
+    final samePartition = currentPartitionPath == targetPartitionPath;
+    if (samePartition) {
+      if (_store is KnowledgeSqliteStore &&
+          !(_store as KnowledgeSqliteStore).isClosed &&
+          nextAuth.isNotEmpty) {
+        (_store as KnowledgeSqliteStore).setAuthorityNodeId(nextAuth);
+      }
+      return false;
+    }
+
+    final KnowledgeSqliteStore nextStore = _tenantBaseDir != null
+        ? KnowledgeSqliteStore.openForTenant(
+            baseDir: _tenantBaseDir,
+            hubServerId: nextHub,
+            userId: nextUser,
+            authorityNodeId: nextAuth,
+          )
+        : KnowledgeSqliteStore.inMemory(
+            hubServerId: nextHub,
+            userId: nextUser,
+            authorityNodeId: nextAuth,
+          );
+
+    final oldStore = _store;
+    _store = nextStore;
+    _engine = KnowledgeEngine(nextStore, clock: _clock);
+    _tenantHubServerId = nextStore.hubServerId;
+    _tenantUserId = nextStore.userId;
+    _storeGeneration++;
+    _tagsByIdCache = null;
+    _lastAutoCompactionPatchId = null;
+    _loadCompactionCountersFromStore();
+
+    if (ownsStore && oldStore is KnowledgeSqliteStore) {
+      oldStore.dispose();
+    }
+    _notifyIfAlive();
+    return true;
+  }
+
+  void _loadCompactionCountersFromStore() {
+    if (_store is KnowledgeSqliteStore &&
+        !(_store as KnowledgeSqliteStore).isClosed) {
+      final saved = (_store as KnowledgeSqliteStore).readCompactionCounters();
+      _newlyTaggedSessionsSinceCompaction = saved.newlyTaggedSessions;
+      _newTagsSinceCompaction = saved.newTags;
+    } else {
+      _newlyTaggedSessionsSinceCompaction = 0;
+      _newTagsSinceCompaction = 0;
+    }
+  }
 
   String Function()? _getLocalNodeId;
   void Function(HubEnvelope envelope)? _sendHubEnvelope;
@@ -183,26 +337,47 @@ final class KnowledgeService extends ChangeNotifier
   @override
   List<HostMemoryBudget> collectMemoryBudgets() {
     if (_disposed ||
-        (store is KnowledgeSqliteStore &&
-            (store as KnowledgeSqliteStore).isClosed)) {
+        (_store is KnowledgeSqliteStore &&
+            (_store as KnowledgeSqliteStore).isClosed)) {
       return const <HostMemoryBudget>[];
+    }
+    if (_store is KnowledgeSqliteStore) {
+      final sqlite = _store as KnowledgeSqliteStore;
+      return <HostMemoryBudget>[
+        HostMemoryBudget(
+          metric: 'activeFolders',
+          current: sqlite.countActiveFolders(),
+        ),
+        HostMemoryBudget(
+          metric: 'activeTags',
+          current: sqlite.countActiveTags(),
+        ),
+        HostMemoryBudget(
+          metric: 'sessionOverlays',
+          current: sqlite.tableRowCount('kb_session_overlays'),
+        ),
+        HostMemoryBudget(
+          metric: 'outboxPending',
+          current: sqlite.tableRowCount('kb_sync_outbox'),
+        ),
+      ];
     }
     return <HostMemoryBudget>[
       HostMemoryBudget(
         metric: 'activeFolders',
-        current: store.listFolders(includeArchived: false).length,
+        current: _store.listFolders(includeArchived: false).length,
       ),
       HostMemoryBudget(
         metric: 'activeTags',
-        current: store.listTags(includePruned: false).length,
+        current: _store.listTags(includePruned: false).length,
       ),
       HostMemoryBudget(
         metric: 'sessionOverlays',
-        current: store.listOverlays().length,
+        current: _store.listOverlays().length,
       ),
       HostMemoryBudget(
         metric: 'outboxPending',
-        current: store.peekOutbox().length,
+        current: _store.peekOutbox().length,
       ),
     ];
   }
@@ -425,33 +600,158 @@ final class KnowledgeService extends ChangeNotifier
     );
   }
 
+  /// Unified command builder for filing/tagging a session overlay used by both
+  /// MCP handlers (`actor: agent`) and Desktop UI (`actor: user`).
+  ({KnowledgeCommitResult result, String patchId, SessionOverlay? overlay})
+  fileSession({
+    required String sessionId,
+    String? nodeId,
+    bool updateFolder = false,
+    String? folderId,
+    List<Object?>? tags,
+    List<Object?>? proposeNewTags,
+    bool replaceTags = false,
+    bool updateDigest = false,
+    String? digestSummary,
+    bool? userPinned,
+    required CurationActor actor,
+    required String reason,
+  }) {
+    _ensureAlive();
+    final trimmedSessionId = sessionId.trim();
+    final resolvedNodeId = (nodeId != null && nodeId.trim().isNotEmpty)
+        ? nodeId.trim()
+        : authorityNodeId;
+    final anchor = SourceAnchor(
+      nodeId: resolvedNodeId,
+      sessionId: trimmedSessionId,
+    );
+    final opFields = <String, Object?>{
+      'anchor': anchor.toJson(),
+      if (updateFolder) 'folderId': folderId,
+      'tags': ?tags,
+      'proposeNewTags': ?proposeNewTags,
+      if (replaceTags) 'replaceTags': true,
+      if (updateDigest) 'digestSummary': digestSummary,
+      'userPinned': ?userPinned,
+    };
+
+    final patchId = generateId('patch-file');
+    final patch = CurationPatch(
+      patchId: patchId,
+      clientOpId: generateId('op-file'),
+      baseRev: currentRev,
+      actor: actor,
+      deviceId: authorityNodeId,
+      ops: <CurationOp>[CurationOp(op: 'file_session', fields: opFields)],
+      reason: reason,
+      createdAtMs: _clock(),
+    );
+    final result = commitPatch(patch);
+    return (
+      result: result,
+      patchId: patchId,
+      overlay: _store.getOverlay(anchor.sessionKey),
+    );
+  }
+
+  /// Unified command builder for creating, updating, or archiving a
+  /// [TopicFolder] used by both MCP handlers and Desktop UI.
+  ({KnowledgeCommitResult result, String patchId, TopicFolder? folder})
+  upsertFolder({
+    String? folderId,
+    String? name,
+    bool updateIcon = false,
+    Object? icon,
+    bool updateColorToken = false,
+    Object? colorToken,
+    String? scope,
+    String? retention,
+    bool? autoFile,
+    bool? radarEligible,
+    bool? userPinned,
+    List<Object?>? anchorTags,
+    bool archive = false,
+    required CurationActor actor,
+    required String reason,
+  }) {
+    _ensureAlive();
+    final resolvedFolderId = (folderId != null && folderId.trim().isNotEmpty)
+        ? folderId.trim()
+        : generateId('fld');
+    final trimmedName = name?.trim() ?? '';
+
+    final ops = <CurationOp>[];
+    if (trimmedName.isNotEmpty || !archive) {
+      ops.add(
+        CurationOp(
+          op: 'upsert_folder',
+          fields: <String, Object?>{
+            'folderId': resolvedFolderId,
+            if (trimmedName.isNotEmpty) 'name': trimmedName,
+            if (updateIcon) 'icon': icon,
+            if (updateColorToken) 'colorToken': colorToken,
+            'scope': ?scope,
+            'retention': ?retention,
+            'autoFile': ?autoFile,
+            'radarEligible': ?radarEligible,
+            'userPinned': ?userPinned,
+            'anchorTags': ?anchorTags,
+          },
+        ),
+      );
+    }
+    if (archive) {
+      ops.add(
+        CurationOp(
+          op: 'archive_folder',
+          fields: <String, Object?>{'folderId': resolvedFolderId},
+        ),
+      );
+    }
+
+    final patchId = generateId('patch-folder');
+    final patch = CurationPatch(
+      patchId: patchId,
+      clientOpId: generateId('op-folder'),
+      baseRev: currentRev,
+      actor: actor,
+      deviceId: authorityNodeId,
+      ops: ops,
+      reason: reason,
+      createdAtMs: _clock(),
+    );
+    final result = commitPatch(patch);
+    return (
+      result: result,
+      patchId: patchId,
+      folder: _store.getFolder(resolvedFolderId),
+    );
+  }
+
   /// Looks up a [SessionOverlay] for [sessionId] (checking exact local
-  /// `authorityNodeId` first, then empty-nodeId fallback, then any nodeId match).
+  /// `authorityNodeId` first, then empty-nodeId fallback, then indexed
+  /// `session_id` lookup across any nodeId).
   SessionOverlay? findOverlayForSession(String sessionId, {String? nodeId}) {
     _ensureAlive();
     final trimmedSessionId = sessionId.trim();
     if (trimmedSessionId.isEmpty) return null;
 
     final preferredNodeId = (nodeId ?? authorityNodeId).trim();
-    final exact = store.getOverlay(
+    final exact = _store.getOverlay(
       SourceAnchor(nodeId: preferredNodeId, sessionId: trimmedSessionId)
           .sessionKey,
     );
     if (exact != null) return exact;
 
     if (preferredNodeId.isNotEmpty) {
-      final unanchored = store.getOverlay(
+      final unanchored = _store.getOverlay(
         SourceAnchor(nodeId: '', sessionId: trimmedSessionId).sessionKey,
       );
       if (unanchored != null) return unanchored;
     }
 
-    for (final overlay in store.listOverlays()) {
-      if (overlay.anchor.sessionId == trimmedSessionId) {
-        return overlay;
-      }
-    }
-    return null;
+    return _store.getOverlayBySessionId(trimmedSessionId);
   }
 
   /// Builds a policy-scoped, `<= 1.5 KB` [ActiveContextRadar] for the given
@@ -517,75 +817,115 @@ final class KnowledgeService extends ChangeNotifier
 
   void _handleSnapshotRequest(HubEnvelope env) {
     final corr = env.correlationId ?? env.id;
-    final includePruned = env.payload['includePruned'] == true;
-    final includeArchived = env.payload['includeArchived'] == true;
-    final snapshot = KnowledgeSnapshot(
-      rev: store.currentRev,
-      authorityNodeId: authorityNodeId,
-      folders: store.listFolders(includeArchived: includeArchived),
-      tags: store.listTags(includePruned: includePruned),
-      aliases: store.listAliases(),
-      overlays: store.listOverlays(),
-      cards: store.listCards(includeDeleted: includeArchived),
-      edges: store.listEdges(includeDeleted: includeArchived),
-      generatedAtMs: _clock(),
-    );
+    try {
+      final includePruned = env.payload['includePruned'] == true;
+      final includeArchived = env.payload['includeArchived'] == true;
+      final snapshot = KnowledgeSnapshot(
+        rev: _store.currentRev,
+        authorityNodeId: authorityNodeId,
+        folders: _store.listFolders(includeArchived: includeArchived),
+        tags: _store.listTags(includePruned: includePruned),
+        aliases: _store.listAliases(),
+        overlays: _store.listOverlays(),
+        cards: _store.listCards(includeDeleted: includeArchived),
+        edges: _store.listEdges(includeDeleted: includeArchived),
+        generatedAtMs: _clock(),
+      );
 
-    _sendResponse(
-      HubEnvelope(
-        type: KnowledgeMessageType.snapshotRes,
-        nodeId: authorityNodeId,
-        correlationId: corr,
-        payload: <String, Object?>{
-          'ok': true,
-          'snapshot': snapshot.toJson(),
-        },
-      ),
-    );
+      _sendResponse(
+        HubEnvelope(
+          type: KnowledgeMessageType.snapshotRes,
+          nodeId: authorityNodeId,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'ok': true,
+            'snapshot': snapshot.toJson(),
+          },
+        ),
+      );
+    } catch (error) {
+      _sendResponse(
+        HubEnvelope(
+          type: KnowledgeMessageType.snapshotRes,
+          nodeId: authorityNodeId,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'ok': false,
+            'error': 'Failed to build knowledge snapshot: $error',
+          },
+        ),
+      );
+    }
   }
 
   void _handlePatchesRequest(HubEnvelope env) {
     final corr = env.correlationId ?? env.id;
-    final rawAfterRev = env.payload['afterRev'];
-    final afterRev = rawAfterRev is num ? rawAfterRev.toInt() : -1;
-    final rawLimit = env.payload['limit'];
-    final limit = (rawLimit is num ? rawLimit.toInt() : 200).clamp(
-      1,
-      maxDeltaPatchesPerCatchUp,
-    );
-    final current = store.currentRev;
+    try {
+      final rawAfterRev = env.payload['afterRev'];
+      final afterRev = rawAfterRev is num ? rawAfterRev.toInt() : -1;
+      final rawLimit = env.payload['limit'];
+      final limit = (rawLimit is num ? rawLimit.toInt() : 200).clamp(
+        1,
+        maxDeltaPatchesPerCatchUp,
+      );
+      final current = _store.currentRev;
 
-    var requiresSnapshot = false;
-    List<CurationPatch> patches = const <CurationPatch>[];
+      var requiresSnapshot = false;
+      List<CurationPatch> patches = const <CurationPatch>[];
 
-    if (afterRev < 0 || afterRev > current) {
-      requiresSnapshot = true;
-    } else if (afterRev < current) {
-      if ((current - afterRev) > maxDeltaPatchesPerCatchUp) {
+      if (afterRev < 0 || afterRev > current) {
         requiresSnapshot = true;
-      } else {
-        final fetched = store.listPatchesAfter(afterRev, limit: limit);
-        if (fetched.isEmpty || (fetched.first.rev ?? 0) > afterRev + 1) {
+      } else if (afterRev < current) {
+        if ((current - afterRev) > maxDeltaPatchesPerCatchUp) {
           requiresSnapshot = true;
         } else {
-          patches = fetched;
+          final fetched = _store.listPatchesAfter(afterRev, limit: limit);
+          final containsUndoOrEmptyOps = fetched.any(
+            (p) =>
+                (p.revertsPatchId != null && p.revertsPatchId!.isNotEmpty) ||
+                p.ops.isEmpty,
+          );
+          if (fetched.isEmpty ||
+              (fetched.first.rev ?? 0) > afterRev + 1 ||
+              containsUndoOrEmptyOps) {
+            // Undo records have empty ops (violating knowledge-v1 ops.minItems=1)
+            // and require full snapshot convergence on followers.
+            requiresSnapshot = true;
+          } else {
+            patches = fetched;
+          }
         }
       }
-    }
 
-    _sendResponse(
-      HubEnvelope(
-        type: KnowledgeMessageType.patchesRes,
-        nodeId: authorityNodeId,
-        correlationId: corr,
-        payload: <String, Object?>{
-          'ok': true,
-          'currentRev': current,
-          'patches': patches.map((p) => p.toJson()).toList(growable: false),
-          'requiresSnapshot': requiresSnapshot,
-        },
-      ),
-    );
+      _sendResponse(
+        HubEnvelope(
+          type: KnowledgeMessageType.patchesRes,
+          nodeId: authorityNodeId,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'ok': true,
+            'currentRev': current,
+            'patches': patches.map((p) => p.toJson()).toList(growable: false),
+            'requiresSnapshot': requiresSnapshot,
+          },
+        ),
+      );
+    } catch (error) {
+      _sendResponse(
+        HubEnvelope(
+          type: KnowledgeMessageType.patchesRes,
+          nodeId: authorityNodeId,
+          correlationId: corr,
+          payload: <String, Object?>{
+            'ok': false,
+            'currentRev': _store.currentRev,
+            'patches': const <Object?>[],
+            'requiresSnapshot': true,
+            'error': 'Failed to fetch knowledge patches: $error',
+          },
+        ),
+      );
+    }
   }
 
   void _handlePatchCommitRequest(HubEnvelope env) {
@@ -595,13 +935,22 @@ final class KnowledgeService extends ChangeNotifier
     if (rawPatch is! Map<Object?, Object?>) {
       result = KnowledgeCommitResult(
         ok: false,
-        rev: store.currentRev,
+        rev: _store.currentRev,
         conflictCode: 'invalid_patch',
         error: 'knowledge.patch.commit.req requires a patch object.',
       );
     } else {
-      final patch = CurationPatch.fromJson(rawPatch.cast<String, Object?>());
-      result = commitPatch(patch);
+      try {
+        final patch = CurationPatch.fromJson(rawPatch.cast<String, Object?>());
+        result = commitPatch(patch);
+      } catch (error) {
+        result = KnowledgeCommitResult(
+          ok: false,
+          rev: _store.currentRev,
+          conflictCode: 'invalid_patch',
+          error: 'Invalid knowledge patch payload: $error',
+        );
+      }
     }
 
     _sendResponse(

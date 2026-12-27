@@ -5,10 +5,13 @@ import 'package:polyglot_core/polyglot_core.dart';
 import 'package:test/test.dart';
 
 class _InMemorySyncBridge implements KnowledgeSyncPort {
-  _InMemorySyncBridge(this.primaryEngine);
+  _InMemorySyncBridge(this.primaryEngine, {this.pageLimit = 200});
 
   final KnowledgeEngine primaryEngine;
+  final int pageLimit;
   bool forceSnapshot = false;
+  int fetchPatchesCalls = 0;
+  int fetchSnapshotCalls = 0;
 
   @override
   Future<KnowledgeCommitResult> commitPatch({
@@ -25,6 +28,7 @@ class _InMemorySyncBridge implements KnowledgeSyncPort {
     required int afterRev,
     int limit = 200,
   }) async {
+    fetchPatchesCalls++;
     if (forceSnapshot) {
       return (
         currentRev: primaryEngine.store.currentRev,
@@ -32,8 +36,9 @@ class _InMemorySyncBridge implements KnowledgeSyncPort {
         requiresSnapshot: true,
       );
     }
+    final effectiveLimit = limit < pageLimit ? limit : pageLimit;
     final patches =
-        primaryEngine.store.listPatchesAfter(afterRev, limit: limit);
+        primaryEngine.store.listPatchesAfter(afterRev, limit: effectiveLimit);
     return (
       currentRev: primaryEngine.store.currentRev,
       patches: patches,
@@ -47,6 +52,7 @@ class _InMemorySyncBridge implements KnowledgeSyncPort {
     bool includePruned = false,
     bool includeArchived = false,
   }) async {
+    fetchSnapshotCalls++;
     return primaryEngine.store.exportSnapshot(
       generatedAtMs: 1798344600000,
     );
@@ -643,7 +649,7 @@ void main() {
           equals(meshRadar.utf8ByteLength));
     });
 
-    test('Stage 2 cards, edges, GroundingValidator, and deterministic Markdown export', () {
+    test('Stage 2 cards, edges, and deterministic Markdown export', () {
       final store = InMemoryKnowledgeStore(authorityNodeId: 'desktop');
       final engine = KnowledgeEngine(store);
 
@@ -686,18 +692,9 @@ void main() {
         ),
       );
 
-      final validCheck = GroundingValidator.validateMarkdown(
-        'See [#card-fan-a] for racket specs.',
-        store,
-      );
-      expect(validCheck.valid, isTrue);
-
-      final invalidCheck = GroundingValidator.validateMarkdown(
-        'See [#card-fan-a] and hallucinated [#card-ghost].',
-        store,
-      );
-      expect(invalidCheck.valid, isFalse);
-      expect(invalidCheck.missingCardIds, equals(<String>['card-ghost']));
+      // Card tag usageCount is maintained accurately when active cards exist.
+      expect(store.hasActiveCards(), isTrue);
+      expect(store.getTag('tag-table-tennis')?.usageCount, 1);
 
       const exporter = KnowledgeMarkdownExporter();
       final snap = store.exportSnapshot(generatedAtMs: 1798344600000);
@@ -706,6 +703,196 @@ void main() {
       expect(md1, equals(md2));
       expect(md1, contains('Fan A Racket Specs'));
       expect(md1, contains('pda/sess-1#msg-12'));
+    });
+
+    test('atomicity, paginated follower catch-up, folder unarchive, and zero-op rejection', () async {
+      final primaryStore = InMemoryKnowledgeStore(authorityNodeId: 'desktop');
+      final primaryEngine = KnowledgeEngine(primaryStore);
+
+      // 1. Archive then unarchive a folder -> archivedAtMs clears cleanly.
+      final created = primaryEngine.commitPatch(
+        const CurationPatch(
+          patchId: 'f-create',
+          clientOpId: 'op-f-create',
+          baseRev: 0,
+          actor: CurationActor.user,
+          deviceId: 'desktop',
+          ops: <CurationOp>[
+            CurationOp(
+              op: 'upsert_folder',
+              fields: <String, Object?>{
+                'folderId': 'fld-cycle',
+                'name': 'Cycle Test',
+                'scope': 'personalMesh',
+                'retention': 'active',
+              },
+            ),
+          ],
+          createdAtMs: 1000,
+        ),
+      );
+      expect(created.ok, isTrue);
+
+      primaryEngine.commitPatch(
+        const CurationPatch(
+          patchId: 'f-archive',
+          clientOpId: 'op-f-archive',
+          baseRev: 1,
+          actor: CurationActor.user,
+          deviceId: 'desktop',
+          ops: <CurationOp>[
+            CurationOp(
+              op: 'archive_folder',
+              fields: <String, Object?>{'folderId': 'fld-cycle'},
+            ),
+          ],
+          createdAtMs: 2000,
+        ),
+      );
+      expect(primaryStore.listFolders(includeArchived: false), isEmpty);
+
+      primaryEngine.commitPatch(
+        const CurationPatch(
+          patchId: 'f-restore',
+          clientOpId: 'op-f-restore',
+          baseRev: 2,
+          actor: CurationActor.user,
+          deviceId: 'desktop',
+          ops: <CurationOp>[
+            CurationOp(
+              op: 'upsert_folder',
+              fields: <String, Object?>{
+                'folderId': 'fld-cycle',
+                'name': 'Cycle Test',
+                'retention': 'active',
+              },
+            ),
+          ],
+          createdAtMs: 3000,
+        ),
+      );
+      final restored = primaryStore.getFolder('fld-cycle')!;
+      expect(restored.archivedAtMs, isNull);
+      expect(primaryStore.listFolders(includeArchived: false), hasLength(1));
+
+      // 2. Duplicate patchId (with fresh clientOpId) is rejected BEFORE mutating state.
+      final dupPatchId = primaryEngine.commitPatch(
+        const CurationPatch(
+          patchId: 'f-create',
+          clientOpId: 'op-fresh-client-id',
+          baseRev: 3,
+          actor: CurationActor.user,
+          deviceId: 'desktop',
+          ops: <CurationOp>[
+            CurationOp(
+              op: 'upsert_folder',
+              fields: <String, Object?>{
+                'folderId': 'fld-should-not-exist',
+                'name': 'Ghost',
+              },
+            ),
+          ],
+          createdAtMs: 4000,
+        ),
+      );
+      expect(dupPatchId.ok, isFalse);
+      expect(dupPatchId.conflictCode, 'duplicate_patch_id');
+      expect(primaryStore.getFolder('fld-should-not-exist'), isNull);
+      expect(primaryStore.currentRev, 3);
+
+      // 3. Patch with 0 effective ops does NOT bump rev or write patch log.
+      final noOp = primaryEngine.commitPatch(
+        const CurationPatch(
+          patchId: 'p-noop',
+          clientOpId: 'op-noop',
+          baseRev: 3,
+          actor: CurationActor.agent,
+          deviceId: 'desktop',
+          ops: <CurationOp>[
+            CurationOp(
+              op: 'prune_tag',
+              fields: <String, Object?>{'tagId': 'tag-does-not-exist'},
+            ),
+          ],
+          createdAtMs: 5000,
+        ),
+      );
+      expect(noOp.ok, isFalse);
+      expect(noOp.conflictCode, 'no_effective_ops');
+      expect(primaryStore.currentRev, 3);
+
+      // 4. Mid-patch exception rolls back earlier ops in the same transaction.
+      expect(
+        () => primaryEngine.commitPatch(
+          const CurationPatch(
+            patchId: 'p-crash',
+            clientOpId: 'op-crash',
+            baseRev: 3,
+            actor: CurationActor.user,
+            deviceId: 'desktop',
+            ops: <CurationOp>[
+              CurationOp(
+                op: 'upsert_folder',
+                fields: <String, Object?>{
+                  'folderId': 'fld-rolled-back',
+                  'name': 'Must Roll Back',
+                },
+              ),
+              CurationOp(
+                op: 'upsert_card',
+                fields: <String, Object?>{
+                  'id': 'bad-card',
+                  'title': 12345, // triggers TypeError in KnowledgeCard.fromJson
+                },
+              ),
+            ],
+            createdAtMs: 6000,
+          ),
+        ),
+        throwsA(isA<TypeError>()),
+      );
+      expect(primaryStore.getFolder('fld-rolled-back'), isNull);
+      expect(primaryStore.currentRev, 3);
+
+      // 5. Paginated follower catch-up across multiple delta pages converges to rev 6.
+      for (var i = 1; i <= 3; i++) {
+        primaryEngine.commitPatch(
+          CurationPatch(
+            patchId: 'p-page-$i',
+            clientOpId: 'op-page-$i',
+            baseRev: primaryStore.currentRev,
+            actor: CurationActor.agent,
+            deviceId: 'desktop',
+            ops: <CurationOp>[
+              CurationOp(
+                op: 'file_session',
+                fields: <String, Object?>{
+                  'anchor': <String, Object?>{
+                    'nodeId': 'desktop',
+                    'sessionId': 'sess-page-$i',
+                  },
+                  'folderId': 'fld-cycle',
+                  'tags': const <String>['paged'],
+                },
+              ),
+            ],
+            createdAtMs: 7000 + i * 1000,
+          ),
+        );
+      }
+      expect(primaryStore.currentRev, 6);
+
+      final followerStore = InMemoryKnowledgeStore(authorityNodeId: 'desktop');
+      final followerEngine = KnowledgeEngine(followerStore);
+      final pagedBridge = _InMemorySyncBridge(primaryEngine, pageLimit: 2);
+      final synced = await followerEngine.syncFollower(
+        syncPort: pagedBridge,
+        authorityNodeId: 'desktop',
+      );
+      expect(synced, 6);
+      expect(pagedBridge.fetchPatchesCalls, 3);
+      expect(pagedBridge.fetchSnapshotCalls, 0);
+      expect(followerStore.getOverlay('desktop::sess-page-3'), isNotNull);
     });
 
     test('pure-Dart boundary: knowledge/ has zero Flutter, SQLite, or FFI imports', () {

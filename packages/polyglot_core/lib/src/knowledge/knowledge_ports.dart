@@ -11,6 +11,11 @@ abstract class KnowledgeStore {
   String get authorityNodeId;
   int get currentRev;
 
+  /// Executes [action] inside an atomic transaction when supported by the
+  /// backing store (re-entrant safe). Default implementation runs inline so
+  /// lightweight/external [KnowledgeStore] implementations remain compatible.
+  T runInTransaction<T>(T Function() action) => action();
+
   List<TopicFolder> listFolders({bool includeArchived = false});
   TopicFolder? getFolder(String folderId);
   void upsertFolder(TopicFolder folder);
@@ -27,9 +32,72 @@ abstract class KnowledgeStore {
   SessionOverlay? getOverlay(String sessionKey);
   void upsertOverlay(SessionOverlay overlay);
 
+  /// Indexed point lookup for the most recently updated overlay matching
+  /// [sessionId] across any nodeId. Overridden with SQL index lookup by SQLite stores.
+  SessionOverlay? getOverlayBySessionId(String sessionId) {
+    final trimmed = sessionId.trim();
+    if (trimmed.isEmpty) return null;
+    for (final overlay in listOverlays()) {
+      if (overlay.anchor.sessionId == trimmed) {
+        return overlay;
+      }
+    }
+    return null;
+  }
+
+  /// Filtered overlay query pushing folder/time/limit predicates to SQL where supported.
+  List<SessionOverlay> queryOverlaysFiltered({
+    String? folderId,
+    int? sinceMs,
+    int? limit,
+  }) {
+    Iterable<SessionOverlay> iter = listOverlays();
+    if (folderId != null) {
+      if (folderId == '__inbox__') {
+        iter = iter.where((o) => o.folderId == null || o.folderId!.isEmpty);
+      } else {
+        iter = iter.where((o) => o.folderId == folderId);
+      }
+    }
+    if (sinceMs != null) {
+      iter = iter.where((o) => o.updatedAtMs >= sinceMs);
+    }
+    if (limit != null) {
+      iter = iter.take(limit);
+    }
+    return iter.toList(growable: false);
+  }
+
+  /// Bounded recent digest query for [ContextRadarBuilder] avoiding full scans.
+  List<SessionOverlay> listRadarOverlays({
+    required Set<String> eligibleFolderIds,
+    String? excludeSessionKey,
+    int limit = 64,
+  }) {
+    if (eligibleFolderIds.isEmpty || limit <= 0) {
+      return const <SessionOverlay>[];
+    }
+    return listOverlays()
+        .where((o) {
+          if (excludeSessionKey != null &&
+              o.anchor.sessionKey == excludeSessionKey) {
+            return false;
+          }
+          if (o.digestSummary == null || o.digestSummary!.trim().isEmpty) {
+            return false;
+          }
+          return o.folderId != null && eligibleFolderIds.contains(o.folderId);
+        })
+        .take(limit)
+        .toList(growable: false);
+  }
+
   List<KnowledgeCard> listCards({bool includeDeleted = false});
   KnowledgeCard? getCard(String cardId);
   void upsertCard(KnowledgeCard card);
+
+  /// Lightweight existence check avoiding empty Stage-1 `kb_cards` scans.
+  bool hasActiveCards() => listCards(includeDeleted: false).isNotEmpty;
 
   List<KnowledgeEdge> listEdges({bool includeDeleted = false});
   KnowledgeEdge? getEdge(String edgeId);
@@ -96,6 +164,7 @@ class InMemoryKnowledgeStore implements KnowledgeStore {
 
   String _authorityNodeId;
   int _currentRev;
+  int _txnDepth = 0;
 
   final Map<String, TopicFolder> _folders = <String, TopicFolder>{};
   final Map<String, TagEntry> _tags = <String, TagEntry>{};
@@ -110,6 +179,67 @@ class InMemoryKnowledgeStore implements KnowledgeStore {
   final Map<String, KnowledgeSnapshot> _undoSnapshots =
       <String, KnowledgeSnapshot>{};
   final List<CurationPatch> _outbox = <CurationPatch>[];
+
+  @override
+  T runInTransaction<T>(T Function() action) {
+    if (_txnDepth > 0) {
+      return action();
+    }
+    final savedAuthority = _authorityNodeId;
+    final savedRev = _currentRev;
+    final savedFolders = Map<String, TopicFolder>.of(_folders);
+    final savedTags = Map<String, TagEntry>.of(_tags);
+    final savedAliases = Map<String, TagAlias>.of(_aliases);
+    final savedOverlays = Map<String, SessionOverlay>.of(_overlays);
+    final savedCards = Map<String, KnowledgeCard>.of(_cards);
+    final savedEdges = Map<String, KnowledgeEdge>.of(_edges);
+    final savedPatchLog = List<CurationPatch>.of(_patchLog);
+    final savedByClientOpId = Map<String, CurationPatch>.of(_byClientOpId);
+    final savedByPatchId = Map<String, CurationPatch>.of(_byPatchId);
+    final savedUndoSnapshots =
+        Map<String, KnowledgeSnapshot>.of(_undoSnapshots);
+
+    _txnDepth++;
+    try {
+      return action();
+    } catch (_) {
+      _authorityNodeId = savedAuthority;
+      _currentRev = savedRev;
+      _folders
+        ..clear()
+        ..addAll(savedFolders);
+      _tags
+        ..clear()
+        ..addAll(savedTags);
+      _aliases
+        ..clear()
+        ..addAll(savedAliases);
+      _overlays
+        ..clear()
+        ..addAll(savedOverlays);
+      _cards
+        ..clear()
+        ..addAll(savedCards);
+      _edges
+        ..clear()
+        ..addAll(savedEdges);
+      _patchLog
+        ..clear()
+        ..addAll(savedPatchLog);
+      _byClientOpId
+        ..clear()
+        ..addAll(savedByClientOpId);
+      _byPatchId
+        ..clear()
+        ..addAll(savedByPatchId);
+      _undoSnapshots
+        ..clear()
+        ..addAll(savedUndoSnapshots);
+      rethrow;
+    } finally {
+      _txnDepth--;
+    }
+  }
 
   @override
   String get authorityNodeId => _authorityNodeId;
@@ -183,6 +313,71 @@ class InMemoryKnowledgeStore implements KnowledgeStore {
   void upsertOverlay(SessionOverlay overlay) {
     _overlays[overlay.anchor.sessionKey] = overlay;
   }
+
+  @override
+  SessionOverlay? getOverlayBySessionId(String sessionId) {
+    final trimmed = sessionId.trim();
+    if (trimmed.isEmpty) return null;
+    SessionOverlay? best;
+    for (final overlay in _overlays.values) {
+      if (overlay.anchor.sessionId == trimmed) {
+        if (best == null || overlay.updatedAtMs > best.updatedAtMs) {
+          best = overlay;
+        }
+      }
+    }
+    return best;
+  }
+
+  @override
+  List<SessionOverlay> queryOverlaysFiltered({
+    String? folderId,
+    int? sinceMs,
+    int? limit,
+  }) {
+    Iterable<SessionOverlay> iter = listOverlays();
+    if (folderId != null) {
+      if (folderId == '__inbox__') {
+        iter = iter.where((o) => o.folderId == null || o.folderId!.isEmpty);
+      } else {
+        iter = iter.where((o) => o.folderId == folderId);
+      }
+    }
+    if (sinceMs != null) {
+      iter = iter.where((o) => o.updatedAtMs >= sinceMs);
+    }
+    if (limit != null) {
+      iter = iter.take(limit);
+    }
+    return iter.toList(growable: false);
+  }
+
+  @override
+  List<SessionOverlay> listRadarOverlays({
+    required Set<String> eligibleFolderIds,
+    String? excludeSessionKey,
+    int limit = 64,
+  }) {
+    if (eligibleFolderIds.isEmpty || limit <= 0) {
+      return const <SessionOverlay>[];
+    }
+    return listOverlays()
+        .where((o) {
+          if (excludeSessionKey != null &&
+              o.anchor.sessionKey == excludeSessionKey) {
+            return false;
+          }
+          if (o.digestSummary == null || o.digestSummary!.trim().isEmpty) {
+            return false;
+          }
+          return o.folderId != null && eligibleFolderIds.contains(o.folderId);
+        })
+        .take(limit)
+        .toList(growable: false);
+  }
+
+  @override
+  bool hasActiveCards() => _cards.values.any((c) => !c.isDeleted);
 
   @override
   List<KnowledgeCard> listCards({bool includeDeleted = false}) {

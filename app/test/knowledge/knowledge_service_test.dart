@@ -311,5 +311,132 @@ void main() {
         expect(autoService.collectMemoryBudgets(), isNotEmpty);
       },
     );
+
+    test(
+      'returns invalid_patch error on malformed patch commit and requiresSnapshot on undo patch delta',
+      () {
+        // 1. Malformed patch payload never crashes handleHubEnvelope and responds with error.
+        outbound.clear();
+        final handledMalformed = service.handleHubEnvelope(
+          HubEnvelope(
+            type: KnowledgeMessageType.patchCommitReq,
+            id: 'req-malformed',
+            nodeId: 'desktop-primary',
+            payload: <String, Object?>{
+              'patch': <String, Object?>{
+                'patchId': '',
+                'clientOpId': 'op-bad',
+                'ops': <Object?>[],
+              },
+            },
+          ),
+        );
+        expect(handledMalformed, isTrue);
+        final errRes = outbound.singleWhere(
+          (e) => e.type == KnowledgeMessageType.patchCommitRes,
+        );
+        expect(errRes.correlationId, 'req-malformed');
+        expect(errRes.payload['ok'], isFalse);
+        expect(errRes.payload['conflictCode'], 'invalid_patch');
+
+        // 2. Commit a patch then undo it -> patches.req spanning the undo patch signals requiresSnapshot=true.
+        final commitRes = service.commitPatch(
+          CurationPatch(
+            patchId: 'p-undo-target',
+            clientOpId: 'op-undo-target',
+            baseRev: 0,
+            actor: CurationActor.user,
+            deviceId: 'desktop-primary',
+            ops: const <CurationOp>[
+              CurationOp(
+                op: 'upsert_folder',
+                fields: <String, Object?>{
+                  'folderId': 'fld-temp',
+                  'name': 'Temp Folder',
+                },
+              ),
+            ],
+            createdAtMs: clockMs,
+          ),
+        );
+        expect(commitRes.ok, isTrue);
+        final undoRes = service.undoPatch('p-undo-target');
+        expect(undoRes.ok, isTrue);
+        expect(service.currentRev, 2);
+
+        outbound.clear();
+        service.handleHubEnvelope(
+          HubEnvelope(
+            type: KnowledgeMessageType.patchesReq,
+            id: 'patches-across-undo',
+            nodeId: 'desktop-primary',
+            payload: const <String, Object?>{'afterRev': 0, 'limit': 50},
+          ),
+        );
+        final deltaRes = outbound.singleWhere(
+          (e) => e.type == KnowledgeMessageType.patchesRes,
+        );
+        expect(deltaRes.correlationId, 'patches-across-undo');
+        expect(deltaRes.payload['ok'], isTrue);
+        expect(deltaRes.payload['currentRev'], 2);
+        expect(deltaRes.payload['requiresSnapshot'], isTrue);
+        expect(deltaRes.payload['patches'], isEmpty);
+      },
+    );
+
+    test(
+      'deriveTenantUserPartitionKey produces distinct non-secret keys and rebindTenant isolates tenants cleanly',
+      () {
+        final keyA = KnowledgeService.deriveTenantUserPartitionKey(
+          hubToken: 'secret-token-alpha',
+        );
+        final keyB = KnowledgeService.deriveTenantUserPartitionKey(
+          hubToken: 'secret-token-beta',
+        );
+        expect(keyA, isNotEmpty);
+        expect(keyB, isNotEmpty);
+        expect(keyA, isNot(equals(keyB)));
+        expect(keyA, isNot(contains('secret-token')));
+        expect(
+          KnowledgeService.deriveTenantUserPartitionKey(
+            hubToken: 'secret-token-alpha',
+          ),
+          equals(keyA),
+        );
+
+        var notifications = 0;
+        service.addListener(() => notifications++);
+
+        // Seed tenant A state and prime tagsById memoization cache.
+        service.fileSession(
+          sessionId: 'sess-tenant-a',
+          tags: const <String>['alpha-only'],
+          actor: CurationActor.user,
+          reason: 'test_seed',
+        );
+        expect(service.tagsById.containsKey('tag-alpha-only'), isTrue);
+
+        // Rebinding to the same partition (with unnormalized URL casing/slash) is a no-op.
+        final noopRebind = service.rebindTenant(
+          hubServerId: 'LOCAL',
+          userId: '',
+          authorityNodeId: 'desktop-primary',
+        );
+        expect(noopRebind, isFalse);
+
+        // Rebinding to a different tenant isolates state, invalidates tagsById, and notifies listeners.
+        final beforeNotify = notifications;
+        final rebound = service.rebindTenant(
+          hubServerId: 'https://hub.example.com',
+          userId: keyB,
+          authorityNodeId: 'desktop-tenant-b',
+        );
+        expect(rebound, isTrue);
+        expect(notifications, greaterThan(beforeNotify));
+        expect(service.currentRev, 0);
+        expect(service.findOverlayForSession('sess-tenant-a'), isNull);
+        expect(service.tagsById, isEmpty);
+      },
+    );
   });
 }

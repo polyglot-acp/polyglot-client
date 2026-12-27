@@ -35,60 +35,106 @@ class KnowledgeEngine {
         error: 'clientOpId must be non-empty',
       );
     }
-
-    // Rule 1: UNIQUE(clientOpId) idempotency for retries & reconnects.
-    final existing = store.findPatchByClientOpId(patch.clientOpId);
-    if (existing != null) {
-      return KnowledgeCommitResult(
-        ok: true,
-        rev: existing.rev ?? store.currentRev,
-        duplicate: true,
-        appliedOpCount: existing.ops.length,
-      );
-    }
-
-    // Rule 5: Optimistic CAS guard for compaction patches.
-    if (patch.expectedRev != null && patch.expectedRev != store.currentRev) {
+    if (patch.patchId.trim().isEmpty) {
       return KnowledgeCommitResult(
         ok: false,
         rev: store.currentRev,
-        conflictCode: 'compaction_stale',
-        error:
-            'expectedRev ${patch.expectedRev} does not match currentRev ${store.currentRev}',
+        conflictCode: 'invalid_patch',
+        error: 'patchId must be non-empty',
+      );
+    }
+    if (patch.ops.isEmpty) {
+      return KnowledgeCommitResult(
+        ok: false,
+        rev: store.currentRev,
+        conflictCode: 'invalid_patch',
+        error: 'patch must contain at least one op',
       );
     }
 
-    final now = patch.createdAtMs > 0 ? patch.createdAtMs : _clock();
-    final undoBefore = store.exportSnapshot(generatedAtMs: now);
-
-    var applied = 0;
-    var skipped = 0;
-
-    for (final op in patch.ops) {
-      final didApply = _applyOp(op, actor: patch.actor, nowMs: now);
-      if (didApply) {
-        applied++;
-      } else {
-        skipped++;
+    return store.runInTransaction(() {
+      // Rule 1: UNIQUE(clientOpId) idempotency for retries & reconnects.
+      final existing = store.findPatchByClientOpId(patch.clientOpId);
+      if (existing != null) {
+        return KnowledgeCommitResult(
+          ok: true,
+          rev: existing.rev ?? store.currentRev,
+          duplicate: true,
+          appliedOpCount: existing.ops.length,
+        );
       }
-    }
 
-    _recomputeTagUsageCounts(nowMs: now);
+      if (store.findPatchById(patch.patchId) != null) {
+        return KnowledgeCommitResult(
+          ok: false,
+          rev: store.currentRev,
+          conflictCode: 'duplicate_patch_id',
+          error: 'patchId "${patch.patchId}" has already been committed',
+        );
+      }
 
-    final nextRev = store.currentRev + 1;
-    final committed = patch.copyWith(rev: nextRev);
-    store.recordCommittedPatch(
-      committed,
-      undoBeforeSnapshot: undoBefore,
-    );
+      // Rule 5: Optimistic CAS guard for compaction patches.
+      if (patch.expectedRev != null && patch.expectedRev != store.currentRev) {
+        return KnowledgeCommitResult(
+          ok: false,
+          rev: store.currentRev,
+          conflictCode: 'compaction_stale',
+          error:
+              'expectedRev ${patch.expectedRev} does not match currentRev ${store.currentRev}',
+        );
+      }
 
-    return KnowledgeCommitResult(
-      ok: true,
-      rev: nextRev,
-      duplicate: false,
-      appliedOpCount: applied,
-      skippedOpCount: skipped,
-    );
+      final now = patch.createdAtMs > 0 ? patch.createdAtMs : _clock();
+      final undoBefore = store.exportSnapshot(generatedAtMs: now);
+
+      var applied = 0;
+      var skipped = 0;
+      var affectsTagUsage = false;
+
+      for (final op in patch.ops) {
+        final didApply = _applyOp(op, actor: patch.actor, nowMs: now);
+        if (didApply) {
+          applied++;
+          if (_opAffectsTagUsage(op.op)) {
+            affectsTagUsage = true;
+          }
+        } else {
+          skipped++;
+        }
+      }
+
+      // Never bump rev, persist a no-op patch log row, or emit knowledge.changed
+      // when every op in the patch was rejected/skipped (e.g. folder cap reached).
+      if (applied == 0) {
+        return KnowledgeCommitResult(
+          ok: false,
+          rev: store.currentRev,
+          conflictCode: 'no_effective_ops',
+          appliedOpCount: 0,
+          skippedOpCount: skipped,
+          error: 'Patch produced no effective changes',
+        );
+      }
+
+      if (affectsTagUsage) {
+        _recomputeTagUsageCounts(nowMs: now);
+      }
+
+      final nextRev = store.currentRev + 1;
+      final committed = patch.copyWith(rev: nextRev);
+      store.recordCommittedPatch(
+        committed,
+        undoBeforeSnapshot: undoBefore,
+      );
+
+      return KnowledgeCommitResult(
+        ok: true,
+        rev: nextRev,
+        duplicate: false,
+        appliedOpCount: applied,
+        skippedOpCount: skipped,
+      );
+    });
   }
 
   /// Reverts a previously committed [targetPatchId] by restoring its pre-mutation
@@ -100,71 +146,93 @@ class KnowledgeEngine {
     required String deviceId,
     CurationActor actor = CurationActor.user,
   }) {
-    final existing = store.findPatchByClientOpId(clientOpId);
-    if (existing != null) {
-      return KnowledgeCommitResult(
-        ok: true,
-        rev: existing.rev ?? store.currentRev,
-        duplicate: true,
-      );
-    }
-
-    final beforeTarget = store.getUndoSnapshot(targetPatchId);
-    if (beforeTarget == null) {
+    if (clientOpId.trim().isEmpty || newPatchId.trim().isEmpty) {
       return KnowledgeCommitResult(
         ok: false,
         rev: store.currentRev,
-        conflictCode: 'undo_snapshot_missing',
-        error: 'No undo snapshot recorded for patchId "$targetPatchId"',
+        conflictCode: 'invalid_patch',
+        error: 'newPatchId and clientOpId must be non-empty',
       );
     }
 
-    final now = _clock();
-    final undoBeforeRevert = store.exportSnapshot(generatedAtMs: now);
-    final nextRev = store.currentRev + 1;
+    return store.runInTransaction(() {
+      final existing = store.findPatchByClientOpId(clientOpId);
+      if (existing != null) {
+        return KnowledgeCommitResult(
+          ok: true,
+          rev: existing.rev ?? store.currentRev,
+          duplicate: true,
+        );
+      }
 
-    store.replaceFromSnapshot(
-      KnowledgeSnapshot(
-        rev: nextRev - 1,
-        authorityNodeId: store.authorityNodeId,
-        folders: beforeTarget.folders,
-        tags: beforeTarget.tags,
-        aliases: beforeTarget.aliases,
-        overlays: beforeTarget.overlays,
-        cards: beforeTarget.cards,
-        edges: beforeTarget.edges,
-        generatedAtMs: now,
-      ),
-    );
+      if (store.findPatchById(newPatchId) != null) {
+        return KnowledgeCommitResult(
+          ok: false,
+          rev: store.currentRev,
+          conflictCode: 'duplicate_patch_id',
+          error: 'patchId "$newPatchId" has already been committed',
+        );
+      }
 
-    final revertPatch = CurationPatch(
-      patchId: newPatchId,
-      clientOpId: clientOpId,
-      rev: nextRev,
-      baseRev: nextRev - 1,
-      actor: actor,
-      deviceId: deviceId,
-      ops: const <CurationOp>[],
-      reason: 'undo:$targetPatchId',
-      revertsPatchId: targetPatchId,
-      createdAtMs: now,
-    );
-    store.recordCommittedPatch(
-      revertPatch,
-      undoBeforeSnapshot: undoBeforeRevert,
-    );
+      final beforeTarget = store.getUndoSnapshot(targetPatchId);
+      if (beforeTarget == null) {
+        return KnowledgeCommitResult(
+          ok: false,
+          rev: store.currentRev,
+          conflictCode: 'undo_snapshot_missing',
+          error: 'No undo snapshot recorded for patchId "$targetPatchId"',
+        );
+      }
 
-    return KnowledgeCommitResult(
-      ok: true,
-      rev: nextRev,
-      duplicate: false,
-      appliedOpCount: 1,
-    );
+      final now = _clock();
+      final undoBeforeRevert = store.exportSnapshot(generatedAtMs: now);
+      final nextRev = store.currentRev + 1;
+
+      store.replaceFromSnapshot(
+        KnowledgeSnapshot(
+          rev: nextRev - 1,
+          authorityNodeId: store.authorityNodeId,
+          folders: beforeTarget.folders,
+          tags: beforeTarget.tags,
+          aliases: beforeTarget.aliases,
+          overlays: beforeTarget.overlays,
+          cards: beforeTarget.cards,
+          edges: beforeTarget.edges,
+          generatedAtMs: now,
+        ),
+      );
+
+      final revertPatch = CurationPatch(
+        patchId: newPatchId,
+        clientOpId: clientOpId,
+        rev: nextRev,
+        baseRev: nextRev - 1,
+        actor: actor,
+        deviceId: deviceId,
+        ops: const <CurationOp>[],
+        reason: 'undo:$targetPatchId',
+        revertsPatchId: targetPatchId,
+        createdAtMs: now,
+      );
+      store.recordCommittedPatch(
+        revertPatch,
+        undoBeforeSnapshot: undoBeforeRevert,
+      );
+
+      return KnowledgeCommitResult(
+        ok: true,
+        rev: nextRev,
+        duplicate: false,
+        appliedOpCount: 1,
+      );
+    });
   }
+
+  static const int _maxFollowerCatchUpPages = 10;
 
   /// Syncs a follower store against the Primary Authority:
   /// 1. Drains offline FIFO outbox patches idempotently.
-  /// 2. Catches up via `fetchPatches(afterRev)` or falls back to `fetchSnapshot`.
+  /// 2. Catches up via paginated `fetchPatches(afterRev)` or falls back to `fetchSnapshot`.
   Future<int> syncFollower({
     required KnowledgeSyncPort syncPort,
     required String authorityNodeId,
@@ -181,11 +249,7 @@ class KnowledgeEngine {
       }
     }
 
-    final catchUp = await syncPort.fetchPatches(
-      authorityNodeId: authorityNodeId,
-      afterRev: store.currentRev,
-    );
-    if (catchUp.requiresSnapshot) {
+    Future<int> applyFullSnapshot() async {
       final snap = await syncPort.fetchSnapshot(
         authorityNodeId: authorityNodeId,
         includeArchived: true,
@@ -195,23 +259,47 @@ class KnowledgeEngine {
       return store.currentRev;
     }
 
-    for (final remotePatch in catchUp.patches) {
-      if ((remotePatch.rev ?? 0) <= store.currentRev) {
-        continue;
+    for (var page = 0; page < _maxFollowerCatchUpPages; page++) {
+      final revBeforePage = store.currentRev;
+      final catchUp = await syncPort.fetchPatches(
+        authorityNodeId: authorityNodeId,
+        afterRev: revBeforePage,
+      );
+      if (catchUp.requiresSnapshot) {
+        return applyFullSnapshot();
       }
-      if (remotePatch.revertsPatchId != null) {
-        // Revert patches require snapshot sync when follower lacks target undo state.
-        final snap = await syncPort.fetchSnapshot(
-          authorityNodeId: authorityNodeId,
-          includeArchived: true,
-          includePruned: true,
-        );
-        store.replaceFromSnapshot(snap);
+      if (catchUp.patches.isEmpty) {
+        if (catchUp.currentRev > store.currentRev) {
+          return applyFullSnapshot();
+        }
         return store.currentRev;
       }
-      commitPatch(remotePatch);
+
+      for (final remotePatch in catchUp.patches) {
+        if ((remotePatch.rev ?? 0) <= store.currentRev) {
+          continue;
+        }
+        if (remotePatch.revertsPatchId != null || remotePatch.ops.isEmpty) {
+          // Revert patches require snapshot sync when follower lacks target undo state.
+          return applyFullSnapshot();
+        }
+        final res = commitPatch(remotePatch);
+        if (!res.ok) {
+          return applyFullSnapshot();
+        }
+      }
+
+      if (store.currentRev >= catchUp.currentRev) {
+        return store.currentRev;
+      }
+      if (store.currentRev <= revBeforePage) {
+        // Zero progress across a non-empty delta page -> resync cleanly via snapshot.
+        return applyFullSnapshot();
+      }
     }
-    return store.currentRev;
+
+    // Exceeded bounded page budget while still behind -> fall back to snapshot.
+    return applyFullSnapshot();
   }
 
   /// Lists overlays filtered by folderId (`"__inbox__"` for unfiled), tag/alias,
@@ -223,35 +311,37 @@ class KnowledgeEngine {
     int? sinceMs,
     int limit = 50,
   }) {
-    final resolver = aliasResolver;
     final resolvedTag =
         tagOrAlias != null && tagOrAlias.trim().isNotEmpty
-            ? resolver.resolveToCanonicalTagId(tagOrAlias)
+            ? aliasResolver.resolveToCanonicalTagId(tagOrAlias)
             : null;
-    final folderMap = <String, TopicFolder>{
-      for (final f in store.listFolders(includeArchived: true)) f.id: f,
-    };
+    final needsPostFilter =
+        (resolvedTag != null && resolvedTag.isNotEmpty) || retention != null;
+    final candidates = store.queryOverlaysFiltered(
+      folderId: folderId,
+      sinceMs: sinceMs,
+      limit: needsPostFilter ? null : limit,
+    );
+    if (!needsPostFilter) {
+      return candidates;
+    }
 
-    return store
-        .listOverlays()
-        .where((o) {
-          if (folderId != null) {
-            if (folderId == '__inbox__') {
-              if (o.folderId != null && o.folderId!.isNotEmpty) return false;
-            } else if (o.folderId != folderId) {
-              return false;
-            }
+    final folderMap = retention != null
+        ? <String, TopicFolder>{
+            for (final f in store.listFolders(includeArchived: true)) f.id: f,
           }
+        : const <String, TopicFolder>{};
+
+    return candidates
+        .where((o) {
           if (resolvedTag != null && resolvedTag.isNotEmpty) {
             if (!o.topicTags.contains(resolvedTag)) return false;
           }
           if (retention != null) {
             final f = o.folderId != null ? folderMap[o.folderId!] : null;
-            final effectiveRetention = f?.policy.retention ?? RetentionState.active;
+            final effectiveRetention =
+                f?.policy.retention ?? RetentionState.active;
             if (effectiveRetention != retention) return false;
-          }
-          if (sinceMs != null && o.updatedAtMs < sinceMs) {
-            return false;
           }
           return true;
         })
@@ -338,6 +428,8 @@ class KnowledgeEngine {
           sortOrder: (fields['sortOrder'] as num?)?.toInt() ?? activeCount,
           createdAtMs: nowMs,
           updatedAtMs: nowMs,
+          archivedAtMs:
+              policy.retention == RetentionState.archived ? nowMs : null,
         ),
       );
       return true;
@@ -393,6 +485,9 @@ class KnowledgeEngine {
             : existing.userPinned,
         sortOrder: (fields['sortOrder'] as num?)?.toInt() ?? existing.sortOrder,
         updatedAtMs: nowMs,
+        archivedAtMs: updatedPolicy.retention == RetentionState.archived
+            ? (existing.archivedAtMs ?? nowMs)
+            : null,
       ),
     );
     return true;
@@ -800,6 +895,13 @@ class KnowledgeEngine {
     return resolvedIds;
   }
 
+  static bool _opAffectsTagUsage(String opName) {
+    return opName != 'upsert_folder' &&
+        opName != 'archive_folder' &&
+        opName != 'upsert_edge' &&
+        opName != 'delete_edge';
+  }
+
   void _recomputeTagUsageCounts({required int nowMs}) {
     final counts = <String, int>{};
     for (final overlay in store.listOverlays()) {
@@ -807,9 +909,11 @@ class KnowledgeEngine {
         counts[tagId] = (counts[tagId] ?? 0) + 1;
       }
     }
-    for (final card in store.listCards(includeDeleted: false)) {
-      for (final tagId in card.topicTags) {
-        counts[tagId] = (counts[tagId] ?? 0) + 1;
+    if (store.hasActiveCards()) {
+      for (final card in store.listCards(includeDeleted: false)) {
+        for (final tagId in card.topicTags) {
+          counts[tagId] = (counts[tagId] ?? 0) + 1;
+        }
       }
     }
     for (final tag in store.listTags(includePruned: true)) {
@@ -845,34 +949,5 @@ class KnowledgeEngine {
       if (a[i] != b[i]) return false;
     }
     return true;
-  }
-}
-
-/// Stage 2 Auto-MOC grounding verifier (`ADR 0016 §3.7`): ensures every `[#card_id]`
-/// citation references a live [KnowledgeCard] backed by at least one [SourceAnchor].
-class GroundingValidator {
-  static final RegExp _citationPattern = RegExp(r'\[#([A-Za-z0-9._-]+)\]');
-
-  static List<String> extractCitedCardIds(String markdown) {
-    return _citationPattern
-        .allMatches(markdown)
-        .map((m) => m.group(1)!)
-        .toSet()
-        .toList(growable: false);
-  }
-
-  static ({bool valid, List<String> missingCardIds}) validateMarkdown(
-    String markdown,
-    KnowledgeStore store,
-  ) {
-    final cited = extractCitedCardIds(markdown);
-    final missing = <String>[];
-    for (final id in cited) {
-      final card = store.getCard(id);
-      if (card == null || card.isDeleted || card.anchors.isEmpty) {
-        missing.add(id);
-      }
-    }
-    return (valid: missing.isEmpty, missingCardIds: List<String>.unmodifiable(missing));
   }
 }

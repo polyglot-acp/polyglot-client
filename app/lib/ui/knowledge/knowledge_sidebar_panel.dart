@@ -10,6 +10,7 @@ import '../design/polyglot_icons.dart';
 import '../design/polyglot_theme.dart';
 import '../design/primitives.dart';
 import 'compaction_undo_drawer.dart';
+import 'knowledge_shared_widgets.dart';
 import 'knowledge_ui_models.dart';
 import 'session_curation_pill.dart';
 import 'topic_folder_dialog.dart';
@@ -452,73 +453,35 @@ final class _CanonicalTagFilterStrip extends StatelessWidget {
           if (selectedTagId != null)
             Padding(
               padding: const EdgeInsets.only(right: 5),
-              child: _TagFilterChip(
+              child: KnowledgeTagChip(
                 key: const ValueKey<String>('knowledge-tag-filter-all'),
                 label: 'All',
                 selected: false,
+                fontSize: 10,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 7.5,
+                  vertical: 3,
+                ),
                 onTap: onClear,
               ),
             ),
           for (final tag in tags.take(24))
             Padding(
               padding: const EdgeInsets.only(right: 5),
-              child: _TagFilterChip(
+              child: KnowledgeTagChip(
                 key: ValueKey<String>('knowledge-tag-filter-${tag.id}'),
                 label: '#${tag.canonicalName}',
                 selected: selectedTagId == tag.id,
                 accentColor: colors.accentPrimary,
+                fontSize: 10,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 7.5,
+                  vertical: 3,
+                ),
                 onTap: () => onSelectTag(tag.id),
               ),
             ),
         ],
-      ),
-    );
-  }
-}
-
-final class _TagFilterChip extends StatelessWidget {
-  const _TagFilterChip({
-    super.key,
-    required this.label,
-    required this.selected,
-    required this.onTap,
-    this.accentColor,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-  final Color? accentColor;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 7.5, vertical: 3),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: selected
-                ? colors.bgAccentSubtle.withValues(alpha: 0.72)
-                : colors.bgElevated.withValues(alpha: 0.72),
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: selected
-                  ? (accentColor ?? colors.accentPrimary).withValues(alpha: 0.6)
-                  : colors.borderSubtle.withValues(alpha: 0.45),
-            ),
-          ),
-          child: Text(
-            label,
-            style: PolyglotTypography.monoBadge(
-              selected ? colors.accentPrimary : colors.textSecondary,
-              size: 10,
-            ),
-          ),
-        ),
       ),
     );
   }

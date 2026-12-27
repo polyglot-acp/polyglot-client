@@ -119,150 +119,161 @@ void main() {
     );
   });
 
+  ({String workSessionId, String personalSessionId}) seedSidebarFixture() {
+    final workSession = sessionManager.createSession(
+      profile: AgentPresets.agy(),
+      workspacePath: projDir,
+      initialTitle: 'Alpha Investigation',
+    );
+    final personalSession = sessionManager.createSession(
+      profile: AgentPresets.agy(),
+      workspacePath: '',
+      initialTitle: 'Weekend Trail Plan',
+    );
+
+    knowledgeService.commitPatch(
+      CurationPatch(
+        patchId: 'p-seed',
+        clientOpId: 'op-seed',
+        baseRev: 0,
+        actor: CurationActor.user,
+        deviceId: 'desktop-primary',
+        ops: <CurationOp>[
+          const CurationOp(
+            op: 'upsert_folder',
+            fields: <String, Object?>{
+              'folderId': 'fld-outdoors',
+              'name': 'Outdoors',
+              'scope': 'personalMesh',
+              'retention': 'active',
+              'radarEligible': true,
+              'anchorTags': <String>['hiking'],
+            },
+          ),
+          const CurationOp(
+            op: 'upsert_folder',
+            fields: <String, Object?>{
+              'folderId': 'fld-work-iso',
+              'name': 'Core Infra',
+              'scope': 'isolated',
+              'retention': 'active',
+              'radarEligible': false,
+            },
+          ),
+          const CurationOp(
+            op: 'upsert_folder',
+            fields: <String, Object?>{
+              'folderId': 'fld-parked-old',
+              'name': 'Legacy Notes',
+              'scope': 'isolated',
+              'retention': 'parked',
+              'radarEligible': false,
+            },
+          ),
+          CurationOp(
+            op: 'file_session',
+            fields: <String, Object?>{
+              'anchor': <String, Object?>{
+                'nodeId': 'desktop-primary',
+                'sessionId': personalSession.state.id,
+              },
+              'folderId': 'fld-outdoors',
+              'tags': <String>['hiking'],
+              'digestSummary': 'Picked route and weather window for Saturday.',
+              'userPinned': true,
+            },
+          ),
+          const CurationOp(
+            op: 'merge_tag_alias',
+            fields: <String, Object?>{
+              'aliasNormalized': 'trekking',
+              'canonicalTagId': 'tag-hiking',
+              'reason': 'synonym',
+            },
+          ),
+        ],
+        createdAtMs: clockMs,
+      ),
+    );
+
+    final weekAgoMs = fixedNow
+        .subtract(const Duration(days: 3))
+        .toUtc()
+        .millisecondsSinceEpoch;
+    final monthAgoMs = fixedNow
+        .subtract(const Duration(days: 15))
+        .toUtc()
+        .millisecondsSinceEpoch;
+    final earlierMs = fixedNow
+        .subtract(const Duration(days: 60))
+        .toUtc()
+        .millisecondsSinceEpoch;
+
+    knowledgeService.store.upsertOverlay(
+      SessionOverlay(
+        anchor: const SourceAnchor(nodeId: 'pda-1', sessionId: 'sess-week'),
+        folderId: 'fld-outdoors',
+        topicTags: const <String>['tag-hiking'],
+        digestSummary: 'Gear checklist from this week',
+        updatedAtMs: weekAgoMs,
+      ),
+    );
+    knowledgeService.store.upsertOverlay(
+      SessionOverlay(
+        anchor: const SourceAnchor(nodeId: 'pda-1', sessionId: 'sess-month'),
+        folderId: 'fld-work-iso',
+        topicTags: const <String>[],
+        digestSummary: 'Benchmarks from earlier this month',
+        updatedAtMs: monthAgoMs,
+      ),
+    );
+    knowledgeService.store.upsertOverlay(
+      SessionOverlay(
+        anchor: const SourceAnchor(
+          nodeId: 'pda-1',
+          sessionId: 'sess-earlier',
+        ),
+        folderId: 'fld-work-iso',
+        topicTags: const <String>[],
+        digestSummary: 'Quarterly postmortem archive',
+        updatedAtMs: earlierMs,
+      ),
+    );
+
+    return (
+      workSessionId: workSession.state.id,
+      personalSessionId: personalSession.state.id,
+    );
+  }
+
+  Widget buildSidebar({ValueChanged<String>? onSelectSession}) {
+    return wrapShellApp(
+      SizedBox(
+        width: 300,
+        child: SidebarPanel(
+          isOpen: true,
+          width: 300,
+          sessionManager: sessionManager,
+          workspaceService: workspaceService,
+          knowledgeService: knowledgeService,
+          clock: () => fixedNow,
+          onNewSession: () {},
+          onSelectSession: onSelectSession ?? (_) {},
+          onCloseSession: (_) {},
+          onOpenSettings: () {},
+        ),
+      ),
+    );
+  }
+
   testWidgets(
-    'SidebarPanel switches Projects <-> Topics <-> Time cleanly without disturbing Projects workflow',
+    'SidebarPanel Topics view filters by parked visibility, canonical tags, and transparent aliases without disturbing Projects',
     (tester) async {
-      final workSession = sessionManager.createSession(
-        profile: AgentPresets.agy(),
-        workspacePath: projDir,
-        initialTitle: 'Alpha Investigation',
-      );
-      final personalSession = sessionManager.createSession(
-        profile: AgentPresets.agy(),
-        workspacePath: '',
-        initialTitle: 'Weekend Trail Plan',
-      );
-
-      // Seed active mesh folder, parked folder, and overlay with digest & alias.
-      knowledgeService.commitPatch(
-        CurationPatch(
-          patchId: 'p-seed',
-          clientOpId: 'op-seed',
-          baseRev: 0,
-          actor: CurationActor.user,
-          deviceId: 'desktop-primary',
-          ops: <CurationOp>[
-            const CurationOp(
-              op: 'upsert_folder',
-              fields: <String, Object?>{
-                'folderId': 'fld-outdoors',
-                'name': 'Outdoors',
-                'scope': 'personalMesh',
-                'retention': 'active',
-                'radarEligible': true,
-                'anchorTags': <String>['hiking'],
-              },
-            ),
-            const CurationOp(
-              op: 'upsert_folder',
-              fields: <String, Object?>{
-                'folderId': 'fld-work-iso',
-                'name': 'Core Infra',
-                'scope': 'isolated',
-                'retention': 'active',
-                'radarEligible': false,
-              },
-            ),
-            const CurationOp(
-              op: 'upsert_folder',
-              fields: <String, Object?>{
-                'folderId': 'fld-parked-old',
-                'name': 'Legacy Notes',
-                'scope': 'isolated',
-                'retention': 'parked',
-                'radarEligible': false,
-              },
-            ),
-            CurationOp(
-              op: 'file_session',
-              fields: <String, Object?>{
-                'anchor': <String, Object?>{
-                  'nodeId': 'desktop-primary',
-                  'sessionId': personalSession.state.id,
-                },
-                'folderId': 'fld-outdoors',
-                'tags': <String>['hiking'],
-                'digestSummary': 'Picked route and weather window for Saturday.',
-                'userPinned': true,
-              },
-            ),
-            const CurationOp(
-              op: 'merge_tag_alias',
-              fields: <String, Object?>{
-                'aliasNormalized': 'trekking',
-                'canonicalTagId': 'tag-hiking',
-                'reason': 'synonym',
-              },
-            ),
-          ],
-          createdAtMs: clockMs,
-        ),
-      );
-
-      // Seed older cross-node overlays so all 4 Time buckets appear deterministically.
-      final weekAgoMs = fixedNow
-          .subtract(const Duration(days: 3))
-          .toUtc()
-          .millisecondsSinceEpoch;
-      final monthAgoMs = fixedNow
-          .subtract(const Duration(days: 15))
-          .toUtc()
-          .millisecondsSinceEpoch;
-      final earlierMs = fixedNow
-          .subtract(const Duration(days: 60))
-          .toUtc()
-          .millisecondsSinceEpoch;
-
-      knowledgeService.store.upsertOverlay(
-        SessionOverlay(
-          anchor: const SourceAnchor(nodeId: 'pda-1', sessionId: 'sess-week'),
-          folderId: 'fld-outdoors',
-          topicTags: const <String>['tag-hiking'],
-          digestSummary: 'Gear checklist from this week',
-          updatedAtMs: weekAgoMs,
-        ),
-      );
-      knowledgeService.store.upsertOverlay(
-        SessionOverlay(
-          anchor: const SourceAnchor(nodeId: 'pda-1', sessionId: 'sess-month'),
-          folderId: 'fld-work-iso',
-          topicTags: const <String>[],
-          digestSummary: 'Benchmarks from earlier this month',
-          updatedAtMs: monthAgoMs,
-        ),
-      );
-      knowledgeService.store.upsertOverlay(
-        SessionOverlay(
-          anchor: const SourceAnchor(
-            nodeId: 'pda-1',
-            sessionId: 'sess-earlier',
-          ),
-          folderId: 'fld-work-iso',
-          topicTags: const <String>[],
-          digestSummary: 'Quarterly postmortem archive',
-          updatedAtMs: earlierMs,
-        ),
-      );
-
+      final seeded = seedSidebarFixture();
       String? selectedLocalId;
+
       await tester.pumpWidget(
-        wrapShellApp(
-          SizedBox(
-            width: 300,
-            child: SidebarPanel(
-              isOpen: true,
-              width: 300,
-              sessionManager: sessionManager,
-              workspaceService: workspaceService,
-              knowledgeService: knowledgeService,
-              clock: () => fixedNow,
-              onNewSession: () {},
-              onSelectSession: (id) => selectedLocalId = id,
-              onCloseSession: (_) {},
-              onOpenSettings: () {},
-            ),
-          ),
-        ),
+        buildSidebar(onSelectSession: (id) => selectedLocalId = id),
       );
       await tester.pumpAndSettle();
 
@@ -287,7 +298,7 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.byKey(ValueKey<String>('knowledge-pin-lock-${personalSession.state.id}')),
+        find.byKey(ValueKey<String>('knowledge-pin-lock-${seeded.personalSessionId}')),
         findsOneWidget,
       );
       // Parked folder hidden by default.
@@ -335,16 +346,34 @@ void main() {
 
       // Clicking a session row selects it.
       await tester.tap(
-        find.byKey(ValueKey<String>('knowledge-session-row-${workSession.state.id}')),
+        find.byKey(ValueKey<String>('knowledge-session-row-${seeded.workSessionId}')),
       );
       await tester.pump();
-      expect(selectedLocalId, workSession.state.id);
+      expect(selectedLocalId, seeded.workSessionId);
 
-      // Switch to Dynamic Time view -> verifies all 4 rolling buckets.
+      // Switch back to Projects view -> Git Projects sidebar completely intact.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('sidebar-mode-projects')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('PROJECTS'), findsOneWidget);
+      expect(find.text('Alpha Project'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'SidebarPanel Dynamic Time view renders all 4 rolling buckets cleanly',
+    (tester) async {
+      seedSidebarFixture();
+
+      await tester.pumpWidget(buildSidebar());
+      await tester.pumpAndSettle();
+
       await tester.tap(find.byKey(const ValueKey<String>('sidebar-mode-time')));
       await tester.pumpAndSettle();
       expect(find.text('TIMELINE'), findsOneWidget);
       expect(find.text('TODAY'), findsOneWidget);
+
       final timeScrollable = find.descendant(
         of: find.byKey(const ValueKey<String>('knowledge-time-list')),
         matching: find.byType(Scrollable),
@@ -367,14 +396,6 @@ void main() {
         scrollable: timeScrollable,
       );
       expect(find.text('EARLIER'), findsOneWidget);
-
-      // Switch back to Projects view -> Git Projects sidebar completely intact.
-      await tester.tap(
-        find.byKey(const ValueKey<String>('sidebar-mode-projects')),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('PROJECTS'), findsOneWidget);
-      expect(find.text('Alpha Project'), findsOneWidget);
     },
   );
 

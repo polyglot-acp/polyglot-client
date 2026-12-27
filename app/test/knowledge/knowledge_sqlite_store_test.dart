@@ -319,5 +319,148 @@ void main() {
       expect(tenantA.listFolders(), hasLength(1));
       expect(tenantB.listFolders(), isEmpty);
     });
+
+    test('rolls back SQLite transaction atomically on mid-transaction failure and supports indexed SQL queries', () {
+      final dbPath = p.join(tempDir.path, 'atomic_queries.db');
+      final store = KnowledgeSqliteStore.open(
+        dbPath,
+        authorityNodeId: 'desktop-atomic',
+      );
+      addTearDown(store.dispose);
+
+      // 1. Atomic rollback restores both SQLite rows and cached currentRev.
+      expect(store.currentRev, 0);
+      expect(
+        () => store.runInTransaction(() {
+          store.upsertFolder(
+            const TopicFolder(
+              id: 'fld-must-rollback',
+              name: 'Transient Folder',
+              policy: FolderPolicy(
+                scope: FolderScope.personalMesh,
+                radarEligible: true,
+              ),
+              createdAtMs: 100,
+              updatedAtMs: 100,
+            ),
+          );
+          store.recordCommittedPatch(
+            CurationPatch(
+              patchId: 'patch-rollback-1',
+              clientOpId: 'op-rollback-1',
+              rev: 1,
+              baseRev: 0,
+              actor: CurationActor.user,
+              deviceId: 'desktop-atomic',
+              ops: const <CurationOp>[],
+              createdAtMs: 100,
+            ),
+            undoBeforeSnapshot: store.exportSnapshot(generatedAtMs: 100),
+          );
+          expect(store.currentRev, 1);
+          throw StateError('simulated_mid_patch_failure');
+        }),
+        throwsStateError,
+      );
+      expect(store.getFolder('fld-must-rollback'), isNull);
+      expect(store.findPatchByClientOpId('op-rollback-1'), isNull);
+      expect(store.currentRev, 0);
+
+      // 2. Indexed SQL query helpers & count helpers avoid full hydration.
+      final engine = KnowledgeEngine(store, clock: () => 1766800005000);
+      final commit = engine.commitPatch(
+        CurationPatch(
+          patchId: 'p-q-1',
+          clientOpId: 'op-q-1',
+          baseRev: 0,
+          actor: CurationActor.user,
+          deviceId: 'desktop-atomic',
+          ops: const <CurationOp>[
+            CurationOp(
+              op: 'upsert_folder',
+              fields: <String, Object?>{
+                'folderId': 'fld-mesh',
+                'name': 'Mesh Topic',
+                'scope': 'personalMesh',
+                'radarEligible': true,
+              },
+            ),
+            CurationOp(
+              op: 'upsert_folder',
+              fields: <String, Object?>{
+                'folderId': 'fld-iso',
+                'name': 'Isolated Topic',
+                'scope': 'isolated',
+                'radarEligible': false,
+              },
+            ),
+            CurationOp(
+              op: 'file_session',
+              fields: <String, Object?>{
+                'anchor': <String, Object?>{
+                  'nodeId': 'desktop-atomic',
+                  'sessionId': 'sess-mesh-1',
+                },
+                'folderId': 'fld-mesh',
+                'tags': <String>['radar-tag'],
+                'digestSummary': 'Eligible mesh summary',
+              },
+            ),
+            CurationOp(
+              op: 'file_session',
+              fields: <String, Object?>{
+                'anchor': <String, Object?>{
+                  'nodeId': 'desktop-atomic',
+                  'sessionId': 'sess-iso-1',
+                },
+                'folderId': 'fld-iso',
+                'tags': <String>['secret-tag'],
+                'digestSummary': 'Isolated summary must not appear in radar',
+              },
+            ),
+          ],
+          createdAtMs: 1766800005000,
+        ),
+      );
+      expect(commit.ok, isTrue);
+
+      expect(store.countActiveFolders(), 2);
+      expect(store.countActiveTags(), 2);
+      expect(store.hasActiveCards(), isFalse);
+      expect(
+        store.getOverlayBySessionId('sess-mesh-1')?.folderId,
+        'fld-mesh',
+      );
+      expect(
+        store.queryOverlaysFiltered(folderId: 'fld-mesh', limit: 10).map(
+          (o) => o.anchor.sessionId,
+        ),
+        <String>['sess-mesh-1'],
+      );
+      expect(
+        store
+            .listRadarOverlays(
+              eligibleFolderIds: const <String>{'fld-mesh'},
+              limit: 10,
+            )
+            .map((o) => o.anchor.sessionId),
+        <String>['sess-mesh-1'],
+      );
+
+      // Adding an active card flips hasActiveCards() to true.
+      store.upsertCard(
+        const KnowledgeCard(
+          id: 'card-active-1',
+          title: 'Active Card',
+          summary: 'Summary',
+          anchors: <SourceAnchor>[
+            SourceAnchor(nodeId: 'desktop-atomic', sessionId: 'sess-mesh-1'),
+          ],
+          createdAtMs: 1766800006000,
+          updatedAtMs: 1766800006000,
+        ),
+      );
+      expect(store.hasActiveCards(), isTrue);
+    });
   });
 }

@@ -145,9 +145,19 @@ List<KnowledgeSessionItem> buildKnowledgeSessionItems({
   final foldersById = <String, TopicFolder>{
     for (final f in store.listFolders(includeArchived: true)) f.id: f,
   };
-  final tagsById = <String, TagEntry>{
-    for (final t in store.listTags(includePruned: true)) t.id: t,
-  };
+  final tagsById = knowledgeService.tagsById;
+
+  ({TopicFolder? folder, List<String> tagIds, List<String> tagLabels})
+  resolveOverlayDisplay(SessionOverlay? overlay) {
+    final folder = overlay?.folderId != null
+        ? foldersById[overlay!.folderId!]
+        : null;
+    final tagIds = overlay?.topicTags ?? const <String>[];
+    final tagLabels = tagIds
+        .map((id) => displayTagLabel(id, tagsById))
+        .toList(growable: false);
+    return (folder: folder, tagIds: tagIds, tagLabels: tagLabels);
+  }
 
   final items = <KnowledgeSessionItem>[];
   final seenSessionIds = <String>{};
@@ -161,13 +171,7 @@ List<KnowledgeSessionItem> buildKnowledgeSessionItems({
     if (overlay != null) {
       matchedOverlayKeys.add(overlay.anchor.sessionKey);
     }
-    final folder = overlay?.folderId != null
-        ? foldersById[overlay!.folderId!]
-        : null;
-    final tagIds = overlay?.topicTags ?? const <String>[];
-    final tagLabels = tagIds
-        .map((id) => displayTagLabel(id, tagsById))
-        .toList(growable: false);
+    final display = resolveOverlayDisplay(overlay);
     final rawTitle = st.title?.trim() ?? '';
     final title = rawTitle.isNotEmpty ? rawTitle : 'Untitled session';
     final updatedAt =
@@ -198,9 +202,9 @@ List<KnowledgeSessionItem> buildKnowledgeSessionItems({
         providerKind: controller.profile.providerKind,
         agentId: st.agentProfileId,
         overlay: overlay,
-        folder: folder,
-        canonicalTagIds: tagIds,
-        canonicalTagLabels: tagLabels,
+        folder: display.folder,
+        canonicalTagIds: display.tagIds,
+        canonicalTagLabels: display.tagLabels,
       ),
     );
   }
@@ -217,13 +221,7 @@ List<KnowledgeSessionItem> buildKnowledgeSessionItems({
       if (overlay != null) {
         matchedOverlayKeys.add(overlay.anchor.sessionKey);
       }
-      final folder = overlay?.folderId != null
-          ? foldersById[overlay!.folderId!]
-          : null;
-      final tagIds = overlay?.topicTags ?? const <String>[];
-      final tagLabels = tagIds
-          .map((id) => displayTagLabel(id, tagsById))
-          .toList(growable: false);
+      final display = resolveOverlayDisplay(overlay);
       final rawTitle = rs.title.trim();
       final title = rawTitle.isNotEmpty ? rawTitle : 'Untitled session';
       final updatedAt =
@@ -248,9 +246,9 @@ List<KnowledgeSessionItem> buildKnowledgeSessionItems({
           hasOverlayOnly: false,
           agentId: rs.agentId,
           overlay: overlay,
-          folder: folder,
-          canonicalTagIds: tagIds,
-          canonicalTagLabels: tagLabels,
+          folder: display.folder,
+          canonicalTagIds: display.tagIds,
+          canonicalTagLabels: display.tagLabels,
         ),
       );
     }
@@ -260,16 +258,13 @@ List<KnowledgeSessionItem> buildKnowledgeSessionItems({
   for (final overlay in store.listOverlays()) {
     if (matchedOverlayKeys.contains(overlay.anchor.sessionKey)) continue;
     if (seenSessionIds.contains(overlay.anchor.sessionId)) continue;
-    final folder = overlay.folderId != null
-        ? foldersById[overlay.folderId!]
-        : null;
-    final tagLabels = overlay.topicTags
-        .map((id) => displayTagLabel(id, tagsById))
-        .toList(growable: false);
+    final display = resolveOverlayDisplay(overlay);
     final digest = overlay.digestSummary?.trim() ?? '';
     final fallbackTitle = digest.isNotEmpty
         ? digest
-        : (folder != null ? '${folder.name} thread' : 'Synced session');
+        : (display.folder != null
+              ? '${display.folder!.name} thread'
+              : 'Synced session');
 
     items.add(
       KnowledgeSessionItem(
@@ -290,9 +285,9 @@ List<KnowledgeSessionItem> buildKnowledgeSessionItems({
         isColdRestored: true,
         hasOverlayOnly: true,
         overlay: overlay,
-        folder: folder,
-        canonicalTagIds: overlay.topicTags,
-        canonicalTagLabels: tagLabels,
+        folder: display.folder,
+        canonicalTagIds: display.tagIds,
+        canonicalTagLabels: display.tagLabels,
       ),
     );
   }
@@ -393,7 +388,7 @@ String formatCurationPatchHeadline(CurationPatch patch, KnowledgeStore store) {
         final name = (op['name'] as String?)?.trim() ?? '';
         return name.isNotEmpty ? 'Saved folder "$name"' : 'Updated folder';
       case 'archive_folder':
-        final folderId = (op['folderId'] ?? op['id']) as String?;
+        final folderId = op['folderId'] as String?;
         final folder = folderId != null ? store.getFolder(folderId) : null;
         return folder != null
             ? 'Archived folder "${folder.name}"'
@@ -435,41 +430,24 @@ abstract final class KnowledgeUiActions {
     required bool userPinned,
   }) {
     final existing = service.findOverlayForSession(sessionId, nodeId: nodeId);
-    final anchor =
-        existing?.anchor ??
-        SourceAnchor(
-          nodeId: (nodeId != null && nodeId.trim().isNotEmpty)
-              ? nodeId.trim()
-              : service.authorityNodeId,
-          sessionId: sessionId.trim(),
-        );
-    final trimmedFolderId = folderId?.trim() ?? '';
-    final trimmedDigest = digestSummary?.trim() ?? '';
-    final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
-
-    final patch = CurationPatch(
-      patchId: service.generateId('patch-ui-file'),
-      clientOpId: service.generateId('op-ui-file'),
-      baseRev: service.currentRev,
-      actor: CurationActor.user,
-      deviceId: service.authorityNodeId,
-      ops: <CurationOp>[
-        CurationOp(
-          op: 'file_session',
-          fields: <String, Object?>{
-            'anchor': anchor.toJson(),
-            'folderId': trimmedFolderId,
-            'tags': tags.take(KnowledgeGuardrails.maxTagsPerItem).toList(),
-            'replaceTags': true,
-            'digestSummary': trimmedDigest,
-            'userPinned': userPinned,
-          },
-        ),
-      ],
-      reason: 'ui_file_session',
-      createdAtMs: nowMs,
-    );
-    return service.commitPatch(patch);
+    final resolvedNodeId = existing?.anchor.nodeId.isNotEmpty == true
+        ? existing!.anchor.nodeId
+        : nodeId;
+    return service
+        .fileSession(
+          sessionId: sessionId,
+          nodeId: resolvedNodeId,
+          updateFolder: true,
+          folderId: folderId?.trim() ?? '',
+          tags: tags.take(KnowledgeGuardrails.maxTagsPerItem).toList(),
+          replaceTags: true,
+          updateDigest: true,
+          digestSummary: digestSummary?.trim() ?? '',
+          userPinned: userPinned,
+          actor: CurationActor.user,
+          reason: 'ui_file_session',
+        )
+        .result;
   }
 
   /// Toggles `userPinned` on a session overlay without changing its folder/tags.
@@ -502,47 +480,22 @@ abstract final class KnowledgeUiActions {
     required bool userPinned,
     required List<String> anchorTags,
   }) {
-    final folderId =
-        existingFolderId != null && existingFolderId.trim().isNotEmpty
-        ? existingFolderId.trim()
-        : service.generateId('fld');
     final effectiveRadar = scope == FolderScope.personalMesh && radarEligible;
     final shouldArchive = retention == RetentionState.archived;
-    final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
-
-    final ops = <CurationOp>[
-      CurationOp(
-        op: 'upsert_folder',
-        fields: <String, Object?>{
-          'folderId': folderId,
-          'name': name.trim(),
-          'scope': scope.wireValue,
-          'retention': retention.wireValue,
-          'autoFile': autoFile,
-          'radarEligible': effectiveRadar,
-          'userPinned': userPinned,
-          'anchorTags': anchorTags,
-        },
-      ),
-      if (shouldArchive)
-        CurationOp(
-          op: 'archive_folder',
-          fields: <String, Object?>{'folderId': folderId},
-        ),
-    ];
-
-    final patch = CurationPatch(
-      patchId: service.generateId('patch-ui-folder'),
-      clientOpId: service.generateId('op-ui-folder'),
-      baseRev: service.currentRev,
+    final outcome = service.upsertFolder(
+      folderId: existingFolderId,
+      name: name,
+      scope: scope.wireValue,
+      retention: retention.wireValue,
+      autoFile: autoFile,
+      radarEligible: effectiveRadar,
+      userPinned: userPinned,
+      anchorTags: anchorTags,
+      archive: shouldArchive,
       actor: CurationActor.user,
-      deviceId: service.authorityNodeId,
-      ops: ops,
       reason: shouldArchive ? 'ui_archive_folder' : 'ui_upsert_folder',
-      createdAtMs: nowMs,
     );
-    final result = service.commitPatch(patch);
-    return (result: result, folder: service.store.getFolder(folderId));
+    return (result: outcome.result, folder: outcome.folder);
   }
 
   /// Lists the most recent committed patches newest-first for the Undo drawer.

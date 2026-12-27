@@ -1,11 +1,10 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
 import '../../knowledge/knowledge_service.dart';
-import '../design/polyglot_icons.dart';
 import '../design/polyglot_theme.dart';
 import '../features/settings/settings_primitives.dart';
+import 'knowledge_shared_widgets.dart';
 import 'knowledge_ui_models.dart';
 
 /// Calm Aerospace tonal modal for creating or editing a logical [TopicFolder]
@@ -50,26 +49,10 @@ final class TopicFolderDialog extends StatefulWidget {
   static Future<TopicFolder?> _show(
     BuildContext context, {
     required TopicFolderDialog dialog,
-  }) => showGeneralDialog<TopicFolder>(
-    context: context,
-    barrierDismissible: true,
-    barrierLabel: 'Close',
-    barrierColor: Colors.black.withValues(alpha: 0.38),
-    transitionDuration: PolyglotMotion.fast(context),
-    pageBuilder: (_, _, _) => dialog,
-    transitionBuilder: (_, animation, _, child) {
-      final curved = CurvedAnimation(
-        parent: animation,
-        curve: PolyglotMotion.easeOut,
-      );
-      return FadeTransition(
-        opacity: curved,
-        child: ScaleTransition(
-          scale: Tween<double>(begin: 0.97, end: 1.0).animate(curved),
-          child: child,
-        ),
-      );
-    },
+  }) => showKnowledgeDialog<TopicFolder>(
+    context,
+    barrierAlpha: 0.38,
+    builder: (_) => dialog,
   );
 
   @override
@@ -93,10 +76,7 @@ final class _TopicFolderDialogState extends State<TopicFolderDialog> {
   void initState() {
     super.initState();
     final existing = widget.existingFolder;
-    final tagsById = <String, TagEntry>{
-      for (final t in widget.knowledgeService.store.listTags(includePruned: true))
-        t.id: t,
-    };
+    final tagsById = widget.knowledgeService.tagsById;
     if (existing != null) {
       _nameCtrl = TextEditingController(text: existing.name);
       _scope = existing.policy.scope;
@@ -137,10 +117,7 @@ final class _TopicFolderDialogState extends State<TopicFolderDialog> {
     final resolver = widget.knowledgeService.engine.aliasResolver;
     final resolvedId = resolver.resolveToCanonicalTagId(raw);
     if (resolvedId.isEmpty) return;
-    final tagsById = <String, TagEntry>{
-      for (final t in widget.knowledgeService.store.listTags(includePruned: true))
-        t.id: t,
-    };
+    final tagsById = widget.knowledgeService.tagsById;
     final label = displayTagLabel(resolvedId, tagsById);
     if (label.isEmpty || _anchorTags.contains(label)) {
       _tagInputCtrl.clear();
@@ -192,80 +169,17 @@ final class _TopicFolderDialogState extends State<TopicFolderDialog> {
         .take(8)
         .toList(growable: false);
 
-    return CallbackShortcuts(
-      bindings: <ShortcutActivator, VoidCallback>{
-        const SingleActivator(LogicalKeyboardKey.escape): () =>
-            Navigator.of(context).pop(),
-      },
-      child: Focus(
-        autofocus: true,
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 460, maxHeight: 620),
-            child: Material(
-              color: Colors.transparent,
-              child: Container(
-                margin: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: colors.bgSubtle,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: colors.borderSubtle.withValues(alpha: 0.72),
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.34),
-                      blurRadius: 28,
-                      offset: const Offset(0, 12),
-                    ),
-                  ],
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 14, 12, 10),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.folder_outlined,
-                            size: 16,
-                            color: colors.accentPrimary,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              widget._isEdit
-                                  ? 'Edit Topic Folder'
-                                  : 'New Topic Folder',
-                              style: PolyglotTypography.uiLabel(
-                                colors.textPrimary,
-                                size: 14,
-                                weight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          SettingsIconButton(
-                            icon: PolyglotIcons.close,
-                            compact: true,
-                            tooltip: 'Close',
-                            onTap: () => Navigator.of(context).pop(),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Divider(
-                      height: 1,
-                      color: colors.borderSubtle.withValues(alpha: 0.45),
-                    ),
-                    Flexible(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
+    return KnowledgeDialogShell(
+      icon: Icons.folder_outlined,
+      title: widget._isEdit ? 'Edit Topic Folder' : 'New Topic Folder',
+      maxWidth: 460,
+      maxHeight: 620,
+      bodyPadding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
+      footerPadding: const EdgeInsets.fromLTRB(18, 10, 18, 12),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
                             _FieldLabel('Folder name'),
                             const SizedBox(height: 6),
                             _DialogTextField(
@@ -435,8 +349,9 @@ final class _TopicFolderDialogState extends State<TopicFolderDialog> {
                                 runSpacing: 6,
                                 children: [
                                   for (final tag in _anchorTags)
-                                    _RemovableTagChip(
-                                      label: tag,
+                                    KnowledgeTagChip(
+                                      label: '#$tag',
+                                      selected: true,
                                       onRemove: widget._isEdit &&
                                               widget.existingFolder!.anchorTags
                                                   .any(
@@ -459,8 +374,14 @@ final class _TopicFolderDialogState extends State<TopicFolderDialog> {
                                 runSpacing: 5,
                                 children: [
                                   for (final tag in suggestedTags)
-                                    _SuggestTagChip(
-                                      label: tag.canonicalName,
+                                    KnowledgeTagChip(
+                                      label: '+ ${tag.canonicalName}',
+                                      selected: false,
+                                      fontSize: 10,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 7,
+                                        vertical: 3,
+                                      ),
                                       onTap: () =>
                                           _addAnchorTag(tag.canonicalName),
                                     ),
@@ -480,42 +401,22 @@ final class _TopicFolderDialogState extends State<TopicFolderDialog> {
                             ],
                           ],
                         ),
-                      ),
-                    ),
-                    Divider(
-                      height: 1,
-                      color: colors.borderSubtle.withValues(alpha: 0.45),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 10, 18, 12),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          SettingsButton(
-                            label: 'Cancel',
-                            variant: SettingsButtonVariant.quiet,
-                            onTap: () => Navigator.of(context).pop(),
-                          ),
-                          const SizedBox(width: 8),
-                          SettingsButton(
-                            key: const ValueKey<String>(
-                              'topic-folder-submit-btn',
-                            ),
-                            label: widget._isEdit
-                                ? 'Save Folder'
-                                : 'Create Folder',
-                            variant: SettingsButtonVariant.primary,
-                            onTap: _canSubmit ? _submit : null,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+      footer: Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        children: [
+          SettingsButton(
+            label: 'Cancel',
+            variant: SettingsButtonVariant.quiet,
+            onTap: () => Navigator.of(context).pop(),
           ),
-        ),
+          const SizedBox(width: 8),
+          SettingsButton(
+            key: const ValueKey<String>('topic-folder-submit-btn'),
+            label: widget._isEdit ? 'Save Folder' : 'Create Folder',
+            variant: SettingsButtonVariant.primary,
+            onTap: _canSubmit ? _submit : null,
+          ),
+        ],
       ),
     );
   }
@@ -773,83 +674,6 @@ final class _PolicyToggleRow extends StatelessWidget {
             onChanged: enabled ? onChanged : null,
           ),
         ],
-      ),
-    );
-  }
-}
-
-final class _RemovableTagChip extends StatelessWidget {
-  const _RemovableTagChip({required this.label, this.onRemove});
-
-  final String label;
-  final VoidCallback? onRemove;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
-      decoration: BoxDecoration(
-        color: colors.bgAccentSubtle.withValues(alpha: 0.6),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            '#$label',
-            style: PolyglotTypography.monoBadge(
-              colors.accentPrimary,
-              size: 10.5,
-            ),
-          ),
-          if (onRemove != null) ...[
-            const SizedBox(width: 4),
-            GestureDetector(
-              onTap: onRemove,
-              child: Icon(
-                PolyglotIcons.close,
-                size: 11,
-                color: colors.accentPrimary,
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-final class _SuggestTagChip extends StatelessWidget {
-  const _SuggestTagChip({required this.label, required this.onTap});
-
-  final String label;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-          decoration: BoxDecoration(
-            color: colors.bgElevated,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: colors.borderSubtle.withValues(alpha: 0.55),
-            ),
-          ),
-          child: Text(
-            '+ $label',
-            style: PolyglotTypography.monoBadge(
-              colors.textSecondary,
-              size: 10,
-            ),
-          ),
-        ),
       ),
     );
   }

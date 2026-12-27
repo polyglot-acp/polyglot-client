@@ -1,11 +1,10 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
 import '../../knowledge/knowledge_service.dart';
-import '../design/polyglot_icons.dart';
 import '../design/polyglot_theme.dart';
 import '../features/settings/settings_primitives.dart';
+import 'knowledge_shared_widgets.dart';
 import 'knowledge_ui_models.dart';
 
 /// Non-intrusive Compaction & Undo drawer/popover accessible from the Topics
@@ -24,27 +23,10 @@ final class CompactionUndoDrawer extends StatefulWidget {
   static Future<void> show(
     BuildContext context, {
     required KnowledgeService knowledgeService,
-  }) => showGeneralDialog<void>(
-    context: context,
-    barrierDismissible: true,
-    barrierLabel: 'Close',
-    barrierColor: Colors.black.withValues(alpha: 0.34),
-    transitionDuration: PolyglotMotion.fast(context),
-    pageBuilder: (_, _, _) =>
+  }) => showKnowledgeDialog<void>(
+    context,
+    builder: (_) =>
         CompactionUndoDrawer._(knowledgeService: knowledgeService),
-    transitionBuilder: (_, animation, _, child) {
-      final curved = CurvedAnimation(
-        parent: animation,
-        curve: PolyglotMotion.easeOut,
-      );
-      return FadeTransition(
-        opacity: curved,
-        child: ScaleTransition(
-          scale: Tween<double>(begin: 0.97, end: 1.0).animate(curved),
-          child: child,
-        ),
-      );
-    },
   );
 
   @override
@@ -117,92 +99,30 @@ final class _CompactionUndoDrawerState extends State<CompactionUndoDrawer> {
   Widget build(BuildContext context) {
     final colors = context.colors;
 
-    return CallbackShortcuts(
-      bindings: <ShortcutActivator, VoidCallback>{
-        const SingleActivator(LogicalKeyboardKey.escape): () =>
-            Navigator.of(context).pop(),
-      },
-      child: Focus(
-        autofocus: true,
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 500, maxHeight: 620),
-            child: Material(
-              color: Colors.transparent,
-              child: Container(
-                margin: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: colors.bgSubtle,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: colors.borderSubtle.withValues(alpha: 0.72),
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.34),
-                      blurRadius: 28,
-                      offset: const Offset(0, 12),
-                    ),
-                  ],
-                ),
-                child: ListenableBuilder(
-                  listenable: widget.knowledgeService,
-                  builder: (context, _) {
-                    final recentPatches = KnowledgeUiActions.listRecentPatches(
-                      widget.knowledgeService,
-                      limit: 20,
-                    );
-                    final activeFolders = widget.knowledgeService.store
-                        .listFolders(includeArchived: false)
-                        .length;
-                    final activeTags = widget.knowledgeService.store
-                        .listTags(includePruned: false)
-                        .length;
+    return ListenableBuilder(
+      listenable: widget.knowledgeService,
+      builder: (context, _) {
+        final recentPatches = KnowledgeUiActions.listRecentPatches(
+          widget.knowledgeService,
+          limit: 20,
+        );
+        final activeFolders = widget.knowledgeService.store
+            .listFolders(includeArchived: false)
+            .length;
+        final activeTags = widget.knowledgeService.store
+            .listTags(includePruned: false)
+            .length;
 
-                    return Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(18, 14, 12, 10),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.auto_fix_high_outlined,
-                                size: 16,
-                                color: colors.accentPrimary,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  'Taxonomy Compaction & Undo',
-                                  style: PolyglotTypography.uiLabel(
-                                    colors.textPrimary,
-                                    size: 14,
-                                    weight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                              SettingsIconButton(
-                                icon: PolyglotIcons.close,
-                                compact: true,
-                                tooltip: 'Close',
-                                onTap: () => Navigator.of(context).pop(),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Divider(
-                          height: 1,
-                          color: colors.borderSubtle.withValues(alpha: 0.45),
-                        ),
-                        Flexible(
-                          child: SingleChildScrollView(
-                            padding: const EdgeInsets.fromLTRB(18, 14, 18, 16),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
+        return KnowledgeDialogShell(
+          icon: Icons.auto_fix_high_outlined,
+          title: 'Taxonomy Compaction & Undo',
+          maxWidth: 500,
+          maxHeight: 620,
+          bodyPadding: const EdgeInsets.fromLTRB(18, 14, 18, 16),
+          body: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
                                 Container(
                                   padding: const EdgeInsets.all(12),
                                   decoration: BoxDecoration(
@@ -334,16 +254,8 @@ final class _CompactionUndoDrawerState extends State<CompactionUndoDrawer> {
                                         const SizedBox(height: 10),
                                         _CompactionReportSummary(
                                           report: _dryRunReport!,
-                                          tagsById: <String, TagEntry>{
-                                            for (final t
-                                                in widget
-                                                    .knowledgeService
-                                                    .store
-                                                    .listTags(
-                                                      includePruned: true,
-                                                    ))
-                                              t.id: t,
-                                          },
+                                          tagsById:
+                                              widget.knowledgeService.tagsById,
                                         ),
                                       ],
                                     ],
@@ -386,17 +298,8 @@ final class _CompactionUndoDrawerState extends State<CompactionUndoDrawer> {
                                     ),
                               ],
                             ),
-                          ),
-                        ),
-                      ],
-                    );
-                  },
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

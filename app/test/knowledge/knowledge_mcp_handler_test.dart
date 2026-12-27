@@ -95,31 +95,103 @@ void main() {
       return (isError: result['isError'] == true, body: decoded);
     }
 
-    test('tools/list exposes all 5 ADR 0016 taxonomy tools with nodeId support', () async {
+    test('tools/list exposes all 5 ADR 0016 taxonomy tools with exact acpd-core schema parity', () async {
       final rpc = await sendMcpRpc('tools/list');
       final result = (rpc['result']! as Map<Object?, Object?>).cast<String, Object?>();
       final tools = (result['tools']! as List<Object?>)
           .cast<Map<Object?, Object?>>()
           .map((t) => t.cast<String, Object?>())
           .toList();
-      final names = tools.map((t) => t['name'] as String).toSet();
 
-      expect(
-        names,
-        containsAll(<String>[
-          'polyglot_taxonomy_catalog',
-          'polyglot_taxonomy_list_sessions',
-          'polyglot_taxonomy_file_session',
-          'polyglot_taxonomy_upsert_folder',
-          'polyglot_taxonomy_compact',
-        ]),
-      );
+      // Exact N0 property key sets mirroring polyglot-acpd/crates/acpd-core/src/mcp/extensions.rs.
+      const expectedProperties = <String, Set<String>>{
+        'polyglot_taxonomy_catalog': <String>{
+          'includeArchived',
+          'includePruned',
+          'nodeId',
+        },
+        'polyglot_taxonomy_list_sessions': <String>{
+          'folderId',
+          'tag',
+          'retention',
+          'sinceMs',
+          'limit',
+          'nodeId',
+        },
+        'polyglot_taxonomy_file_session': <String>{
+          'sessionId',
+          'sourceNodeId',
+          'folderId',
+          'tags',
+          'proposeNewTags',
+          'digestSummary',
+          'userPinned',
+          'nodeId',
+        },
+        'polyglot_taxonomy_upsert_folder': <String>{
+          'folderId',
+          'name',
+          'icon',
+          'colorToken',
+          'scope',
+          'retention',
+          'autoFile',
+          'radarEligible',
+          'anchorTags',
+          'archive',
+          'nodeId',
+        },
+        'polyglot_taxonomy_compact': <String>{
+          'mode',
+          'expectedRev',
+          'undoPatchId',
+          'synonymMerges',
+          'nodeId',
+        },
+      };
 
-      final catalogTool = tools.firstWhere(
-        (t) => t['name'] == 'polyglot_taxonomy_catalog',
-      );
-      final props = ((catalogTool['inputSchema']! as Map)['properties']! as Map);
-      expect(props.containsKey('nodeId'), isTrue);
+      // Verify both direct handler.toolDefinitions and HTTP /mcp tools/list.
+      for (final toolList in <List<Map<String, Object?>>>[
+        handler.toolDefinitions,
+        tools,
+      ]) {
+        for (final entry in expectedProperties.entries) {
+          final tool = toolList.firstWhere(
+            (t) => t['name'] == entry.key,
+            orElse: () => fail('Missing MCP tool ${entry.key}'),
+          );
+          final props = ((tool['inputSchema']! as Map)['properties']! as Map)
+              .keys
+              .cast<String>()
+              .toSet();
+          expect(
+            props,
+            equals(entry.value),
+            reason: 'Schema properties mismatch for ${entry.key}',
+          );
+        }
+      }
+    });
+
+    test('rejects 25th active folder with 409 folder_cap_reached without advancing rev', () async {
+      for (var i = 1; i <= 24; i++) {
+        final created = await callTool('polyglot_taxonomy_upsert_folder', <String, Object?>{
+          'folderId': 'fld-cap-$i',
+          'name': 'Topic $i',
+        });
+        expect(created.isError, isFalse);
+      }
+      expect(service.currentRev, 24);
+
+      final overflow = await callTool('polyglot_taxonomy_upsert_folder', <String, Object?>{
+        'folderId': 'fld-cap-25',
+        'name': 'Topic 25',
+      });
+      expect(overflow.isError, isTrue);
+      expect(overflow.body['ok'], isFalse);
+      expect(overflow.body['conflictCode'], 'folder_cap_reached');
+      expect(service.currentRev, 24);
+      expect(service.store.getFolder('fld-cap-25'), isNull);
     });
 
     test(

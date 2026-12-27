@@ -1,13 +1,12 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:polyglot_core/polyglot_core.dart';
 
 import '../../knowledge/knowledge_service.dart';
-import '../design/polyglot_icons.dart';
 import '../design/polyglot_theme.dart';
 import '../features/settings/settings_primitives.dart';
+import 'knowledge_shared_widgets.dart';
 import 'knowledge_ui_models.dart';
 import 'topic_folder_dialog.dart';
 
@@ -53,12 +52,7 @@ final class _SessionCurationPillState extends State<SessionCurationPill> {
         final folder = overlay?.folderId != null
             ? widget.knowledgeService.store.getFolder(overlay!.folderId!)
             : null;
-        final tagsById = <String, TagEntry>{
-          for (final t in widget.knowledgeService.store.listTags(
-            includePruned: true,
-          ))
-            t.id: t,
-        };
+        final tagsById = widget.knowledgeService.tagsById;
         final tagLabels = (overlay?.topicTags ?? const <String>[])
             .map((id) => displayTagLabel(id, tagsById))
             .toList(growable: false);
@@ -209,31 +203,14 @@ final class SessionCurationPopover extends StatefulWidget {
     required String sessionId,
     String? nodeId,
     String? sessionTitle,
-  }) => showGeneralDialog<bool>(
-    context: context,
-    barrierDismissible: true,
-    barrierLabel: 'Close',
-    barrierColor: Colors.black.withValues(alpha: 0.34),
-    transitionDuration: PolyglotMotion.fast(context),
-    pageBuilder: (_, _, _) => SessionCurationPopover._(
+  }) => showKnowledgeDialog<bool>(
+    context,
+    builder: (_) => SessionCurationPopover._(
       knowledgeService: knowledgeService,
       sessionId: sessionId,
       nodeId: nodeId,
       sessionTitle: sessionTitle,
     ),
-    transitionBuilder: (_, animation, _, child) {
-      final curved = CurvedAnimation(
-        parent: animation,
-        curve: PolyglotMotion.easeOut,
-      );
-      return FadeTransition(
-        opacity: curved,
-        child: ScaleTransition(
-          scale: Tween<double>(begin: 0.97, end: 1.0).animate(curved),
-          child: child,
-        ),
-      );
-    },
   );
 
   @override
@@ -339,115 +316,49 @@ final class _SessionCurationPopoverState extends State<SessionCurationPopover> {
     final store = widget.knowledgeService.store;
     final folders = store.listFolders(includeArchived: false);
     final activeTags = store.listTags(includePruned: false);
-    final tagsById = <String, TagEntry>{
-      for (final t in store.listTags(includePruned: true)) t.id: t,
-    };
+    final tagsById = widget.knowledgeService.tagsById;
     final title = (widget.sessionTitle?.trim().isNotEmpty ?? false)
         ? widget.sessionTitle!.trim()
         : 'Curate Session';
 
-    return CallbackShortcuts(
-      bindings: <ShortcutActivator, VoidCallback>{
-        const SingleActivator(LogicalKeyboardKey.escape): () =>
-            Navigator.of(context).pop(false),
-      },
-      child: Focus(
-        autofocus: true,
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 440, maxHeight: 590),
-            child: Material(
-              color: Colors.transparent,
-              child: Container(
-                margin: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: colors.bgSubtle,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: colors.borderSubtle.withValues(alpha: 0.72),
+    return KnowledgeDialogShell(
+      icon: Icons.bookmarks_outlined,
+      iconSize: 15.5,
+      title: title,
+      titleSize: 13.5,
+      maxWidth: 440,
+      maxHeight: 590,
+      headerPadding: const EdgeInsets.fromLTRB(16, 13, 12, 10),
+      bodyPadding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+      onClose: () => Navigator.of(context).pop(false),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Topic folder',
+                  style: PolyglotTypography.uiLabel(
+                    colors.textSecondary,
+                    size: 11.5,
+                    weight: FontWeight.w600,
                   ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.34),
-                      blurRadius: 28,
-                      offset: const Offset(0, 12),
-                    ),
-                  ],
                 ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 13, 12, 10),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.bookmarks_outlined,
-                            size: 15.5,
-                            color: colors.accentPrimary,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: PolyglotTypography.uiLabel(
-                                colors.textPrimary,
-                                size: 13.5,
-                                weight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          SettingsIconButton(
-                            icon: PolyglotIcons.close,
-                            compact: true,
-                            tooltip: 'Close',
-                            onTap: () => Navigator.of(context).pop(false),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Divider(
-                      height: 1,
-                      color: colors.borderSubtle.withValues(alpha: 0.45),
-                    ),
-                    Flexible(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    'Topic folder',
-                                    style: PolyglotTypography.uiLabel(
-                                      colors.textSecondary,
-                                      size: 11.5,
-                                      weight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                                SettingsButton(
-                                  key: const ValueKey<String>(
-                                    'curation-new-folder-btn',
-                                  ),
-                                  label: 'New folder',
-                                  icon: Icons.add_rounded,
-                                  variant: SettingsButtonVariant.quiet,
-                                  compact: true,
-                                  onTap: () => unawaited(
-                                    _createNewFolderInline(),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 6),
-                            Wrap(
+              ),
+              SettingsButton(
+                key: const ValueKey<String>('curation-new-folder-btn'),
+                label: 'New folder',
+                icon: Icons.add_rounded,
+                variant: SettingsButtonVariant.quiet,
+                compact: true,
+                onTap: () => unawaited(_createNewFolderInline()),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
                               spacing: 6,
                               runSpacing: 6,
                               children: [
@@ -602,9 +513,11 @@ final class _SessionCurationPopoverState extends State<SessionCurationPopover> {
                                 runSpacing: 5,
                                 children: [
                                   for (final tagId in _selectedTagIds)
-                                    _TagTogglePill(
-                                      label: displayTagLabel(tagId, tagsById),
+                                    KnowledgeTagChip(
+                                      label:
+                                          '#${displayTagLabel(tagId, tagsById)}',
                                       selected: true,
+                                      showCloseIcon: true,
                                       onTap: () => _toggleTagId(tagId),
                                     ),
                                 ],
@@ -623,8 +536,8 @@ final class _SessionCurationPopoverState extends State<SessionCurationPopover> {
                                         (t) => !_selectedTagIds.contains(t.id),
                                       )
                                       .take(12))
-                                    _TagTogglePill(
-                                      label: tag.canonicalName,
+                                    KnowledgeTagChip(
+                                      label: '+ ${tag.canonicalName}',
                                       selected: false,
                                       onTap: () => _toggleTagId(tag.id),
                                     ),
@@ -710,38 +623,22 @@ final class _SessionCurationPopoverState extends State<SessionCurationPopover> {
                             ),
                           ],
                         ),
-                      ),
-                    ),
-                    Divider(
-                      height: 1,
-                      color: colors.borderSubtle.withValues(alpha: 0.45),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          SettingsButton(
-                            label: 'Cancel',
-                            variant: SettingsButtonVariant.quiet,
-                            onTap: () => Navigator.of(context).pop(false),
-                          ),
-                          const SizedBox(width: 8),
-                          SettingsButton(
-                            key: const ValueKey<String>('curation-save-btn'),
-                            label: 'Save',
-                            variant: SettingsButtonVariant.primary,
-                            onTap: _save,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+      footer: Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        children: [
+          SettingsButton(
+            label: 'Cancel',
+            variant: SettingsButtonVariant.quiet,
+            onTap: () => Navigator.of(context).pop(false),
           ),
-        ),
+          const SizedBox(width: 8),
+          SettingsButton(
+            key: const ValueKey<String>('curation-save-btn'),
+            label: 'Save',
+            variant: SettingsButtonVariant.primary,
+            onTap: _save,
+          ),
+        ],
       ),
     );
   }
@@ -798,63 +695,6 @@ final class _FolderChoicePill extends StatelessWidget {
                   weight: selected ? FontWeight.w600 : FontWeight.w500,
                 ),
               ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-final class _TagTogglePill extends StatelessWidget {
-  const _TagTogglePill({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = context.colors;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
-          decoration: BoxDecoration(
-            color: selected
-                ? colors.bgAccentSubtle.withValues(alpha: 0.7)
-                : colors.bgElevated,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: selected
-                  ? colors.accentPrimary.withValues(alpha: 0.6)
-                  : colors.borderSubtle.withValues(alpha: 0.5),
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                selected ? '#$label' : '+ $label',
-                style: PolyglotTypography.monoBadge(
-                  selected ? colors.accentPrimary : colors.textSecondary,
-                  size: 10.5,
-                ),
-              ),
-              if (selected) ...[
-                const SizedBox(width: 4),
-                Icon(
-                  PolyglotIcons.close,
-                  size: 10.5,
-                  color: colors.accentPrimary,
-                ),
-              ],
             ],
           ),
         ),
