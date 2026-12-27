@@ -122,7 +122,7 @@ class CompactionPlanner {
       }
       final tagId = entry.key;
       final tagName = tagById[tagId]?.canonicalName ?? normalizeTagName(tagId);
-      final folderName = _titleCaseFromSlug(tagName);
+      final folderName = titleCaseFromSlug(tagName);
       final folderId = 'fld-auto-$tagName';
       if (store.getFolder(folderId) != null) continue;
 
@@ -201,13 +201,5 @@ class CompactionPlanner {
       reason: 'counter_triggered_compaction',
       createdAtMs: createdAtMs,
     );
-  }
-
-  static String _titleCaseFromSlug(String slug) {
-    return slug
-        .split('-')
-        .where((part) => part.isNotEmpty)
-        .map((part) => '${part[0].toUpperCase()}${part.substring(1)}')
-        .join(' ');
   }
 }

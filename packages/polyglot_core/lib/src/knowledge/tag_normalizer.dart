@@ -9,6 +9,69 @@ abstract final class KnowledgeGuardrails {
   static const int maxRadarUtf8Bytes = 1536;
   static const int coldOrphanPruneDays = 30;
   static const int inboxPromotionThreshold = 4;
+
+  // Stage 2 Wave 4B O(1) Funnel & Auto-MOC guardrails.
+  static const int maxStageARelatedCards = 5;
+  static const int maxStageACandidateMocs = 3;
+  static const int maxStageATokens = 2500;
+  static const int maxStageAUtf8Bytes = 8192;
+  static const int autoMocClusterThreshold = 4;
+  static const int maxAutoMocsPerPass = 5;
+}
+
+final RegExp _asciiTokenPattern = RegExp(r'[A-Za-z0-9][A-Za-z0-9_.:/-]*');
+final RegExp _subSegmentSepPattern = RegExp(r'[_.:/-]');
+final RegExp _subSegmentSplitPattern = RegExp(r'[_.:/-]+');
+final RegExp _cjkRunPattern =
+    RegExp(r'[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]+');
+
+/// Converts a canonical hyphenated slug (e.g. `'table-tennis'`) into Title Case
+/// (`'Table Tennis'`), falling back to [fallback] when blank.
+String titleCaseFromSlug(String slug, {String fallback = ''}) {
+  final words = slug
+      .split('-')
+      .where((part) => part.isNotEmpty)
+      .map((part) => '${part[0].toUpperCase()}${part.substring(1)}')
+      .join(' ');
+  return words.isEmpty ? fallback : words;
+}
+
+/// Tokenizes [text] into lowercase lexical search tokens covering both ASCII
+/// technical identifiers (`foo_bar`, `0x8007`, `D09C`) and CJK unigrams/bigrams
+/// for pure-local FTS/lexical retrieval without external dependencies.
+Set<String> tokenizeKnowledgeText(String text) {
+  final tokens = <String>{};
+  if (text.trim().isEmpty) return tokens;
+
+  // 1. ASCII / Latin alphanumeric words & technical identifiers.
+  for (final match in _asciiTokenPattern.allMatches(text)) {
+    final full = match.group(0)!.toLowerCase();
+    if (full.length >= 2) {
+      tokens.add(full);
+    }
+    // Also index sub-segments split on path/symbol punctuation so e.g.
+    // "polyglot_knowledge.db" matches "knowledge" and "polyglot".
+    if (_subSegmentSepPattern.hasMatch(full)) {
+      for (final part in full.split(_subSegmentSplitPattern)) {
+        if (part.length >= 2) {
+          tokens.add(part);
+        }
+      }
+    }
+  }
+
+  // 2. CJK runs -> unigrams + bigrams for accurate Chinese/Japanese/Korean matching.
+  for (final match in _cjkRunPattern.allMatches(text)) {
+    final run = match.group(0)!;
+    for (var i = 0; i < run.length; i++) {
+      tokens.add(run[i]);
+      if (i + 1 < run.length) {
+        tokens.add(run.substring(i, i + 2));
+      }
+    }
+  }
+
+  return tokens;
 }
 
 /// Normalizes a raw tag label or ID into canonical slug form:

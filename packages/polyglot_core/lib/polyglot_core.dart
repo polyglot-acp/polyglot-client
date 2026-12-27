@@ -14,6 +14,8 @@ export 'src/hub/hub_sync.dart';
 export 'src/hub/streaming_delta_coalescer.dart';
 export 'src/knowledge/compaction_planner.dart';
 export 'src/knowledge/context_radar_builder.dart';
+export 'src/knowledge/grounding_validator.dart';
+export 'src/knowledge/kb_consolidator.dart';
 export 'src/knowledge/knowledge_engine.dart';
 export 'src/knowledge/knowledge_markdown_exporter.dart';
 export 'src/knowledge/knowledge_models.dart';
