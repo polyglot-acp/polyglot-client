@@ -8,6 +8,7 @@ import '../../agents/agent_profile.dart';
 import '../../agents/agent_registry.dart';
 import '../../infra/git_worktree_inspector.dart';
 import '../../infra/hub_protocol.dart';
+import '../../knowledge/knowledge_service.dart';
 import '../../l10n/l10n.dart';
 import '../../services/app_settings.dart';
 import '../../services/command_registry.dart';
@@ -21,6 +22,9 @@ import '../design/polyglot_theme.dart';
 import '../design/primitives.dart';
 import '../design/provider_icon.dart';
 import '../features/transcript/transcript_search_bar.dart';
+import '../knowledge/knowledge_mode_switcher.dart';
+import '../knowledge/knowledge_sidebar_panel.dart';
+import '../knowledge/knowledge_ui_models.dart';
 import 'project_worktrees_dialog.dart';
 import 'remote_nodes_dialog.dart';
 
@@ -44,6 +48,8 @@ final class SidebarPanel extends StatefulWidget {
     this.onReferenceRemoteSession,
     this.workspaceService,
     this.hubRelayService,
+    this.knowledgeService,
+    this.clock,
     this.selectedRemoteSession,
     this.onSelectRemoteSession,
     this.onNewRemoteSession,
@@ -76,6 +82,8 @@ final class SidebarPanel extends StatefulWidget {
   onReferenceRemoteSession;
   final WorkspaceService? workspaceService;
   final HubRelayService? hubRelayService;
+  final KnowledgeService? knowledgeService;
+  final DateTime Function()? clock;
   final ({String nodeId, String sessionId})? selectedRemoteSession;
   final void Function(String nodeId, String sessionId)? onSelectRemoteSession;
   final Future<void> Function(
@@ -104,6 +112,7 @@ final class SidebarPanel extends StatefulWidget {
 final class _SidebarPanelState extends State<SidebarPanel> {
   final TextEditingController _searchController = TextEditingController();
   final Set<String> _collapsedProjectIds = <String>{};
+  SidebarViewMode _viewMode = SidebarViewMode.projects;
   late bool _everOpened;
 
   @override
@@ -170,8 +179,33 @@ final class _SidebarPanelState extends State<SidebarPanel> {
                           },
                         ),
                       ),
+                      if (widget.knowledgeService != null)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+                          child: KnowledgeModeSwitcher(
+                            mode: _viewMode,
+                            onChanged: (next) =>
+                                setState(() => _viewMode = next),
+                          ),
+                        ),
                       Expanded(
-                        child: ListenableBuilder(
+                        child:
+                            widget.knowledgeService != null &&
+                                _viewMode != SidebarViewMode.projects
+                            ? KnowledgeSidebarPanel(
+                                mode: _viewMode,
+                                knowledgeService: widget.knowledgeService!,
+                                sessionManager: widget.sessionManager,
+                                hubRelayService: widget.hubRelayService,
+                                selectedRemoteSession:
+                                    widget.selectedRemoteSession,
+                                onSelectLocalSession: widget.onSelectSession,
+                                onSelectRemoteSession:
+                                    widget.onSelectRemoteSession,
+                                searchQuery: query,
+                                clock: widget.clock,
+                              )
+                            : ListenableBuilder(
                           listenable: Listenable.merge(<Listenable>[
                             widget.sessionManager,
                             ?widget.workspaceService,

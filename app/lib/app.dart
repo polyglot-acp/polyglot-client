@@ -611,6 +611,7 @@ final class _PolyglotAppState extends State<PolyglotApp> {
           petRuntimeService: _petRuntimeService,
           hubRelayService: _hubRelayService,
           localApiService: _localApiService,
+          knowledgeService: _knowledgeService,
         ),
       ),
     );

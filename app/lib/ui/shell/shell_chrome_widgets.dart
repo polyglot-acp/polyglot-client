@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import '../../agents/agent_registry.dart';
 import '../../agents/composer_attachment.dart';
 import '../../infra/desktop_window.dart';
+import '../../knowledge/knowledge_service.dart';
 import '../../l10n/l10n.dart';
 import '../../services/app_settings.dart';
 import '../../services/command_registry.dart';
@@ -19,6 +20,7 @@ import '../design/glow_layer.dart';
 import '../design/polyglot_theme.dart';
 import '../features/approval/cross_session_approval_bar.dart';
 import '../features/quick_prompt/quick_prompt_window.dart';
+import '../knowledge/session_curation_pill.dart';
 import 'remote_shell_coordinator.dart';
 import 'shell_layout_coordinator.dart';
 import 'telemetry_status_bar.dart';
@@ -34,6 +36,7 @@ Widget buildShellTitleBar({
   required CommandRegistry commandRegistry,
   required AppSettings settings,
   required RemoteShellCoordinator remoteCoordinator,
+  KnowledgeService? knowledgeService,
   required bool isSidebarOpen,
   required bool isContextPanelOpen,
   required bool isPaletteOpen,
@@ -95,6 +98,14 @@ Widget buildShellTitleBar({
       sessionTitle: header?.title ?? activeRemote.sessionId,
       statusColor: statusColor,
       isBusy: isBusy,
+      curationPill: knowledgeService != null
+          ? SessionCurationPill(
+              knowledgeService: knowledgeService,
+              sessionId: activeRemote.sessionId,
+              nodeId: activeRemote.nodeId,
+              sessionTitle: header?.title,
+            )
+          : null,
     );
   }
 
@@ -159,6 +170,13 @@ Widget buildShellTitleBar({
         planProgress: state.planProgress,
         onOpenPlan: onOpenPlanPanel,
         onForkReview: () => unawaited(onOpenForkReview(activeSession)),
+        curationPill: knowledgeService != null
+            ? SessionCurationPill(
+                knowledgeService: knowledgeService,
+                sessionId: state.id,
+                sessionTitle: state.title,
+              )
+            : null,
       );
     },
   );

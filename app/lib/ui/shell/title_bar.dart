@@ -36,6 +36,7 @@ final class PolyglotTitleBar extends StatelessWidget {
     this.planProgress,
     this.onOpenPlan,
     this.onForkReview,
+    this.curationPill,
     this.showChainOfThought = true,
     this.onToggleChainOfThought,
     this.onOpenQuickPrompt,
@@ -67,6 +68,7 @@ final class PolyglotTitleBar extends StatelessWidget {
   final PlanProgress? planProgress;
   final VoidCallback? onOpenPlan;
   final VoidCallback? onForkReview;
+  final Widget? curationPill;
   final bool showChainOfThought;
   final VoidCallback? onToggleChainOfThought;
   final VoidCallback? onOpenQuickPrompt;
@@ -112,8 +114,10 @@ final class PolyglotTitleBar extends StatelessWidget {
               planProgress!.isNotEmpty &&
               onOpenPlan != null;
           final hasForkButton = onForkReview != null && sessionTitle != null;
+          final hasCurationPill = curationPill != null;
           final rightRailWidth =
               (showWindowsCaptions ? 270.0 : 136.0) +
+              (hasCurationPill ? 128.0 : 0.0) +
               (hasPlanPill ? 92.0 : 0.0) +
               (hasForkButton ? 114.0 : 0.0) +
               (onToggleChainOfThought != null ? 34.0 : 0.0) +
@@ -177,6 +181,10 @@ final class PolyglotTitleBar extends StatelessWidget {
                         ),
                       ),
                     ),
+                  if (hasCurationPill) ...[
+                    curationPill!,
+                    const SizedBox(width: 6),
+                  ],
                   if (hasForkButton) ...[
                     _ReviewWithPillButton(onTap: onForkReview!),
                     const SizedBox(width: 6),

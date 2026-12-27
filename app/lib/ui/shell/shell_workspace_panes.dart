@@ -10,6 +10,7 @@ import '../../agents/composer_attachment.dart';
 import '../../infra/desktop_window.dart' show FileLinkTarget;
 import '../../infra/hub_protocol.dart';
 import '../../infra/log_buffer.dart';
+import '../../knowledge/knowledge_service.dart';
 import '../../services/app_settings.dart';
 import '../../services/built_in_browser_service.dart';
 import '../../services/command_registry.dart';
@@ -433,6 +434,7 @@ Widget buildShellSidebarPanel({
   required SessionManager sessionManager,
   required WorkspaceService workspaceService,
   required HubRelayService? hubRelayService,
+  KnowledgeService? knowledgeService,
   required RemoteShellCoordinator remoteCoordinator,
   required AgentRegistry agentRegistry,
   required CommandRegistry commandRegistry,
@@ -474,6 +476,7 @@ Widget buildShellSidebarPanel({
     sessionManager: sessionManager,
     workspaceService: workspaceService,
     hubRelayService: hubRelayService,
+    knowledgeService: knowledgeService,
     selectedRemoteSession: remoteCoordinator.activeSession,
     onSelectRemoteSession: (nodeId, sessionId) => onSelectRemoteSession(
       nodeId,
