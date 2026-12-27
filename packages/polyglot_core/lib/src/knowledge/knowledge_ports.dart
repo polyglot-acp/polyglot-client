@@ -1,4 +1,7 @@
+import 'package:meta/meta.dart';
+
 import 'knowledge_models.dart';
+import 'tag_normalizer.dart';
 
 /// Deterministic clock abstraction for testing 30-day compaction decay & timestamps.
 typedef KnowledgeClock = int Function();
@@ -133,6 +136,436 @@ abstract class KnowledgeStore {
   void ackOutbox(String clientOpId);
 }
 
+/// Optional Stage 2 indexed query port implemented by SQLite FTS5 stores
+/// (`Wave B1/C2`) and [InMemoryKnowledgeStore].
+///
+/// Kept as a separate mixin-friendly interface so existing Stage 1 classes using
+/// `implements KnowledgeStore` (e.g. `app/` and `polyglot-mobile`) stay 100%
+/// backwards-compatible at compile time while gaining [KnowledgeStoreStage2Queries].
+abstract class KnowledgeCardIndexPort {
+  /// Searches non-deleted cards matching [query] with optional folder, kind,
+  /// canonical tag, and scope filters.
+  List<KnowledgeCard> searchCards(
+    String query, {
+    String? folderId,
+    KnowledgeCardKind? kind,
+    String? tagId,
+    String? scope,
+    int limit = 20,
+  });
+
+  /// Lists non-deleted cards anchored to [sessionId] (optionally scoped to [nodeId]).
+  List<KnowledgeCard> listCardsBySessionAnchor(
+    String sessionId, {
+    String? nodeId,
+  });
+
+  /// Lists edges incident to [cardId] (`fromId == cardId` or `toId == cardId`).
+  List<KnowledgeEdge> listEdgesForCard(
+    String cardId, {
+    KnowledgeEdgeKind? kind,
+    bool includeDeleted = false,
+  });
+}
+
+/// Backwards-compatible Stage 2 indexed query helpers exposed directly on any
+/// [KnowledgeStore].
+///
+/// Dispatches to [KnowledgeCardIndexPort] when implemented by the concrete store
+/// (such as [InMemoryKnowledgeStore] or Stage 2 SQLite FTS5 stores), falling back
+/// cleanly to [KnowledgeStore.listCards] / [KnowledgeStore.listEdges] otherwise.
+extension KnowledgeStoreStage2Queries on KnowledgeStore {
+  List<KnowledgeCard> searchCards(
+    String query, {
+    String? folderId,
+    KnowledgeCardKind? kind,
+    String? tagId,
+    String? scope,
+    int limit = 20,
+  }) {
+    if (this case final KnowledgeCardIndexPort indexed) {
+      return indexed.searchCards(
+        query,
+        folderId: folderId,
+        kind: kind,
+        tagId: tagId,
+        scope: scope,
+        limit: limit,
+      );
+    }
+    return defaultSearchKnowledgeCards(
+      listCards(includeDeleted: false),
+      query: query,
+      folderId: folderId,
+      kind: kind,
+      tagId: tagId,
+      scope: scope,
+      limit: limit,
+    );
+  }
+
+  List<KnowledgeCard> listCardsBySessionAnchor(
+    String sessionId, {
+    String? nodeId,
+  }) {
+    if (this case final KnowledgeCardIndexPort indexed) {
+      return indexed.listCardsBySessionAnchor(sessionId, nodeId: nodeId);
+    }
+    return defaultListCardsBySessionAnchor(
+      listCards(includeDeleted: false),
+      sessionId: sessionId,
+      nodeId: nodeId,
+    );
+  }
+
+  List<KnowledgeEdge> listEdgesForCard(
+    String cardId, {
+    KnowledgeEdgeKind? kind,
+    bool includeDeleted = false,
+  }) {
+    if (this case final KnowledgeCardIndexPort indexed) {
+      return indexed.listEdgesForCard(
+        cardId,
+        kind: kind,
+        includeDeleted: includeDeleted,
+      );
+    }
+    return defaultListEdgesForCard(
+      listEdges(includeDeleted: includeDeleted),
+      cardId: cardId,
+      kind: kind,
+    );
+  }
+}
+
+/// Semantic similarity hit returned by an optional [KnowledgeEmbeddingProvider].
+@immutable
+class KnowledgeEmbeddingHit {
+  const KnowledgeEmbeddingHit({
+    required this.cardId,
+    required this.score,
+  });
+
+  final String cardId;
+  final double score;
+}
+
+/// Minimal optional pluggable port for semantic retrieval in Stage A (`ADR 0016 Stage 2`).
+///
+/// Local-first default is `null` (pure lexical + verbatim `entities[]` + canonical
+/// `topicTags` scoring with zero cloud dependency). Providers backed by an external
+/// cloud API MUST keep [isExternalCloud] = `true` so callers enforce the
+/// `FolderPolicy.isolated` privacy gate before transmitting any card text.
+abstract class KnowledgeEmbeddingProvider {
+  /// Stable model identifier stored on `KnowledgeCard.embeddingModel` (never
+  /// carries API keys, credentials, or raw vector blobs).
+  String get modelId;
+
+  /// Whether this provider transmits text to an external cloud service.
+  /// Defaults to `true` (fail-closed privacy posture).
+  bool get isExternalCloud => true;
+
+  /// Returns top semantically similar card IDs (descending score) for [queryText],
+  /// strictly restricted to [allowedCardIds].
+  Future<List<KnowledgeEmbeddingHit>> searchSimilar({
+    required String queryText,
+    required Set<String> allowedCardIds,
+    int limit = 10,
+  });
+}
+
+/// Returns `true` when [folderId] denotes the unfiled Inbox (`null`, empty, or
+/// the first-party `'__inbox__'` query sentinel).
+bool isInboxFolderId(String? folderId) {
+  final trimmed = folderId?.trim();
+  return trimmed == null || trimmed.isEmpty || trimmed == '__inbox__';
+}
+
+/// Privacy guardrail (`ADR 0016 Stage 2`): returns `false` whenever [card] is
+/// deleted, resides in a folder with [FolderScope.isolated], or references an
+/// unresolvable folder ID (fail-closed).
+bool canSendCardToCloudEmbedding(
+  KnowledgeCard card,
+  Map<String, TopicFolder> foldersById,
+) {
+  if (card.isDeleted) return false;
+  if (isInboxFolderId(card.folderId)) {
+    return true;
+  }
+  final folder = foldersById[card.folderId!.trim()];
+  if (folder == null) {
+    return false;
+  }
+  return folder.policy.scope != FolderScope.isolated;
+}
+
+/// Returns `true` when [sourceFolderId] and [targetFolderId] may see or reference
+/// one another without crossing a [FolderScope.isolated] barrier (fail-closed).
+bool areFolderIsolationScopesCompatible({
+  required String? sourceFolderId,
+  required String? targetFolderId,
+  required Map<String, TopicFolder> foldersById,
+}) {
+  final srcEmpty = isInboxFolderId(sourceFolderId);
+  final dstEmpty = isInboxFolderId(targetFolderId);
+  final srcId = srcEmpty ? null : sourceFolderId!.trim();
+  final dstId = dstEmpty ? null : targetFolderId!.trim();
+
+  bool isIsolatedOrUnknown(String? id, bool empty) {
+    if (empty) return false;
+    final folder = foldersById[id!];
+    if (folder == null) return true; // Fail-closed on unknown folder ID.
+    return folder.policy.scope == FolderScope.isolated;
+  }
+
+  final srcIsolated = isIsolatedOrUnknown(srcId, srcEmpty);
+  final dstIsolated = isIsolatedOrUnknown(dstId, dstEmpty);
+
+  if (srcIsolated || dstIsolated) {
+    return !srcEmpty && !dstEmpty && srcId == dstId;
+  }
+  return true;
+}
+
+/// Deterministic fallback card search used when a [KnowledgeStore] does not
+/// implement [KnowledgeCardIndexPort].
+List<KnowledgeCard> defaultSearchKnowledgeCards(
+  Iterable<KnowledgeCard> cards, {
+  required String query,
+  String? folderId,
+  KnowledgeCardKind? kind,
+  String? tagId,
+  String? scope,
+  int limit = 20,
+}) {
+  if (limit <= 0) return const <KnowledgeCard>[];
+  final trimmedQuery = query.trim();
+  final queryTokens = tokenizeKnowledgeText(trimmedQuery);
+  final queryLower = trimmedQuery.toLowerCase();
+  final normalizedTag =
+      (tagId != null && tagId.trim().isNotEmpty) ? canonicalTagIdFor(tagId) : null;
+  final normalizedScope =
+      (scope != null && scope.trim().isNotEmpty)
+          ? normalizeKnowledgeScope(scope).toLowerCase()
+          : null;
+
+  final scored = <({KnowledgeCard card, double score})>[];
+  for (final card in cards) {
+    if (card.isDeleted) continue;
+    if (!_matchesCardFilters(
+      card,
+      folderId: folderId,
+      kind: kind,
+      normalizedTag: normalizedTag,
+      normalizedScope: normalizedScope,
+    )) {
+      continue;
+    }
+
+    if (trimmedQuery.isEmpty) {
+      scored.add((card: card, score: 0.0));
+      continue;
+    }
+
+    final score = scoreKnowledgeCard(
+      card,
+      queryRaw: trimmedQuery,
+      queryLower: queryLower,
+      queryTokens: queryTokens,
+    );
+    if (score > 0.0) {
+      scored.add((card: card, score: score));
+    }
+  }
+
+  scored.sort((a, b) {
+    final scoreCmp = b.score.compareTo(a.score);
+    if (scoreCmp != 0) return scoreCmp;
+    final timeCmp = b.card.updatedAtMs.compareTo(a.card.updatedAtMs);
+    if (timeCmp != 0) return timeCmp;
+    return a.card.id.compareTo(b.card.id);
+  });
+
+  return scored.take(limit).map((e) => e.card).toList(growable: false);
+}
+
+List<KnowledgeCard> defaultListCardsBySessionAnchor(
+  Iterable<KnowledgeCard> cards, {
+  required String sessionId,
+  String? nodeId,
+}) {
+  final trimmedSession = sessionId.trim();
+  if (trimmedSession.isEmpty) return const <KnowledgeCard>[];
+  final trimmedNode = nodeId?.trim();
+  final hasNodeFilter = trimmedNode != null && trimmedNode.isNotEmpty;
+
+  final matches = <KnowledgeCard>[];
+  for (final card in cards) {
+    if (card.isDeleted) continue;
+    final hit = card.anchors.any((a) {
+      if (a.sessionId != trimmedSession) return false;
+      if (hasNodeFilter && a.nodeId != trimmedNode) return false;
+      return true;
+    });
+    if (hit) {
+      matches.add(card);
+    }
+  }
+  matches.sort((a, b) {
+    final timeCmp = b.updatedAtMs.compareTo(a.updatedAtMs);
+    return timeCmp != 0 ? timeCmp : a.id.compareTo(b.id);
+  });
+  return List<KnowledgeCard>.unmodifiable(matches);
+}
+
+List<KnowledgeEdge> defaultListEdgesForCard(
+  Iterable<KnowledgeEdge> edges, {
+  required String cardId,
+  KnowledgeEdgeKind? kind,
+}) {
+  final trimmed = cardId.trim();
+  if (trimmed.isEmpty) return const <KnowledgeEdge>[];
+  final matches = edges
+      .where((e) =>
+          (e.fromId == trimmed || e.toId == trimmed) &&
+          (kind == null || e.kind == kind))
+      .toList(growable: false);
+  matches.sort((a, b) => a.id.compareTo(b.id));
+  return List<KnowledgeEdge>.unmodifiable(matches);
+}
+
+bool _matchesCardFilters(
+  KnowledgeCard card, {
+  required String? folderId,
+  required KnowledgeCardKind? kind,
+  required String? normalizedTag,
+  required String? normalizedScope,
+}) {
+  if (folderId != null) {
+    if (folderId == '__inbox__') {
+      if (card.folderId != null && card.folderId!.isNotEmpty) return false;
+    } else if (card.folderId != folderId) {
+      return false;
+    }
+  }
+  if (kind != null && card.kind != kind) return false;
+  if (normalizedTag != null &&
+      normalizedTag.isNotEmpty &&
+      !card.topicTags.contains(normalizedTag)) {
+    return false;
+  }
+  if (normalizedScope != null &&
+      normalizeKnowledgeScope(card.scope).toLowerCase() != normalizedScope) {
+    return false;
+  }
+  return true;
+}
+
+/// Unified deterministic local card scorer shared by [defaultSearchKnowledgeCards]
+/// and Stage A funnel ranking (`ADR 0016 Stage 2`).
+///
+/// Combines verbatim `entities[]` overlap, canonical `topicTags` overlap,
+/// title/summary lexical token overlap, and optional folder/scope affinity.
+double scoreKnowledgeCard(
+  KnowledgeCard card, {
+  String queryRaw = '',
+  String? queryLower,
+  Set<String> queryTokens = const <String>{},
+  Set<String> exactEntities = const <String>{},
+  Set<String> lowerEntities = const <String>{},
+  Set<String> canonicalTags = const <String>{},
+  Iterable<String>? resolvedCardTags,
+  String? preferredFolderId,
+  String? preferredScope,
+}) {
+  var score = 0.0;
+  final effectiveQueryLower = queryLower ?? queryRaw.toLowerCase();
+
+  // 1. Verbatim entities[] overlap (highest precision).
+  for (final rawEntity in card.entities) {
+    final entity = rawEntity.trim();
+    if (entity.isEmpty) continue;
+    final entityLower = entity.toLowerCase();
+
+    if (exactEntities.contains(entity)) {
+      score += 4.0;
+      continue;
+    }
+    if (queryRaw.isNotEmpty &&
+        (entity == queryRaw || queryRaw.contains(entity))) {
+      score += 5.0;
+      continue;
+    }
+    if (lowerEntities.contains(entityLower)) {
+      score += 2.5;
+      continue;
+    }
+    if (effectiveQueryLower.isNotEmpty &&
+        (entityLower == effectiveQueryLower ||
+            effectiveQueryLower.contains(entityLower))) {
+      score += 3.5;
+      continue;
+    }
+    if (queryTokens.isNotEmpty) {
+      if (queryTokens.contains(entityLower)) {
+        score += 2.0;
+      } else {
+        final entityTokens = tokenizeKnowledgeText(entity);
+        for (final qt in queryTokens) {
+          if (entityTokens.contains(qt)) {
+            score += 2.0;
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Canonical topicTags overlap.
+  for (final tag in resolvedCardTags ?? card.topicTags) {
+    if (canonicalTags.contains(tag)) {
+      score += 3.0;
+      continue;
+    }
+    final norm = normalizeTagName(tag);
+    if (norm.isNotEmpty &&
+        ((effectiveQueryLower.isNotEmpty &&
+                effectiveQueryLower.contains(norm)) ||
+            queryTokens.contains(norm))) {
+      score += 2.5;
+    }
+  }
+
+  // 3. Title & summary lexical token overlap.
+  if (effectiveQueryLower.length >= 2 &&
+      card.title.toLowerCase().contains(effectiveQueryLower)) {
+    score += 4.0;
+  }
+  if (queryTokens.isNotEmpty) {
+    final titleTokens = tokenizeKnowledgeText(card.title);
+    final summaryTokens = tokenizeKnowledgeText(card.summary);
+    for (final qt in queryTokens) {
+      if (titleTokens.contains(qt)) {
+        score += 2.0;
+      } else if (summaryTokens.contains(qt)) {
+        score += 1.0;
+      }
+    }
+  }
+
+  // 4. Optional folder & scope affinity bonuses.
+  if (preferredFolderId != null &&
+      !isInboxFolderId(preferredFolderId) &&
+      card.folderId == preferredFolderId) {
+    score += 1.5;
+  }
+  if (preferredScope != null &&
+      areKnowledgeScopesCompatible(preferredScope, card.scope)) {
+    score += 0.5;
+  }
+
+  return score;
+}
+
 /// Transport port used by followers to sync with the Primary Knowledge Authority over Hub WS.
 abstract class KnowledgeSyncPort {
   Future<KnowledgeSnapshot> fetchSnapshot({
@@ -154,8 +587,9 @@ abstract class KnowledgeSyncPort {
   });
 }
 
-/// Pure-Dart in-memory [KnowledgeStore] for deterministic tests and headless embedders.
-class InMemoryKnowledgeStore implements KnowledgeStore {
+/// Pure-Dart in-memory [KnowledgeStore] with Stage 2 secondary indexes for
+/// deterministic tests and headless embedders.
+class InMemoryKnowledgeStore implements KnowledgeStore, KnowledgeCardIndexPort {
   InMemoryKnowledgeStore({
     String authorityNodeId = 'local-primary',
     int initialRev = 0,
@@ -173,12 +607,110 @@ class InMemoryKnowledgeStore implements KnowledgeStore {
   final Map<String, KnowledgeCard> _cards = <String, KnowledgeCard>{};
   final Map<String, KnowledgeEdge> _edges = <String, KnowledgeEdge>{};
 
+  // Stage 2 secondary indexes maintained incrementally on upsert & rebuilt on snapshot/rollback.
+  final Map<String, Set<String>> _cardsBySessionId = <String, Set<String>>{};
+  final Map<String, Set<String>> _cardsByTag = <String, Set<String>>{};
+  final Map<String, Set<String>> _cardsByToken = <String, Set<String>>{};
+  final Set<String> _activeMocIds = <String>{};
+  final Map<String, Set<String>> _edgesByCardId = <String, Set<String>>{};
+
   final List<CurationPatch> _patchLog = <CurationPatch>[];
   final Map<String, CurationPatch> _byClientOpId = <String, CurationPatch>{};
   final Map<String, CurationPatch> _byPatchId = <String, CurationPatch>{};
   final Map<String, KnowledgeSnapshot> _undoSnapshots =
       <String, KnowledgeSnapshot>{};
   final List<CurationPatch> _outbox = <CurationPatch>[];
+
+  void _deindexCard(KnowledgeCard oldCard) {
+    _activeMocIds.remove(oldCard.id);
+    for (final anchor in oldCard.anchors) {
+      final bucket = _cardsBySessionId[anchor.sessionId];
+      if (bucket != null) {
+        bucket.remove(oldCard.id);
+        if (bucket.isEmpty) _cardsBySessionId.remove(anchor.sessionId);
+      }
+    }
+    for (final tag in oldCard.topicTags) {
+      final bucket = _cardsByTag[tag];
+      if (bucket != null) {
+        bucket.remove(oldCard.id);
+        if (bucket.isEmpty) _cardsByTag.remove(tag);
+      }
+    }
+    for (final token in _indexTokensForCard(oldCard)) {
+      final bucket = _cardsByToken[token];
+      if (bucket != null) {
+        bucket.remove(oldCard.id);
+        if (bucket.isEmpty) _cardsByToken.remove(token);
+      }
+    }
+  }
+
+  void _indexCard(KnowledgeCard card) {
+    if (card.isDeleted) return;
+    if (card.isMoc) {
+      _activeMocIds.add(card.id);
+    }
+    for (final anchor in card.anchors) {
+      if (anchor.sessionId.isNotEmpty) {
+        _cardsBySessionId
+            .putIfAbsent(anchor.sessionId, () => <String>{})
+            .add(card.id);
+      }
+    }
+    for (final tag in card.topicTags) {
+      _cardsByTag.putIfAbsent(tag, () => <String>{}).add(card.id);
+    }
+    for (final token in _indexTokensForCard(card)) {
+      _cardsByToken.putIfAbsent(token, () => <String>{}).add(card.id);
+    }
+  }
+
+  static Set<String> _indexTokensForCard(KnowledgeCard card) {
+    final out = <String>{
+      ...tokenizeKnowledgeText(card.title),
+      ...tokenizeKnowledgeText(card.summary),
+    };
+    for (final entity in card.entities) {
+      final lower = entity.trim().toLowerCase();
+      if (lower.isNotEmpty) out.add(lower);
+      out.addAll(tokenizeKnowledgeText(entity));
+    }
+    for (final tag in card.topicTags) {
+      final norm = normalizeTagName(tag);
+      if (norm.isNotEmpty) out.add(norm);
+    }
+    return out;
+  }
+
+  void _deindexEdge(KnowledgeEdge oldEdge) {
+    for (final endpoint in <String>[oldEdge.fromId, oldEdge.toId]) {
+      final bucket = _edgesByCardId[endpoint];
+      if (bucket != null) {
+        bucket.remove(oldEdge.id);
+        if (bucket.isEmpty) _edgesByCardId.remove(endpoint);
+      }
+    }
+  }
+
+  void _indexEdge(KnowledgeEdge edge) {
+    _edgesByCardId.putIfAbsent(edge.fromId, () => <String>{}).add(edge.id);
+    _edgesByCardId.putIfAbsent(edge.toId, () => <String>{}).add(edge.id);
+  }
+
+  void _rebuildSecondaryIndexes() {
+    _cardsBySessionId.clear();
+    _cardsByTag.clear();
+    _cardsByToken.clear();
+    _activeMocIds.clear();
+    _edgesByCardId.clear();
+    for (final card in _cards.values) {
+      _indexCard(card);
+    }
+    for (final edge in _edges.values) {
+      _indexEdge(edge);
+    }
+  }
 
   @override
   T runInTransaction<T>(T Function() action) {
@@ -235,6 +767,7 @@ class InMemoryKnowledgeStore implements KnowledgeStore {
       _undoSnapshots
         ..clear()
         ..addAll(savedUndoSnapshots);
+      _rebuildSecondaryIndexes();
       rethrow;
     } finally {
       _txnDepth--;
@@ -393,7 +926,99 @@ class InMemoryKnowledgeStore implements KnowledgeStore {
 
   @override
   void upsertCard(KnowledgeCard card) {
+    final prev = _cards[card.id];
+    if (prev != null) {
+      _deindexCard(prev);
+    }
     _cards[card.id] = card;
+    _indexCard(card);
+  }
+
+  @override
+  List<KnowledgeCard> searchCards(
+    String query, {
+    String? folderId,
+    KnowledgeCardKind? kind,
+    String? tagId,
+    String? scope,
+    int limit = 20,
+  }) {
+    if (limit <= 0) return const <KnowledgeCard>[];
+    final trimmedQuery = query.trim();
+    final normalizedTag = (tagId != null && tagId.trim().isNotEmpty)
+        ? canonicalTagIdFor(tagId)
+        : null;
+
+    // Use inverted secondary indexes to avoid full-store scans when querying.
+    Iterable<KnowledgeCard> candidatePool;
+    if (kind == KnowledgeCardKind.moc) {
+      candidatePool = _activeMocIds
+          .map((id) => _cards[id])
+          .whereType<KnowledgeCard>();
+    } else if (normalizedTag != null && normalizedTag.isNotEmpty) {
+      final taggedIds = _cardsByTag[normalizedTag] ?? const <String>{};
+      candidatePool = taggedIds
+          .map((id) => _cards[id])
+          .whereType<KnowledgeCard>();
+    } else if (trimmedQuery.isNotEmpty) {
+      final qTokens = tokenizeKnowledgeText(trimmedQuery);
+      final qLower = trimmedQuery.toLowerCase();
+      final candidateIds = <String>{};
+      final direct = _cardsByToken[qLower];
+      if (direct != null) candidateIds.addAll(direct);
+      for (final tok in qTokens) {
+        final hits = _cardsByToken[tok];
+        if (hits != null) candidateIds.addAll(hits);
+      }
+      candidatePool = candidateIds
+          .map((id) => _cards[id])
+          .whereType<KnowledgeCard>();
+    } else {
+      candidatePool = _cards.values;
+    }
+
+    return defaultSearchKnowledgeCards(
+      candidatePool,
+      query: query,
+      folderId: folderId,
+      kind: kind,
+      tagId: tagId,
+      scope: scope,
+      limit: limit,
+    );
+  }
+
+  @override
+  List<KnowledgeCard> listCardsBySessionAnchor(
+    String sessionId, {
+    String? nodeId,
+  }) {
+    final trimmed = sessionId.trim();
+    if (trimmed.isEmpty) return const <KnowledgeCard>[];
+    final ids = _cardsBySessionId[trimmed];
+    if (ids == null || ids.isEmpty) return const <KnowledgeCard>[];
+    return defaultListCardsBySessionAnchor(
+      ids.map((id) => _cards[id]).whereType<KnowledgeCard>(),
+      sessionId: trimmed,
+      nodeId: nodeId,
+    );
+  }
+
+  @override
+  List<KnowledgeEdge> listEdgesForCard(
+    String cardId, {
+    KnowledgeEdgeKind? kind,
+    bool includeDeleted = false,
+  }) {
+    final trimmed = cardId.trim();
+    if (trimmed.isEmpty) return const <KnowledgeEdge>[];
+    final edgeIds = _edgesByCardId[trimmed];
+    if (edgeIds == null || edgeIds.isEmpty) return const <KnowledgeEdge>[];
+    final edges = edgeIds
+        .map((id) => _edges[id])
+        .whereType<KnowledgeEdge>()
+        .where((e) => includeDeleted || !e.isDeleted);
+    return defaultListEdgesForCard(edges, cardId: trimmed, kind: kind);
   }
 
   @override
@@ -410,7 +1035,12 @@ class InMemoryKnowledgeStore implements KnowledgeStore {
 
   @override
   void upsertEdge(KnowledgeEdge edge) {
+    final prev = _edges[edge.id];
+    if (prev != null) {
+      _deindexEdge(prev);
+    }
     _edges[edge.id] = edge;
+    _indexEdge(edge);
   }
 
   @override
@@ -483,6 +1113,7 @@ class InMemoryKnowledgeStore implements KnowledgeStore {
     _edges
       ..clear()
       ..addEntries(snapshot.edges.map((e) => MapEntry(e.id, e)));
+    _rebuildSecondaryIndexes();
   }
 
   @override

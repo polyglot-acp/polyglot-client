@@ -71,9 +71,27 @@ class KnowledgeMarkdownExporter {
 
     final liveCards = snapshot.cards.where((c) => !c.isDeleted).toList()
       ..sort((a, b) => a.id.compareTo(b.id));
-    if (liveCards.isNotEmpty) {
+    final atomicCards = liveCards.where((c) => !c.isMoc).toList(growable: false);
+    final mocCards = liveCards.where((c) => c.isMoc).toList(growable: false);
+
+    if (mocCards.isNotEmpty) {
+      buf.writeln('## Maps of Content (Auto-MOC)');
+      for (final m in mocCards) {
+        buf
+          ..writeln('### ${m.title} (`#${m.id}`)')
+          ..writeln(m.summary)
+          ..writeln('- Scope: `${m.scope}`')
+          ..writeln('- Tags: `[${m.topicTags.join(', ')}]`');
+        if (m.entities.isNotEmpty) {
+          buf.writeln('- Entities: `[${m.entities.join(', ')}]`');
+        }
+        buf.writeln();
+      }
+    }
+
+    if (atomicCards.isNotEmpty) {
       buf.writeln('## Atomic Knowledge Cards');
-      for (final c in liveCards) {
+      for (final c in atomicCards) {
         final anchorList = c.anchors
             .map((a) => '${a.nodeId}/${a.sessionId}'
                 '${a.entryId != null ? '#${a.entryId}' : ''}')
@@ -82,8 +100,12 @@ class KnowledgeMarkdownExporter {
           ..writeln('### ${c.title} (`#${c.id}`)')
           ..writeln(c.summary)
           ..writeln('- Anchors: `$anchorList`')
-          ..writeln('- Tags: `[${c.topicTags.join(', ')}]`')
-          ..writeln();
+          ..writeln('- Scope: `${c.scope}`')
+          ..writeln('- Tags: `[${c.topicTags.join(', ')}]`');
+        if (c.entities.isNotEmpty) {
+          buf.writeln('- Entities: `[${c.entities.join(', ')}]`');
+        }
+        buf.writeln();
       }
     }
 

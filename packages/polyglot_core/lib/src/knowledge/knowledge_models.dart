@@ -3,6 +3,27 @@ import 'package:meta/meta.dart';
 /// Canonical wire protocol version for ADR 0016 knowledge envelopes.
 const int knowledgeSchemaVersion = 1;
 
+/// Default environment scope for Stage 2 [KnowledgeCard] and [KnowledgeEdge] records.
+const String defaultKnowledgeScope = 'global';
+
+/// Normalizes a card or edge environment scope (e.g. `'windows-localhost'`,
+/// `'android-proot'`, `'global'`). Blank or null values fall back to
+/// [defaultKnowledgeScope].
+String normalizeKnowledgeScope(String? raw) {
+  final trimmed = raw?.trim();
+  if (trimmed == null || trimmed.isEmpty) {
+    return defaultKnowledgeScope;
+  }
+  return trimmed;
+}
+
+/// Returns `true` when two card/edge environment scopes match case-insensitively
+/// after normalization (used by Anti-False-Supersede in `ADR 0016 §3.2`).
+bool areKnowledgeScopesCompatible(String scopeA, String scopeB) {
+  return normalizeKnowledgeScope(scopeA).toLowerCase() ==
+      normalizeKnowledgeScope(scopeB).toLowerCase();
+}
+
 /// Canonical message types for stateless C2C knowledge relay over Hub Protocol v1.
 abstract final class KnowledgeMessageType {
   static const String snapshotReq = 'knowledge.snapshot.req';
@@ -91,6 +112,20 @@ enum CurationActor {
   }
 }
 
+/// Stage 2 card classification distinguishing atomic distilled insights from
+/// synthesized Maps of Content (`Auto-MOC`, `ADR 0016 Stage 2`).
+enum KnowledgeCardKind {
+  atomic('atomic'),
+  moc('moc');
+
+  const KnowledgeCardKind(this.wireValue);
+  final String wireValue;
+
+  static KnowledgeCardKind fromWire(String? value) {
+    return value == 'moc' ? KnowledgeCardKind.moc : KnowledgeCardKind.atomic;
+  }
+}
+
 /// Stage 2 typed graph edge kinds shared on the unified substrate.
 enum KnowledgeEdgeKind {
   belongsToMoc('belongs_to_moc'),
@@ -110,6 +145,9 @@ enum KnowledgeEdgeKind {
     };
   }
 }
+
+/// Stage 2 alias for [KnowledgeEdgeKind] matching ADR 0016 Stage 2 naming.
+typedef KnowledgeEdgeType = KnowledgeEdgeKind;
 
 /// Exact coordinate back to an originating session (and optional transcript entry).
 @immutable
@@ -472,41 +510,61 @@ class SessionOverlay {
   }
 }
 
-/// Stage 2 Wave 4B Atomic Knowledge Card anchored back to originating sessions.
+/// Stage 2 Wave 4B Knowledge Card (atomic insight or Auto-MOC hub) anchored
+/// back to originating sessions (`ADR 0016 Stage 2`).
 @immutable
 class KnowledgeCard {
   const KnowledgeCard({
     required this.id,
     this.folderId,
+    this.kind = KnowledgeCardKind.atomic,
     required this.title,
     required this.summary,
     this.entities = const <String>[],
     this.topicTags = const <String>[],
-    required this.anchors,
-    this.scope,
+    this.anchors = const <SourceAnchor>[],
+    String? scope,
     this.userPinned = false,
+    this.embeddingModel,
     required this.createdAtMs,
     required this.updatedAtMs,
     this.deletedAtMs,
-  });
+  }) : scope = (scope == null || scope == '') ? defaultKnowledgeScope : scope;
 
   final String id;
   final String? folderId;
+  final KnowledgeCardKind kind;
   final String title;
   final String summary;
+
+  /// Verbatim technical tokens (code symbols, error codes, specs, paths)
+  /// preserved untouched for high-precision local FTS/lexical retrieval.
   final List<String> entities;
+
   final List<String> topicTags;
   final List<SourceAnchor> anchors;
-  final String? scope;
+
+  /// Environment/context scope (default `'global'`), guarding `supersedes`
+  /// edges against cross-environment false overwrite (`ADR 0016 §3.2`).
+  final String scope;
+
   final bool userPinned;
+
+  /// Optional identifier of the embedding model used to index this card when an
+  /// optional [KnowledgeEmbeddingProvider] is configured (never stores API keys
+  /// or raw vectors on the wire).
+  final String? embeddingModel;
+
   final int createdAtMs;
   final int updatedAtMs;
   final int? deletedAtMs;
 
   bool get isDeleted => deletedAtMs != null;
+  bool get isMoc => kind == KnowledgeCardKind.moc;
 
   KnowledgeCard copyWith({
     Object? folderId = _sentinel,
+    KnowledgeCardKind? kind,
     String? title,
     String? summary,
     List<String>? entities,
@@ -514,6 +572,7 @@ class KnowledgeCard {
     List<SourceAnchor>? anchors,
     Object? scope = _sentinel,
     bool? userPinned,
+    Object? embeddingModel = _sentinel,
     int? updatedAtMs,
     Object? deletedAtMs = _sentinel,
   }) {
@@ -521,6 +580,7 @@ class KnowledgeCard {
       id: id,
       folderId:
           identical(folderId, _sentinel) ? this.folderId : folderId as String?,
+      kind: kind ?? this.kind,
       title: title ?? this.title,
       summary: summary ?? this.summary,
       entities: entities ?? this.entities,
@@ -528,6 +588,9 @@ class KnowledgeCard {
       anchors: anchors ?? this.anchors,
       scope: identical(scope, _sentinel) ? this.scope : scope as String?,
       userPinned: userPinned ?? this.userPinned,
+      embeddingModel: identical(embeddingModel, _sentinel)
+          ? this.embeddingModel
+          : embeddingModel as String?,
       createdAtMs: createdAtMs,
       updatedAtMs: updatedAtMs ?? this.updatedAtMs,
       deletedAtMs: identical(deletedAtMs, _sentinel)
@@ -539,6 +602,7 @@ class KnowledgeCard {
   Map<String, Object?> toJson() => <String, Object?>{
         'id': id,
         'folderId': folderId,
+        if (kind != KnowledgeCardKind.atomic) 'kind': kind.wireValue,
         'title': title,
         'summary': summary,
         'entities': entities,
@@ -546,15 +610,18 @@ class KnowledgeCard {
         'anchors': anchors.map((a) => a.toJson()).toList(growable: false),
         'scope': scope,
         'userPinned': userPinned,
+        if (embeddingModel != null) 'embeddingModel': embeddingModel,
         'createdAtMs': createdAtMs,
         'updatedAtMs': updatedAtMs,
         'deletedAtMs': deletedAtMs,
       };
 
   factory KnowledgeCard.fromJson(Map<String, Object?> json) {
+    final rawEmbeddingModel = (json['embeddingModel'] as String?)?.trim();
     return KnowledgeCard(
       id: (json['id'] as String?) ?? '',
       folderId: json['folderId'] as String?,
+      kind: KnowledgeCardKind.fromWire(json['kind'] as String?),
       title: (json['title'] as String?) ?? '',
       summary: (json['summary'] as String?) ?? '',
       entities: ((json['entities'] as List<Object?>?) ?? const <Object?>[])
@@ -567,8 +634,11 @@ class KnowledgeCard {
           .whereType<Map<Object?, Object?>>()
           .map((m) => SourceAnchor.fromJson(m.cast<String, Object?>()))
           .toList(growable: false),
-      scope: json['scope'] as String?,
+      scope: normalizeKnowledgeScope(json['scope'] as String?),
       userPinned: (json['userPinned'] as bool?) ?? false,
+      embeddingModel: (rawEmbeddingModel == null || rawEmbeddingModel.isEmpty)
+          ? null
+          : rawEmbeddingModel,
       createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
       updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ?? 0,
       deletedAtMs: (json['deletedAtMs'] as num?)?.toInt(),
@@ -584,30 +654,37 @@ class KnowledgeEdge {
     required this.fromId,
     required this.toId,
     required this.kind,
-    this.scope,
+    String? scope,
     this.createdBy = CurationActor.agent,
     required this.createdAtMs,
     this.deletedAtMs,
-  });
+  }) : scope = (scope == null || scope == '') ? defaultKnowledgeScope : scope;
 
   final String id;
   final String fromId;
   final String toId;
   final KnowledgeEdgeKind kind;
-  final String? scope;
+
+  /// Environment/context scope (default `'global'`), required to match both
+  /// endpoints on `supersedes` edges (`ADR 0016 §3.2`).
+  final String scope;
+
   final CurationActor createdBy;
   final int createdAtMs;
   final int? deletedAtMs;
 
   bool get isDeleted => deletedAtMs != null;
 
-  KnowledgeEdge copyWith({Object? deletedAtMs = _sentinel}) {
+  KnowledgeEdge copyWith({
+    Object? scope = _sentinel,
+    Object? deletedAtMs = _sentinel,
+  }) {
     return KnowledgeEdge(
       id: id,
       fromId: fromId,
       toId: toId,
       kind: kind,
-      scope: scope,
+      scope: identical(scope, _sentinel) ? this.scope : scope as String?,
       createdBy: createdBy,
       createdAtMs: createdAtMs,
       deletedAtMs: identical(deletedAtMs, _sentinel)
@@ -633,7 +710,7 @@ class KnowledgeEdge {
       fromId: (json['fromId'] as String?) ?? '',
       toId: (json['toId'] as String?) ?? '',
       kind: KnowledgeEdgeKind.fromWire(json['kind'] as String?),
-      scope: json['scope'] as String?,
+      scope: normalizeKnowledgeScope(json['scope'] as String?),
       createdBy: CurationActor.fromWire(json['createdBy'] as String?),
       createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
       deletedAtMs: (json['deletedAtMs'] as num?)?.toInt(),

@@ -1,6 +1,17 @@
+import 'grounding_validator.dart';
 import 'knowledge_models.dart';
 import 'knowledge_ports.dart';
 import 'tag_normalizer.dart';
+
+/// Internal control-flow exception thrown inside [KnowledgeStore.runInTransaction]
+/// so hard invariant violations (e.g. failed MOC grounding or cross-scope
+/// `supersedes`) roll back the entire patch atomically.
+final class _PatchAbortException implements Exception {
+  const _PatchAbortException(this.conflictCode, this.message);
+
+  final String conflictCode;
+  final String message;
+}
 
 /// Deterministic single-leader knowledge & session taxonomy engine (`ADR 0016`).
 ///
@@ -14,10 +25,13 @@ class KnowledgeEngine {
   KnowledgeEngine(
     this.store, {
     KnowledgeClock? clock,
-  }) : _clock = clock ?? systemKnowledgeClockMs;
+    GroundingValidator? groundingValidator,
+  })  : _clock = clock ?? systemKnowledgeClockMs,
+        _groundingValidator = groundingValidator ?? const GroundingValidator();
 
   final KnowledgeStore store;
   final KnowledgeClock _clock;
+  final GroundingValidator _groundingValidator;
 
   /// Builds a fresh [AliasResolver] over the store's current tags and aliases.
   AliasResolver get aliasResolver => AliasResolver(
@@ -52,89 +66,98 @@ class KnowledgeEngine {
       );
     }
 
-    return store.runInTransaction(() {
-      // Rule 1: UNIQUE(clientOpId) idempotency for retries & reconnects.
-      final existing = store.findPatchByClientOpId(patch.clientOpId);
-      if (existing != null) {
+    try {
+      return store.runInTransaction(() {
+        // Rule 1: UNIQUE(clientOpId) idempotency for retries & reconnects.
+        final existing = store.findPatchByClientOpId(patch.clientOpId);
+        if (existing != null) {
+          return KnowledgeCommitResult(
+            ok: true,
+            rev: existing.rev ?? store.currentRev,
+            duplicate: true,
+            appliedOpCount: existing.ops.length,
+          );
+        }
+
+        if (store.findPatchById(patch.patchId) != null) {
+          return KnowledgeCommitResult(
+            ok: false,
+            rev: store.currentRev,
+            conflictCode: 'duplicate_patch_id',
+            error: 'patchId "${patch.patchId}" has already been committed',
+          );
+        }
+
+        // Rule 5: Optimistic CAS guard for compaction patches.
+        if (patch.expectedRev != null && patch.expectedRev != store.currentRev) {
+          return KnowledgeCommitResult(
+            ok: false,
+            rev: store.currentRev,
+            conflictCode: 'compaction_stale',
+            error:
+                'expectedRev ${patch.expectedRev} does not match currentRev ${store.currentRev}',
+          );
+        }
+
+        final now = patch.createdAtMs > 0 ? patch.createdAtMs : _clock();
+        final undoBefore = store.exportSnapshot(generatedAtMs: now);
+
+        var applied = 0;
+        var skipped = 0;
+        var affectsTagUsage = false;
+
+        for (final op in patch.ops) {
+          final didApply = _applyOp(op, actor: patch.actor, nowMs: now);
+          if (didApply) {
+            applied++;
+            if (_opAffectsTagUsage(op.op)) {
+              affectsTagUsage = true;
+            }
+          } else {
+            skipped++;
+          }
+        }
+
+        // Never bump rev, persist a no-op patch log row, or emit knowledge.changed
+        // when every op in the patch was rejected/skipped (e.g. folder cap reached).
+        if (applied == 0) {
+          return KnowledgeCommitResult(
+            ok: false,
+            rev: store.currentRev,
+            conflictCode: 'no_effective_ops',
+            appliedOpCount: 0,
+            skippedOpCount: skipped,
+            error: 'Patch produced no effective changes',
+          );
+        }
+
+        if (affectsTagUsage) {
+          _recomputeTagUsageCounts(nowMs: now);
+        }
+
+        final nextRev = store.currentRev + 1;
+        final committed = patch.copyWith(rev: nextRev);
+        store.recordCommittedPatch(
+          committed,
+          undoBeforeSnapshot: undoBefore,
+        );
+
         return KnowledgeCommitResult(
           ok: true,
-          rev: existing.rev ?? store.currentRev,
-          duplicate: true,
-          appliedOpCount: existing.ops.length,
-        );
-      }
-
-      if (store.findPatchById(patch.patchId) != null) {
-        return KnowledgeCommitResult(
-          ok: false,
-          rev: store.currentRev,
-          conflictCode: 'duplicate_patch_id',
-          error: 'patchId "${patch.patchId}" has already been committed',
-        );
-      }
-
-      // Rule 5: Optimistic CAS guard for compaction patches.
-      if (patch.expectedRev != null && patch.expectedRev != store.currentRev) {
-        return KnowledgeCommitResult(
-          ok: false,
-          rev: store.currentRev,
-          conflictCode: 'compaction_stale',
-          error:
-              'expectedRev ${patch.expectedRev} does not match currentRev ${store.currentRev}',
-        );
-      }
-
-      final now = patch.createdAtMs > 0 ? patch.createdAtMs : _clock();
-      final undoBefore = store.exportSnapshot(generatedAtMs: now);
-
-      var applied = 0;
-      var skipped = 0;
-      var affectsTagUsage = false;
-
-      for (final op in patch.ops) {
-        final didApply = _applyOp(op, actor: patch.actor, nowMs: now);
-        if (didApply) {
-          applied++;
-          if (_opAffectsTagUsage(op.op)) {
-            affectsTagUsage = true;
-          }
-        } else {
-          skipped++;
-        }
-      }
-
-      // Never bump rev, persist a no-op patch log row, or emit knowledge.changed
-      // when every op in the patch was rejected/skipped (e.g. folder cap reached).
-      if (applied == 0) {
-        return KnowledgeCommitResult(
-          ok: false,
-          rev: store.currentRev,
-          conflictCode: 'no_effective_ops',
-          appliedOpCount: 0,
+          rev: nextRev,
+          duplicate: false,
+          appliedOpCount: applied,
           skippedOpCount: skipped,
-          error: 'Patch produced no effective changes',
         );
-      }
-
-      if (affectsTagUsage) {
-        _recomputeTagUsageCounts(nowMs: now);
-      }
-
-      final nextRev = store.currentRev + 1;
-      final committed = patch.copyWith(rev: nextRev);
-      store.recordCommittedPatch(
-        committed,
-        undoBeforeSnapshot: undoBefore,
-      );
-
+      });
+    } on _PatchAbortException catch (e) {
       return KnowledgeCommitResult(
-        ok: true,
-        rev: nextRev,
-        duplicate: false,
-        appliedOpCount: applied,
-        skippedOpCount: skipped,
+        ok: false,
+        rev: store.currentRev,
+        conflictCode: e.conflictCode,
+        error: e.message,
       );
-    });
+    }
   }
 
   /// Reverts a previously committed [targetPatchId] by restoring its pre-mutation
@@ -378,7 +401,7 @@ class KnowledgeEngine {
       case 'upsert_edge':
         return _applyUpsertEdge(op.fields, actor: actor, nowMs: nowMs);
       case 'delete_edge':
-        return _applyDeleteEdge(op.fields, nowMs: nowMs);
+        return _applyDeleteEdge(op.fields, actor: actor, nowMs: nowMs);
       default:
         return false;
     }
@@ -756,56 +779,98 @@ class KnowledgeEngine {
         (fields['card'] as Map<Object?, Object?>?)?.cast<String, Object?>() ??
             fields;
     final incoming = KnowledgeCard.fromJson(cardMap);
-    if (incoming.id.trim().isEmpty ||
-        incoming.title.trim().isEmpty ||
-        incoming.anchors.isEmpty) {
+    if (incoming.id.trim().isEmpty || incoming.title.trim().isEmpty) {
       return false;
     }
 
     final existing = store.getCard(incoming.id);
+    // Preserve userPinned cards & MOCs 100% untouched against autonomous writes.
     if (existing != null && existing.userPinned && !actor.isHuman) {
-      // Commutative additive merge of anchors & tags without overwriting pinned human content.
-      final mergedAnchors = _mergeAnchors(existing.anchors, incoming.anchors);
-      final mergedTags = _resolveAndEnsureTags(
-        <String>[...existing.topicTags, ...incoming.topicTags],
-        nowMs: nowMs,
-      );
-      store.upsertCard(
-        existing.copyWith(
-          anchors: mergedAnchors,
-          topicTags: mergedTags,
-          updatedAtMs: nowMs,
-        ),
-      );
-      return true;
+      return false;
+    }
+    // Autonomous actors must not silently resurrect soft-deleted cards.
+    if (existing != null && existing.isDeleted && !actor.isHuman) {
+      return false;
+    }
+
+    final nextKind = cardMap.containsKey('kind')
+        ? incoming.kind
+        : (existing?.kind ?? incoming.kind);
+    if (existing != null && existing.kind != nextKind && !actor.isHuman) {
+      return false;
     }
 
     final mergedAnchors = existing == null
         ? incoming.anchors
         : _mergeAnchors(existing.anchors, incoming.anchors);
+    // Atomic cards require at least one source anchor; MOCs ground via [#card_id].
+    if (nextKind == KnowledgeCardKind.atomic && mergedAnchors.isEmpty) {
+      return false;
+    }
+
+    final replaceTags =
+        actor.isHuman && (fields['replaceTags'] as bool? ?? false);
+    final rawTags = <String>[
+      if (!replaceTags && existing != null) ...existing.topicTags,
+      ...incoming.topicTags,
+    ];
     final mergedTags = _resolveAndEnsureTags(
-      <String>[...?existing?.topicTags, ...incoming.topicTags],
+      rawTags,
       nowMs: nowMs,
+      maxCount: KnowledgeGuardrails.maxTagsPerItem,
     );
 
-    store.upsertCard(
-      KnowledgeCard(
-        id: incoming.id,
-        folderId: incoming.folderId ?? existing?.folderId,
-        title: incoming.title,
-        summary: incoming.summary,
-        entities: incoming.entities,
-        topicTags: mergedTags,
-        anchors: mergedAnchors,
-        scope: incoming.scope ?? existing?.scope,
-        userPinned: actor.isHuman
-            ? incoming.userPinned
-            : (existing?.userPinned ?? false),
-        createdAtMs: existing?.createdAtMs ?? nowMs,
-        updatedAtMs: nowMs,
-        deletedAtMs: null,
-      ),
+    final nextEntities = _deduplicateVerbatimEntities(
+      cardMap.containsKey('entities')
+          ? incoming.entities
+          : (existing?.entities ?? incoming.entities),
     );
+    final nextFolderId = cardMap.containsKey('folderId')
+        ? incoming.folderId
+        : existing?.folderId;
+    final nextScope = normalizeKnowledgeScope(
+      cardMap.containsKey('scope')
+          ? cardMap['scope'] as String?
+          : (existing?.scope ?? incoming.scope),
+    );
+    final nextEmbeddingModel = cardMap.containsKey('embeddingModel')
+        ? incoming.embeddingModel
+        : existing?.embeddingModel;
+
+    final candidate = KnowledgeCard(
+      id: incoming.id,
+      folderId: nextFolderId,
+      kind: nextKind,
+      title: incoming.title,
+      summary: incoming.summary,
+      entities: nextEntities,
+      topicTags: mergedTags,
+      anchors: mergedAnchors,
+      scope: nextScope,
+      userPinned: actor.isHuman
+          ? (cardMap.containsKey('userPinned')
+              ? incoming.userPinned
+              : (existing?.userPinned ?? false))
+          : (existing?.userPinned ?? false),
+      embeddingModel: nextEmbeddingModel,
+      createdAtMs: existing?.createdAtMs ?? nowMs,
+      updatedAtMs: nowMs,
+      deletedAtMs: null,
+    );
+
+    // ADR 0016 §3.4 Hard Grounding gate: reject 100% of uncited or dangling MOCs
+    // atomically before commit.
+    if (candidate.isMoc) {
+      final grounding = _groundingValidator.validate(candidate, store);
+      if (!grounding.isValid) {
+        throw _PatchAbortException(
+          'grounding_failed',
+          grounding.formatDiagnostic(),
+        );
+      }
+    }
+
+    store.upsertCard(candidate);
     return true;
   }
 
@@ -836,13 +901,91 @@ class KnowledgeEngine {
         incoming.toId.trim().isEmpty) {
       return false;
     }
+    if (incoming.fromId == incoming.toId) {
+      throw _PatchAbortException(
+        'invalid_edge',
+        'Edge "${incoming.id}" cannot self-link "${incoming.fromId}".',
+      );
+    }
+
+    final existing = store.getEdge(incoming.id);
+    // Autonomous actors must never resurrect soft-deleted edge tombstones or
+    // overwrite human-created edges (ADR 0016 §Storage Rule 4).
+    if (existing != null && !actor.isHuman) {
+      if (existing.isDeleted || existing.createdBy.isHuman) {
+        return false;
+      }
+    }
+
+    final fromCard = store.getCard(incoming.fromId);
+    final toCard = store.getCard(incoming.toId);
+    // Preserve userPinned atomic cards' MOC membership against autonomous writes.
+    if (incoming.kind == KnowledgeEdgeKind.belongsToMoc &&
+        !actor.isHuman &&
+        (fromCard?.userPinned ?? false)) {
+      return false;
+    }
+    if (fromCard != null && toCard != null) {
+      final foldersById = <String, TopicFolder>{
+        for (final f in store.listFolders(includeArchived: true)) f.id: f,
+      };
+      if (!areFolderIsolationScopesCompatible(
+        sourceFolderId: fromCard.folderId,
+        targetFolderId: toCard.folderId,
+        foldersById: foldersById,
+      )) {
+        throw _PatchAbortException(
+          'isolation_boundary_crossed',
+          'Edge "${incoming.id}" cannot link "${fromCard.id}" and "${toCard.id}" across a FolderPolicy.isolated boundary.',
+        );
+      }
+    }
+
+    var effectiveScope = incoming.scope;
+
+    // ADR 0016 §3.2 Anti-False-Supersede:
+    // - Both source and target cards must exist and be non-deleted.
+    // - Both cards (and explicit edge scope, if provided) must share a
+    //   compatible environment scope (e.g. windows-localhost != android-proot).
+    // - Never deletes or overwrites the superseded card.
+    if (incoming.kind == KnowledgeEdgeKind.supersedes) {
+      if (fromCard == null ||
+          fromCard.isDeleted ||
+          toCard == null ||
+          toCard.isDeleted) {
+        throw _PatchAbortException(
+          'invalid_supersedes_endpoints',
+          'supersedes edge "${incoming.id}" requires active source "${incoming.fromId}" and target "${incoming.toId}" cards.',
+        );
+      }
+      if (toCard.userPinned && !actor.isHuman) {
+        return false;
+      }
+      if (!areKnowledgeScopesCompatible(fromCard.scope, toCard.scope)) {
+        throw _PatchAbortException(
+          'invalid_supersedes_scope',
+          'Cannot create supersedes edge "${incoming.id}" across incompatible scopes: "${fromCard.scope}" vs "${toCard.scope}".',
+        );
+      }
+      final rawEdgeScope = (edgeMap['scope'] as String?)?.trim();
+      if (rawEdgeScope != null &&
+          rawEdgeScope.isNotEmpty &&
+          !areKnowledgeScopesCompatible(rawEdgeScope, fromCard.scope)) {
+        throw _PatchAbortException(
+          'invalid_supersedes_scope',
+          'supersedes edge "${incoming.id}" scope "$rawEdgeScope" does not match card scope "${fromCard.scope}".',
+        );
+      }
+      effectiveScope = normalizeKnowledgeScope(fromCard.scope);
+    }
+
     store.upsertEdge(
       KnowledgeEdge(
         id: incoming.id,
         fromId: incoming.fromId,
         toId: incoming.toId,
         kind: incoming.kind,
-        scope: incoming.scope,
+        scope: effectiveScope,
         createdBy: actor,
         createdAtMs: incoming.createdAtMs > 0 ? incoming.createdAtMs : nowMs,
         deletedAtMs: null,
@@ -853,11 +996,19 @@ class KnowledgeEngine {
 
   bool _applyDeleteEdge(
     Map<String, Object?> fields, {
+    required CurationActor actor,
     required int nowMs,
   }) {
     final edgeId = (fields['edgeId'] ?? fields['id']) as String? ?? '';
     final existing = store.getEdge(edgeId);
     if (existing == null || existing.isDeleted) return false;
+    if (existing.createdBy.isHuman && !actor.isHuman) return false;
+    if (existing.kind == KnowledgeEdgeKind.belongsToMoc && !actor.isHuman) {
+      if ((store.getCard(existing.toId)?.userPinned ?? false) ||
+          (store.getCard(existing.fromId)?.userPinned ?? false)) {
+        return false;
+      }
+    }
     store.upsertEdge(existing.copyWith(deletedAtMs: nowMs));
     return true;
   }
@@ -927,6 +1078,19 @@ class KnowledgeEngine {
         );
       }
     }
+  }
+
+  static List<String> _deduplicateVerbatimEntities(List<String> entities) {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final raw in entities) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) continue;
+      if (seen.add(trimmed)) {
+        out.add(trimmed);
+      }
+    }
+    return List<String>.unmodifiable(out);
   }
 
   static List<SourceAnchor> _mergeAnchors(
