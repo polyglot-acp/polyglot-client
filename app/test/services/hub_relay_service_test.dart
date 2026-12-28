@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:acp/acp.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1325,6 +1326,32 @@ void main() {
         expect(rawPng.mimeType, 'image/png');
         expect(rawPng.bytes, pngBytes);
         expect(rawPng.etag, isNotNull);
+        expect(rawPng.notModified, isFalse);
+
+        // Conditional If-None-Match matching current ETag short-circuits with 304.
+        final unchangedPng = await desktopB.relayService.fetchRemoteFileBytes(
+          nodeId: nodeA.nodeId,
+          path: 'shot.png',
+          workspacePath: desktopA.tmpDir.path,
+          ifNoneMatch: rawPng.etag,
+        );
+        expect(unchangedPng.notModified, isTrue);
+        expect(unchangedPng.bytes, isEmpty);
+        expect(unchangedPng.etag, rawPng.etag);
+
+        // Overwriting the file in place invalidates the ETag and streams fresh bytes.
+        final updatedPngBytes = Uint8List.fromList(<int>[...pngBytes, 0x00, 0x01]);
+        File(p.join(desktopA.tmpDir.path, 'shot.png'))
+            .writeAsBytesSync(updatedPngBytes, flush: true);
+        final refreshedPng = await desktopB.relayService.fetchRemoteFileBytes(
+          nodeId: nodeA.nodeId,
+          path: 'shot.png',
+          workspacePath: desktopA.tmpDir.path,
+          ifNoneMatch: rawPng.etag,
+        );
+        expect(refreshedPng.notModified, isFalse);
+        expect(refreshedPng.bytes, updatedPngBytes);
+        expect(refreshedPng.etag, isNot(rawPng.etag));
 
         await desktopB.relayService.writeRemoteFile(
           nodeId: nodeA.nodeId,

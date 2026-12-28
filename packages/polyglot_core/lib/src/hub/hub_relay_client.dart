@@ -307,6 +307,9 @@ final class HubRelayClient {
 
   /// Downloads raw binary file bytes from a remote node via
   /// `GET /v1/nodes/{nodeId}/files/raw`.
+  ///
+  /// When [ifNoneMatch] matches the target node's current ETag, returns a
+  /// result with `notModified: true` and empty bytes.
   Future<HubRemoteFileBytesResult> fetchRemoteFileBytes({
     required Uri baseUri,
     required String token,
@@ -314,6 +317,7 @@ final class HubRelayClient {
     required String path,
     String? workspacePath,
     int? maxWidth,
+    String? ifNoneMatch,
     Duration? timeout,
     HubRelayCancellationToken? cancelToken,
   }) async {
@@ -347,7 +351,24 @@ final class HubRelayClient {
       if (token.isNotEmpty) {
         req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
       }
+      final cleanIfNoneMatch = ifNoneMatch?.trim();
+      if (cleanIfNoneMatch != null && cleanIfNoneMatch.isNotEmpty) {
+        req.headers.set(HttpHeaders.ifNoneMatchHeader, cleanIfNoneMatch);
+      }
       final resp = await req.close().timeout(effectiveTimeout);
+      if (resp.statusCode == HttpStatus.notModified) {
+        await resp.drain<void>().timeout(effectiveTimeout);
+        final respEtag = resp.headers.value(HttpHeaders.etagHeader)?.trim();
+        return HubRemoteFileBytesResult(
+          bytes: Uint8List(0),
+          mimeType: '',
+          etag: (respEtag != null && respEtag.isNotEmpty)
+              ? respEtag
+              : cleanIfNoneMatch,
+          contentLength: 0,
+          notModified: true,
+        );
+      }
       final builder = BytesBuilder(copy: false);
       await for (final chunk in resp.timeout(effectiveTimeout)) {
         if (cancelToken?.isCancelled == true) {

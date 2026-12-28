@@ -132,6 +132,21 @@ final class _FakeHubServer {
       }
       if (path.endsWith('/files/raw') && req.method == 'GET') {
         lastRawFileQuery = Map<String, String>.of(req.uri.queryParameters);
+        final incomingIfNoneMatch = req.headers
+            .value(HttpHeaders.ifNoneMatchHeader)
+            ?.trim();
+        if (incomingIfNoneMatch != null &&
+            incomingIfNoneMatch.isNotEmpty &&
+            rawFileResponseEtag != null &&
+            incomingIfNoneMatch == rawFileResponseEtag) {
+          req.response.statusCode = HttpStatus.notModified;
+          req.response.headers.set(
+            HttpHeaders.etagHeader,
+            rawFileResponseEtag!,
+          );
+          await req.response.close();
+          continue;
+        }
         if (nextRawFileErrorStatus != null) {
           final status = nextRawFileErrorStatus!;
           final code = nextRawFileErrorCode ?? 'stream_error';
@@ -1006,10 +1021,23 @@ void main() {
       expect(downloaded.bytes, hub.rawFileResponseBytes);
       expect(downloaded.mimeType, 'image/png');
       expect(downloaded.etag, '"abc-123"');
+      expect(downloaded.notModified, isFalse);
       expect(downloaded.contentLength, hub.rawFileResponseBytes.length);
       expect(hub.lastRawFileQuery['path'], 'assets/shot.png');
       expect(hub.lastRawFileQuery['workspacePath'], '/repo');
       expect(hub.lastRawFileQuery['maxWidth'], '720');
+
+      // 2b. Conditional If-None-Match matching ETag returns 304 notModified with empty bytes.
+      final notMod = await transport.fetchRemoteFileBytes(
+        nodeId: 'node-desktop-1',
+        path: 'assets/shot.png',
+        workspacePath: '/repo',
+        maxWidth: 720,
+        ifNoneMatch: '"abc-123"',
+      );
+      expect(notMod.notModified, isTrue);
+      expect(notMod.bytes, isEmpty);
+      expect(notMod.etag, '"abc-123"');
 
       // 3. Error status codes (404 / 429 / 504) surface cleanly via HubRelayException.
       for (final pair in const <(int, String)>[

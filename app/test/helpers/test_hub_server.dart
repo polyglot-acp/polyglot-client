@@ -406,7 +406,7 @@ final class TestHubServer {
                 (payload['message'] as String?) ?? 'Node file stream error',
             contentType: '',
             contentLength: null,
-            etag: null,
+            etag: (payload['etag'] as String?)?.trim(),
           ));
         }
     }
@@ -443,6 +443,9 @@ final class TestHubServer {
     _pendingFileStreams[streamId] = pending;
     final wsPath = req.uri.queryParameters['workspacePath']?.trim();
     final maxWidth = int.tryParse(req.uri.queryParameters['maxWidth'] ?? '');
+    final ifNoneMatch = req.headers
+        .value(HttpHeaders.ifNoneMatchHeader)
+        ?.trim();
 
     _safeSend(
       nodeSocket,
@@ -456,6 +459,8 @@ final class TestHubServer {
             'path': path,
             if (wsPath != null && wsPath.isNotEmpty) 'workspacePath': wsPath,
             if (maxWidth != null && maxWidth > 0) 'maxWidth': maxWidth,
+            if (ifNoneMatch != null && ifNoneMatch.isNotEmpty)
+              'ifNoneMatch': ifNoneMatch,
           },
         ).toJson(),
       ),
@@ -465,6 +470,17 @@ final class TestHubServer {
       final hs = await pending.ready.future.timeout(
         const Duration(seconds: 10),
       );
+      if (hs.errorStatus == HttpStatus.notModified) {
+        req.response.statusCode = HttpStatus.notModified;
+        final etag = (hs.etag != null && hs.etag!.isNotEmpty)
+            ? hs.etag
+            : ifNoneMatch;
+        if (etag != null && etag.isNotEmpty) {
+          req.response.headers.set(HttpHeaders.etagHeader, etag);
+        }
+        await req.response.close();
+        return;
+      }
       if (hs.errorStatus != null) {
         _writeJson(req.response, hs.errorStatus!, <String, Object?>{
           'ok': false,

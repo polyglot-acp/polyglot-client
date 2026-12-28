@@ -766,11 +766,15 @@ extension HubClientTransportRpc on HubClientTransport {
 
   /// Streams raw binary file bytes from remote [nodeId] via
   /// `GET /v1/nodes/{nodeId}/files/raw`.
+  ///
+  /// Forwards optional [ifNoneMatch] so the target node can short-circuit with
+  /// HTTP 304 Not Modified when the file has not changed.
   Future<HubRemoteFileBytesResult> fetchRemoteFileBytes({
     required String nodeId,
     required String path,
     String? workspacePath,
     int? maxWidth,
+    String? ifNoneMatch,
     Duration? timeout,
     HubRelayCancellationToken? cancelToken,
     HubClientConnectionConfig? config,
@@ -787,6 +791,7 @@ extension HubClientTransportRpc on HubClientTransport {
       path: path,
       workspacePath: workspacePath,
       maxWidth: maxWidth,
+      ifNoneMatch: ifNoneMatch,
       timeout: timeout,
       cancelToken: cancelToken,
     );

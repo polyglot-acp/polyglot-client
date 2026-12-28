@@ -46,6 +46,7 @@ final class RelayFileStreamUploader {
     final maxWidth = maxWidthRaw is num && maxWidthRaw.toInt() > 0
         ? maxWidthRaw.toInt()
         : null;
+    final ifNoneMatch = (envelope.payload['ifNoneMatch'] as String?)?.trim();
     final targetNodeId =
         ((envelope.payload['nodeId'] as String?)?.trim().isNotEmpty == true)
         ? (envelope.payload['nodeId']! as String).trim()
@@ -53,7 +54,12 @@ final class RelayFileStreamUploader {
 
     if (streamId.isEmpty) return;
 
-    void reportError(String code, String message, {int? statusCode}) {
+    void reportError(
+      String code,
+      String message, {
+      int? statusCode,
+      String? etag,
+    }) {
       sendEnvelope(
         HubEnvelope(
           type: HubMessageType.nodeFileStreamError,
@@ -64,6 +70,7 @@ final class RelayFileStreamUploader {
             'code': code,
             'message': message,
             'statusCode': ?statusCode,
+            'etag': ?etag,
           },
         ),
       );
@@ -113,14 +120,29 @@ final class RelayFileStreamUploader {
         return;
       }
 
+      final etag =
+          '"${stat.size}-${stat.modified.millisecondsSinceEpoch}${maxWidth != null ? '-w$maxWidth' : ''}"';
+
+      // Short-circuit with 304 Not Modified before reading or streaming file
+      // bytes when the consumer already holds this exact file version.
+      if (ifNoneMatch != null &&
+          ifNoneMatch.isNotEmpty &&
+          etagMatchesIfNoneMatch(ifNoneMatch, etag)) {
+        reportError(
+          'not_modified',
+          'Not Modified',
+          statusCode: HttpStatus.notModified,
+          etag: etag,
+        );
+        return;
+      }
+
       final headerBytes = await _readHeaderBytes(file, maxBytes: 32);
       final desc = FilePreviewDescriptor.fromPath(
         resolved,
         byteSize: stat.size,
         headerBytes: headerBytes,
       );
-      final etag =
-          '"${stat.size}-${stat.modified.millisecondsSinceEpoch}${maxWidth != null ? '-w$maxWidth' : ''}"';
 
       // Optionally downscale static raster images (PNG/JPEG/WebP, never GIF)
       // when maxWidth is requested so thumbnails transfer cleanly over mobile links.
@@ -212,5 +234,27 @@ final class RelayFileStreamUploader {
       descriptor?.dispose();
       buffer?.dispose();
     }
+  }
+
+  /// Checks whether an HTTP `If-None-Match` header matches [currentEtag] using
+  /// weak comparison (RFC 9110 §13.1.2).
+  static bool etagMatchesIfNoneMatch(String ifNoneMatch, String currentEtag) {
+    final trimmed = ifNoneMatch.trim();
+    if (trimmed.isEmpty) return false;
+    if (trimmed == '*') return true;
+    final normalizedCurrent = _stripWeakPrefix(currentEtag.trim());
+    for (final candidate in trimmed.split(',')) {
+      if (_stripWeakPrefix(candidate.trim()) == normalizedCurrent) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static String _stripWeakPrefix(String tag) {
+    if (tag.startsWith('W/') || tag.startsWith('w/')) {
+      return tag.substring(2).trim();
+    }
+    return tag;
   }
 }

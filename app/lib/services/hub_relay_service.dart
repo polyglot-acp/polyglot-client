@@ -842,6 +842,7 @@ final class HubRelayService extends ChangeNotifier
     required String path,
     String? workspacePath,
     int? maxWidth,
+    String? ifNoneMatch,
     Duration? timeout,
     HubRelayCancellationToken? cancelToken,
   }) => _transport.fetchRemoteFileBytes(
@@ -849,6 +850,7 @@ final class HubRelayService extends ChangeNotifier
     path: path,
     workspacePath: workspacePath,
     maxWidth: maxWidth,
+    ifNoneMatch: ifNoneMatch,
     timeout: timeout,
     cancelToken: cancelToken,
   );
